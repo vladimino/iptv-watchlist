@@ -5,14 +5,17 @@
 //     `already` when the lid is held; the Film/Person generation rides on a pass beside the Personal stage generation
 //  B  no second resolver: perfect claims without lineage are `not_proved`, one-sided lineage is `not_proved`, split lineage is `conflict`, and
 //     lineage naming another Film than the verified claim is `conflict` — lineage alone and claims alone each prove nothing
-//  B2 verified-pair invariant (P1.2): lineage + TMDB claim WITHOUT attributed lid evidence fails closed `lid_pair_unverified` (the historical
-//     inferred pair), attribution to another Film does not rescue it, an open lid conflict is `lid_pair_conflict`; attributed evidence passes
+//  B2 verified-pair invariant (P1.2 + re-review residual): lineage + TMDB claim WITHOUT eligible ledger pair proof fails closed
+//     `lid_pair_unverified` (the historical inferred pair); a Personal attributed observation alone (data ownership, not identity proof) also
+//     cannot prove the claim; a scoped page_check refutation withdraws the proof -> `conflict`/`identity_evidence_refuted`, a restricts row ->
+//     `not_proved`/`identity_evidence_restricted`; real eligible proof passes
 //  C  the live planner's Film-side proof and reasons are preserved verbatim (ownership, identity, redirect, retirement, competing claims)
 //  D  stale/closed/absent stage fails closed typed (never a verdict); the Film/Person gate is reused (held throws even for `already`, a marker
-//     moved mid-plan throws); the write-time guards pin stage + lineage + attributed evidence + claims in NINE conditions that fit the real
+//     moved mid-plan throws); the write-time guards pin stage + lineage + eligible pair proof + claims in NINE conditions that fit the real
 //     writer cap with the backfill caller's three pins, and name no legacy table; concurrent writes refuse the combined guard
 //  E  bounded indexed point lookups (query plans); dormancy (bundle/build hold none of it, the live planner unchanged)
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';
@@ -21,13 +24,27 @@ import {recordLineage,recordSourceObservation,settleSourceObservation} from '../
 import {planRelationalLetterboxdClaim,relationalLegacyKeys,RELATIONAL_CLAIM_GUARD_CAP} from '../src/personal-claim-planner.js';
 
 const tick=clock();
+const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
+const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
 const confirmJson=()=>"'{\"by\":\"owner\",\"at\":\""+STAMP+"\",\"source\":\"synthetic\"}'";
 const F='film:a',G='film:b';
 const planOf=(w,lid,tmdb)=>planRelationalLetterboxdClaim(w.env,{lid,tmdb});
 // The Film/Person authority at d1/open generation 2 (the aggregate fixtures' OPEN sequence): the gate the planner reuses.
 const filmGate=file=>sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
-// The verified-pair evidence of decision 4 in the staged schema: a source observation for the claimed lid, settled attributed to the Film by the
-// real I1 writers (recorded unattributed first, never read as a fact).
+// One row of the Film-domain identity-evidence ledger for the `same_work(lid, tmdb)` proposition, in the writers' own shape (the eligible proof
+// is an in-force `asserts` row with a known root by page_check; a scoped `refutes` row withdraws it).
+function ledgerRow(file,{key,polarity,route='ratings_diary',method='page_check',root,scope=null,film=F,lid='AAA1',tmdb='5'}){
+ sql(file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("
+  +[q(key),q(film),q('letterboxd_lid'),q(lid),q('same_work'),q('tmdb_movie'),q(tmdb),q(polarity),q(route),q(method),q(root),q(scope),'NULL',q(STAMP),q('live'),'NULL,NULL',q('req-'+key),q(STAMP),'NULL'].join(',')+")");
+}
+const pairProofKey=(lid,tmdb)=>sha('pair-proof:'+lid+':'+tmdb);
+function pairProof(file,{film=F,lid='AAA1',tmdb='5'}={}){
+ const key=pairProofKey(lid,tmdb);
+ ledgerRow(file,{key,polarity:'asserts',root:sha('page-root:'+lid+':'+tmdb),film,lid,tmdb});
+ return key;
+}
+// A Personal attribution (data ownership only): a source observation for the claimed lid, settled `attributed` to a Film by the real I1 writers.
+// It is history, never pair proof — the B2 fixtures assert exactly that.
 async function attributeLid(env,{lid,film,sourceRef='attr-1'}){
  const observation=await obs('lb-'+lid,'rating',4,'2026-12-01T10:00:00.000Z','letterboxd_export',{sourceRef});
  const recorded=await recordSourceObservation(env,{sourceKey:'letterboxd:'+lid,kind:'rating',observation,claim:{scheme:'letterboxd',value:lid},now:tick});
@@ -35,14 +52,14 @@ async function attributeLid(env,{lid,film,sourceRef='attr-1'}){
  await settleSourceObservation(env,{sourceKey:'letterboxd:'+lid,kind:'rating',observationId:observation.observationId,status:'attributed',filmId:film});
  return observation;
 }
-// A world where lineage and the verified TMDB claim agree on F for lid AAA1 / movie 5, with the attributed lid evidence unless said otherwise.
-async function verified({lid='AAA1',tmdb='5',film=F,attributed=true}={}){
+// A world where lineage and the verified TMDB claim agree on F for lid AAA1 / movie 5, with the eligible ledger pair proof unless said otherwise.
+async function verified({lid='AAA1',tmdb='5',film=F,proof=true}={}){
  const w=world({films:[film,G]});
  filmGate(w.file);
  sql(w.file,claimSql(film,'tmdb',tmdb));
  await recordLineage(w.env,{legacyKey:'lb-'+lid,filmId:film,now:tick});
  await recordLineage(w.env,{legacyKey:'tmdb-'+tmdb,filmId:film,now:tick});
- if(attributed)await attributeLid(w.env,{lid,film});
+ if(proof)pairProof(w.file,{film,lid,tmdb});
  return w;
 }
 const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+guard.sql+') AS ok').bind(...guard.params).first();return row.ok===1||row.ok===true;};
@@ -64,15 +81,15 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // (`canonical-mutations.js` guardsOf refuses more), with no check dropped.
  assert.equal(proved.guards.length,9);
  assert.ok(proved.guards.length+3<=RELATIONAL_CLAIM_GUARD_CAP&&RELATIONAL_CLAIM_GUARD_CAP===12,'the composed batch fits the real writer cap');
- assert.ok(proved.guards[0].sql.includes('personal_stage')&&proved.guards[0].sql.includes('personal_lineage')&&proved.guards[0].sql.includes('personal_source_observation'),
-  'the combined guard carries stage, both lineage rows, attributed evidence and the conflict absence atomically');
+ assert.ok(proved.guards[0].sql.includes('personal_stage')&&proved.guards[0].sql.includes('personal_lineage')&&proved.guards[0].sql.includes('film_identity_evidence'),
+  'the combined guard carries stage, both lineage rows, the eligible pair proof and the veto absence atomically');
  for(const guard of proved.guards){
   assert.ok(!/ratings_view|ratings_domain_authority|ratings_document/.test(guard.sql),'no guard pins the legacy store: '+guard.sql);
   assert.equal(await guardHolds(w,guard),true,'every guard holds on the world it was planned from: '+guard.sql.slice(0,60));
  }
  // `already`: the Film already holds the lid as its one trusted claim — the claim itself is the verified evidence (no attributed observation
  // needed), same pass, no guards, writes nothing either way (the planner is read-only).
- const w2=await verified({attributed:false});
+ const w2=await verified({proof:false});
  sql(w2.file,claimSql(F,'letterboxd','AAA1'));
  const already=await planOf(w2,'AAA1','5');
  assert.deepEqual([already.verdict,already.reason,already.already,already.guards,already.generation],[ 'pass','already',true,undefined,2]);
@@ -110,31 +127,36 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // And the mirror: lineage on G (the claim owner) with the lid key on F is the same conflict class, never a resolution.
 }
 
-// ---- B2  the verified-pair invariant (P1.2): lineage alone is not pair evidence ----
+// ---- B2  the verified-pair invariant (P1.2 + re-review residual): only Film-domain ledger proof verifies the pair ----
 {
- // The historical inferred shape: both lineage keys and the verified TMDB claim agree, but no admission ever verified the lid — the planner fails
- // closed and the lineage/facts stay preserved history (nothing is deleted or rewritten by a refusal).
- const inferred=await verified({attributed:false});
+ // The historical inferred shape: both lineage keys and the verified TMDB claim agree, but the ledger holds no eligible proof of the pair — the
+ // planner fails closed and the lineage stays preserved history (nothing is deleted or rewritten by a refusal).
+ const inferred=await verified({proof:false});
  const refused=await planOf(inferred,'AAA1','5');
  assert.deepEqual([refused.verdict,refused.reason,refused.filmId],['not_proved','lid_pair_unverified',F]);
  assert.equal(rows(inferred.file,'SELECT legacy_key FROM personal_lineage ORDER BY legacy_key').length,2,'the historical lineage is preserved untouched');
- // An attributed observation naming ANOTHER Film is not evidence for this pair either.
- await attributeLid(inferred.env,{lid:'AAA1',film:G,sourceRef:'attr-other'});
- assert.deepEqual([(await planOf(inferred,'AAA1','5')).verdict,(await planOf(inferred,'AAA1','5')).reason],['not_proved','lid_pair_unverified']);
- // A pending (unsettled) observation is evidence of nothing yet.
- const pending=await verified({attributed:false});
- const pendObs=await obs('lb-AAA1','rating',4,'2026-12-01T10:00:00.000Z','letterboxd_export',{sourceRef:'pend'});
- await recordSourceObservation(pending.env,{sourceKey:'letterboxd:AAA1',kind:'rating',observation:pendObs,claim:{scheme:'letterboxd',value:'AAA1'},now:tick});
- assert.deepEqual([(await planOf(pending,'AAA1','5')).verdict,(await planOf(pending,'AAA1','5')).reason],['not_proved','lid_pair_unverified']);
- // Settling that same observation attributed to the owner is the admission outcome that verifies the pair: pass.
- await settleSourceObservation(pending.env,{sourceKey:'letterboxd:AAA1',kind:'rating',observationId:pendObs.observationId,status:'attributed',filmId:F});
- assert.deepEqual([(await planOf(pending,'AAA1','5')).verdict,(await planOf(pending,'AAA1','5')).reason],['pass','proved']);
- // An open conflict observation naming the lid refuses the pair even beside attributed evidence (conflict is never guessed away).
- const conflicted=await verified();
- const confObs=await obs('lb-AAA1','rating',2,'2026-12-01T10:00:00.000Z','letterboxd_export',{sourceRef:'conf'});
- await recordSourceObservation(conflicted.env,{sourceKey:'letterboxd:AAA1',kind:'rating',observation:confObs,claim:{scheme:'letterboxd',value:'AAA1'},now:tick});
- await settleSourceObservation(conflicted.env,{sourceKey:'letterboxd:AAA1',kind:'rating',observationId:confObs.observationId,status:'conflict',reason:'two values for one source record'});
- assert.deepEqual([(await planOf(conflicted,'AAA1','5')).verdict,(await planOf(conflicted,'AAA1','5')).reason],['conflict','lid_pair_conflict']);
+ // A Personal attributed observation (data ownership settled through the real I1 writers) is NOT pair proof: the attributeLid-only fixture still
+ // cannot prove a claim — neither to the owner nor to another Film. Attribution is history, never authorization.
+ await attributeLid(inferred.env,{lid:'AAA1',film:F,sourceRef:'attr-owner'});
+ assert.deepEqual([(await planOf(inferred,'AAA1','5')).verdict,(await planOf(inferred,'AAA1','5')).reason],['not_proved','lid_pair_unverified'],'attributed ownership alone cannot prove the pair');
+ const otherAttributed=await verified({proof:false});
+ await attributeLid(otherAttributed.env,{lid:'AAA1',film:G,sourceRef:'attr-other'});
+ assert.deepEqual([(await planOf(otherAttributed,'AAA1','5')).verdict,(await planOf(otherAttributed,'AAA1','5')).reason],['not_proved','lid_pair_unverified']);
+ // The real pair proof (an eligible in-force page_check assert in the ledger) passes — with or without any Personal attribution beside it.
+ pairProof(inferred.file,{film:F,lid:'AAA1',tmdb:'5'});
+ assert.deepEqual([(await planOf(inferred,'AAA1','5')).verdict,(await planOf(inferred,'AAA1','5')).reason],['pass','proved']);
+ // A scoped page_check refutation withdraws that proof in the same reduction: no eligible proof stands, so the planner refuses fail-closed.
+ const withdrawn=await verified();
+ ledgerRow(withdrawn.file,{key:sha('withdraw-proof'),polarity:'refutes',root:sha('other-root'),scope:pairProofKey('AAA1','5'),film:F});
+ assert.deepEqual([(await planOf(withdrawn,'AAA1','5')).verdict,(await planOf(withdrawn,'AAA1','5')).reason],['not_proved','lid_pair_unverified']);
+ // An unscoped page_check refutation is a live contradiction: the ledger veto answers `conflict`, carried verbatim.
+ const refuted=await verified();
+ ledgerRow(refuted.file,{key:sha('refute-proof'),polarity:'refutes',root:sha('contra-root'),film:F});
+ assert.deepEqual([(await planOf(refuted,'AAA1','5')).verdict,(await planOf(refuted,'AAA1','5')).reason],['conflict','identity_evidence_refuted']);
+ // A restricts row with no eligible lift is the ledger's typed not_proved, carried verbatim.
+ const restricted=await verified({proof:false});
+ ledgerRow(restricted.file,{key:sha('restricts-proof'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('archive')});
+ assert.deepEqual([(await planOf(restricted,'AAA1','5')).verdict,(await planOf(restricted,'AAA1','5')).reason],['not_proved','identity_evidence_restricted']);
 }
 
 // ---- C  the preserved Film-side proof (the live reasons, verbatim) ----
@@ -180,7 +202,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
   await rejects(planRelationalLetterboxdClaim(bare.env,{lid:'AAA1',tmdb:'5'}),'stage_not_open','schema_absent');}
  // The Film/Person gate (P1.1): held throws typed for a would-be `proved` AND for `already` — a no-write pass cannot bypass the authority.
  {const w=await verified();sql(w.file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");await rejects(planOf(w,'AAA1','5'),'film_person_not_open');}
- {const w=await verified({attributed:false});sql(w.file,claimSql(F,'letterboxd','AAA1')+"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");await rejects(planOf(w,'AAA1','5'),'film_person_not_open');}
+ {const w=await verified({proof:false});sql(w.file,claimSql(F,'letterboxd','AAA1')+"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");await rejects(planOf(w,'AAA1','5'),'film_person_not_open');}
  // The Film marker moving between the gate read and the return recheck refuses the whole proof (injected at the second marker read).
  {const w=await verified();
   let markerReads=0;
@@ -196,7 +218,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
   assert.equal(proved.guards.length,9,'nine conditions: one combined predicate plus the live planner\'s eight');
   for(const guard of proved.guards)assert.equal(await guardHolds(w,guard),true);
   const combined=proved.guards[0];
-  assert.ok(combined.sql.includes('personal_stage')&&combined.sql.includes('personal_lineage')&&combined.sql.includes('personal_source_observation'));
+  assert.ok(combined.sql.includes('personal_stage')&&combined.sql.includes('personal_lineage')&&combined.sql.includes('film_identity_evidence'));
   sql(w.file,"UPDATE personal_lineage SET film_id='film:b' WHERE legacy_key='lb-AAA1'");
   assert.equal(await guardHolds(w,combined),false,'a moved lineage row refuses the whole combined predicate');
  }
@@ -209,9 +231,9 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  {
   const w=await verified();
   const proved=await planOf(w,'AAA1','5');
-  // The evidence being settled away (here: excluded by direct fixture SQL, as a later owner disposition would) refuses the batch.
-  sql(w.file,"UPDATE personal_source_observation SET status='excluded',reason='owner excluded it',film_id=NULL WHERE status='attributed'");
-  assert.equal(await guardHolds(w,proved.guards[0]),false,'withdrawn attributed evidence refuses the batch');
+  // A scoped refutation landing after planning withdraws the proof inside the same reduction the guard asserts: the batch refuses whole.
+  ledgerRow(w.file,{key:sha('withdraw-after-plan'),polarity:'refutes',root:sha('late-root'),scope:pairProofKey('AAA1','5'),film:F});
+  assert.equal(await guardHolds(w,proved.guards[0]),false,'a withdrawn/refuted pair proof refuses the batch');
  }
  {
   const w=await verified();
@@ -229,11 +251,12 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  const seen=[];
  const env={DB:d1Standin(w.file,{onQuery:text=>{seen.push(text);}})};
  await planRelationalLetterboxdClaim(env,{lid:'AAA1',tmdb:'5'});
- const reads=[...new Set(seen.filter(text=>/personal_lineage|personal_stage|personal_source_observation|film_external_id|tmdb_retirement|film_redirect/.test(text)))];
+ const reads=[...new Set(seen.filter(text=>/personal_lineage|personal_stage|film_identity_evidence|film_external_id|tmdb_retirement|film_redirect/.test(text)))];
  assert.ok(reads.length>=4,'the planner reads lineage, stage and claims: '+reads.join(' | '));
  for(const text of reads){
   const steps=plan(w.file,text);
-  const scans=steps.filter(line=>/^SCAN /.test(line)&&!/json_each|CO-ROUTINE|subquery/i.test(line)&&!(/tmdb_retirement_decision/.test(text)&&line==='SCAN s'));
+  // No base-table scan: the ledger reduction's own CTE steps (settled/walk/grow over its derived sets) are not table scans.
+  const scans=steps.filter(line=>/^SCAN (personal_|film_identity_evidence|film_external_id|film_redirect|tmdb_retirement_decision)/.test(line));
   assert.deepEqual(scans,[],'no table scan in: '+text.slice(0,80)+' -> '+steps.join(' | '));
  }
  assert.ok(!seen.some(text=>/ratings_view|ratings_document/.test(text)),'the planner never reads the legacy projection or documents');

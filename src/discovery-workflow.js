@@ -468,7 +468,7 @@ function meteredEnv(env,meter){
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
 const WORKFLOW_FAILURE_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
 const WORKFLOW_FAILURE_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','TimeoutError','AbortError','BudgetExhaustedError','D1Error','DOMException']);
-const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['limit_exceeded',/too many|subrequest|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
+const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
 function workflowFailureClass(error){
  let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
  if(WORKFLOW_FAILURE_CODES.has(text))return 'code';
@@ -481,7 +481,7 @@ function workflowFailureCode(error){let code='';try{code=error&&typeof error==='
 // when the failure is positively recognised as transient infrastructure: the `discovery_unavailable` code, or a transient
 // class of the error or of its cause. Hard authority and fence codes, an unclassified or empty error and a non-error are
 // never recovered here; they end the instance as before and the hourly reconcile decides.
-const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','overloaded','d1_reset']);
+const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','subrequest_limit','statement_limit','overloaded','d1_reset']);
 const WORKFLOW_HARD_CODES=new Set(['discovery_fence','discovery_incomplete','discovery_not_authoritative','discovery_conflict','discovery_lease','discovery_bounded']);
 function workflowStepRecoverable(error,hint){
  const probe=value=>{
@@ -500,7 +500,15 @@ function workflowStepRecoverable(error,hint){
 }
 // One secret-free record of why a step failed. The platform keeps only the wrapper message of the last attempt.
 function logWorkflowFailure(step,error,meter,total){
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),statements:meter?.statements??null,batches:meter?.batches??null,instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ // AIR-880: the chunk phase name (inPhase `failedAt`, the existing DIAGNOSTIC_FAILED_AT vocabulary) is the
+ // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
+ // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
+ // of its own, so the cause's phase is read when the top error has none.
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+}
+function workflowFailurePhase(error){
+ const pick=value=>typeof value==='string'&&typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(value)?value:'';
+ try{return pick(error?.failedAt)||pick(error?.cause?.failedAt);}catch{return '';}
 }
 // AIR-524 (ADR 0164). The Worker version this code runs as, from the version metadata binding; null when the binding is absent. Inside a Workflow
 // instance it is the version that instance runs on, which is what a controlled rollover compares with the deployed version.
@@ -741,7 +749,7 @@ async function runWorkflowChunk(env,meter,options={}){
   try{after=await readContinuation(env);}catch{}
   // An unsaved checkpoint stays `running` or keeps the etag we read. Another writer's commit is not this step's progress.
   const saved=!!(after&&after.etag!==before.etag&&after.record?.hopId&&after.record.hopId!==before.record?.hopId&&after.record.stage!=='running');
-  return {threw:true,progress:saved,usefulProgress:false,busy:false,error:diagnosticErrorCode(e),saved};
+  return {threw:true,progress:saved,usefulProgress:false,busy:false,error:diagnosticErrorCode(e),phase:workflowFailurePhase(e),saved};
  }
 }
 async function workflowInstanceStatus(binding,id){
@@ -894,6 +902,30 @@ async function watchlistWakeResult(env,programmeRunId,record,{required=false,now
  }
  return null;
 }
+// AIR-880 / ADR 0250: a held interrupted recovery is re-read against the CURRENT proof gate,
+// at most once per reconcile pass that reaches it (the two-minute fast tick when its plan is stopped, and
+// the hourly ensure). Attempts, checkpoint identity and the first backoff delay are preserved; only an
+// eligible verdict clears the hold, into the ordinary armed recovery due one first-backoff from now. A
+// refusal writes nothing and starts no successor: the hold stays exactly as stored, so a still-refused
+// series costs only the read-only facts evaluation, never an instance. Returns null (no clear), an
+// outcome object (a soft window refusal or a lost CAS), or {cleared:true, dueAt}.
+async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
+ if(current?.phase!=='stopped'||current?.reason!=='interrupted'||!current?.recovery?.hold||current?.recovery?.quarantined)return null;
+ const continuation=(await readContinuation(env)).record;
+ if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted')||!sameCheckpoint(current.recovery,continuation))return null;
+ let verdict;
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ if(verdict?.permit!=='eligible')return null;
+ const dueAt=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
+ const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt,quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
+ const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:dueAt,updatedAt:new Date().toISOString()};
+ const written=await writeWorkflowStateSoft(env,next,state.etag);
+ if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ return {cleared:true,dueAt};
+}
 async function ensureDiscoveryWorkflow(env){
  try{
   const admitted=await discoveryWorkflowAdmission(env);
@@ -917,7 +949,7 @@ async function ensureDiscoveryWorkflow(env){
   if(same&&current?.phase==='stopped'){
    const gate=workflowRecoveryGate(current,Date.now());
    if(gate.action==='exhausted')return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
-   if(gate.action==='stopped'){const wake=await watchlistWakeResult(env,programmeRunId,current);if(wake)return wake;return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+   if(gate.action==='stopped'){const wake=await watchlistWakeResult(env,programmeRunId,current);if(wake)return wake;const cleared=await clearHeldInterruptedRecovery(env,current,state,programmeRunId);if(cleared?.cleared)return ensureDiscoveryWorkflow(env);if(cleared)return cleared;return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
    if(gate.action==='waiting')return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:gate.dueAt};
    if(gate.action==='arm'){
     const failure=workflowFailure(current.recovery,current.reason||'stopped',Date.now());
@@ -1066,8 +1098,17 @@ async function reconcileDiscoveryRecovery(env,options={}){
      delegate=plan.action==='delegate';
      if(plan.action==='noop'){
       let wake=null;
-      if(plan.reason==='stopped'){try{wake=await watchlistWakeResult(env,record.programmeRunId,record,{now});}catch{wake=null;}}
-      outcome=wake?{...wake,fast:true}:{started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
+      if(plan.reason==='stopped'){
+       // AIR-880 / ADR 0250: a held interrupted record is re-read here, on the existing
+       // two-minute tick, not only hourly. The evaluation is read-only when refused (no write, no
+       // attempt spent, no instance); an eligible verdict clears the hold into the ordinary armed
+       // recovery (first backoff preserved) and hands this same pass to the existing reconcile.
+       const cleared=await clearHeldInterruptedRecovery(env,record,state,record.programmeRunId);
+       if(cleared?.cleared){delegate=true;plan={kind:'recovery',dueAt:cleared.dueAt,reason:'recovery_due'};}
+       else if(cleared){outcome={...cleared,fast:true};}
+       else{try{wake=await watchlistWakeResult(env,record.programmeRunId,record,{now});}catch{wake=null;}}
+      }
+      if(!delegate&&!outcome)outcome=wake?{...wake,fast:true}:{started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
       if(status==='complete'||status==='errored'||status==='terminated'||status==='absent')delegate=true;

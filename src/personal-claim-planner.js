@@ -8,14 +8,15 @@
 //     never from the `ratings_view` projection and never from the documents link index, and
 //   * the Film side is read from the verified Film claims (`film_external_id`, trusted and non-conflicting), exactly as the live planner reads it.
 // Lineage alone is NOT pair evidence (ADR 0246 decision 2 calls it a historical reference; ADR 0241 decision 4 preserves already-written inferred
-// links/marks AS lineage and forbids their use as claim proof). The accepted reconciliation invariant therefore has two halves, both required:
-// lineage + the verified TMDB claim establish WHICH Film the pair names, and an attributed source observation for the claimed lid (the Stage A
-// evidence table: an observation recorded unattributed and settled `attributed` to that Film by an admission/baseline outcome — the same
-// attribution AIR-838's baseline accounting produces) establishes that the LID/TMDB pair itself was verified. A historical inferred pair has the
-// lineage and the TMDB claim but no attributed lid evidence, so it fails closed (`lid_pair_unverified`; an open conflict observation naming the lid
-// is `lid_pair_conflict`) and never becomes a trusted claim; its lineage and its facts stay preserved history. An already-trusted lid claim on the
-// Film is its own evidence (`already`, as in the live planner). There is no resolver: nothing here derives a Film from an alias spelling or a
-// title, and no upstream call is made.
+// links/marks AS lineage and forbids their use as claim proof), and neither is a Personal attribution status: settling a source observation changes
+// DATA OWNERSHIP inside Personal, it creates no Film-domain identity evidence. The accepted reconciliation invariant therefore has two halves, both
+// required: lineage + the verified TMDB claim establish WHICH Film the pair names, and the Film-domain pair proof — read through the ONE existing
+// ledger reduction (`readClaimLedgerDecision`: an eligible in-force positive proof of `same_work(lid, tmdb)` with no veto) — establishes that the
+// pair itself was verified. A historical inferred pair has the lineage and the TMDB claim but no eligible pair proof, so it fails closed
+// (`lid_pair_unverified`; a ledger veto keeps its own typed verdict: refuted is `conflict`, restricted/unresolved is `not_proved`) and never becomes
+// a trusted claim; its lineage and its facts stay preserved history, and its Personal attribution stays history too — it is not an additional proof
+// requirement when the pair is positively verified in the ledger. An already-trusted lid claim on the Film is its own evidence (`already`, as in
+// the live planner). There is no resolver: nothing here derives a Film from an alias spelling or a title, and no upstream call is made.
 // Nothing in the Worker imports this module (the acceptance tests prove the bundle holds none of it), it writes nothing. This is the exit ADR 0246
 // decision 6.3 names for the claim planner; the marker routing that would one day call it instead of the live planner is I2's, and the writer it
 // would feed exists only after Stage A — no activation here. The compat generation bump of decision 6.3 is NOT pinned by this planner: that is
@@ -23,16 +24,19 @@
 //
 // The returned guards fit the REAL writer: `canonical-mutations.js` `guardsOf` refuses more than 12 conditions in one claim batch, and the
 // backfill contributes three caller pins (Film/Person generation, ratings generation, publication) on top of the planner's. This planner therefore
-// returns NINE guards: the stage assertion, both lineage rows, the attributed lid evidence and the absence of a lid conflict observation travel as
-// ONE combined predicate (the batch asserts it atomically inside the same fence), and the remaining eight are the live planner's Film-side
-// conditions. Nine plus the backfill's three is exactly the cap, with no check dropped and no cap raised.
+// returns NINE guards: the stage assertion, both lineage rows, the eligible pair proof and the absence of a ledger veto travel as ONE combined
+// predicate (the batch asserts it atomically inside the same fence), and the remaining eight are the live planner's Film-side conditions. Nine
+// plus the backfill's three is exactly the cap, with no check dropped and no cap raised. The pair proof inside the combined predicate is composed
+// from the ledger module's own guard builders, so the reduction SQL is written once, there.
 //
 // Contract: docs/reference/domain/film-person.md (trusted Letterboxd claim), docs/reference/integrations/letterboxd-user-facts.md (relational
 // Personal facts). The verdict vocabulary (`pass`/`conflict`/`not_proved`) and every Film-side reason are the live planner's, preserved verbatim
 // so a caller can swap planners behind the marker without reclassification; the new typed reasons are `lineage_absent`, `lineage_conflict`,
-// `lineage_claim_mismatch`, `lid_pair_unverified`, `lid_pair_conflict`.
+// `lineage_claim_mismatch`, `lid_pair_unverified` (no eligible pair proof — ledger absent, withdrawn or never verified), plus the ledger veto's
+// own reasons carried verbatim (`identity_evidence_refuted`, `identity_evidence_restricted`, `identity_evidence_unresolved`).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {PersonalFactsError,STAGE_OPEN_SQL,markerState} from './personal-facts.js';
+import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
 
 export const RELATIONAL_CLAIM_VERDICTS=Object.freeze(['pass','conflict','not_proved']);
 // The most conditions one fenced claim batch may carry (`canonical-mutations.js` guardsOf). The planner's own count plus the backfill caller's
@@ -66,9 +70,9 @@ async function stageMarker(db){
 // Read-only. Mirrors the live planner's result shape, with `stageGeneration` (the Personal Stage A generation the proof was read at) beside the
 // live `generation` (the Film/Person marker generation a pass carries), and `guards` in the same `{sql, params}` boolean-condition shape the live
 // planner returns: the conditions a future fenced claim batch asserts inside itself. The guards pin the stage marker, both lineage rows, the
-// attributed lid evidence and every Film-side fact the proof read — and deliberately NONE of `ratings_domain_authority`/`ratings_view`: a
-// concurrent legacy write moving the compat generation does not refuse this planner, while a moved lineage row, a settled-back observation, a
-// moved claim or a moved stage marker refuses the batch whole.
+// eligible pair proof with no ledger veto and every Film-side fact the proof read — and deliberately NONE of `ratings_domain_authority`/
+// `ratings_view`: a concurrent legacy write moving the compat generation does not refuse this planner, while a moved lineage row, a withdrawn or
+// refuted pair proof, a moved claim or a moved stage marker refuses the batch whole.
 // Typed infrastructure failures THROW (a held Film/Person authority, a closed or absent stage, a read error) and are never a verdict — the live
 // planner's rule, kept for BOTH gates.
 export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
@@ -125,15 +129,18 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
   if(lids.some(value=>value!==l))return await done(out('conflict','film_has_other_lid',{...base,filmId:owner}));
   // An existing trusted lid claim on this Film is the verified evidence itself (`already`, no write — and still behind both gates above).
   if(lids.length)return await done(out('pass','already',{...base,generation:gate.generation,filmId:owner,already:true}));
-  // 4. Verified-pair evidence (the P1.2 invariant): an attributed source observation names this lid FOR this Film, and no open conflict observation
-  // names the lid. Indexed on both sides: the attributed lookup rides `personal_source_observation_film`, the conflict lookup the open partial index.
-  const attributed=await many(db,"SELECT 1 AS hit FROM personal_source_observation WHERE film_id=? AND claimed_scheme='letterboxd' AND claimed_value=? AND status='attributed' LIMIT 1",[owner,l]);
-  const conflicted=await many(db,"SELECT 1 AS hit FROM personal_source_observation INDEXED BY personal_source_observation_open WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status IN ('pending','conflict') AND status='conflict' LIMIT 1",[l]);
-  if(conflicted.length)return await done(out('conflict','lid_pair_conflict',{...base,filmId:owner}));
-  if(!attributed.length)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
+  // 4. Verified-pair evidence (the P1.2 invariant, re-review residual): the Film-domain ledger reduction for this exact pair — ONE statement
+  // returning the veto and the eligible proof together, so no append between two reads can split the verdict. A veto keeps its typed verdict
+  // (refuted is a conflict; restricted/unresolved is not proved); no eligible in-force proof (absent, withdrawn or never verified) fails closed.
+  // Personal attribution is deliberately NOT consulted here: it is data ownership, not pair proof, and is neither required nor sufficient.
+  const decision=await readClaimLedgerDecision(db,{lid:l,tmdb:t});
+  if(decision.veto)return await done(out(decision.veto.verdict,decision.veto.reason,{...base,filmId:owner}));
+  if(!decision.eligible)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
+  const standing=claimLedgerEligibleProofGuard(l,t);
+  const vetoGuard=claimLedgerGuard(l,t);
   const guards=[
-   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_source_observation WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status='attributed' AND film_id=?) AND NOT EXISTS (SELECT 1 FROM personal_source_observation INDEXED BY personal_source_observation_open WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status IN ('pending','conflict') AND status='conflict')",
-    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,l,owner,l]},
+   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND "+standing.sql+" AND "+vetoGuard.sql,
+    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,...standing.params,...vetoGuard.params]},
    {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},
