@@ -1,5 +1,5 @@
 // AIR-374 P6 (offline), ADR 0117. Data only, DORMANT: nothing in the Worker imports this module (it is not bundled). It holds what the differential natural-path
-// harness (tests/canonical-differential.mjs) classifies, and the coverage that handoffReadiness (the producers module) may count as proven.
+// harness classifies, and the coverage that handoffReadiness (the producers module) may count as proven.
 // - EXTRA_EXCEPTIONS: named differences between the projector path and the canonical writers that the writers' own list (P6_DIFFERENTIAL_EXCEPTIONS of the Film
 //   writers module) does not carry. A difference that is in neither list fails the harness; a difference is never reported as parity.
 // - DIFFERENTIAL_COVERAGE: for each former producer GAP, the harness scenarios that compare it. The harness asserts that every scenario named here really ran and
