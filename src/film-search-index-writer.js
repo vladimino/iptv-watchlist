@@ -20,7 +20,7 @@
 // position on them: it plans and MEASURES the index statements only. Each wiring slice must justify the COMPLETE fenced transaction budget (writer statements plus index
 // statements) from the real workload shape and the provider limits above, keep every supported edit, and write the index in the writer's own fenced batch, never separately.
 import {many,one} from './film-person-authority.js';
-import {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
+import {buildFilmSearchRows,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
 import {FILM_TITLE_POLICY} from './film-title-policy.js';
 
 // The title policy the index is derived under: the ONE shared descriptor (src/film-title-policy.js), the same object the projection receipts and the localization sources use.
@@ -86,6 +86,8 @@ export function nameInputsAfter(stored,pending={}){
 
 // PURE. The replacement of one Film's index unit from its authoritative name inputs: {rows, statements}. `displayTitle` is the authoritative title or null (title missing, or an owner
 // conflict: the conflicting owner values are never indexed as a title and no lower tier replaces them, so the owner-sourced name is absent while the other names stay).
+// AIR-808 S3.6: the replacement of the units of SEVERAL Films packed into a few statements (the owner write path); `unitRows` are the `rows` of `planFilmIndexUnit`.
+export function planFilmIndexUnitsPacked(unitRows){return planFilmSearchReplaceMany(unitRows);}
 export function planFilmIndexUnit({filmId,displayTitle=null,originalTitle=null,aliases=[]}){
  const rows=buildFilmSearchRows({filmId,displayTitle,originalTitle,aliases});
  return {rows,statements:planFilmSearchReplace(rows)};

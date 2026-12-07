@@ -675,6 +675,9 @@ export const FILES={
  "availability-source-refs.mjs": {
   "suite": "core"
  },
+ "availability-source-refs-apply-candidate.mjs": {
+  "suite": "core"
+ },
  "availability-binding.mjs": {
   "suite": "core"
  },
@@ -1434,6 +1437,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-admission-writers.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-owner-writer.mjs": {
   "suite": "core"
  },
  "film-search-index-offline-mode.mjs": {
