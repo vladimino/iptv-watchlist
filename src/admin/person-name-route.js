@@ -123,6 +123,9 @@ async function adminPersonNameRoute(request,env,url){
 
 // The owner-decision variant of the name-review command. Refusals are typed by the registration check or the writers; a held owner-review write is a 503, anything else the owner can fix is a 400.
 async function adminOwnerDecision(env,personId,command){
+ // Dormant while the Person Enrichment scope is absent or off (the same predicate as the drain): nothing is registered or applied, and the existing manual name-review path above is unchanged.
+ try{if(!await PersonEnrichmentLane.scopeOn(env))return json({error:'scope_off',reason:'scope_off'},409);}
+ catch(error){return json({error:String(error?.code||'owner_decision_unavailable')},503);}
  let registered;
  try{registered=await CanonicalPersonOwnerEditor.registerOwnerDecision(env,{sourceKey:personId,decision:command.ownerDecision});}
  catch(error){const code=String(error?.code||'owner_decision_refused');return json({error:code},/unavailable|writes_held/.test(code)?503:400);}

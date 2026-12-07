@@ -340,6 +340,8 @@ assert.ok(bruceRestored.body.nameReview.options.some(option=>option.value==='Ğ‘Ñ
 // AIR-756 (review P1.4): the SAME authenticated owner command carries a canonical-Person owner decision. The Origin and action-header checks are the existing ones; registration and the receipted owner command are the editor's.
 {
  const calls=[];
+ let scopeState={activated:1,enabled:1};let scopeFails=false;
+ context.PersonEnrichmentLane={scopeOn:async()=>{if(scopeFails)throw Object.assign(new Error('x'),{code:'film_person_unavailable'});return scopeState.activated===1&&scopeState.enabled===1?scopeState:null;}};
  vm.runInContext('globalThis.CanonicalPersonOwnerEditor=undefined',context);
  context.CanonicalPersonOwnerEditor={
   registerOwnerDecision:async(env,args)=>{calls.push(['register',args.sourceKey,args.decision.id]);if(args.decision.id==='stale')throw Object.assign(new Error('x'),{code:'person_owner_decision_stale'});if(args.decision.id==='held')throw Object.assign(new Error('x'),{code:'person_owner_registration_writes_held'});return {registered:true,already:false,decision:args.decision};},
@@ -355,6 +357,17 @@ assert.ok(bruceRestored.body.nameReview.options.some(option=>option.value==='Ğ‘Ñ
  assert.deepEqual(calls.slice(-2),[['register','person:actor/mira-sol','d-2'],['apply','d-2']]);
  assert.equal((await decide({id:'stale',action:'reject'})).status,400);
  assert.equal((await decide({id:'held',action:'reject'})).status,503);
+ // Dormant boundary: scope absent/off -> the existing off outcome, zero registration and zero application; the manual review path is untouched (covered above).
+ for(const off of [null,{activated:0,enabled:0},{activated:1,enabled:0},{activated:0,enabled:1}]){
+  scopeState=off||{activated:0,enabled:0};
+  const before=calls.length;
+  const refused=await decide({id:'off-1',action:'reject'},{apply:true});
+  assert.equal(refused.status,409,JSON.stringify(off));assert.equal(refused.body.error,'scope_off');
+  assert.equal(calls.length,before,'scope off: nothing is registered or applied');
+ }
+ scopeFails=true;assert.equal((await decide({id:'off-2',action:'reject'})).status,503);assert.equal(calls.some(item=>item[2]==='off-2'),false);scopeFails=false;
+ scopeState={activated:1,enabled:1};
+ assert.equal((await decide({id:'on-1',action:'reject'})).status,200,'scope on: the variant works');
  const noAction=await call('/api/admin/people/'+encodeURIComponent('person:actor/mira-sol')+'/name-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({personId:'person:actor/mira-sol',ownerDecision:{id:'d-3'}})});
  assert.equal(noAction.status,403,'the existing action header gate applies to the variant too');
  assert.equal(calls.some(item=>item[2]==='d-3'),false);
