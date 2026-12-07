@@ -410,7 +410,7 @@ The existing `1-59/2 * * * *` firing (the Discovery-only cron of [ADR 0174](../a
 flowchart TD
     tick["Cron 1-59/2: one firing"] --> disc["reconcileDiscoveryRecovery<br/>(unchanged)"]
     tick --> fast["reconcileProducerRecovery<br/>independent promise, own catch"]
-    fast --> gate{"Hold, binding,<br/>Film/Person marker open,<br/>published (P, g), chain by key"}
+    fast --> gate{"Real clock; hold, binding,<br/>Film/Person marker open,<br/>published (P, g), chain by key"}
     gate -->|"any unreadable or closed"| idle["typed non-decision, no write"]
     gate -->|"readable"| ledger{"Ledger schema<br/>proven new?"}
     ledger -->|"no"| idle
@@ -418,9 +418,9 @@ flowchart TD
     due --> rule{"Eligibility rules 1 to 11"}
     rule -->|"stopped transient or receipt, due"| rec["recoverChain: revision CAS"]
     rule -->|"pending or active, lease expired, due"| take["takeoverChain: revision CAS"]
-    rule -->|"pending, lease valid, age at least one tick"| ens["ensure-successor:<br/>revalidate, then create the<br/>deterministic instance id"]
+    rule -->|"pending, lease valid, age at least one tick"| ens["ensure-successor:<br/>revalidate P/g, schema, epoch, id,<br/>no claim, valid lease, then create"]
     rule -->|"live owner, in flight, not due,<br/>authority or fail-closed classes"| idle
-    rec --> create["create deterministic instance"]
+    rec --> create["create deterministic instance,<br/>revalidated before a retry;<br/>an observed claim is no create"]
     take --> create
     hourly["Hourly reconcileProducerChain<br/>same due function, same CAS"] --> due
 ```

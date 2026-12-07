@@ -413,6 +413,12 @@ export const FILES={
  "canonical-producer-fast-path.mjs": {
   "suite": "core"
  },
+ "canonical-producer-plan-discontinuity.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-combined-tick.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-stage3-matrix.mjs": {
   "suite": "core"
  },

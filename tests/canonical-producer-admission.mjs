@@ -124,6 +124,9 @@ const run=(over={})=>({pass_no:1,n_applied:60,n_noop:30,n_kept:10,n_failed:0,...
  assert.deepEqual(A({idleCode:'producer_timeout',ambiguous:true}),{admit:false,code:'producer_timeout'});
  assert.deepEqual(A({consumed:0,receiptAcks:0,idleCode:'producer_no_progress'}),{admit:false,code:'producer_no_progress'});
  assert.deepEqual(A({consumed:-5}),{admit:false,code:'producer_budget_infeasible'},'a negative or unknown count is not consumption');
+ assert.deepEqual(A({consumed:9,planUnknown:true}),{admit:false,code:'producer_no_progress'},'an unknown plan is not a proven within-plan handoff');
+ assert.deepEqual(A({planUnknown:true}),{admit:false,code:'producer_no_progress'},'an unknown plan is not a proven infeasible budget either (transient, never fail_closed)');
+ assert.deepEqual(A({receiptAcks:2,planUnknown:true,idleCode:'producer_timeout'}),{admit:false,code:'producer_no_progress'});
  assert.equal(Fence.recoveryClassOf('producer_no_progress'),'transient','ADR 3.4: producer_no_progress is class transient');
  assert.equal(Fence.recoveryClassOf('producer_budget_infeasible'),'fail_closed','a genuine infeasible stays fail_closed');
 }

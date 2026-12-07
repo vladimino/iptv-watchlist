@@ -96,7 +96,7 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
  const before=dumpChain(w.file);
  const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(60),hold:false}));
- assert.deepEqual([out.action,out.reason],['noop','ledger_not_new']);
+ assert.deepEqual([out.action,out.reason],['noop','progress_schema_absent']);
  assert.equal(dumpChain(w.file),before);
 }
 {
@@ -159,10 +159,80 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  assert.deepEqual(ok.map(r=>r.status),['fulfilled','fulfilled'],'independent promises, each with its own catch');
  console.log=console.log;
 }
-// wiring: the fast cron firing starts the Producer path as an independent promise with its own catch
+{
+ // unparsable lease: no decision (never an ensure on the age alone); malformed schema probe and unreadable reads are typed, distinct non-decisions
+ const w=world(NEW);await launchAndClaim(w);
+ const lease=Date.parse(chainRow(w.file).lease_expires_at);
+ assert.equal(fastProducerRule({owner_state:'pending',owner_epoch:2,lease_expires_at:'not-a-time',updated_at:AT},lease+1e9,{notBefore:0}).reason,'lease_unreadable');
+ assert.equal(fastProducerRule({owner_state:'active',owner_epoch:2,lease_expires_at:null,updated_at:AT},lease+1e9,{notBefore:0}).action,'noop');
+ const bad={...w.env,DB:d1Standin(w.file,{onQuery:async t=>{if(/FROM canonical_producer_chain/i.test(t)&&globalThis.__unreadable)throw new Error('d1 down');}})};
+ globalThis.__unreadable=true;
+ const unreadable=await quiet(()=>reconcileProducerRecovery(bad,{now:lease+1e7,hold:false}));
+ globalThis.__unreadable=false;
+ assert.equal(unreadable.ran,false,'an unreadable chain is a typed failure, not absence: '+JSON.stringify(unreadable));
+ sqlite(w.file,"UPDATE canonical_producer_chain SET revision=revision+1");
+}
+{
+ // the REAL execution clock: a delayed firing reads the clock at its decision; the due boundary is inclusive (now == notBefore recovers, one millisecond earlier waits)
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ const stopped=(await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
+ const run=await Chain.readChainRun(w.env,stopped);
+ const nb=Fence.producerNotBefore(stopped,run).notBefore;
+ created.length=0;
+ const early=await quiet(()=>reconcileProducerRecovery(w.env,{clock:()=>nb-1,hold:false}));
+ assert.equal(early.action,'noop','one millisecond before the due time waits');assert.equal(created.length,0);
+ const exact=await quiet(()=>reconcileProducerRecovery(w.env,{clock:()=>nb,hold:false}));
+ assert.deepEqual([exact.action,exact.result],['recover','pending'],'the due boundary is inclusive: '+JSON.stringify(exact));
+}
+{
+ // a REAL mutation between the CAS and the create: the first create is lost (nothing created), the successor then CLAIMS (a live owner took it); the retry is revalidated and observes the claim: no second create
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const calls=[];
+ const env={...w.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);sqlite(w.file,"UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='cccccccc-dddd',revision=revision+1");throw new Error('Network connection lost.');}}};
+ const out=await quiet(()=>reconcileProducerRecovery(env,{now:tick(3),hold:false}));
+ assert.equal(out.result,'pending');
+ assert.equal(calls.length,1,'after the uncertain answer the revalidation observes the claim: no stale retry: '+JSON.stringify(out));
+ assert.equal(out.created,'claimed');
+}
+{
+ // a published change between the CAS and the retry stops the retry; the pending row stays for the lease and the hourly takeover
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const calls=[];
+ const env={...w.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);sqlite(w.file,"UPDATE published_epg_authority SET generation=generation+1");throw new Error('Network connection lost.');}}};
+ const out=await quiet(()=>reconcileProducerRecovery(env,{now:tick(3),hold:false}));
+ assert.equal(calls.length,1);assert.equal(out.created,'published_changed');
+}
+{
+ // ensure-successor: lease validity and generation are part of the check; a pending row whose lease elapsed is not ensured (that is rule 5/6, the takeover)
+ const w=world(NEW);await launchAndClaim(w);
+ const lease=Date.parse(chainRow(w.file).lease_expires_at);
+ await quiet(()=>reconcileProducerRecovery(w.env,{now:lease+Fence.CHAIN_BOUNDARY_MARGIN_MS+60000,hold:false}));
+ const row=chainRow(w.file);created.length=0;
+ const calls=[];
+ const env={...w.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);sqlite(w.file,"UPDATE canonical_producer_chain SET lease_expires_at='2020-01-01T00:00:00.000Z',revision=revision+1");throw new Error('Network connection lost.');}}};
+ const out=await quiet(()=>reconcileProducerRecovery(env,{now:Date.parse(row.updated_at)+PRODUCER_FAST_TICK_MS,hold:false}));
+ assert.equal(out.action,'ensure');assert.equal(calls.length,1,'the retry after an uncertain answer revalidates the lease: '+JSON.stringify(out));assert.equal(out.result,'lease_expired');
+}
+{
+ // overlapping fast and hourly reconcile on the same due row: exactly one fenced writer, the loser creates nothing
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ created.length=0;
+ const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+ const results=await quiet(()=>Promise.all([reconcileProducerRecovery(w.env,{now:tick(180),hold:false}),reconcileProducerChain(w.env,{now:tick(180),hold:false})]));
+ assert.equal(Number(chainRow(w.file).owner_epoch),2,'one epoch was created, never two: '+JSON.stringify(results));
+ assert.equal(new Set(created).size,created.length>0?1:0,'one deterministic id');
+}
+// wiring: the fast cron firing starts the Producer path as an independent promise with its own catch, on the real clock
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
- assert.match(worker,/reconcileDiscoveryRecovery\(env,\{now:at\}\)[\s\S]*?\.catch\(\(\)=>\{\}\)\);\n\/\/ AIR-772[^\n]*\nexecution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow\.reconcileProducerRecovery==='function'\?CanonicalProducerWorkflow\.reconcileProducerRecovery\(env,\{now:Number\.isFinite\(at\)\?at:Date\.now\(\)\}\):undefined\)\.catch\(\(\)=>\{\}\)\);return;/,'Discovery path unchanged, Producer path an independent promise with its own catch');
+ const at=worker.indexOf("controller.cron===DISCOVERY_FAST_CRON");
+ const block=worker.slice(at,worker.indexOf('return;}',at)+8);
+ assert.match(block,/reconcileDiscoveryRecovery\(env,\{now:at\}\)/,'Discovery path unchanged');
+ assert.match(block,/execution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow\.reconcileProducerRecovery==='function'\?CanonicalProducerWorkflow\.reconcileProducerRecovery\(env,\{\}\):undefined\)\.catch\(\(\)=>\{\}\)\)/,'Producer path an independent promise with its own catch and no nominal time');
+ assert.ok(!/reconcileProducerRecovery\(env,\{now/.test(block),'the nominal fire time is never passed to the Producer path');
  assert.ok(!/cron[^\n]*reconcileProducerRecovery/i.test(fs.readFileSync('wrangler.jsonc','utf8')),'no new cron entry');
 }
 console.log('canonical-producer-fast-path: rules 1-11, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, independent promise on the existing tick');

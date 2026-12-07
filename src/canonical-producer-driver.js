@@ -516,6 +516,9 @@ export async function runEpgProducerPass(env,params={}){
   if(late())return {state:'partial',reason:'deadline'};
   const opened=await timed(params,'open',()=>openEpgRun(env,{runKey:event,sourceGeneration:params.sourceGeneration,fingerprint,units:plan.entries,at:nowOf(params)()}));
   if(opened.state==='skipped')return {state:'skipped',reason:'film_person_route_not_open'};
+  // AIR-772 stage 3: the ACKNOWLEDGED open, resume or replay row (run key, generation, pass, starting counters) is handed to the caller at the point it is obtained, BEFORE any late return below, so a handoff decision is made on the
+  // actual plan of this attempt and never on a pass summary that a deadline or a refusal did not return. Observation only: a failing observer changes nothing.
+  if(typeof params.onOpen==='function'){try{params.onOpen({run:opened.run,startIndex:opened.startIndex});}catch{/* observation only */}}
   if(opened.run.pass_state==='passed'&&opened.run.applied_generation!==null)return {state:'already_complete',passNo:opened.run.pass_no,appliedGeneration:opened.run.applied_generation};
   if(late())return {state:'partial',reason:'deadline'};
   return await runSlices(env,{params,origin:'epg',sourceGeneration:params.sourceGeneration,event,at:params.at,entries:plan.entries,byKey:plan.byKey,run:opened.run,startIndex:opened.startIndex,absent:plan.absent,

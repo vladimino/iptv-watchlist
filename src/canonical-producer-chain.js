@@ -20,7 +20,7 @@ const SKIPPED=Object.freeze({state:'skipped',reason:'film_person_route_not_open'
 const iso=ms=>new Date(ms).toISOString();
 const fence=gate=>[FENCE,[gate.generation]];
 const changesOne=()=>[assertSql('changes()=1'),[]];
-// ADR 0238 3.1-3.2 (stage 2, observation only). Under a PROVEN new schema the epoch-creating transitions maintain the plan-scoped baseline in the SAME UPDATE, decided on the OLD row; under old or invalid they add nothing.
+// ADR 0238 3.1-3.4 (stage 3). Under a PROVEN new schema the epoch-creating transitions maintain the plan-scoped baseline AND account the streak (credit, +1, reset, `next_attempt_at` consumed) in the SAME UPDATE, decided on the OLD row; under old or invalid they add nothing and today's rules (shared counter, epoch cap) apply.
 //  keep     claim: a valid reference survives only while the OLD row's input_generation AND its baseline generation both equal the destination (an older writer may have moved input_generation without reseeding); a valid reference of the SAME generation survives (the pending->active transition must not destroy what the handoff or restart just seeded); a moved generation, or an unseeded launch, becomes (g, NULL, NULL).
 //  reset    rebase: the generation moved, so (g, NULL, NULL).
 //  observe  restart and handoff: the SAME generation as the old row seeds (g, run pass_no, U = n_applied+n_noop+n_kept of run `epg:<P:g>`); a MOVED generation (moved-generation restart or reopen) imports no counter of the
@@ -259,7 +259,7 @@ export async function recoverIdentityChain(env,{chain,generation,at,nowMs}={}){
  // ADR 0238 decision 1: a partial or unreadable ledger schema never admits a proof restart.
  if(ledger==='invalid')return {state:'held',chain,code:'progress_schema_invalid'};
  if(!proofGatedRecoverable(chain,generation))return {state:'held',chain};
- // Atomic dual write (decision 7): under the proven new schema ONE UPDATE advances `recovery_attempts` and `identity_restarts`; the schema trigger refuses a sixth restart or an old writer that omits the ledger.
+ // Atomic ledger write (decision 7, stage 3): under the proven new schema ONE UPDATE advances the identity ledger `identity_restarts` (the single proof budget) and the streak accounting; the schema trigger refuses a sixth restart or an old writer that omits the ledger.
  try{
   return await restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['stopped'],setSql:(ledger==='new'?'identity_restarts=identity_restarts+1,':'recovery_attempts=recovery_attempts+1,')+'stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count',ledger,inputGeneration:Number(chain.input_generation)});
  }catch(error){
@@ -347,7 +347,7 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
  const now=nowMs??Date.parse(at);
  const stored=await readChain(env,f.programmeRunId);
  const attempts=(stored?.recovery_attempts||0);
- // Stage 2: the proof-gated stop is also vetoed by the ledger. The count is the stored one of the row read above (null when the schema is not proven new): never coerced, so a missing value is not zero.
+ // Stage 3: the proof-gated stop is bounded by the ledger alone on a proven new schema (no epoch or attempt cap). The count is the stored one of the row read above (null when the schema is not proven new): never coerced, so a missing value is not zero.
  const ledger=ledgerStateOf(stored);
  const identityRestarts=ledger==='new'&&stoppedBy===PROOF_GATED_CODE?stored.identity_restarts:null;
  const streak=stored?.streak_started_at||at;

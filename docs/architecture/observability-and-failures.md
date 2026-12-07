@@ -128,16 +128,16 @@ The Producer was invisible for a week because no monitor stream judged it: 113 o
 
 ### Stage 3: streak notices (AIR-772)
 
-Notices derive from the chain state at a **confirmed durable epoch-creating transition** (the row read before and the row the CAS returned, exactly one revision apart), on a proven new schema only. `canonical_producer_streak_notice` is emitted **once** when a streak's `recovery_attempts` crosses the observability threshold (`STREAK_NOTICE_THRESHOLD`, 4; a parameter of the notice, not a gate) with `notice: degraded`, and **once** with `notice: recovered` when credit resets a streak that had reached it; both carry the same pseudonymous `streakKey` of (run, `streak_started_at`). A retry above the threshold emits nothing, and a reset of a streak below it emits nothing. Historical immutable outcome rows are unchanged, and the Monitor repair state no longer reports an epoch-based `exhausted` on a proven new schema (the epoch is a fencing identity there).
+Notices derive from the **durable state of the streak** at a confirmed transition, on a proven new schema only. `canonical_producer_streak_notice` with `notice: degraded` is emitted when a recover (stopped transient or receipt) or a takeover of a dead owner crosses the observability threshold (`STREAK_NOTICE_THRESHOLD`, 4; a parameter of the notice, not a gate) upward, and when a durable **recoverable** stop of the same epoch carries a streak at or above it (so a streak that crossed on an active takeover and then stopped is represented); an authority, proof-gated or relaunch restart never produces one. `notice: recovered` is emitted when an epoch-creating CAS (a restart or a healthy credit-reset hand-off) resets a streak that had reached the threshold, and at the completion of a chain whose streak had reached it. Both carry the same pseudonymous `streakKey` of (run, `streak_started_at`); the event id (`eid`) is the key plus the notice, so a reader **de-duplicates at-least-once logs** (the same streak may log the same notice again; there is no outbox and no exactly-once claim, and an observation lost between a commit and its log line is not recoverable from the log: the durable chain row remains the source of truth). Historical immutable outcome rows are unchanged, and the Monitor repair state no longer reports an epoch-based `exhausted` on a proven new schema.
 
 ```mermaid
 flowchart LR
-    cas["Epoch-creating CAS<br/>(restart, takeover, recover, handoff)"] --> pair{"Rows before and after<br/>one revision apart,<br/>new schema?"}
+    cas["Confirmed durable transition<br/>(recover, takeover, hand-off,<br/>recoverable stop, completion)"] --> pair{"Proven new schema and<br/>exact revision step<br/>where the CAS creates an epoch?"}
     pair -->|"no"| none["no notice"]
-    pair -->|"yes"| cross{"recovery_attempts"}
-    cross -->|"crosses threshold 4 upward"| deg["one degraded notice<br/>keyed by streak"]
-    cross -->|"was at least 4, reset to 0 by credit"| okn["one recovered notice<br/>same streak key"]
-    cross -->|"otherwise"| none
+    pair -->|"yes"| cross{"Streak state"}
+    cross -->|"recover or takeover crosses threshold 4,<br/>or recoverable stop at or above it"| deg["degraded notice<br/>eid = streak key + degraded"]
+    cross -->|"credit reset or completion of a streak<br/>that had reached 4"| okn["recovered notice<br/>same streak key"]
+    cross -->|"authority, proof-gated, relaunch,<br/>below threshold"| none
 ```
 
 ## Canonical Producer outcomes in the user Events Log (AIR-594)

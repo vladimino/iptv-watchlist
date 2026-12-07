@@ -15,7 +15,7 @@ export const CHAIN_PROGRESS_RELAUNCH_CAP=8;
 export const PROOF_GATED_CODE='producer_identity_unresolved';
 // AIR-772 stage 2 compatibility (ADR 0238 decisions 1 and 7): the proof-restart LEDGER. `identity_restarts` (schema 67) counts the admitted proof-gated restarts; its bound is the SAME literal as the attempt cap (5) and the
 // schema trigger enforces it for every writer. Three schema states, consistent in every SQL and JS consumer: `old` (the four columns and the trigger absent: today's rules, unchanged), `new` (all four columns AND the trigger:
-// the ledger is a safety veto on top of the old checks) and `invalid` (anything partial or malformed: FAIL CLOSED, no proof-gated restart, typed `progress_schema_invalid`).
+// the ledger is the single proof budget and the epoch is a fencing identity, not a cap) and `invalid` (anything partial or malformed: FAIL CLOSED, no proof-gated restart, typed `progress_schema_invalid`).
 export const IDENTITY_RESTART_CAP=5;
 export const LEDGER_TRIGGER='canonical_producer_chain_identity_ledger';
 export const LEDGER_STATES=Object.freeze(['old','new','invalid']);
@@ -328,8 +328,9 @@ export function producerDue(chain,run,nowMs,options){
 // ADR 0238 3.4 (stage 3, proven new schema): a HANDOFF is admitted only inside the epoch's reference plan: no plan discontinuity (a replan inside the same generation) and consumption within that plan (the counters including n_failed grew, or the
 // instance itself acknowledged a receipt settlement). Without admission the instance stops: a discontinuity is always `producer_no_progress` (transient); otherwise `idleCode` (`producer_budget_infeasible` only when the budget provably cannot fit,
 // i.e. nothing ambiguous happened; an ambiguous operation (a lost reply, an unreadable readback) is `producer_no_progress` so a lost reply never produces a false "infeasible").
-export function handoffAdmission({discontinuity=false,consumed=0,receiptAcks=0,ambiguous=false,idleCode='producer_budget_infeasible'}={}){
- if(discontinuity===true)return {admit:false,code:'producer_no_progress'};
+export function handoffAdmission({discontinuity=false,planUnknown=false,consumed=0,receiptAcks=0,ambiguous=false,idleCode='producer_budget_infeasible'}={}){
+ // A different pass is a plan discontinuity whatever else was consumed; an UNKNOWN plan (no acknowledged open row, no readable run) is neither a proven infeasible budget nor a proven within-plan handoff: transient, retried by the ladder.
+ if(discontinuity===true||planUnknown===true)return {admit:false,code:'producer_no_progress'};
  if(Number(consumed)>0||Number(receiptAcks)>0)return {admit:true};
  if(idleCode==='producer_budget_infeasible'&&ambiguous===true)return {admit:false,code:'producer_no_progress'};
  return {admit:false,code:idleCode};

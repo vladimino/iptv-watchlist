@@ -77,17 +77,53 @@ const ms=Date.parse(AT);
  assert.equal(restarted.chain.next_attempt_at,null,'consumed by the next epoch CAS');
 }
 
-// 4. The recovery notice: a streak that had reached the threshold and is reset by credit emits one `recovered` notice keyed by the same streak.
+// 4. Notices from the durable state (decision 9), on real rows and the real Workflow logs.
+const capture=async fn=>{const lines=[];const log=console.log;console.log=line=>{try{const o=JSON.parse(line);if(o?.event==='canonical_producer_streak_notice')lines.push(o);}catch{}};try{await fn();}finally{console.log=log;}return lines;};
+const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_producer_chain SET recovery_attempts="+attempts+",streak_started_at='"+AT+"',revision=revision+1 WHERE programme_run_id='"+P+"'");assert.equal(r.status,0,String(r.stderr));};
 {
- const base={programme_run_id:P,ledger_schema:'new',owner_epoch:7,revision:10,recovery_attempts:5,streak_started_at:'2026-12-06T10:00:00.000Z',recovery_class:'transient',owner_state:'active'};
- const after={...base,owner_epoch:8,revision:11,recovery_attempts:0,streak_started_at:null,owner_state:'pending'};
- const rec=streakNoticeEvent({before:base,after});
- assert.deepEqual([rec.notice,rec.streakStartedAt],['recovered','2026-12-06T10:00:00.000Z']);
- const deg=streakNoticeEvent({before:{...base,recovery_attempts:3},after:{...after,recovery_attempts:4,streak_started_at:base.streak_started_at}});
- assert.equal(deg.streakKey,rec.streakKey,'degradation and recovery share the streak key');
- assert.equal(streakNoticeEvent({before:{...base,recovery_attempts:5},after:{...after,recovery_attempts:6,streak_started_at:base.streak_started_at}}),null,'no notice per retry above the threshold');
- assert.equal(streakNoticeEvent({before:{...base,recovery_attempts:1},after:{...after,recovery_attempts:0,streak_started_at:null}}),null,'a reset of a streak below the threshold emits nothing');
- assert.equal(streakNoticeEvent({before:base,after:{...after,revision:12}}),null,'not exactly one revision apart = unconfirmed, no notice');
- assert.equal(streakNoticeEvent({before:{...base,ledger_schema:'old'},after:{...after,ledger_schema:'old'}}),null,'proven new schema only');
+ // a degraded chain that finishes its pass directly (no hand-off) emits the recovery notice at completion
+ const world=producerWorld();
+ await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
+ degrade(world,5);
+ const lines=await capture(async()=>{assert.equal((await driveChain(world,{generation:10})).last.state,'complete');});
+ assert.deepEqual(lines.map(l=>l.notice),['recovered'],'completion of a streak that had reached the threshold: '+JSON.stringify(lines));
+ assert.equal(lines[0].streakStartedAt,AT);assert.ok(lines[0].eid.endsWith(':recovered'));
+}
+{
+ // a healthy credit-reset hand-off (a real narrow-limit Workflow) emits the recovery notice; the same streak key; nothing else follows (the streak is closed, attempts 0)
+ const world=producerWorld();
+ await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
+ degrade(world,5);
+ const lines=await capture(async()=>{const out=await driveChain(world,{generation:10,limitCalls:1850});assert.equal(out.last.state,'complete');assert.ok(out.instances>3);});
+ assert.ok(lines.length>=1&&lines.every(l=>l.notice==='recovered'),'the credit-reset hand-off emits the recovery notice: '+JSON.stringify(lines.map(l=>l.notice)));
+ assert.equal(new Set(lines.map(l=>l.eid)).size,1,'one streak key: the reader de-duplicates at-least-once logs');
+ assert.equal(Number(row(world).recovery_attempts),0);
+}
+{
+ // a streak below the threshold that completes emits nothing
+ const world=producerWorld();
+ await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
+ degrade(world,2);
+ const lines=await capture(async()=>{await driveChain(world,{generation:10});});
+ assert.deepEqual(lines,[]);
+}
+{
+ // pure builder cases on real-shaped rows: the durable recoverable stop, the takeover crossing, and the paths that never produce a degradation notice
+ const base={programme_run_id:P,ledger_schema:'new',owner_epoch:7,revision:10,recovery_attempts:3,streak_started_at:AT,recovery_class:'transient',owner_state:'stopped',stopped_by:'producer_timeout'};
+ const pend={...base,owner_epoch:8,revision:11,recovery_attempts:4,owner_state:'pending',stopped_by:null,recovery_class:null};
+ assert.equal(streakNoticeEvent({before:base,after:pend}).notice,'degraded','a recover crossing the threshold');
+ assert.equal(streakNoticeEvent({before:{...base,owner_state:'active',recovery_class:null,stopped_by:null},after:pend}).notice,'degraded','a takeover of a dead owner crossing the threshold');
+ for(const refused of [{recovery_class:'authority'},{recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'},{recovery_class:'fail_closed'},{recovery_class:'terminal'}])assert.equal(streakNoticeEvent({before:{...base,...refused},after:pend}),null,'no degradation notice for '+JSON.stringify(refused));
+ // an active takeover crossed the threshold, then the epoch stopped above it: the durable recoverable stop carries the notice
+ const stopAbove={...base,owner_epoch:8,revision:14,recovery_attempts:4};
+ const stop=streakNoticeEvent({before:{...pend,owner_state:'active'},after:stopAbove});
+ assert.deepEqual([stop.notice,stop.eid.endsWith(':degraded')],['degraded',true]);
+ assert.equal(streakNoticeEvent({before:{...pend,owner_state:'active'},after:{...stopAbove,recovery_class:'authority'}}),null,'a nonrecoverable stop is no degradation');
+ assert.equal(streakNoticeEvent({before:{...pend,owner_state:'active'},after:{...stopAbove,recovery_attempts:3}}),null,'below the threshold');
+ const rec=streakNoticeEvent({before:{...base,recovery_attempts:5,owner_state:'active'},after:{...pend,recovery_attempts:0,streak_started_at:null,revision:12}});
+ assert.equal(rec,null,'a hand-off CAS that is not exactly one revision from the epoch row is unconfirmed (the workflow passes the CAS-start revision)');
+ const ok=streakNoticeEvent({before:{...base,recovery_attempts:5,owner_state:'active',revision:10},after:{...pend,recovery_attempts:0,streak_started_at:null,revision:11}});
+ assert.deepEqual([ok.notice,ok.streakStartedAt],['recovered',AT]);
+ assert.equal(streakNoticeEvent({before:{...base,ledger_schema:'old'},after:{...pend,ledger_schema:'old'}}),null,'proven new schema only');
 }
 console.log('canonical-producer-stage3-matrix: 116 healthy hand-offs past the former cap, uncredited streak not held by count or epoch and gated by the ladder, genuine Retry-After consumed, one degradation and one recovery notice per streak');

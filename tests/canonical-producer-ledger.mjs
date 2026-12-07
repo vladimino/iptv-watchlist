@@ -663,4 +663,85 @@ for(const [label,base,mutate] of [
  assert.equal(counts.new,counts.old,'launch, claim, stop, readback, restart and operator status issue the same number of statements in old and new: '+JSON.stringify(counts));
 }
 
+// ---- stage 3: the mixed real-row sequence and the consumer agreement (ADR 0238 decisions 4, 5, 7) -----------------------------------
+// An ordinary streak of 20 (no epoch cap, no attempt cap), then the proof-gated budget on the SAME row: five admitted restarts although `recovery_attempts` is 25, the sixth refused by the code AND by the schema for a
+// compatible (stage 2) writer that does not carry the ledger, and the forward state unchanged. Every consumer is asked about the same real rows.
+{
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const hour=k=>Date.parse(AT)+k*3*3600000;
+ const count=sql=>Number(rows(w.file,sql)[0].n);
+ const open=state=>count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate(state));
+ const agree=(stopped,label)=>{
+  const g=Fence.proofGatedRecoverable(stopped,G);
+  const outcome=stopRecovery({recoveryClass:stopped.recovery_class,stoppedBy:stopped.stopped_by,attempts:stopped.recovery_attempts,at:stopped.updated_at,epoch:stopped.owner_epoch,caps:{attempts:5,windowMs:3600000,epochCap:64},ledger:Fence.ledgerStateOf(stopped),identityRestarts:stopped.identity_restarts});
+  const sqlOpen=open('new')===1,gate=count(producerOpenChainsSql('new'))===1;
+  assert.deepEqual([outcome==='eligible',sqlOpen,gate],[true,true,true],label+': stop outcome, SQL predicate and switch gate agree it is open (proof-gated predicate '+g+')');
+ };
+ for(let k=1;k<=20;k++){
+  const stopped=(await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:new Date(hour(k)).toISOString(),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
+  agree(stopped,'ordinary stop '+k+' (attempts '+stopped.recovery_attempts+', epoch '+stopped.owner_epoch+')');
+  const run=await Chain.readChainRun(w.env,stopped);
+  const t=hour(k)+3600000;
+  const out=await Chain.recoverChain(w.env,{chain:stopped,generation:G,at:new Date(t).toISOString(),nowMs:t,run});
+  assert.equal(out.state,'pending','ordinary restart '+k+': '+JSON.stringify(out.state));
+  chain=await claimNext(w,out,k*100);
+ }
+ assert.equal(chain.owner_epoch,21);assert.equal(chain.recovery_attempts,20);
+ // an authority stop at any epoch is eligible on the new schema and capped on the old one, in the stop outcome as in the restart
+ for(const [ledger,expected] of [['new','eligible'],['old','owner'],['invalid','owner']])assert.equal(stopRecovery({recoveryClass:'authority',attempts:0,at:AT,epoch:70,caps:{attempts:5,windowMs:3600000,epochCap:64},ledger}),expected,'authority stop at epoch 70, '+ledger);
+ // the identity ledger on the same row: five admitted, the sixth refused
+ for(let k=1;k<=5;k++){
+  const stopped=await stopIdentity(w,chain,10000+k*10);
+  assert.equal(stopped.identity_restarts,k-1);
+  assert.equal(Fence.proofGatedRecoverable(stopped,G),true,'identity stop '+k+' is recoverable although recovery_attempts is '+stopped.recovery_attempts);
+  agree(stopped,'identity stop '+k);
+  const out=await Chain.recoverIdentityChain(w.env,{chain:stopped,generation:G,at:at(10000+k*10+1),nowMs:Date.parse(at(10000+k*10+1))});
+  assert.equal(out.state,'pending','identity restart '+k+' admitted');
+  chain=await claimNext(w,out,10000+k*10+2);
+ }
+ const sixth=await stopIdentity(w,chain,20000);
+ assert.equal(sixth.identity_restarts,5);
+ assert.equal((await Chain.recoverIdentityChain(w.env,{chain:sixth,generation:G,at:at(20001),nowMs:Date.parse(at(20001))})).state,'held');
+ assert.equal(open('new'),0,'at five the SQL predicate, the switch gate and the operator agree: closed');
+ assert.equal(count(producerOpenChainsSql('new')),0);
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:sixth.recovery_attempts,at:at(20000),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner');
+ // a compatible stage-2 writer that restarts without carrying the ledger is refused at the schema boundary (the sixth, and one that does not count the restart at all)
+ const writer=sqliteRaw(w.file,"UPDATE canonical_producer_chain SET owner_state='pending',stopped_by=NULL,recovery_class=NULL,owner_epoch=owner_epoch+1,owner_instance='pw_x_"+(Number(sixth.owner_epoch)+1)+"',claim_nonce=NULL,recovery_attempts=recovery_attempts+1,revision=revision+1 WHERE programme_run_id='"+P+"'");
+ assert.notEqual(writer.status,0,'the schema trigger refuses a restart that bypasses the ledger');
+ assert.equal(chainRow(w.file).owner_state,'stopped');assert.equal(chainRow(w.file).identity_restarts,5);
+ // forward: reading the same row again changes nothing (the ledger and the trigger stay correct)
+ assert.equal(Fence.proofGatedRecoverable(await Chain.readChain(w.env,P),G),false);
+}
+{
+ // alternating expiry and stop on one row, with a lost CAS between: every epoch-creating path accounts the streak, the losing writer changes nothing
+ const w=world(NEW);
+ let chain=await launchAndClaim(w);
+ const hour=k=>Date.parse(AT)+k*4*3600000;
+ let last=chain;
+ for(let k=1;k<=6;k++){
+  if(k%2){
+   const stopped=(await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:new Date(hour(k)).toISOString(),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
+   const run=await Chain.readChainRun(w.env,stopped);
+   const t=hour(k)+3600000;
+   const a=Chain.recoverChain(w.env,{chain:stopped,generation:G,at:new Date(t).toISOString(),nowMs:t,run});
+   const b=Chain.recoverChain(w.env,{chain:stopped,generation:G,at:new Date(t).toISOString(),nowMs:t,run});
+   const settled=await Promise.allSettled([a,b]);
+   const wins=settled.filter(o=>o.status==='fulfilled'&&o.value.state==='pending');
+   assert.equal(wins.length,1,'exactly one recover wins the CAS: '+JSON.stringify(settled.map(o=>o.status)));
+   assert.ok(settled.filter(o=>o.status==='rejected').every(o=>o.reason?.code==='producer_cas_lost'),'the loser is the typed lost CAS');
+   last=wins[0].value;
+  }else{
+   // the owner dies: the lease expires and the takeover accounts the same streak
+   const live=await Chain.readChain(w.env,P);
+   const t=Date.parse(live.lease_expires_at)+Fence.CHAIN_BOUNDARY_MARGIN_MS+3600000;
+   const out=await Chain.takeoverChain(w.env,{chain:live,generation:G,at:new Date(t).toISOString(),nowMs:t,run:await Chain.readChainRun(w.env,live)});
+   assert.equal(out.state,'pending',JSON.stringify(out.state));last=out;
+  }
+  chain=await claimNext(w,last,k*100);
+ }
+ assert.equal(chainRow(w.file).recovery_attempts,6,'six uncredited epoch-creating transitions, mixed paths, one streak');
+ assert.equal(chainRow(w.file).owner_epoch,7);
+}
+
 console.log('canonical-producer-ledger: the probe is three-state and rides on the chain read; seeding, the atomic dual write, the veto at 5, the schema trigger, old behaviour, invalid and unreadable states, lost acknowledgements and the backfill hold');
