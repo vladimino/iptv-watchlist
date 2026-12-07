@@ -84,6 +84,9 @@ async function adminPersonNameRoute(request,env,url){
  try{command=JSON.parse(text);}catch{return adminError('invalid_json',400);}
  if(!command||typeof command!=='object'||Array.isArray(command))return adminError('invalid_json',400);
  if(command.personId!==personId)return adminReviewFailure({reason:'person_mismatch'});
+ // AIR-756: the same authenticated owner command can carry a canonical-Person owner decision (reject/reverse/detach). It is registered in the existing owner-review document and, on `apply`, executed by the existing receipted owner command
+ // (a closed writer route answers `skipped`; nothing is written until that marker is open). No other route, page or authority.
+ if(command.ownerDecision!==undefined)return await adminOwnerDecision(env,personId,command);
  for(let attempt=1;attempt<=2;attempt++){
   let snapshot;
   try{snapshot=await adminLoadSnapshot(env,false);}catch{return adminError('storage_unavailable',503);}
@@ -116,4 +119,18 @@ async function adminPersonNameRoute(request,env,url){
   ADMIN_SNAPSHOT_CACHE=null;
  }
  return adminReviewFailure({reason:'storage_conflict'});
+}
+
+// The owner-decision variant of the name-review command. Refusals are typed by the registration check or the writers; a held owner-review write is a 503, anything else the owner can fix is a 400.
+async function adminOwnerDecision(env,personId,command){
+ let registered;
+ try{registered=await CanonicalPersonOwnerEditor.registerOwnerDecision(env,{sourceKey:personId,decision:command.ownerDecision});}
+ catch(error){const code=String(error?.code||'owner_decision_refused');return json({error:code},/unavailable|writes_held/.test(code)?503:400);}
+ ADMIN_SNAPSHOT_CACHE=null;
+ const answer={ok:true,registered:registered.registered,already:registered.already,decisionId:registered.decision.id};
+ if(command.apply===true){
+  try{const applied=await CanonicalPersonOwnerEditor.applyRegisteredDecision(env,{decisionId:registered.decision.id});answer.apply={state:applied.state,...(applied.reason?{reason:applied.reason}:{}),...(applied.requestId?{requestId:applied.requestId}:{})};}
+  catch(error){return json({ok:false,registered:true,decisionId:registered.decision.id,error:String(error?.code||'owner_command_failed')},409);}
+ }
+ return json(answer);
 }

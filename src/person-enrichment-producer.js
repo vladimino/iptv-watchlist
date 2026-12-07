@@ -49,7 +49,9 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  const key=work.source==='tmdb'?person.keys?.tmdb_person:person.keys?.wikidata;
  // a missing key is NOT a proven absence of the human: it is non-applicable until a causal re-arm brings a key
  if(!key)return record({status:'not_applicable',reason:'no_proven_key'});
- const found=await lookup({source:work.source,key,fetchImpl:deps.fetchImpl});
+ const found=await lookup({source:work.source,key,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator||null,token:deps.token||''});
+ // a shared-cooldown skip (UC1) is a wait, never a failure: the unit stays due until the cooldown ends and no attempt is counted
+ if(found.status==='cooldown')return record({status:'due',reason:'upstream_cooldown',noFailure:true,retryAt:found.until?new Date(found.until).toISOString():backoff(now,1)});
  if(found.status==='failed'){
   const transport=found.reason==='transport'||/^http_(429|5)/.test(found.reason||'');
   return record({status:'due',reason:found.reason,failureClass:transport?'transport':'repairable',failureSignature:found.reason,retryAt:backoff(now,work.failures+1)});
@@ -85,19 +87,7 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
 export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL}){
  const scope=await readScope(env);
  if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
- const eligible=[];
- for(const base of persons){
-  const row=await readAiState(env,base.personId);
-  const person={...base,aiRevision:row?row.revision:null,answeredDigest:answeredDigestOf(row),aiFailures:row?.failures||0};
-  const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
-  const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
-  const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
-  if(verdict.eligible)eligible.push({person,item,digest});
- }
- if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length};
- const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
- const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
- const results=[];
+ const eligible=[],skippedSettled=[];
  const stateOnly=async(entry,outcome)=>{
   const person=entry.person;
   const unitKey=`enrich:pn:${person.personId}:name:ai:${PROMPT_VERSION}`;
@@ -106,6 +96,21 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
    outcomeStatement:aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision,personRevision:person.revision})});
   return {id:person.personId,outcome:outcome.reason,status:checked(result)};
  };
+ for(const base of persons){
+  const row=await readAiState(env,base.personId);
+  const person={...base,aiRevision:row?row.revision:null,answeredDigest:answeredDigestOf(row),aiFailures:row?.failures||0};
+  const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
+  const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
+  const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
+  if(verdict.eligible)eligible.push({person,item,digest});
+  // An AI row that is due (a retry) but whose Person no longer needs the model is settled by the typed state itself: a sufficient name, a non-historical Person, no original or an answer that is already current is `not_applicable`
+  // (a causal re-arm reopens it). Without this a due row of an ineligible Person would be picked again and again. Unanswered lookups are a wait, not a verdict: the row stays due.
+  else if(row&&(row.status==='due'||row.status==='deferred_repair')&&verdict.reason!=='lookups_unanswered'&&verdict.reason!=='inventory_unknown')skippedSettled.push(await stateOnly({person,digest},{status:'not_applicable',reason:verdict.reason,sourceVersion:digest,codeVersion:PROMPT_VERSION}));
+ }
+ if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length,settled:skippedSettled.length};
+ const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
+ const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
+ const results=[];
  const acceptedIds=new Set(batch.accepted.map(item=>item.id));
  for(const accepted of batch.accepted){
   const entry=byId.get(accepted.id);

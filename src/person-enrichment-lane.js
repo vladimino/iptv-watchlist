@@ -7,16 +7,16 @@
 //   ai        one eligible batch through stepAi, only when the caller injected a runner (the Workflow shell injects none while AI is off).
 import {readScope,runnableSignals,consumeSignal,dueWork} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
-import {commitPersonEnrichment,personNameOperation,PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
-import {operationRegistry,reconcileReceipts} from './canonical-receipts.js';
+import {commitPersonEnrichment} from './person-enrichment-writer.js';
+import {settlePersonReceipts} from './canonical-person-owner-editor.js';
 import {readPersonForEnrichment} from './canonical-person-reader.js';
 import {personClass} from './person-enrichment-plan.js';
 import {database,many} from './film-person-authority.js';
 
 export const AI_PAGE=20;
 export const COHORT_CLASS=Object.freeze({live:'live',new:'live',history:'background'});
-// A causal emission (a live admission, a change) is a Person of the live class; a bootstrap signal is history until its credits say live.
-export const cohortOfSignal=(signal,scope)=>signal.cause==='bootstrap'?'history':(scope.cutoffAt?'new':'history');
+// A signal armed by a causal emitter (a Person created or changed after activation) is `new`; only the bootstrap sweep is `history`. A history Person turns `live` at PICK time (see `peekDue`), never by a stored label.
+export const cohortOfSignal=signal=>signal.cause==='bootstrap'?'history':'new';
 
 export async function scopeOn(env){
  const scope=await readScope(env);
@@ -27,54 +27,87 @@ export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,
  let consumed=0;
  for(const signal of await runnableSignals(env,{now,limit})){
   if(!canStart())break;
-  const result=await consumeSignal(env,{signal,generation,leaseId,now,cohort:cohortOfSignal(signal,scope)});
+  const result=await consumeSignal(env,{signal,generation,leaseId,now,cohort:cohortOfSignal(signal)});
   if(result.consumed)consumed++;
  }
  return consumed;
 }
-// The head of each class: the earliest due unit of the live cohorts and of history. `skip` holds unit keys that came back without progress in this run.
-export async function peekDue(env,{now,skip}){
+// The Persons of `ids` that have a credit on a LIVE Film: a Film on the Watchlist or a programme/watchlist member of the pinned published EPG generation (the same facts the Film side reads as `personal` and `available`). One indexed read
+// (credits by Person, then the Film keys), derived at PICK time and never stored. An unreadable fact is no promotion (the Person stays in its stored class).
+export async function liveCredited(env,ids){
+ if(!ids.length)return new Set();
+ try{
+  const rows=await many(database(env),`SELECT DISTINCT c.person_id FROM film_person_credit_record c WHERE c.person_id IN (SELECT value FROM json_each(?)) AND (EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=c.film_id)
+   OR EXISTS (SELECT 1 FROM published_epg_member m WHERE m.film_id=c.film_id AND m.kind IN ('programme','watchlist') AND m.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL)))`,[JSON.stringify(ids)]);
+  return new Set(rows.map(row=>row.person_id));
+ }catch{return new Set();}
+}
+// The head of each class: the earliest due unit of the live cohorts and of history. A history unit whose Person is credited on a live Film is promoted to the live class at pick time, so live work never waits behind the backlog; the
+// rest of history keeps the background share. `skip` holds unit keys that came back without progress in this run. `aiOn`: an `ai` row is dispatched only when an AI runner is configured.
+export async function peekDue(env,{now,skip,aiOn=false}){
  const out={live:null,background:null};
  for(const cohort of ['live','new','history']){
-  const rows=await dueWork(env,{now,cohort,limit:10});
-  const work=rows.find(row=>!skip.has(unitKey(row)));
-  const klass=personClass(cohort);
-  if(work&&(!out[klass]||String(work.dueSince)<String(out[klass].dueSince)))out[klass]=work;
+  const rows=(await dueWork(env,{now,cohort,limit:cohort==='history'?25:10,aiOn})).filter(row=>!skip.has(unitKey(row)));
+  const live=cohort==='history'?await liveCredited(env,[...new Set(rows.map(row=>row.personId))]):null;
+  const seen=new Set(); // the first unit of each resulting class in this window: a history window yields its first promotable unit and its first background unit
+  for(const work of rows){
+   const klass=cohort==='history'&&live.has(work.personId)?'live':personClass(cohort);
+   if(seen.has(klass))continue;
+   seen.add(klass);
+   if(!out[klass]||String(work.dueSince)<String(out[klass].dueSince))out[klass]=work;
+  }
  }
  return out;
 }
 export const unitKey=work=>`${work.personId}|${work.part}|${work.source}`;
-export const productionDeps=({fetchImpl,aiRunner}={})=>({readPerson:readPersonForEnrichment,commit:(env,input)=>commitPersonEnrichment(env,input),fetchImpl,aiRunner});
+export const productionDeps=({fetchImpl,aiRunner,coordinator=null,token=''}={})=>({readPerson:readPersonForEnrichment,commit:(env,input)=>commitPersonEnrichment(env,input),fetchImpl,aiRunner,coordinator,token});
 
-export async function runUnit(env,{work,generation,leaseId,now,fetchImpl}){
- return stepWork(env,{work,deps:productionDeps({fetchImpl}),generation,leaseId,now});
+export async function runUnit(env,{work,generation,leaseId,now,fetchImpl,coordinator=null,aiRunner=null}){
+ // an `ai` row is the AI step's own retry state: it is dispatched to the AI step ONLY (never to a TMDB/Wikidata lookup, whatever key the Person holds)
+ if(work.source==='ai')return runAiUnit(env,{work,aiRunner,generation,leaseId,now});
+ // the SAME fetch, coordinator (shared cooldown) and TMDB read token the Film fetchers use; the token is read from the Worker env here and never stored
+ return stepWork(env,{work,deps:productionDeps({fetchImpl,coordinator,token:typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:''}),generation,leaseId,now});
 }
 
 // ---- AI: historical Persons whose external lookups are all answered and that still have no sufficient name ----
 // The page is selected in SQL from the typed state (both lookups terminal, no live retry, no answered AI row); the exact eligibility (sufficient name, input digest, original) is the producer's own check.
+// The planner's facts of ONE Person for the AI step: the persisted display, the typed key inventory, the terminal state of both external lookups and the Person's own plan epoch (the parent epoch of every AI outcome).
+async function aiFacts(env,{personId,planEpoch,cohort}){
+ const person=await readPersonForEnrichment(env,personId);
+ if(!person)return null;
+ const lookups={};
+ for(const state of await many(database(env),"SELECT source,status FROM person_enrichment_state WHERE person_id=? AND part='name' AND source IN ('tmdb','wikidata')",[personId]))lookups[state.source]=state.status==='complete'||state.status==='complete_with_gaps'?'done':state.status==='not_applicable'?'absent':'pending';
+ return {personId,cohort,effective:person.effective,keys:person.keys,lookups,original:person.original,aliases:[],revision:person.revision,parentEpoch:Number(planEpoch),planEpoch:Number(planEpoch)};
+}
 export async function aiPage(env,{now,after=null,limit=AI_PAGE}){
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
-  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps') OR COALESCE(a.retry_at,'')>?))
+  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps','not_applicable') OR COALESCE(a.retry_at,'')>? OR a.status='due'))
   ORDER BY p.person_id LIMIT ?`,[after??'',now,limit]);
  const persons=[];
  for(const row of rows){
-  const person=await readPersonForEnrichment(env,row.person_id);
-  if(!person)continue;
-  const lookups={};
-  for(const state of await many(database(env),"SELECT source,status FROM person_enrichment_state WHERE person_id=? AND part='name' AND source IN ('tmdb','wikidata')",[row.person_id]))lookups[state.source]=state.status==='complete'||state.status==='complete_with_gaps'?'done':state.status==='not_applicable'?'absent':null;
-  persons.push({personId:row.person_id,cohort:row.cohort,effective:person.effective,keys:person.keys,lookups,original:person.original,aliases:[],revision:person.revision,parentEpoch:Number(row.plan_epoch),planEpoch:Number(row.plan_epoch)});
+  const facts=await aiFacts(env,{personId:row.person_id,planEpoch:row.plan_epoch,cohort:row.cohort});
+  if(facts)persons.push(facts);
  }
  return {persons,next:rows.length===limit?rows[rows.length-1].person_id:null};
+}
+// ONE due `ai` row (a retry after a failed, partial or unanswered model response, or a split re-arm): the same step, the same typed state and backoff, for that one Person. The Person's own cohort (not the work row's) is
+// the historical test. -> {ran, results?, settled?}: `ran:false` with `settled>0` is progress (the row left the due set as not applicable).
+export async function runAiUnit(env,{work,aiRunner,generation,leaseId,now}){
+ if(typeof aiRunner!=='function')return {ran:false,reason:'ai_off'};
+ const parent=await many(database(env),"SELECT cohort FROM person_enrichment_state WHERE person_id=? AND part='person'",[work.personId]);
+ const facts=await aiFacts(env,{personId:work.personId,planEpoch:work.parentEpoch??0,cohort:parent[0]?.cohort??'history'});
+ if(!facts)return {ran:false,reason:'person_gone'};
+ return runAi(env,{persons:[facts],aiRunner,generation,leaseId,now});
 }
 export async function runAi(env,{persons,aiRunner,generation,leaseId,now}){
  if(typeof aiRunner!=='function'||!persons.length)return {ran:false,reason:aiRunner?'none':'ai_off'};
  return stepAi(env,{persons,deps:productionDeps({aiRunner}),generation,leaseId,now});
 }
 
-// ---- settlement: the durable receipts of the name writes (pending / unknown after a lost acknowledgment or a restart) ----
-// Correlation needs no remembered id: `personNameOperation` reads the effect back by the request id stamped in its rows, and the unit is re-driven by its own due state. One bounded pass per run.
+// ---- settlement: the durable receipts of the name writes and of the owner commands (pending / unknown after a lost acknowledgment or a restart) ----
+// Correlation needs no remembered id: `personNameOperation` reads the effect back by the request id stamped in its rows, and an owner command is matched to its stored decision by recomputing the request id (`durableOwnerReplan`).
+// One bounded pass per run, both origins.
 export async function settleNameReceipts(env,{now,limit=20}){
- const result=await reconcileReceipts(env,{operations:operationRegistry([personNameOperation({now:()=>now})]),origin:PERSON_ENRICHMENT_ORIGIN,now:()=>now,limit,settle:true});
- return result.applied.length+result.replayed.length+result.abandoned.length;
+ return settlePersonReceipts(env,{now,limit});
 }

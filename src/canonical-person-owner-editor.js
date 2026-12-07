@@ -5,12 +5,13 @@
 //   durableOwnerReplan      the settlement correlation of an owner command RECONSTRUCTED FROM DURABLE DATA: a receipt row (request id, origin, target Person, content digest) is matched to the stored decision whose own
 //                           request id it is, so a restart, another Worker or a later reconcile pass needs no remembered id.
 //   personReceiptRegistry   the `reconcileReceipts` registry of the Person operations (owner command, enrichment name); `reconcilePersonReceipts` runs one bounded pass.
-// The route that would call `registerOwnerDecision` (an Access-protected owner endpoint) is a product surface of its own and is NOT wired here.
+// The authenticated consumer is the EXISTING owner name-review route (src/admin/person-name-route.js: Access, Origin and action-header checks), which calls `registerOwnerDecision` and `applyRegisteredDecision` for a command that carries
+// an `ownerDecision`; the settlement caller is the Person lane's per-run pass (`settlePersonReceipts`). Both stay behind the existing fences: the owner-review authority, the writer route marker and the receipts' own guards.
 import {failed} from './film-person-authority.js';
 import {readFenced, commit, ownerReviewRevision} from './owner-review-d1.js';
 import {validateOwnerRegistration} from './canonical-person-owner-registration.js';
 import {readOwnerPersonSnapshot, OWNER_UNAVAILABLE} from './canonical-person-owner.js';
-import {OWNER_COMMAND_OPERATION, decisionDigest, ownerCommandOperation} from './canonical-person-owner-commands.js';
+import {OWNER_COMMAND_OPERATION, applyOwnerCommand, decisionDigest, ownerCommandOperation} from './canonical-person-owner-commands.js';
 import {operationRegistry, reconcileReceipts} from './canonical-receipts.js';
 import {producerRequestId} from './canonical-producer-adapters.js';
 import {personNameOperation, PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
@@ -53,5 +54,21 @@ export function personReceiptRegistry(env, {now} = {}) {
 // One bounded settlement pass over the Person receipts (`origin` narrows it, e.g. the enrichment origin).
 export function reconcilePersonReceipts(env, {origin = null, now, limit = 20, settle = true} = {}) {
   return reconcileReceipts(env, {operations: personReceiptRegistry(env, {now}), origin, now, limit, settle});
+}
+
+// The origin of the owner-command receipts (the request id binds origin, operation, decision and digest).
+export const PERSON_OWNER_ORIGIN = 'person_owner_editor';
+// ONE registered decision, by its stored id, through the existing owner command (a receipted, fenced writer). The marker closed, a vanished Person and an already stored effect answer without writing.
+export function applyRegisteredDecision(env, {decisionId, now} = {}) {
+  return applyOwnerCommand(env, {origin: PERSON_OWNER_ORIGIN, decisionId, replan: durableOwnerReplan(env), now});
+}
+// One bounded settlement pass over the pending receipts of BOTH Person origins (name enrichment and owner commands). -> the number of receipts that left the pending set.
+export async function settlePersonReceipts(env, {now, limit = 20} = {}) {
+  let settled = 0;
+  for (const origin of [PERSON_ENRICHMENT_ORIGIN, PERSON_OWNER_ORIGIN]) {
+    const result = await reconcilePersonReceipts(env, {origin, now: () => now, limit, settle: true});
+    settled += result.applied.length + result.replayed.length + result.abandoned.length;
+  }
+  return settled;
 }
 export {PERSON_ENRICHMENT_ORIGIN};

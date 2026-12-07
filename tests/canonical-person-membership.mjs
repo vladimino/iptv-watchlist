@@ -1640,6 +1640,23 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(out2.replayed.length, 0);
     assert.equal(sql(edited, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 0, 'nothing written for an edited decision');
   }
+  // the integrated paths (review P1.4): the executor of a registered decision (what the existing owner name-review route calls) and the settlement pass of the Person lane, both under the one owner origin
+  {
+    const f2 = await fixture();
+    await Editor.registerOwnerDecision(envOf(f2), {sourceKey: TD, decision: decisionOf(f2)});
+    const applied = await Editor.applyRegisteredDecision(envOf(f2), {decisionId: 'e-reject', now: () => AT});
+    assert.equal(applied.state, 'applied');
+    assert.equal(sql(f2, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
+    assert.equal(sql(f2, 'SELECT origin FROM canonical_write_receipt')[0].origin, Editor.PERSON_OWNER_ORIGIN);
+    const f3 = await fixture();
+    await Editor.registerOwnerDecision(envOf(f3), {sourceKey: TD, decision: decisionOf(f3)});
+    const plan3 = await Cmd.planOwnerCommand(envOf(f3), 'e-reject');
+    const digest3 = await Cmd.decisionDigest(plan3.decision);
+    const id3 = await Receipts.requestIdOf({origin: Editor.PERSON_OWNER_ORIGIN, operation: 'person_owner_command', source: {event: 'owner:e-reject', target: {kind: 'person', id: TA}, digest: digest3}});
+    await Receipts.receiptedWrite(envOf(f3), {requestId: id3, operation: 'person_owner_command', origin: Editor.PERSON_OWNER_ORIGIN, target: {kind: 'person', id: TA}, expectedRevision: plan3.decision.revision, digest: digest3, now: () => AT}, {atomic: true, readback: spec.readback, revalidate: spec.revalidate, run: async () => { throw Object.assign(new Error('lost'), {code: 'film_person_unavailable'}); }}).catch(() => null);
+    assert.equal(await Editor.settlePersonReceipts(envOf(f3), {now: '2026-12-05T10:10:00.000Z'}), 1, 'the settlement pass of the lane replays it from the durable decision');
+    assert.deepEqual(plain(receipts(f3)).map(item => item.state), ['applied']);
+  }
   exec(file, "UPDATE owner_review_authority SET writes='held' WHERE id=1;");
   assert.equal(await code(Editor.registerOwnerDecision(envOf(file), {sourceKey: TD, decision: {...decisionOf(file), id: 'e-2'}})), 'person_owner_registration_writes_held');
 }

@@ -514,7 +514,11 @@ const walk = async (env, input) => {
   const ownerImporters = [];
   const walkOwner = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkOwner(full); else if (/\.(js|mjs)$/.test(entry.name) && entry.name !== 'canonical-person-owner.js' && /canonical-person-owner/.test(fs.readFileSync(full, 'utf8'))) ownerImporters.push(entry.name); } };
   walkOwner('src');
-  assert.deepEqual(ownerImporters, ['canonical-person-membership.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-registration.js'], 'only the dormant membership writers, the dormant registration check, the owner-command adapter and the owner editor persistence import the owner evidence module');
-  assert.ok(!/canonical-person-owner|canonical-person-membership/.test(build), 'the build does not bundle the owner evidence module, the registration check or the membership writers');
+  assert.deepEqual(ownerImporters.sort(), ['canonical-person-membership.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-registration.js', 'person-enrichment-lane.js'], 'only the membership writers, the registration check, the owner-command adapter, the owner editor persistence and the Person lane (its settlement pass) import the owner evidence module');
+  // AIR-756 (review P1.4): the owner path is wired. The editor, the registration check, the owner command and the membership writers it needs are bundled as scopes in front of the Person lane, whose per-run settlement pass and the existing
+  // owner name-review route are their only callers; every write still sits behind the owner-review authority, the writer route marker and the receipts' own guards.
+  for (const name of ['canonical-person-owner', 'canonical-person-owner-registration', 'canonical-person-membership', 'canonical-person-owner-commands', 'canonical-person-owner-editor']) assert.ok(build.includes("'src/" + name + ".js'"), 'the build scopes ' + name);
+  assert.ok(build.indexOf("'src/canonical-person-owner-editor.js'") < build.indexOf("'src/person-enrichment-lane.js'"), 'the editor is scoped before the lane that settles through it');
+  assert.ok(/CanonicalPersonOwnerEditor\.registerOwnerDecision/.test(fs.readFileSync('src/admin/person-name-route.js', 'utf8')) && /CanonicalPersonOwnerEditor\.applyRegisteredDecision/.test(fs.readFileSync('src/admin/person-name-route.js', 'utf8')), 'the existing authenticated owner name-review route is the consumer');
 }
 console.log('canonical-person-reader: ok');

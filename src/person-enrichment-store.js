@@ -47,7 +47,7 @@ export function effectStatements({signal,guard,at,cohort}){
  if(signal.kind==='person_changed'){
   out.push([`UPDATE person_enrichment_state SET plan_epoch=plan_epoch+1,status='active',reason='check_membership',updated_at=? WHERE person_id=? AND part='person' AND ${G}`,[at,id,...P()]]);
   // EVERY work row is reopened and its refresh epoch moves, including a row that is already due (an in-flight plan must fail its outcome) and a not_applicable row (a new key may now apply)
-  out.push([`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='causal_rearm',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE person_id=? AND part<>'person' AND status IN ('due','complete','complete_with_gaps','deferred_repair','needs_attention','not_applicable') AND ${G}`,[at,at,id,...P()]]);
+  out.push([`UPDATE person_enrichment_state SET cohort='new',refresh_epoch=refresh_epoch+1,status='due',reason='causal_rearm',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE person_id=? AND part<>'person' AND status IN ('due','complete','complete_with_gaps','deferred_repair','needs_attention','not_applicable') AND ${G}`,[at,at,id,...P()]]);
  }
  return out;
 }
@@ -86,16 +86,17 @@ export async function bootstrapPage(env,{generation,leaseId,now,limit=200}){
 }
 
 // ---- the indexed due selection of one cohort, keyset paged ----
-export async function dueWork(env,{now,cohort,after=null,limit=50}){
+// `aiOn` says whether an AI runner is configured: an `ai` row is the AI step's own retry state and is dispatched ONLY to that step, so with no runner it is never selected (nothing of the lane is runnable for it).
+export async function dueWork(env,{now,cohort,after=null,limit=50,aiOn=false}){
  instant(now);
  const k=after||['','','','',''];
- const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
+ const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON}${aiOn?'':" AND source<>'ai'"} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
  return rows.map(row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),parentEpoch:row.parent_epoch===null||row.parent_epoch===undefined?null:Number(row.parent_epoch),sourceVersion:row.source_version??null,refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since,cursor:[row.retry_at??'',row.due_since,row.person_id,row.part,row.source]}));
 }
 // ---- the guarded outcome of one work row ----
 // The row still has the epochs and the revision that were planned, the PARENT Person epoch is the one the plan saw, no causal signal for the Person is pending (a change that was armed but not yet consumed already makes
 // the plan stale), the lease and control still hold and the Person is not retired. `outcomeStatement` is a builder: an atomic writer port includes this exact statement in the SAME batch as its effect.
-// outcome: {status, reason?, failureClass?, failureSignature?, retryAt?, recheckAt?, sourceVersion?, digest?, codeVersion?, gaps?}
+// outcome: {status, reason?, noFailure? (a wait that costs no failure: a cooldown skip), failureClass?, failureSignature?, retryAt?, recheckAt?, sourceVersion?, digest?, codeVersion?, gaps?}
 const PENDING_CAUSE="NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=? AND g.state='pending' AND g.acked_version<g.version)";
 // The canonical Person revision the unit read (a guard of its own, beside the parent epoch): a change of ONLY the canonical revision after the plan refuses the statement. Optional: absent, no clause.
 const PERSON_REVISION="COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0)=?";
@@ -108,7 +109,7 @@ export function outcomeStatement({work,outcome,generation,leaseId,now,personRevi
  const failed_=outcome.status==='deferred_repair'||outcome.status==='needs_attention'||outcome.status==='due';
  const transport=outcome.failureClass==='transport';
  const sql=`UPDATE person_enrichment_state SET status=?,reason=?,failure_class=?,failure_signature=?,failures=?,transport_streak=?,retry_at=?,recheck_at=?,source_version=?,response_digest=?,code_version=?,gaps_json=?,revision=revision+1,updated_at=? WHERE person_id=? AND part=? AND source=? AND plan_epoch=? AND refresh_epoch=? AND revision=? AND ${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}${at_.sql}`;
- const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+1:0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,work.personId,work.parentEpoch??-1,work.personId,...control.params,...lease.params,...live.params,...at_.params];
+ const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+(outcome.noFailure?0:1):0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,work.personId,work.parentEpoch??-1,work.personId,...control.params,...lease.params,...live.params,...at_.params];
  return [sql,params];
 }
 export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
@@ -157,19 +158,19 @@ export async function rearmRechecks(env,{generation,leaseId,now,limit=50}){
  try{return (await db(env).prepare(sql).bind(now,now,now,limit,...control.params,...lease.params).all()).results?.length??0;}catch(error){throw failed('film_person_unavailable',error);}
 }
 // The earliest future time something of the Person lane becomes runnable (a backed-off retry or a recheck), or null. Scope off: null.
-export async function nextWake(env,{now}){
+export async function nextWake(env,{now,aiOn=false}){
  instant(now);
  try{
- const row=await one(db(env),`SELECT MIN(t) AS at FROM (SELECT MIN(retry_at) AS t FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') AND retry_at>? UNION ALL SELECT MIN(recheck_at) FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at>?) WHERE ${SCOPE_ON}`,[now,now]);
+ const row=await one(db(env),`SELECT MIN(t) AS at FROM (SELECT MIN(retry_at) AS t FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND retry_at>? UNION ALL SELECT MIN(recheck_at) FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at>?) WHERE ${SCOPE_ON}`,[now,now]);
  return row?.at??null;
  }catch(error){if(absent(error))return null;throw error;}
 }
 // Is anything of the lane runnable now (a signal, a due unit or a reopen)? Used by the drain's runnable proof.
-export async function hasRunnable(env,{now}){
+export async function hasRunnable(env,{now,aiOn=false}){
  instant(now);
  try{
  if((await runnableSignals(env,{now,limit:1})).length)return true;
- const row=await one(db(env),`SELECT 1 AS found WHERE ${SCOPE_ON} AND (EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=?) OR EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=?))`,[now,now]);
+ const row=await one(db(env),`SELECT 1 AS found WHERE ${SCOPE_ON} AND (EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=?) OR EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=?))`,[now,now]);
  return Boolean(row);
  }catch(error){if(absent(error))return false;throw error;}
 }
