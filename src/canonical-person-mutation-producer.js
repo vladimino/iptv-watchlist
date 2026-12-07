@@ -25,7 +25,7 @@ import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js
 import {CONTENT_REFUSALS} from './canonical-person-adapters.js';
 
 export const PERSON_MUTATION_OPERATION='person_mutation';
-// mutatePerson is capped at 60 statements and one D1 statement binds at most 100 values: six are fixed (fence, revision, presence, trusted-owner assertion, row upsert, bump), the rest is one per external id and alias, and the trusted-owner assertion binds two values per trusted id.
+// ADR 0249: the external ids, aliases and the trusted-owner assertion of mutatePerson travel as bound JSON lists, so a unit carries no item-count ceiling of our own (the platform limits remain).
 export const PERSON_MODES=Object.freeze(['ensure','existing']);
 // The typed refusals the planner throws about the CONTENT or the state of the target: the shared ones plus a role id that disagrees with the stored row and a trusted-id clash. Anything else (a read failure) propagates.
 export const PERSON_MUTATION_REFUSALS=new Set([...CONTENT_REFUSALS,'person_role_collision','identity_collision']);

@@ -190,22 +190,25 @@ function head(gate,entities){
  return out;
 }
 
-// ADR 0249: set-based legacy credit statements (one DELETE, at most two INSERTs per call). Semantics: an existing credit keeps its ordinal; a credit with an explicit ordinal is placed first; the credits without one are appended
-// after the highest ordinal of their role in list order. A pair listed twice counts once (its first occurrence).
+// ADR 0249: set-based legacy credit statements. The order of the input is the contract of the standing writer and is kept: an existing credit keeps its ordinal, a credit with an explicit ordinal takes it, and a credit without one is appended after the
+// highest ordinal of its role AT ITS POSITION in the list. The list is cut into contiguous runs of the same kind (explicit or appended), one statement per run, so a homogeneous list of any length is one statement and a mixed list is a few, each run seeing
+// the rows of the runs before it. A pair listed twice counts once (its first occurrence); removals run first, as before.
 function creditStatements(filmId,remove,upsert){
  const out=[];
  for(const item of [...remove,...upsert])if(!ROLES.has(item.role))throw failed('film_person_invalid');
  if(remove.length)out.push(['DELETE FROM film_person_credit WHERE film_id=? AND EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,\'$[0]\')=film_person_credit.person_id AND json_extract(value,\'$[1]\')=film_person_credit.role)',[filmId,JSON.stringify(remove.map(item=>[personId(item.personId),item.role]))]]);
- const explicit=[],appended=[];
+ const runs=[];
  for(const item of upsert){
-  const person=personId(item.personId);
-  if(item.ordinal!==undefined&&item.ordinal!==null){
-   if(!Number.isInteger(item.ordinal)||item.ordinal<0)throw failed('film_person_invalid');
-   explicit.push([person,item.role,item.ordinal]);
-  }else appended.push([person,item.role]);
+  const person=personId(item.personId),explicit=item.ordinal!==undefined&&item.ordinal!==null;
+  if(explicit&&(!Number.isInteger(item.ordinal)||item.ordinal<0))throw failed('film_person_invalid');
+  const last=runs[runs.length-1];
+  if(last&&last.explicit===explicit)last.items.push(explicit?[person,item.role,item.ordinal]:[person,item.role]);
+  else runs.push({explicit,items:[explicit?[person,item.role,item.ordinal]:[person,item.role]]});
  }
- if(explicit.length)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,o FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,json_extract(value,\'$[2]\') AS o,MIN(key) FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,JSON.stringify(explicit),filmId]]);
- if(appended.length)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,(SELECT COALESCE(MAX(m.ordinal),-1)+1 FROM film_person_credit m WHERE m.film_id=? AND m.role=r)+ROW_NUMBER() OVER (PARTITION BY r ORDER BY k)-1 FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,MIN(key) AS k FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,filmId,JSON.stringify(appended),filmId]]);
+ for(const run of runs){
+  if(run.explicit)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,o FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,json_extract(value,\'$[2]\') AS o,MIN(key) FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,JSON.stringify(run.items),filmId]]);
+  else out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,(SELECT COALESCE(MAX(m.ordinal),-1)+1 FROM film_person_credit m WHERE m.film_id=? AND m.role=r)+ROW_NUMBER() OVER (PARTITION BY r ORDER BY k)-1 FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,MIN(key) AS k FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,filmId,JSON.stringify(run.items),filmId]]);
+ }
  return out;
 }
 

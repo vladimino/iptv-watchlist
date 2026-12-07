@@ -21,7 +21,7 @@ import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js
 
 export const PERSON_STATE_OPERATION='person_state';
 export const FILM_CREDITS_OPERATION='film_credits';
-// mutateFilm is capped at 60 statements and a credit upsert costs one each, beside six fixed ones (fence, revision, redirect, existence, Film upsert, bump): a unit carries at most this many credits.
+// ADR 0249: credits travel as bound JSON lists in the writer, so a unit carries no credit-count ceiling of our own (the platform limits remain).
 const ROLES=new Set(['director','actor']);
 // The typed refusals the planners throw about the CONTENT or the state of the target (not about reading it): a malformed unit, a redirected Film, a missing credit Person, an oversized list.
 export const CONTENT_REFUSALS=new Set(['film_person_invalid','film_person_redirect','film_person_reference','film_person_bounded']);

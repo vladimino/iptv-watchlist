@@ -516,6 +516,21 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(sizes[0], sizes[1], 'the statement count of the batch does not grow with the credit list (' + sizes.join(' vs ') + ')');
 }
 
+// ---- 6b. ADR 0249 review: the ordered-list contract of the credit upsert (existing keeps its ordinal, explicit takes it, implicit appends AT ITS POSITION) holds for mixed lists ----
+{
+  const file = world();
+  const P = n => 'person:tmdb_actor/' + (8000 + n);
+  for (let n = 0; n < 8; n++) await writePerson(file, P(n), {externalIds: [nativeKey(P(n))]});
+  const ordinals = () => Object.fromEntries(sql(file, "SELECT person_id,ordinal FROM film_person_credit WHERE film_id='film:tmdb:910'").map(row => [row.person_id.slice(-1), row.ordinal]));
+  await filmWrite(file, 'film:tmdb:910', {upsert: [{personId: P(0), role: 'actor'}]});
+  // the reviewer's case: [implicit A, explicit B at 7] over an existing credit at ordinal 0 is A=1, B=7 (not B=7, A=8)
+  await filmWrite(file, 'film:tmdb:910', {upsert: [{personId: P(1), role: 'actor'}, {personId: P(2), role: 'actor', ordinal: 7}]});
+  assert.deepEqual(ordinals(), {0: 0, 1: 1, 2: 7});
+  // the other order, interleaved runs, a repeated pair (first occurrence wins) and an existing credit that keeps its ordinal
+  await filmWrite(file, 'film:tmdb:910', {upsert: [{personId: P(3), role: 'actor', ordinal: 20}, {personId: P(4), role: 'actor'}, {personId: P(5), role: 'actor', ordinal: 3}, {personId: P(6), role: 'actor'}, {personId: P(7), role: 'actor'}, {personId: P(4), role: 'actor', ordinal: 99}, {personId: P(2), role: 'actor', ordinal: 50}]});
+  assert.deepEqual(ordinals(), {0: 0, 1: 1, 2: 7, 3: 20, 4: 21, 5: 3, 6: 22, 7: 23});
+}
+
 // ---- 7. ADR 0249: the evidence neighborhood is read complete; a snapshot that never settles is a technical failure, never a self-admission ----
 {
   // A holder whose single record carries 700 evidence rows (beyond the former 600-row, 200-key and 6-round ceilings; the untrusted rows propose nothing but each key is looked up in the closure): a new record carrying the two bridge keys joins it,
