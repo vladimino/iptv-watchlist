@@ -218,6 +218,31 @@ async function survivorsOf(db,links){
  return out;
 }
 
+// The classification fence. The owner rows the batch writes carry the identity link and state that `classify` read from the identity facts (the Film row, a redirect, a trusted external id) BEFORE the planner
+// sampled any Film revision, so those later proofs cannot certify them. This proof re-derives, INSIDE the commit transaction, the very resolution of src/owner-review-d1.js `classify` for every Film key of the
+// document and refuses the batch unless it still equals what the rows carry: a verified key still resolves to exactly its link (one distinct Film among the Film row, the redirect target and the trusted,
+// non-conflicting external id), a held key still resolves to no Film or to more than one. One bound JSON text per statement (the keys, their external-id lookup and their expected link), packed by bytes.
+// A key of the TMDB TV namespace is never looked up by `classify` (always held) and is not fenced. It adds no read: the entries come from the rows the caller already holds.
+const CLASSIFICATION_BYTES=40000;
+const RESOLVED=entry=>`(SELECT id FROM film WHERE id='film:'||json_extract(${entry},'$[0]') UNION SELECT to_film_id FROM film_redirect WHERE from_id='film:'||json_extract(${entry},'$[0]') UNION SELECT film_id FROM film_external_id WHERE scheme=json_extract(${entry},'$[1]') AND value=json_extract(${entry},'$[2]') AND trusted=1 AND conflicting=0)`;
+const CLASSIFICATION_CONDITION=`NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE CASE WHEN json_extract(j.value,'$[3]') IS NULL THEN (SELECT COUNT(*) FROM ${RESOLVED('j.value')})=1 ELSE NOT ((SELECT COUNT(*) FROM ${RESOLVED('j.value')})=1 AND (SELECT COUNT(*) FROM ${RESOLVED('j.value')} WHERE id=json_extract(j.value,'$[3]'))=1) END)`;
+export function classificationProofs(rows,assertSql){
+ const proofs=[];
+ let part=[],size=0;
+ const emit=()=>{if(part.length)proofs.push([assertSql(CLASSIFICATION_CONDITION),[JSON.stringify(part)]]);part=[];size=0;};
+ for(const row of rows){
+  if(row.kind!=='film'||row.sourceKey.startsWith('tmdb_tv'))continue;
+  const movie=/^tmdb_(\d+)$/.exec(row.sourceKey);
+  const scheme=movie?'tmdb':row.sourceKey.startsWith('tmdb_')?null:'letterboxd';
+  const entry=[row.sourceKey,scheme,movie?movie[1]:scheme?row.sourceKey:null,row.state==='verified'&&typeof row.link==='string'&&row.link?row.link:null];
+  const bytes=new TextEncoder().encode(JSON.stringify(entry)).length+1;
+  if(part.length&&size+bytes>CLASSIFICATION_BYTES)emit();
+  part.push(entry);size+=bytes;
+ }
+ emit();
+ return proofs;
+}
+
 export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  // The dark compatibility gate: closed means the exact legacy owner commit, before anything is read.
@@ -228,15 +253,16 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
  try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
  if(state==='absent')return null;
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
+ const classification=classificationProofs(rows,assertSql);
  const after=rows.filter(row=>row.kind==='film'&&row.state==='verified'&&typeof row.link==='string'&&row.link).map(row=>({source_key:row.sourceKey,identity_link:row.link,payload_json:row.payload,identity_state:'verified'}));
  let before;
  try{before=await storedOwnerRows(db);}catch(error){throw failed('localization_owner_unavailable',error);}
  const changed=changedLinks(before,after);
- if(!changed.length)return {proofs:[],units:[],films:[]};
+ if(!changed.length)return {proofs:classification,units:[],films:[]};
  let survivors;
  try{survivors=await survivorsOf(db,changed);}catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
  const films=[...new Set([...survivors.values()].filter(id=>typeof id==='string'&&id.startsWith('film:')))].sort();
- if(!films.length)return {proofs:[],units:[],films:[]};
+ if(!films.length)return {proofs:classification,units:[],films:[]};
  const authority=await readAuthority(env);
  if(authority.state!=='open')throw failed('film_person_unavailable');
  // The Film revisions are read BEFORE the name and localization rows of each Film, so a Film write between the two reads moves the revision the batch proves.
@@ -256,7 +282,7 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
   links.push(...current.links);
   edges.push(...current.edges);
  }
- const proofs=[[assertSql(FILM_AUTHORITY_CONDITION),[authority.generation]]];
+ const proofs=[...classification,[assertSql(FILM_AUTHORITY_CONDITION),[authority.generation]]];
  for(const part of ownerChunks(films,PROOF_FILMS)){
   proofs.push([assertSql(`(SELECT COUNT(*) FROM film WHERE id IN (${ownerMarks(part)}))=?`),[...part,part.length]]);
   const revised=part.filter(id=>(revisions.get(id)||0)>0),unrevised=part.filter(id=>!((revisions.get(id)||0)>0));

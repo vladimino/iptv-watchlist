@@ -83,7 +83,9 @@ assert.equal(ownerAssertSql('X=?'),fenced.assertSql('X=?'),'the owner module bui
  const before=f.batches.length;
  const same=await save(f,{tmdb_603:loc('Матрица')});
  assert.equal(same.ok,true);
- assert.equal(f.batches.slice(before).flat().some(text=>/film_search_(term|sort)|film_person_cas/.test(text)),false,'unchanged Film evidence calls no index write and no proof');
+ const sameBatch=f.batches.slice(before).flat();
+ assert.equal(sameBatch.some(text=>/film_search_(term|sort)/.test(text)||(/film_person_cas/.test(text)&&!/json_each/.test(text))),false,'unchanged Film evidence calls no index write and no Film proof; only the classification fence stands');
+ assert.equal(sameBatch.filter(text=>/film_person_cas/.test(text)&&/json_each/.test(text)).length,1,'the classification of the kept Film keys is still certified');
  assert.equal(await exact(f,ID(603),{displayTitle:'Матрица',originalTitle:'The Matrix',aliases:[]}),'exact');
 }
 
@@ -180,6 +182,79 @@ for(const [label,race] of [
  assert.equal(JSON.stringify({owners:ownerRows(f.file),terms:terms(f.file,ID(603)),sort:sort(f.file,ID(603))}),before,label+': nothing of the commit stays');
 }
 
+// ===== 8b. the CLASSIFICATION is fenced too: an identity fact moved between the classification and the revision sample refuses the whole commit, and the replan classifies correctly =====
+// The race is injected DETERMINISTICALLY at a read of the planner (not at the batch boundary): after `classify` read the identity facts and before the planner samples the Film revisions (or, when no Film is
+// affected, the stored verified rows). The identity fact is moved with raw SQL, as a writer that does not bump a Film revision would, so the revision and closure proofs alone could not see it.
+{
+ const hookRead=(f,pattern,race)=>{
+  let fired=false;
+  const prepare=f.env.DB.prepare.bind(f.env.DB);
+  f.env.DB.prepare=sql=>{if(!fired&&pattern.test(sql)){fired=true;race();}return prepare(sql);};
+  return ()=>fired;
+ };
+ const REVISION_SAMPLE=/FROM canonical_revision WHERE kind='film' AND id IN/;
+ const STORED_ROWS=/FROM owner_review_entry WHERE kind='film' AND identity_state='verified'/;
+ const snapshot=f=>JSON.stringify({counts:counts(f.file),owners:ownerRows(f.file),t603:terms(f.file,ID(603)),s603:sort(f.file,ID(603)),t700:terms(f.file,ID(700)),s700:sort(f.file,ID(700))});
+ const conflicting=(file,n,value)=>sqlite(file,"UPDATE film_external_id SET conflicting="+value+" WHERE film_id='"+ID(n)+"' AND scheme='tmdb'");
+ // (a) HELD key that becomes verifiable inside the window, while another Film IS affected (the revision sample runs)
+ {
+  const f=fresh();
+  await seed(f.env,603,'The Matrix');await seed(f.env,700,'Seven Hundred');
+  conflicting(f.file,700,1);
+  const fired=hookRead(f,REVISION_SAMPLE,()=>conflicting(f.file,700,0));
+  const before=snapshot(f);
+  const out=await save(f,{tmdb_603:loc('Матрица'),tmdb_700:loc('Семьсот')});
+  assert.ok(fired(),'(a) the race ran between the classification and the revision sample');
+  assert.deepEqual(out,{ok:false,reason:'version_conflict'},'(a) a held key that became verifiable refuses the commit');
+  assert.equal(snapshot(f),before,'(a) nothing of the commit stays');
+  const again=await save(f,{tmdb_603:loc('Матрица'),tmdb_700:loc('Семьсот')});
+  assert.equal(again.ok,true,'(a) the replan: '+JSON.stringify(again));
+  assert.equal(ownerRows(f.file).find(row=>row.source_key==='tmdb_700').identity_state,'verified','(a) the replan classifies the key as verified');
+  assert.equal(await exact(f,ID(700),{displayTitle:'Семьсот',originalTitle:'Seven Hundred',aliases:[]}),'exact','(a) the replan indexes the newly verified Film');
+  assert.equal(await exact(f,ID(603),{displayTitle:'Матрица',originalTitle:'The Matrix',aliases:[]}),'exact');
+ }
+ // (b) VERIFIED link revoked inside the window
+ {
+  const f=fresh();
+  await seed(f.env,603,'The Matrix');await seed(f.env,700,'Seven Hundred');
+  await save(f,{tmdb_603:loc('Матрица')});
+  const fired=hookRead(f,REVISION_SAMPLE,()=>conflicting(f.file,603,1));
+  const before=snapshot(f);
+  const out=await save(f,{tmdb_603:loc('Новое имя'),tmdb_700:loc('Семьсот')});
+  assert.ok(fired(),'(b) the race ran between the classification and the revision sample');
+  assert.deepEqual(out,{ok:false,reason:'version_conflict'},'(b) a verified link that stopped resolving refuses the commit');
+  assert.equal(snapshot(f),before,'(b) nothing of the commit stays');
+  const again=await save(f,{tmdb_603:loc('Новое имя'),tmdb_700:loc('Семьсот')});
+  assert.equal(again.ok,true,'(b) the replan: '+JSON.stringify(again));
+  assert.equal(ownerRows(f.file).find(row=>row.source_key==='tmdb_603').identity_state,'held','(b) the replan holds the key');
+  assert.equal(await exact(f,ID(603),{displayTitle:null,originalTitle:'The Matrix',aliases:[]}),'exact','(b) the held key indexes no owner title');
+  assert.equal(await exact(f,ID(700),{displayTitle:'Семьсот',originalTitle:'Seven Hundred',aliases:[]}),'exact');
+ }
+ // (c) NO Film affected by the stale classification (every key held): the early return is fenced as well
+ {
+  const f=fresh();
+  await seed(f.env,700,'Seven Hundred');
+  conflicting(f.file,700,1);
+  const fired=hookRead(f,STORED_ROWS,()=>conflicting(f.file,700,0));
+  const before=snapshot(f);
+  const out=await save(f,{tmdb_700:loc('Семьсот')});
+  assert.ok(fired(),'(c) the race ran before the stored rows were compared');
+  assert.deepEqual(out,{ok:false,reason:'version_conflict'},'(c) the no-affected-Film early return is fenced');
+  assert.equal(snapshot(f),before,'(c) nothing of the commit stays');
+  const again=await save(f,{tmdb_700:loc('Семьсот')});
+  assert.equal(again.ok,true,'(c) the replan: '+JSON.stringify(again));
+  assert.equal(await exact(f,ID(700),{displayTitle:'Семьсот',originalTitle:'Seven Hundred',aliases:[]}),'exact','(c) the replan indexes the Film');
+ }
+ // (d) the fence does not refuse a stable classification, a TMDB TV key (never looked up) or a Letterboxd key
+ {
+  const f=fresh();
+  await seed(f.env,603,'The Matrix');
+  const out=await save(f,{tmdb_603:loc('Матрица'),tmdb_tv_1:loc('Сериал'),'some-slug':loc('Слаг'),'tmdb_x':loc('Икс')});
+  assert.equal(out.ok,true,JSON.stringify(out));
+  assert.deepEqual(ownerRows(f.file).filter(row=>row.kind==='film').map(row=>[row.source_key,row.identity_state]),[['some-slug','held'],['tmdb_603','verified'],['tmdb_tv_1','held'],['tmdb_x','held']]);
+ }
+}
+
 // ===== 9. refusals before any write: an inconsistent index schema fails closed, an absent one keeps the legacy batch =====
 {
  const partial=fresh();
@@ -251,6 +326,75 @@ for(const [label,race] of [
  const refused=await commit(traced,{expectedRevision:ownerReviewRevision(generationOf(f.file)),document:document(all)});
  assert.deepEqual(refused,{ok:false,reason:'owner_review_too_large'},'an edit that changes the evidence of every one of the '+ENTRIES+' Films exceeds the atomic envelope and is refused');
  assert.equal(JSON.stringify(counts(f.file)),before,'nothing was written by the refused commit');
+}
+
+// ===== 12. no previously supported owner edit is refused by the packing: rows pack by BYTES and binds, and the realistic large edit is measured =====
+{
+ const tracerOf=f=>({DB:{...f.db,prepare(sql){const prepared=f.db.prepare(sql);return {...prepared,bind(...params){const statement=prepared.bind(...params);statement.__sql=sql;statement.__params=params;return statement;}};}},BUCKET:f.env.BUCKET});
+ // (a) sixteen individually valid records of about 6 KB (a Person edit, no Film delta): the legacy shape spent one statement per record, about 100 KB in all. The packed shape must not refuse them because
+ // they share a statement: it starts a new INSERT whenever the next row would pass the statement size, and no statement passes the budget.
+ {
+  let captured=null;
+  const f=fresh({maxBinds:100,onBatch:async list=>{if(list.some(item=>/^UPDATE owner_review_authority SET generation/.test(item.__sql??item.text??item.sql??'')))captured=list.map(item=>({sql:item.__sql,params:item.__params}));}});
+  const big={};
+  for(let n=0;n<16;n++)big['person:p'+n]={...person('Имя '+n),note:'x'.repeat(6000)};
+  const out=await commit(tracerOf(f),{expectedRevision:ownerReviewRevision(generationOf(f.file)),document:document({},big)});
+  assert.equal(out.ok,true,'sixteen valid 6 KB records are accepted: '+JSON.stringify(out));
+  const total=measureStatements(captured);
+  assert.ok(total.maxStatementBytes<=90000,'no statement passes the statement budget ('+total.maxStatementBytes+')');
+  assert.ok(total.statements<=1+1+1+16,'never more statements than the legacy one-per-record shape ('+total.statements+')');
+  assert.equal(rows(f.file,'SELECT COUNT(*) c FROM owner_review_entry')[0].c,16,'all sixteen rows were written');
+  console.log('film-search-index-owner-writer budget: sixteen 6 KB records, statements='+total.statements+' boundBytes='+total.boundBytes+' maxStatement='+total.maxStatementBytes);
+ }
+ // (b) a record that alone passed the legacy statement budget keeps the legacy verdict (refused, nothing written), whatever it is packed with
+ {
+  const f=fresh({maxBinds:100});
+  const out=await commit(f.env,{expectedRevision:ownerReviewRevision(generationOf(f.file)),document:document({},{'person:big':{...person('Имя'),note:'y'.repeat(95000)}})});
+  assert.deepEqual(out,{ok:false,reason:'owner_review_too_large'},'one record over the statement size is refused exactly as before');
+  assert.equal(rows(f.file,'SELECT COUNT(*) c FROM owner_review_entry')[0].c,0);
+ }
+ // (c) the realistic large edit: the full set of 900 entries, the rest verified and HELD of them held (Films admitted after the owner set was written), an ordinary one-title edit that ALSO reclassifies all
+ // the held keys as verified (`classifiedRows` reclassifies the whole set), each Film carrying ALIASES accumulated aliases of about 70 characters. This is what a real Admin edit of a large set can cost.
+ const realistic=async(HELD,ALIASES)=>{
+  const TOTAL=900,VERIFIED=TOTAL-HELD;
+  let captured=null;
+  const f=fresh({maxBinds:100,onBatch:async list=>{if(list.some(item=>/^UPDATE owner_review_authority SET generation/.test(item.__sql??item.text??item.sql??'')))captured=list.map(item=>({sql:item.__sql,params:item.__params}));}});
+  const bulk=[];
+  for(let n=2000;n<2000+TOTAL;n++){
+   bulk.push(`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${ID(n)}',1,'tmdb:${n}','Original ${n}','${T}');`);
+   bulk.push(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${ID(n)}','tmdb','${n}',1,0,'{}');`);
+   bulk.push(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${ID(n)}',1,'${T}');`);
+   if(n>=2000+VERIFIED)for(let a=0;a<ALIASES;a++)bulk.push(`INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('${ID(n)}','alternative','Alternative title number ${String(a).padStart(2,'0')} of the representative film ${n}','{}');`);
+   const verified=n<2000+VERIFIED;
+   bulk.push(`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','tmdb_${n}','${JSON.stringify(loc('Первое имя '+n)).replace(/'/g,"''")}',${verified?`'${ID(n)}'`:'NULL'},'${verified?'verified':'held'}',1);`);
+  }
+  sqlite(f.file,bulk.join(''));
+  const edit={};
+  for(let n=2000;n<2000+TOTAL;n++)edit['tmdb_'+n]=loc((n===2001?'Единственная правка ':'Первое имя ')+n);
+  const out=await commit(tracerOf(f),{expectedRevision:ownerReviewRevision(generationOf(f.file)),document:document(edit)});
+  if(!out.ok){
+   assert.deepEqual(out,{ok:false,reason:'owner_review_too_large'},'the only refusal of the edit is the typed size refusal');
+   assert.equal(rows(f.file,"SELECT COUNT(*) c FROM owner_review_entry WHERE identity_state='verified'")[0].c,VERIFIED,'a refused edit writes nothing');
+   return {ok:false};
+  }
+  const total=measureStatements(captured);
+  assert.ok(total.statements<=950&&total.bytes<=1000000&&total.maxStatementBytes<=90000&&total.maxParams<=100,'an accepted edit is within the supported envelope');
+  assert.equal(rows(f.file,"SELECT COUNT(*) c FROM owner_review_entry WHERE identity_state='verified'")[0].c,TOTAL,'the held keys were reclassified');
+  assert.equal(await exact(f,ID(2001),{displayTitle:'Единственная правка 2001',originalTitle:'Original 2001',aliases:[]}),'exact','the edited Film');
+  return {ok:true,total};
+ };
+ const describe=(held,aliases,result)=>'film-search-index-owner-writer budget: realistic edit of 900 entries, '+held+' held keys reclassified, '+aliases+' accumulated aliases per Film: '+(result.ok?'accepted, statements='+result.total.statements+' sqlBytes='+result.total.sqlBytes+' boundBytes='+result.total.boundBytes+' maxStatement='+result.total.maxStatementBytes:'refused owner_review_too_large, nothing written')+' (a measurement, not a cap)';
+ for(const [held,aliases] of [[120,0],[20,5]]){
+  const result=await realistic(held,aliases);
+  assert.equal(result.ok,true,'an ordinary large edit that reclassifies '+held+' Films with '+aliases+' aliases each is accepted');
+  console.log(describe(held,aliases,result));
+ }
+ // the residual limit, measured (never asserted as a cap): the index rows of the Films whose evidence changes ride in the same atomic batch, about 220 term rows (13 KB, 9 statements) per Film with 5
+ // 70-character aliases and about 1 100 rows (about 100 KB) per Film with 40, so the supported 950 statements / 1 MB hold roughly 70 and 9 such Films. Reported to the Coordinator with this evidence.
+ for(const [held,aliases] of [[40,5],[80,5],[5,40],[10,40]]){
+  const result=await realistic(held,aliases);
+  console.log(describe(held,aliases,result));
+ }
 }
 
 console.log('film-search-index-owner-writer: ok');

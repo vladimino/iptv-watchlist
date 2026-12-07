@@ -214,15 +214,22 @@ async function classifiedRows(db,document){
 function replaceStatements(rows,generation){
  return [[DELETE_SQL,[]],...rows.map(row=>[ROW_SQL+'(?,?,?,?,?,?)',[row.kind,row.sourceKey,row.payload,row.link,row.state,generation]])];
 }
-// The shape of a commit that also carries index units: SIXTEEN rows per INSERT (6 x 16 = 96 bound parameters, under the provider limit of 100), so the index units fit the supported owner edit envelope
-// (one INSERT per row would spend the 950 statements on the rows alone). The rows, their order and their generation are the same.
+// The shape of a commit that also carries index units: rows packed by BOTH limits, at most SIXTEEN rows per INSERT (6 x 16 = 96 bound parameters, under the provider limit of 100) AND at most the supported
+// statement size measured exactly as the budget does (bytesOf), so a record the legacy one-row shape accepted is never refused only because it shares a statement with others: a row that does not fit
+// the running statement starts the next one, and a lone row keeps the legacy statement and the legacy verdict. The rows, their order and their generation are the same.
 const ROWS_PER_INSERT=16;
 function replaceStatementsPacked(rows,generation){
  const out=[[DELETE_SQL,[]]];
- for(let at=0;at<rows.length;at+=ROWS_PER_INSERT){
-  const part=rows.slice(at,at+ROWS_PER_INSERT);
-  out.push([ROW_SQL+part.map(()=>'(?,?,?,?,?,?)').join(','),part.flatMap(row=>[row.kind,row.sourceKey,row.payload,row.link,row.state,generation])]);
+ let part=[];
+ const emit=()=>{if(part.length)out.push([ROW_SQL+part.map(()=>'(?,?,?,?,?,?)').join(','),part.flatMap(row=>[row.kind,row.sourceKey,row.payload,row.link,row.state,generation])]);part=[];};
+ for(const row of rows){
+  const candidate=[...part,row];
+  const sql=ROW_SQL+candidate.map(()=>'(?,?,?,?,?,?)').join(',');
+  const params=candidate.flatMap(item=>[item.kind,item.sourceKey,item.payload,item.link,item.state,generation]);
+  if(part.length&&(candidate.length>ROWS_PER_INSERT||bytesOf(sql,params)>OWNER_REVIEW_MAX_STATEMENT_BYTES))emit();
+  part.push(row);
  }
+ emit();
  return out;
 }
 const INDEX_REFUSALS={film_search_index_unplannable:'owner_review_too_large'};
