@@ -64,12 +64,11 @@ async function planCredits(env,input){
  const film=await one(db,'SELECT contract_version FROM film WHERE id=?',[input.id]);
  if(!film)return {absent:true,noop:false,revision,missing:[]};
  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[input.id]))throw failed('film_person_redirect');
- const marks=credits.map(()=>'?').join(',');
- const have=new Set((await many(db,`SELECT person_id,role FROM film_person_credit WHERE film_id=? AND person_id IN (${marks})`,[input.id,...credits.map(credit=>credit.personId)])).map(row=>keyOf(row.person_id,row.role)));
+ const have=new Set((await many(db,'SELECT person_id,role FROM film_person_credit WHERE film_id=? AND person_id IN (SELECT value FROM json_each(?))',[input.id,JSON.stringify([...new Set(credits.map(credit=>credit.personId))])])).map(row=>keyOf(row.person_id,row.role)));
  const missing=credits.filter(credit=>!have.has(keyOf(credit.personId,credit.role)));
  if(missing.length){
   const ids=[...new Set(missing.map(credit=>credit.personId))];
-  const found=new Set((await many(db,`SELECT id FROM person WHERE id IN (${ids.map(()=>'?').join(',')})`,ids)).map(row=>row.id));
+  const found=new Set((await many(db,'SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)])).map(row=>row.id));
   if(ids.some(id=>!found.has(id)))throw failed('film_person_reference');
  }
  return {absent:false,noop:missing.length===0,revision,missing,contractVersion:film.contract_version};

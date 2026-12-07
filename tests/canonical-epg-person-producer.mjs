@@ -192,6 +192,27 @@ if(section('3')){
  assert.deepEqual(credits(file).filter(row=>row.role==='director').map(row=>[row.person_id,row.ordinal]),[[PID(2),0],[PID(1),1]],'a new director is appended after the stored one; the stored ordinal is kept');
 }
 
+// 3b. ADR 0249: a 129-credit Film (the stored catalog maximum) through the REAL receipt adapter on a 100-bind D1 stand-in: both planner reads (existing credits, missing Persons) carry one bound JSON list, so the applied receipt and the unchanged replay both work.
+if(section('3b')){
+ const file=database('open');
+ const ids=Array.from({length:129},(_,i)=>i+1);
+ seedPersons(file,ids);seedFilm(file,1);
+ const input={id:FID(1),at:T,credits:ids.map(k=>({personId:PID(k),role:'actor'}))};
+ const env=envOf(file,{maxBinds:100});
+ await applyFilmCredits(env,{origin:'epg',event:'epg:big',input});
+ assert.equal(one(file,"SELECT COUNT(*) FROM film_person_credit WHERE film_id='"+FID(1)+"'"),129,'all 129 credits written');
+ assert.deepEqual(rows(file,"SELECT ordinal FROM film_person_credit WHERE film_id='"+FID(1)+"' ORDER BY ordinal").map(row=>row.ordinal),ids.map((_,i)=>i),'the producer order is the ordinal order');
+ assert.equal(receipts(file).filter(item=>item.operation==='film_credits'&&item.state==='applied').length,1,'one applied receipt');
+ const revisionAfter=revision(file,'film',FID(1));
+ await applyFilmCredits(envOf(file,{maxBinds:100}),{origin:'epg',event:'epg:big',input});
+ assert.equal(revision(file,'film',FID(1)),revisionAfter,'the unchanged replay writes no revision');
+ assert.equal(one(file,"SELECT COUNT(*) FROM film_person_credit WHERE film_id='"+FID(1)+"'"),129);
+ assert.equal(rows(file,'SELECT * FROM film_person_credit').length,129);
+ // A missing Person among 129 is still refused by the JSON-list presence read, not by a bind limit.
+ const file2=database('open');seedPersons(file2,ids.slice(1));seedFilm(file2,1);
+ await assert.rejects(()=>applyFilmCredits(envOf(file2,{maxBinds:100}),{origin:'epg',event:'epg:big2',input}),code('film_person_reference'));
+}
+
 // 4. Refusals before any receipt: a credit whose Person is missing, a redirected Film. One refusal never blocks the others and nothing is created.
 if(section('4')){
  const file=database('open');
