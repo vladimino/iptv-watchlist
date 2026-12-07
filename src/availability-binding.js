@@ -83,22 +83,40 @@ export async function resolveAttachments(env,tuples,{budget=createStatementBudge
 }
 
 // A plan is the JSON a statement carries in ONE bind: {"c":[capture payload, ...],"t":[[lid, tmdb, survivor, indexOfFirstCapture, indexOfSecondCapture|null], ...]}. Captures are deduplicated inside a plan.
-// `buildPlans` packs the attached tuples into as few plans as fit `maxBytes` (a tuple never splits from its captures).
-export function buildPlans(attached,{maxBytes=ATTACH_PLAN_BYTES}={}){
- const plans=[];
- let captures=[],index=new Map(),tuples=[],bytes=2;
- const flush=()=>{if(tuples.length)plans.push('{"c":['+captures.join(',')+'],"t":'+JSON.stringify(tuples)+'}');captures=[];index=new Map();tuples=[];bytes=2;};
+// The size of a plan is its UTF-8 byte length, counted exactly while it is built (never `.length`, never a size taken before a flush): `buildPlansDetailed` packs the attached tuples into as few plans as fit
+// `maxBytes` (a tuple never splits from its captures) and returns the tuples that cannot fit even ALONE in `oversize`; the caller leaves those references unattached (NULL), it never sends them.
+const ENCODER=new TextEncoder();
+export const utf8Bytes=text=>ENCODER.encode(String(text)).length;
+// The actual size of a statement as D1 receives it: its SQL plus every string parameter (numbers and null are a few bytes each).
+export const statementBytes=([sql,params])=>utf8Bytes(sql)+(params||[]).reduce((sum,value)=>sum+(typeof value==='string'?utf8Bytes(value):8),0);
+// D1 caps one statement at 100 KB; the publisher's own cap (`MAX_STATEMENT_BYTES`) is 90 000. Every attached statement is checked against it before it is submitted.
+export const ATTACH_STATEMENT_BYTES=90000;
+const planBytes=(captureBytes,captureCount,tupleBytes,tupleCount)=>6+captureBytes+Math.max(0,captureCount-1)+6+2+tupleBytes+Math.max(0,tupleCount-1)+1;
+export function buildPlansDetailed(attached,{maxBytes=ATTACH_PLAN_BYTES}={}){
+ const plans=[],oversize=[];
+ let captures=[],index=new Map(),tuples=[],captureBytes=0,tupleBytes=0;
+ const flush=()=>{if(tuples.length)plans.push('{"c":['+captures.join(',')+'],"t":'+JSON.stringify(tuples)+'}');captures=[];index=new Map();tuples=[];captureBytes=0;tupleBytes=0;};
+ // The tuple of `item` against the CURRENT index (empty after a flush), its fresh captures and the bytes the plan would have with it.
+ const trial=item=>{
+  const fresh=[...new Set(item.captures.filter(text=>!index.has(text)))];
+  const at=text=>index.has(text)?index.get(text):captures.length+fresh.indexOf(text);
+  const tuple=[item.lid??null,item.tmdb??null,item.survivor,at(item.captures[0]),item.captures[1]===undefined?null:at(item.captures[1])];
+  const freshBytes=fresh.reduce((sum,text)=>sum+utf8Bytes(text),0),tupleSize=utf8Bytes(JSON.stringify(tuple));
+  return {fresh,tuple,freshBytes,tupleSize,total:planBytes(captureBytes+freshBytes,captures.length+fresh.length,tupleBytes+tupleSize,tuples.length+1)};
+ };
  for(const item of attached){
-  const fresh=item.captures.filter(text=>!index.has(text));
-  const size=fresh.reduce((sum,text)=>sum+text.length+1,0)+tupleKey(item.lid,item.tmdb).length+item.survivor.length+24;
-  if(tuples.length&&bytes+size>maxBytes)flush();
-  for(const text of item.captures)if(!index.has(text)){index.set(text,captures.length);captures.push(text);}
-  tuples.push([item.lid,item.tmdb,item.survivor,index.get(item.captures[0]),item.captures[1]===undefined?null:index.get(item.captures[1])]);
-  bytes+=size;
+  let step=trial(item);
+  if(tuples.length&&step.total>maxBytes){flush();step=trial(item);}
+  if(step.total>maxBytes){oversize.push(item);continue;}
+  for(const text of step.fresh){index.set(text,captures.length);captures.push(text);}
+  captureBytes+=step.freshBytes;tupleBytes+=step.tupleSize;tuples.push(step.tuple);
  }
  flush();
- return plans;
+ return {plans,oversize};
 }
+export const buildPlans=(attached,options)=>buildPlansDetailed(attached,options).plans;
+// The plan of ONE tuple (Discovery's slot insert, the binder), or null when it cannot fit `maxBytes` alone.
+export const singlePlan=(item,options)=>buildPlansDetailed([item],options).plans[0]??null;
 
 // ---- SQL ----
 // The validity of a plan that holds ONE tuple (Discovery's slot insert, the binder): every capture of the plan still passes its full read-set guard.
@@ -130,9 +148,10 @@ export function binderSql(tuple){
  return 'UPDATE published_epg_show SET canonical_film_id=? WHERE programme_run_id=? AND canonical_film_id IS NULL AND '+seek
   +" AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?) AND "+singlePlanValiditySql('?');
 }
-export function binderStatement(run,item){
- const tuple={lid:item.lid,tmdb:item.tmdb};
- const [plan]=buildPlans([item]);
+export function binderStatement(run,item,options){
+ const plan=singlePlan(item,options);
+ if(plan===null)return null;
  const params=item.tmdb!==null?[item.survivor,run,item.tmdb,item.lid,run,plan]:[item.survivor,run,item.lid,run,plan];
- return [binderSql(tuple),params];
+ const statement=[binderSql({lid:item.lid,tmdb:item.tmdb}),params];
+ return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
 }

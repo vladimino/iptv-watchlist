@@ -158,13 +158,49 @@ const attachedOf=list=>Object.fromEntries(list.map(r=>[r.film_id,r.canonical_fil
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM published_epg_show')[0].n,1,'nothing of the failed batch remains');
 }
 
+// ---- 5b. Plan packing: the EXACT UTF-8 byte length of every plan is at most `maxBytes`; a capture shared across a flush is counted again; a tuple that cannot fit alone is never sent ----
+{
+ const bytes=text=>new TextEncoder().encode(text).length;
+ const cap=(n,fill='x')=>JSON.stringify({g:n,pad:fill.repeat(40)});
+ const item=(i,captures,survivor='film:s'+i)=>({lid:'L'+i,tmdb:String(1000+i),survivor,captures});
+ const check=(attached,maxBytes,label)=>{
+  const {plans,oversize}=Binding.buildPlansDetailed(attached,{maxBytes});
+  for(const plan of plans){assert.ok(bytes(plan)<=maxBytes,label+': plan '+bytes(plan)+' > '+maxBytes);const parsed=JSON.parse(plan);for(const t of parsed.t){assert.ok(parsed.c[t[3]]!==undefined&&(t[4]===null||parsed.c[t[4]]!==undefined),label+': tuple indices point at captures of the same plan');}}
+  const placed=plans.flatMap(plan=>JSON.parse(plan).t.map(t=>t[0]));
+  assert.deepEqual([...placed,...oversize.map(o=>o.lid)].sort(),attached.map(a=>a.lid).sort(),label+': every tuple is either in exactly one plan or oversize');
+  return {plans,oversize};
+ };
+ // capture reuse across a flush: A uses C1, B uses C1 and C2, C uses C2 and C3 (sizes chosen so each flush forces re-adding the shared capture)
+ const c1=cap(1),c2=cap(2),c3=cap(3);
+ const shared=[item(0,[c1]),item(1,[c1,c2]),item(2,[c2,c3]),item(3,[c3,c1])];
+ const roomy=Binding.buildPlansDetailed(shared,{maxBytes:1e6});assert.equal(roomy.plans.length,1);
+ const tight=check(shared,bytes(roomy.plans[0])-1,'shared across a flush');assert.ok(tight.plans.length>=2,'a flush happened');
+ for(let max=200;max<420;max+=7)check(shared,max,'sweep '+max);
+ // multi-byte captures: `.length` would under-count
+ const wide=Array.from({length:30},(_,i)=>item(i,['{"g":'+i+',"t":"'+'я'.repeat(30)+'é"}']));
+ for(const max of [400,700,1500])check(wide,max,'multi-byte '+max);
+ assert.ok(bytes(Binding.buildPlansDetailed(wide,{maxBytes:1e6}).plans[0])>Binding.buildPlansDetailed(wide,{maxBytes:1e6}).plans[0].length,'the fixture is multi-byte');
+ // an indivisible tuple larger than the budget is oversize, the others are still packed
+ const huge=item(9,['{"g":9,"pad":"'+'z'.repeat(500)+'"}']);
+ const mixed=check([item(0,[c1]),huge,item(1,[c2])],300,'oversize');
+ assert.deepEqual(mixed.oversize.map(o=>o.lid),['L9'],'the over-budget tuple is reported, not packed');
+ assert.equal(Binding.singlePlan(huge,{maxBytes:300}),null);assert.equal(typeof Binding.singlePlan(item(0,[c1]),{maxBytes:300}),'string');
+ // randomised
+ let seed=7;const rnd=n=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed%n;};
+ const pool=Array.from({length:12},(_,i)=>cap(i,'ы'.repeat(1+rnd(30))));
+ for(let round=0;round<40;round++){const list=Array.from({length:1+rnd(25)},(_,i)=>item(i,[...new Set([pool[rnd(12)],...(rnd(2)?[pool[rnd(12)]]:[])])]));check(list,150+rnd(900),'random '+round);}
+ // the binder statement is null when it cannot fit, and its ACTUAL size is within the cap otherwise
+ assert.equal(Binding.binderStatement('r',huge,{maxBytes:300}),null);
+ const ok=Binding.binderStatement('r',item(0,[c1]));assert.ok(Binding.statementBytes(ok)<=Binding.ATTACH_STATEMENT_BYTES);
+}
+
 // ---- 6. Plans are bounded: many references make several plan statements, each under the statement limit, and every row is written once ----
 {
  const file=world();
  const N=140;
  const films=[];
  for(let i=0;i<N;i++){const lid='L'+String(i).padStart(4,'0'),tmdb=String(1000+i);film(file,'film:m'+i,{tmdb,lid});films.push(member(lid,tmdb,{at:i}));}
- const small={...Binding,buildPlans:attached=>Binding.buildPlans(attached,{maxBytes:30000})};
+ const small={...Binding,buildPlansDetailed:attached=>Binding.buildPlansDetailed(attached,{maxBytes:30000})};
  let statements=null;
  const spy={...small,attachedCopyStatements:(t,s,plans)=>(statements=Binding.attachedCopyStatements(t,s,plans))};
  const {out,run}=await publish(file,films,{binding:spy});
@@ -180,6 +216,15 @@ const attachedOf=list=>Object.fromEntries(list.map(r=>[r.film_id,r.canonical_fil
  const big=world();for(let i=0;i<N;i++)film(big,'film:m'+i,{tmdb:String(1000+i),lid:'L'+String(i).padStart(4,'0')});
  await publish(big,films,{binding:probe});
  for(const [sqlText,params] of defaults)assert.ok(bytes(sqlText)+params.reduce((n,p)=>n+bytes(String(p)),0)<PublishedEpg.MAX_STATEMENT_BYTES,'default plan statement under the limit');
+}
+
+// ---- 6b. A plan that cannot fit is never sent: the references are unattached and the publish survives ----
+{
+ const file=world();film(file,'film:a',{tmdb:'101',lid:'AAA1'});
+ const tiny={...Binding,buildPlansDetailed:attached=>Binding.buildPlansDetailed(attached,{maxBytes:40})};
+ const {out,run}=await publish(file,[member('AAA1','101')],{binding:tiny});
+ assert.equal(out.authoritative,true);assert.deepEqual(attachedOf(shows(file,run)),{AAA1:null});
+ assert.equal(out.attachment?.oversize??1,1,'the oversize tuple is reported');
 }
 
 // ---- 7. Setting off, absent columns, no module: no binding call, the E1a / legacy behaviour byte for byte ----

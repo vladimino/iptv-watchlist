@@ -1636,40 +1636,53 @@ async function sourceRefsActive(env,db){
  if(env?.AVAILABILITY_SOURCE_REFS!=='on')return false;
  return Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
 }
-// AIR-848 / ADR 0248 decisions 3, 4, 5 and 12. The Film attachment of an assigned row. `canonical_film_id` is the survivor the shared resolver decided for the row's reference tuple, written only while the
-// plan's captured read-set still passes the full guard INSIDE the statement (`CASE WHEN guard THEN survivor ELSE NULL`); a guard that no longer holds writes the row unattached and never aborts the batch.
-// The same guard widens the Film test: a verified decision whose references resolve to one canonical Film is assignable although its Film id is neither a programme member nor a `tmdb_<n>` catalog id
-// (`legacy OR resolver-eligible`). The binding module is bundled AFTER this one, so it is reached late (`availabilityBindingApi()` in the Worker, `context.availabilityBinding` offline) and never at module evaluation.
-const FILM_TEST_TAIL="AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY";
+// AIR-848 / ADR 0248 decisions 3, 4, 5 and 12. Two separate things, never one predicate:
+//  1. ELIGIBILITY (decisions 3 and 4), decided when the verified decision's references are RESOLVED: while the setting is `on`, the columns are present and the binding module is in scope, a verified decision
+//     is assignable exactly when the shared resolver settles its references (the verified TMDB id, and the member Letterboxd id when the Film is a programme member) to ONE canonical Film. The legacy Film-record test
+//     (a programme member, or a `tmdb_<n>` catalog id with a current admission) is NOT an alternative authority there; it stays only on the off / absent-schema / absent-module path, byte for byte.
+//  2. ATTACHMENT (decision 5), decided inside the statement: `canonical_film_id = CASE WHEN every capture of the plan still passes its full guard THEN survivor ELSE NULL`. The guard is NOT in the WHERE: an identity that
+//     moved between the resolution and the write writes the row with NULL (the binder attaches it later), it never loses the slot and never aborts the batch.
+// The stored row keeps the LEGACY STORAGE KEY contract (`storageKey`: the member Letterboxd id, else `tmdb_<n>`); the decision's own `film_id` is only what the decision guard compares. The binding module is bundled AFTER
+// this one, so it is reached late (`availabilityBindingApi()` in the Worker, `context.availabilityBinding` offline) and never at module evaluation.
+const FILM_TEST_CLAUSE="AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY";
 const boundSqlMemo=new WeakMap();
 export function boundSlotInsertSql(binding){
  let sql=boundSqlMemo.get(binding);
  if(sql)return sql;
  const refsHead="source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM";
- if(SLOT_INSERT_REFS_SQL.split(refsHead).length!==2||SLOT_INSERT_REFS_SQL.split(FILM_TEST_TAIL).length!==2)throw new Error('slot insert statement shape changed');
+ if(SLOT_INSERT_REFS_SQL.split(refsHead).length!==2||SLOT_INSERT_REFS_SQL.split(FILM_TEST_CLAUSE).length!==2)throw new Error('slot insert statement shape changed');
  sql='WITH g(ok) AS MATERIALIZED (SELECT CASE WHEN '+binding.singlePlanValiditySql('?')+' THEN 1 ELSE 0 END) '
   +SLOT_INSERT_REFS_SQL
    .replace(refsHead,"source_lid, source_tmdb, canonical_film_id) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ?, CASE WHEN (SELECT ok FROM g)=1 THEN ? ELSE NULL END FROM")
-   .replace(FILM_TEST_TAIL,"AND state='current')) OR (SELECT ok FROM g)=1) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY");
+   .replace(FILM_TEST_CLAUSE,"AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY");
  boundSqlMemo.set(binding,sql);
  return sql;
 }
 const bindingOf=context=>context?.availabilityBinding||(typeof availabilityBindingApi==='function'?availabilityBindingApi():null);
-// The reference tuple of an assigned row and its resolver verdict: {survivor, plan} or null (nothing resolvable: the row is written with the E1a references and no attachment).
+// The reference tuple of an assigned row: the Letterboxd id only for a programme member, the verified TMDB id always.
 export const slotTuple=(isMember,film,tmdb)=>({lid:evidencedLid(isMember,film),tmdb:String(tmdb)});
+// The legacy storage key of the row: the member's Letterboxd id, else `tmdb_<n>` (never the decision's film id when that is neither).
+export const storageKeyOf=(isMember,film,tmdb)=>isMember?String(film):'tmdb_'+String(tmdb);
+// The slot insert, bound, may carry at most this much beyond its plan and SQL (run, observation key, hash, film ids, coordinates are all short): the ACTUAL statement is measured before it is used.
 async function resolveSlotTuples(env,binding,tuples){
  const out=new Map();
  if(!binding||!tuples.length)return out;
  try{
   const {attached}=await binding.resolveAttachments(env,tuples);
-  for(const item of attached){const [plan]=binding.buildPlans([item]);out.set(JSON.stringify([item.lid??null,item.tmdb??null]),{survivor:item.survivor,plan});}
- }catch{/* an unreadable resolver is no attachment, never an abort */}
+  for(const item of attached){
+   const plan=binding.singlePlan(item);
+   if(plan===null)continue;                                              // a plan that cannot fit alone: the tuple is not resolved, nothing oversize is ever sent
+   if(binding.statementBytes([boundSlotInsertSql(binding),[plan,item.survivor,...new Array(24).fill('x'.repeat(200))]])>binding.ATTACH_STATEMENT_BYTES)continue;
+   out.set(JSON.stringify([item.lid??null,item.tmdb??null]),{survivor:item.survivor,plan});
+  }
+ }catch{/* an unreadable resolver is no resolution, never an abort */}
  return out;
 }
 const tupleId=tuple=>JSON.stringify([tuple.lid??null,tuple.tmdb??null]);
 const SLOT_BATCH=STATEMENT_CAP-2;
+// `refs.bound` (resolver-eligible rows of the active path): `film` is the STORAGE key; `refs.decisionFilm` is the decision's film id for the decision guard.
 function slotInsert(run,film,key,tmdb,hash,slot,refs=null){
- if(refs?.bound)return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
+ if(refs?.bound)return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs]];
  if(refs)return [SLOT_INSERT_REFS_SQL,[run,film,key,refs.lid,tmdb,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
  return [SLOT_INSERT_SQL,[run,film,key,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
 }
@@ -1731,30 +1744,34 @@ export async function assignObservationSlots(env,spec,context={}){
  const held=await heldSlotRows(db,run,key,slots);
  const pending=[];
  for(const slot of slots){
-  if(held.get(slot.channelId+':'+slot.startMs)===film){outcomes.present++;continue;}
+  if([film,'tmdb_'+tmdb].includes(held.get(slot.channelId+':'+slot.startMs))){outcomes.present++;continue;}   // the decision's film id, or the storage key of the active path
   if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
   pending.push(slot);
  }
  if(!pending.length)return result;
  const refsOn=await sourceRefsActive(env,db);
  const binding=refsOn?bindingOf(context):null;
- const tuple=slotTuple(!!member,film,tmdb);
+ // Active path (setting on, columns present, binding in scope): ELIGIBILITY is the shared resolver's verdict alone, and the row keeps the legacy storage key. Otherwise the legacy Film test decides, as before.
+ const memberOk=!!member&&filmPresent;
+ const tuple=slotTuple(memberOk,film,tmdb);
  const resolved=binding?(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null:null;
- if(!filmPresent&&!resolved){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
+ const eligible=binding?resolved!==null:filmPresent;
+ if(!eligible){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
- const refs=refsOn?{lid:tuple.lid,...(resolved?{bound:resolved,binding}:{})}:null;
+ const storage=binding?storageKeyOf(memberOk,film,tmdb):film;
+ const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
  for(let index=0;index<pending.length;index+=SLOT_BATCH){
   const group=pending.slice(index,index+SLOT_BATCH);
   await commit(db,[
    fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
    [FENCE_SQL,[]],
-   ...group.map(slot=>slotInsert(run,film,key,tmdb,hash,slot,refs)),
+   ...group.map(slot=>slotInsert(run,storage,key,tmdb,hash,slot,refs)),
   ]);
   gate={...gate,generation:gate.generation+1};
  }
  const after=await heldSlotRows(db,run,key,pending);
  for(const slot of pending){
-  if(after.get(slot.channelId+':'+slot.startMs)===film){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
+  if(after.get(slot.channelId+':'+slot.startMs)===storage){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
   const holder=await one(db,'SELECT film_id FROM published_epg_show WHERE programme_run_id=? AND channel_id=? AND start_ms=?',[run,slot.channelId,slot.startMs]);
   if(holder){outcomes.slot_taken++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
   const live=await one(db,"SELECT end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel_id=? AND start_ms=?",[key,slot.channelId,slot.startMs]);
@@ -1822,7 +1839,8 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   const binding=refsOn?bindingOf(context):null;
   // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle keeps the E1a row with no attachment.
   const tuples=new Map();
-  if(binding)for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
+  const memberOkOf=(film,tmdb)=>members.has(film)&&sealed!==null&&sealed.get(film)===tmdb;
+  if(binding)for(const row of rows){const tuple=slotTuple(memberOkOf(String(row.film_id),String(row.tmdb_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
   const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
   const statements=[];
   for(const row of rows){
@@ -1836,9 +1854,10 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    const free=freeSlots.get(key)||[];
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
-    const tuple=slotTuple(members.has(film),film,tmdb),resolved=resolvedTuples.get(tupleId(tuple))||null;
-    if(!filmPresent&&!resolved){outcomes.film_absent++;continue;}
-    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot,refsOn?{lid:tuple.lid,...(resolved?{bound:resolved,binding}:{})}:null));
+    // Active path: eligibility is the resolver's verdict alone and the row keeps the legacy storage key; otherwise the legacy Film test decides, as before.
+    const memberOk=memberOkOf(film,tmdb),tuple=slotTuple(memberOk,film,tmdb),resolved=binding?resolvedTuples.get(tupleId(tuple))||null:null;
+    if(binding?resolved===null:!filmPresent){outcomes.film_absent++;continue;}
+    statements.push(slotInsert(run,binding?storageKeyOf(memberOk,film,tmdb):film,key,tmdb,row.decision_hash,slot,refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null));
    }
   }
   // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.
@@ -1876,7 +1895,7 @@ export const BIND_LID_KEYS_SQL="SELECT source_lid AS ref FROM published_epg_show
 const bindTuplesSql=count=>"SELECT DISTINCT source_tmdb, source_lid FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL AND source_tmdb IN ("+marks(count)+")";
 const bindRemainingSql=(column,count)=>"SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND "+column+" IS NOT NULL"+(column==='source_lid'?" AND source_tmdb IS NULL":'')+" AND "+column+" IN ("+marks(count)+")";
 export async function bindUnattachedRows(env,spec={},context={}){
- const result={inert:true,pages:0,tuples:0,attached:0,unattached:0,written:0,after:'',complete:false,stale:false};
+ const result={inert:true,pages:0,tuples:0,attached:0,unattached:0,oversize:0,written:0,after:'',complete:false,stale:false};
  const db=database(env);
  if(!await sourceRefsActive(env,db))return result;
  const binding=bindingOf(context);
@@ -1908,7 +1927,10 @@ export async function bindUnattachedRows(env,spec={},context={}){
    let resolution={attached:[],unattached:tuples};
    try{resolution=await binding.resolveAttachments(env,tuples);}catch{resolution={attached:[],unattached:tuples};}
    result.tuples+=tuples.length;result.attached+=resolution.attached.length;result.unattached+=resolution.unattached.length;
-   const statements=resolution.attached.map(item=>binding.binderStatement(run,item));
+   // A tuple whose plan or actual statement cannot fit the byte cap alone yields no statement (the rows stay unattached); nothing oversize is ever submitted.
+   const built=resolution.attached.map(item=>binding.binderStatement(run,item));
+   result.oversize+=built.filter(statement=>statement===null).length;
+   const statements=built.filter(statement=>statement!==null);
    if(statements.length&&stop())break;
    for(let index=0;index<statements.length;index+=SLOT_BATCH){
     if(stop())return{...result,after:phase+':'+after};

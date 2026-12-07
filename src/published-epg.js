@@ -456,8 +456,12 @@ async function planAttachment(db,spec,options){
   }
   if(!tuples.size)return null;
   const outcome=await binding.resolveAttachments(db,[...tuples.values()]);
-  const plans=binding.buildPlans(outcome.attached);
-  return {statements:plans.length?binding.attachedCopyStatements(spec.target,spec.stageId,plans):null,summary:{references:tuples.size,attached:outcome.attached.length,unattached:outcome.unattached.length,plans:plans.length,statements:outcome.statements,budgetExhausted:outcome.budgetExhausted===true}};
+  // A tuple that cannot fit a plan even alone is left unattached (its rows go through the remainder statement as NULL); every statement is checked at its ACTUAL size (SQL plus parameters) before it is submitted,
+  // and a set of statements that does not fit is not sent at all (the generation then publishes unattached, as without a module).
+  const {plans,oversize}=binding.buildPlansDetailed(outcome.attached);
+  const statements=plans.length?binding.attachedCopyStatements(spec.target,spec.stageId,plans):null;
+  if(statements&&statements.some(statement=>binding.statementBytes(statement)>MAX_STATEMENT_BYTES))return null;
+  return {statements,summary:{references:tuples.size,attached:outcome.attached.length-oversize.length,unattached:outcome.unattached.length+oversize.length,oversize:oversize.length,plans:plans.length,statements:outcome.statements,budgetExhausted:outcome.budgetExhausted===true}};
  }catch{return null;}
 }
 function claimStillHeld(stage,claim,now,ttl){
