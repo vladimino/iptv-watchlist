@@ -578,7 +578,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.ok(logged[0].length<400);
  // A cause class from a fixed list, and nothing from an unknown message.
  const limited=Object.assign(new Error('x'),{cause});
- entry=JSON.parse((await capture(limited))[0]);assert.equal(entry.causeClass,'limit_exceeded');assert.equal(entry.causeName,'TypeError');assert.equal(entry.code,null);
+ entry=JSON.parse((await capture(limited))[0]);assert.equal(entry.causeClass,'subrequest_limit');assert.equal(entry.causeName,'TypeError');assert.equal(entry.code,null);
  entry=JSON.parse((await capture(new RangeError('password=hunter2 unknown text')))[0]);assert.equal(entry.class,'unclassified');assert.equal(entry.name,'RangeError');
  // A code outside the list, a string and a hostile object that throws on every read.
  const odd=Object.assign(new Error('boom'),{code:'SECRET_CODE_hunter2'});
@@ -1579,7 +1579,117 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  clearWorkflowAdmission();
 }
 
-// AIR-744. A new interrupted hop whose progress write was lost is counted. An errored instance is counted even when the proof is refused.
+// AIR-880. A held interrupted series whose dying hop never wrote a status (the stored status is the
+// previous hop's finished one) re-evaluates under the current proof gate: an eligible verdict clears the
+// hold with attempts preserved and creates exactly one successor; a still-refused proof writes nothing.
+{
+ seed({reason:'interrupted',remaining:9,count:1});
+ armWorkflowAdmission();
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',PRIOR='6d1f3f1e-5b7e-4d6a-9c2b-1a2b3c4d5e6f';
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:HOP,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso,checked:13});
+ records.delete('epg/resolver-lease.json');
+ const id=elect(0);
+ const held={attempts:1,reason:'ineligible',at:iso,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:HOP,interruptions:2,at:iso}};
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'stopped',reason:'interrupted',updatedAt:iso,chunksThisInstance:0,recovery:held});
+ const before=creates.length;
+ const admitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(admitted.reason,'recovery_waiting',JSON.stringify(admitted));
+ assert.equal(creates.length,before,'the cleared hold arms one first backoff before any successor');
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,undefined);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ assert.equal(typeof records.get('epg/discovery-workflow.json').recovery.dueAt,'string');
+ {const stored=records.get('epg/discovery-workflow.json');set('epg/discovery-workflow.json',{...stored,recovery:{...stored.recovery,dueAt:new Date(Date.now()-1000).toISOString()}});}
+ const successor=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(successor.started,true,JSON.stringify(successor));
+ assert.equal(creates.length,before+1);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,undefined);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,1);
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:id,phase:'stopped',reason:'interrupted',updatedAt:iso,chunksThisInstance:0,recovery:held});
+ set('epg/discovery-status.json',{hopId:PRIOR,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ const refused=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(refused.started,false,JSON.stringify(refused));
+ assert.equal(creates.length,before+1);
+ assert.equal(records.get('epg/discovery-workflow.json').recovery.hold,'owner_investigation');
+ clearWorkflowAdmission();
+}
+
+// AIR-880 review P1.4: the failure phase is read from the existing DIAGNOSTIC_FAILED_AT vocabulary
+// (top error first, then its cause), and the limit classes distinguish subrequest/statement limits
+// from the generic limit class. No raw message reaches either surface.
+{
+ assert.equal(call('workflowFailurePhase')({failedAt:'cheap_decision'}),'cheap_decision');
+ assert.equal(call('workflowFailurePhase')({cause:{failedAt:'candidate_admission'}}),'candidate_admission');
+ assert.equal(call('workflowFailurePhase')({failedAt:'not a phase'}),'');
+ assert.equal(call('workflowFailurePhase')(new Error('boom')),'');
+ assert.equal(call('workflowFailureClass')('Too many subrequests by single Worker invocation'),'subrequest_limit');
+ assert.equal(call('workflowFailureClass')('D1 DB: too many SQL statements in a batch'),'statement_limit');
+ assert.equal(call('workflowFailureClass')('query exceeded the limit'),'limit_exceeded');
+}
+
+// AIR-880 review P1.2/P1.4: the real replay path. A first chunk lands keyed decisions and settles; a
+// second hop then dies in `preflight` (the ledger read throws a limit error) while its checkpoint write
+// also throws. The thrown step output and the emitted failure line must keep the ORIGINAL phase and
+// cause class, not the checkpoint failure's. A held record over that same settled status then resumes
+// through `prior_settled` and reruns the cursor without duplicating the landed decisions.
+{
+ seed({count:48});
+ armWorkflowAdmission();
+ elect(0);
+ const first=await call('runWorkflowChunk')(env);
+ assert.equal(first.progress,true,JSON.stringify(first));
+ assert.equal(decided(),24);
+ const landedKeys=Object.keys(records.get('epg/discovery-resolution.json')).sort();
+ const landedDecisions=JSON.parse(JSON.stringify(records.get('epg/discovery-resolution.json')));
+ const settledStatus=records.get('epg/discovery-status.json');
+ assert.equal(typeof settledStatus.hopId,'string');assert.equal(typeof settledStatus.finishedAt,'string');
+ const DYING='71b01757-0551-40e6-939c-83e45bdc79ec';
+ const interruptedAt=new Date().toISOString();
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:interruptedAt,hopId:DYING,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ const realBucketGet=bucket.get,realBucketPut=bucket.put;
+ let latestGets=0,continuationPuts=0;
+ bucket.get=async key=>{if(key==='epg/discovery-latest.json'){latestGets++;if(latestGets>1)throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable',cause:new Error('D1 DB: too many SQL statements in a batch')});}return realBucketGet.call(bucket,key);};
+ bucket.put=async(key,value,options)=>{
+  if(key==='epg/resolver-continuation.json'){continuationPuts++;if(continuationPuts>1)throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable',cause:new Error('network connection lost')});}
+  return realBucketPut.call(bucket,key,value,options);
+ };
+ const loggedLines=[];const originalConsoleError=context.console.error;context.console.error=message=>loggedLines.push(String(message));
+ let died;
+ try{died=await call('runWorkflowChunk')(env,undefined,{recoverInterrupted:true});}
+ finally{context.console.error=originalConsoleError;bucket.get=realBucketGet;bucket.put=realBucketPut;}
+ assert.equal(died.threw,true,JSON.stringify(died));
+ assert.equal(died.phase,'',JSON.stringify(died));
+ assert.equal(died.error,'discovery_unavailable',JSON.stringify(died));
+ const failureLines=loggedLines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(entry=>entry?.event==='discovery_workflow_step_failed'&&entry.step==='chunk');
+ assert.equal(failureLines.length,2,'original and checkpoint failures are emitted separately: '+JSON.stringify(failureLines));
+ assert.equal(failureLines[0].phase,'preflight',JSON.stringify(failureLines));
+ assert.equal(failureLines[0].causeClass,'statement_limit',JSON.stringify(failureLines));
+ assert.equal(failureLines[0].code,'discovery_unavailable',JSON.stringify(failureLines));
+ assert.equal(failureLines[1].causeClass,'network_connection_lost',JSON.stringify(failureLines));
+ assert.equal(failureLines[1].phase,'',JSON.stringify(failureLines));
+ // The held record over the untouched settled status: reconcile clears it (first backoff armed),
+ // then a successor instance really executes the recovery chunk under prior_settled.
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:interruptedAt,hopId:DYING,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:elect(0),phase:'stopped',reason:'interrupted',updatedAt:iso,chunksThisInstance:1,recovery:{attempts:1,reason:'ineligible',at:iso,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:DYING,interruptions:2,at:interruptedAt}}});
+ const createsBefore=creates.length;
+ const clearedAttempt=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(clearedAttempt.reason,'recovery_waiting',JSON.stringify(clearedAttempt));
+ {const stored=records.get('epg/discovery-workflow.json');set('epg/discovery-workflow.json',{...stored,recovery:{...stored.recovery,dueAt:new Date(Date.now()-1000).toISOString()}});}
+ const admitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
+ assert.equal(admitted.started,true,JSON.stringify(admitted));
+ assert.equal(creates.length,createsBefore+1);
+ const stepOutputs=[];
+ const quiet={async do(name,fn){const value=await fn();stepOutputs.push([name,value]);return value;},async sleepUntil(){}};
+ const successorSeries=records.get('epg/discovery-workflow.json').series;
+ await call('runDiscoveryWorkflow')(env,{programmeRunId:GENERATION,series:successorSeries},quiet);
+ const chunkSteps=stepOutputs.filter(([name])=>name.startsWith('chunk'));
+ assert.ok(chunkSteps.length>=1,'the successor executed a chunk step');
+ assert.ok(chunkSteps.some(([,value])=>{const outcome=value?.__counted===1?value.value:value;return outcome?.saved===true||outcome?.progress===true;}),'the recovery chunk checkpointed: '+JSON.stringify(chunkSteps.map(([,value])=>value)));
+ const finalDecisions=records.get('epg/discovery-resolution.json')||{};
+ for(const key of landedKeys)assert.deepEqual(finalDecisions[key],landedDecisions[key],'landed decision not duplicated or lost: '+key);
+ assert.notStrictEqual(records.get('epg/discovery-status.json'),settledStatus,'the recovery chunk wrote its own status');
+ clearWorkflowAdmission();
+}
 {
  seed({reason:'interrupted',remaining:9,count:1});
  armWorkflowAdmission();
