@@ -187,7 +187,7 @@ async function fenced(db,statements){
  try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
  catch(error){
   const message=String(error?.message||error);
-  if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_current_regress|PRIMARY KEY/i.test(message))return 'conflict';
+  if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_current_regress|watchlist_listing_sealed_uncovered|watchlist_listing_capability_regress|PRIMARY KEY/i.test(message))return 'conflict';
   return 'unavailable';
  }
 }
@@ -351,6 +351,30 @@ async function readDiscoveryWake(db){
  return {ok:true,present:true,mode:row.mode,generation:Number(row.generation)};
 }
 
+// AIR-844 (ADR 0246 7.1, node I7): the Watchlist listing-evidence capability, proven by its OBJECTS exactly like the wake above. All
+// seven objects absent is the proven inert state (no capture, the legacy promotion batch unchanged). Some but not all, an unreadable
+// catalogue, a missing marker row or a malformed one is invalid and fails closed: an absent-guard re-asserted inside the promotion
+// batch makes a migration landing between this read and the commit abort the batch whole. Seeded/captured evidence is written by
+// src/watchlist-listing-evidence.js (dormant tooling); retention (ADR 0173) is never read or written here.
+export const LISTING_OBJECTS=['watchlist_listing_evidence','watchlist_listing_evidence_immutable','watchlist_listing_evidence_no_delete','watchlist_listing_capability','watchlist_listing_capability_no_delete','watchlist_listing_capability_transition','watchlist_listing_seal_fence'];
+const LISTING_KINDS=Object.freeze({watchlist_listing_evidence:['table','watchlist_listing_evidence'],watchlist_listing_evidence_immutable:['trigger','watchlist_listing_evidence'],watchlist_listing_evidence_no_delete:['trigger','watchlist_listing_evidence'],watchlist_listing_capability:['table','watchlist_listing_capability'],watchlist_listing_capability_no_delete:['trigger','watchlist_listing_capability'],watchlist_listing_capability_transition:['trigger','watchlist_listing_capability'],watchlist_listing_seal_fence:['trigger','watchlist_snapshot']});
+export const listingObjectsExact=rows=>Array.isArray(rows)&&rows.length===LISTING_OBJECTS.length&&LISTING_OBJECTS.every(name=>rows.some(row=>row?.name===name&&row.type===LISTING_KINDS[name][0]&&row.tbl_name===LISTING_KINDS[name][1]));
+export const LISTING_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+LISTING_OBJECTS.map(name=>"'"+name+"'").join(',')+")";
+const LISTING_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+LISTING_OBJECTS.map(name=>"'"+name+"'").join(',')+"))=0";
+export async function readListingCapability(source){
+ const db=database(source);
+ if(!db)return {ok:false};
+ let rows;
+ try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).all())?.results;}catch{return {ok:false};}
+ if(!Array.isArray(rows))return {ok:false};
+ if(rows.length===0)return {ok:true,present:false};
+ if(!listingObjectsExact(rows))return {ok:false};
+ let row;
+ try{row=await one(db,'SELECT mode, generation, captured_through, (SELECT COUNT(*) FROM watchlist_listing_capability) AS n FROM watchlist_listing_capability WHERE id=1');}catch{return {ok:false};}
+ if(!row||Number(row.n)!==1||(row.mode!=='capture'&&row.mode!=='sealed')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0||!Number.isInteger(Number(row.captured_through))||Number(row.captured_through)<0)return {ok:false};
+ return {ok:true,present:true,mode:row.mode,generation:Number(row.generation),capturedThrough:Number(row.captured_through)};
+}
+
 export async function publishSnapshot(source,films,scan,ctx={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -422,16 +446,30 @@ export async function publishSnapshot(source,films,scan,ctx={}){
  if(!wake.ok)return {ok:false,reason:'unavailable'};
  const capture=wake.present&&wake.mode==='capture';
  const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[[GUARD(WAKE_ABSENT_GUARD),[]]];
+ const listing=await readListingCapability(db);
+ if(!listing.ok)return {ok:false,reason:'unavailable'};
+ // Contiguous prefix (ADR 0246 7.1): a present capability captures only from the immediately preceding pointer version; a gap left
+ // by an old-code publication refuses here (needs catch-up) instead of advancing captured_through past the missed predecessor.
+ const listingGuard=listing.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_listing_capability WHERE id=1 AND mode=? AND generation=? AND captured_through=?)=1'),[listing.mode,listing.generation,pointer.version]]]:[[GUARD(LISTING_ABSENT_GUARD),[]]];
  const statements=[
   authorityGuard(gate.generation),
   ...extra,
   ...markerGuard,
   ...wakeGuard,
+  ...listingGuard,
   // The pointer: compare-and-swap on (version, revision). This is where the next version number is assigned.
   ['UPDATE watchlist_current SET version=?, snapshot_id=?, list_sha256=?, film_count=?, last_success_at=CASE WHEN last_success_at IS NULL OR last_success_at<? THEN ? ELSE last_success_at END, last_success_run=?, last_success_slot=?, last_attempt_at=?, last_attempt_outcome=\'committed\', revision=revision+1, updated_at=? WHERE id=1 AND version=? AND revision=?',[version,snapshotId,digest,count,scan.completedAt??stamp,scan.completedAt??stamp,scan.runId??null,scan.slotKey??null,scan.completedAt??stamp,stamp,pointer.version,pointer.revision]],
   [FENCE,[]],
   // The attempt's own staged rows must still be the whole list.
   [GUARD('CASE WHEN (SELECT COUNT(*) FROM watchlist_member WHERE snapshot_id=?)=? AND (SELECT COALESCE(MIN(ordinal),0) FROM watchlist_member WHERE snapshot_id=?)=0 AND (SELECT COALESCE(MAX(ordinal),-1) FROM watchlist_member WHERE snapshot_id=?)=?-1 AND (SELECT COUNT(DISTINCT lid) FROM watchlist_member WHERE snapshot_id=?)=? THEN 1 ELSE 0 END'),[snapshotId,count,snapshotId,snapshotId,count,snapshotId,count]],
+  // ADR 0246 7.1 capture: one set-based statement over the attempt's staged members, then the captured_through advance, both BEFORE
+  // the snapshot insert (post-seal the seal fence admits the insert only on the advanced prefix). INSERT OR IGNORE keeps the first
+  // recorded witness; no retention writer, Film attribution or effect drain is involved, so a writer_closed retention or an
+  // unresolved id cannot lose evidence.
+  ...(listing.present?[
+   ['INSERT OR IGNORE INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT \'letterboxd:\'||lid,\'publication\',?,? FROM watchlist_member WHERE snapshot_id=?',[scan.observedAt,scan.scanId,snapshotId]],
+   ['UPDATE watchlist_listing_capability SET captured_through=?, updated_at=? WHERE id=1 AND mode=? AND generation=? AND captured_through=?',[version,stamp,listing.mode,listing.generation,pointer.version]],
+  ]:[]),
   ['INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)',[snapshotId,version,scan.scanId,scan.observedAt,stamp,count,digest,pointer.version,scan.slotKey??null,scan.runId??null]],
   ...added.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'added\',?,?,NULL)',[snapshotId,item.lid,item.ordinal]]),
   ...removed.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'removed\',?,NULL,?)',[snapshotId,item.lid,item.prevOrdinal]]),
