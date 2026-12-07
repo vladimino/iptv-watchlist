@@ -1096,7 +1096,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const at=ms=>new Date(Date.parse(T)+ms).toISOString();
  const pass=(file,gen,runtime,ms,over={})=>runEpgProducerPass(envOf(file),{...params({films:real(runtime),sliceSize:2,sourceGeneration:gen,runId:'R-'+gen,at:at(ms),now:mkNow(at(ms))}),appliers:{},...over});
  const receipts=file=>rows(file,'SELECT request_id,operation,target_id,state,applied_revision FROM canonical_write_receipt ORDER BY request_id');
- const revisions=file=>rows(file,'SELECT id,revision FROM canonical_revision WHERE kind="film" ORDER BY id');
+ const revisions=file=>rows(file,"SELECT id,revision FROM canonical_revision WHERE kind='film' ORDER BY id");
  const fresh=(file,gen)=>readCanonicalFreshness(envOf(file),{publishedGeneration:gen});
  const file=database('open');
  assert.equal(sqlite(file,BASELINE8).status,0);
