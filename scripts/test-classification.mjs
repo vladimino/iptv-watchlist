@@ -608,6 +608,19 @@ export const FILES={
  "catalog-enrichment-universal.mjs": {
   "suite": "core"
  },
+ "personal-facts-support.mjs": {
+  "suite": "support",
+  "note": "AIR-836 shared fixtures of the Personal relational facts tests"
+ },
+ "personal-facts-writer.mjs": {
+  "suite": "core"
+ },
+ "personal-facts-reader.mjs": {
+  "suite": "core"
+ },
+ "personal-reassignment.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },
@@ -1391,6 +1404,12 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-localization-writers.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-offline-mode.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-dark-gate.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
