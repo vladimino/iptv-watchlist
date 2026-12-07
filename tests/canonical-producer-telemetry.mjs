@@ -311,7 +311,7 @@ for(const [label,base] of [['old',OLD],['new',NEW]]){
   await capture(()=>reconcileProducerChain(env,{now:Date.parse(AT)+3*3600000,hold:false}));
   counts.push(seen.length);
  }
- assert.equal(counts[1],counts[0]+1,'the telemetry adds no statement; the new schema adds exactly the ONE addressed run read the due function needs (ADR 0238 decision 5)');
+ assert.equal(counts[1],counts[0]+8,'the telemetry adds no statement; the new schema adds the ONE addressed run read the due function needs plus the revalidation reads before the first create (ADR 0238 decisions 5 and 7), measured 8 in total');
 }
 
 // ---- the REAL Workflow (real slices, hand-offs, replays) ---------------------------------------------------------------------------------

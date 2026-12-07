@@ -283,6 +283,23 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  await quiet(()=>reconcileProducerChain(env,{now:tick(3),hold:false}));
  assert.equal(calls.length,1,'a moved publication stops the hourly retry');
 }
+{
+ // ONE shared fixture for both actors: the publication moves AFTER the restart CAS committed and BEFORE the first create. The pending row still looks fresh (exact epoch, instance, generation of the decision), yet no platform create is made
+ const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+ for(const [label,run] of [['fast',(env,t)=>reconcileProducerRecovery(env,{now:t,hold:false})],['hourly',(env,t)=>reconcileProducerChain(env,{now:t,hold:false})]]){
+  const w=world(NEW);const claimed=await launchAndClaim(w);
+  await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+  const calls=[];
+  const moved={done:false,batched:false};
+  // the restart CAS is the only batch before the create; the first publication read AFTER it is the pre-create check, and the publication has moved by then
+  const db=d1Standin(w.file,{onBatch:async()=>{moved.batched=true;},onQuery:async text=>{if(moved.batched&&!moved.done&&/FROM published_epg_authority/i.test(text)){moved.done=true;sqlite(w.file,"UPDATE published_epg_authority SET generation=generation+1");}}});
+  const env={DB:db,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);}}};
+  await quiet(()=>run(env,tick(3)));
+  assert.equal(chainRow(w.file).owner_state,'pending','the restart CAS committed ('+label+')');
+  assert.equal(moved.done,true,'the publication moved after the CAS ('+label+')');
+  assert.equal(calls.length,0,label+': the immediate pre-create check sees the moved publication: no platform create');
+ }
+}
 // wiring: the fast cron firing starts the Producer path as an independent promise with its own catch, on the real clock
 {
  const worker=fs.readFileSync('src/worker.js','utf8');

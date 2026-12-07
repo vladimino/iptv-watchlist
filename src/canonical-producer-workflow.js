@@ -417,14 +417,13 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   const dueNotBefore=()=>{if(dueRun===undefined)return null;const floor=producerNotBefore(chain,dueRun);return floor.known?floor.notBefore:null;};
   const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:dueNotBefore()}));emitTelemetry(streakNoticeEvent({before:chain,after:result?.chain}));}catch{/* telemetry is never part of the reconcile */}};
   // Proven new schema: the same revalidated successor series as the fast path and the hand-off (an uncertain create is retried for the SAME id and only while the chain is still ours to start; an observed claim is no create).
-  // The first create skips the extra read only where the returned row proves the exact epoch, instance, state and generation. Old and invalid schemas keep today's bare create.
+  // The check runs before the FIRST create as well (the publication and the marker move independently of the chain). Old and invalid schemas keep today's bare create.
   const start=async(result)=>{
    if(!result||result.state==='skipped'||result.state==='skip'||result.state==='live'||result.state==='wait'||result.state==='held')return;
    const id=result.instanceId||producerInstanceId(P,result.epoch);
    if(ledgerStateOf(chain)!=='new'){await createInstance(env,id,{programmeRunId:P,epoch:result.epoch});return;}
-   const row=result.chain;
-   const fresh=Boolean(row&&row.owner_epoch===result.epoch&&row.owner_instance===id&&row.owner_state==='pending'&&row.claim_nonce==null&&Number(row.input_generation)===g);
-   await createInstance(env,id,{programmeRunId:P,epoch:result.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:result.epoch,id,clock:tick}),revalidateFirst:!fresh});
+   // ADR 0238 6.3: the check runs immediately BEFORE the first create too. The publication and the marker move independently of the chain, so a pending row that looks fresh proves nothing about them.
+   await createInstance(env,id,{programmeRunId:P,epoch:result.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:result.epoch,id,clock:tick}),revalidateFirst:true});
   };
   if(!chain){
    if(passed?.pass_state==='passed')return {ran:true,reason:'already_current',...counts,outcomes};
@@ -570,9 +569,7 @@ export async function reconcileProducerRecovery(env,{now,clock=Date.now,hold=PRO
    tele(verdict.action,t);
    const id=t.instanceId||producerInstanceId(P,t.epoch);
    // The committed successor is created with the same revalidated series as a hand-off: after an uncertain answer the retry is for the SAME id and only while the chain is still ours to start; an observed claim is no create.
-   const row=t.chain;
-   const fresh=Boolean(row&&row.owner_epoch===t.epoch&&row.owner_instance===id&&row.owner_state==='pending'&&row.claim_nonce==null&&Number(row.input_generation)===g);
-   const created=await createInstance(env,id,{programmeRunId:P,epoch:t.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:t.epoch,id,clock:tick}),revalidateFirst:!fresh});
+   const created=await createInstance(env,id,{programmeRunId:P,epoch:t.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:t.epoch,id,clock:tick}),revalidateFirst:true});
    return {ran:true,fast:true,action:verdict.action,rule:verdict.rule,result:'pending',epoch:t.epoch,created:created.reason};
   }
   // ensure-successor (rule 7): the same check with a valid lease, before the first create and after every uncertain answer.

@@ -161,8 +161,8 @@ const IDENTITY_STOP_CODE='producer_identity_unresolved';
 // ADR 0238 decision 9 (stage 3): the degradation and recovery NOTICES, derived from the DURABLE state of the streak at a confirmed transition, under a proven new schema only. The streak's `recovery_attempts` and
 // `streak_started_at` change only in an epoch-creating CAS, so the row an epoch claimed carries the streak facts for that whole epoch (`before` may be that row; the epoch-creating cases additionally need the exact
 // revision step). Cases:
-//   degraded  (a) a recover (stopped transient or receipt) or a takeover of a dead owner (pending, active) whose CAS crosses the threshold upward; an authority, proof-gated or relaunch restart never does;
-//             (b) a durable RECOVERABLE stop (transient or receipt) of the same epoch whose streak is at or above the threshold (covers a streak that crossed on an active takeover and then stopped).
+//   degraded  (a) a recover from a durable recoverable stop (transient or receipt) whose CAS crosses the threshold upward; a takeover of a dead owner, an authority, proof-gated or relaunch restart never does by itself;
+//             (b) a durable RECOVERABLE stop (transient or receipt) of the same epoch whose streak is at or above the threshold (a streak that crossed on an active takeover is represented by the durable stop that follows).
 //   recovered (c) an epoch-creating CAS (restart or healthy hand-off) that resets a streak that had reached the threshold; (d) the completion of a chain whose streak had reached it.
 // The key is the streak (`streak_started_at`), never a retry: the same streak gives the same `eid`, so a reader de-duplicates at-least-once logs; no outbox and no exactly-once claim. A lost observation (the
 // process dies between the commit and the log) is not recoverable from here: the durable state itself stays the source of truth for the Monitor. The threshold is an observability parameter, not a gate.
