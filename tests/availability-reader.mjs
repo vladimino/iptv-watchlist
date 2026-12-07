@@ -91,13 +91,13 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
   if(!cursor)break;
  }
  assert.deepEqual(descWalk,Reader.sortAvailabilityFilms(films,{direction:'desc'}).map(f=>f.filmId),'desc pagination walks the desc order');
- // negation: not known to be positive, coverage carried, never a proof of absence
+ // negation: not known to be positive, coverage carried, never a proof of absence. A Film is a known positive by its known shows
+ // (available/soon state), not by sortability: film:d is incomplete (no sort value) yet its known available show excludes it here.
  const negated=Reader.negateAvailability(films,['film:a','film:d','film:e','film:unseen']);
  assert.deepEqual(negated,[
-  {filmId:'film:d',knownPositive:false,coverage:'incomplete'},
   {filmId:'film:e',knownPositive:false,coverage:'known_only'},
-  {filmId:'film:unseen',knownPositive:false,coverage:'known_only'},
- ]);
+  {filmId:'film:unseen',knownPositive:false,coverage:'incomplete'},
+ ],'an unprobed Film is incomplete, never manufactured known_only; an incomplete known positive stays positive');
  assert.ok(!JSON.stringify(negated).includes('absent'),'negation never claims absence');
  // cursor binding: a moved generation/run is the typed stale_cursor refusal; asOf comes from the cursor
  assert.deepEqual(Reader.availabilityCursorMatches({generation:5,programmeRunId:'run-1',asOfMs:NOW},{generation:5,programmeRunId:'run-1'}),{ok:true});
@@ -215,6 +215,19 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.equal(global.caps.globalTruncated,true);
  assert.ok(global.films[0].reasons.includes('cap_exhausted'),'a request-cap truncation is typed on the affected read, never silent');
  assert.equal(global.films[0].shows.length,2);
+ // a Film entirely beyond the global prefix is cap_exhausted too, never known_only with zero rows
+ const file2=world();
+ film(file2,'film:a',{tmdb:'101'});
+ film(file2,'film:b',{tmdb:'202'});
+ show(file2,{filmId:'tmdb_101',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'101'});
+ show(file2,{filmId:'tmdb_202',start:NOW+H,end:NOW+2*H,canon:'film:b',tmdb:'202'});
+ const cut=await read(file2,['film:a','film:b'],{perFilmMax:50,requestMax:1});
+ assert.equal(cut.caps.globalTruncated,true);
+ const [ca,cb]=cut.films;
+ assert.equal(ca.coverage,'known_only','the Film whose only row fits the prefix is unaffected');
+ assert.equal(cb.coverage,'incomplete');
+ assert.deepEqual(cb.reasons,['cap_exhausted'],'the entirely omitted Film is typed incomplete, not known_only');
+ assert.equal(cb.shows.length,0);
 }
 
 // ---- 5. Redirects and merge: ancestors read under the survivor, no rewrite ----
@@ -235,8 +248,45 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.deepEqual(canonOf(file),[{film_id:'AAA1',channel_id:'c1',canonical_film_id:'film:old'}],'the read writes nothing');
 }
 
-// ---- 6. The named correction statement (decision 6) ----
+// ---- 5b. Bounded ancestor walk and in-snapshot identity guard (review P1.1) ----
 {
+ // fan-in beyond IDENTITY_MAX_FILMS: the walk stops inside the statement and the Film is incomplete, never silently accepted
+ const file=world();
+ film(file,'film:a',{tmdb:'101',lid:'AAA1'});
+ for(let i=0;i<18;i++){film(file,'film:anc'+i,{});redirect(file,'film:anc'+i,'film:a');}
+ show(file,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:anc0',lid:'AAA1',tmdb:'101'});
+ let out=await read(file,['film:a']);
+ assert.equal(out.films[0].coverage,'incomplete');
+ assert.ok(out.films[0].reasons.includes('identity_fanout'),'a fan-in beyond the Film budget is typed incomplete');
+ assert.equal(out.films[0].shows.length,0);
+ // depth beyond IDENTITY_MAX_REDIRECT_HOPS: the walk is cut by depth and the Film is incomplete
+ const deep=world();
+ film(deep,'film:a',{tmdb:'101',lid:'AAA1'});
+ let previous='film:a';
+ for(let i=9;i>=0;i--){film(deep,'film:deep'+i,{});redirect(deep,'film:deep'+i,previous);previous='film:deep'+i;}
+ show(deep,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:deep9',lid:'AAA1',tmdb:'101'});
+ show(deep,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:deep5',lid:'AAA1',tmdb:'101',channelId:'c2'});
+ out=await read(deep,['film:a']);
+ assert.ok(out.films[0].reasons.includes('identity_fanout'),'a walk cut by depth is typed incomplete, never a silent subset');
+ assert.equal(out.films[0].shows.length,0);
+ // ledger-only movement between capture and snapshot: the in-snapshot guard refuses the mixed read for that Film
+ const raced=world();
+ film(raced,'film:a',{tmdb:'101',lid:'AAA1'});
+ show(raced,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',lid:'AAA1',tmdb:'101'});
+ let injected=false;
+ const env={DB:d1Standin(raced,{onQuery:async text=>{
+  if(!injected&&text.includes('guardFailed')){injected=true;refutes(raced,'film:a','AAA1','101','reader-race');}
+ }})};
+ out=await Reader.readAvailabilityByFilm(env,['film:a'],{nowMs:NOW});
+ assert.equal(injected,true,'the ledger row landed between capture and snapshot');
+ assert.equal(out.films[0].coverage,'incomplete');
+ assert.ok(out.films[0].reasons.includes('identity_moved'),'a ledger-only move fails the in-snapshot guard, not merely a later token');
+ assert.equal(out.films[0].shows.length,0,'no row is accepted from the mixed read');
+}
+
+// ---- 6. The named correction statement (decision 6, review P1.4 pin/authorized sets) ----
+{
+ const PIN={programmeRunId:'run-1',generation:5};
  const file=world();
  film(file,'film:a',{tmdb:'101',lid:'AAA1'});
  film(file,'film:b',{tmdb:'202',lid:'BBB2'});
@@ -244,14 +294,14 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  show(file,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',lid:'AAA1',tmdb:'202',channelId:'c2'}); // lid contradicts B: stays
  show(file,{filmId:'AAA1',start:NOW-3*H,end:NOW-2*H,canon:'film:a',channelId:'c3'});            // reference-less: stays
  show(file,{filmId:'AAA1',start:NOW-4*H,end:NOW-3*H,canon:'film:a',tmdb:'202',channelId:'c4',run:'run-old'}); // earlier generation: stays
- const corr=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]});
+ const corr=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
  assert.deepEqual([corr.moved,corr.survivor],[1,'film:b'],'only the current-run row whose every reference is B\'s moves');
  const after=canonOf(file);
  assert.deepEqual(after.map(r=>r.canonical_film_id),['film:a','film:b','film:a'],'coordinates and the other rows are preserved');
  assert.equal(canonOf(file,'run-old')[0].canonical_film_id,'film:a','earlier generations are not rewritten');
- const again=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]});
+ const again=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
  assert.equal(again.moved,0,'a repeated correction is idempotent');
- const already=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:b',tuples:[{lid:null,tmdb:'202'}]});
+ const already=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:b',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
  assert.deepEqual([already.moved,already.reason],[0,'already_current']);
  // the corrected read now shows the moved row under B and stale-excludes it under A
  const out=await read(file,['film:a','film:b']);
@@ -261,16 +311,36 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  const off=world();film(off,'film:a',{tmdb:'101'});film(off,'film:b',{tmdb:'202'});
  show(off,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  const before=canonOf(off);
- assert.deepEqual(await Binding.correctAvailabilityBinding(envOf(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]}),{moved:0,survivor:null,reason:'inert_setting_off'});
+ assert.deepEqual(await Binding.correctAvailabilityBinding(envOf(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN}),{moved:0,survivor:null,reason:'inert_setting_off'});
  assert.deepEqual(canonOf(off),before);
  const legacy=legacyWorld();film(legacy,'film:a',{tmdb:'101'});film(legacy,'film:b',{tmdb:'202'});
- assert.equal((await Binding.correctAvailabilityBinding(envOn(legacy),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]})).reason,'inert_schema_absent');
- assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'tmdb_1',tuples:[{lid:null,tmdb:'202'}]})).reason,'invalid_old_film');
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(legacy),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN})).reason,'inert_schema_absent');
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'tmdb_1',tuples:[{lid:null,tmdb:'202'}],pin:PIN})).reason,'invalid_old_film');
+ assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}]})).reason,'invalid_pin','no pin, no correction');
+ // pin: a generation moved since the decision was addressed to leaves every row untouched, in the new run too
+ const pinned=world();film(pinned,'film:a',{tmdb:'101'});film(pinned,'film:b',{tmdb:'202'});
+ show(pinned,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
+ show(pinned,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',tmdb:'202',channelId:'c2',run:'run-2'});
+ sqlite(pinned,"UPDATE published_epg_authority SET programme_run_id='run-2',generation=6");
+ const movedPin=await Binding.correctAvailabilityBinding(envOn(pinned),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ assert.equal(movedPin.moved,0,'a moved generation transfers nothing, least of all in the new run');
+ assert.deepEqual(canonOf(pinned).map(r=>r.canonical_film_id),['film:a']);
+ assert.equal(canonOf(pinned,'run-2')[0].canonical_film_id,'film:a');
+ // retired alias: B owns 202 and a retired 303; only the 202 row moves, the retired-alias row stays stale under A
+ const retired=world();
+ film(retired,'film:a',{tmdb:'101'});
+ film(retired,'film:b',{tmdb:'202',lid:'BBB2'});
+ sqlite(retired,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:b','tmdb','303',1,0);INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('req-303','film:b','retire','BBB2','303','1303','{}','{"by":"owner","at":"${AT}","source":"test"}','owner_request','{}','${AT}')`);
+ show(retired,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
+ show(retired,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',tmdb:'303',channelId:'c2'});
+ const corrRetired=await Binding.correctAvailabilityBinding(envOn(retired),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN});
+ assert.equal(corrRetired.moved,1,'only the row whose reference is authorized for B moves');
+ assert.deepEqual(canonOf(retired).map(r=>r.canonical_film_id),['film:b','film:a'],'the retired-alias row is not transferred by its raw claim row');
  // guard: identity moves between the resolve and the correction write -> no row moves
  const raced=world();film(raced,'film:a',{tmdb:'101',lid:'AAA1'});film(raced,'film:b',{tmdb:'202'});
  show(raced,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
  const resolved=(await Binding.resolveAttachments(envOn(raced),[{lid:null,tmdb:'202'}])).attached[0];
- const statement=Binding.correctionStatement('film:a',resolved);
+ const statement=Binding.correctionStatement('film:a',resolved,{pin:PIN});
  assert.ok(statement,'the correction statement builds');
  sqlite(raced,"UPDATE film_external_id SET film_id='film:a',value='999' WHERE value='202'");
  assert.equal((await many(envOf(raced).DB,statement[0],statement[1])).length,0,'the captured-read-set guard refuses a moved identity');
@@ -306,7 +376,7 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.equal(out.reason,'invalid_now');
 }
 
-// ---- 8. Window driver: grouped by resolved survivor, stale listed, asOf pinned ----
+// ---- 8. Window driver: grouped by resolved survivor, stale merged into the survivor, asOf pinned (review P1.1/P1.3) ----
 {
  const file=world();
  film(file,'film:a',{tmdb:'101',lid:'AAA1'});
@@ -324,13 +394,53 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  const a=out.films.find(f=>f.filmId==='film:a');
  assert.deepEqual(a.storedFilmIds,['film:a','film:old'],'ancestor and survivor rows group under the resolved survivor');
  assert.equal(a.shows.length,2,'the stale row is excluded from the survivor group');
- assert.ok(out.incompleteFilms.some(item=>item.filmId==='film:a'&&item.reasons.includes('stale_binding')),'the refused stored association is listed, typed partial');
+ assert.equal(a.coverage,'incomplete','the stale row makes the returned survivor incomplete, not a separate side list');
+ assert.ok(a.reasons.includes('stale_binding'));
+ assert.equal(Reader.availabilitySortKey(a),null,'a partial group has no sort value');
  assert.equal(out.status,'partial');
  const b=out.films.find(f=>f.filmId==='film:b');
  assert.equal(b.shows.length,1,'rows outside [asOf-72h, asOf+24h) are not driver rows');
- assert.deepEqual(out.films.map(f=>f.filmId),['film:a','film:b'],'valued Films sort available before soon');
+ assert.equal(b.coverage,'known_only');
+ assert.deepEqual(out.films.map(f=>f.filmId),['film:b','film:a'],'the valued Film sorts first; the incomplete survivor follows in the missing phase');
  const capped=await Reader.readAvailabilityWindow(envOf(file),{nowMs:NOW,asOfMs:NOW,requestMax:2});
  assert.equal(capped.caps.globalTruncated,true,'the driver row cap is typed partial');
+ // unbound rows of the survivor merge into its coverage; the known show still makes it a known positive for negation
+ const unboundFile=world();
+ film(unboundFile,'film:a',{tmdb:'101',lid:'AAA1'});
+ show(unboundFile,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',lid:'AAA1',tmdb:'101'});
+ show(unboundFile,{filmId:'tmdb_101',start:NOW+H,end:NOW+2*H,canon:null,tmdb:'101',channelId:'c3'});
+ const unboundOut=await Reader.readAvailabilityWindow(envOf(unboundFile),{nowMs:NOW,asOfMs:NOW});
+ const ua=unboundOut.films.find(f=>f.filmId==='film:a');
+ assert.equal(ua.coverage,'incomplete');
+ assert.ok(ua.reasons.includes('unbound_rows'),'window unbound probe merges into the survivor coverage');
+ assert.equal(ua.availability.state,'available');
+ assert.deepEqual(Reader.negateAvailability(unboundOut.films,['film:a']),[],'a known available show is a known positive even with incomplete coverage');
+ // multi-hop runtime: the resolved survivor's canonical runtime, never a one-hop redirect guess
+ const hopFile=world();
+ film(hopFile,'film:a',{tmdb:'101',lid:'AAA1',runtime:100});
+ film(hopFile,'film:mid',{});
+ film(hopFile,'film:old2',{});
+ redirect(hopFile,'film:mid','film:a');
+ redirect(hopFile,'film:old2','film:mid');
+ show(hopFile,{filmId:'AAA1',start:NOW-H/2,end:NOW-H/2,canon:'film:old2',lid:'AAA1',tmdb:'101'});
+ const hopOut=await Reader.readAvailabilityWindow(envOf(hopFile),{nowMs:NOW,asOfMs:NOW});
+ const hop=hopOut.films.find(f=>f.filmId==='film:a');
+ assert.equal(hop.runtimeMinutes,100,'runtime comes from the resolved survivor across the whole chain');
+ assert.equal(hop.availability.appearsAt,NOW-H/2+100*60000);
+ // ledger-only movement between driver capture and the guarded snapshot: the group is identity_moved, rows withheld
+ const raced=world();
+ film(raced,'film:a',{tmdb:'101',lid:'AAA1'});
+ show(raced,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',lid:'AAA1',tmdb:'101'});
+ let injected=false;
+ const racedEnv={DB:d1Standin(raced,{onQuery:async text=>{
+  if(!injected&&text.includes('guardFailed')){injected=true;refutes(raced,'film:a','AAA1','101','window-race');}
+ }})};
+ const racedOut=await Reader.readAvailabilityWindow(racedEnv,{nowMs:NOW,asOfMs:NOW});
+ assert.equal(injected,true);
+ const ra=racedOut.films.find(f=>f.filmId==='film:a');
+ assert.equal(ra.coverage,'incomplete');
+ assert.ok(ra.reasons.includes('identity_moved'),'window capture movement fails closed in the guarded snapshot');
+ assert.equal(ra.shows.length,0);
 }
 
 // ---- 9. Indexed probes (actual plans) and dormant surface ----
@@ -338,7 +448,7 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  const file=world();
  film(file,'film:a',{tmdb:'101',lid:'AAA1'});
  const rootsJson=JSON.stringify([['film:a','film:a']]);
- const literal=Reader.AVAILABILITY_BY_FILM_SNAPSHOT_SQL.replace(/\?/g,(()=>{const values=[rootsJson,'run-1',51,501,JSON.stringify([['film:a','AAA1']]),'run-1',JSON.stringify([['film:a','101']]),'run-1','run-1'];let i=0;return ()=>{const v=values[i++];return typeof v==='number'?String(v):q(v);};})());
+ const literal=Reader.availabilityByFilmSnapshotSql(18).replace(/\?/g,(()=>{const values=[rootsJson,'run-1',51,501,JSON.stringify([['film:a','AAA1']]),'run-1',JSON.stringify([['film:a','101']]),'run-1','run-1','[]','run-1'];let i=0;return ()=>{const v=values[i++];return typeof v==='number'?String(v):q(v);};})());
  const text=plan(file,literal);
  assert.match(text,/published_epg_show_unbound_lid/,'the lid unbound probe seeks its partial index');
  assert.match(text,/published_epg_show_unbound_tmdb/,'the tmdb unbound probe seeks its partial index');

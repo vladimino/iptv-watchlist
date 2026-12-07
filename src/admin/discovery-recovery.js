@@ -740,19 +740,27 @@ async function diExecuteD1(request,env,url){
   // ADR 0178 section 1a: the identity basis (title, year, confirmed id) of this observation is recorded as provenance.
   const identityBasis=await adminDigest(DiscoveryIdentity.identityBasisText(observed.record));
   const next=DiscoveryIdentity.appliedIdentityDecision(observed.record.decision,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,programmeRunId:observed.index.programmeRunId,identityBasis});
+  // AIR-849 (review P1.4): the correction's pin and old Film are captured BEFORE the fenced batch, from the decision being replaced and the published marker it
+  // was addressed to; after the batch they are only re-checked, never re-derived from a possibly moved external id.
+  let availabilityPin=null,availabilityOldFilmId=null,availabilityOldReason=null;
+  if(parsed.effect==='assign'&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'&&typeof AvailabilityBinding.resolveAttachments==='function'){
+   try{
+    availabilityPin=typeof DiscoveryAuthority.readPublishedPin==='function'?await DiscoveryAuthority.readPublishedPin(env):null;
+    const prevTmdb=DiscoveryIdentity.identityMovieId(observed.record.decision?.tmdbId);
+    if(prevTmdb){const old=await AvailabilityBinding.resolveAttachments(env,[{lid:null,tmdb:prevTmdb}]);availabilityOldFilmId=old.attached[0]?.survivor??null;if(!availabilityOldFilmId)availabilityOldReason=old.unattached[0]?.reason||'previous_unresolved';}
+    else availabilityOldReason='no_previous_film';
+   }catch{availabilityPin=null;availabilityOldReason='correction_unavailable';}
+  }
   const result=await DiscoveryAuthority.ownerDecision(env,{idempotencyKey:submitted.idempotencyKey,key:intent.intent.observationKey,expectedHash:intent.intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.intent.command.effect,tmdbId:intent.intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next)}});
   if(result.outcome==='written'||result.outcome==='replay'){
-   // AIR-849 / ADR 0248 decision 6 (E1c): after this fenced batch, the named availability correction moves the current run's rows attached to the previously resolved
-   // Film onto the corrected survivor, only while every typed reference of a row is authorized for it and the captured read-set still guards (see
-   // src/availability-binding.js `correctAvailabilityBinding`). Inert unless AVAILABILITY_SOURCE_REFS is on and the staged columns exist; the decision receipt is
-   // already durable, so a correction refusal is reported beside it, never instead of it.
+   // AIR-849 / ADR 0248 decision 6 (E1c): after this fenced batch, the named availability correction moves the pinned run's rows attached to the previously resolved
+   // Film onto the corrected survivor, only while the pinned run/generation still holds, every typed reference of a row is an authorized claim of the corrected
+   // survivor, and the captured read-set still guards (see src/availability-binding.js `correctAvailabilityBinding`). Inert unless AVAILABILITY_SOURCE_REFS is on
+   // and the staged columns exist; the decision receipt is already durable, so a correction refusal is reported beside it, never instead of it.
    let availabilityCorrection=null;
    if(result.outcome==='written'&&parsed.effect==='assign'&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'){
     try{
-     const prevTmdb=DiscoveryIdentity.identityMovieId(observed.record.decision?.tmdbId);
-     let oldFilmId=null;
-     if(prevTmdb){const old=await AvailabilityBinding.resolveAttachments(env,[{lid:null,tmdb:prevTmdb}]);oldFilmId=old.attached[0]?.survivor??null;}
-     availabilityCorrection=oldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}]}):{moved:0,survivor:null,reason:'no_previous_film'};
+     availabilityCorrection=availabilityOldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availabilityOldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availabilityPin}):{moved:0,survivor:null,reason:availabilityPin?availabilityOldReason||'no_previous_film':'no_published_pin'};
     }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
    }
    return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,observed.identity,command),availabilityCorrection});

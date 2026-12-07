@@ -157,34 +157,45 @@ export function binderStatement(run,item,options){
  return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
 }
 
-// ---- AIR-849 / ADR 0248 decision 6 (E1c): the named correction statement ----
+// ---- AIR-849 / ADR 0248 decision 6 (E1c, review P1.4): the named correction statement ----
 // The ONE statement that moves an already-attached row from its old Film to the corrected survivor, called by the owner-gated identity correction route after its own
-// fenced batch (never a scanner): `SET canonical_film_id = <corrected> WHERE canonical_film_id = <old> AND programme_run_id = <current run> AND <captured-read-set guard>`.
-// The current run is read inside the statement (the published authority subselect), so a generation that moved leaves the row untouched. A row moves only while EVERY
-// typed reference it carries is an authorized (trusted, unconflicted) claim of the corrected survivor: a row whose other reference contradicts stays stale, and a
-// reference-less row never moves (nothing proves its ownership). Slot coordinates are not in the SET list and are preserved; earlier generations are not rewritten
-// (the run pin); a repeated call matches no row (canonical_film_id is no longer the old Film), so it is idempotent. Binds: corrected, old, corrected, corrected, plan.
+// fenced batch (never a scanner): `SET canonical_film_id = <corrected> WHERE canonical_film_id = <old> AND programme_run_id = <pinned run> AND <captured-read-set guard>`.
+// The run AND generation are pinned by the caller from the evidence its fenced decision was addressed to (read before that batch) and re-required at commit inside
+// the statement: a generation that moved since the decision leaves every row untouched, and a newer run is never corrected under an older decision's authority.
+// A row moves only while EVERY typed reference it carries is an authorized claim of the corrected survivor in the resolver's sense: a trusted, unconflicted claim
+// with no competing claim by any Film, and for TMDB no active (non-superseded) retirement decision — a retired movie alias the resolver removes from
+// `authorized.tmdb_movie` never transfers, whatever its stored claim row says. Slot coordinates are not in the SET list and are preserved; earlier generations are
+// not rewritten (the run pin); a repeated call matches no row (canonical_film_id is no longer the old Film), so it is idempotent.
+// Binds: corrected, pinnedRun, pinnedRun, pinnedGeneration, old, survivor(lid own), survivor(lid competing), survivor(tmdb own), survivor(tmdb competing), plan.
+const CORRECTION_LID_OK="EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme='letterboxd' AND e.value=published_epg_show.source_lid AND e.trusted=1 AND e.conflicting=0) "
+ +"AND NOT EXISTS (SELECT 1 FROM film_external_id e2 WHERE e2.scheme='letterboxd' AND e2.value=published_epg_show.source_lid AND NOT (e2.film_id=? AND e2.trusted=1 AND e2.conflicting=0))";
+const CORRECTION_TMDB_OK="EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND e.value=published_epg_show.source_tmdb AND e.trusted=1 AND e.conflicting=0) "
+ +"AND NOT EXISTS (SELECT 1 FROM film_external_id e2 WHERE e2.scheme='tmdb' AND e2.value=published_epg_show.source_tmdb AND NOT (e2.film_id=? AND e2.trusted=1 AND e2.conflicting=0)) "
+ +"AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=published_epg_show.source_tmdb AND d.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.supersedes_seq=d.seq))";
 export const AVAILABILITY_CORRECTION_SQL='UPDATE published_epg_show SET canonical_film_id=? '
- +'WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\') AND canonical_film_id=? '
+ +'WHERE programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND programme_run_id=? AND generation=?) AND canonical_film_id=? '
  +'AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL) '
- +'AND (source_lid IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme=\'letterboxd\' AND e.value=published_epg_show.source_lid AND e.trusted=1 AND e.conflicting=0)) '
- +'AND (source_tmdb IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme=\'tmdb\' AND e.value=published_epg_show.source_tmdb AND e.trusted=1 AND e.conflicting=0)) '
+ +'AND (source_lid IS NULL OR ('+CORRECTION_LID_OK+')) '
+ +'AND (source_tmdb IS NULL OR ('+CORRECTION_TMDB_OK+')) '
  +'AND '+singlePlanValiditySql('?')+' RETURNING canonical_film_id';
-export function correctionStatement(oldFilmId,item,options){
- const plan=singlePlan(item,options);
+const validPin=pin=>pin&&typeof pin.programmeRunId==='string'&&pin.programmeRunId.length>0&&Number.isSafeInteger(pin.generation);
+export function correctionStatement(oldFilmId,item,{pin}={}){
+ if(!validPin(pin))return null;
+ const plan=singlePlan(item);
  if(plan===null)return null;
- const statement=[AVAILABILITY_CORRECTION_SQL,[item.survivor,oldFilmId,item.survivor,item.survivor,plan]];
+ const statement=[AVAILABILITY_CORRECTION_SQL,[item.survivor,pin.programmeRunId,pin.programmeRunId,pin.generation,oldFilmId,item.survivor,item.survivor,item.survivor,item.survivor,plan]];
  return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
 }
 // The inert-schema probe (same text as the E1a predicate in published-epg.js / discovery-authority.js).
 export const AVAILABILITY_COLUMNS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
-// Corrects the rows attached to `oldFilmId` whose typed references all resolve to one corrected survivor. `tuples` are the corrected Film's typed references
-// ([{lid, tmdb}]); they are resolved through the shared resolver with the same contract as attachment. Returns {moved, survivor, reason?, skipped} and never
-// throws: inert (setting off / columns absent) and every refusal is a typed outcome with moved=0, so a caller that already applied its own batch keeps its receipt.
-// Binds: survivor, oldFilmId, survivor, survivor, plan (via correctionStatement).
-export async function correctAvailabilityBinding(env,{oldFilmId,tuples,budget}={}){
+// Corrects the rows attached to `oldFilmId` whose typed references all resolve to one corrected survivor, pinned to the caller's `{programmeRunId, generation}`
+// from its fenced decision. `tuples` are the corrected Film's typed references ([{lid, tmdb}]); they are resolved through the shared resolver with the same
+// contract as attachment. Returns {moved, survivor, reason?, skipped} and never throws: inert (setting off / columns absent), an invalid pin and every refusal
+// are typed outcomes with moved=0, so a caller that already applied its own batch keeps its receipt.
+export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,budget}={}){
  if(env?.AVAILABILITY_SOURCE_REFS!=='on')return {moved:0,survivor:null,reason:'inert_setting_off'};
  if(typeof oldFilmId!=='string'||!/^film:[\x21-\x7e]{1,200}$/.test(oldFilmId))return {moved:0,survivor:null,reason:'invalid_old_film'};
+ if(!validPin(pin))return {moved:0,survivor:null,reason:'invalid_pin'};
  const db=database(env);
  if(!db)return {moved:0,survivor:null,reason:'canonical_read_unavailable'};
  let probe;
@@ -199,7 +210,7 @@ export async function correctAvailabilityBinding(env,{oldFilmId,tuples,budget}={
  if(survivor===oldFilmId)return {moved:0,survivor,reason:'already_current'};
  let moved=0,skipped=0;
  for(const item of attached){
-  const statement=correctionStatement(oldFilmId,item);
+  const statement=correctionStatement(oldFilmId,item,{pin});
   if(statement===null){skipped++;continue;}
   try{moved+=(await many(db,statement[0],statement[1])).length;}
   catch{return {moved,survivor,reason:'correction_failed',skipped};}
