@@ -350,7 +350,7 @@ for(const writes of ['open','held']){
 }
 for(const [label,change] of [
  ['d1 -> r2 inside the batch',w=>sql(w.file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1")],
- ['marker row unreadable inside the batch',w=>sql(w.file,'DELETE FROM prediction_domain_authority')],
+ ['marker row unreadable inside the batch',w=>sql(w.file,'DROP TRIGGER IF EXISTS prediction_domain_authority_keep;DELETE FROM prediction_domain_authority')],   // migration 0068 makes the row permanent; the fixture models an unreadable marker by removing that guard first
 ]){
  const w=await scoredWorld(4);
  const p=await w.admin('preview?films=tmdb_1,tmdb_2');assert.equal(p.data.counts.eligible,2,label);

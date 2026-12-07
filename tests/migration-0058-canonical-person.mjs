@@ -420,9 +420,23 @@ assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(v57))}),{verd
 assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(copyOf(chain))}),{verdict:'ready',mode:'legacy',generation:0});
 {const partial=copyOf(v57);exec(partial,'CREATE TABLE person_record (x INTEGER);');assert.deepEqual(await Store.readPersonSchema({DB:d1Standin(partial)}),{verdict:'invalid'});}
 assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('down');}}}),{verdict:'unreadable'});
-const bundle=fs.readFileSync('build.mjs','utf8'),worker=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-reader.js').map(name=>fs.readFileSync('src/'+name,'utf8')).join('\n');
-assert.equal(bundle.includes('canonical-person-store'),false,'not bundled into the Worker');
-assert.equal(worker.includes('canonical-person-store'),false,'no Worker module imports the dormant store');
-assert.equal(bundle.includes('canonical-person-membership'),false,'the dormant membership writers (AIR-753) are not bundled either');
-assert.equal(worker.includes('canonical-person-membership'),false,'no Worker module imports the dormant membership writers');
+// AIR-755 (card S4): the Worker carries the LEAF (src/canonical-person-key.js) and the writer hook (src/canonical-person-shadow.js) so the fenced writers keep the shadow current; the store (S1 repositories, the O1 validation) and the
+// membership writers (S2) stay out of it. What is checked is the IMPORT graph, not the words of a comment.
+const bundle=fs.readFileSync('build.mjs','utf8');
+const importsOf=name=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s+[^;]*?from\s+'(\.\/[^']+)'/gm)].map(match=>match[1].replace('./',''));
+const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-reader.js');
+assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store is not bundled into the Worker');
+assert.equal(bundle.includes('src/canonical-person-membership.js'),false,'the membership writers (AIR-753) are not bundled either');
+assert.equal(bundle.includes('canonical-person-owner-registration'),false,'the dormant owner-decision registration is not bundled either');
+assert.equal(bundle.includes('canonical-person-owner-commands'),false,'the dormant owner commands are not bundled either');
+assert.equal(bundle.includes('canonical-person-reader'),false,'the dormant reader is not bundled either');
+assert.equal(bundle.includes('src/canonical-person-key.js')&&bundle.includes('src/canonical-person-shadow.js'),true,'the leaf and the writer hook are bundled (AIR-755)');
+for(const name of workerModules)for(const target of importsOf(name)){
+ assert.notEqual(target,'canonical-person-store.js',name+' must not import the store');
+ assert.notEqual(target,'canonical-person-membership.js',name+' must not import the membership writers');
+}
+assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-shadow.js')),['canonical-mutations.js','canonical-person-mutation-producer.js','canonical-person-state.js'],'only the fenced writers and the Person producer (its identity veto reads the planned holder from the one resolver) import the writer hook');
+assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-key.js')).sort(),['canonical-person-shadow.js'],'the leaf is imported by the hook only (the store and the domain module re-export it)');
+assert.deepEqual(importsOf('canonical-person-key.js'),['film-person-authority.js'],'the leaf imports nothing but the authority helpers');
+assert.deepEqual(importsOf('canonical-person-shadow.js').sort(),['canonical-person-key.js','domain/canonical-person.js','film-person-authority.js'],'the hook imports the leaf, the authority helpers and the SHARED pure resolver only (it never imports the fenced writers it serves, and has no resolver of its own)');
 console.log('migration 0058 canonical person: ok');

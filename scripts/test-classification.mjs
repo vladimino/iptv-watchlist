@@ -353,7 +353,13 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-writer-inventory.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
  "canonical-person-reader.mjs": {
@@ -554,6 +560,12 @@ export const FILES={
   "suite": "core"
  },
  "migration-0067-producer-ledger.mjs": {
+  "suite": "core"
+ },
+ "migration-0068-prediction-control.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v67.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {

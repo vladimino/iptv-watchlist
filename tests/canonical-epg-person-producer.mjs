@@ -30,7 +30,7 @@ const {producerRequestId}=await load('canonical-producer-adapters.js');
 const {planEpgUnits,applyEpgUnits}=await load('canonical-epg-producer.js');
 const {writeFilmFacts}=await load('canonical-film-writers.js');
 const {planEpgPersonUnits,applyEpgPersonUnits,reconcileEpgRun,epgPersonReplan,EPG_UNIT_HARD_CAP}=P;
-const {applyPersonState,applyFilmCredits,unitDigest,CREDITS_PER_UNIT_MAX,PERSON_STATE_OPERATION,FILM_CREDITS_OPERATION}=A;
+const {applyPersonState,applyFilmCredits,unitDigest,PERSON_STATE_OPERATION,FILM_CREDITS_OPERATION}=A;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-person-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -98,10 +98,8 @@ if(section('1')){
   assert.throws(()=>plan(bad),code('film_person_invalid'),JSON.stringify(Object.keys(bad)));
  // A Person may hold the same role on a Film once, and two roles are two credits.
  assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:[{personId:PID(1),role:'actor'},{personId:PID(1),role:'director'}]}]}).units[0].input.credits.length,2);
- const many=Array.from({length:CREDITS_PER_UNIT_MAX},(_,i)=>({personId:PID(i),role:'actor'}));
- assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:many}]}).units[0].input.credits.length,CREDITS_PER_UNIT_MAX);
- assert.throws(()=>planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:[...many,{personId:PID(999),role:'actor'}]}]}),code('film_person_bounded'));
- assert.ok(CREDITS_PER_UNIT_MAX+5<=60,'a credit unit fits the 60 statement cap of mutateFilm');
+ const many=Array.from({length:129},(_,i)=>({personId:PID(i),role:'actor'}));
+ assert.equal(planEpgPersonUnits({runId:'r',at:T,credits:[{filmId:FID(1),credits:many}]}).units[0].input.credits.length,129,'a list longer than the former 50-credit bound is planned whole (ADR 0249; the stored catalog maximum is 129)');
  assert.equal(EPG_UNIT_HARD_CAP,50);
  // The digests: a Person's observation time is content, the unit write clock is not; a credit list's order is content.
  const d1=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:T,person:state('A')}),d2=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:iso(99999),person:state('A')}),d3=await unitDigest(PERSON_STATE_OPERATION,{id:PID(1),at:T,person:state('B')});
@@ -177,7 +175,7 @@ if(section('3')){
  assert.deepEqual(credits(file),[{person_id:PID(9),role:'actor',ordinal:0},{person_id:PID(3),role:'actor',ordinal:1},{person_id:PID(1),role:'actor',ordinal:2},{person_id:PID(2),role:'director',ordinal:0}]);
  assert.deepEqual(rows(file,"SELECT contract_version,canonical_identity,original_title,updated_at FROM film WHERE id='"+FID(1)+"'"),[{contract_version:2,canonical_identity:'ident1',original_title:'Kept Title',updated_at:T}],'identity, title and contract version are kept; the unit write clock moves updated_at');
  assert.equal(filmRow(FID(5)),before[5],'an unrelated Film is untouched');
- assert.equal(revision(file,'film',FID(1)),1);assert.equal(revision(file,'person',PID(1)),1);
+ assert.equal(revision(file,'film',FID(1)),1);assert.equal(revision(file,'person',PID(1)),2,'the person_state write and the credit shadow each revise the holder');
  assert.deepEqual(rows(file,"SELECT dimension,status,value FROM person_dimension WHERE person_id='"+PID(1)+"' ORDER BY dimension"),[{dimension:'identity',status:'resolved',value:null},{dimension:'localization',status:'provisional',value:'A'}]);
  // Again, and under a new run with the same facts: every unit is a no-op (absent ones stay absent), no receipt, no batch, identical database.
  const stable=dump(file);
@@ -192,6 +190,27 @@ if(section('3')){
  const third=await applyEpgPersonUnits(envOf(file),{plan:more,now:()=>iso(120000)});
  assert.deepEqual([third.counts.applied,third.counts.noop,revision(file,'film',FID(1))],[1,0,2]);
  assert.deepEqual(credits(file).filter(row=>row.role==='director').map(row=>[row.person_id,row.ordinal]),[[PID(2),0],[PID(1),1]],'a new director is appended after the stored one; the stored ordinal is kept');
+}
+
+// 3b. ADR 0249: a 129-credit Film (the stored catalog maximum) through the REAL receipt adapter on a 100-bind D1 stand-in: both planner reads (existing credits, missing Persons) carry one bound JSON list, so the applied receipt and the unchanged replay both work.
+if(section('3b')){
+ const file=database('open');
+ const ids=Array.from({length:129},(_,i)=>i+1);
+ seedPersons(file,ids);seedFilm(file,1);
+ const input={id:FID(1),at:T,credits:ids.map(k=>({personId:PID(k),role:'actor'}))};
+ const env=envOf(file,{maxBinds:100});
+ await applyFilmCredits(env,{origin:'epg',event:'epg:big',input});
+ assert.equal(one(file,"SELECT COUNT(*) FROM film_person_credit WHERE film_id='"+FID(1)+"'"),129,'all 129 credits written');
+ assert.deepEqual(rows(file,"SELECT ordinal FROM film_person_credit WHERE film_id='"+FID(1)+"' ORDER BY ordinal").map(row=>row.ordinal),ids.map((_,i)=>i),'the producer order is the ordinal order');
+ assert.equal(receipts(file).filter(item=>item.operation==='film_credits'&&item.state==='applied').length,1,'one applied receipt');
+ const revisionAfter=revision(file,'film',FID(1));
+ await applyFilmCredits(envOf(file,{maxBinds:100}),{origin:'epg',event:'epg:big',input});
+ assert.equal(revision(file,'film',FID(1)),revisionAfter,'the unchanged replay writes no revision');
+ assert.equal(one(file,"SELECT COUNT(*) FROM film_person_credit WHERE film_id='"+FID(1)+"'"),129);
+ assert.equal(rows(file,'SELECT * FROM film_person_credit').length,129);
+ // A missing Person among 129 is still refused by the JSON-list presence read, not by a bind limit.
+ const file2=database('open');seedPersons(file2,ids.slice(1));seedFilm(file2,1);
+ await assert.rejects(()=>applyFilmCredits(envOf(file2,{maxBinds:100}),{origin:'epg',event:'epg:big2',input}),code('film_person_reference'));
 }
 
 // 4. Refusals before any receipt: a credit whose Person is missing, a redirected Film. One refusal never blocks the others and nothing is created.
@@ -443,7 +462,7 @@ if(section('9d')){
  assert.deepEqual([out.counts.failed,out.failures],[1,[{id:FID(1),code:'film_person_reference'}]]);
  assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='"+FID(1)+"'"),0,'a vanished Film is not recreated');
  assert.equal(receipts(file)[0].state,'abandoned');
- await assert.rejects(()=>unitDigest(FILM_CREDITS_OPERATION,{id:FID(1),credits:Array.from({length:CREDITS_PER_UNIT_MAX+1},(_,i)=>({personId:PID(i),role:'actor'}))}),code('film_person_invalid'));
+ assert.equal(typeof await unitDigest(FILM_CREDITS_OPERATION,{id:FID(1),credits:Array.from({length:129},(_,i)=>({personId:PID(i),role:'actor'}))}),'string','a 129-credit unit digests (no count ceiling)');
 }
 // 9e. The reconcile of the origin also settles `film_facts` receipts of the Film layer (ADR 0125) from the Film plan, and one pass covers every kind.
 if(section('9e')){

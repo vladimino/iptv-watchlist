@@ -16,7 +16,7 @@ Schema version, the domain, aux and recovery markers, the control row and the jo
 
 1. **Stop issuance and drain or preserve**: take the runner lease so no new work starts, let in-flight submits and the held stage settle or preserve them by evidence (never discarded).
 2. **Bump the lease epoch and close the commit gate** with the existing mechanisms.
-3. **Fence** with `fenceStatements(E)`, naming the epoch read just before (S1's version also moves the domain and aux modes in the same batch, which is what refuses already-running uninstrumented old code).
+3. **Fence** with `fenceStatements(E)`, naming the epoch read just before (the statements of migration 0068 also move the domain and aux modes to `fenced` in the same batch, with the generations unchanged, which is what refuses already-running uninstrumented old code; the control row records the prior modes and `reopenStatements(E)` restores them).
 4. Drain the journal to the high-water with persisted acknowledgements; `verifyCoverage` until `complete` with no problem; run final parity over the material baseline and stamp the result with `parityBinding(control)`; baseline coverage (P10).
 5. `completion(...)` with the acknowledgement, the bound coverage, the bound final parity, the whole parity scope's Films and `identityScope`. No token means no flip; fix the named reason (`stale_coverage` and `stale_parity` mean something moved: redo from the fence read).
 6. The flip batch starts with `completionFence(token)`. A refusal means something moved: do not flip around it; `reopenStatements(E)` with the epoch of that fence if parity cannot be restored (allowed only while `new_commits=0`), then restart from step 1.

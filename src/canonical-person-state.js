@@ -24,6 +24,7 @@
 // same call (a no-op when it had applied) and by readback of the rows.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
 
 const COLUMNS='dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at';
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -217,11 +218,15 @@ export async function recordPersonState(env,input){
  const stored=await one(db,`SELECT ${COLUMNS} FROM person_dimension WHERE person_id=? AND dimension='localization'`,[id]);
  const plan=planPersonState({id,person:input.person},stored);
  if(await personStateSatisfied(db,id,plan,stored))return {id,revision:await currentRevision(db,'person',id),already:true,requestId};
+ const shadowPlan=await readShadowPlan(env);
  const entities=[{kind:'person',id,expected}];
  const statements=fenced.head(gate,entities);
  for(const item of plan.statements)statements.push(item);
+ // AIR-755: the alias and held-value rows are legacy evidence; the same batch mirrors them and revises the current holder.
+ const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at});
+ statements.push(...shadow);
  statements.push([fenced.BUMP,['person',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail);
+ await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1,already:false,requestId};
 }
 

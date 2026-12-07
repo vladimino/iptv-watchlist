@@ -307,7 +307,7 @@ const strikeColumns=folded=>({strike_kind:folded.strike_kind,strike_id:folded.st
 const writeCost=write=>(write.supersede?2:0)+(write.insert?1:0)+(write.update?2:0);
 const emptyCounts=()=>({applied:0,noop:0,kept:0,failed:0});
 
-// The a-priori size of a unit for the caller's budget ceiling: its kind and the number of credits in its input (bounded by CREDITS_PER_UNIT_MAX at plan time).
+// The a-priori size of a unit for the caller's budget ceiling: its kind and the number of credits in its input.
 function unitCostInput(ctx,entry){
  const unit=ctx.byKey?.get(keyOf(entry));
  const credits=Array.isArray(unit?.input?.credits)?unit.input.credits.length:0;
