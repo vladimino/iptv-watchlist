@@ -1954,7 +1954,7 @@ function interruptedCheckpointProof(record,status,diagnostics){
  if(!sameHop&&!finished)return {ok:false,cause:'status_other_hop'};
  if(sameHop&&finished)return {ok:false,cause:'status_finished'};
  if(!sameHop){
-  // ADR 0250 (proposed): the prior-settled shape needs POSITIVE attribution, not the absence of a
+  // ADR 0250: the prior-settled shape needs POSITIVE attribution, not the absence of a
   // contradiction. The status must name this record's generation, its finish must be a real timestamp
   // no later than the interrupted record's own time, and its start (when present) must not follow its
   // finish. Anything malformed, newer or unattributed is refused here, before the claim check below.
@@ -1968,7 +1968,7 @@ function interruptedCheckpointProof(record,status,diagnostics){
  if(diagnostics!=null&&recent==null)return {ok:false,cause:'diagnostics_malformed'};
  const claimed=(recent||[]).some(item=>item?.checkpoint?.hopId===record.hopId&&(item?.interruption?.committed===true||item?.phase==='checkpointed'&&item?.checkpoint?.owned===true));
  if(claimed)return {ok:false,cause:'checkpoint_claimed'};
- // AIR-880: the hop-marked final status is written by the chunk ONLY when its cheap-pass condition
+ // AIR-880: the hop-marked cheap_pass status is written by the chunk ONLY when its cheap-pass condition
  // (selected items/touches and time/headroom) held, and the chunk continued to TMDB/revalidation
  // either way; per-candidate replay runs after that status. A prior hop's settled status therefore
  // does NOT bound the dying hop to pre-status writes. The safety of rerunning is the ordinary

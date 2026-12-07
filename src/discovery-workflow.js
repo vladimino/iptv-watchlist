@@ -902,7 +902,7 @@ async function watchlistWakeResult(env,programmeRunId,record,{required=false,now
  }
  return null;
 }
-// AIR-880 / ADR 0250 (proposed): a held interrupted recovery is re-read against the CURRENT proof gate,
+// AIR-880 / ADR 0250: a held interrupted recovery is re-read against the CURRENT proof gate,
 // at most once per reconcile pass that reaches it (the two-minute fast tick when its plan is stopped, and
 // the hourly ensure). Attempts, checkpoint identity and the first backoff delay are preserved; only an
 // eligible verdict clears the hold, into the ordinary armed recovery due one first-backoff from now. A
@@ -1099,7 +1099,7 @@ async function reconcileDiscoveryRecovery(env,options={}){
      if(plan.action==='noop'){
       let wake=null;
       if(plan.reason==='stopped'){
-       // AIR-880 / ADR 0250 (proposed): a held interrupted record is re-read here, on the existing
+       // AIR-880 / ADR 0250: a held interrupted record is re-read here, on the existing
        // two-minute tick, not only hourly. The evaluation is read-only when refused (no write, no
        // attempt spent, no instance); an eligible verdict clears the hold into the ordinary armed
        // recovery (first backoff preserved) and hands this same pass to the existing reconcile.
