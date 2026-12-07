@@ -1210,6 +1210,79 @@ try{
  const fresh=await runHop();
  assert.equal(fresh.result.assignment.bulkResting,false,'another run starts with a lap');
 }finally{restoreClock();}
+// 25b. AIR-848 review (P2): the availability binder inside the REAL cheap pass (`resolveDiscoveryChunk`). The setting is on and the staged columns are present. The replay (legacy path, no binding) writes unattached rows;
+// the binder (given the binding module) pages over them with its OWN keyset cursor and lap clock, carried in the status of the run. Proved here: progress across chunks under the existing budget (one page per chunk),
+// the cursor survives, a completed lap is stored and RESTS (the stored clock is carried forward unchanged by a chunk that skips the binder), a refused guarded call keeps the stored state, a lap starts again only after the rest,
+// another run starts clean, the setting off writes no field, and the replay is not starved.
+try{
+ const STAGED_REFS=fs.readFileSync('migrations/staged/availability-source-refs.sql','utf8');
+ const Binding=await import('../src/availability-binding.js');
+ const decided=[],decisions={},catalog={};
+ for(let index=0;index<9;index++){
+  const key='bnd'+String(index).padStart(3,'0'),tmdb=String(7000+index);
+  decided.push(key);decisions[key]={status:'verified',filmId:'tmdb_'+tmdb,tmdbId:tmdb,identitySource:'owner'};
+  catalog['tmdb_'+tmdb]={id:'tmdb_'+tmdb,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title:'Film '+key,original:'Film '+key,year:2005};
+ }
+ const {file,env}=await fixture({decided,decisions,catalog,extraHot:30});
+ sql(file,STAGED_REFS);
+ sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-07T00:00:00Z','x','2026-12-07T00:00:00Z')`);
+ sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
+ const clock={offset:0};
+ let bindCalls=0,refuse=false;
+ // One page per chunk, two TMDB ids per page; `refuse` makes the guarded call fail its fence (it is retried and finally refused).
+ const authority=new Proxy(Authority,{get:(target,prop)=>prop==='bindUnattachedRows'?(e,spec,ctx)=>{
+  bindCalls++;
+  if(refuse){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}
+  let pages=0;
+  return target.bindUnattachedRows(e,{...spec,limit:2,shouldStop:()=>spec.shouldStop()||pages++>=1},{...ctx,availabilityBinding:Binding});
+ }:target[prop]});
+ const runHop=async({setting='on'}={})=>{
+  const {context}=chunkContext({clock,authority,respond:()=>({results:[]})});
+  const hopEnv={...env,...(setting===null?{}:{AVAILABILITY_SOURCE_REFS:setting}),DB:d1Standin(file,{onBatch(){clock.offset+=2800;}})};
+  const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
+  const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
+  await Authority.releaseLease(hopEnv,lease.lease);
+  return {result,status:JSON.parse(statusPayload(file))};
+ };
+ // The replay is not starved: the first chunk restores the unattached rows.
+ const first=await runHop();
+ assert.ok(first.result.assignment.bulkObservations>0,'the replay still runs first');
+ assert.ok(Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery' AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL")[0].n)>=9,'the rows carry typed references and no Film');
+ // The binder advances one page per chunk; its cursor survives every chunk and is never lost; the lap ends with a stored clock.
+ let status=first.status,last='',hops=1;
+ for(;!status.bindLapAt&&hops<20;hops++){
+  if(status.bindAfter){assert.match(status.bindAfter,/^(tmdb|lid):/);assert.ok(status.bindAfter>=last||status.bindAfter.startsWith('lid:'),'the cursor does not move backwards');last=status.bindAfter;}
+  status=(await runHop()).status;
+ }
+ assert.ok(status.bindLapAt,'a completed lap is stored with the run after '+hops+' chunks');
+ assert.equal(status.bindAfter,'','a completed lap resets the cursor');
+ assert.ok(status.binding&&status.binding.complete===true&&status.binding.tuples>=0,'the chunk reports the binder');
+ assert.ok(bindCalls>=3,'the lap needed several chunks (one page each): '+bindCalls);
+ const lapAt=status.bindLapAt;
+ // The lap rests: the next chunks skip the binder and carry the stored clock unchanged, the call is not made.
+ const callsBefore=bindCalls;
+ for(let hop=0;hop<2;hop++){
+  const rested=await runHop();
+  assert.equal(rested.status.bindLapAt,lapAt,'the lap clock is carried through a resting chunk');
+  assert.equal(rested.status.bindAfter,'');
+  assert.equal(rested.status.binding,undefined,'no binder report while resting');
+ }
+ assert.equal(bindCalls,callsBefore,'a resting lap does not call the binder');
+ // 31 minutes later the lap runs again (the clock was not lost), and a refused guarded call keeps the stored state.
+ clock.offset+=31*60*1000;
+ refuse=true;
+ const refused=await runHop();
+ assert.equal(refused.status.bindLapAt,lapAt,'a refused guarded call keeps the stored lap clock');
+ refuse=false;
+ const again=await runHop();
+ assert.ok(again.status.binding,'after the rest the binder runs again');
+ // Another run starts clean; the setting off carries no binder field at all.
+ sql(file,"UPDATE discovery_status SET payload_json=json_set(payload_json,'$.programmeRunId','run-previous')");
+ const fresh=await runHop();
+ assert.ok(fresh.status.bindAfter!==undefined&&fresh.status.bindLapAt!==lapAt,'a new run does not inherit the lap clock');
+ const off=await runHop({setting:'off'});
+ assert.equal('bindAfter' in off.status||'bindLapAt' in off.status||'binding' in off.status,false,'the setting off: no binder state in the summary');
+}finally{restoreClock();}
 // 26. AIR-535 review: the page of the replay against the TMDB work of the SAME full 40-second hop. Both page sizes run the same mixed fixture (verified observations that need replay plus 30
 // unresolved candidates) on the same modelled D1 (a read costs `readMs`, a write batch `batchMs`, on the fake clock). Compared: TMDB requests started, candidates checked, the
 // time TMDB and the replay each took, the rows restored and the hop's wall. Modelled, not measured.

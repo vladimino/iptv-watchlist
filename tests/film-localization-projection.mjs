@@ -1,5 +1,6 @@
 // AIR-662 / ADR 0218 stage 3 (decisions 3, 5 and 6; options D1, C1, B1): the projection-aware localization write, the identity row created on a ranked
 // title write, and the W1/W4 metadata lock refusals, on real SQLite (the sqlite3-CLI D1 stand-in). No Worker, R2 or Cloudflare access.
+import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

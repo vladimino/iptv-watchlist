@@ -30,6 +30,17 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
  return 'const PersonIdentity=(()=>{\n'+body+'return {projectPersonIdentity,resolvePersonReference,filmsForPerson,personSurfaces,personFold,canonicalPersons};\n})();\n';
 }
 
+// AIR-808 (ADR 0243): the production bundle carries the search-index maintenance gate as the static literal only. The offline test slot that the executable tests use is removed from the
+// bundled copy of src/film-search-index-writer.js, so nothing at runtime can open the gate. The transform fails the build when the expected source shape is not found.
+export function closeFilmSearchGate(source){
+ const slot="const OFFLINE_TEST_SLOT=Symbol.for('iptv.film-search-index.offline-test-mode');\n";
+ const open='return FILM_SEARCH_INDEX_MAINTENANCE===true||globalThis[OFFLINE_TEST_SLOT]===true;';
+ if(source.split(slot).length!==2||source.split(open).length!==2)throw new Error('film-search-index-writer.js: the offline test slot of the maintenance gate was not found exactly once; update closeFilmSearchGate');
+ const closed=source.replace(slot,'').replace(open,'return FILM_SEARCH_INDEX_MAINTENANCE===true;');
+ if(/OFFLINE_TEST_SLOT|offline-test-mode|globalThis/.test(closed.slice(closed.indexOf('export const FILM_SEARCH_INDEX_MAINTENANCE'),closed.indexOf('export function filmSearchIndexMaintenanceActive')+200)))throw new Error('film-search-index-writer.js: the bundled maintenance gate still names the test slot');
+ return closed;
+}
+
 // AIR-374 P3c: a canonical producer module that imports several already-scoped bindings. EVERY single-line import is removed and `preamble` (destructuring of the scopes already in the Worker) takes its place, so the module sees the same
 // names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function`.
 // AIR-648: `options.transform(source)` rewrites the source BEFORE the import checks (a module with a Node-only loader supplies the Worker binding instead; any import left after it still fails the build), and
@@ -60,7 +71,7 @@ export function scopedEpgPriority(){
 // ADR 0142: the per-slot evidence rule is a pure module scoped in front of the authority, which assigns slots with it.
 // ADR 0178: the identity review module is scoped here too, because the owner write checks a revoke command with it.
 export function scopedDiscoveryAuthority(){
- return scoped('src/domain/slot-evidence.js','SlotEvidence')+'\n'+scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity')+'\n'+scopedImports('src/discovery-authority.js','DiscoveryAuthority','const {revokeWriteMatches,originalStillEffective}=DiscoveryIdentity;\nconst {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS}=EpgPriorityPause;\nconst {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT:SLOT_REVALIDATION_LIMIT}=SlotEvidence;\nconst {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL}=IdentityEvidenceWriter;\nconst {historyFence,openFence,readFenceStatus}=IdentityEvidenceFence;\nconst {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER}=DiscoveryOwnerEvidence;');
+ return scoped('src/domain/slot-evidence.js','SlotEvidence')+'\n'+scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity')+'\n'+scopedImports('src/discovery-authority.js','DiscoveryAuthority','const {revokeWriteMatches,originalStillEffective}=DiscoveryIdentity;\nconst {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS}=EpgPriorityPause;\nconst {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT:SLOT_REVALIDATION_LIMIT}=SlotEvidence;\nconst {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL}=IdentityEvidenceWriter;\nconst {historyFence,openFence,readFenceStatus}=IdentityEvidenceFence;\nconst {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER}=DiscoveryOwnerEvidence;\n// AIR-848: AvailabilityBinding is scoped AFTER this module, so each name is a late-bound call (never read at module evaluation).\nconst availabilityBindingApi=()=>typeof AvailabilityBinding!==\'undefined\'?AvailabilityBinding:null;');
 }
 // AIR-617 (ADR 0215): the Discovery decision write appends its identity evidence row, so the writer module and what it imports are scoped IN FRONT of the Discovery authority. `FilmPersonAuthority`, `ProducerFence`, `CanonicalMutations` and `CanonicalReceipts`
 // must already be in scope (build.mjs scopes them there, ahead of this call; none of them depends on Discovery; `loadDiscoveryAuthority` below does the same for a test world).
@@ -86,8 +97,8 @@ export function loadDiscoveryAuthority(run){
  leaf('FilmOwnerEvidence',scopedImports('src/film-owner-evidence.js','FilmOwnerEvidence','const {database,failed,many,one}=FilmPersonAuthority;\nconst {ownerCandidatesFromEntries}=LocalizationResolution;\nconst {digestOf}=CanonicalDigest;'));
  leaf('FilmSearch',scoped('src/domain/film-search.js','FilmSearch'));
  leaf('FilmSearchIndex',scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'));
- leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {FILM_TITLE_POLICY}=FilmTitlePolicy;'));
- leaf('FilmSearchIndexUnit',scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many}=FilmPersonAuthority;\nconst {filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,resolveLocalization}=LocalizationResolution;\nconst {ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'));
+ leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,planFilmSearchReplace,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {FILM_TITLE_POLICY}=FilmTitlePolicy;',{transform:closeFilmSearchGate}));
+ leaf('FilmSearchIndexUnit',scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many}=FilmPersonAuthority;\nconst {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,resolveLocalization}=LocalizationResolution;\nconst {ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'));
  if(run('typeof PersonIdentity')==='undefined')run(scopePersonIdentity());
  run(scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one}=FilmPersonAuthority;'));
  run(scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\nconst canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\nconst {KEYS_PER_CLAIM_CHUNK,OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'));
@@ -120,6 +131,8 @@ export function scopedFilmAggregate(){
  return scoped('src/sha256-sync.js','Sha256Sync')+'\n'
   +scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;')+'\n'
   +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
+  // AIR-848: the availability binder (publish attachment plans, Discovery late attachment) reads the resolver's guard and batch; PublishedEpg and DiscoveryAuthority, scoped earlier, late-bind it by name.
+  +scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;')+'\n'
   +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;',{extra:exportedClasses(aggregate)})+'\n'
   +scoped('src/film-readiness.js','FilmReadiness')+'\n'
   +scopedImports('src/domain/film-dimension-parity.js','FilmDimensionParity','const {isOwnerProjection,resolveLocalization}=LocalizationSources;')+'\n'

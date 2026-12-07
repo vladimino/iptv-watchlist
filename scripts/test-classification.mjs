@@ -660,6 +660,12 @@ export const FILES={
  "availability-source-refs.mjs": {
   "suite": "core"
  },
+ "availability-binding.mjs": {
+  "suite": "core"
+ },
+ "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
  "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
@@ -1407,6 +1413,12 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-localization-writers.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-offline-mode.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-dark-gate.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
