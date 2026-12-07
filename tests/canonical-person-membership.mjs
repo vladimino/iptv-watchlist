@@ -1550,6 +1550,21 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
     assert.equal(outcome.replayed.length, 1);
     assert.deepEqual(plain(receipts(file)).map(item => [item.state, item.planned_revision, item.applied_revision, item.attempts]), [['applied', 2, 3, 2]], 'the same request id replayed the stored decision and landed it atomically');
     assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
+    // the decision is replaced AFTER the plan and BEFORE the writer reads it (the owner-review commit between the two reads): the writer refuses, nothing is written and no receipt is applied for the old digest
+    {
+      const file = await fixture([reject]);
+      const plan = await Cmd.planOwnerCommand(envOf(file), 'c-reject');
+      const digest = await Cmd.decisionDigest(plan.decision);
+      const requestId = await Receipts.requestIdOf({origin: 'owner_editor', operation: 'person_owner_command', source: {event: 'owner:c-reject', target: {kind: 'person', id: TA}, digest}});
+      const spec = Cmd.ownerCommandOperation({replan: async () => 'c-reject'});
+      const reserved = await Receipts.receiptedWrite(envOf(file), {requestId, operation: 'person_owner_command', origin: 'owner_editor', target: {kind: 'person', id: TA}, expectedRevision: plan.decision.revision, digest, now: () => AT}, {atomic: true, readback: spec.readback, revalidate: spec.revalidate, run: async ctx => {
+        exec(file, `UPDATE owner_review_entry SET payload_json=replace(payload_json,'"at":"${T}"','"at":"2026-12-09T09:00:00.000Z"') WHERE kind='person';`);
+        return Cmd.__write(envOf(file), plan.decision, ctx, () => AT);
+      }}).then(item => item, error => ({error: error.code}));
+      assert.equal(reserved.error, 'film_person_precondition');
+      assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 0, 'nothing written for the replaced decision');
+      assert.deepEqual(plain(receipts(file)).map(item => [item.state, item.error_class]), [['failed', 'film_person_precondition']], 'no applied receipt for the old digest');
+    }
     // a pending receipt of a decision that was EDITED since is a moved source: abandoned, never applied; a Person that moved since the owner decided is stale: abandoned for repair, never refreshed
     for (const [name, mutate, errorClass] of [
       ['edited', file => exec(file, `UPDATE owner_review_entry SET payload_json=replace(payload_json,'"at":"${T}"','"at":"2026-12-09T09:00:00.000Z"') WHERE kind='person';`), 'producer_source_changed'],

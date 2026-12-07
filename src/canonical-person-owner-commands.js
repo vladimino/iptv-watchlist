@@ -42,7 +42,7 @@ export async function planOwnerCommand(env, decisionId) {
 const markOf = (ctx, clock) => ({requestId: ctx.requestId, attempt: ctx.attempt, now: clock(), target: ctx.target});
 // The existing writer of the action, handed ONLY the decision id (and the receipt mark): revision, row and time come from the stored decision.
 function writeOwnerCommand(env, decision, ctx, clock) {
-  const base = {ownerDecision: decision.id, at: clock(), receiptMark: markOf(ctx, clock)};
+  const base = {ownerDecision: decision.id, expectedOwnerDecision: decision, at: clock(), receiptMark: markOf(ctx, clock)};
   if (decision.action === 'detach') return splitPerson(env, {separate: decision.recordIds, ...base});
   const row = {scheme: decision.scheme, value: decision.value, recordId: decision.recordId};
   return (decision.action === 'reject' ? rejectKeyRow : reverseKeyRowRejection)(env, {...row, ...base});
@@ -111,3 +111,6 @@ export async function applyOwnerCommand(env, {origin, decisionId, replan, now, p
   });
   return {...outcome, requestId};
 }
+
+// Test seam: the writer of one planned decision exactly as `applyOwnerCommand` runs it.
+export const __write = writeOwnerCommand;
