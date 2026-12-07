@@ -33,7 +33,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  const {file}=world;
  assert.equal((await driveChain(world,{generation:10})).last.state,'complete');
  assert.equal(sqlite(file,producerFixture(file,11,{changed:8,run:'run-q'})).status,0);
- const first=await driveChain(world,{generation:11,limitCalls:1850,programmeRunId:'run-q'});
+ const first=await driveChain(world,{generation:11,limitCalls:1750,programmeRunId:'run-q'});
  assert.equal(first.last.state,'complete',JSON.stringify(first.last));
  assert.equal(sqlite(file,producerFixture(file,12,{changed:16,run:'run-q'})).status,0);
  const reopened=await Chain.reopenChain(world.env,{chain:await Chain.readChain(world.env,'run-q'),generation:12,at:AT,nowMs:Date.parse(AT)});

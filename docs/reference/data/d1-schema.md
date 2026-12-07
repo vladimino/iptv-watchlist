@@ -738,9 +738,9 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 `migrations/0066_catalog_enrichment_tick_pending_due.sql` follows a complete version 65 and refuses anything else before it creates an object (the first statement inserts a `schema_contract` row with id 0, which the id check rejects). It adds exactly one object, the partial expression index `catalog_enrichment_tick_pending_due` on `(<due time in epoch ms>, tick_id)` where `state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL`; `<due>` is the finish instant plus `delivery_attempts` times one hour (`DELIVERY_RETRY_MS`, `DUE_MS` in `src/catalog-enrichment-store.js`). It creates no table, writes no row and changes no query text. `tests/migration-0066-tick-pending-due.mjs` proves the refusals, an additive apply, the equality of the index expression and the Worker expression, and that the real `deliverTicks` read plans as `SEARCH ... USING INDEX catalog_enrichment_tick_pending_due` with no scan and no temporary B-tree (it is `SCAN` plus `TEMP B-TREE FOR ORDER BY` before). A deploy never applies it; applying is a separate owner GO and a condition before the C2 switch. The number is the next free one on `main` at the time of writing and is renumbered by whichever open file lands second. Not claimed: a production apply, a production query plan, or any change to the held episode schema.
 
-## Predictions migration control (schema v68, [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16, Accepted; not applied)
+## Predictions migration control (schema v68, [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16, Accepted; applied 7 Dec 2026 under AIR-863)
 
-`migrations/0068_prediction_migration_control.sql` (AIR-862, slice S1 of P18) follows a complete version 67 and refuses anything else before it changes an object. A deploy never applies it; applying is the separate owner-gated S1_APPLY operation. The exact single-file operator window (`--window v67`, one file, target 68), its Predictions-only preflight and readback are in the [apply plan](../../runbooks/prediction-migration-control-0068-apply.md) (offline preparation, not applied). The contract is [prediction-migration-control-contract.md](prediction-migration-control-contract.md).
+`migrations/0068_prediction_migration_control.sql` (AIR-862, slice S1 of P18) follows a complete version 67 and refuses anything else before it changes an object. A deploy never applies it; it was applied on 7 Dec 2026 15:56 UTC by the separate owner-gated S1_APPLY operation ([evidence](../../evidence/prediction/air-863-p18-s1-apply-2026-12-07.md)). The exact single-file operator window (`--window v67`, one file, target 68), its Predictions-only preflight and readback are in the [apply plan](../../runbooks/prediction-migration-control-0068-apply.md) (the operator window that applied it). The contract is [prediction-migration-control-contract.md](prediction-migration-control-contract.md).
 
 | Object | Contract |
 | --- | --- |
@@ -977,6 +977,10 @@ Nothing here authorizes a mint; the admission decision is exclusively S2's, with
 ## Accepted Predictions relational model (ADR 0245, Accepted, not delivered)
 
 [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) fixes the logical model for a `film.id`-keyed Predictions domain (prediction and fingerprint versions, current pointer, lineage, input basis, reconciliation record, retry or hold) and the retirement of `prediction_queue`. Table names are fixed by its schema card. **No migration is registered, applied or installed by this accepted design;** the Prediction domain schema v7 section above is the live contract.
+
+### Writers of the shadow tables (AIR-755, S4)
+
+`person_record`, `person_record_external_id`, `person_record_alias`, `film_person_credit_record` and `person_key_claim` are written by the standing fenced writers in the same batch as the legacy rows (`src/canonical-person-shadow.js`), and by the S2 membership writers. `tests/canonical-person-writer-inventory.mjs` fails on any unclassified writer of the legacy tables. See the [canonical Person reference](../domain/canonical-person.md#identity-first-writers-and-the-causal-shadow-s4-airs-755).
 
 ## Staged: universal Film enrichment objects (AIR-811, not applied)
 

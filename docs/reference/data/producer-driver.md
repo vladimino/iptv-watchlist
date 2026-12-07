@@ -39,7 +39,7 @@ The chain meters every D1 binding call and every prepared statement (`meterD1`) 
 - **The start of an invocation:** snapshot, release pin, plan, open run.
 - **A unit, by its kind and input:**
   - two applies, for the replan retry of `evaluate`;
-  - plus three per credit, where credits are bounded by `CREDITS_PER_UNIT_MAX` at plan time;
+  - plus three per credit (a cost estimate of the rows written, not a limit on the credit count, [ADR 0249](../adr/0249-person-credit-writer-bounds-follow-platform-constraints-and-stated-risks.md));
   - plus the slice commit that may follow it.
 - **A sweep read and a sweep settle** of `supersedeEarlierResults`.
 - **The completion:** the live count and `commitPassComplete`.

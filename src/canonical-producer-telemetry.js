@@ -44,7 +44,7 @@ export const RUN_STOP_CODES=Object.freeze([
  'film_person_retirement_history','film_person_revision_conflict','film_person_run_mismatch','film_person_transition','film_person_unavailable','identity_collision','identity_mismatch',
  'letterboxd_epoch_fence','localization_inputs_moved','localization_invalid','localization_owner_moved','localization_owner_unavailable','localization_replay_mismatch',
  'localization_source_unavailable','needs_trusted_tmdb_id','no_identity_row','operation_key_history_exhausted','operation_key_history_oversized','operation_key_in_flight',
- 'operation_key_moved','operation_key_validation_required','owner_kept','owner_review_check_failed','owner_review_inconsistent','person_role_collision','producer_cas_lost',
+ 'operation_key_moved','operation_key_validation_required','owner_kept','owner_review_check_failed','owner_review_inconsistent','person_credit_conflict','person_key_claim_conflict','person_role_collision','producer_cas_lost',
  'producer_marker_unreadable','producer_replan_unavailable','producer_run_unreadable','producer_slice_commit_failed','producer_source_generation_mismatch','producer_storage',
  'producer_store_missing','producer_strike_commit_failed','producer_timeout','producer_transport','receipt_atomic_required','receipt_baseline_exists','receipt_baseline_missing',
  'receipt_conflict','receipt_exists','receipt_operation_key_invalid','receipt_operation_key_missing','receipt_prior_attempt','receipt_readback_required','receipt_schema_missing',

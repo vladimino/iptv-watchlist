@@ -353,7 +353,13 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-writer-inventory.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reconciliation.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
  "canonical-person-reader.mjs": {

@@ -171,7 +171,7 @@ export function bindProducerFence(env,gate){
 }
 
 // ADR 0141 D5 inside one instance (AIR-572): every Producer operation is ADMITTED before it runs at an a-priori ceiling of its metered D1 cost (binding calls, which are at least the
-// statements). A unit's ceiling follows from its kind and its input (credits are bounded by CREDITS_PER_UNIT_MAX at plan time) and covers the replan retry of `evaluate` (two applies)
+// statements). A unit's ceiling follows from its kind and its input (its credits count) and covers the replan retry of `evaluate` (two applies)
 // plus the slice commit that may follow it. The end path (stop, hand-off or completion of the chain) is reserved on every admission, so an admitted operation can never leave the
 // instance without room to end. The ceilings are measured upper bounds at the input caps with margin; `tests/canonical-producer-chain.mjs` asserts the real cost of each kind below them.
 export const CHAIN_COST={
