@@ -8,13 +8,15 @@
 // docs/runbooks/availability-source-refs-apply.md). Nothing here applies to production, merges a
 // numbered migration or activates a writer: scratch SQLite only, the staged file stays outside the
 // active chain, and the setting stays off by default.
-// Proves over the real predecessor chain (0001..0068) with populated rows: wrong-predecessor,
-// duplicate, taken-column and mid-file failures refuse atomically and leave the database byte-equal;
-// a clean apply keeps every pre-existing row and column and leaves every new reference NULL; the four
-// indexes are the ADR predicates and seek; the measured index-build cost at volume is recorded (log
-// line, no time assertion); old-column writes and the E1a publisher/Discovery paths behave on the
-// candidate schema exactly as on the staged one; and the bounded readback the operator will run
-// returns the expected values.
+// Proves over the real predecessor chain (0001..0068, built to the predecessor explicitly so a later
+// unrelated numbered migration cannot break this fixed worked example) with populated rows:
+// wrong-predecessor, duplicate, taken-column and mid-file failures refuse atomically and leave the
+// logical snapshot (`.dump`) unchanged; a clean apply keeps every pre-existing row and column and
+// leaves every new reference NULL; the four indexes are the ADR predicates and seek; the measured
+// index-build cost at volume is recorded (log line, no time assertion); old-column writes and the
+// E1a publisher/Discovery paths behave on the candidate schema exactly as on the staged one (E1a
+// compatibility fixtures only — they do not prove E1b on-path binding semantics, which the AIR-848
+// tests own); and the bounded readback the operator will run returns the expected values.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -77,8 +79,8 @@ const INDEXES = ['published_epg_show_by_film', 'published_epg_show_reference_les
 const SHOW_COLUMNS = ['source_lid', 'source_tmdb', 'canonical_film_id'];
 const refuseCandidate = (file, label, text) => { const before = dump(file); assert.notEqual(candidateOutcome(file, text).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 
-const base = migrated();
-assert.equal(version(base), 68, 'the active chain ends at v68 and the staged file is not in it');
+const base = migrated(PREDECESSOR);
+assert.equal(version(base), PREDECESSOR, 'scratch chain built to the predecessor v68; the staged file is not in the active chain');
 const seedPopulated = file => execText(file, `
 INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES
  ('run-old','abc1','c1',1000,2000,'One','Old','title_year',NULL),
@@ -174,13 +176,13 @@ const seedVolume = file => execText(file, `
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ${VOLUME_ROWS})
 INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason)
 SELECT 'vol-' || printf('%03d', n / 2000), 'film' || n, 'c' || (n % 40), 1700000000000 + n * 60000, 1700003600000 + n * 60000, 'Channel', 'Title ' || n, 'title_year', NULL FROM seq;`);
-const volume = migrated(); seedVolume(volume);
+const volume = migrated(PREDECESSOR); seedVolume(volume);
 const volumeStarted = Date.now(); applyCandidate(volume); const volumeMs = Date.now() - volumeStarted;
 assert.equal(version(volume), CANDIDATE_VERSION);
 assert.equal(Number(sql(volume, 'SELECT COUNT(*) AS n FROM published_epg_show')[0].n), VOLUME_ROWS, 'every volume row is preserved');
 assert.equal(Number(sql(volume, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL OR canonical_film_id IS NOT NULL')[0].n), 0, 'every volume row stays reference-less');
 // Stepwise timing on a second copy attributes the cost per statement of the staged file itself.
-const stepwise = migrated(); seedVolume(stepwise);
+const stepwise = migrated(PREDECESSOR); seedVolume(stepwise);
 const alterLines = STAGED.split('\n').filter(line => /^ALTER TABLE/.test(line)).join('\n');
 const indexLine = name => STAGED.split('\n').filter(line => line.startsWith('CREATE INDEX ' + name + ' ')).join('\n');
 const timed = (label, text) => { const start = Date.now(); execText(stepwise, text); return [label, Date.now() - start]; };
@@ -223,7 +225,8 @@ for (const setting of [undefined, 'off']) {
     [{film_id: 'abc1', source_lid: 'abc1', source_tmdb: '101', canonical_film_id: null}], 'setting on: references where evidenced, canonical Film never written by E1a');
 }
 // Discovery assignment (member Film) on the candidate schema, condensed from the E1a matrix: the
-// legacy rows are the same with the setting off, and carry the references with it on.
+// legacy rows are the same with the setting off, and carry the references with it on. E1a
+// compatibility fixture only — E1b on-path binding semantics are proven by the AIR-848 tests.
 const RUN = 'run-d', MIN = 60000, START = Date.parse('2026-11-15T12:00:00Z');
 const slotShows = (...items) => items.map(([channelId, hours, minutes]) => ({channelId, channel: 'Channel ' + channelId, start: START + hours * 3600000, end: START + hours * 3600000 + minutes * MIN}));
 const obs = (key, extra = {}) => ({key, title: 'Film ' + key, normalizedTitle: 'film ' + key, year: 2001, durations: [90], shows: slotShows(['c', 1, 90], ['d', 2, 90]), seenInLatestSnapshot: true, lastAiring: START + 3600000, ...extra});

@@ -28,10 +28,12 @@ Result: exit 0. Final line: `availability source refs apply candidate (AIR-850):
 
 ## Fixtures mapped to the card handoff
 
-- **Real predecessor chain:** scratch databases built from the active top-level chain 0001–0068
-  (`migrated()`), plus a v67 chain for the wrong-predecessor refusal. The staged file is outside
+- **Real predecessor chain:** scratch databases built from the active top-level chain to the
+  predecessor explicitly (`migrated(PREDECESSOR)`, 0001–0068 at preparation), plus a v67 chain for
+  the wrong-predecessor refusal. The staged file is outside
   every chain reader, and the test asserts no `0069` file exists.
-- **Refusals leave the database byte-equal** (`.dump` before/after): predecessor v67, missing
+- **Refusals leave the logical snapshot unchanged** (`.dump` before/after equality, not a claim of
+  physical file-byte equality): predecessor v67, missing
   contract row, taken show column, taken stage column, taken index name, missing stage table,
   second apply, and a mid-file failure after the DDL inside the transaction (version stays 68, no
   column remains — the batch-atomicity mirror).
@@ -46,8 +48,10 @@ Result: exit 0. Final line: `availability source refs apply candidate (AIR-850):
   legacy shows and generation as pre-schema with the setting unset/`off` (and writes no reference),
   and writes the evidenced references with it `on` (`canonical_film_id` still never written by E1a);
   Discovery member assignment assigns the same legacy rows in both modes, references only with the
-  setting `on`. Writer semantics themselves remain proven by `tests/availability-source-refs.mjs`
-  (E1a) and the AIR-848 tests (E1b); this candidate changes no writer byte.
+  setting `on`. These are E1a compatibility fixtures only and do not independently prove E1b
+  on-path binding semantics. Writer semantics themselves remain proven by
+  `tests/availability-source-refs.mjs` (E1a) and the AIR-848 tests (E1b); this candidate changes
+  no writer byte.
 - **Bounded readback:** version 69 with one contract row, reference-less count for a seeded run,
   zero non-NULL references in both tables — the exact values the operator readback will assert.
 
@@ -65,11 +69,13 @@ Result: exit 0. Final line: `availability source refs apply candidate (AIR-850):
 | Index `published_epg_show_reference_less` (all 60,000 rows) | 19 |
 
 These are local scratch numbers (filesystem journal included in the ALTER timing), not a D1
-measurement and not a production claim. The transferable facts are the shape of the cost: the four
+measurement and not a production claim — order-of-magnitude evidence only: every predicate is
+evaluated over the retained rows (only `reference_less` has existing entries), and D1 latency is
+not proven by a local linear extrapolation. The transferable facts are the shape of the cost: the four
 indexes are one scan to build the reference-less index over retained rows at roughly
 19 ms per 60,000 rows locally, three empty-predicate builds are near-free, and the column additions
 rewrite no row. The live show/stage counts are observed by bounded `COUNT(*)` at preflight and the
-expectation scales linearly from this measurement; no `rows_written` ceiling is derived from it
+expectation is scaled from this measurement as an order of magnitude; no `rows_written` ceiling is derived from it
 (production is Workers Paid). If the live count implies a build beyond a practical operator
 window, the Controller stops and reassesses with the owner before applying.
 
@@ -85,4 +91,20 @@ window, the Controller stops and reassesses with the owner before applying.
   separate operation after this schema apply and the applicable E1c delivery.
 - Rollback stays forward-only: a code rollback leaves the additive columns unread with the setting
   off; any Time Travel restore is a separate owner decision.
+
+## Review corrections (addendum, 7 Dec 2026)
+
+Independent review of PR #1332 at `a0fc5dc0` returned HOLD with narrow fixture and runbook
+corrections (no scope change). Addressed in the follow-up commit on the same branch: every scratch
+fixture now builds to the predecessor explicitly (`migrated(PREDECESSOR)`) so a later unrelated
+numbered migration cannot break this fixed worked example, keeping the staged SHA-256 pin; the
+runbook gained the dormant-boundary preflight (read-only effective `AVAILABILITY_SOURCE_REFS=off`
+check on the serving Worker immediately before apply, `flag_not_off` stop, recorded in acceptance
+evidence, no automatic flag change and no new control plane); runbook relative links corrected to
+`../`; the by-film read is attributed to E1c, not E2; `.dump` comparisons are described as logical
+snapshot equality; local build timings are stated as order-of-magnitude evidence with D1 latency
+unproven; and the candidate's publisher/Discovery fixtures are identified as E1a compatibility
+fixtures that do not prove E1b on-path semantics. Production counts and operational verification
+remain with the final numbered package. The measured values above are the original local run and
+are unchanged by the wording corrections.
 

@@ -778,7 +778,7 @@ It adds only nullable `TEXT` columns and four partial indexes; every existing ro
 
 | Index | Key | Predicate | Serves (ADR 0248) |
 | --- | --- | --- | --- |
-| `published_epg_show_by_film` | `(canonical_film_id, programme_run_id, start_ms)` | `canonical_film_id IS NOT NULL` | the by-film read (E2) |
+| `published_epg_show_by_film` | `(canonical_film_id, programme_run_id, start_ms)` | `canonical_film_id IS NOT NULL` | the by-film read (E1c) |
 | `published_epg_show_unbound_tmdb` | `(programme_run_id, source_tmdb)` | `canonical_film_id IS NULL AND source_tmdb IS NOT NULL` | unattached probe and binder keyset (E1b) |
 | `published_epg_show_unbound_lid` | `(programme_run_id, source_lid)` | `canonical_film_id IS NULL AND source_lid IS NOT NULL` | unattached probe and binder keyset (E1b) |
 | `published_epg_show_reference_less` | `(programme_run_id)` | `source_lid IS NULL AND source_tmdb IS NULL` | the `reference_less_run` probe (E2) |
