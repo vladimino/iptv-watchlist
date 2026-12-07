@@ -78,7 +78,7 @@ Moving a card to **«Верификация»** never marks it complete; keep th
 
 ## Architecture decisions and visual QA
 
-The owner approves **new material** architecture, security or product trade-offs before implementation. An ADR recording a previously approved choice links that approval and follows normal independent review without another decision. Every Mermaid change needs actual rendered GitHub visual QA and independent semantic review; owner visual inspection applies only to explicit exceptional scope gates. See [authorization](authorization-and-escalation.md) and [documentation governance](documentation-governance.md).
+The owner approves **new material** architecture, security or product trade-offs before implementation. An ADR recording a previously approved choice links that approval and follows normal independent review without another decision. Every Mermaid change needs actual rendered GitHub visual QA by the Executor, recorded in the PR, and independent semantic review against code/contracts. No duplicate rendering check is required; owner visual inspection applies only to explicit exceptional scope gates. See [authorization](authorization-and-escalation.md) and [documentation governance](documentation-governance.md).
 
 ## Self-contained implementation handoff
 
