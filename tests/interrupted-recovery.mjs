@@ -64,7 +64,7 @@ function seed(patch={}){
  if(patch.dropStatus)records.delete('epg/discovery-status.json');
 }
 const r2={mode:'r2',ready:false,held:false,cutover:null,transfer:'idle'};
-const facts=patch=>({now:clockTime,epgStage:'complete',publishedRunId:GENERATION,programmeRunId:GENERATION,sourceRunId:GENERATION,record:{stage:'paused',reason:'interrupted',remainingChunks:12,programmeRunId:GENERATION,hopId:HOP,retryAt:null,nextCatchUpAt:null},lease:null,status:{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass'},diagnostics:null,authority:r2,...patch});
+const facts=patch=>({now:clockTime,epgStage:'complete',publishedRunId:GENERATION,programmeRunId:GENERATION,sourceRunId:GENERATION,record:{stage:'paused',reason:'interrupted',at:iso(clockTime),remainingChunks:12,programmeRunId:GENERATION,hopId:HOP,retryAt:null,nextCatchUpAt:null},lease:null,status:{hopId:HOP,programmeRunId:GENERATION,checkpoint:'cheap_pass'},diagnostics:null,authority:r2,...patch});
 const kept=()=>JSON.stringify(continuation());
 
 // The pure gate refuses every ambiguous or fenced shape and admits the cheap-pass shape on R2 and on an open D1 marker.
@@ -90,7 +90,18 @@ assert.equal(assess(facts({authority:{mode:'d1',ready:false,held:false,cutover:'
 assert.equal(assess(facts({status:null})).cause,'status_missing');
 assert.equal(assess(facts({status:{programmeRunId:GENERATION,checkpoint:'cheap_pass'}})).cause,'status_unattributed');
 assert.equal(assess(facts({status:{hopId:HOP,programmeRunId:GENERATION,finishedAt:iso(clockTime),checkpoint:'cheap_pass'}})).cause,'status_finished');
-assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso(clockTime-60000)}})).cause,'status_other_hop');
+// AIR-880 / ADR 0250: the previous hop's finished status is proof (`prior_settled`); its unfinished status is not.
+assert.deepEqual(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso(clockTime-60000)}})),{permit:'eligible',reason:'eligible',cause:null,budget:12,proof:'prior_settled'});
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,checkpoint:'cheap_pass'}})).cause,'status_other_hop');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso(clockTime-60000)},diagnostics:{recent:[{checkpoint:{hopId:HOP,owned:true},interruption:{committed:true}}]}})).cause,'checkpoint_claimed');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso(clockTime-60000)},diagnostics:{recent:'no'}})).cause,'diagnostics_malformed');
+// AIR-880 review P1.1: the prior-settled shape needs positive attribution — generation required, real
+// timestamps, and a status no newer than the interrupted record.
+assert.equal(assess(facts({status:{hopId:PRIOR,finishedAt:iso(clockTime-60000)}})).cause,'status_generation');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:'garbage'}})).cause,'status_malformed');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,finishedAt:iso(clockTime+60000)}})).cause,'status_malformed');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,startedAt:iso(clockTime),finishedAt:iso(clockTime-60000)}})).cause,'status_malformed');
+assert.equal(assess(facts({status:{hopId:PRIOR,programmeRunId:GENERATION,startedAt:12345,finishedAt:iso(clockTime-60000)}})).cause,'status_malformed');
 assert.equal(assess(facts({diagnostics:{recent:[{checkpoint:{hopId:HOP,owned:true},interruption:{committed:true}}]}})).cause,'checkpoint_claimed');
 assert.equal(assess(facts({diagnostics:{recent:'no'}})).cause,'diagnostics_malformed');
 

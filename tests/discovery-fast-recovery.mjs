@@ -309,4 +309,41 @@ assert.equal(out.reason,'workflow_unavailable');assert.equal(out.recovery.state,
  void fastA;void fastB;void hourlyOut;
 }
 
+// AIR-880 (ADR 0250 proposed): a held interrupted record is re-read by the fast tick itself. An eligible
+// prior-settled proof clears the hold into the armed recovery (first backoff preserved, attempts kept)
+// and the tick delegates; a still-refused proof writes nothing, spends no attempt and creates nothing.
+{
+ const HOP='4b9bc7c5-c429-460b-87a5-e4adf2d4fbe8',PRIOR='6d1f3f1e-5b7e-4d6a-9c2b-1a2b3c4d5e6f';
+ const recordAt=new Date(Date.now()+60000).toISOString();
+ const heldWorkflow=()=>{const instanceId=`discovery_${GENERATION.replace(/-/g,'')}_0`;set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,chunksThisInstance:0,recovery:{attempts:1,reason:'ineligible',at:iso,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:HOP,interruptions:2,at:recordAt}}});return instanceId;};
+ fresh();
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:recordAt,hopId:HOP,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:PRIOR,programmeRunId:GENERATION,startedAt:iso,finishedAt:iso,checked:13});
+ heldWorkflow();
+ out=await fast();
+ assert.equal(out.reason,'recovery_waiting',JSON.stringify(out));
+ assert.equal(workflowRecord().recovery.hold,undefined,'the tick cleared the hold');
+ assert.equal(workflowRecord().recovery.attempts,1,'attempts preserved');
+ assert.equal(typeof workflowRecord().recovery.dueAt,'string','first backoff armed');
+ assert.equal(creates.length,0,'no successor before the armed due time');
+ {const stored=workflowRecord();set('epg/discovery-workflow.json',{...stored,recovery:{...stored.recovery,dueAt:new Date(Date.now()-1000).toISOString()}});}
+ out=await fast();
+ assert.equal(out.started,true,JSON.stringify(out));
+ assert.equal(creates.length,1);
+ assert.equal(workflowRecord().recovery.attempts,1);
+ // Same held record, unfinished foreign status: refused read-only — no write, no create, hold kept.
+ fresh();
+ set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:recordAt,hopId:HOP,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION,interruptions:2});
+ set('epg/discovery-status.json',{hopId:PRIOR,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0});
+ heldWorkflow();
+ const putsBeforeRefused=puts.length;
+ out=await fast();
+ assert.equal(out.started,false,JSON.stringify(out));
+ assert.equal(out.reason,'stopped',JSON.stringify(out));
+ assert.equal(creates.length,0);
+ assert.equal(puts.length,putsBeforeRefused,'a refused re-read writes nothing');
+ assert.equal(workflowRecord().recovery.hold,'owner_investigation');
+ assert.equal(workflowRecord().recovery.attempts,1);
+}
+
 console.log('Discovery fast recovery cron: idle cost, due and undue, kill detection, true stop and quarantine, every refusal, duplicate ticks, isolation from EPG/Ratings/Monitor and the readout passed');
