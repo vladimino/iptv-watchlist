@@ -338,7 +338,8 @@ assert.equal('INDEX_STATEMENTS_OUTSIDE_WRITER_CAP' in Seam, false, 'no blanket b
   });
   for (const dir of ['src', 'public']) walk(dir);
   // AIR-808 S3.2b: the ONE importer is the fenced index unit planner, which only the canonical Film writers (mutateFilm, writeFilmFacts) call; the remaining writer families follow in S3.3 to S3.6.
-  assert.deepEqual(importers.sort(), ['src/film-search-index-unit.js'], 'only the fenced index unit planner imports the seam');
+  // AIR-876 S3b: the bounded localization reconciler is the second importer — it reads the gate/schema state of the seam for its index-only outcome and parity report, and plans units only through the fenced unit planner.
+  assert.deepEqual(importers.sort(), ['src/film-localization-reconciler.js', 'src/film-search-index-unit.js'], 'only the fenced index unit planner and the S3b reconciler import the seam');
   assert.equal((fs.readFileSync('build.mjs', 'utf8').match(/film-search-index-writer/g) || []).length, 1, 'the Worker bundle scopes the seam once, in front of the canonical writers');
 }
 console.log('film-search-index-writer: ok');
