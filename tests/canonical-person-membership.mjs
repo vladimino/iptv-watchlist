@@ -1310,4 +1310,131 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.notEqual(rev(rv, survivor), rev(rv, TA), 'unequal revisions');
 }
 
+// 3.12 authenticated owner commands (AIR-756 slice 4): reject / reverse / detach are bound to a decision the owner-review authority STORED; the caller names only its ID
+{
+  const T = '2026-12-06T09:00:00.000Z', TR = '2026-12-07T09:00:00.000Z';
+  const base = {personId: TA, revision: 'now'};
+  const reject = {id: 'd-reject', action: 'reject', ...base, scheme: 'imdb_nm', value: IMDB, recordId: TD, at: T};
+  const reverse = {id: 'd-reverse', action: 'reverse', personId: TA, revision: 'next', scheme: 'imdb_nm', value: IMDB, recordId: TD, at: TR};
+  // The decisions are stored AFTER the world exists, with the Person revision the owner saw ('now').
+  const fixture = async (decisions, {generation = 5, extra = [], held = false} = {}) => {
+    const file = world({enforce: true});
+    await seed(file, [TA]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}]});
+    exec(file, `UPDATE owner_review_authority SET mode='d1',generation=${generation},writes='open' WHERE id=1;`);
+    const seen = Array.isArray(decisions) ? decisions.map(item => item && item.revision === 'now' ? {...item, revision: rev(file, TA)} : item && item.revision === 'next' ? {...item, revision: rev(file, TA) + 1} : item) : decisions;
+    const payload = JSON.stringify({decisions: seen}).replace(/'/g, "''");
+    exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${TD}','${payload}',NULL,'${held ? 'held' : 'unlinked'}',${generation});`);
+    for (const [key, body, g = generation] of extra) exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${key}','${JSON.stringify(body).replace(/'/g, "''")}',NULL,'unlinked',${g});`);
+    return file;
+  };
+  const dumpAll = file => JSON.stringify([evidenceDump(file), count(file, 'person_merge'), count(file, 'person_key_claim'), rev(file, TA)]);
+  const row = file => sql(file, `SELECT trusted,conflicting,provenance_json FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0];
+  const cmd = (file, fn, ownerDecision, extra = {}) => Members[fn](envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, ownerDecision, at: AT, ...extra});
+  // 1. a decision that is not stored, or is about another action or row, proves nothing; a caller cannot reshape a stored one
+  {
+    const file = await fixture([reject, reverse]);
+    const frozen = dumpAll(file);
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'nope')), 'person_owner_decision_unproven');
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reverse')), 'person_owner_decision_unproven', 'a reversal decision does not reject');
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject', {recordId: TA, scheme: 'tmdb_person', value: '190'})), 'person_native_key_fixed');
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject', {value: 'nm0000999'})), 'person_owner_decision_unproven', 'another row');
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject', {source: 'owner', observedAt: AT})), 'film_person_invalid', 'a caller never supplies the decision time or source');
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject', {expectedRevisions: {[TA]: rev(file, TA)}})), 'film_person_invalid', 'a caller never supplies the authorizing revision');
+    assert.equal(dumpAll(file), frozen);
+    // 2. the stored decision rejects: the event carries the owner provenance and the stored decision time, the replay is a no-op, a receipt on a replay is consumed
+    const done = await cmd(file, 'rejectKeyRow', 'd-reject');
+    assert.equal(done.already, false);
+    const events = JSON.parse(row(file).provenance_json).events;
+    assert.deepEqual([events.at(-1).type, events.at(-1).obtained, events.at(-1).observedAt, events.at(-1).provenance], ['conflict', 'owner', T, {ownerDecision: 'd-reject'}]);
+    assert.equal((await cmd(file, 'rejectKeyRow', 'd-reject')).already, true);
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject', {receiptMark: {}})), 'person_decision_consumed');
+    // 3. the reversal decision restores the last legitimate trust; the reject decision cannot reverse
+    assert.equal(await code(cmd(file, 'reverseKeyRowRejection', 'd-reject')), 'person_owner_decision_unproven');
+    const back = await cmd(file, 'reverseKeyRowRejection', 'd-reverse');
+    assert.deepEqual([back.already, back.restoredTrust, row(file).conflicting], [false, 1, 0]);
+    assert.equal(JSON.parse(row(file).provenance_json).events.at(-1).observedAt, TR);
+    assert.equal((await cmd(file, 'reverseKeyRowRejection', 'd-reverse')).already, true);
+  }
+  // 4. damaged or unavailable authority fails closed; held rows prove nothing; a duplicated id is a damaged snapshot
+  for (const [name, make] of [
+    ['held row', () => fixture([reject], {held: true})],
+    ['stale row generation', () => fixture([reject], {extra: [[LA, {}, 4]]})],
+    ['duplicate id', () => fixture([reject], {extra: [[LA, {decisions: [{...reject, recordId: LA}]}]]})],
+    ['malformed decision', () => fixture([{...reject, action: 'delete'}])],
+    ['decisions not a list', async () => fixture('x')],
+  ]) {
+    const file = await make();
+    const frozen = dumpAll(file);
+    const failure = await code(cmd(file, 'rejectKeyRow', 'd-reject'));
+    assert.ok(['person_owner_decision_unproven', 'person_owner_authority_unavailable'].includes(failure), name + ': ' + failure);
+    assert.equal(dumpAll(file), frozen, name);
+  }
+  // 5. race: the owner commit replaces the rows after the read: the batch pin refuses, nothing is written
+  {
+    const file = await fixture([reject]);
+    let moved = false;
+    const raced = {DB: d1Standin(file, {onBatch: async () => { if (moved) return; moved = true; exec(file, "UPDATE owner_review_authority SET generation=6 WHERE id=1; UPDATE owner_review_entry SET generation=6;"); }})};
+    const frozen = dumpAll(file);
+    assert.notEqual(await code(Members.rejectKeyRow(raced, {scheme: 'imdb_nm', value: IMDB, recordId: TD, ownerDecision: 'd-reject', at: AT})), undefined);
+    assert.equal(moved, true);
+    assert.equal(dumpAll(file), frozen, 'the owner revoked the decision between the read and the batch: nothing written');
+  }
+  // 6. the legacy caller path is recorded as `caller`, never as an owner decision
+  {
+    const file = await fixture([]);
+    await Members.rejectKeyRow(envOf(file), {scheme: 'imdb_nm', value: IMDB, recordId: TD, source: 'owner', observedAt: AT, expectedRevisions: {[TA]: rev(file, TA)}, at: AT});
+    assert.equal(JSON.parse(row(file).provenance_json).events.at(-1).obtained, 'caller');
+  }
+  // 8. staleness: the decision authorizes the Person revision the owner saw; a current caller revision cannot refresh it
+  {
+    const file = await fixture([reject, reverse]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: LA, source: 'tmdb', externalIds: []}]});
+    const frozen = dumpAll(file);
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject')), 'film_person_revision_conflict', 'the Person moved after the owner decided');
+    assert.equal(dumpAll(file), frozen);
+  }
+  // 8b. a decision about another holder does not authorize a row held by this Person
+  {
+    const file = await fixture([{...reject, personId: LA}]);
+    const frozen = dumpAll(file);
+    assert.equal(await code(cmd(file, 'rejectKeyRow', 'd-reject')), 'film_person_revision_conflict');
+    assert.equal(dumpAll(file), frozen);
+  }
+  // 9. the reversal is bound to the rejection the owner saw: the revision after that rejection
+  {
+    const file = await fixture([reject, reverse]);
+    await cmd(file, 'rejectKeyRow', 'd-reject');
+    // a second rejection event by another owner decision bumps the Person: the stored reversal no longer authorizes what the owner saw
+    exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`);
+    assert.equal(await code(cmd(file, 'reverseKeyRowRejection', 'd-reverse')), 'film_person_revision_conflict');
+  }
+  // 10. detach: the stored decision is the stable split identity and the authorized holder and revision
+  {
+    const file = world();
+    await seed(file, [LA, TA]);
+    await merge(file, [TA, LA], {basis: 'co_credit'});
+    exec(file, "UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+    exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${LA}','${JSON.stringify({decisions: [{id: 'd-detach', action: 'detach', at: T, personId: TA, revision: rev(file, TA), recordIds: [LA]}]})}',NULL,'unlinked',5);`);
+    const split = (extra = {}) => Members.splitPerson(envOf(file), {separate: [LA], ownerDecision: 'd-detach', at: AT, ...extra});
+    assert.equal(await code(split({ownerDecision: 'nope'})), 'person_owner_decision_unproven');
+    assert.equal(await code(split({splitId: 's:mine'})), 'film_person_invalid', 'the caller supplies no split identity');
+    assert.equal(await code(split({personId: TA})), 'film_person_invalid');
+    assert.equal(await code(split({expectedRevision: rev(file, TA)})), 'film_person_invalid');
+    assert.equal(await code(split({separate: [TA, LA]})), 'person_owner_decision_unproven', 'another record set than the decided one');
+    const done = await split();
+    assert.deepEqual([done.already, done.splitId], [false, 'owner:d-detach']);
+    assert.equal((await split()).already, true, 'stable replay');
+    assert.equal(await code(split({receiptMark: {}})), 'person_decision_consumed');
+  }
+  // 7. registration conflicts are refused, not resolved
+  {
+    const {ownerDecisionConflicts} = await import('../src/canonical-person-owner.js');
+    const plainD = item => ({...item, revision: 3});
+    assert.deepEqual(ownerDecisionConflicts({decisions: [plainD(reject), plainD(reverse), {...plainD(reject), id: 'again'}]}), [], 'a later correction after a reversal is legitimate');
+    assert.deepEqual(ownerDecisionConflicts({decisions: [plainD(reject), plainD(reject)]}).map(item => item[0]), ['duplicate_id']);
+    assert.deepEqual(ownerDecisionConflicts({roleLinks: [{id: TA}], decisions: [{id: 'x', action: 'detach', at: T, personId: TA, revision: 1, recordIds: [TA]}]}).map(item => item[0]), ['detach_of_same']);
+  }
+}
+
 console.log('Canonical Person S2/S2b: native-first resolver, reversible merge and split, per-row rejection passed');
