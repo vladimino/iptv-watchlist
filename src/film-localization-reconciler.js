@@ -49,6 +49,12 @@ export const RECONCILE_WRITE_MAX=25;
 export const RECONCILE_SOURCE_CHANGED='producer_source_changed';
 export const RECONCILE_HELD='localization_reconcile_held';
 export const RECONCILE_INTENT_REQUIRED='reconcile_intent_required';
+// AIR-876 review fix: a version 1 intent (which binds no index image) must never mutate a title-bearing row while index maintenance is
+// active and the tables are present — that would be a bypass writer. The apply refuses with this code (a definite not-applied: the
+// caller replans a version 2 intent); the restore refuses before any receipt is reserved. Gate closed or tables absent keeps the exact
+// legacy behaviour, and an already-applied v1 receipt still replays/recoveries idempotently (no run happens then).
+export const INTENT_V1_SUPERSEDED='localization_intent_superseded';
+export const RESTORE_V1_INDEX_UNPROVEN='localization_restore_index_unproven';
 export const RESTORE_MOVED='localization_restore_moved';
 export const RESTORE_UNBOUND='localization_restore_unbound';
 export const CHECKPOINT_FAILED='localization_checkpoint_failed';
@@ -178,6 +184,18 @@ export function reconcileOutcomeOf(plan,index){
  if(plan.state==='held')return 'held';
  return 'noop';
 }
+// The version 1 index gate (AIR-876 review): under active maintenance with both tables present a v1 intent binds no index image, so
+// its effect is refused with `refusalCode` before anything is written (the apply: a definite not-applied, replanned as v2; the
+// restore: before any receipt is reserved). Tables absent or gate closed: the legacy path. Partial schema: the typed schema refusal.
+async function assertV1IndexGate(env,refusalCode){
+ if(!filmSearchIndexMaintenanceActive())return;
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ let state;
+ try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
+ if(state==='inconsistent')throw failed('film_search_index_schema_inconsistent');
+ if(state==='present')throw failed(refusalCode);
+}
 
 // PURE. The reconciliation decision for ONE Film from its stored rows and the owner-review token (no incoming source). `input.at` is the STABLE write time of the intent: it is the only
 // clock the plan reads (the owner-projection fallback, the legacy source row), so the same inputs and `at` always give the same post-write row.
@@ -285,6 +303,7 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
  // PRIVATE: reachable only through the checkpointed, receipted path. A call without the receipt mark of its own pending receipt writes nothing.
  if(receiptMark===undefined||receiptMark===null)throw failed('film_person_invalid');
  const intent=await checkIntent(given);
+ if(intent.version===1)await assertV1IndexGate(env,INTENT_V1_SUPERSEDED);
  const id=intent.id,expected=intent.plannedRevision;
  const tail=fenced.receiptTail(receiptMark,{kind:'film',id});
  // AIR-664: an operation-scoped `env.gateReuse` (AIR-688) skips the repeated marker reads; the batch still asserts the marker generation (and the approved pins) INSIDE its own transaction.
@@ -424,7 +443,7 @@ export async function proveRecoveryNow(env,{intent: given,runId}={}){
 // The ONE checkpointed commit of an intent, shared by the apply and the resume: the receipted, atomic, fenced write under the intent's request id, then the durable settlement of the outcome.
 // Returns {state:'applied'|'not_applied'|'unknown', errorClass, settleError}. `not_applied` is a definite replan refusal (the batch rolled back whole); anything else that is not an applied
 // receipt is `unknown`, never guessed. A failed durable settlement is reported (`settleError`), never swallowed: the caller stops and does not treat the Film as complete.
-const REPLAN=new Set(['localization_inputs_moved','localization_owner_moved','film_person_revision_conflict']);
+const REPLAN=new Set(['localization_inputs_moved','localization_owner_moved','film_person_revision_conflict',INTENT_V1_SUPERSEDED,'film_search_index_schema_inconsistent']);
 async function commitIntent(env,port,intent,{clock,policy,approvedPins}){
  // `ran` / `already` / `waiting` keep what the receipt layer said: a fresh commit by THIS call (ran), the replay of an effect that already existed (already: another caller or an earlier run committed it, so it is NOT this
  // call's write), or nothing ran because the attempt is in flight or backing off (waiting: nonterminal, never a definite no effect).
@@ -466,6 +485,9 @@ async function filmPage(env,{after,limit}){
  catch(error){throw failed('film_person_unavailable',error);}
 }
 
+// True when an error (or anything in its cause chain) is the enforcing meter's local budget refusal. Readers wrap storage errors
+// with the real cause preserved, so the budget code must be unwrapped, never read as a domain unavailability.
+const budgetHitOf=error=>{for(let item=error;item;item=item.cause)if(item?.code==='d1_query_budget')return true;return false;};
 // The ONE read-only classification of a Film, shared by the dry run and the diagnosis: {state:'stale'|'index_stale'|'held'|'absent'|'noop'|'unavailable', plan, index, revision, reason, code}.
 // `index_stale` (AIR-876) is a healthy or held projection whose stored index unit differs from the authority-derived unit. `unavailable` is an owner-evidence or
 // storage failure of THIS Film; any other failure (no code, or an unavailable database) is not a classification and propagates.
@@ -480,6 +502,7 @@ async function classifyFilm(env,id,now){
   if(state==='absent')return {state};
   return {state:'noop',index};
  }catch(error){
+  if(budgetHitOf(error))throw error;
   if(!error?.code||error.code==='film_person_unavailable'&&!error.cause)throw error;
   return {state:'unavailable',code:error.code};
  }
@@ -592,53 +615,65 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
  return out;
 }
 
-// PARITY (AIR-876, ADR 0243 decision 3/§8/§10): the read-only, resumable full-catalog comparison of the stored derived index with the
-// unit the shared planner derives from authority, for every admitted Film in id order — members and non-members alike, with no
-// membership, show, rating or prediction condition (the scan is the film table's primary key, classified per Film exactly as the
-// dry run classifies it). The comparison is exact over the whole unit, extra term rows included; a redirect source or missing Film
-// carrying any index row is an orphan. RANGE, NOT CATALOG, with the diagnose contract: `complete` only for a from-the-first-Film walk
-// to the end of the table, `zeroDifferences` only when complete, pin-stable and no examined range was stale, unavailable or orphaned
-// — a skipped or unavailable range never counts as zero, and a resumed call is never complete. While the maintenance gate is closed
+// PARITY (AIR-876, ADR 0243 decision 3/§8/§10; budget and orphan review fixes): the read-only, resumable full-catalog comparison of
+// the stored derived index with the unit the shared planner derives from authority, plus a bounded orphan scan over both index tables'
+// own keys. THREE resumable dimensions, each contiguous from its start cursor: the Film walk (every admitted Film in id order —
+// members and non-members alike, no membership/show/rating/prediction condition), the sort-key orphan walk and the term-key orphan
+// walk. A missing-parent index row (a film_id with no Film row — unreachable from the Film walk) is found only by the orphan walks;
+// a redirect source still carrying rows is counted by the Film walk (`orphanIndex`). `zeroDifferences` only when every dimension
+// completes from its first key, the pins are stable and no examined range was stale, unavailable or orphaned — a skipped or
+// unavailable range never counts as zero, and a resumed call is never complete. While the maintenance gate is closed
 // (`schemaState:'dark'`) or the 0060 tables are absent (`schemaState:'absent'`) nothing is examined and zero is never claimed; a
-// partial schema refuses (`film_search_index_schema_inconsistent`). The counted per-invocation budget and the start/end pins are the
-// diagnosis's own (a batch counts once against the real 1,000-query D1 limit; the first-Film estimate covers the index reads).
-// Aggregates only: counts, error codes and bounded id lists, never a stored row or a title value.
-export async function diagnoseFilmSearchParity(env,{after,budgetMs,queryBudget,now,clock=Date.now}={}){
+// partial schema refuses (`film_search_index_schema_inconsistent`).
+// BUDGET, ENFORCED. The call runs behind the enforcing counted meter (`countedEnv` with its hard limit: an execution beyond the limit
+// is refused locally before it reaches the binding), so `d1Queries` never exceeds `d1QueryLimit` — opening pins, schema and page
+// reads and closing pins included. The per-Film and per-page estimates (largest cost measured, closing-pin reserve) stop BEFORE the
+// next unit; a Film or page the budget cuts mid-way is not counted and the cursor stays at the last fully classified key, so progress
+// is never advanced across an unassessed range. A budget too small to classify anything is a typed refusal (`failure:
+// 'd1_query_budget'`, examined 0), distinct from a domain unavailability (counted per Film). The wall-time budget is a soft stop
+// between units (`stopped:'budget'`). Aggregates only: counts, error codes and bounded id lists, never a stored row or a title value.
+const PARITY_FIRST_FILM_ESTIMATE=28,PARITY_PAGE_ESTIMATE=8;
+export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,budgetMs,queryBudget,now,clock=Date.now}={}){
  if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
  if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
- const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after);
- const {env:counted,counter}=countedEnv(env);
- const first=await readPins(counted);
+ const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after),startSort=cursorOf(sortAfter),startTerm=cursorOf(termAfter);
+ const {env:counted,counter}=countedEnv(env,{limit});
+ const out={schemaState:'dark',fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,indexExact:0,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0,unavailable:0,unavailableByCode:{},orphanIndex:0,indexStaleIds:[],indexStaleIdsTruncated:false,unavailableIds:[],unavailableIdsTruncated:false,sortFromStart:startSort==='',sortReachedEnd:false,sortCursor:startSort,sortExamined:0,sortOrphans:0,sortOrphanIds:[],sortOrphanIdsTruncated:false,termFromStart:startTerm==='',termReachedEnd:false,termCursor:startTerm,termExamined:0,termOrphans:0,termOrphanIds:[],termOrphanIdsTruncated:false,orphansComplete:false,stopped:null,failure:null,pins:{start:null,end:null},pinsStable:false,rangeClean:false,zeroDifferences:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const finish=()=>{out.d1Queries=counter.n;out.complete=out.fromStart&&out.reachedEnd&&out.failure===null&&out.schemaState==='present';out.orphansComplete=out.schemaState==='present'&&out.sortFromStart&&out.termFromStart&&out.sortReachedEnd&&out.termReachedEnd&&out.failure===null;out.rangeClean=out.schemaState==='present'&&out.indexStale===0&&out.unavailable===0&&out.orphanIndex===0&&out.sortOrphans===0&&out.termOrphans===0&&out.failure===null&&out.pinsStable;out.zeroDifferences=out.complete&&out.orphansComplete&&out.rangeClean;out.elapsedMs=clock()-started;return out;};
+ let first;
+ try{first=await readPins(counted);}
+ catch(error){if(budgetHitOf(error)){out.stopped='d1_query_budget';out.failure='d1_query_budget';return finish();}throw error;}
+ out.pins.start=first;
  if(first.filmPerson.state!=='open'||first.ownerReview.mode!=='d1'||!['open','held'].includes(first.ownerReview.writes))throw failed(first.filmPerson.state!=='open'?'localization_authority_not_open':'localization_owner_unavailable');
- const active=filmSearchIndexMaintenanceActive();
- let schemaState='dark';
- if(active){
-  schemaState=await filmSearchIndexSchemaState(database(counted));
-  if(schemaState==='inconsistent')throw failed('film_search_index_schema_inconsistent');
+ if(filmSearchIndexMaintenanceActive()){
+  try{out.schemaState=await filmSearchIndexSchemaState(database(counted));}
+  catch(error){if(budgetHitOf(error)){out.stopped='d1_query_budget';out.failure='d1_query_budget';return finish();}throw error;}
+  if(out.schemaState==='inconsistent')throw failed('film_search_index_schema_inconsistent');
  }
- const out={schemaState,fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,indexExact:0,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0,unavailable:0,unavailableByCode:{},orphanIndex:0,indexStaleIds:[],indexStaleIdsTruncated:false,unavailableIds:[],unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroDifferences:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
- const FIRST_FILM_ESTIMATE=28;
- if(schemaState==='present'){
+ if(out.schemaState==='present'){
   let cursor=startCursor;
   pages:for(;;){
    let ids,more;
    try{const page=await filmPage(counted,{after:cursor,limit:RECONCILE_EXAMINE_MAX});ids=page.slice(0,RECONCILE_EXAMINE_MAX);more=page.length>RECONCILE_EXAMINE_MAX;}
-   catch(error){out.failure=error?.code||'film_person_unavailable';break;}
+   catch(error){if(budgetHitOf(error))out.stopped='d1_query_budget';else out.failure=error?.code||'film_person_unavailable';break;}
    for(const id of ids){
-    if(counter.n+Math.max(out.maxQueriesPerFilm,FIRST_FILM_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';break pages;}
+    if(counter.n+Math.max(out.maxQueriesPerFilm,PARITY_FIRST_FILM_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';break pages;}
     if(clock()-started>=budget){out.stopped='budget';break pages;}
     const before=counter.n;
     let result;
     try{result=await classifyFilm(counted,id,now);}
-    catch(error){out.failure=error?.code||'film_person_unavailable';break pages;}
+    catch(error){if(budgetHitOf(error))out.stopped='d1_query_budget';else out.failure=error?.code||'film_person_unavailable';break pages;}
+    if(result.state==='unavailable'&&result.code==='d1_query_budget'){out.stopped='d1_query_budget';break pages;}
     out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
-    out.examined++;cursor=id;out.cursor=id;
     if(result.state==='absent'){
-     out.absent++;
-     const image=await readIndexImage(counted,id);
+     let image;
+     try{image=await readIndexImage(counted,id);}
+     catch(error){if(budgetHitOf(error))out.stopped='d1_query_budget';else out.failure=error?.code||'film_person_unavailable';break pages;}
+     out.examined++;cursor=id;out.cursor=id;out.absent++;
      if(image.terms.length||image.sort)out.orphanIndex++;
-    }else if(result.state==='unavailable'){out.unavailable++;bump(out.unavailableByCode,result.code);if(out.unavailableIds.length<DIAGNOSE_IDS_MAX)out.unavailableIds.push(id);else out.unavailableIdsTruncated=true;}
+    }else if(result.state==='unavailable'){out.examined++;cursor=id;out.cursor=id;out.unavailable++;bump(out.unavailableByCode,result.code);if(out.unavailableIds.length<DIAGNOSE_IDS_MAX)out.unavailableIds.push(id);else out.unavailableIdsTruncated=true;}
     else{
+     out.examined++;cursor=id;out.cursor=id;
      if(result.plan?.state==='write')out.projectionStale++;
      else if(result.plan?.state==='held')out.projectionHeld++;
      else out.projectionNoop++;
@@ -648,17 +683,45 @@ export async function diagnoseFilmSearchParity(env,{after,budgetMs,queryBudget,n
    }
    if(!more){out.reachedEnd=true;break;}
   }
+  // The orphan dimensions: bounded keyset pages over each index table's own film_id key, existence proved against the Film primary
+  // key in one IN probe per page. A page the budget cuts is not counted and its cursor does not advance.
+  const orphanWalk=async(kind)=>{
+   const isSort=kind==='sort';
+   const cursorKey=isSort?'sortCursor':'termCursor',reachedKey=isSort?'sortReachedEnd':'termReachedEnd',examinedKey=isSort?'sortExamined':'termExamined',orphansKey=isSort?'sortOrphans':'termOrphans',idsKey=isSort?'sortOrphanIds':'termOrphanIds',truncKey=isSort?'sortOrphanIdsTruncated':'termOrphanIdsTruncated';
+   let pageMax=0;
+   for(;;){
+    if(out.failure)return;
+    if(counter.n+Math.max(pageMax,PARITY_PAGE_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';return;}
+    if(clock()-started>=budget){out.stopped='budget';return;}
+    const before=counter.n;
+    try{
+     const sql=isSort?'SELECT film_id FROM film_search_sort WHERE film_id>? ORDER BY film_id LIMIT ?':"SELECT film_id FROM film_search_term INDEXED BY film_search_term_by_film WHERE film_id>? GROUP BY film_id ORDER BY film_id LIMIT ?";
+     const page=await many(database(counted),sql,[out[cursorKey],RECONCILE_EXAMINE_MAX+1]);
+     const pageIds=page.map(row=>row.film_id).slice(0,RECONCILE_EXAMINE_MAX),more=page.length>RECONCILE_EXAMINE_MAX;
+     if(pageIds.length){
+      const existing=new Set();
+      for(let at=0;at<pageIds.length;at+=50){const part=pageIds.slice(at,at+50);for(const row of await many(database(counted),`SELECT id FROM film WHERE id IN (${part.map(()=>'?').join(',')})`,part))existing.add(row.id);}
+      for(const orphanId of pageIds)if(!existing.has(orphanId)){out[orphansKey]++;if(out[idsKey].length<DIAGNOSE_IDS_MAX)out[idsKey].push(orphanId);else out[truncKey]=true;}
+      out[examinedKey]+=pageIds.length;out[cursorKey]=pageIds.at(-1);
+     }
+     pageMax=Math.max(pageMax,counter.n-before);
+     if(!more){out[reachedKey]=true;return;}
+    }catch(error){
+     if(budgetHitOf(error)){out.stopped='d1_query_budget';return;}
+     out.failure=error?.code||'film_person_unavailable';return;
+    }
+   }
+  };
+  await orphanWalk('sort');
+  await orphanWalk('term');
+  // A budget that classified nothing in any dimension is a typed refusal, not a resumable stop.
+  if(out.examined===0&&out.sortExamined===0&&out.termExamined===0&&out.stopped==='d1_query_budget'&&out.failure===null)out.failure='d1_query_budget';
  }
  try{
   out.pins.end=await readPins(counted);
   out.pinsStable=pinsEqual(first,out.pins.end);
  }catch{out.pinsStable=false;}
- out.d1Queries=counter.n;
- out.complete=out.fromStart&&out.reachedEnd&&out.failure===null&&schemaState==='present';
- out.rangeClean=schemaState==='present'&&out.indexStale===0&&out.unavailable===0&&out.orphanIndex===0&&out.failure===null&&out.pinsStable;
- out.zeroDifferences=out.complete&&out.rangeClean;
- out.elapsedMs=clock()-started;
- return out;
+ return finish();
 }
 
 // APPLY: one bounded pass. input: {runId, checkpoint:{record(intent), settle(intent,result)}, after?, limit?, writeCap?, now?, policy?}. The checkpoint is REQUIRED (fail closed before anything is read
@@ -721,6 +784,13 @@ export async function restoreLocalizationReconcile(env,{runId,token,now,policy,a
  if(!original||original.operation!==RECONCILE_OPERATION||original.origin!==RECONCILE_ORIGIN||original.target.kind!=='film'||original.target.id!==intent.id||original.state!=='applied'||original.appliedRevision!==intent.postRevision||original.contentDigest!==intent.digest)throw failed(RESTORE_UNBOUND);
  const digest=await restoreDigest(intent);
  const requestId=await reconcileRequestId({runId,action:'restore',id:intent.id,digest});
+ // AIR-876 review: a version 1 restore under active maintenance is refused before any receipt is reserved, unless THIS restore is
+ // already applied (the idempotent replay of a historical effect stays recoverable); gate closed/absent keeps the legacy restore.
+ if(intent.version===1){
+  const already=await readReceipt(env,requestId);
+  const replay=already&&already.operation===RECONCILE_OPERATION&&already.origin===RECONCILE_ORIGIN&&already.target.kind==='film'&&already.target.id===intent.id&&already.state==='applied'&&already.appliedRevision===intent.postRevision+1&&already.contentDigest===digest;
+  if(!replay)await assertV1IndexGate(env,RESTORE_V1_INDEX_UNPROVEN);
+ }
  const outcome=await receiptedWrite(env,{requestId,operation:RECONCILE_OPERATION,origin:RECONCILE_ORIGIN,target:{kind:'film',id:intent.id},expectedRevision:intent.postRevision,digest,now:clock,policy,...(approvedPins?{approvedPins}:{})},{
   atomic:true,
   // A restore is fenced on the recorded revision and row, so a replay can never overwrite another writer: the readback proves nothing and the replay is the fenced write itself.

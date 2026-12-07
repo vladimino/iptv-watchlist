@@ -79,3 +79,28 @@ exactly the locally tested bytes for that reason, disclosed in the PR body.
 
 Documentation: `docs/reference/domain/film-search.md`, `docs/runbooks/film-localization-reconciliation.md`,
 `docs/reference/data/d1-schema.md`, `docs/architecture/film-person-lifecycle.md`.
+
+## Addendum after the independent-review HOLD (same day)
+
+The first exact-head CI caught two stale inert-delivery importer pins (updated for the S3b reconciler). The independent review
+then held the PR on four contract gaps, fixed in place without new architecture or production action:
+
+1. **Version 1 bypass closed.** Under active maintenance with both tables present, a new v1 apply effect is refused typed
+   (`localization_intent_superseded`, settled `not_applied` — the caller replans a version 2 intent) and a v1 restore is refused
+   before any receipt (`localization_restore_index_unproven`); a partial schema refuses seeded `film_search_index_schema_inconsistent`.
+   Gate closed or tables absent keeps the exact legacy behaviour; an already-applied v1 receipt still replays/recoveries
+   idempotently. Regression-tested for present, partial and toggled-gate cases, including a title-changing projection.
+2. **AIR-664 caller narrowed.** `film-localization-repair.js` now classifies every version 2 intent `unavailable`
+   (`localization_intent_v2_out_of_scope`) at derive, acceptance (applied/restored/open) and restore-proof time — never eligible,
+   never applied on row evidence alone — with caller-level regressions for index-only, held+index and combined candidates through
+   the real tool handler, plus the gate-closed v1 eligible path unchanged.
+3. **Parity budget enforced.** The parity call now runs behind the existing hard counting meter: `d1Queries` never exceeds the stated
+   limit (opening/closing pins and schema reads included), a mid-unit cut is not counted and its cursor does not advance, and a
+   no-progress budget is the typed refusal `failure:'d1_query_budget'`, distinct from per-Film domain unavailability. Tested at
+   budgets 1/5/12/20/25/40, at one-query-short of a full walk, and by resumed completion.
+4. **Missing-parent orphans proved.** Two additional bounded, resumable orphan dimensions (sort-key and term-key keyset pages with
+   per-page Film primary-key existence probes) join the Film walk; `zeroDifferences` requires all three dimensions complete from
+   their first keys. Tested with foreign-key-off fixtures (sort-only, term-only and both-table orphans) blocking zero, then clean.
+
+The branch was also refreshed against current `main` (one `build.mjs` bundle-line conflict resolved by keeping both sides, re-verified
+by `npm run build`). The local full-suite limitation above is unchanged and still disclosed; exact-head CI remains the authority.

@@ -271,23 +271,61 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.deepEqual([storedTerms(file2),receipts(file2).length],[[],0]);
 }
 
-// ---- 8. Version 1 compatibility: a hand-built AIR-663 intent still validates and resumes (projection-only) under the open gate ----
+// ---- 8. Version 1 under the open gate: readable and recoverable, but superseded — never a bypass writer ----
 {
+ const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
+ const buildV1=async(env,id,runId)=>{
+  const {plan,inputs}=await R.readReconcilePlan(env,id,{at:T3});
+  assert.equal(plan.state,'write');
+  const base={id,inputs,preImage:plan.preImage,postImage:plan.postImage,at:T3,plannedRevision:0};
+  const digest=await R.reconcileDigest(base);
+  const requestId=await R.reconcileRequestId({runId,id,digest});
+  return {version:1,id,runId,requestId,digest,at:T3,plannedRevision:0,postRevision:1,inputs,preImage:plan.preImage,postImage:plan.postImage};
+ };
  const file=database();seedFilm(file);sourceRow(file,FID,'tmdb','Схватка TMDB',T1);
- await seedIndex(file,FID,{displayTitle:'Схватка TMDB',originalTitle:null,aliases:[]});
+ await seedIndex(file,FID,{displayTitle:'Старое',originalTitle:null,aliases:[]});
  const env=envOf(file);
- const {plan,inputs}=await R.readReconcilePlan(env,FID,{at:T3});
- assert.equal(plan.state,'write');
- const v1base={id:FID,inputs,preImage:plan.preImage,postImage:plan.postImage,at:T3,plannedRevision:0};
- const digest=await R.reconcileDigest(v1base);
- const requestId=await R.reconcileRequestId({runId:'compat-v1',id:FID,digest});
- const v1={version:1,id:FID,runId:'compat-v1',requestId,digest,at:T3,plannedRevision:0,postRevision:1,inputs,preImage:plan.preImage,postImage:plan.postImage};
- assert.deepEqual(await R.checkIntent(v1),v1,'the version 1 shape and digest recompute exactly as before AIR-876');
- const done=await R.resumeLocalizationReconcile(env,{intent:v1,checkpoint:memory(),now:clock});
+ const v1=await buildV1(env,FID,'compat-v1');
+ assert.deepEqual(await R.checkIntent(v1),v1,'the version 1 shape and digest still recompute exactly as before AIR-876');
+ const refused=await R.resumeLocalizationReconcile(env,{intent:v1,checkpoint:memory(),now:clock});
+ assert.deepEqual([refused.state,refused.errorClass,dimRow(file),revision(file)],['not_applied',R.INTENT_V1_SUPERSEDED,null,0],'under active maintenance a v1 apply refuses typed and writes nothing');
+ assert.equal(storedTerms(file).some(row=>row.term==='старое'),true,'the refusal left the stored index untouched');
+ const replanned=(await R.readReconcileIntent(env,FID,{runId:'compat-v2',at:T3})).intent;
+ assert.equal(replanned.version,2,'the forward replan is the version 2 contract');
+ const done=await R.resumeLocalizationReconcile(env,{intent:replanned,checkpoint:memory(),now:clock});
  assert.deepEqual([done.state,dimRow(file)?.value,revision(file)],['applied','Схватка TMDB',1]);
- // and a version 2 digest never collides with the version 1 digest of the same projection content
+ assert.equal((await filmSearchIndexReadback(env.DB,{filmId:FID,displayTitle:'Схватка TMDB',originalTitle:null,aliases:[]})).state,'exact','the v2 replan maintains the index the v1 intent could not prove');
+ const again=await R.resumeLocalizationReconcile(env,{intent:replanned,checkpoint:memory(),now:clock});
+ assert.deepEqual([again.state,receipts(file).filter(row=>row.state==='applied').length,revision(file)],['applied',1,1],'a historical applied receipt stays idempotent under the open gate');
+ // v1 restore: refused under the open gate before any receipt; the legacy restore runs with the gate closed
+ const file2=database();seedFilm(file2);sourceRow(file2,FID,'tmdb','Схватка TMDB',T1);
+ await seedIndex(file2,FID,{displayTitle:'Старое',originalTitle:null,aliases:[]});
+ const env2=envOf(file2);const v1b=await buildV1(env2,FID,'compat-v1b');
+ try{
+  globalThis[slot]=false;
+  const applied=await R.resumeLocalizationReconcile(env2,{intent:v1b,checkpoint:memory(),now:clock});
+  assert.equal(applied.state,'applied');
+ }finally{globalThis[slot]=true;}
+ assert.equal(storedTerms(file2).some(row=>row.term==='старое'),true,'the gate-closed legacy v1 write left the stale index alone');
+ const receiptsBefore=receipts(file2).length;
+ await assert.rejects(()=>R.restoreLocalizationReconcile(env2,{runId:'compat-undo',token:v1b,now:clock}),code(R.RESTORE_V1_INDEX_UNPROVEN));
+ assert.deepEqual([dimRow(file2)?.value,revision(file2),receipts(file2).length],['Схватка TMDB',1,receiptsBefore],'the v1 restore refusal writes nothing and reserves nothing');
+ try{
+  globalThis[slot]=false;
+  const back=await R.restoreLocalizationReconcile(env2,{runId:'compat-undo',token:v1b,now:clock});
+  assert.equal(back.state,'applied');
+ }finally{globalThis[slot]=true;}
+ assert.deepEqual([dimRow(file2),revision(file2)],[null,2],'with the gate closed the legacy v1 restore still works');
+ // partial schema: the v1 apply refuses with the typed schema code, nothing written
+ const file3=database();seedFilm(file3);sourceRow(file3,FID,'tmdb','Схватка TMDB',T1);
+ const env3=envOf(file3);const v1c=await buildV1(env3,FID,'compat-v1c');
+ exec(file3,'DROP TABLE film_search_sort');
+ const refused3=await R.resumeLocalizationReconcile(env3,{intent:v1c,checkpoint:memory(),now:clock});
+ assert.deepEqual([refused3.state,refused3.errorClass,dimRow(file3)],['not_applied','film_search_index_schema_inconsistent',null]);
+ // a version 2 digest never collides with the version 1 digest of the same projection content
+ const v1base={id:FID,inputs:v1.inputs,preImage:v1.preImage,postImage:v1.postImage,at:T3,plannedRevision:0};
  const v2digest=await R.reconcileDigest({...v1base,indexPreImage:{terms:[],sort:null},indexPostImage:{terms:[],sort:{sortKey:'x',unnamed:0}}});
- assert.notEqual(v2digest,digest);
+ assert.notEqual(v2digest,v1.digest);
 }
 
 // ---- 9. Full parity report: exhaustive coverage, resumable counted pages, zero only on an exact full pass ----
@@ -308,28 +346,29 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  seedFilm(file,'film:tmdb:6','6');
  await seedIndex(file,'film:tmdb:6',{displayTitle:null,originalTitle:null,aliases:[]});
  const env=envOf(file);
- // a counted walk forced into several invocations by a small query budget
- const calls=[];let cursor='';
- for(;;){
-  const report=await R.diagnoseFilmSearchParity(env,{after:cursor,now:clock,queryBudget:80});
-  assert.ok(report.d1Queries<=80,'a call stays inside its counted budget: '+report.d1Queries);
+ // a counted walk forced into several invocations by a small query budget (all three dimensions resumable)
+ const calls=[];let cursor='',sortCursor='',termCursor='';
+ for(let guard=0;guard<50;guard++){
+  const report=await R.diagnoseFilmSearchParity(env,{after:cursor,sortAfter:sortCursor,termAfter:termCursor,now:clock,queryBudget:80});
+  assert.ok(report.d1Queries<=80&&report.d1Queries<=report.d1QueryLimit,'a call stays inside its counted budget: '+report.d1Queries);
   assert.equal(report.schemaState,'present');
   assert.equal(report.zeroDifferences,false,'no partial call claims zero');
   calls.push(report);
-  if(report.reachedEnd)break;
+  if(report.reachedEnd&&report.sortReachedEnd&&report.termReachedEnd)break;
   assert.equal(report.stopped,'d1_query_budget','an unfinished call stopped on the counted budget');
-  assert.ok(report.examined>0&&report.cursor>cursor,'every call makes progress');
-  cursor=report.cursor;
+  assert.ok((report.examined>0||report.sortExamined>0||report.termExamined>0)&&(report.cursor>cursor||report.sortCursor>sortCursor||report.termCursor>termCursor),'every call makes progress in some dimension');
+  cursor=report.cursor;sortCursor=report.sortCursor;termCursor=report.termCursor;
+  assert.ok(guard<49,'the counted walk converges');
  }
  assert.ok(calls.length>=2,'the catalog walk is resumable across invocations');
- const sum={examined:0,indexExact:0,indexStale:0,projectionHeld:0,absent:0,orphanIndex:0};
- for(const c of calls){sum.examined+=c.examined;sum.indexExact+=c.indexExact;sum.indexStale+=c.indexStale;sum.projectionHeld+=c.projectionHeld;sum.absent+=c.absent;sum.orphanIndex+=c.orphanIndex;}
- assert.deepEqual(sum,{examined:6,indexExact:3,indexStale:2,projectionHeld:1,absent:1,orphanIndex:1},'the contiguous ranges cover every film exactly once, orphan counted');
+ const sum={examined:0,indexExact:0,indexStale:0,projectionHeld:0,absent:0,orphanIndex:0,sortExamined:0,termExamined:0,sortOrphans:0,termOrphans:0};
+ for(const c of calls){sum.examined+=c.examined;sum.indexExact+=c.indexExact;sum.indexStale+=c.indexStale;sum.projectionHeld+=c.projectionHeld;sum.absent+=c.absent;sum.orphanIndex+=c.orphanIndex;sum.sortExamined+=c.sortExamined;sum.termExamined+=c.termExamined;sum.sortOrphans+=c.sortOrphans;sum.termOrphans+=c.termOrphans;}
+ assert.deepEqual(sum,{examined:6,indexExact:3,indexStale:2,projectionHeld:1,absent:1,orphanIndex:1,sortExamined:5,termExamined:4,sortOrphans:0,termOrphans:0},'the contiguous ranges cover every film and every index key exactly once');
  assert.deepEqual(calls.at(-1).complete,false,'a resumed final call is never complete');
  console.log('film-search-parity: '+calls.length+' invocations, '+calls.map(c=>c.d1Queries).join('+')+' D1 queries, at most '+Math.max(...calls.map(c=>c.maxQueriesPerFilm))+' per Film');
  // a single full walk: complete, but not zero while differences remain
  const full=await R.diagnoseFilmSearchParity(env,{now:clock});
- assert.deepEqual([full.complete,full.zeroDifferences,full.indexStale,full.unavailable,full.pinsStable],[true,false,2,0,true]);
+ assert.deepEqual([full.complete,full.orphansComplete,full.zeroDifferences,full.indexStale,full.unavailable,full.pinsStable],[true,true,false,2,0,true]);
  // a suffix is a clean range at best, never zero
  const suffix=await R.diagnoseFilmSearchParity(env,{after:'film:tmdb:6',now:clock});
  assert.deepEqual([suffix.examined,suffix.reachedEnd,suffix.complete,suffix.zeroDifferences],[0,true,false,false]);
@@ -341,7 +380,7 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  }
  exec(file,"DELETE FROM film_search_term WHERE film_id='film:tmdb:5';DELETE FROM film_search_sort WHERE film_id='film:tmdb:5'");
  const zero=await R.diagnoseFilmSearchParity(env,{now:clock});
- assert.deepEqual([zero.complete,zero.zeroDifferences,zero.indexStale,zero.unavailable,zero.orphanIndex,zero.projectionHeld],[true,true,0,0,0,1],'zero differences only on an exact, complete, pin-stable pass; a held projection with an exact index does not block it');
+ assert.deepEqual([zero.complete,zero.orphansComplete,zero.zeroDifferences,zero.indexStale,zero.unavailable,zero.orphanIndex,zero.sortOrphans,zero.termOrphans,zero.projectionHeld],[true,true,true,0,0,0,0,0,1],'zero differences only on an exact, complete, pin-stable pass in every dimension; a held projection with an exact index does not block it');
  // an unavailable range never counts as zero
  const file2=database();seedFilm(file2);sourceRow(file2,FID,'tmdb','Схватка TMDB',T1);healthyRow(file2,'Схватка TMDB');
  const db2=d1Standin(file2);const realPrepare=db2.prepare.bind(db2);
@@ -351,7 +390,77 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.equal(unknown.unavailableByCode.localization_owner_unavailable,1);
 }
 
-// ---- 10. Dark compatibility: absent and partial schemas; the shipped gate closed means the legacy reconciler ----
+// ---- 9b. Parity budget enforcement: never over the stated limit, typed refusal below progress, honest resume ----
+{
+ const file=database();
+ await healthyFilm(file,'film:tmdb:1','Раз');
+ seedFilm(file,'film:tmdb:2','2');sourceRow(file,'film:tmdb:2','tmdb','Два',T1);healthyRow(file,'Два','film:tmdb:2');
+ await seedIndex(file,'film:tmdb:2',{displayTitle:'Два',originalTitle:null,aliases:[]});
+ const env=envOf(file);
+ for(const q of [1,5,12,20,25,40]){
+  const r=await R.diagnoseFilmSearchParity(env,{now:clock,queryBudget:q});
+  assert.ok(r.d1Queries<=q,'the enforced meter never exceeds the stated budget '+q+': '+r.d1Queries);
+  assert.equal(r.zeroDifferences,false,'budget '+q+' cannot claim zero on this walk');
+ }
+ const tiny=await R.diagnoseFilmSearchParity(env,{now:clock,queryBudget:1});
+ assert.deepEqual([tiny.failure,tiny.stopped,tiny.examined,tiny.sortExamined,tiny.termExamined,tiny.zeroDifferences],['d1_query_budget','d1_query_budget',0,0,0,false],'a budget too small to progress is a typed refusal, not an endless cursor loop');
+ const whole=await R.diagnoseFilmSearchParity(env,{now:clock});
+ assert.equal(whole.zeroDifferences,true);
+ const cut=await R.diagnoseFilmSearchParity(env,{now:clock,queryBudget:whole.d1Queries-1});
+ assert.deepEqual([cut.zeroDifferences,cut.d1Queries<=whole.d1Queries-1],[false,true],'one query short of a full walk is not zero and stays inside the limit');
+ let cursor=cut.cursor,sortCursor=cut.sortCursor,termCursor=cut.termCursor;
+ for(let guard=0;guard<20;guard++){
+  const r=await R.diagnoseFilmSearchParity(env,{after:cursor,sortAfter:sortCursor,termAfter:termCursor,now:clock});
+  assert.ok(r.d1Queries<=r.d1QueryLimit);
+  if(r.reachedEnd&&r.sortReachedEnd&&r.termReachedEnd){assert.deepEqual([r.indexStale,r.unavailable,r.sortOrphans,r.termOrphans,r.orphanIndex],[0,0,0,0,0],'the resumed ranges finish clean');break;}
+  assert.ok(guard<19,'the resumed walk converges');
+  cursor=r.cursor;sortCursor=r.sortCursor;termCursor=r.termCursor;
+ }
+}
+
+// ---- 9c. Missing-parent orphans: rows whose film_id has no Film row are unreachable from the Film walk and found by the orphan walks ----
+{
+ const file=database();
+ await healthyFilm(file,'film:tmdb:1','Раз');
+ exec(file,"PRAGMA foreign_keys=OFF;INSERT INTO film_search_sort (film_id,sort_key,unnamed) VALUES ('film:tmdb:4040','ghost',0),('film:tmdb:4042','ghost two',0);INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES ('name','ghost','film:tmdb:4041',0,1),('name','ghost two','film:tmdb:4042',0,1)");
+ const env=envOf(file);
+ const report=await R.diagnoseFilmSearchParity(env,{now:clock});
+ assert.deepEqual([report.complete,report.orphansComplete,report.sortOrphans,report.termOrphans,report.zeroDifferences],[true,true,2,2,false],'missing-parent rows in both tables block zero');
+ assert.deepEqual(report.sortOrphanIds.sort(),['film:tmdb:4040','film:tmdb:4042']);
+ assert.deepEqual(report.termOrphanIds.sort(),['film:tmdb:4041','film:tmdb:4042']);
+ exec(file,"PRAGMA foreign_keys=OFF;DELETE FROM film_search_term WHERE film_id LIKE 'film:tmdb:404%';DELETE FROM film_search_sort WHERE film_id LIKE 'film:tmdb:404%'");
+ const clean=await R.diagnoseFilmSearchParity(env,{now:clock});
+ assert.deepEqual([clean.zeroDifferences,clean.sortOrphans,clean.termOrphans,clean.orphansComplete],[true,0,0,true]);
+}
+
+// ---- 10. The AIR-664 narrow repair caller: version 2 intents are out of its approved scope, version 1 unchanged ----
+{
+ const repair=await load('film-localization-repair.js');
+ const {MemoryBucket}=await import(pathToFileURL(path.resolve('tests/memory-bucket.mjs')).href);
+ const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
+ const COHORT_ID='film:tmdb:516486';
+ const preflight=async file=>repair.handleFilmLocalizationRepairTool({DB:d1Standin(file),BUCKET:new MemoryBucket()},{},{now:clock});
+ const itemOf=(body,id)=>body.items.find(item=>item.id===id);
+ // an index-only candidate (healthy projection, missing index): the narrow repair must not derive, accept or broaden to it
+ const f1=database();seedFilm(f1,COHORT_ID,'516486');sourceRow(f1,COHORT_ID,'tmdb','Схватка',T1);healthyRow(f1,'Схватка',COHORT_ID);
+ const p1=await preflight(f1);
+ assert.deepEqual([itemOf(p1.body,COHORT_ID).state,p1.body.decision,p1.body.unavailableByCode[repair.REPAIR_V2_OUT_OF_SCOPE],storedTerms(f1,COHORT_ID).length,revision(f1,COHORT_ID)],['unavailable','blocked',1,0,0],'an index-only v2 candidate is out of the repair scope and writes nothing');
+ // a held projection with a stale index: unavailable, never eligible and never applied_moved
+ const f2=database();seedFilm(f2,COHORT_ID,'516486','Original');addOwner(f2,{key:'a',link:COHORT_ID,value:'Alpha'});addOwner(f2,{key:'b',link:COHORT_ID,value:'Beta'});
+ const p2=await preflight(f2);
+ assert.deepEqual([itemOf(p2.body,COHORT_ID).state,p2.body.unavailableByCode[repair.REPAIR_V2_OUT_OF_SCOPE]],[ 'unavailable',1]);
+ // a combined stale projection + missing index: also out of scope under the open gate
+ const f3=database();seedFilm(f3,COHORT_ID,'516486');sourceRow(f3,COHORT_ID,'tmdb','Схватка',T1);
+ const p3=await preflight(f3);
+ assert.equal(itemOf(p3.body,COHORT_ID).state,'unavailable');
+ // with the gate closed the same stale projection is the narrow eligible version 1 repair, unchanged
+ const f4=database();seedFilm(f4,COHORT_ID,'516486');sourceRow(f4,COHORT_ID,'tmdb','Схватка',T1);
+ let p4;
+ try{globalThis[slot]=false;p4=await preflight(f4);}finally{globalThis[slot]=true;}
+ assert.equal(itemOf(p4.body,COHORT_ID).state,'eligible','the gate-closed v1 derive is exactly as before');
+}
+
+// ---- 11. Dark compatibility: absent and partial schemas; the shipped gate closed means the legacy reconciler ----
 {
  // schema absent (pre-0060 chain through v59): the index assessment is absent and intents stay version 1
  const file=database({from:legacyTemplate});
