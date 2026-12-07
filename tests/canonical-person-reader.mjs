@@ -514,7 +514,7 @@ const walk = async (env, input) => {
   const ownerImporters = [];
   const walkOwner = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkOwner(full); else if (/\.(js|mjs)$/.test(entry.name) && entry.name !== 'canonical-person-owner.js' && /canonical-person-owner/.test(fs.readFileSync(full, 'utf8'))) ownerImporters.push(entry.name); } };
   walkOwner('src');
-  assert.deepEqual(ownerImporters, ['canonical-person-membership.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-registration.js'], 'only the dormant membership writers, the dormant registration check and the dormant owner-command adapter import the owner evidence module');
+  assert.deepEqual(ownerImporters, ['canonical-person-membership.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-registration.js'], 'only the dormant membership writers, the dormant registration check, the owner-command adapter and the owner editor persistence import the owner evidence module');
   assert.ok(!/canonical-person-owner|canonical-person-membership/.test(build), 'the build does not bundle the owner evidence module, the registration check or the membership writers');
 }
 console.log('canonical-person-reader: ok');

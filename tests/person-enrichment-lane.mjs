@@ -8,7 +8,9 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
+import {tickEvent} from '../src/catalog-enrichment-store.js';
 import * as Members from '../src/canonical-person-store.js';
+import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
 import * as Lane from '../src/person-enrichment-lane.js';
 import {readPersonForEnrichment} from '../src/canonical-person-reader.js';
@@ -47,7 +49,8 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
 {
  const w=await world({scope:false});const fetchImpl=upstream();
  const result=await run(w,fetchImpl);
- assert.equal(result.counts.personUnits,0);assert.equal(result.counts.personSignals,0);assert.equal(fetchImpl.calls.length,0);
+ assert.equal(result.counts.personUnits,0);assert.equal(result.counts.personSignals,0);
+ {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];assert.equal('person' in tickEvent(row),false,'scope off: the tick event is unchanged');}assert.equal(fetchImpl.calls.length,0);
  assert.deepEqual(states(w.file),[]);assert.deepEqual(names(w.file),[]);assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind LIKE 'person_%'")[0].n,0);
  assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);assert.equal(await PStore.nextWake(w.env,{now:clock()}),null);
 }
@@ -57,7 +60,8 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),true,'the runnable proof sees the pending admission');
  const before=Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
  const result=await run(w,fetchImpl);
- assert.equal(result.counts.personSignals,1);assert.ok(result.counts.personUnits>=1,'a Person unit was committed');
+ assert.equal(result.counts.personSignals,1);
+ {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];const event=tickEvent(row);assert.ok(event.person.units>=1&&event.person.signals===1,'the tick event carries the Person counters');}assert.ok(result.counts.personUnits>=1,'a Person unit was committed');
  assert.deepEqual(names(w.file).map(r=>[r.source,r.value]),[['tmdb','Брюс Вилис']]);
  const after=Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
  assert.equal(after,before+1,'one revision bump for the one name effect');
@@ -89,6 +93,30 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  sqlite(w.file,'DROP TABLE person_enrichment_state;');
  const result=await run(w,upstream());
  assert.ok(['idle','parked','handover'].includes(result.stop));
+}
+// split re-arm: a legitimate detach emits the causal signals of the existing DB emitters for BOTH Persons (and admits the new one); one drain run consumes them and reopens every work row, the AI row included
+{
+ const w=await world();const fetchImpl=upstream();
+ await run(w,fetchImpl);
+ const LB='person:actor/bruce-willis';
+ const rev=()=>Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
+ assert.equal(sqlite(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${LB}','actor/bruce-willis',1,'${T}');`).status,0);
+ await Members.writeRecordEvidence(w.env,{at:T,personId:PID,expectedRevision:rev(),records:[{recordId:PID,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:'62',trusted:true,source:'tmdb',obtained:'credit',observedAt:T}],aliases:[{value:'Bruce Willis',source:'tmdb',type:'credit',observedAt:T}],credits:[]},{recordId:LB,source:'letterboxd',externalIds:[{scheme:'letterboxd_person',value:'bruce-willis',trusted:true,source:'letterboxd',obtained:'credit',observedAt:T}],aliases:[{value:'Bruce Willis',source:'letterboxd',type:'credit',observedAt:T}],credits:[]}]});
+ assert.equal(sqlite(w.file,`INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${PID}','name','ai','complete','written','history','${T}','${T}');`).status,0);
+ await run(w,fetchImpl);
+ const epochs=()=>rows(w.file,`SELECT part,source,status,refresh_epoch FROM person_enrichment_state WHERE person_id='${PID}' ORDER BY part,source`);
+ const before=epochs();
+ const split=await Membership.splitPerson(w.env,{splitId:'s:lane',personId:PID,expectedRevision:rev(),separate:[LB],basis:'split',at:T});
+ assert.ok(split.created.length===1);
+ const pending=rows(w.file,"SELECT kind,subject FROM enrichment_signal WHERE kind LIKE 'person_%' AND state='pending' ORDER BY kind,subject").map(r=>r.kind+' '+r.subject);
+ assert.ok(pending.includes('person_changed '+PID),'the Person it left is re-armed');
+ assert.ok(pending.includes('person_changed '+split.created[0].personId),'the Person it joined is re-armed');
+ assert.ok(pending.includes('person_admitted '+split.created[0].personId),'the created Person is admitted');
+ await run(w,fetchImpl);
+ const after=epochs();
+ for(const row of after.filter(r=>r.part==='name')){const was=before.find(b=>b.part===row.part&&b.source===row.source);assert.ok(Number(row.refresh_epoch)>Number(was.refresh_epoch),row.source+' reopened: the epoch moved so an in-flight plan of the old shape fails its outcome');}
+ assert.ok(after.some(r=>r.source==='ai'),'the AI row is re-derived per Person');
+ assert.equal(rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE person_id='"+split.created[0].personId+"' AND part='person'")[0].n,1,'the created Person has its own unit set');
 }
 // AI: nothing runs without an injected runner; with one, an eligible historical Person without a name is answered once
 {

@@ -7,7 +7,8 @@
 //   ai        one eligible batch through stepAi, only when the caller injected a runner (the Workflow shell injects none while AI is off).
 import {readScope,runnableSignals,consumeSignal,dueWork} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
-import {commitPersonEnrichment} from './person-enrichment-writer.js';
+import {commitPersonEnrichment,personNameOperation,PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
+import {operationRegistry,reconcileReceipts} from './canonical-receipts.js';
 import {readPersonForEnrichment} from './canonical-person-reader.js';
 import {personClass} from './person-enrichment-plan.js';
 import {database,many} from './film-person-authority.js';
@@ -69,4 +70,11 @@ export async function aiPage(env,{now,after=null,limit=AI_PAGE}){
 export async function runAi(env,{persons,aiRunner,generation,leaseId,now}){
  if(typeof aiRunner!=='function'||!persons.length)return {ran:false,reason:aiRunner?'none':'ai_off'};
  return stepAi(env,{persons,deps:productionDeps({aiRunner}),generation,leaseId,now});
+}
+
+// ---- settlement: the durable receipts of the name writes (pending / unknown after a lost acknowledgment or a restart) ----
+// Correlation needs no remembered id: `personNameOperation` reads the effect back by the request id stamped in its rows, and the unit is re-driven by its own due state. One bounded pass per run.
+export async function settleNameReceipts(env,{now,limit=20}){
+ const result=await reconcileReceipts(env,{operations:operationRegistry([personNameOperation({now:()=>now})]),origin:PERSON_ENRICHMENT_ORIGIN,now:()=>now,limit,settle:true});
+ return result.applied.length+result.replayed.length+result.abandoned.length;
 }

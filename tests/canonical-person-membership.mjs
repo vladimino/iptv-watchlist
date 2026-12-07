@@ -1584,4 +1584,64 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   }
 }
 
+// 3.15 owner decision persistence and the settlement correlation RECONSTRUCTED FROM DURABLE DATA (AIR-756 final slice): no remembered decision id anywhere
+{
+  const Editor = await import('../src/canonical-person-owner-editor.js');
+  const Cmd = await import('../src/canonical-person-owner-commands.js');
+  const Receipts = await import('../src/canonical-receipts.js');
+  const T = '2026-12-07T09:00:00.000Z';
+  const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+  const BASELINE = "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'" + EMPTY + "','" + EMPTY + "','2026-11-11T09:00:00.000Z');";
+  const fixture = async () => {
+    const file = world({enforce: true});
+    exec(file, BASELINE);
+    await seed(file, [TA]);
+    await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TA, source: 'tmdb', externalIds: [bridgeRow(TA)]}, {recordId: TD, source: 'tmdb', externalIds: [bridgeRow(TD)]}]});
+    exec(file, "UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+    exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('person','${TD}','{}',NULL,'unlinked',5);`);
+    return file;
+  };
+  const decisionOf = file => ({id: 'e-reject', action: 'reject', personId: TA, revision: rev(file, TA), scheme: 'imdb_nm', value: IMDB, recordId: TD, at: T});
+  const stored = file => JSON.parse(sql(file, `SELECT payload_json FROM owner_review_entry WHERE kind='person' AND source_key='${TD}'`)[0].payload_json);
+  const receipts = file => sql(file, 'SELECT state,planned_revision,applied_revision FROM canonical_write_receipt ORDER BY request_id');
+  const file = await fixture();
+  // registration stores the decision through the existing owner-review writer (CAS on the document revision); the same content again is `already`
+  const out = await Editor.registerOwnerDecision(envOf(file), {sourceKey: TD, decision: decisionOf(file)});
+  assert.deepEqual([out.registered, out.already, out.revision], [true, false, 'd1:6']);
+  assert.deepEqual(plain(stored(file).decisions), [decisionOf(file)]);
+  assert.equal(sql(file, 'SELECT generation FROM owner_review_authority')[0].generation, 6);
+  assert.deepEqual(plain(await Editor.registerOwnerDecision(envOf(file), {sourceKey: TD, decision: decisionOf(file)})), {registered: false, already: true, decision: decisionOf(file)});
+  assert.equal(sql(file, 'SELECT generation FROM owner_review_authority')[0].generation, 6, 'a repeat writes nothing');
+  // refusals write nothing: unknown entry, a decision about a state that is no longer current, held writes
+  assert.equal(await code(Editor.registerOwnerDecision(envOf(file), {sourceKey: 'person:none/1', decision: decisionOf(file)})), 'person_owner_decision_invalid');
+  assert.equal(await code(Editor.registerOwnerDecision(envOf(file), {sourceKey: TD, decision: {...decisionOf(file), id: 'e-stale', revision: rev(file, TA) + 5}})), 'person_owner_decision_stale');
+  assert.equal(stored(file).decisions.length, 1);
+  // settlement after a restart: the receipt is reserved but its batch never ran; a FRESH registry that remembers nothing finds the decision from the durable rows and replays it exactly once
+  const plan = await Cmd.planOwnerCommand(envOf(file), 'e-reject');
+  const digest = await Cmd.decisionDigest(plan.decision);
+  const requestId = await Receipts.requestIdOf({origin: 'owner_editor', operation: 'person_owner_command', source: {event: 'owner:e-reject', target: {kind: 'person', id: TA}, digest}});
+  const spec = Cmd.ownerCommandOperation({replan: async () => 'e-reject'});
+  await Receipts.receiptedWrite(envOf(file), {requestId, operation: 'person_owner_command', origin: 'owner_editor', target: {kind: 'person', id: TA}, expectedRevision: plan.decision.revision, digest, now: () => AT}, {atomic: true, readback: spec.readback, revalidate: spec.revalidate, run: async () => { throw Object.assign(new Error('lost'), {code: 'film_person_unavailable'}); }}).catch(() => null);
+  assert.ok(receipts(file).length === 1 && receipts(file)[0].state !== 'applied');
+  const reconciled = await Editor.reconcilePersonReceipts(envOf(file), {origin: 'owner_editor', now: () => '2026-12-05T10:10:00.000Z'});
+  assert.equal(reconciled.replayed.length, 1);
+  assert.deepEqual(plain(receipts(file)).map(item => item.state), ['applied']);
+  assert.equal(sql(file, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 1);
+  // a receipt whose decision was edited afterwards is never replayed (its request id no longer matches any stored decision)
+  {
+    const edited = await fixture();
+    await Editor.registerOwnerDecision(envOf(edited), {sourceKey: TD, decision: decisionOf(edited)});
+    const p = await Cmd.planOwnerCommand(envOf(edited), 'e-reject');
+    const d = await Cmd.decisionDigest(p.decision);
+    const id = await Receipts.requestIdOf({origin: 'owner_editor', operation: 'person_owner_command', source: {event: 'owner:e-reject', target: {kind: 'person', id: TA}, digest: d}});
+    await Receipts.receiptedWrite(envOf(edited), {requestId: id, operation: 'person_owner_command', origin: 'owner_editor', target: {kind: 'person', id: TA}, expectedRevision: p.decision.revision, digest: d, now: () => AT}, {atomic: true, readback: spec.readback, revalidate: spec.revalidate, run: async () => { throw Object.assign(new Error('lost'), {code: 'film_person_unavailable'}); }}).catch(() => null);
+    exec(edited, `UPDATE owner_review_entry SET payload_json=replace(payload_json,'"at":"${T}"','"at":"2026-12-09T09:00:00.000Z"') WHERE kind='person';`);
+    const out2 = await Editor.reconcilePersonReceipts(envOf(edited), {origin: 'owner_editor', now: () => '2026-12-05T10:10:00.000Z'});
+    assert.equal(out2.replayed.length, 0);
+    assert.equal(sql(edited, `SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting, 0, 'nothing written for an edited decision');
+  }
+  exec(file, "UPDATE owner_review_authority SET writes='held' WHERE id=1;");
+  assert.equal(await code(Editor.registerOwnerDecision(envOf(file), {sourceKey: TD, decision: {...decisionOf(file), id: 'e-2'}})), 'person_owner_registration_writes_held');
+}
+
 console.log('Canonical Person S2/S2b: native-first resolver, reversible merge and split, per-row rejection passed');

@@ -212,8 +212,6 @@ const classes={
  'deliver@src/catalog-poster-weekly.js':'immutable catalog_posters events under events/items/ (not a projector input) and the outbox mark; the daily cron entry only',
  'putTickEvent@src/catalog-enrichment-store.js':'immutable catalog_enrichment run events under events/items/ by a create-only put (not a projector input); reached only from the end-of-run and reconcile delivery of the Catalog Enrichment outbox, never from Discovery or publication (the name is shared by the call graph, the module is not)',
  'putEvent@src/letterboxd-sync.js':'immutable slot Events (ratings, watchlist) under events/items/ by a create-only put (not a projector input); reached only from the Letterboxd Sync delivery, never from Discovery or publication (the name is matched, the call graph is not)',
- // AIR-756: the Person Enrichment lane of the Catalog Enrichment drain calls its injected writer port as `deps.commit` (bound to the D1-only commitPersonEnrichment); the name-based graph matches the owner-review `commit`, which is not called from it.
- 'publishMirror@src/owner-review-d1.js':'owner-review D1 mirror (its own domain, not a projector input); reached here only by the NAME `commit` of the Person Enrichment writer port, which is D1-only (the name is matched, the call graph is not)',
 };
 const reached=new Set([...writers(chunk),...writers(publication)]);
 for(const key of reached)assert.ok(classes[key],'unclassified R2 writer reachable from Discovery or publication: '+key+' (classify it against the projector inputs)');
