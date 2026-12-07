@@ -504,6 +504,9 @@ export const FILES={
  "person-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "person-enrichment-writer.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
@@ -667,6 +670,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-source-refs.mjs": {
+  "suite": "core"
+ },
+ "availability-source-refs-apply-candidate.mjs": {
   "suite": "core"
  },
  "availability-binding.mjs": {
@@ -1431,6 +1437,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-admission-writers.mjs": {
+  "suite": "core"
+ },
+ "film-search-index-owner-writer.mjs": {
   "suite": "core"
  },
  "film-search-index-offline-mode.mjs": {

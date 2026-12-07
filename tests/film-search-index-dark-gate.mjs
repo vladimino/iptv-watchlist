@@ -1,5 +1,5 @@
 // AIR-808 dark compatibility gate (ADR 0243): while the static gate of src/film-search-index-writer.js is closed (the shipped state), migration 0060 can be applied without any writer
-// changing behavior. For every deployed writer path that plans the search index unit (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach), on the
+// changing behavior. For every deployed writer path that plans the search index unit (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach, and the owner apply/revoke/conflict commit), on the
 // sqlite3-CLI D1 stand-in over the real migration chain, the statements and the reads are IDENTICAL with the tables absent, both present or partial: no index planning, no owner
 // evidence read for the index, no term or sort write, no refusal because of a partial schema; the index tables stay empty. The active path has its own offline tests behind the
 // explicit offline test mode (tests/film-search-index-offline-mode.mjs), which this file deliberately does not import. No production access.
@@ -18,6 +18,8 @@ import {displayTitleOf,planFilmSearchIndexUnit} from '../src/film-search-index-u
 import {fenced} from '../src/canonical-mutations.js';
 import {writeFilmFacts} from '../src/canonical-film-writers.js';
 import {admitRatedFilm} from '../src/film-admission.js';
+import {commit as commitOwnerReview,ownerReviewRevision} from '../src/owner-review-d1.js';
+import {MemoryBucket} from './memory-bucket.mjs';
 import {admitUnified} from '../src/film-admission-unified.js';
 import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
@@ -200,6 +202,39 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
    assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read)');
    assert.deepEqual(runs[kind].rows,legacy.rows,name+' '+kind+': the same canonical rows, receipts and revision');
   }
+ }
+}
+
+// 1c. The owner apply, revoke and conflict path (AIR-808 S3.6) with the gate closed: the very same owner batches, bound reads, outcome and rows on v59, v67 and v67 with a partial index schema, whatever the
+// owner edit does to a Film title (apply, change, conflict, revoke); no index statement, no Film proof, empty index tables.
+{
+ const loc=value=>({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:T}});
+ const steps=[{tmdb_603:loc('Матрица')},{tmdb_603:loc('Матрица'),matrix:loc('Нео')},{tmdb_603:loc('Другое')},{}];
+ const runs={};
+ for(const kind of ['v59','v67','v67partial']){
+  const w=traced(kind,'d1');
+  sqlite(w.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+  await seed(w.env,{originalTitle:'The Matrix'});
+  sqlite(w.file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+ID+"','letterboxd','matrix',1,0,'{}')");
+  w.batches.length=0;w.reads.length=0;
+  const env={DB:w.env.DB,BUCKET:new MemoryBucket()};
+  const outcomes=[];
+  for(const films of steps){
+   const generation=rows(w.file,'SELECT generation g FROM owner_review_authority WHERE id=1')[0].g;
+   outcomes.push(JSON.parse(JSON.stringify(await outcomeOf(()=>commitOwnerReview(env,{expectedRevision:ownerReviewRevision(generation),document:{contractVersion:1,films,people:{}}})))));
+  }
+  runs[kind]={outcomes,batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),owners:rows(w.file,'SELECT kind,source_key,identity_link,identity_state,generation FROM owner_review_entry ORDER BY 1,2'),rows:canonical(w.file)};
+  assert.ok(outcomes.every(item=>item.ok?.ok===true),kind+': every owner commit succeeds: '+JSON.stringify(outcomes));
+  assert.equal(runs[kind].batches.flat().some(([sql])=>/film_search_|film_person_cas/.test(sql)),false,kind+': the owner batch names no index table and no Film proof');
+  if(kind!=='v59')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,kind+': no term row');
+  if(kind==='v67')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,kind+': no sort row');
+ }
+ for(const kind of ['v67','v67partial']){
+  assert.deepEqual(runs[kind].outcomes,runs.v59.outcomes,kind+': the same owner outcomes');
+  assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the very same owner batches as the legacy schema');
+  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read)');
+  assert.deepEqual(runs[kind].owners,runs.v59.owners,kind+': the same owner rows');
+  assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the same canonical rows');
  }
 }
 
