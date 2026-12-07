@@ -269,7 +269,7 @@ export async function mutateFilm(env,input){
 // `presence` (AIR-374 P3a, ADR 0130) adds ONE assertion INSIDE the same fenced batch, before the row upsert: 'existing' requires the Person row to exist when the batch runs (it never creates one), 'absent' requires that it does not (it never
 // overwrites one). A Person that appeared or vanished after the caller's last read then fails the whole batch (receipt tail included) with `film_person_precondition`. Without the option nothing changes (the upsert creates or updates, as every other caller relies on).
 // `uniqueTrusted: true` (ADR 0130) adds ONE more assertion in the same batch: no OTHER Person owns any of the trusted, non-conflicting external ids this call upserts (schema v1 has no unique index for person_external_id, unlike film_external_id), so a trusted
-// owner that appears after the caller's read rolls the whole batch back with `film_person_precondition`. At most 40 external ids (100 binds per D1 statement). Without it nothing changes.
+// owner that appears after the caller's read rolls the whole batch back with `film_person_precondition`. The trusted ids travel as one bound JSON list (ADR 0249: no count ceiling of our own). Without it nothing changes.
 export async function mutatePerson(env,input){
  const id=personId(input?.id),expected=revisionOf(input?.expectedRevision),at=text(input?.at),person=input?.person||{};
  if(!Number.isInteger(person.contractVersion))throw failed('film_person_invalid');
@@ -288,15 +288,18 @@ export async function mutatePerson(env,input){
  if(input.presence==='absent')statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]);
  if(input.uniqueTrusted===true){
   const trusted=(person.externalIds||[]).filter(item=>trustedFlag(item)===1);
-  if(trusted.length>40)throw failed('film_person_bounded');
   // AIR-755 (review P1 #1): with the schema ready, another legacy Person that holds the key is not a collision when ITS record is held by the same holder as this record (role siblings and compatible bridges are one human); the holder is proven in this batch. Without the schema nothing changes.
   const relax=plannedHolder?plannedHolder.holder:null;
-  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id e WHERE e.trusted=1 AND e.conflicting=0 AND e.person_id<>? AND (e.scheme,e.value) IN (VALUES '+trusted.map(()=>'(?,?)').join(',')+')'+(relax?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':'')+')'),[id,...trusted.flatMap(item=>[text(item.scheme),String(item.value)]),...(relax?[relax]:[])]]);
+  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id e WHERE e.trusted=1 AND e.conflicting=0 AND e.person_id<>? AND (e.scheme,e.value) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'+(relax?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':'')+')'),[id,JSON.stringify(trusted.map(item=>[text(item.scheme),String(item.value)])),...(relax?[relax]:[])]]);
  }
  statements.push(['INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET role_id=excluded.role_id,contract_version=excluded.contract_version,updated_at=excluded.updated_at',[id,roleId,person.contractVersion,at]]);
- for(const item of person.removeExternalIds||[])statements.push(['DELETE FROM person_external_id WHERE person_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
- for(const item of person.externalIds||[])statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
- for(const item of person.aliases||[])statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING',[id,item.kind||'name',text(item.value),json(item.provenance)]]);
+ // ADR 0249: external ids and aliases travel as bound JSON lists (one statement each however long), so the legacy statement count does not depend on the number of items.
+ const removed=(person.removeExternalIds||[]).map(item=>[text(item.scheme),String(item.value)]);
+ if(removed.length)statements.push(['DELETE FROM person_external_id WHERE person_id=? AND (scheme,value) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))',[id,JSON.stringify(removed)]]);
+ const externalIds=(person.externalIds||[]).map(item=>[text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]);
+ if(externalIds.length)statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\'),json_extract(value,\'$[3]\'),json_extract(value,\'$[4]\') FROM json_each(?) WHERE true ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,JSON.stringify(externalIds)]]);
+ const aliases=(person.aliases||[]).map(item=>[item.kind||'name',text(item.value),json(item.provenance)]);
+ if(aliases.length)statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\') FROM json_each(?) WHERE true ON CONFLICT(person_id,kind,value) DO NOTHING',[id,JSON.stringify(aliases)]]);
  // AIR-755: the shadow of this write (record, evidence, aliases, claims), identity first, in the same batch; before the legacy BUMP.
  const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
  statements.push(...shadow);

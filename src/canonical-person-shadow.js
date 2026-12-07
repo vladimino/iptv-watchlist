@@ -15,12 +15,9 @@ import {canonicalPersons} from './domain/canonical-person.js';
 import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
-// The shadow adds statements to the writer's own batch (legacy statements are capped at MUTATION_STATEMENT_CAP). The shadow of one writer call is at most this many more; a call that needs more is refused `film_person_bounded` before the database is touched.
-// Derived, not chosen: the legacy writer accepts at most MUTATION_STATEMENT_CAP (60) statements, so at most 58 evidence rows (one statement each) and 58 aliases (10 per statement, 6 statements); the fixed part (proof, record, fences, claims, bumps, redirect) is at most 14. 58+6+14 = 78, rounded to 80.
-// Credit persons of one Film write: one D1 statement binds at most 100 values and the id list is bound once per statement.
+// The shadow adds statements to the writer's own batch. They are not counted against MUTATION_STATEMENT_CAP, which bounds the legacy statements only, and credit, id and key lists travel as bound JSON lists, so there is no count ceiling of our own here (ADR 0249).
 const PERSON_ID=/^person:.+/;
 const assertion=(sql,condition,params=[])=>[sql.assertSql(condition),params];
-const marks=list=>list.map(()=>'?').join(',');
 const sortedUnique=values=>[...new Set(values)].sort((a,b)=>a<b?-1:a>b?1:0);
 
 // ---- pure: source and native sibling of a record id (the same functions as the migration's native rule) ----
@@ -96,9 +93,7 @@ function shadowRecordOf(id,person,at){
 // evidence rows of their holders. The incoming record is admitted to a holder only when the resolver puts it in ONE human with records of exactly ONE holder and that human contains every record of that holder; a conflicting key (`conflicting_keys`), two holders or an
 // unresolved fact leave it its own record, a computed candidate whose raw evidence is kept. A claim is an effective mapping, not proof of compatibility, so claims take no part in the decision. The fence in the batch asserts the facts the decision stood on (the
 // revision of every holder read, and the count of evidence rows and native records of the keys read), so a competing fact written in between fails the whole batch and the writer replans. An authenticated owner decision cannot be consulted: it is not stored anywhere
-// before card S5, so it is neither waived nor faked. Bounds (exact): at most NEIGHBOR_HOLDERS_MAX holders, NEIGHBOR_RECORDS_MAX records and NEIGHBOR_ROWS_MAX evidence rows; a neighborhood that does not fit is NOT judged on a truncated sample, the record stays its own
-// candidate and a later reconciliation (S3) decides it.
-const NEIGHBOR_HOLDERS_MAX=8,NEIGHBOR_RECORDS_MAX=200,NEIGHBOR_ROWS_MAX=600,KEY_LOOKUP_CHUNK=40,NEIGHBOR_STATEMENT_ALLOWANCE=10;
+// before card S5, so it is neither waived nor faked. The neighborhood is read complete: there is no holder, record, row, key or round ceiling of our own (ADR 0249); a snapshot that cannot be obtained is a technical, retryable failure and never a judgement on a sample.
 const stubRecord=id=>({id,original:null,aliases:[],localization:null});
 function incompatibleSql(recordId){
  const key=nativeKeyOf(recordId);
@@ -111,16 +106,16 @@ export function incomingRowsOf(id,person){
  return shadowRecordOf(id,person||{},'').externalIds.map(item=>({recordId:id,scheme:item.scheme,value:item.value,trusted:Boolean(item.trusted),conflicting:Boolean(item.conflicting),obtained:item.obtained}));
 }
 const nativeRecordIdsOf=([scheme,value])=>scheme==='tmdb_person'?['person:tmdb_actor/'+value,'person:tmdb_director/'+value]:scheme==='letterboxd_person'?['person:actor/'+value,'person:director/'+value]:[];
-const chunked=(list,size)=>{const out=[];for(let index=0;index<list.length;index+=size)out.push(list.slice(index,index+size));return out;};
+const jsonList=list=>JSON.stringify(list);
+const IN_LIST='(SELECT value FROM json_each(?))';
 // The neighborhood of a set of incoming records: the CLOSURE of their evidence under the resolver's competing-edge contract. Start from the keys the incoming records carry; every existing record holding any known key (trusted or not, claimed or not; native
-// records by id) puts its holder in; ALL records and evidence rows of those holders are read; every key those rows carry is a known key in turn (it can compete with a third holder) and is looked up the same way, until no new key or holder appears. A closure that does not
-// fit the bounds is NOT judged ({bounded:true}). The read is one consistent snapshot by proof: the holder revisions are read before AND after the evidence and must be equal (a shadow write to a holder bumps it), and the key-lookup row counts and native-record count are
+// records by id) puts its holder in; ALL records and evidence rows of those holders are read; every key those rows carry is a known key in turn (it can compete with a third holder) and is looked up the same way, until no new key or holder appears. The read is one consistent snapshot by proof: the holder revisions are read before AND after the evidence and must be equal (a shadow write to a holder bumps it), and the key-lookup row counts and native-record count are
 // returned for the batch fence, so a competing write to a holder, to a key outside the read holders or to a native record fails the batch.
-const NEIGHBOR_KEYS_MAX=200,NEIGHBOR_ROUNDS_MAX=6,NEIGHBOR_SNAPSHOT_TRIES=3;
+const NEIGHBOR_SNAPSHOT_TRIES=3;
 const keyId=([scheme,value])=>scheme+'\u0000'+value;
 async function readHolderRevisions(db,holders){
  const revisions=new Map(holders.map(id=>[id,0]));
- if(holders.length)for(const row of await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN ("+marks(holders)+')',holders))revisions.set(row.id,Number(row.revision));
+ if(holders.length)for(const row of await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN "+IN_LIST,[jsonList(holders)]))revisions.set(row.id,Number(row.revision));
  return revisions;
 }
 async function readNeighborhoodOnce(db,start){
@@ -129,29 +124,24 @@ async function readNeighborhoodOnce(db,start){
  const keyChunks=[]; // {keys,count}: the exact lookups, asserted again in the batch
  const found=new Map(); // record id -> holder
  let holders=[],records=[],rows=[],nativeIds=[],nativeCount=0,pre=new Map();
- for(let round=0;round<=NEIGHBOR_ROUNDS_MAX;round+=1){
+ for(;;){
   const todo=[...known.entries()].filter(([id])=>!looked.has(id)).map(([,key])=>key).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0);
   if(!todo.length)break;
-  if(round===NEIGHBOR_ROUNDS_MAX||known.size>NEIGHBOR_KEYS_MAX)return {bounded:true};
-  for(const part of chunked(todo,KEY_LOOKUP_CHUNK)){
-   const got=await many(db,'SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (VALUES '+part.map(()=>'(?,?)').join(',')+')',part.flat());
+  // One lookup per round over the keys not yet looked up (ADR 0249: no chunk or round ceiling of our own; the closure ends when no new key appears).
+  {
+   const got=await many(db,"SELECT record_id,person_id FROM person_record_external_id WHERE (scheme,value) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))",[jsonList(todo)]);
    for(const row of got)found.set(row.record_id,row.person_id);
-   keyChunks.push({keys:part,count:got.length});
-   for(const key of part)looked.add(keyId(key));
+   keyChunks.push({keys:todo,count:got.length});
+   for(const key of todo)looked.add(keyId(key));
   }
   const newNative=sortedUnique([...known.values()].flatMap(nativeRecordIdsOf)).filter(id=>!nativeIds.includes(id));
-  for(const part of chunked(newNative,90)){
-   for(const row of await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+marks(part)+')',part)){nativeCount+=1;found.set(row.record_id,row.person_id);}
-  }
+  if(newNative.length)for(const row of await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN '+IN_LIST,[jsonList(newNative)])){nativeCount+=1;found.set(row.record_id,row.person_id);}
   nativeIds=sortedUnique([...nativeIds,...newNative]);
   holders=sortedUnique([...found.values()].filter(Boolean));
-  if(holders.length>NEIGHBOR_HOLDERS_MAX)return {bounded:true};
   if(!holders.length)continue;
   pre=await readHolderRevisions(db,holders);
-  records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_RECORDS_MAX+1),holders);
-  if(records.length>NEIGHBOR_RECORDS_MAX)return {bounded:true};
-  rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN ('+marks(holders)+') LIMIT '+(NEIGHBOR_ROWS_MAX+1),holders);
-  if(rows.length>NEIGHBOR_ROWS_MAX)return {bounded:true};
+  records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN '+IN_LIST,[jsonList(holders)]);
+  rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN '+IN_LIST,[jsonList(holders)]);
   for(const row of rows){const key=[row.scheme,row.value];if(!known.has(keyId(key)))known.set(keyId(key),key);}
  }
  // consistent snapshot: the holders' revisions read just before the evidence of the last round must still hold after it
@@ -165,7 +155,8 @@ async function readNeighborhood(db,start){
   const nb=await readNeighborhoodOnce(db,start);
   if(!nb.stale)return nb;
  }
- return {bounded:true};
+ // ADR 0249: a snapshot that never settled is a TECHNICAL, retryable failure (the writer replans), never an identity verdict and never a silent self-admission of the record on a sample the decision did not stand on.
+ throw failed('film_person_precondition');
 }
 // The JOINT decision of the shared resolver for a set of incoming records over one neighborhood: one `canonicalPersons` run over all existing and all incoming records and all their evidence rows (no record is judged alone against the original state).
 // A record is admitted to a holder only when its human holds records of exactly ONE holder, contains every record of that holder, and the resolver leaves no competing edge: incompatible candidates stay singleton humans and join nothing.
@@ -199,16 +190,15 @@ export async function admitByResolver(db,items){
  for(const item of pending)for(const row of item.rows)keys.set(keyId([row.scheme,row.value]),[row.scheme,row.value]);
  const nb=await readNeighborhood(db,[...keys.values()]);
  const out=new Map();
- if(nb.bounded)return out;
  for(const [id,holder] of resolveJoint(pending,nb))out.set(id,{holder,fence:nb});
  return out;
 }
 // The facts the decision stood on, asserted in the batch: the revision of every holder read (any shadow write to a holder bumps it) and the count of evidence rows and native records of the keys read.
 export function admissionFenceStatements(sql,nb){
  const out=[];
- if(nb.holders.length)out.push(assertion(sql,"(SELECT COUNT(*) FROM (VALUES "+nb.holders.map(()=>'(?,?)').join(',')+") v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.column1),0)=v.column2)=?",[...nb.holders.flatMap(id=>[id,nb.revisions.get(id)]),nb.holders.length]));
+ if(nb.holders.length)out.push(assertion(sql,"(SELECT COUNT(*) FROM json_each(?) v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=json_extract(v.value,'$[0]')),0)=json_extract(v.value,'$[1]'))=?",[jsonList(nb.holders.map(id=>[id,nb.revisions.get(id)])),nb.holders.length]));
  // every lookup the closure made, asserted again with the row count it returned
- for(const chunk of nb.keyChunks)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record_external_id e WHERE EXISTS (SELECT 1 FROM (VALUES '+chunk.keys.map(()=>'(?,?)').join(',')+') k WHERE k.column1=e.scheme AND k.column2=e.value))=?',[...chunk.keys.flat(),chunk.count]));
+ for(const chunk of nb.keyChunks)out.push(assertion(sql,"(SELECT COUNT(*) FROM person_record_external_id e WHERE (e.scheme,e.value) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)))=?",[jsonList(chunk.keys),chunk.count]));
  if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(nb.nativeIds),nb.nativeCount]));
  return out;
 }

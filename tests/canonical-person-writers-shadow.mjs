@@ -516,4 +516,30 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(sizes[0], sizes[1], 'the statement count of the batch does not grow with the credit list (' + sizes.join(' vs ') + ')');
 }
 
+// ---- 7. ADR 0249: the evidence neighborhood is read complete; a snapshot that never settles is a technical failure, never a self-admission ----
+{
+  // A holder whose single record carries 700 evidence rows (beyond the former 600-row, 200-key and 6-round ceilings; the untrusted rows propose nothing but each key is looked up in the closure): a new record carrying the two bridge keys joins it,
+  // judged on the whole neighborhood, under 100 binds.
+  const file = world();
+  const H = 'person:actor/h0', at = '2026-12-01T10:00:00.000Z';
+  exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${H}','h0',1,'${at}');`
+    + `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${H}','${H}','letterboxd','${at}','${at}');`
+    + `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${H}','${H}','imdb_nm','nm0000777',1,0,'seed','credit','${at}',NULL),('${H}','${H}','wikidata','Q777',1,0,'seed','credit','${at}',NULL);`
+    + Array.from({length: 700}, (_, i) => `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${H}','${H}','imdb_nm','x${i}',0,0,'seed','credit','${at}',NULL);`).join(''));
+  const NEW = 'person:tmdb_actor/4242';
+  await writePerson(file, NEW, {externalIds: [nativeKey(NEW), {scheme: 'imdb_nm', value: 'nm0000777', trusted: true}, {scheme: 'wikidata', value: 'Q777', trusted: true}]}, envOf(file, {maxBinds: 100}));
+  assert.equal(one(file, `SELECT person_id FROM person_record WHERE record_id='${NEW}'`), H, 'a 700-row neighborhood is judged whole and the record joins its human (no truncated-sample self-admission)');
+}
+{
+  // A snapshot that is not stable on every attempt is a retryable technical failure of the write, not a self-admission of the record.
+  const file = world();
+  const A = 'person:actor/stable', B = 'person:tmdb_actor/5151', at = '2026-12-01T10:00:00.000Z';
+  await writePerson(file, A, {externalIds: [nativeKey(A), {scheme: 'imdb_nm', value: 'nm0000515', trusted: true}]});
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${A}' AND scheme='imdb_nm' AND value='nm0000515'`), 1, 'the holder carries the shared key');
+  // every read of the holder revisions finds the holder moved by a competing write: the snapshot never settles
+  const racing = envOf(file, {onQuery: async text => { if (/SELECT id,revision FROM canonical_revision WHERE kind='person'/.test(text)) exec(file, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${A}',1,'${at}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`); }});
+  assert.equal(await code(writePerson(file, B, {externalIds: [nativeKey(B), {scheme: 'imdb_nm', value: 'nm0000515', trusted: true}]}, racing)), 'film_person_precondition', 'an unsettled snapshot refuses the write retryably');
+  assert.equal(one(file, `SELECT COUNT(*) FROM person_record WHERE record_id='${B}'`), 0, 'nothing was admitted');
+}
+
 console.log('canonical person writers shadow (AIR-755): identity first, same-batch shadow, legacy compatibility, fail-closed gates, credits and merge: ok');

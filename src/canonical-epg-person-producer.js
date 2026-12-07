@@ -143,13 +143,13 @@ export function planEpgPersonUnitsWithRefusals({runId,at,persons=[],credits=[],p
   keepPersons.push(item);
  }
  // ADR 0130: a `person_mutation` row of the same Person is a different KIND (different key), so its id may repeat in `persons`; a repeat within `personRows` refuses the plan. A malformed row (`film_person_invalid`) or an oversized one
- // (`film_person_bounded`, more than PERSON_ITEMS_PER_UNIT_MAX external ids plus aliases) is a per-unit refusal.
+ // (a malformed row, `film_person_invalid`, is a per-unit refusal; there is no item-count ceiling, ADR 0249).
  for(const item of personRows){
   if(plain(item)&&typeof item.id==='string'&&item.id.startsWith('person:')){
    if(seenRows.has(item.id))throw failed('film_person_invalid');
    seenRows.add(item.id);
    let code=null;
-   try{personMutationContent(rowInput(item,at));}catch(error){if(error?.code!=='film_person_invalid'&&error?.code!=='film_person_bounded')throw error;code=error.code;}
+   try{personMutationContent(rowInput(item,at));}catch(error){if(error?.code!=='film_person_invalid')throw error;code=error.code;}
    if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});continue;}
   }
   keepRows.push(item);

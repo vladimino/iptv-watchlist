@@ -21,7 +21,7 @@ const R=await load('canonical-producer-run.js');
 const {planEpgPersonUnitsWithRefusals}=P;
 const {unitDigest}=await load('canonical-person-adapters.js');
 const {planEpgPersonUnits,applyEpgPersonUnits,reconcileEpgRun,epgPersonReplan}=P;
-const {applyPersonMutation,personMutationDigest,personMutationContent,personMutationOperation,planPersonMutation,PERSON_MUTATION_OPERATION,PERSON_ITEMS_PER_UNIT_MAX}=M;
+const {applyPersonMutation,personMutationDigest,personMutationContent,personMutationOperation,planPersonMutation,PERSON_MUTATION_OPERATION}=M;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-person-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -97,8 +97,8 @@ const OPEN={origin:'epg',event:'epg:run-1',now:()=>T};
  for(const over of bad)assert.throws(()=>personMutationContent({...unit(),...over}),code('film_person_invalid'),JSON.stringify(over));
  assert.throws(()=>personMutationContent(null),code('film_person_invalid'));
  const many=count=>Array.from({length:count},(_,i)=>({value:'a'+i}));
- assert.equal(personMutationContent(unit({},{externalIds:[],aliases:many(PERSON_ITEMS_PER_UNIT_MAX)})).aliases.length,PERSON_ITEMS_PER_UNIT_MAX);
- assert.throws(()=>personMutationContent(unit({},{externalIds:[],aliases:many(PERSON_ITEMS_PER_UNIT_MAX+1)})),code('film_person_bounded'));
+ assert.equal(personMutationContent(unit({},{externalIds:[],aliases:many(129)})).aliases.length,129,'a long alias list is accepted whole (ADR 0249: no count ceiling of our own)');
+ assert.throws(()=>personMutationContent(unit({},{externalIds:[],aliases:[{value:'a'},{value:'a'}]})),code('film_person_invalid'),'a duplicated alias is the per-unit refusal');
  assert.equal(personMutationContent(unit({},{externalIds:undefined,aliases:undefined})).externalIds.length,0);
 }
 
@@ -221,9 +221,14 @@ for(const stage of ['legacy','r2','prepared']){
  const mine={id:PID(1),expectedRevision:revision(file,'person',PID(1)),at:T,presence:'existing',person:{roleId:'director/1',contractVersion:1,externalIds:[{scheme:'tmdb',value:'11',trusted:true}]}};
  await assert.rejects(()=>mutatePerson(env,{...mine,uniqueTrusted:true}),code('film_person_precondition'));
  await assert.rejects(()=>mutatePerson(env,{...mine,uniqueTrusted:1}),code('film_person_invalid'));
- await assert.rejects(()=>mutatePerson(env,{...mine,uniqueTrusted:true,person:{...mine.person,externalIds:Array.from({length:41},(_,i)=>({scheme:'x',value:String(i),trusted:true}))}}),code('film_person_bounded'));
+ // ADR 0249: a long trusted list is one bound JSON list (no count ceiling of our own); a clash on any of its ids still refuses the batch, and a list without a clash is written.
+ const longIds=Array.from({length:129},(_,i)=>({scheme:'x',value:String(i),trusted:true}));
+ const withClash=[...longIds,{scheme:'tmdb',value:'11',trusted:true}];
+ await assert.rejects(()=>mutatePerson(env,{...mine,uniqueTrusted:true,person:{...mine.person,externalIds:withClash}}),code('film_person_precondition'),'a clash among 130 ids refuses the batch');
+ const beforeLong=revision(file,'person',PID(1));
+ assert.equal((await mutatePerson(env,{...mine,expectedRevision:beforeLong,uniqueTrusted:true,person:{...mine.person,externalIds:longIds}})).revision,beforeLong+1,'129 trusted ids without a clash are written');
  const before=revision(file,'person',PID(1));
- assert.equal((await mutatePerson(env,{...mine,uniqueTrusted:true,person:{...mine.person,externalIds:[{scheme:'tmdb',value:'77',trusted:true},{scheme:'x',value:'1'}]}})).revision,before+1,'no clash: written');
+ assert.equal((await mutatePerson(env,{...mine,expectedRevision:before,uniqueTrusted:true,person:{...mine.person,externalIds:[{scheme:'tmdb',value:'77',trusted:true},{scheme:'x',value:'1'}]}})).revision,before+1,'no clash: written');
 }
 {
  const file=database('open');seedPersons(file,[1,2]);
@@ -422,14 +427,14 @@ for(const stage of ['legacy','r2','prepared']){
  const credits=[{filmId:FID(1),credits:[{personId:PID(1),role:'director'}]}];
  const W=input=>planEpgPersonUnitsWithRefusals({runId:'run-1',at:T,...input});
  const many=count=>Array.from({length:count},(_,i)=>({value:'a'+i}));
- const plan=W({persons:[st(1),st(2)],credits,personRows:[row(2),row(1),row(3,{roleId:''}),row(4,{aliases:many(PERSON_ITEMS_PER_UNIT_MAX+1)}),row(5,{externalIds:[{scheme:'tmdb',value:''}]})]});
+ const plan=W({persons:[st(1),st(2)],credits,personRows:[row(2),row(1),row(3,{roleId:''}),row(4,{aliases:[{value:'a'},{value:'a'}]}),row(5,{externalIds:[{scheme:'tmdb',value:''}]})]});
  assert.deepEqual(plan.units.map(item=>item.kind+':'+item.id),['person_mutation:'+PID(1),'person_mutation:'+PID(2),'person_state:'+PID(1),'person_state:'+PID(2),'film_credits:'+FID(1)]);
- assert.deepEqual(plan.refused.map(item=>item.kind+':'+item.id+':'+item.code),['person_mutation:'+PID(3)+':film_person_invalid','person_mutation:'+PID(4)+':film_person_bounded','person_mutation:'+PID(5)+':film_person_invalid'],'the 40 bound is a per-unit refusal; the rest of the plan survives');
- assert.equal(plan.refused[1].source.aliases.length,PERSON_ITEMS_PER_UNIT_MAX+1,'the incoming row is carried whole');
+ assert.deepEqual(plan.refused.map(item=>item.kind+':'+item.id+':'+item.code),['person_mutation:'+PID(3)+':film_person_invalid','person_mutation:'+PID(4)+':film_person_invalid','person_mutation:'+PID(5)+':film_person_invalid'],'an invalid row is a per-unit refusal; the rest of the plan survives');
+ assert.equal(plan.refused[1].source.aliases.length,2,'the incoming row is carried whole');
  assert.equal(W({persons:[],credits:[],personRows:[row(1)]}).refused.length,0);
  assert.equal(W({persons:[st(1)],credits:[],personRows:[row(1)]}).units.length,2,'the same Person in persons and personRows is two kinds, not a duplicate');
  for(const bad of [{personRows:[row(1),row(1)]},{personRows:[row(1),row(1,{roleId:''})]},{personRows:[row(1,{roleId:''}),row(1)]},{personRows:'x'},{personRows:[{roleId:'a',contractVersion:1}]}])assert.throws(()=>W(bad),code('film_person_invalid'),JSON.stringify(bad));
- assert.throws(()=>planEpgPersonUnits({runId:'r',at:T,personRows:[row(1,{aliases:many(PERSON_ITEMS_PER_UNIT_MAX+1)})]}),code('film_person_bounded'),'the default planner still refuses the whole plan');
+ assert.throws(()=>planEpgPersonUnits({runId:'r',at:T,personRows:[row(1,{aliases:[{value:'a'},{value:'a'}]})]}),code('film_person_invalid'),'the default planner still refuses the whole plan');
  // cursor order: the keys sort person_mutation < person_state < film_credits, film_facts first; a cursor on a row unit resumes at the next unit
  const keys=plan.units.map(item=>({kind:item.kind,id:item.id}));
  assert.ok(R.KIND_RANK.film_facts<R.KIND_RANK.person_mutation&&R.KIND_RANK.person_mutation<R.KIND_RANK.person_state);
@@ -439,19 +444,19 @@ for(const stage of ['legacy','r2','prepared']){
  // entries and fingerprint: units (digested by the unit's own adapter) and refused entries in one ordered plan
  const digests=async()=>Promise.all(plan.units.map(async item=>({kind:item.kind,id:item.id,unitDigest:item.kind==='person_mutation'?await personMutationDigest(item.input):await unitDigest(item.kind,item.input)})));
  const entries=await R.buildPlanEntries({units:await digests(),refused:plan.refused});
- assert.deepEqual(entries.map(item=>item.kind+':'+item.id+(item.refusal?':'+item.refusal:'')),['person_mutation:'+PID(1),'person_mutation:'+PID(2),'person_mutation:'+PID(3)+':film_person_invalid','person_mutation:'+PID(4)+':film_person_bounded','person_mutation:'+PID(5)+':film_person_invalid','person_state:'+PID(1),'person_state:'+PID(2),'film_credits:'+FID(1)]);
+ assert.deepEqual(entries.map(item=>item.kind+':'+item.id+(item.refusal?':'+item.refusal:'')),['person_mutation:'+PID(1),'person_mutation:'+PID(2),'person_mutation:'+PID(3)+':film_person_invalid','person_mutation:'+PID(4)+':film_person_invalid','person_mutation:'+PID(5)+':film_person_invalid','person_state:'+PID(1),'person_state:'+PID(2),'film_credits:'+FID(1)]);
  const fp=await R.planFingerprint({origin:'epg',event:plan.event,units:entries});
  assert.equal(fp,await R.planFingerprint({origin:'epg',event:plan.event,units:await R.buildPlanEntries({units:(await digests()).reverse(),refused:[...plan.refused].reverse()})}),'input order does not move the fingerprint');
- const moved=W({persons:[st(1),st(2)],credits,personRows:[row(2),row(1,{aliases:[{value:'Other'}]}),row(3,{roleId:''}),row(4,{aliases:many(PERSON_ITEMS_PER_UNIT_MAX+1)}),row(5,{externalIds:[{scheme:'tmdb',value:''}]})]});
+ const moved=W({persons:[st(1),st(2)],credits,personRows:[row(2),row(1,{aliases:[{value:'Other'}]}),row(3,{roleId:''}),row(4,{aliases:[{value:'a'},{value:'a'}]}),row(5,{externalIds:[{scheme:'tmdb',value:''}]})]});
  const movedFp=await R.planFingerprint({origin:'epg',event:moved.event,units:await R.buildPlanEntries({units:await Promise.all(moved.units.map(async item=>({kind:item.kind,id:item.id,unitDigest:item.kind==='person_mutation'?await personMutationDigest(item.input):await unitDigest(item.kind,item.input)}))),refused:moved.refused})});
  assert.notEqual(movedFp,fp,'a changed Person row moves the fingerprint');
  const without=await R.planFingerprint({origin:'epg',event:plan.event,units:entries.filter(item=>item.kind!=='person_mutation'||item.refusal)});
  assert.notEqual(without,fp,'an added row unit moves it');
  await assert.rejects(()=>R.buildPlanEntries({units:[{kind:'person_mutation',id:PID(1),unitDigest:'a'.repeat(64)}],refused:[{kind:'person_mutation',id:PID(1),code:'film_person_invalid',source:null}]}),code('film_person_invalid'),'a key in both lists refuses the plan');
  // every code the unit can raise has a class (the S4-1 scan reads this module too)
- const classes=Object.fromEntries(['film_person_invalid','film_person_bounded','film_person_reference','identity_collision','person_role_collision','film_person_precondition','film_person_revision_conflict','film_person_unavailable','film_person_held','producer_replan_unavailable'].map(item=>[item,R.classOfCode(item)]));
+ const classes=Object.fromEntries(['film_person_invalid','film_person_invalid','film_person_reference','identity_collision','person_role_collision','film_person_precondition','film_person_revision_conflict','film_person_unavailable','film_person_held','producer_replan_unavailable'].map(item=>[item,R.classOfCode(item)]));
  assert.equal(Object.values(classes).includes(R.CLASS.UNCLASSIFIED),false,JSON.stringify(classes));
- assert.deepEqual([classes.film_person_invalid,classes.film_person_bounded],[R.CLASS.PERMANENT,R.CLASS.PERMANENT]);
+ assert.deepEqual([classes.film_person_invalid,classes.film_person_invalid],[R.CLASS.PERMANENT,R.CLASS.PERMANENT]);
  assert.deepEqual([classes.identity_collision,classes.person_role_collision,classes.film_person_precondition],[R.CLASS.UNIT,R.CLASS.UNIT,R.CLASS.UNIT]);
 }
 
