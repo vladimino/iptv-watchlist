@@ -474,6 +474,8 @@ async function ownerCommand(env, input, match) {
   if (input.source !== undefined || input.observedAt !== undefined || input.provenance !== undefined || input.expectedRevisions !== undefined || input.expectedRevision !== undefined || input.splitId !== undefined || input.personId !== undefined) throw failed('film_person_invalid');
   const snapshot = await readOwnerPersonSnapshot(env);
   const d = ownerDecision(snapshot, input.ownerDecision, match);
+  // A receipt adapter may assert the EXACT decision it planned (an equality check only, never authorization): a decision replaced between its plan and this read is another decision, so nothing is written and the receipt is not applied for it.
+  if (input.expectedOwnerDecision !== undefined && stableJson(input.expectedOwnerDecision) !== stableJson(d)) throw failed('film_person_precondition');
   return {obtained: 'owner', source: 'owner', observedAt: d.at, provenance: {ownerDecision: d.id}, decision: d, pins: assertion => ownerSnapshotStatements(snapshot, assertion)};
 }
 
