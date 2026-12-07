@@ -293,3 +293,4 @@ flowchart LR
     class facts,hist,viewings,reads target
 ```
 
+**Delivered dormant (AIR-836, node I1, no schema applied):** the staged, unnumbered `migrations/staged/personal-facts-relational.sql`, the writer and typed reader `src/personal-facts.js` and the audited merge and split `src/personal-reassignment.js` exist in the repository and are proven offline on the real migration chain. The Worker bundle does not import them, no producer or consumer uses them, no authority marker moves, and the actual storage above is unchanged. See [the D1 schema contract](../reference/data/d1-schema.md).
