@@ -50,6 +50,11 @@ const BLOCKING=new Set(['held','absent','unavailable','in_flight','applied_moved
 const ACCEPTED=new Set(['applied','noop']);
 const STATES=['eligible','recorded','in_flight','applied','applied_moved','applied_unproved','restored','restored_moved','restored_unproved','noop','held','absent','unavailable'];
 const bump=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
+// AIR-876 review: this one-off operation is approved for the version 1 projection repairs only. A version 2 intent (combined or
+// index-only, including a held projection with a stale index) is out of its scope: it is never derived, accepted or restored here,
+// so the cohort can neither broaden silently nor report applied/restored without the index proof. The generic reconciler replans it.
+export const REPAIR_V2_OUT_OF_SCOPE='localization_intent_v2_out_of_scope';
+const assertRepairIntent=intent=>{if(intent&&intent.version!==1)throw failed(REPAIR_V2_OUT_OF_SCOPE);return intent;};
 const inCohort=id=>typeof id==='string'&&REPAIR_COHORT.includes(id);
 const clockOf=now=>typeof now==='function'?now:()=>new Date().toISOString();
 // A receipt of an attempt that may still be in flight: nonterminal and not yet due. Such an attempt may still land, so it is NEVER a definite no effect.
@@ -192,10 +197,12 @@ const cheapKeyOf=pins=>canonicalJson({fm:'d1',fc:'open',fg:pins.filmPersonGenera
 // never re-derived), in_flight (a recorded intent whose receipt is nonterminal and not yet due: an attempt may still land), or a fresh derive at the plan time: eligible, noop, held, absent, unavailable.
 async function resolverOf(env,id,at){
  const {intent,plan}=await readReconcileIntent(env,id,{runId:REPAIR_RUN_ID,at});
+ assertRepairIntent(intent);
  return {intent,state:intent?'stale':plan.state==='held'?'held':plan.state==='absent'?'absent':'noop',reason:plan.reason||null};
 }
 async function inspectApplied(env,id,entry,planAt){
  const {intent}=entry;
+ if(intent.version!==1)return {id,state:'unavailable',code:REPAIR_V2_OUT_OF_SCOPE,intent,entry};
  try{
   const {recovery,resolver}=await proveAppliedLocalizationNow(env,{intent,at:planAt});
   const detail={receipt:recovery.state,revision:recovery.revision??null,rowIsPostImage:recovery.rowIsPostImage??null,resolver:resolver.state,resolverReason:resolver.reason};
@@ -206,6 +213,7 @@ async function inspectApplied(env,id,entry,planAt){
 }
 async function inspectRestored(env,id,entry){
  const {intent}=entry;
+ if(intent.version!==1)return {id,state:'unavailable',code:REPAIR_V2_OUT_OF_SCOPE,intent,entry};
  try{
   const proof=await recoverRestoreLocalization(env,{intent,runId:REPAIR_RESTORE_RUN_ID});
   const detail={receipt:proof.state,revision:proof.revision??null,rowIsPreImage:proof.rowIsPreImage??null};
@@ -216,6 +224,7 @@ async function inspectRestored(env,id,entry){
  }catch(error){return {id,state:'unavailable',code:error?.code||'unclassified',intent,entry};}
 }
 async function inspectOpen(env,id,entry,nowIso){
+ if(entry.intent.version!==1)return {id,state:'unavailable',code:REPAIR_V2_OUT_OF_SCOPE,intent:entry.intent,entry};
  try{
   const proof=await recoverLocalizationReconcile(env,{intent:entry.intent});
   if(inFlightOf(proof,nowIso))return {id,state:'in_flight',intent:entry.intent,entry,detail:{receipt:proof.receiptState,nextAttemptAt:proof.nextAttemptAt}};
@@ -280,6 +289,7 @@ const publicView=cohort=>({decision:cohort.decision,failure:cohort.failure||null
 // The restore proof of ONE recorded intent: the apply receipt and the Film now, the restore receipt by its OWN identity (one snapshot), and a digest of exactly that with the pins. A restore is approved against THIS
 // proof, never against the apply-time pins.
 async function restoreProof(env,intent,pins){
+ assertRepairIntent(intent);
  const {apply,restore}=await proveRecoveryNow(env,{intent,runId:REPAIR_RESTORE_RUN_ID});
  const eligible=apply.state==='applied'&&apply.revision===intent.postRevision&&apply.rowIsPostImage===true&&restore.state==='not_applied';
  const digest=await digestOf({requestId:intent.requestId,digest:intent.digest,postRevision:intent.postRevision,revision:apply.revision??null,rowIsPostImage:apply.rowIsPostImage??null,apply:apply.state,restore:restore.state,eligible,pins:approvedOf(pins)});
@@ -392,6 +402,7 @@ async function applyCohort(env,cohort,{now,clock,counter,limit}){
   if(!(await holds())){stopped='state_moved';counts.notAttempted++;note(found,'not_attempted',{reason:stopped});continue;}
   const spent=counter.n;
   try{
+   assertRepairIntent(found.intent);
    if(found.state==='recorded'){
     // A recorded intent is never re-derived: the recovery classification decides. Durable settlement of a recovered outcome happens only here, inside the approved write envelope.
     const recovery=await recoverLocalizationReconcile(env,{intent:found.intent});
