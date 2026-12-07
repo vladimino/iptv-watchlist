@@ -132,3 +132,34 @@ export function planFilmSearchReplace(rows) {
   }
   return plan;
 }
+
+// planFilmSearchReplaceMany(unitRows) -> [{sql, params}]   (AIR-808 S3.6)
+//   The same replacement for SEVERAL Films in one batch, with the rows of each unit unchanged: every Film's term and sort rows are deleted by one `film_id IN (...)` per hundred Films, then the sort rows
+//   (33 per statement) and the term rows (20 per statement, across Films) are inserted. The statements are fixed SQL with `?` placeholders under the same single provider limit, 100 bound parameters,
+//   and each is `checked` like the single-Film plan. Used by the owner write path, whose atomic batch also carries the owner rows, so the per-Film plan (at least 5 statements each) is not spent on
+//   every affected Film. A Film must appear once.
+export function planFilmSearchReplaceMany(unitRows) {
+  const ids = unitRows.map(unit => unit.filmId);
+  if (new Set(ids).size !== ids.length) throw new TypeError('film_search_index_duplicate_film');
+  const plan = [];
+  for (let start = 0; start < ids.length; start += D1_MAX_BOUND_PARAMETERS) {
+    const chunk = ids.slice(start, start + D1_MAX_BOUND_PARAMETERS);
+    plan.push(checked(`DELETE FROM film_search_term WHERE film_id IN (${chunk.map(() => '?').join(', ')})`, chunk));
+  }
+  for (let start = 0; start < ids.length; start += D1_MAX_BOUND_PARAMETERS) {
+    const chunk = ids.slice(start, start + D1_MAX_BOUND_PARAMETERS);
+    plan.push(checked(`DELETE FROM film_search_sort WHERE film_id IN (${chunk.map(() => '?').join(', ')})`, chunk));
+  }
+  const sortsPerStatement = Math.floor(D1_MAX_BOUND_PARAMETERS / 3);
+  for (let start = 0; start < unitRows.length; start += sortsPerStatement) {
+    const chunk = unitRows.slice(start, start + sortsPerStatement);
+    plan.push(checked('INSERT INTO film_search_sort (film_id, sort_key, unnamed) VALUES ' + chunk.map(() => '(?, ?, ?)').join(', '), chunk.flatMap(unit => [unit.filmId, unit.sort.sortKey, unit.sort.unnamed])));
+  }
+  const terms = unitRows.flatMap(unit => unit.terms);
+  const perStatement = Math.floor(D1_MAX_BOUND_PARAMETERS / TERM_COLUMNS);
+  for (let start = 0; start < terms.length; start += perStatement) {
+    const chunk = terms.slice(start, start + perStatement);
+    plan.push(checked('INSERT INTO film_search_term (kind, term, film_id, name_id, src_mask) VALUES ' + chunk.map(() => '(?, ?, ?, ?, ?)').join(', '), chunk.flatMap(row => [row.kind, row.term, row.filmId, row.nameId, row.srcMask])));
+  }
+  return plan;
+}
