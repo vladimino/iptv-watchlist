@@ -17,7 +17,7 @@ const MUTANTS=[
  ['time cap in total raised',"msTotal:60000","msTotal:600000"],
  ['delta size cap raised',"membersForDelta:20000","membersForDelta:200000"],
  ['unit cost of a no-op changed',"noop:Object.freeze({queries:13,batches:0,roundTrips:13})","noop:Object.freeze({queries:11,batches:0,roundTrips:11})"],
- ['unit cost of an applied unit changed',"applied:Object.freeze({queries:34,batches:2,roundTrips:36})","applied:Object.freeze({queries:34,batches:2,roundTrips:35})"],
+ ['unit cost of an applied unit changed',"applied:Object.freeze({queries:33,batches:2,roundTrips:35})","applied:Object.freeze({queries:33,batches:2,roundTrips:34})"],
  ['default safety factor changed',"export const SAFETY_DEFAULT=0.5;","export const SAFETY_DEFAULT=0.9;"],
  ['statements are not validated as read-only',"sql:assertReadOnly(sql),rowCap","sql:sql,rowCap"],
  ['the digest ignores the row caps',"STATEMENTS[id].sql,STATEMENTS[id].rowCap]","STATEMENTS[id].sql]"],

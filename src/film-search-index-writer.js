@@ -48,6 +48,18 @@ export async function filmSearchIndexSchemaState(db){
  return sameColumns(term,TERM_COLUMNS)&&sameColumns(sort,SORT_COLUMNS)?'present':'inconsistent';
 }
 
+// AIR-808 dark compatibility gate (ADR 0243). Migration 0060 must be applicable without switching the writers over to the index: while this gate is closed (the shipped state) every
+// writer keeps its exact legacy behavior whatever the schema looks like (tables absent, both present, or partial): no index planning, no owner-evidence read made only for the index,
+// no merged-name addition, no term or sort write or cleanup, and no refusal because of the index schema. The gate is a static constant, not a runtime flag, route, table or schedule;
+// there is no override in the deployed code. Exit (a later, separately reviewed change): the constant is removed only when every writer on the inventory
+// (tests/film-search-writer-inventory.mjs) is covered, independently of backfill and of reader activation (ADR 0243). The offline test mode below lets the executable tests of the
+// active path run; it is a slot nothing in the Worker sets, and the production bundle removes it at build time (closeFilmSearchGate in scripts/bundle-scope.mjs).
+export const FILM_SEARCH_INDEX_MAINTENANCE=false;
+const OFFLINE_TEST_SLOT=Symbol.for('iptv.film-search-index.offline-test-mode');
+export function filmSearchIndexMaintenanceActive(){
+ return FILM_SEARCH_INDEX_MAINTENANCE===true||globalThis[OFFLINE_TEST_SLOT]===true;
+}
+
 // True when the index exists, false only for a genuinely absent (pre-0060) schema. A partial or inconsistent schema FAILS CLOSED: a writer must not update the authority silently
 // without the index it believes it maintains.
 export async function filmSearchIndexPresent(db){
