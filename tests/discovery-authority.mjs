@@ -10,7 +10,7 @@ import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import {canonicalJson} from '../src/domain/discovery-observation-index.js';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -1075,3 +1075,64 @@ const servedKeys=publishedLedger.value.items.map(row=>row.key).sort();
 await assert.rejects(()=>Authority.ingestLedger(publishedEnv,{programmeRunId:'run-stale',handoff:true,lease:{id:interrupted.lease_id,expiresAt:0},items:(async function*(){yield {...item,key:'stale-only'};})()}),error=>error.code==='discovery_fence');
 assert.deepEqual((await Authority.routeRead(publishedEnv,'epg/discovery-latest.json')).value.items.map(row=>row.key).sort(),servedKeys);
 assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation WHERE observation_key='stale-only'"),0);
+
+// AIR-849 (ADR 0248 decision 6, review P1.4): the actual owner route. The D1 identity-correct execute runs its fenced
+// batch and then, only behind AVAILABILITY_SOURCE_REFS + the staged columns, the named correction pinned to the run/
+// generation read before that batch; with the setting off the same execute is byte-identical legacy (no correction field
+// beyond null, no show row touched). Fresh full-chain DB so the harness's schema-11 database above stays untouched.
+{
+ const corrDb=migrated(fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.slice(0,-4)));
+ const corrSql=text=>{const result=sqliteSync(['-bail',corrDb.file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
+ corrSql(fs.readFileSync('migrations/staged/availability-source-refs.sql','utf8'));
+ corrSql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+RUN+"',generation=5,finalized_run_id='"+RUN+"',madrid_run_key='"+new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid'}).format(new Date())+"';UPDATE discovery_authority SET programme_run_id='"+RUN+"',published_programme_run_id='"+RUN+"';");
+ corrSql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:old99',1,'2026-12-06T10:00:00.000Z'),('film:new41',1,'2026-12-06T10:00:00.000Z');");
+ corrSql("INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:old99',1,'2026-12-06T10:00:00.000Z'),('film','film:new41',1,'2026-12-06T10:00:00.000Z');");
+ corrSql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:old99','tmdb','99',1,0),('film:new41','tmdb','41',1,0);");
+ const corrShow=(channelId,start,sourceTmdb)=>corrSql("INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_tmdb,canonical_film_id) VALUES ('"+RUN+"','tmdb_99','"+channelId+"',"+start+","+(start+3600000)+",'Первый','T','discovery',NULL,'"+sourceTmdb+"','film:old99');");
+ corrShow('c1',httpNow-7200000,'41');
+ corrShow('c2',httpNow-3600000,'99');
+ corrShow('c3',httpNow-1800000,'41');
+ const corrCanon=()=>corrDb.db.sql("SELECT channel_id,canonical_film_id FROM published_epg_show WHERE programme_run_id='"+RUN+"' ORDER BY channel_id").map(row=>row.canonical_film_id);
+ const corrClasses=file=>[...fs.readFileSync(file,'utf8').matchAll(/^export\s+class\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+ vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),httpContext);
+ vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync'),httpContext);
+ vm.runInContext(scoped('src/identity-evidence-vocabulary.js','IdentityEvidenceVocabulary'),httpContext);
+ vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;'),httpContext);
+ vm.runInContext(scopedImports('src/film-aggregate-resolver.js','FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:corrClasses('src/film-aggregate-resolver.js')}),httpContext);
+ vm.runInContext(scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;'),httpContext);
+ open(corrDb.db);
+ const corrEnv={DB:corrDb.db,BUCKET:httpBucket,discoveryLease:null};
+ const corrLease=await Authority.acquireLease(corrEnv,{programmeRunId:null});
+ corrEnv.discoveryLease=corrLease.lease;
+ const corrItem={key:'коррекция берега|2003',title:'Коррекция берега',normalizedTitle:'коррекция берега',year:1999,durations:[100],shows:[httpShow(httpNow+3*3600000)],seenInLatestSnapshot:true,lastSeenAt:httpNow-3600000,lastAiring:httpNow+3*3600000};
+ const corrOffItem={key:'тихая коррекция|2004',title:'Тихая коррекция',normalizedTitle:'тихая коррекция',year:1999,durations:[100],shows:[httpShow(httpNow+3*3600000)],seenInLatestSnapshot:true,lastSeenAt:httpNow-3600000,lastAiring:httpNow+3*3600000};
+ await Authority.replaceLedger(corrEnv,{programmeRunId:RUN,items:[corrItem,corrOffItem]});
+ const corrDecision=item=>({status:'needs_verification',tmdbId:'99',filmId:'tmdb_99',attempts:1,evidenceKey:Authority.evidenceKey(item),terminalReason:null,retryAt:null,scoring:{acceptedTmdbId:'41'}});
+ await Authority.routeWrite(corrEnv,'epg/discovery-resolution.json',{[corrItem.key]:corrDecision(corrItem),[corrOffItem.key]:corrDecision(corrOffItem)});
+ await Authority.replaceCatalog(corrEnv,{tmdb_41:{id:'tmdb_41',tmdbId:'41',canonicalIdentity:'tmdb:41',title:'Коррекция берега',year:1999}});
+ await Authority.writeContinuation(corrEnv,{stage:'paused',reason:null,remainingChunks:6,programmeRunId:RUN,at:new Date().toISOString()},null);
+ await Authority.routeWrite(corrEnv,'epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:RUN,retryAt:null,at:new Date().toISOString()});
+ await Authority.releaseLease(corrEnv,corrLease.lease);
+ corrEnv.discoveryLease=null;
+ await httpBucket.put('epg/published-generation.json',JSON.stringify({phase:'published',programmeRunId:RUN}));
+ const corrCall=async(path,init,env)=>{const response=await httpContext.worker.fetch(new Request(origin+path,init),env,{waitUntil(){}});return {status:response.status,body:await response.json()};}
+ const corrOn={...routeEnv,DB:corrDb.db,AVAILABILITY_SOURCE_REFS:'on'};
+ const corrOff={...routeEnv,DB:corrDb.db};
+ const corrRun=async(item,env,idempotencyKey)=>{
+  const view=await corrCall('/api/admin/discovery-recovery?key='+encodeURIComponent(item.key),undefined,env);
+  assert.equal(view.status,200,JSON.stringify(view.body));
+  const confirmed=await corrCall('/api/admin/discovery-recovery/identity-confirm',{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify({key:item.key,pin:view.body.pin,idempotencyKey,accepted:true,effect:'assign',tmdbId:'41',basis:'это тот фильм'})},env);
+  assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+  return corrCall('/api/admin/discovery-recovery/identity-correct',{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify({confirmation:confirmed.body.confirmation})},env);
+ };
+ const offExecuted=await corrRun(corrOffItem,corrOff,'availability-corr-off-01');
+ assert.equal(offExecuted.status,200,JSON.stringify(offExecuted.body));
+ assert.equal(offExecuted.body.receipt?.state,'applied');
+ assert.equal(offExecuted.body.availabilityCorrection,null,'with the setting off the route reports no correction');
+ assert.deepEqual(corrCanon(),['film:old99','film:old99','film:old99'],'with the setting off no show row is touched');
+ const onExecuted=await corrRun(corrItem,corrOn,'availability-corr-on-0001');
+ assert.equal(onExecuted.status,200,JSON.stringify(onExecuted.body));
+ assert.equal(onExecuted.body.receipt?.state,'applied','the durable identity receipt stands');
+ assert.deepEqual([onExecuted.body.availabilityCorrection?.moved,onExecuted.body.availabilityCorrection?.survivor],[2,'film:new41'],'the named correction moves the pinned run rows whose references are the corrected Film\'s');
+ assert.deepEqual(corrCanon(),['film:new41','film:old99','film:new41'],'only the fully-authorized rows moved; coordinates and the old-reference row are preserved');
+}

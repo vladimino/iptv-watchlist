@@ -159,6 +159,36 @@ const kinds = (report, klass) => report.findings.filter(finding => !klass || fin
     assert.equal(r.passed, false);
     assert.ok(kinds(r, 'incomplete').includes('reader_filmography_incomplete'), JSON.stringify(r.findings));
   }
+  // omitted required evidence is incomplete, never a silent pass: no filmography array, no completion flag, one digest, one fact side
+  {
+    const world = base(); delete world.reader.persons[0].filmography;
+    world.snapshot = await snapOf(world); const r = await P.compareParity(world);
+    assert.equal(r.ok, true, JSON.stringify(r.findings));
+    assert.equal(r.passed, false);
+    assert.ok(kinds(r, 'incomplete').includes('reader_filmography_not_supplied'), JSON.stringify(r.findings));
+  }
+  {
+    const world = base(); delete world.reader.persons[0].filmographyComplete;
+    world.snapshot = await snapOf(world); const r = await P.compareParity(world);
+    assert.equal(r.ok, true, JSON.stringify(r.findings));
+    assert.equal(r.passed, false);
+    assert.ok(kinds(r, 'incomplete').includes('reader_filmography_incomplete'), JSON.stringify(r.findings));
+  }
+  {
+    const world = base(); world.snapshot = await snapOf(world); delete world.snapshot.membershipDigest;
+    const r = await P.compareParity(world);
+    assert.equal(r.ok, true, JSON.stringify(r.findings));
+    assert.equal(r.passed, false);
+    assert.ok(kinds(r, 'incomplete').includes('snapshot_digests_incomplete'), JSON.stringify(r.findings));
+    assert.equal(r.snapshot.match, null);
+  }
+  {
+    const world = base(); world.facts = {after: world.facts.after};
+    world.snapshot = await snapOf(world); const r = await P.compareParity(world);
+    assert.equal(r.ok, true, JSON.stringify(r.findings));
+    assert.equal(r.passed, false);
+    assert.ok(kinds(r, 'incomplete').includes('facts_incomplete'), JSON.stringify(r.findings));
+  }
   // a diagnostic partial call (no legacy population, no reader, no snapshot digests) can be ok but never passed
   {
     const world = base(); delete world.legacyInput; delete world.reader;

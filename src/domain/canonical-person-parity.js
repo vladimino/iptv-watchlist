@@ -265,10 +265,14 @@ export async function compareParity({input = {}, membership = null, storedClaims
       }
     } else if (partial.aliases) {
       add('reader_aliases_partial', 'incomplete', {personId});
+    } else if (!Array.isArray(snapshot.aliases)) {
+      add('reader_aliases_not_supplied', 'incomplete', {personId});
     }
-    if (Array.isArray(snapshot.filmography)) {
-      if (snapshot.filmographyComplete === false) add('reader_filmography_incomplete', 'incomplete', {personId});
-      else {
+    if (!Array.isArray(snapshot.filmography)) {
+      add('reader_filmography_not_supplied', 'incomplete', {personId});
+    } else if (snapshot.filmographyComplete !== true) {
+      add('reader_filmography_incomplete', 'incomplete', {personId});
+    } else {
         const expected = expectedFilmography(shadowCredits, membership, personId);
         const expectedByFilm = new Map(expected.map(item => [item.filmId, item.roles]));
         const servedByFilm = new Map();
@@ -280,7 +284,6 @@ export async function compareParity({input = {}, membership = null, storedClaims
           if (!expectedRoles) add('filmography_extra_film', 'regression', {personId, filmId: item.filmId});
           else if (JSON.stringify([...records(item.roles)].sort()) !== JSON.stringify([...expectedRoles].sort())) add('filmography_roles_mismatch', 'regression', {personId, filmId: item.filmId, expectedRoles, readerRoles: records(item.roles)});
         }
-      }
     }
     for (const error of records(snapshot.filmographyErrors)) {
       add('filmography_noncanonical_film', 'regression', {personId, filmId: error.filmId ?? null, redirectedTo: error.redirectedTo ?? null, code: error.code ?? 'person_filmography_noncanonical'});
@@ -289,7 +292,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
   if (reader) for (const personId of cohortPersons) if (!servedPersons.has(personId)) add('reader_coverage_missing', 'incomplete', {personId});
   const readerComplete = Boolean(reader)
     && cohortPersons.every(personId => servedPersons.has(personId))
-    && readerPersons.every(item => item?.personId && !item.partial?.records && !item.partial?.formerIds && !item.partial?.aliases && !item.partial?.externalIds && item.filmographyComplete !== false);
+    && readerPersons.every(item => item?.personId && !item.partial?.records && !item.partial?.formerIds && !item.partial?.aliases && !item.partial?.externalIds && Array.isArray(item.aliases) && Array.isArray(item.filmography) && item.filmographyComplete === true);
   for (const probe of records(reader?.keys)) {
     if (!probe) continue;
     // The S7 answer nests the key (`key: {scheme, value}`); a flat {scheme, value} probe is accepted too.
@@ -317,8 +320,10 @@ export async function compareParity({input = {}, membership = null, storedClaims
   // would hide it). There is no global revision counter and none is invented here. ----
   const computedDigest = await snapshotDigest(input);
   const computedMembership = await membershipDigest(input, membership);
-  const snapshotMatch = snapshot ? snapshot.digest === computedDigest && (snapshot.membershipDigest === undefined || snapshot.membershipDigest === computedMembership) : null;
+  const digestsComplete = typeof snapshot?.digest === 'string' && typeof snapshot?.membershipDigest === 'string';
+  const snapshotMatch = snapshot && digestsComplete ? snapshot.digest === computedDigest && snapshot.membershipDigest === computedMembership : null;
   if (!snapshot) add('snapshot_not_supplied', 'incomplete', {});
+  else if (!digestsComplete) add('snapshot_digests_incomplete', 'incomplete', {});
   else if (!snapshotMatch) add('snapshot_mismatch', 'regression', {suppliedDigest: snapshot.digest ?? null, computedDigest, suppliedMembership: snapshot.membershipDigest ?? null, computedMembership});
   const baselineRevisions = baseline?.manifest?.revisions ?? baseline?.revisions ?? null;
   const manifest = baseline ? {
@@ -326,7 +331,9 @@ export async function compareParity({input = {}, membership = null, storedClaims
     baselineMembership: baseline.membership ?? null,
     movedPersons: baselineRevisions && revisions ? sorted([...new Set([...Object.keys(baselineRevisions), ...Object.keys(revisions)])].filter(id => baselineRevisions[id] !== revisions[id])) : null,
   } : null;
+  const factsComplete = Boolean(facts?.before && facts?.after);
   if (!facts) add('facts_not_supplied', 'incomplete', {});
+  else if (!factsComplete) add('facts_incomplete', 'incomplete', {});
 
   const ordered = findings.sort((a, b) => FINDING_CLASSES.indexOf(a.class) - FINDING_CLASSES.indexOf(b.class) || text(a.kind, b.kind) || text(JSON.stringify(a), JSON.stringify(b)));
   const ok = !ordered.some(finding => FAILING.has(finding.class));
@@ -334,7 +341,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
   return {
     version: PARITY_VERSION,
     ok,
-    passed: ok && validation.ok && validation.complete && Boolean(legacyInput) && snapshotMatch === true && Boolean(facts) && readerComplete,
+    passed: ok && validation.ok && validation.complete && Boolean(legacyInput) && snapshotMatch === true && factsComplete && readerComplete,
     complete: validation.complete,
     validation: {ok: validation.ok, checks: validation.checks.map(check => ({name: check.name, ok: check.ok})), failed: validation.checks.filter(check => !check.ok).map(check => check.name)},
     snapshot: {digest: computedDigest, membershipDigest: computedMembership, supplied: snapshot ? {digest: snapshot.digest ?? null, membershipDigest: snapshot.membershipDigest ?? null} : null, match: snapshotMatch, validationSnapshot: validation.snapshot},

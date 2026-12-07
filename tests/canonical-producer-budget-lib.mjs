@@ -106,7 +106,7 @@ export async function driveChain(world,{generation,limitCalls,maxInstances=400,p
    if(stopped.recovery_class==='transient'||stopped.recovery_class==='receipt'){
     // The receipts' own backoff runs on the real clock: elapse it, as the next hourly tick would find it.
     {const u=sqlite(world.file,"UPDATE canonical_write_receipt SET next_attempt_at='2020-01-01T00:00:00.000Z',attempts=attempts+(state='pending') WHERE state IN ('pending','failed','unknown') AND next_attempt_at IS NOT NULL");assert.equal(u.status,0,u.stderr);}
-    const t=Date.parse(stopped.next_attempt_at)+1000;
+    const t=stopped.next_attempt_at?Date.parse(stopped.next_attempt_at)+1000:Date.now()+3600000;
     const again=await Chain.recoverChain(env,{chain:stopped,generation,at:new Date(t).toISOString(),nowMs:t});
     assert.equal(again.state,'pending',JSON.stringify(again));
     epoch=(await Chain.readChain(env,programmeRunId)).owner_epoch;recovered++;

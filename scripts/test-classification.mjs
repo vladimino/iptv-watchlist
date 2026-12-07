@@ -416,6 +416,24 @@ export const FILES={
  "canonical-producer-telemetry.mjs": {
   "suite": "core"
  },
+ "canonical-producer-admission.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-fast-path.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-plan-discontinuity.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-handoff-scenarios.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-combined-tick.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-stage3-matrix.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
@@ -520,6 +538,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-o2-production.mjs": {
   "suite": "core"
  },
  "migration-0059-event-record.mjs": {
@@ -682,6 +703,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "availability-reader.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {

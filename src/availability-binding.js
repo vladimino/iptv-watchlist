@@ -13,6 +13,7 @@
 // Identity movement is not an error. The write carries the guard; when identity moved between the read and the write the guard is false, the row is written (or left) with NULL, nothing aborts, and the binder
 // attaches it later from a fresh read. A claim that moves A to B between the resolve and the write therefore never records a stale A.
 import {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql} from './film-aggregate-resolver.js';
+import {database,many,one} from './film-person-authority.js';
 
 // A provisional tuning default, not a product constraint and not a gate: the identity statements one attachment pass may spend. The resolver costs a fixed gate (3 statements) plus one statement per round
 // per capture group; a pass that exhausts the budget leaves the remaining references NULL (typed `budget_exceeded`), the publish or assignment is never blocked or weakened, and the binder attaches the rest
@@ -36,7 +37,9 @@ export function referenceId(kind,value){
 export const tupleKey=(lid,tmdb)=>JSON.stringify([lid??null,tmdb??null]);
 
 // Resolves the distinct reference tuples [{lid, tmdb}] (each has at least one non-null reference) and decides each. Returns {attached, unattached, statements, budgetExhausted}:
-// `attached` is [{lid, tmdb, survivor, captures:[JSON text of the guard payload, one or two]}], `unattached` is [{lid, tmdb, reason}]. Never throws: an unreadable resolver is every tuple `unavailable`.
+// `attached` is [{lid, tmdb, survivor, captures:[JSON text of the guard payload, one or two], authorizedLids, authorizedTmdb}] — the survivor's exact authorized
+// alias sets (after the resolver's per-scheme cap) intersected across the tuple's captures, so a consumer matches rows against the very sets the verdict returned —
+// `unattached` is [{lid, tmdb, reason}]. Never throws: an unreadable resolver is every tuple `unavailable`.
 export async function resolveAttachments(env,tuples,{budget=createStatementBudget(ATTACH_STATEMENT_BUDGET)}={}){
  const attached=[],unattached=[];
  const wanted=new Map();
@@ -67,17 +70,22 @@ export async function resolveAttachments(env,tuples,{budget=createStatementBudge
  for(const {lid,tmdb,ids} of list){
   const parts=[['lid',lid,ids.lid,'letterboxd_lid'],['tmdb',tmdb,ids.tmdb,'tmdb_movie']].filter(part=>part[2]);
   let survivor=null,reason=null;
-  const captures=[];
+  const captures=[],lidSets=[],tmdbSets=[];
   for(const [,value,id,alias] of parts){
    const result=wanted.get(id);
    if(!result||(result.verdict!=='found'&&result.verdict!=='redirected')){reason=result?.reason||result?.verdict||'unavailable';survivor=null;break;}
    if(!result.capture||!Array.isArray(result.authorized?.[alias])||!result.authorized[alias].includes(value)){reason=!result.capture?'capture_missing':'reference_not_authorized';survivor=null;break;}
    if(survivor!==null&&survivor!==result.filmId){reason='reference_disagreement';survivor=null;break;}
    survivor=result.filmId;
+   lidSets.push(new Set((result.authorized.letterboxd_lid||[]).map(String)));
+   tmdbSets.push(new Set((result.authorized.tmdb_movie||[]).map(String)));
    try{const payload=payloadOf(result.capture);if(!captures.includes(payload))captures.push(payload);}catch{reason='capture_invalid';survivor=null;break;}
   }
   if(survivor===null)unattached.push({lid,tmdb,reason:reason||'unavailable'});
-  else attached.push({lid,tmdb,survivor,captures});
+  else{
+   const intersect=sets=>sets.length?[...sets.reduce((all,set)=>new Set([...all].filter(value=>set.has(value))),sets[0])].sort():[];
+   attached.push({lid,tmdb,survivor,captures,authorizedLids:intersect(lidSets),authorizedTmdb:intersect(tmdbSets)});
+  }
  }
  return {attached,unattached,statements:budget.used,budgetExhausted:budget.available<=0};
 }
@@ -154,4 +162,66 @@ export function binderStatement(run,item,options){
  const params=item.tmdb!==null?[item.survivor,run,item.tmdb,item.lid,run,plan]:[item.survivor,run,item.lid,run,plan];
  const statement=[binderSql({lid:item.lid,tmdb:item.tmdb}),params];
  return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
+}
+
+// ---- AIR-849 / ADR 0248 decision 6 (E1c, review P1.4): the named correction statement ----
+// The ONE statement that moves an already-attached row from its old Film to the corrected survivor, called by the owner-gated identity correction route after its own
+// fenced batch (never a scanner): `SET canonical_film_id = <corrected> WHERE canonical_film_id = <old> AND programme_run_id = <pinned run> AND <captured-read-set guard>`.
+// The run AND generation are pinned by the caller from the evidence its fenced decision was addressed to (read before that batch) and re-required at commit inside
+// the statement: a generation that moved since the decision leaves every row untouched, and a newer run is never corrected under an older decision's authority.
+// A row moves only while EVERY typed reference it carries is in the survivor's exact authorized sets from the SAME capture
+// (`authorizedLids`/`authorizedTmdb` of the resolved attachment, after the resolver's per-scheme alias cap — so a ninth LID alias or a retired movie alias the
+// resolver removes from `authorized.tmdb_movie` never transfers, whatever its stored claim row says; there is no second authorization predicate here), and only
+// while the caller's already-held Discovery lease still stands at commit (lease id + expiry re-required inside the statement, so a slow invocation that lost
+// its lease after its fenced batch moves nothing). Slot coordinates are not in the SET list and are preserved; earlier generations are
+// not rewritten (the run pin); a repeated call matches no row (canonical_film_id is no longer the old Film), so it is idempotent.
+// Binds: corrected, pinnedRun, pinnedRun, pinnedGeneration, old, authorizedLidsJson, authorizedTmdbJson, leaseId, nowMs, plan.
+export const AVAILABILITY_CORRECTION_SQL='UPDATE published_epg_show SET canonical_film_id=? '
+ +'WHERE programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND programme_run_id=? AND generation=?) AND canonical_film_id=? '
+ +'AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL) '
+ +'AND (source_lid IS NULL OR source_lid IN (SELECT value FROM json_each(?))) '
+ +'AND (source_tmdb IS NULL OR source_tmdb IN (SELECT value FROM json_each(?))) '
+ +'AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) '
+ +'AND '+singlePlanValiditySql('?')+' RETURNING canonical_film_id';
+const validPin=pin=>pin&&typeof pin.programmeRunId==='string'&&pin.programmeRunId.length>0&&Number.isSafeInteger(pin.generation);
+const validLease=lease=>lease&&typeof lease.id==='string'&&lease.id.length>0;
+export function correctionStatement(oldFilmId,item,{pin,lease,nowMs=Date.now()}={}){
+ if(!validPin(pin)||!validLease(lease)||!Number.isSafeInteger(nowMs))return null;
+ const plan=singlePlan(item);
+ if(plan===null)return null;
+ const statement=[AVAILABILITY_CORRECTION_SQL,[item.survivor,pin.programmeRunId,pin.programmeRunId,pin.generation,oldFilmId,JSON.stringify(item.authorizedLids||[]),JSON.stringify(item.authorizedTmdb||[]),lease.id,nowMs,plan]];
+ return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
+}
+// The inert-schema probe (same text as the E1a predicate in published-epg.js / discovery-authority.js).
+export const AVAILABILITY_COLUMNS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+// Corrects the rows attached to `oldFilmId` whose typed references all resolve to one corrected survivor, pinned to the caller's `{programmeRunId, generation}`
+// from its fenced decision and to the caller's already-held Discovery `lease` ({id}), re-required at commit. `tuples` are the corrected Film's typed references
+// ([{lid, tmdb}]); they are resolved through the shared resolver with the same contract as attachment.
+// Returns {moved, survivor, reason?, skipped} and never throws: inert (setting off / columns absent), an invalid pin or lease and every refusal
+// are typed outcomes with moved=0, so a caller that already applied its own batch keeps its receipt.
+export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,lease,nowMs,budget}={}){
+ if(env?.AVAILABILITY_SOURCE_REFS!=='on')return {moved:0,survivor:null,reason:'inert_setting_off'};
+ if(typeof oldFilmId!=='string'||!/^film:[\x21-\x7e]{1,200}$/.test(oldFilmId))return {moved:0,survivor:null,reason:'invalid_old_film'};
+ if(!validPin(pin))return {moved:0,survivor:null,reason:'invalid_pin'};
+ if(!validLease(lease))return {moved:0,survivor:null,reason:'invalid_lease'};
+ const db=database(env);
+ if(!db)return {moved:0,survivor:null,reason:'canonical_read_unavailable'};
+ let probe;
+ try{probe=await one(db,AVAILABILITY_COLUMNS_PROBE_SQL);}
+ catch{return {moved:0,survivor:null,reason:'canonical_read_unavailable'};}
+ if(Number(probe?.n)!==2)return {moved:0,survivor:null,reason:'inert_schema_absent'};
+ const {attached,unattached}=await resolveAttachments(env,tuples,budget?{budget}: {});
+ if(!attached.length)return {moved:0,survivor:null,reason:unattached[0]?.reason||'unattached'};
+ const survivors=new Set(attached.map(item=>item.survivor));
+ if(survivors.size>1)return {moved:0,survivor:null,reason:'reference_disagreement'};
+ const survivor=attached[0].survivor;
+ if(survivor===oldFilmId)return {moved:0,survivor,reason:'already_current'};
+ let moved=0,skipped=0;
+ for(const item of attached){
+  const statement=correctionStatement(oldFilmId,item,{pin,lease,nowMs});
+  if(statement===null){skipped++;continue;}
+  try{moved+=(await many(db,statement[0],statement[1])).length;}
+  catch{return {moved,survivor,reason:'correction_failed',skipped};}
+ }
+ return {moved,survivor,skipped};
 }
