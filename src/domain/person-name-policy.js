@@ -76,7 +76,8 @@ export function candidateOfFact(fact) {
   }
   if (fact.origin === 'dimension' && fact.status !== 'provisional') return null;
   if (fact.source === 'dictionary') return fact.origin === 'dimension' ? {...base, source: 'bridge', kind: 'bridge'} : null;
-  if (fact.source === 'ai') return validatedAiProof(fact) ? {...base, source: 'ai', kind: 'ru_translation', validated: true} : null;
+  // An AI result is a Person-level fact over a SCOPE of member records (ADR 0236 decision 1). After a split a scope that spans Persons is the name of none of them: `scopeSpans` is set by the reader.
+  if (fact.source === 'ai') return fact.scopeSpans !== true && validatedAiProof(fact) ? {...base, source: 'ai', kind: 'ru_translation', validated: true} : null;
   if (fact.source === 'wikidata' || fact.source === 'tmdb') return verifiedExternalProof(fact) ? {...base, source: fact.source, kind: fact.provenance.kind} : null;
   return null;
 }

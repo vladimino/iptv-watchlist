@@ -97,14 +97,18 @@ export async function dueWork(env,{now,cohort,after=null,limit=50}){
 // the plan stale), the lease and control still hold and the Person is not retired. `outcomeStatement` is a builder: an atomic writer port includes this exact statement in the SAME batch as its effect.
 // outcome: {status, reason?, failureClass?, failureSignature?, retryAt?, recheckAt?, sourceVersion?, digest?, codeVersion?, gaps?}
 const PENDING_CAUSE="NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=? AND g.state='pending' AND g.acked_version<g.version)";
+// The canonical Person revision the unit read (a guard of its own, beside the parent epoch): a change of ONLY the canonical revision after the plan refuses the statement. Optional: absent, no clause.
+const PERSON_REVISION="COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0)=?";
+const revisionGuard=(personId,personRevision)=>personRevision===undefined?{sql:'',params:[]}:{sql:' AND '+PERSON_REVISION,params:[personId,personRevision]};
 const PARENT_EPOCH="COALESCE((SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=? AND p.part='person'),-1)=?";
-export function outcomeStatement({work,outcome,generation,leaseId,now}){
+export function outcomeStatement({work,outcome,generation,leaseId,now,personRevision}){
  instant(now);
+ const at_=revisionGuard(work.personId,personRevision);
  const control=controlGuard(generation),lease=leaseGuard(leaseId,now),live=PERSON_LIVE(work.personId);
  const failed_=outcome.status==='deferred_repair'||outcome.status==='needs_attention'||outcome.status==='due';
  const transport=outcome.failureClass==='transport';
- const sql=`UPDATE person_enrichment_state SET status=?,reason=?,failure_class=?,failure_signature=?,failures=?,transport_streak=?,retry_at=?,recheck_at=?,source_version=?,response_digest=?,code_version=?,gaps_json=?,revision=revision+1,updated_at=? WHERE person_id=? AND part=? AND source=? AND plan_epoch=? AND refresh_epoch=? AND revision=? AND ${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}`;
- const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+1:0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,work.personId,work.parentEpoch??-1,work.personId,...control.params,...lease.params,...live.params];
+ const sql=`UPDATE person_enrichment_state SET status=?,reason=?,failure_class=?,failure_signature=?,failures=?,transport_streak=?,retry_at=?,recheck_at=?,source_version=?,response_digest=?,code_version=?,gaps_json=?,revision=revision+1,updated_at=? WHERE person_id=? AND part=? AND source=? AND plan_epoch=? AND refresh_epoch=? AND revision=? AND ${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql}${at_.sql}`;
+ const params=[outcome.status,outcome.reason??null,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,failed_?work.failures+1:0,transport?work.failures+1:0,outcome.retryAt??null,outcome.recheckAt??null,outcome.sourceVersion??null,outcome.digest??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,work.personId,work.part,work.source,work.planEpoch,work.refreshEpoch,work.revision,work.personId,work.parentEpoch??-1,work.personId,...control.params,...lease.params,...live.params,...at_.params];
  return [sql,params];
 }
 export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
@@ -124,13 +128,14 @@ export async function readAiState(env,personId){
 export const answeredDigestOf=row=>row&&(row.status==='complete'||row.status==='complete_with_gaps')?row.sourceVersion:null;
 // One per-item conditional outcome (accepted / null / retry). `expectedRevision` is the AI row revision the caller read (null = the row must not exist yet): a late or replayed response of an older attempt no longer
 // matches and writes nothing. A terminal answer for the SAME input is never downgraded to a retry, whatever the revision.
-export function aiOutcomeStatement({personId,parentEpoch,planEpoch,outcome,generation,leaseId,now,cohort='history',expectedRevision}){
+export function aiOutcomeStatement({personId,parentEpoch,planEpoch,outcome,generation,leaseId,now,cohort='history',expectedRevision,personRevision}){
  instant(now);
+ const at_=revisionGuard(personId,personRevision);
  const control=controlGuard(generation),lease=leaseGuard(leaseId,now),live=PERSON_LIVE(personId);
  if(expectedRevision!==null&&!Number.isInteger(expectedRevision))throw failed('film_person_invalid');
  const row=expectedRevision===null?"NOT EXISTS (SELECT 1 FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai')":"EXISTS (SELECT 1 FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai' AND revision=?)";
- const guard=`${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql} AND ${row}`;
- const gp=[personId,parentEpoch??-1,personId,...control.params,...lease.params,...live.params,personId,...(expectedRevision===null?[]:[expectedRevision])];
+ const guard=`${PARENT_EPOCH} AND ${PENDING_CAUSE} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND ${live.sql} AND ${row}${at_.sql}`;
+ const gp=[personId,parentEpoch??-1,personId,...control.params,...lease.params,...live.params,personId,...(expectedRevision===null?[]:[expectedRevision]),...at_.params];
  const failed_=outcome.status==='due'||outcome.status==='deferred_repair';
  return [`INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,plan_epoch,failures,failure_class,failure_signature,retry_at,source_version,code_version,gaps_json,due_since,updated_at) SELECT ?,'name','ai',?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT (person_id,part,source) DO UPDATE SET status=excluded.status,reason=excluded.reason,plan_epoch=excluded.plan_epoch,failures=CASE WHEN excluded.status IN ('due','deferred_repair') THEN person_enrichment_state.failures+1 ELSE 0 END,failure_class=excluded.failure_class,failure_signature=excluded.failure_signature,retry_at=excluded.retry_at,source_version=excluded.source_version,code_version=excluded.code_version,gaps_json=excluded.gaps_json,revision=person_enrichment_state.revision+1,updated_at=excluded.updated_at WHERE person_enrichment_state.plan_epoch<=excluded.plan_epoch AND NOT (person_enrichment_state.status IN ('complete','complete_with_gaps') AND person_enrichment_state.source_version IS excluded.source_version AND excluded.status NOT IN ('complete','complete_with_gaps'))`,
   [personId,outcome.status,outcome.reason??null,cohort,planEpoch??0,failed_?1:0,failed_?outcome.failureClass??null:null,failed_?outcome.failureSignature??null:null,outcome.retryAt??null,outcome.sourceVersion??null,outcome.codeVersion??null,outcome.gaps?JSON.stringify(outcome.gaps):null,now,now,...gp]];
