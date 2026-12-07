@@ -13,6 +13,7 @@
 // Identity movement is not an error. The write carries the guard; when identity moved between the read and the write the guard is false, the row is written (or left) with NULL, nothing aborts, and the binder
 // attaches it later from a fresh read. A claim that moves A to B between the resolve and the write therefore never records a stale A.
 import {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql} from './film-aggregate-resolver.js';
+import {database,many,one} from './film-person-authority.js';
 
 // A provisional tuning default, not a product constraint and not a gate: the identity statements one attachment pass may spend. The resolver costs a fixed gate (3 statements) plus one statement per round
 // per capture group; a pass that exhausts the budget leaves the remaining references NULL (typed `budget_exceeded`), the publish or assignment is never blocked or weakened, and the binder attaches the rest
@@ -154,4 +155,54 @@ export function binderStatement(run,item,options){
  const params=item.tmdb!==null?[item.survivor,run,item.tmdb,item.lid,run,plan]:[item.survivor,run,item.lid,run,plan];
  const statement=[binderSql({lid:item.lid,tmdb:item.tmdb}),params];
  return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
+}
+
+// ---- AIR-849 / ADR 0248 decision 6 (E1c): the named correction statement ----
+// The ONE statement that moves an already-attached row from its old Film to the corrected survivor, called by the owner-gated identity correction route after its own
+// fenced batch (never a scanner): `SET canonical_film_id = <corrected> WHERE canonical_film_id = <old> AND programme_run_id = <current run> AND <captured-read-set guard>`.
+// The current run is read inside the statement (the published authority subselect), so a generation that moved leaves the row untouched. A row moves only while EVERY
+// typed reference it carries is an authorized (trusted, unconflicted) claim of the corrected survivor: a row whose other reference contradicts stays stale, and a
+// reference-less row never moves (nothing proves its ownership). Slot coordinates are not in the SET list and are preserved; earlier generations are not rewritten
+// (the run pin); a repeated call matches no row (canonical_film_id is no longer the old Film), so it is idempotent. Binds: corrected, old, corrected, corrected, plan.
+export const AVAILABILITY_CORRECTION_SQL='UPDATE published_epg_show SET canonical_film_id=? '
+ +'WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\') AND canonical_film_id=? '
+ +'AND (source_lid IS NOT NULL OR source_tmdb IS NOT NULL) '
+ +'AND (source_lid IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme=\'letterboxd\' AND e.value=published_epg_show.source_lid AND e.trusted=1 AND e.conflicting=0)) '
+ +'AND (source_tmdb IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme=\'tmdb\' AND e.value=published_epg_show.source_tmdb AND e.trusted=1 AND e.conflicting=0)) '
+ +'AND '+singlePlanValiditySql('?')+' RETURNING canonical_film_id';
+export function correctionStatement(oldFilmId,item,options){
+ const plan=singlePlan(item,options);
+ if(plan===null)return null;
+ const statement=[AVAILABILITY_CORRECTION_SQL,[item.survivor,oldFilmId,item.survivor,item.survivor,plan]];
+ return statementBytes(statement)<=ATTACH_STATEMENT_BYTES?statement:null;
+}
+// The inert-schema probe (same text as the E1a predicate in published-epg.js / discovery-authority.js).
+export const AVAILABILITY_COLUMNS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+// Corrects the rows attached to `oldFilmId` whose typed references all resolve to one corrected survivor. `tuples` are the corrected Film's typed references
+// ([{lid, tmdb}]); they are resolved through the shared resolver with the same contract as attachment. Returns {moved, survivor, reason?, skipped} and never
+// throws: inert (setting off / columns absent) and every refusal is a typed outcome with moved=0, so a caller that already applied its own batch keeps its receipt.
+// Binds: survivor, oldFilmId, survivor, survivor, plan (via correctionStatement).
+export async function correctAvailabilityBinding(env,{oldFilmId,tuples,budget}={}){
+ if(env?.AVAILABILITY_SOURCE_REFS!=='on')return {moved:0,survivor:null,reason:'inert_setting_off'};
+ if(typeof oldFilmId!=='string'||!/^film:[\x21-\x7e]{1,200}$/.test(oldFilmId))return {moved:0,survivor:null,reason:'invalid_old_film'};
+ const db=database(env);
+ if(!db)return {moved:0,survivor:null,reason:'canonical_read_unavailable'};
+ let probe;
+ try{probe=await one(db,AVAILABILITY_COLUMNS_PROBE_SQL);}
+ catch{return {moved:0,survivor:null,reason:'canonical_read_unavailable'};}
+ if(Number(probe?.n)!==2)return {moved:0,survivor:null,reason:'inert_schema_absent'};
+ const {attached,unattached}=await resolveAttachments(env,tuples,budget?{budget}: {});
+ if(!attached.length)return {moved:0,survivor:null,reason:unattached[0]?.reason||'unattached'};
+ const survivors=new Set(attached.map(item=>item.survivor));
+ if(survivors.size>1)return {moved:0,survivor:null,reason:'reference_disagreement'};
+ const survivor=attached[0].survivor;
+ if(survivor===oldFilmId)return {moved:0,survivor,reason:'already_current'};
+ let moved=0,skipped=0;
+ for(const item of attached){
+  const statement=correctionStatement(oldFilmId,item);
+  if(statement===null){skipped++;continue;}
+  try{moved+=(await many(db,statement[0],statement[1])).length;}
+  catch{return {moved,survivor,reason:'correction_failed',skipped};}
+ }
+ return {moved,survivor,skipped};
 }

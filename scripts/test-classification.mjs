@@ -675,6 +675,9 @@ export const FILES={
  "availability-binding-discovery.mjs": {
   "suite": "core"
  },
+ "availability-reader.mjs": {
+  "suite": "core"
+ },
  "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },

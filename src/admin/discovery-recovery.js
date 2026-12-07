@@ -741,7 +741,22 @@ async function diExecuteD1(request,env,url){
   const identityBasis=await adminDigest(DiscoveryIdentity.identityBasisText(observed.record));
   const next=DiscoveryIdentity.appliedIdentityDecision(observed.record.decision,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,programmeRunId:observed.index.programmeRunId,identityBasis});
   const result=await DiscoveryAuthority.ownerDecision(env,{idempotencyKey:submitted.idempotencyKey,key:intent.intent.observationKey,expectedHash:intent.intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.intent.command.effect,tmdbId:intent.intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next)}});
-  if(result.outcome==='written'||result.outcome==='replay')return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,observed.identity,command)});
+  if(result.outcome==='written'||result.outcome==='replay'){
+   // AIR-849 / ADR 0248 decision 6 (E1c): after this fenced batch, the named availability correction moves the current run's rows attached to the previously resolved
+   // Film onto the corrected survivor, only while every typed reference of a row is authorized for it and the captured read-set still guards (see
+   // src/availability-binding.js `correctAvailabilityBinding`). Inert unless AVAILABILITY_SOURCE_REFS is on and the staged columns exist; the decision receipt is
+   // already durable, so a correction refusal is reported beside it, never instead of it.
+   let availabilityCorrection=null;
+   if(result.outcome==='written'&&parsed.effect==='assign'&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'){
+    try{
+     const prevTmdb=DiscoveryIdentity.identityMovieId(observed.record.decision?.tmdbId);
+     let oldFilmId=null;
+     if(prevTmdb){const old=await AvailabilityBinding.resolveAttachments(env,[{lid:null,tmdb:prevTmdb}]);oldFilmId=old.attached[0]?.survivor??null;}
+     availabilityCorrection=oldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}]}):{moved:0,survivor:null,reason:'no_previous_film'};
+    }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
+   }
+   return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,observed.identity,command),availabilityCorrection});
+  }
   if(result.outcome==='unknown')return drRefused('in_progress',409,{state:'unknown'});
   if(result.outcome==='expired')return drRefused('confirmation_expired',409);
   return drRefused('record_changed',409);
