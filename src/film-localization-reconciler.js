@@ -21,11 +21,23 @@
 //   D1-authoritative, and only while the Film is at exactly postRevision with the row still equal to postImage; otherwise it refuses and writes nothing (`localization_restore_moved`).
 //   It is not a general mutation API: a fabricated or incomplete token is refused before any receipt is reserved. The alternative is a forward correction through this same reconciler.
 // Person localization is out of scope (unchanged). No table, index or column changes.
+// AIR-876 / ADR 0243 decision 3 (§8/§10, slice S3b): the index-only reconcile outcome and the full index parity report, on the SAME intent/receipt/checkpoint/recovery contracts.
+// While the search-index maintenance gate is closed (the shipped state) or the 0060 tables are absent this module is byte-for-byte the AIR-663 reconciler above: no index read, no
+// index statement, intents stay version 1. With the gate open and both tables present, the expected index unit of a Film (the shared planner of src/film-search-index-unit.js over the
+// authoritative title resolution, never the stored projection alone) is compared exactly (term rows and sort row, extra rows included) with the stored unit: a healthy projection with a
+// missing, stale or extra term/sort is planned and applied as its own fenced outcome, and a held projection (owner conflict, protected row, owner projection without input, unpreservable
+// legacy candidate) is repaired index-only where the authority resolution still determines the expected unit — the conflicting owner values are never indexed as a title and never elected.
+// `noop` then means projection AND index both match. Such intents are version 2 (the index pre/post-image joins the digest); version 1 intents keep their exact digest, request id and
+// paths, so AIR-663/AIR-664 artifacts stay resumable and restorable. `diagnoseFilmSearchParity` is the read-only, resumable, counted full-catalog comparison (`zeroDifferences` only on a
+// complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant: no route, cron, Workflow or MCP tool calls the new entries, and nothing here activates maintenance.
 import {assertWritable,database,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
+import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState} from './film-search-index-writer.js';
+import {planFilmSearchReplace} from './domain/film-search-index.js';
 
 export const RECONCILE_OPERATION='film_localization_reconcile';
 export const RECONCILE_ORIGIN='localization_reconciler';
@@ -68,6 +80,105 @@ function imageCondition(image){
 }
 const assertImage=(image,id)=>{const condition=imageCondition(image);return [fenced.assertSql(condition.sql),condition.params(id)];};
 
+// AIR-876 (S3b): the exact image of one Film's derived index unit, the form an intent binds and a readback proves: every term row
+// ({kind, term, nameId, srcMask}) in a canonical order, plus the sort row ({sortKey, unnamed}) or null when no sort row is stored.
+// Equality is over the WHOLE unit: a missing row, a stale row and an EXTRA row are all a difference.
+const INDEX_TERM_KINDS=new Set(['name','gram','token']);
+const byTerm=(a,b)=>a.kind<b.kind?-1:a.kind>b.kind?1:a.term<b.term?-1:a.term>b.term?1:(a.nameId-b.nameId)||(a.srcMask-b.srcMask);
+function canonicalIndexImage(terms,sort){
+ return {terms:terms.map(item=>({kind:item.kind,term:item.term,nameId:item.nameId,srcMask:item.srcMask})).sort(byTerm),sort:sort?{sortKey:sort.sortKey,unnamed:sort.unnamed}:null};
+}
+export function indexImageFromRows(rows){
+ const terms=rows.terms.map(item=>({kind:item.kind,term:item.term,nameId:Number(item.nameId),srcMask:Number(item.srcMask)}));
+ return canonicalIndexImage(terms,rows.sort?{sortKey:rows.sort.sortKey,unnamed:Number(rows.sort.unnamed)}:null);
+}
+const storedIndexImage=(termRows,sortRow)=>canonicalIndexImage(termRows.map(row=>({kind:row.kind,term:row.term,nameId:Number(row.name_id),srcMask:Number(row.src_mask)})),sortRow?{sortKey:sortRow.sort_key??'',unnamed:Number(sortRow.unnamed)}:null);
+export const sameFilmSearchIndexImage=(a,b)=>canonicalJson(a??null)===canonicalJson(b??null);
+// A complete, strictly shaped index image, canonicalized (sorted terms, no duplicates): the intent validation form. Null is not an image.
+function completeIndexImage(value){
+ if(!plain(value))throw failed('film_person_invalid');
+ const keys=Object.keys(value);
+ if(keys.length!==2||!own(value,'terms')||!own(value,'sort')||!Array.isArray(value.terms))throw failed('film_person_invalid');
+ const seen=new Set();
+ for(const item of value.terms){
+  if(!plain(item)||Object.keys(item).length!==4||!own(item,'kind')||!own(item,'term')||!own(item,'nameId')||!own(item,'srcMask'))throw failed('film_person_invalid');
+  if(!INDEX_TERM_KINDS.has(item.kind)||typeof item.term!=='string'||!item.term||!Number.isInteger(item.nameId)||item.nameId<0||!Number.isInteger(item.srcMask)||item.srcMask<1||item.srcMask>7)throw failed('film_person_invalid');
+  const key=item.kind+'\u0000'+item.term+'\u0000'+item.nameId;
+  if(seen.has(key))throw failed('film_person_invalid');
+  seen.add(key);
+ }
+ let sort=null;
+ if(value.sort!==null){
+  if(!plain(value.sort)||Object.keys(value.sort).length!==2||!own(value.sort,'sortKey')||!own(value.sort,'unnamed'))throw failed('film_person_invalid');
+  if(typeof value.sort.sortKey!=='string'||(value.sort.unnamed!==0&&value.sort.unnamed!==1)||(value.sort.unnamed===1&&value.sort.sortKey!=='')||(value.sort.unnamed===0&&value.sort.sortKey===''))throw failed('film_person_invalid');
+  sort={sortKey:value.sort.sortKey,unnamed:value.sort.unnamed};
+ }
+ return canonicalIndexImage(value.terms,sort);
+}
+// Read only. The stored index unit of one Film (terms and sort row together).
+async function readIndexImage(env,id){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ try{
+  const [terms,sort]=await Promise.all([many(db,'SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[id]),one(db,'SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[id])]);
+  return storedIndexImage(terms,sort);
+ }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+}
+// The in-batch exact assertion of a stored index image: the term count, every expected term row present (with the count that makes
+// presence prove there is no EXTRA row, the primary key forbidding duplicates), and the sort row. The term set binds as JSON text in
+// chunks of at most about 40 KB (the classification fence's packing), so a unit with many aliases stays inside the statement limits.
+const INDEX_ASSERT_CHUNK_BYTES=40000,INDEX_ASSERT_SQL="NOT EXISTS (SELECT 1 FROM json_each(?) e WHERE NOT EXISTS (SELECT 1 FROM film_search_term s WHERE s.film_id=? AND s.kind=json_extract(e.value,'$.kind') AND s.term=json_extract(e.value,'$.term') AND s.name_id=json_extract(e.value,'$.nameId') AND s.src_mask=json_extract(e.value,'$.srcMask')))";
+function assertIndexImage(image,id){
+ const out=[];
+ out.push([fenced.assertSql('(SELECT COUNT(*) FROM film_search_term WHERE film_id=?)=?'),[id,image.terms.length]]);
+ const encoder=new TextEncoder();
+ let part=[],size=2;
+ const emit=()=>{if(part.length)out.push([fenced.assertSql(INDEX_ASSERT_SQL),[JSON.stringify(part),id]]);part=[];size=2;};
+ for(const term of image.terms){
+  const bytes=encoder.encode(JSON.stringify(term)).length+1;
+  if(part.length&&size+bytes>INDEX_ASSERT_CHUNK_BYTES)emit();
+  part.push(term);size+=bytes;
+ }
+ emit();
+ out.push(image.sort?[fenced.assertSql('EXISTS (SELECT 1 FROM film_search_sort WHERE film_id=? AND sort_key=? AND unnamed=?)'),[id,image.sort.sortKey,image.sort.unnamed]]:[fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_search_sort WHERE film_id=?)'),[id]]);
+ return out;
+}
+// The unit replacement that puts an exact image back (a restore): the shared builder's own statement shapes, with the sort insert
+// dropped (builder position 2) when the image has no sort row.
+function indexReplaceStatements(image,id){
+ const rows={filmId:id,terms:image.terms.map(item=>({kind:item.kind,term:item.term,filmId:id,nameId:item.nameId,srcMask:item.srcMask})),sort:image.sort?{filmId:id,sortKey:image.sort.sortKey,unnamed:image.sort.unnamed}:{filmId:id,sortKey:'',unnamed:1}};
+ const plan=planFilmSearchReplace(rows).map(item=>[item.sql,item.params]);
+ return image.sort?plan:plan.filter((_,position)=>position!==2);
+}
+// The localization rows a projection write adds, overlaid on the stored rows for the index unit planned in the same batch (the
+// projection writer's own overlay shape): the preserved legacy source, when lossless, and the dimension row being written.
+function indexOverlay(snapshot,plan){
+ if(plan.state!=='write')return null;
+ const legacy=legacyCandidate(snapshot,new Set());
+ const sources=legacy?.lossless?[{source:legacy.source,value:legacy.value,sourceVersion:legacy.sourceVersion,provenanceJson:legacy.provenance,observedAt:legacy.observedAt}]:[];
+ return {sources,dimension:ROW.row(plan.params)};
+}
+// Read only. The index assessment of one Film against its projection plan: null while the maintenance gate is closed or the index
+// tables are absent (the legacy reconciler), else the shared unit planner's expected unit against the stored unit. A partial schema
+// and an unavailable owner proof keep their typed refusals; nothing is read as a lower tier.
+async function readIndexAssessment(env,id,{snapshot,token,plan}){
+ if(!filmSearchIndexMaintenanceActive())return null;
+ const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan)});
+ if(!unit)return null;
+ const stored=await readIndexImage(env,id),expected=indexImageFromRows(unit.rows);
+ return {state:sameFilmSearchIndexImage(stored,expected)?'exact':'stale',preImage:stored,postImage:expected,tier:unit.tier,statements:unit.statements,rows:unit.rows};
+}
+// PURE. The combined reconcile classification of one Film: a projection write dominates; an index-only write is due when the
+// projection is healthy (noop) or held but the stored unit differs from the authority-derived unit; `noop` only when the projection
+// matches AND the index is exact (or not assessed: the legacy gate-closed/absent-schema path).
+export function reconcileOutcomeOf(plan,index){
+ if(plan.state==='absent')return 'absent';
+ if(plan.state==='write')return 'stale';
+ if(index?.state==='stale')return 'index_stale';
+ if(plan.state==='held')return 'held';
+ return 'noop';
+}
+
 // PURE. The reconciliation decision for ONE Film from its stored rows and the owner-review token (no incoming source). `input.at` is the STABLE write time of the intent: it is the only
 // clock the plan reads (the owner-projection fallback, the legacy source row), so the same inputs and `at` always give the same post-write row.
 //   absent     no Film row, or a redirect: nothing to reconcile (never created, never repaired through a redirect);
@@ -96,9 +207,13 @@ export function planLocalizationReconcile(snapshot,token,input){
 
 // The content a reconcile receipt binds: the Film, the resolver identity, the normalized resolver inputs (no incoming source), the FULL pre-image and post-write image, the stable write time
 // and the planned revision. Any other input, image, time or revision is another digest and request identity: a moved state is replanned as a NEW intent, never replayed under the old one.
-export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevision}){
+// AIR-876: a version 2 intent additionally binds the exact index pre/post-image. Both index fields absent is the version 1 content, byte for byte (existing digests recompute identically).
+export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevision,indexPreImage,indexPostImage}={}){
  if(typeof id!=='string'||!id.startsWith('film:')||!plain(inputs)||typeof at!=='string'||!Number.isInteger(plannedRevision))throw failed('film_person_invalid');
- return {kind:'film',action:'reconcile',resolver:PROJECTION_RESOLVER,inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
+ if((indexPreImage===undefined)!==(indexPostImage===undefined))throw failed('film_person_invalid');
+ const content={kind:'film',action:'reconcile',resolver:PROJECTION_RESOLVER,inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
+ if(indexPreImage!==undefined){content.indexPreImage=indexPreImage;content.indexPostImage=indexPostImage;}
+ return content;
 }
 export const reconcileDigest=input=>digestOf({operation:RECONCILE_OPERATION,id:input?.id,content:reconcileContent(input)});
 // A fresh request id per run, Film, action and digest: the run id is the source event. It never equals a historical receipt's id, so a historical receipt is never replayed through this kind.
@@ -107,41 +222,58 @@ export async function reconcileRequestId({runId,action='reconcile',id,digest}){
  return requestIdOf({origin:RECONCILE_ORIGIN,operation:RECONCILE_OPERATION,source:{runId,action,id,digest}});
 }
 // The restore receipt digest: the apply intent it undoes (by digest), the pre-image to put back, the image it removes and the exact revision it is bound to.
-const restoreDigest=intent=>digestOf({operation:RECONCILE_OPERATION,id:intent.id,content:{kind:'film',action:'restore',applyRequestId:intent.requestId,applyDigest:intent.digest,preImage:intent.preImage,postImage:intent.postImage,postRevision:intent.postRevision}});
+const restoreDigest=intent=>digestOf({operation:RECONCILE_OPERATION,id:intent.id,content:{kind:'film',action:'restore',applyRequestId:intent.requestId,applyDigest:intent.digest,preImage:intent.preImage,postImage:intent.postImage,postRevision:intent.postRevision,...(intent.version===2?{indexPreImage:intent.indexPreImage,indexPostImage:intent.indexPostImage}:{})}});
 
-// Builds the immutable intent of ONE Film from a plan read at `at`. PURE over its arguments.
-async function intentOf({runId,at,revision,inputs,plan}){
- const base={id:plan.id,inputs,preImage:plan.preImage,postImage:plan.postImage,at,plannedRevision:revision};
+// Builds the immutable intent of ONE Film from a plan read at `at`. PURE over its arguments. With an index assessment the intent is
+// version 2 and binds the index images (a combined projection+index write, or an index-only write whose projection images are equal);
+// without one it is the version 1 intent, unchanged.
+async function intentOf({runId,at,revision,inputs,plan,index=null}){
+ const withIndex=!!index&&(plan.state==='write'||index.state==='stale');
+ const base={id:plan.id,inputs,preImage:plan.preImage,postImage:plan.state==='write'?plan.postImage:plan.preImage,at,plannedRevision:revision,...(withIndex?{indexPreImage:index.preImage,indexPostImage:index.postImage}:{})};
  const digest=await reconcileDigest(base);
  const requestId=await reconcileRequestId({runId,id:plan.id,digest});
- return {version:1,id:plan.id,runId,requestId,digest,at,plannedRevision:revision,postRevision:revision+1,inputs,preImage:plan.preImage,postImage:plan.postImage};
+ return {version:withIndex?2:1,id:plan.id,runId,requestId,digest,at,plannedRevision:revision,postRevision:revision+1,inputs,preImage:base.preImage,postImage:base.postImage,...(withIndex?{indexPreImage:index.preImage,indexPostImage:index.postImage}:{})};
 }
 // Validates an intent supplied by a caller (a checkpoint read back, a restore token): strict shape, an EXPLICIT preImage (null or a complete image), a complete postImage, and a digest and
-// request id that recompute from the content. A missing field is never read as null; nothing here reads the database.
+// request id that recompute from the content. A missing field is never read as null; nothing here reads the database. Version 1 is the
+// AIR-663 shape exactly. Version 2 (AIR-876) additionally requires both index images; its postImage may be null only when the preImage
+// is null too (an index-only intent that creates no projection row), and never a deletion of a stored row.
 export async function checkIntent(value){
- if(!plain(value)||value.version!==1||typeof value.id!=='string'||!/^film:.+/.test(value.id)||typeof value.runId!=='string'||!value.runId.trim()||typeof value.requestId!=='string'||!DIGEST.test(value.digest||''))throw failed('film_person_invalid');
+ if(!plain(value)||(value.version!==1&&value.version!==2)||typeof value.id!=='string'||!/^film:.+/.test(value.id)||typeof value.runId!=='string'||!value.runId.trim()||typeof value.requestId!=='string'||!DIGEST.test(value.digest||''))throw failed('film_person_invalid');
  if(typeof value.at!=='string'||!ISO.test(value.at)||!Number.isInteger(value.plannedRevision)||value.plannedRevision<0||value.postRevision!==value.plannedRevision+1||!plain(value.inputs)||!own(value,'preImage'))throw failed('film_person_invalid');
- const preImage=value.preImage===null?null:completeImage(value.preImage),postImage=completeImage(value.postImage);
- const intent={version:1,id:value.id,runId:value.runId,requestId:value.requestId,digest:value.digest,at:value.at,plannedRevision:value.plannedRevision,postRevision:value.postRevision,inputs:value.inputs,preImage,postImage};
+ const preImage=value.preImage===null?null:completeImage(value.preImage);
+ const postImage=value.version===2&&value.postImage===null?null:completeImage(value.postImage);
+ if(postImage===null&&preImage!==null)throw failed('film_person_invalid');
+ const intent={version:value.version,id:value.id,runId:value.runId,requestId:value.requestId,digest:value.digest,at:value.at,plannedRevision:value.plannedRevision,postRevision:value.postRevision,inputs:value.inputs,preImage,postImage};
+ if(value.version===2){
+  if(!own(value,'indexPreImage')||!own(value,'indexPostImage'))throw failed('film_person_invalid');
+  intent.indexPreImage=completeIndexImage(value.indexPreImage);
+  intent.indexPostImage=completeIndexImage(value.indexPostImage);
+ }
  const digest=await reconcileDigest(intent);
  if(digest!==intent.digest||await reconcileRequestId({runId:intent.runId,id:intent.id,digest})!==intent.requestId)throw failed('film_person_invalid');
  return intent;
 }
 
-// Read only. The plan of ONE Film against D1 NOW: {plan, inputs, token, revision}. `at` is the stable time the plan (and a resulting intent) will carry.
+// Read only. The plan of ONE Film against D1 NOW: {plan, inputs, token, revision, index}. `at` is the stable time the plan (and a resulting intent) will carry.
+// `index` is the index assessment (null while the maintenance gate is closed or the 0060 tables are absent: the legacy path).
 export async function readReconcilePlan(env,id,{at=new Date().toISOString(),requestId}={}){
  const snapshot=await readFilmSnapshot(env,id);
- if(snapshot.redirect||!snapshot.film)return {plan:{state:'absent',id,statements:[],changes:[]},inputs:null,revision:snapshot.revision};
+ if(snapshot.redirect||!snapshot.film)return {plan:{state:'absent',id,statements:[],changes:[]},inputs:null,revision:snapshot.revision,index:null};
  const token=await readOwnerReviewToken(env,id);
  const plan=planLocalizationReconcile(snapshot,token,{id,at,requestId});
- return {plan,inputs:projectionInputs(snapshot,token,[]),token,snapshot,revision:snapshot.revision};
+ const index=await readIndexAssessment(env,id,{snapshot,token,plan});
+ return {plan,inputs:projectionInputs(snapshot,token,[]),token,snapshot,revision:snapshot.revision,index};
 }
 
-// Read only. The immutable intent of ONE Film against D1 NOW, or null when nothing is to be written ({plan} says why). The apply builds its intents this way.
+// Read only. The immutable intent of ONE Film against D1 NOW, or null when nothing is to be written ({plan} says why, together with the
+// combined outcome in {outcome}). The apply builds its intents this way. A projection write with the index assessed is a combined
+// version 2 intent; a healthy or held projection with a stale index is an index-only version 2 intent.
 export async function readReconcileIntent(env,id,{runId,at=new Date().toISOString()}={}){
- const {plan,inputs,revision}=await readReconcilePlan(env,id,{at});
- if(plan.state!=='write')return {intent:null,plan};
- return {intent:await intentOf({runId,at,revision,inputs,plan}),plan};
+ const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at});
+ const outcome=reconcileOutcomeOf(plan,index);
+ if(outcome!=='stale'&&outcome!=='index_stale')return {intent:null,plan,index,outcome};
+ return {intent:await intentOf({runId,at,revision,inputs,plan,index}),plan,index,outcome};
 }
 
 // The fenced reconcile write of ONE Film FROM ITS INTENT. input: {intent, receiptMark?}. It never trusts a fresh plan over the intent: the stored Film must still be at the intent's planned
@@ -166,8 +298,19 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
  const token=await readOwnerReviewToken(env,id);
  if(canonicalJson(projectionInputs(snapshot,token,[]))!==canonicalJson(intent.inputs)||!sameImage(imageOf(snapshot.dimensions.localization),intent.preImage))throw failed('localization_inputs_moved');
  const plan=planLocalizationReconcile(snapshot,token,{id,at:intent.at,requestId:intent.requestId});
- if(plan.state==='held')return {id,revision:snapshot.revision,written:false,held:true,reason:plan.reason,effective:plan.effective};
- if(plan.state!=='write'||!sameImage(plan.postImage,intent.postImage))throw failed('localization_inputs_moved');
+ // AIR-876: a version 2 intent also re-proves the index: the stored unit must still equal its index pre-image and the unit recomputed
+ // from the current authority (with this plan's overlay) its index post-image. A held projection under a version 2 intent is the
+ // index-only outcome (the projection images are equal by construction); a version 1 intent keeps the exact legacy held behaviour.
+ let index=null;
+ if(intent.version===2){
+  index=await readIndexAssessment(env,id,{snapshot,token,plan});
+  if(!index||!sameFilmSearchIndexImage(index.preImage,intent.indexPreImage)||!sameFilmSearchIndexImage(index.postImage,intent.indexPostImage))throw failed('localization_inputs_moved');
+  if(plan.state==='write'&&!sameImage(plan.postImage,intent.postImage))throw failed('localization_inputs_moved');
+  if(plan.state!=='write'&&!sameImage(intent.postImage,intent.preImage))throw failed('localization_inputs_moved');
+ }else{
+  if(plan.state==='held')return {id,revision:snapshot.revision,written:false,held:true,reason:plan.reason,effective:plan.effective};
+  if(plan.state!=='write'||!sameImage(plan.postImage,intent.postImage))throw failed('localization_inputs_moved');
+ }
  const entities=[{kind:'film',id,expected}];
  const statements=fenced.head(gate,entities);
  statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
@@ -177,7 +320,10 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
  statements.push(...plan.statements);
  statements.push([fenced.BUMP,['film',id,intent.at]]);
  if(statements.length>MUTATION_STATEMENT_CAP)throw failed('film_person_bounded');
- try{await fenced.commit(env,gate,statements,entities,tail);}
+ // The index unit rides in this same batch before the bump (the S3 writers' placement, outside the legacy statement cap): its exact
+ // pre-image is asserted first, the unit replaced, and the exact post-image asserted, all atomically with the receipt tail.
+ const indexStatements=intent.version===2?[...assertIndexImage(intent.indexPreImage,id),...index.statements,...assertIndexImage(intent.indexPostImage,id)]:[];
+ try{await fenced.commit(env,gate,statements,entities,tail,indexStatements);}
  catch(error){
   if(error?.code==='film_person_precondition'){
    let again=null;
@@ -186,23 +332,24 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
   }
   throw error;
  }
- return {id,revision:intent.postRevision,written:true,changes:plan.changes,effective:plan.effective,preImage:intent.preImage,postImage:intent.postImage,postRevision:intent.postRevision};
+ return {id,revision:intent.postRevision,written:true,changes:plan.changes,effective:plan.effective,preImage:intent.preImage,postImage:intent.postImage,postRevision:intent.postRevision,...(intent.version===2?{indexTier:index.tier,indexPreImage:intent.indexPreImage,indexPostImage:intent.indexPostImage}:{})};
 }
 
 // The receipt hooks bound to ONE intent (never to a replan): the readback proves nothing from content alone, the revalidation proceeds only while the Film is still exactly where the intent
 // planned it (planned revision and pre-image row), and the run is the intent's own fenced write.
 function intentHooks(env,intent,clock,approvedPins){
- const state=async()=>{const snapshot=await readFilmSnapshot(env,intent.id);return {revision:snapshot.revision,image:imageOf(snapshot.dimensions.localization)};};
+ const state=async()=>{const snapshot=await readFilmSnapshot(env,intent.id);const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;return {revision:snapshot.revision,image:imageOf(snapshot.dimensions.localization),indexImage};};
+ const indexIs=(now,image)=>intent.version!==2||sameFilmSearchIndexImage(now.indexImage,image);
  return {
   atomic:true,
   readback:async()=>{
    const now=await state();
    // The post-write state without an applied receipt of this request: equal content proves no causality (another writer may have reached it): `needs_review`, never applied.
-   if(now.revision===intent.postRevision&&sameImage(now.image,intent.postImage))return {digest:intent.digest};
-   if(now.revision===intent.plannedRevision&&sameImage(now.image,intent.preImage))return {digest:null,revision:now.revision};
+   if(now.revision===intent.postRevision&&sameImage(now.image,intent.postImage)&&indexIs(now,intent.indexPostImage))return {digest:intent.digest};
+   if(now.revision===intent.plannedRevision&&sameImage(now.image,intent.preImage)&&indexIs(now,intent.indexPreImage))return {digest:null,revision:now.revision};
    return {disposition:'abandon',errorClass:RECONCILE_SOURCE_CHANGED};
   },
-  revalidate:async()=>{const now=await state();return now.revision===intent.plannedRevision&&sameImage(now.image,intent.preImage)?'proceed':'stale';},
+  revalidate:async()=>{const now=await state();return now.revision===intent.plannedRevision&&sameImage(now.image,intent.preImage)&&indexIs(now,intent.indexPreImage)?'proceed':'stale';},
   run:ctx=>writeFilmLocalizationReconcile(env,{intent,receiptMark:mark(ctx,clock),approvedPins}),
  };
 }
@@ -231,12 +378,13 @@ export function filmLocalizationReconcileOperation(){
 // PURE classification of an apply intent against its receipt and the Film (one snapshot): `applied` (the receipt is applied at exactly postRevision), `not_applied` (no applied receipt and the Film is still at
 // the planned revision with the pre-image row; `receiptState` and `nextAttemptAt` say whether a receipt of the intent is still NONTERMINAL (pending, unknown, needs_review): an attempt may then still be in flight,
 // so it is NOT a definite no effect), or `unknown`.
-function applyClass(intent,receipt,snapshot){
+function applyClass(intent,receipt,snapshot,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
- if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision};
- if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),intent};
- if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage))return {state:'not_applied',revision:snapshot.revision,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null};
- return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision};
+ const atIndex=intent.version===2?{indexIsPostImage:snapshot.revision===intent.postRevision&&sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{};
+ if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision,...atIndex};
+ if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),...atIndex,intent};
+ if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage)&&(intent.version!==2||sameFilmSearchIndexImage(indexImage,intent.indexPreImage)))return {state:'not_applied',revision:snapshot.revision,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...atIndex};
+ return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision,...atIndex};
 }
 // RECOVERY: settles a recorded intent against the actual applied receipt and the revision, including an unknown outcome (a lost reply). Read only. States:
 //   applied      the receipt of this request id is applied at exactly postRevision with the intent's digest: the intent is the pre-image token of an effect that exists;
@@ -246,7 +394,8 @@ export async function recoverLocalizationReconcile(env,{intent: given}={}){
  const intent=await checkIntent(given);
  const receipt=await readReceipt(env,intent.requestId);
  const snapshot=await readFilmSnapshot(env,intent.id);
- return applyClass(intent,receipt,snapshot);
+ const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
+ return applyClass(intent,receipt,snapshot,indexImage);
 }
 // AIR-664 (D1 budget): the CURRENT proof of an applied intent from ONE Film snapshot: the receipt classification and what the resolver reports now (owner precedence and merged ancestors included), so
 // the receipt, the revision, the row and the resolver are read once together and not twice.
@@ -254,11 +403,13 @@ export async function proveAppliedLocalizationNow(env,{intent: given,at}={}){
  const intent=await checkIntent(given);
  const receipt=await readReceipt(env,intent.requestId);
  const snapshot=await readFilmSnapshot(env,intent.id);
- const recovery=applyClass(intent,receipt,snapshot);
- if(snapshot.redirect||!snapshot.film)return {recovery,resolver:{state:'absent',reason:null}};
+ const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
+ const recovery=applyClass(intent,receipt,snapshot,indexImage);
+ const index=intent.version===2?{indexIsPostImage:recovery.indexIsPostImage,indexIsPreImage:recovery.indexIsPreImage}:null;
+ if(snapshot.redirect||!snapshot.film)return {recovery,resolver:{state:'absent',reason:null},index};
  const token=await readOwnerReviewToken(env,intent.id);
  const plan=planLocalizationReconcile(snapshot,token,{id:intent.id,at});
- return {recovery,resolver:{state:plan.state==='write'?'stale':plan.state==='held'?'held':plan.state==='absent'?'absent':'noop',reason:plan.reason||null}};
+ return {recovery,resolver:{state:plan.state==='write'?'stale':plan.state==='held'?'held':plan.state==='absent'?'absent':'noop',reason:plan.reason||null},index};
 }
 // AIR-664 (D1 budget): the apply and the restore classification of one intent from ONE Film snapshot.
 export async function proveRecoveryNow(env,{intent: given,runId}={}){
@@ -267,7 +418,8 @@ export async function proveRecoveryNow(env,{intent: given,runId}={}){
  const applyReceipt=await readReceipt(env,intent.requestId);
  const restoreReceipt=await readReceipt(env,requestId);
  const snapshot=await readFilmSnapshot(env,intent.id);
- return {apply:applyClass(intent,applyReceipt,snapshot),restore:restoreClass(intent,restoreReceipt,snapshot,requestId,digest)};
+ const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
+ return {apply:applyClass(intent,applyReceipt,snapshot,indexImage),restore:restoreClass(intent,restoreReceipt,snapshot,requestId,digest,indexImage)};
 }
 // The ONE checkpointed commit of an intent, shared by the apply and the resume: the receipted, atomic, fenced write under the intent's request id, then the durable settlement of the outcome.
 // Returns {state:'applied'|'not_applied'|'unknown', errorClass, settleError}. `not_applied` is a definite replan refusal (the batch rolled back whole); anything else that is not an applied
@@ -314,16 +466,19 @@ async function filmPage(env,{after,limit}){
  catch(error){throw failed('film_person_unavailable',error);}
 }
 
-// The ONE read-only classification of a Film, shared by the dry run and the diagnosis: {state:'stale'|'held'|'absent'|'noop'|'unavailable', plan, revision, reason, code}. `unavailable` is an owner-evidence or
+// The ONE read-only classification of a Film, shared by the dry run and the diagnosis: {state:'stale'|'index_stale'|'held'|'absent'|'noop'|'unavailable', plan, index, revision, reason, code}.
+// `index_stale` (AIR-876) is a healthy or held projection whose stored index unit differs from the authority-derived unit. `unavailable` is an owner-evidence or
 // storage failure of THIS Film; any other failure (no code, or an unavailable database) is not a classification and propagates.
 async function classifyFilm(env,id,now){
  const clock=clockOf(now);
  try{
-  const {plan,revision}=await readReconcilePlan(env,id,{at:clock()});
-  if(plan.state==='write')return {state:'stale',plan,revision};
-  if(plan.state==='held')return {state:'held',reason:plan.reason};
-  if(plan.state==='absent')return {state:'absent'};
-  return {state:'noop'};
+  const {plan,revision,index}=await readReconcilePlan(env,id,{at:clock()});
+  const state=reconcileOutcomeOf(plan,index);
+  if(state==='stale')return {state,plan,index,revision};
+  if(state==='index_stale')return {state,plan,index,revision,reason:plan.state==='held'?plan.reason:null};
+  if(state==='held')return {state,plan,reason:plan.reason,index};
+  if(state==='absent')return {state};
+  return {state:'noop',index};
  }catch(error){
   if(!error?.code||error.code==='film_person_unavailable'&&!error.cause)throw error;
   return {state:'unavailable',code:error.code};
@@ -331,19 +486,20 @@ async function classifyFilm(env,id,now){
 }
 
 // DRY RUN: read only. No receipt, no statement, no write; it never reads a state it cannot prove (a Film whose owner evidence is unavailable is `unavailable` with the code). Returns
-// {examined, cursor, hasMore, stale:[{id,revision,effective,preImage,postImage,changes}], held:[{id,reason}], noop, absent, unavailable:[{id,code}], wouldWrite}. `cursor` is the last examined id: pass it as
-// `after` for the next page. `wouldWrite` is capped by `writeCap`. A dry-run entry is a report, NOT a pre-image: only an apply intent is.
+// {examined, cursor, hasMore, stale:[{id,revision,effective,preImage,postImage,changes,indexState,indexTier}], indexStale:[{id,revision,projectionState,reason,indexTier,indexPreImage,indexPostImage}], held:[{id,reason,indexState}], noop, absent, unavailable:[{id,code}], wouldWrite}. `cursor` is the last examined id: pass it as
+// `after` for the next page. `wouldWrite` is capped by `writeCap` and counts projection and index-only writes. A dry-run entry is a report, NOT a pre-image: only an apply intent is.
 export async function dryRunLocalizationReconcile(env,{after,limit,writeCap,now}={}){
  const examineCap=clampCap(limit,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX),writes=clampCap(writeCap,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX);
  const clock=clockOf(now),start=cursorOf(after);
  await readAuthority(env);
  const page=await filmPage(env,{after:start,limit:examineCap});
- const ids=page.slice(0,examineCap),out={examined:0,cursor:ids.length?ids.at(-1):start,hasMore:page.length>examineCap,stale:[],held:[],noop:0,absent:0,unavailable:[],wouldWrite:0};
+ const ids=page.slice(0,examineCap),out={examined:0,cursor:ids.length?ids.at(-1):start,hasMore:page.length>examineCap,stale:[],indexStale:[],held:[],noop:0,absent:0,unavailable:[],wouldWrite:0};
  for(const id of ids){
   out.examined++;
   const result=await classifyFilm(env,id,clock);
-  if(result.state==='stale'){out.stale.push({id,revision:result.revision,effective:result.plan.effective,preImage:result.plan.preImage,postImage:result.plan.postImage,changes:result.plan.changes});if(out.wouldWrite<writes)out.wouldWrite++;}
-  else if(result.state==='held')out.held.push({id,reason:result.reason});
+  if(result.state==='stale'){out.stale.push({id,revision:result.revision,effective:result.plan.effective,preImage:result.plan.preImage,postImage:result.plan.postImage,changes:result.plan.changes,indexState:result.index?.state??null,indexTier:result.index?.tier??null});if(out.wouldWrite<writes)out.wouldWrite++;}
+  else if(result.state==='index_stale'){out.indexStale.push({id,revision:result.revision,projectionState:result.plan.state,reason:result.reason,indexTier:result.index.tier,indexPreImage:result.index.preImage,indexPostImage:result.index.postImage});if(out.wouldWrite<writes)out.wouldWrite++;}
+  else if(result.state==='held')out.held.push({id,reason:result.reason,indexState:result.index?.state??null});
   else if(result.state==='absent')out.absent++;
   else if(result.state==='unavailable')out.unavailable.push({id,code:result.code});
   else out.noop++;
@@ -400,7 +556,7 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
  const {env:counted,counter}=countedEnv(env);
  const first=await readPins(counted);
  if(first.filmPerson.state!=='open'||first.ownerReview.mode!=='d1'||!['open','held'].includes(first.ownerReview.writes))throw failed(first.filmPerson.state!=='open'?'localization_authority_not_open':'localization_owner_unavailable');
- const out={fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,stale:0,noop:0,absent:0,held:0,heldByReason:{},unavailable:0,unavailableByCode:{},staleIds:[],unavailableIds:[],staleIdsTruncated:false,unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroEligible:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const out={fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,stale:0,indexStale:0,noop:0,absent:0,held:0,heldByReason:{},unavailable:0,unavailableByCode:{},staleIds:[],indexStaleIds:[],unavailableIds:[],staleIdsTruncated:false,indexStaleIdsTruncated:false,unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroEligible:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
  let cursor=startCursor;
  pages:for(;;){
   let ids,more;
@@ -416,6 +572,7 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
    out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
    out.examined++;cursor=id;out.cursor=id;
    if(result.state==='stale'){out.stale++;if(out.staleIds.length<DIAGNOSE_IDS_MAX)out.staleIds.push(id);else out.staleIdsTruncated=true;}
+   else if(result.state==='index_stale'){out.indexStale++;if(out.indexStaleIds.length<DIAGNOSE_IDS_MAX)out.indexStaleIds.push(id);else out.indexStaleIdsTruncated=true;}
    else if(result.state==='held'){out.held++;bump(out.heldByReason,result.reason);}
    else if(result.state==='absent')out.absent++;
    else if(result.state==='unavailable'){out.unavailable++;bump(out.unavailableByCode,result.code);if(out.unavailableIds.length<DIAGNOSE_IDS_MAX)out.unavailableIds.push(id);else out.unavailableIdsTruncated=true;}
@@ -429,8 +586,77 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
  }catch{out.pinsStable=false;}
  out.d1Queries=counter.n;
  out.complete=out.fromStart&&out.reachedEnd&&out.failure===null;
- out.rangeClean=out.stale===0&&out.unavailable===0&&out.failure===null&&out.pinsStable;
+ out.rangeClean=out.stale===0&&out.indexStale===0&&out.unavailable===0&&out.failure===null&&out.pinsStable;
  out.zeroEligible=out.complete&&out.rangeClean;
+ out.elapsedMs=clock()-started;
+ return out;
+}
+
+// PARITY (AIR-876, ADR 0243 decision 3/§8/§10): the read-only, resumable full-catalog comparison of the stored derived index with the
+// unit the shared planner derives from authority, for every admitted Film in id order — members and non-members alike, with no
+// membership, show, rating or prediction condition (the scan is the film table's primary key, classified per Film exactly as the
+// dry run classifies it). The comparison is exact over the whole unit, extra term rows included; a redirect source or missing Film
+// carrying any index row is an orphan. RANGE, NOT CATALOG, with the diagnose contract: `complete` only for a from-the-first-Film walk
+// to the end of the table, `zeroDifferences` only when complete, pin-stable and no examined range was stale, unavailable or orphaned
+// — a skipped or unavailable range never counts as zero, and a resumed call is never complete. While the maintenance gate is closed
+// (`schemaState:'dark'`) or the 0060 tables are absent (`schemaState:'absent'`) nothing is examined and zero is never claimed; a
+// partial schema refuses (`film_search_index_schema_inconsistent`). The counted per-invocation budget and the start/end pins are the
+// diagnosis's own (a batch counts once against the real 1,000-query D1 limit; the first-Film estimate covers the index reads).
+// Aggregates only: counts, error codes and bounded id lists, never a stored row or a title value.
+export async function diagnoseFilmSearchParity(env,{after,budgetMs,queryBudget,now,clock=Date.now}={}){
+ if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
+ if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
+ const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after);
+ const {env:counted,counter}=countedEnv(env);
+ const first=await readPins(counted);
+ if(first.filmPerson.state!=='open'||first.ownerReview.mode!=='d1'||!['open','held'].includes(first.ownerReview.writes))throw failed(first.filmPerson.state!=='open'?'localization_authority_not_open':'localization_owner_unavailable');
+ const active=filmSearchIndexMaintenanceActive();
+ let schemaState='dark';
+ if(active){
+  schemaState=await filmSearchIndexSchemaState(database(counted));
+  if(schemaState==='inconsistent')throw failed('film_search_index_schema_inconsistent');
+ }
+ const out={schemaState,fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,indexExact:0,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0,unavailable:0,unavailableByCode:{},orphanIndex:0,indexStaleIds:[],indexStaleIdsTruncated:false,unavailableIds:[],unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroDifferences:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const FIRST_FILM_ESTIMATE=28;
+ if(schemaState==='present'){
+  let cursor=startCursor;
+  pages:for(;;){
+   let ids,more;
+   try{const page=await filmPage(counted,{after:cursor,limit:RECONCILE_EXAMINE_MAX});ids=page.slice(0,RECONCILE_EXAMINE_MAX);more=page.length>RECONCILE_EXAMINE_MAX;}
+   catch(error){out.failure=error?.code||'film_person_unavailable';break;}
+   for(const id of ids){
+    if(counter.n+Math.max(out.maxQueriesPerFilm,FIRST_FILM_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';break pages;}
+    if(clock()-started>=budget){out.stopped='budget';break pages;}
+    const before=counter.n;
+    let result;
+    try{result=await classifyFilm(counted,id,now);}
+    catch(error){out.failure=error?.code||'film_person_unavailable';break pages;}
+    out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
+    out.examined++;cursor=id;out.cursor=id;
+    if(result.state==='absent'){
+     out.absent++;
+     const image=await readIndexImage(counted,id);
+     if(image.terms.length||image.sort)out.orphanIndex++;
+    }else if(result.state==='unavailable'){out.unavailable++;bump(out.unavailableByCode,result.code);if(out.unavailableIds.length<DIAGNOSE_IDS_MAX)out.unavailableIds.push(id);else out.unavailableIdsTruncated=true;}
+    else{
+     if(result.plan?.state==='write')out.projectionStale++;
+     else if(result.plan?.state==='held')out.projectionHeld++;
+     else out.projectionNoop++;
+     if(result.index?.state==='stale'){out.indexStale++;if(out.indexStaleIds.length<DIAGNOSE_IDS_MAX)out.indexStaleIds.push(id);else out.indexStaleIdsTruncated=true;}
+     else out.indexExact++;
+    }
+   }
+   if(!more){out.reachedEnd=true;break;}
+  }
+ }
+ try{
+  out.pins.end=await readPins(counted);
+  out.pinsStable=pinsEqual(first,out.pins.end);
+ }catch{out.pinsStable=false;}
+ out.d1Queries=counter.n;
+ out.complete=out.fromStart&&out.reachedEnd&&out.failure===null&&schemaState==='present';
+ out.rangeClean=schemaState==='present'&&out.indexStale===0&&out.unavailable===0&&out.orphanIndex===0&&out.failure===null&&out.pinsStable;
+ out.zeroDifferences=out.complete&&out.rangeClean;
  out.elapsedMs=clock()-started;
  return out;
 }
@@ -450,7 +676,7 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
  assertWritable(await readAuthority(env));
  const page=await filmPage(env,{after:start,limit:examineCap});
  const ids=page.slice(0,examineCap);
- const out={examined:0,cursor:start,hasMore:page.length>examineCap,written:[],uncertain:[],moved:[],held:[],noop:0,absent:0,stopped:null};
+ const out={examined:0,cursor:start,hasMore:page.length>examineCap,written:[],uncertain:[],moved:[],held:[],noop:0,indexStale:0,absent:0,stopped:null};
  // Any stop leaves the failed Film (and the Films after it) unprocessed, so a stopped page ALWAYS reports a continuation; `cursor` stays at the last Film fully settled.
  const stop=(id,code,extra={})=>{out.stopped=code;out.failedId=id;out.error={id,code,...extra};out.hasMore=true;};
  for(const id of ids){
@@ -459,11 +685,13 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
   let intent=null;
   try{
    const at=clock();
-   const {plan,inputs,revision}=await readReconcilePlan(env,id,{at});
-   if(plan.state==='held'){out.held.push({id,reason:plan.reason});out.cursor=id;continue;}
-   if(plan.state==='absent'){out.absent++;out.cursor=id;continue;}
-   if(plan.state!=='write'){out.noop++;out.cursor=id;continue;}
-   intent=await intentOf({runId,at,revision,inputs,plan});
+   const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at});
+   const outcome=reconcileOutcomeOf(plan,index);
+   if(outcome==='index_stale')out.indexStale++;
+   if(outcome==='held'){out.held.push({id,reason:plan.reason,...(index?{indexState:index.state}:{})});out.cursor=id;continue;}
+   if(outcome==='absent'){out.absent++;out.cursor=id;continue;}
+   if(outcome==='noop'){out.noop++;out.cursor=id;continue;}
+   intent=await intentOf({runId,at,revision,inputs,plan,index});
   }catch(error){stop(id,error?.code||'unclassified');break;}
   // Fail closed: nothing is written for this Film unless its intent is durably recorded. The Film was read, so it stays counted as examined.
   try{await port.record(intent);}catch(error){stop(id,CHECKPOINT_FAILED,{cause:error?.code||null});break;}
@@ -513,13 +741,13 @@ export async function restoreIdentity({intent: given,runId}={}){
 // the Film is now). `not_applied`: no applied restore receipt (the restore is atomic with it, so it did not commit) and the Film is still at exactly postRevision with the row equal to the post-image: safe
 // to restore. `moved`: no applied restore receipt and the Film is elsewhere: definitely no effect of this request, and the Film is not restorable. `unknown`: a receipt that is not this restore.
 // PURE classification of a restore against ITS receipt and the Film (one snapshot). See recoverRestoreLocalization.
-function restoreClass(intent,receipt,snapshot,requestId,digest){
+function restoreClass(intent,receipt,snapshot,requestId,digest,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
- const at={revision:snapshot.revision,rowIsPostImage:sameImage(image,intent.postImage),rowIsPreImage:sameImage(image,intent.preImage)};
+ const at={revision:snapshot.revision,rowIsPostImage:sameImage(image,intent.postImage),rowIsPreImage:sameImage(image,intent.preImage),...(intent.version===2?{indexIsPostImage:sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{})};
  if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==digest))return {state:'unknown',reason:'receipt_mismatch',requestId,...at};
  if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision+1)return {state:'applied',requestId,receiptState:'applied',...at};
  if(receipt?.state==='applied')return {state:'unknown',reason:'applied_revision_mismatch',requestId,...at};
- if(snapshot.revision===intent.postRevision&&at.rowIsPostImage)return {state:'not_applied',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
+ if(snapshot.revision===intent.postRevision&&at.rowIsPostImage&&(intent.version!==2||at.indexIsPostImage))return {state:'not_applied',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
  return {state:'moved',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
 }
 // READ ONLY recovery of a restore by its own receipt and the Film's revision and row. `applied`: the restore receipt of this identity is applied at exactly postRevision+1 (the restore committed, whatever the Film
@@ -530,7 +758,8 @@ export async function recoverRestoreLocalization(env,{intent: given,runId}={}){
  const {requestId,digest}=await restoreIdentity({intent,runId});
  const receipt=await readReceipt(env,requestId);
  const snapshot=await readFilmSnapshot(env,intent.id);
- return restoreClass(intent,receipt,snapshot,requestId,digest);
+ const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
+ return restoreClass(intent,receipt,snapshot,requestId,digest,indexImage);
 }
 
 // The fenced restore write. It applies ONLY while the Film is at exactly postRevision AND the stored row still equals postImage: any other writer since then moved the revision, so a restore
@@ -553,11 +782,16 @@ async function restoreFilmLocalization(env,{intent: given,at,receiptMark,approve
  statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
  statements.push(...ownerTokenStatements(token));
  statements.push(assertImage(post,id));
- if(pre===null)statements.push(["DELETE FROM film_dimension WHERE film_id=? AND dimension='localization'",[id]]);
+ // AIR-876: an index-only intent (equal projection images) restores only the index unit; the dimension row it never changed is not
+ // rewritten. The index replacement, asserted post-image first and pre-image after, rides in this same batch before the bump.
+ const indexRestore=intent.version===2?[...assertIndexImage(intent.indexPostImage,id),...indexReplaceStatements(intent.indexPreImage,id),...assertIndexImage(intent.indexPreImage,id)]:[];
+ if(intent.version===2&&sameImage(pre,post)){
+  // dimension row unchanged by the apply: nothing to put back
+ }else if(pre===null)statements.push(["DELETE FROM film_dimension WHERE film_id=? AND dimension='localization'",[id]]);
  else statements.push(["UPDATE film_dimension SET "+COLUMNS.map(name=>name+'=?').join(',')+" WHERE film_id=? AND dimension='localization'",[...COLUMNS.map(name=>pre[name]),id]]);
- statements.push(assertImage(pre,id));
+ if(!(intent.version===2&&sameImage(pre,post)))statements.push(assertImage(pre,id));
  statements.push([fenced.BUMP,['film',id,at]]);
- try{await fenced.commit(env,gate,statements,entities,tail);}
+ try{await fenced.commit(env,gate,statements,entities,tail,indexRestore);}
  catch(error){
   if(error?.code==='film_person_precondition'){
    let again=null;
@@ -567,5 +801,5 @@ async function restoreFilmLocalization(env,{intent: given,at,receiptMark,approve
   if(error?.code==='film_person_revision_conflict'||error?.code==='film_person_precondition')throw failed(RESTORE_MOVED,error);
   throw error;
  }
- return {id,revision:intent.postRevision+1,restored:true,preImage:pre};
+ return {id,revision:intent.postRevision+1,restored:true,preImage:pre,...(intent.version===2?{indexPreImage:intent.indexPreImage,indexPostImage:intent.indexPostImage}:{})};
 }

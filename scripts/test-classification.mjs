@@ -1501,6 +1501,9 @@ export const FILES={
  },
  "film-localization-reconciler.mjs": {
   "suite": "core"
+ },
+ "film-localization-reconciler-index.mjs": {
+  "suite": "core"
  }, "film-localization-repair.mjs": {
   "suite": "core"
  },
