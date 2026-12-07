@@ -996,7 +996,7 @@ Nothing here authorizes a mint; the admission decision is exclusively S2's, with
 
 **Reader contract for I2 to I7** (`readFilms`, `readFilm`, `readPage`): per Film `watched` is `{state:'known',value}` or `{state:'unknown'}`; `rating` is `known`, `none` (an explicit NULL) or `unknown`; `consumed`, `firstWatchCandidate`, `coverage` (`complete`, `partial`, `conflict`, `unavailable`, with a reason) and `history`. Unknown is the absence of a row and is never turned into `false`, `0` or "no rating"; coverage is never inferred from missing rows. Every read is indexed by `film_id` (plans are asserted offline); there is no read-time attribution or external call.
 
-Tests: `tests/personal-facts-writer.mjs`, `tests/personal-facts-reader.mjs`, `tests/personal-reassignment.mjs` on the real active chain plus the staged file ([evidence](../../evidence/architecture/air-836-personal-relational-facts-i1-2026-12-06.md)).
+Tests: `tests/personal-facts-writer.mjs`, `tests/personal-facts-reader.mjs`, `tests/personal-reassignment.mjs` on the real active chain plus the staged file ([evidence](../../evidence/architecture/air-836-personal-relational-facts-i1-2026-12-06.md)). The dormant I6a exits read the same staged tables and add none: the claim planner (`src/personal-claim-planner.js`, lineage + verified Film claims, no `ratings_view` read) and the aggregate personal section (`src/personal-aggregate.js`, one indexed statement per Film with a digest token) are proven in `tests/personal-claim-planner.mjs` and `tests/personal-aggregate.mjs`; neither is imported by the Worker bundle and no number is reserved by them.
 
 ## Person Enrichment (inert schema, schema v65, applied 7 Dec 2026 under AIR-873)
 
