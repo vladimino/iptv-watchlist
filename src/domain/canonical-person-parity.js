@@ -12,12 +12,14 @@
 // (native identity and corroborated bridge evidence, ADR 0242) and legitimately SEPARATES a legacy group the evidence model no longer joins (a rejected bridge, an owner
 // `different`, two distinct native ids); the reader legitimately serves the complete filmography of a merged Person, which is wider than any single legacy record's credits.
 // A difference the evidence model does not explain, a fact that vanished, a claim that moved, a redirect that broke, an owner constraint the membership violates, a reader answer
-// that disagrees with the shadow facts it was read from, or a snapshot read at a different revision than the watermark it claims: those are losses or regressions and fail the report.
+// that disagrees with the shadow facts it was read from, a legacy record or alias absent from the shadow, or inputs that are not the one snapshot their digests claim: those are losses or regressions and fail the report.
 //
-// Verdict: `ok` means no loss and no regression (incompleteness alone does not fail it). `passed` additionally requires the S3 validation to be ok and complete at this snapshot:
-// that is the V1 pass criterion. Unknown/ambiguous classifications (computed candidates, competing keys, a key nobody holds, a cut reader page) are reported, never guessed away.
+// Verdict: `ok` means no loss and no regression (incompleteness alone does not fail it). `passed` is the V1 acceptance criterion and additionally requires the S3 validation ok and complete at this snapshot,
+// the independent legacy population supplied, the snapshot digests matching the supplied inputs, the before/after facts supplied, and complete reader coverage of the cohort (every holder present, no cut
+// page treated as complete). Anything less is a diagnostic partial report: `ok` may be true but `passed` is false. Unknown/ambiguous identity classifications (computed candidates, competing keys, a key
+// nobody holds) stay nonblocking; a cut reader page is incompleteness, never a loss and never a pass.
 import {canonicalPersons, nativeKey, personFold} from './canonical-person.js';
-import {compareClaims, compareFacts, deriveClaims, snapshotDigest, validateReconciliation, RECONCILIATION_CLAIMS_SQL} from './canonical-person-reconciliation.js';
+import {compareClaims, compareFacts, deriveClaims, membershipDigest, snapshotDigest, validateReconciliation, RECONCILIATION_CLAIMS_SQL} from './canonical-person-reconciliation.js';
 
 export const PARITY_VERSION = 1;
 // Finding classes. `loss` and `regression` fail `ok`; `incomplete` fails only `passed`; the rest are expected differences or computed classifications.
@@ -48,10 +50,12 @@ export function expectedFilmography(credits, membership, personId) {
   return [...byFilm.entries()].sort(([a], [b]) => text(a, b)).map(([filmId, roles]) => ({filmId, roles: ['director', 'actor'].filter(role => roles.has(role))}));
 }
 
-// The exact read-only snapshot queries a V1 runner collects at one watermark. The pure module above consumes the mapped shapes; the mapping is the runner's one job:
+// The exact read-only snapshot queries a V1 runner collects at one snapshot. The pure module above consumes the mapped shapes; the mapping is the runner's one job:
 // credits rows become {filmId, personId: record_id, role}; films become {id, verified} with `filmVerified` of src/domain/canonical-person.js; claims become the
-// {'scheme:value': person_id} map of `claimMapOf`; persons carry that record's legacy name aliases as {kind: 'name', value}. Every query is a SELECT over the
-// 0058 schema (plus the legacy credit/alias tables for the legacy side); none writes, and a cohort-scoped runner adds its own `person_id IN (...)` bound to the same texts.
+// {'scheme:value': person_id} map of `claimMapOf`. The two populations are collected INDEPENDENTLY: `input.persons` from the shadow tables (evidence side), and
+// `legacyInput.persons` from the legacy inventory with the existing legacy projection mapping (`d1IdentityPersons` of src/catalog-d1.js: `person` ids, `person_alias`
+// name facts with the first as `original`, reviewed/provisional `person_dimension` localization, localization conflicts) — legacy aliases are never read from the shadow.
+// Every query is a SELECT; none writes, and a cohort-scoped runner adds its own `person_id IN (...)` bound to the same texts.
 export const PARITY_SNAPSHOT_SQL = Object.freeze({
   shadowPersons: 'SELECT record_id AS id FROM person_record ORDER BY record_id',
   shadowExternalIds: 'SELECT record_id, scheme, value, trusted, conflicting, obtained FROM person_record_external_id ORDER BY record_id, scheme, value',
@@ -60,6 +64,8 @@ export const PARITY_SNAPSHOT_SQL = Object.freeze({
   shadowRedirects: 'SELECT from_id, to_person_id FROM person_redirect ORDER BY from_id',
   films: 'SELECT id, canonical_identity FROM film ORDER BY id',
   legacyCredits: 'SELECT film_id, person_id, role FROM film_person_credit ORDER BY film_id, person_id, role',
+  legacyPersons: 'SELECT id FROM person ORDER BY id',
+  legacyLocalization: "SELECT person_id, status, source, value, provenance_json FROM person_dimension WHERE dimension = 'localization' ORDER BY person_id",
   legacyAliases: "SELECT person_id AS record_id, kind, value FROM person_alias WHERE kind = 'name' ORDER BY record_id, value",
   facts: Object.freeze({
     records: 'SELECT record_id, source FROM person_record ORDER BY record_id',
@@ -70,14 +76,20 @@ export const PARITY_SNAPSHOT_SQL = Object.freeze({
 });
 export {RECONCILIATION_CLAIMS_SQL};
 
-// Compare legacy, shadow and (optionally) reader snapshots of the same evidence at the same watermark. `input` is the evidence-mode snapshot `planReconciliation` takes
-// (externalIds required); `membership` is the shadow `recordId -> personId` read with it; `storedClaims` is the persisted claim map read with it. `legacyCredits`
-// defaults to the shadow distinct credits (the runner passes the legacy table's rows so a credit the mirror dropped is a loss, not an assumption). `facts` is the
-// {before, after} record-keyed pair `validateReconciliation`/`compareFacts` judge. `redirects` is the person_redirect rows (null = not supplied, redirect checks skipped).
+// Compare legacy, shadow and (optionally) reader snapshots of the same evidence at the same snapshot. `input` is the evidence-mode snapshot `planReconciliation` takes
+// (externalIds required); `membership` is the shadow `recordId -> personId` read with it; `storedClaims` is the persisted claim map read with it. `legacyInput` is the
+// INDEPENDENT legacy projection snapshot {persons, credits, films, decisions} (the `d1IdentityPersons` mapping over the legacy tables; omitted = diagnostic mode, the
+// legacy side falls back to `input` and `passed` cannot be true). `legacyCredits` defaults to `legacyInput.credits`, then the shadow distinct credits (the runner passes
+// the legacy table's rows so a credit the mirror dropped is a loss, not an assumption). `facts` is the {before, after} record-keyed pair `validateReconciliation`/
+// `compareFacts` judge. `redirects` is the person_redirect rows (null = not supplied, redirect checks skipped).
 // `reader` is {persons: [{requestedId, personId, redirected, recordIds, formerIds, partial, filmography, filmographyComplete}], keys: [{state, personId, native, key: {scheme, value}}]}:
-// the S7 `resolvePersonByKey` answers collected at the same snapshot, filmography already traversed to completion (an untraversed page is `filmographyComplete: false` and is judged unknown, never complete).
-// `watermark` is the revision the snapshot claims to correspond to and `snapshotRevision` the revision actually read with it; a mismatch is a stale snapshot, never a pass.
-export async function compareParity({input = {}, membership = null, storedClaims, legacyCredits = null, facts = null, redirects = null, reader = null, watermark = null, snapshotRevision = null, plan = null} = {}) {
+// the S7 `readCanonicalPerson`/`readPersonFilmography`/`resolvePersonByKey` answers collected at the same snapshot. For V1 acceptance the caller supplies one snapshot per
+// cohort holder (the distinct membership personIds), each fully traversed (`filmographyComplete: true`, no cut page in `partial`); anything less is diagnostic only.
+// `snapshot` is {digest, membershipDigest} as computed by the caller over the exact supplied input+membership (`snapshotDigest`/`membershipDigest`, S3): a mismatch
+// means the inputs are not the one snapshot they claim to be. `baseline` is the S3 baseline plan (or its {snapshot, membership, manifest.revisions}) and `revisions`
+// the live Person revisions read with this snapshot: their difference is reported as `manifest.movedPersons` (per-Person, so a write to a low-revision Person is
+// visible — never a catalog MAX), with no finding: writes between baseline and final are the causal delta's business, judged at the final snapshot.
+export async function compareParity({input = {}, membership = null, storedClaims, legacyInput = null, legacyCredits = null, facts = null, redirects = null, reader = null, snapshot = null, baseline = null, revisions = null, plan = null} = {}) {
   if (!Array.isArray(input.externalIds)) throw new Error('parity_needs_evidence_mode');
   const findings = [];
   const add = (kind, klass, detail) => findings.push({kind, class: klass, ...detail});
@@ -85,8 +97,14 @@ export async function compareParity({input = {}, membership = null, storedClaims
   const personIds = persons.map(person => person.id);
   const present = new Set(personIds);
   const shadowCredits = records(input.credits).filter(credit => credit && typeof credit.filmId === 'string' && typeof credit.personId === 'string' && typeof credit.role === 'string');
-  const legacy = canonicalPersons({persons: input.persons, credits: legacyCredits ?? shadowCredits, films: input.films, decisions: input.decisions});
+  const legacyPersons = records(legacyInput?.persons).filter(person => person && typeof person.id === 'string');
+  const legacyCreditRows = records(legacyCredits ?? legacyInput?.credits ?? shadowCredits);
+  const legacy = canonicalPersons({persons: legacyInput ? legacyInput.persons : input.persons, credits: legacyCreditRows, films: legacyInput?.films ?? input.films, decisions: legacyInput?.decisions ?? input.decisions});
   const evidence = canonicalPersons({persons: input.persons, externalIds: input.externalIds, credits: shadowCredits, films: input.films, decisions: input.decisions});
+  // The accepted legacy name facts every alias check below judges: the independent legacy population when supplied, never the shadow's own aliases fed back to itself.
+  // The legacy projection mapping puts the first name fact in `original` and the rest in `aliases`; both are name facts.
+  const aliasPersons = legacyInput ? legacyPersons : persons;
+  const nameValuesOf = person => [...(typeof person?.original === 'string' && person.original.trim() ? [{value: person.original}] : []), ...records(person?.aliases).filter(item => item?.kind === 'name' && typeof item.value === 'string')];
 
   // ---- the S3 verdict over this snapshot (claims parity, owner pendings, spans, lossless facts, plan currency) ----
   const validation = await validateReconciliation(input, membership, {storedClaims, facts, plan});
@@ -110,6 +128,23 @@ export async function compareParity({input = {}, membership = null, storedClaims
     shadowGroups.get(personId).push(recordId);
   }
   for (const [personId, recordIds] of [...shadowGroups.entries()].sort(([a], [b]) => text(a, b))) recordIds.sort(text);
+
+  // ---- legacy population coverage: independent legacy inventory against the shadow population and membership ----
+  // A legacy-only record (a valid catalog Person with no credit and no shadow row) is invisible to every credit/fact check;
+  // only this coverage comparison sees it. Absent = a loss, whether the record never reached the shadow population at all
+  // or reached it without a membership. Coverage applies to legacy RECORDS (the record-id namespaces); a minted holder id
+  // such as `person:h/...` in the legacy `person` table is a Person, not a record, and is judged by the membership, claim
+  // and reader checks instead.
+  const LEGACY_RECORD = /^person:(tmdb_actor|tmdb_director|actor|director|role)\//;
+  if (legacyInput) {
+    for (const person of legacyPersons) {
+      if (!LEGACY_RECORD.test(person.id)) continue;
+      if (!present.has(person.id)) add('legacy_record_missing_in_shadow', 'loss', {recordId: person.id});
+      else if (!hasMember(membership, person.id)) add('legacy_record_unmapped', 'loss', {recordId: person.id});
+    }
+  } else {
+    add('legacy_population_not_supplied', 'incomplete', {});
+  }
 
   // ---- grouping: legacy humans against shadow Persons, explained only by the evidence model ----
   const legacyHumanOf = new Map();
@@ -142,7 +177,6 @@ export async function compareParity({input = {}, membership = null, storedClaims
 
   // ---- credits: every legacy credit exactly mirrored in the shadow distinct set; shadow-only credits are the named-source coverage ----
   const shadowCreditSet = new Set(shadowCredits.map(creditOf));
-  const legacyCreditRows = records(legacyCredits ?? shadowCredits);
   for (const credit of legacyCreditRows) {
     if (!credit || typeof credit.filmId !== 'string') continue;
     if (!shadowCreditSet.has(creditOf(credit))) add('credit_missing_in_shadow', 'loss', {filmId: credit.filmId, recordId: credit.personId, role: credit.role});
@@ -155,7 +189,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
   // ---- aliases and facts: legacy name facts present in the shadow fact rows; nothing lost between the two watermarks ----
   if (facts?.after) {
     const shadowAliases = new Set(records(facts.after.aliases).filter(row => row.kind === 'name').map(row => row.record_id + '\n' + personFold(row.value)));
-    for (const person of persons) for (const alias of records(person.aliases).filter(item => item?.kind === 'name' && typeof item.value === 'string')) {
+    for (const person of aliasPersons) for (const alias of nameValuesOf(person)) {
       if (!shadowAliases.has(person.id + '\n' + personFold(alias.value))) add('alias_missing_in_shadow', 'loss', {recordId: person.id, value: alias.value});
     }
   }
@@ -195,31 +229,45 @@ export async function compareParity({input = {}, membership = null, storedClaims
   }
 
   // ---- the reader snapshots: membership, former ids, aliases, complete filmography and key resolutions against the shadow facts ----
+  // Coverage is judged against the cohort (every holder in the membership), never against what happened to be supplied:
+  // a missing holder, an unidentified snapshot, a cut page (`partial.*`, the S7 list caps) or an untraversed filmography is
+  // `incomplete` — it blocks `passed` but is never dressed up as a loss or a pass. An empty record list for a holder the
+  // membership says has records is a plain membership mismatch.
   const readerPersons = records(reader?.persons);
+  const cohortPersons = sorted(personIds.filter(recordId => hasMember(membership, recordId)).map(recordId => personOf(membership, recordId)));
+  if (!reader) add('reader_not_supplied', 'incomplete', {cohortPersons});
+  const servedPersons = new Set();
   for (const snapshot of readerPersons) {
-    const personId = snapshot.personId;
-    if (!personId) continue;
+    const personId = snapshot?.personId;
+    if (!personId) { add('reader_snapshot_unidentified', 'incomplete', {}); continue; }
+    servedPersons.add(personId);
+    const partial = snapshot.partial ?? {};
     const expectedRecords = [...(shadowGroups.get(personId) || [])].sort(text);
-    if (records(snapshot.recordIds).length && JSON.stringify(sorted(records(snapshot.recordIds))) !== JSON.stringify(expectedRecords)) {
+    if (partial.records) add('reader_records_partial', 'incomplete', {personId});
+    else if (JSON.stringify(sorted(records(snapshot.recordIds))) !== JSON.stringify(expectedRecords)) {
       add('reader_membership_mismatch', 'regression', {personId, expectedRecordIds: expectedRecords, readerRecordIds: sorted(records(snapshot.recordIds))});
     }
+    if (partial.externalIds) add('reader_external_ids_partial', 'incomplete', {personId});
     if (redirects !== null && Array.isArray(snapshot.formerIds)) {
-      const expectedFormer = sorted(records(redirects).filter(row => (row.toId ?? row.to_person_id) === personId).map(row => row.fromId ?? row.from_id));
-      if (JSON.stringify(sorted(snapshot.formerIds)) !== JSON.stringify(expectedFormer)) add('reader_former_ids_mismatch', 'regression', {personId, expectedFormerIds: expectedFormer, readerFormerIds: sorted(snapshot.formerIds)});
+      if (partial.formerIds) add('reader_former_ids_partial', 'incomplete', {personId});
+      else {
+        const expectedFormer = sorted(records(redirects).filter(row => (row.toId ?? row.to_person_id) === personId).map(row => row.fromId ?? row.from_id));
+        if (JSON.stringify(sorted(snapshot.formerIds)) !== JSON.stringify(expectedFormer)) add('reader_former_ids_mismatch', 'regression', {personId, expectedFormerIds: expectedFormer, readerFormerIds: sorted(snapshot.formerIds)});
+      }
     }
-    if (Array.isArray(snapshot.aliases) && !snapshot.partial?.aliases) {
+    if (Array.isArray(snapshot.aliases) && !partial.aliases) {
       const served = new Set(snapshot.aliases.map(alias => personFold(typeof alias === 'string' ? alias : alias?.value)));
       for (const recordId of expectedRecords) {
-        const person = persons.find(item => item.id === recordId);
-        for (const alias of records(person?.aliases).filter(item => item?.kind === 'name' && typeof item.value === 'string')) {
+        const person = aliasPersons.find(item => item.id === recordId);
+        for (const alias of nameValuesOf(person)) {
           if (!served.has(personFold(alias.value))) add('alias_missing_in_reader', 'loss', {personId, recordId, value: alias.value});
         }
       }
-    } else if (snapshot.partial?.aliases) {
-      add('reader_aliases_partial', 'unknown', {personId});
+    } else if (partial.aliases) {
+      add('reader_aliases_partial', 'incomplete', {personId});
     }
     if (Array.isArray(snapshot.filmography)) {
-      if (snapshot.filmographyComplete === false) add('reader_filmography_incomplete', 'unknown', {personId});
+      if (snapshot.filmographyComplete === false) add('reader_filmography_incomplete', 'incomplete', {personId});
       else {
         const expected = expectedFilmography(shadowCredits, membership, personId);
         const expectedByFilm = new Map(expected.map(item => [item.filmId, item.roles]));
@@ -238,6 +286,10 @@ export async function compareParity({input = {}, membership = null, storedClaims
       add('filmography_noncanonical_film', 'regression', {personId, filmId: error.filmId ?? null, redirectedTo: error.redirectedTo ?? null, code: error.code ?? 'person_filmography_noncanonical'});
     }
   }
+  if (reader) for (const personId of cohortPersons) if (!servedPersons.has(personId)) add('reader_coverage_missing', 'incomplete', {personId});
+  const readerComplete = Boolean(reader)
+    && cohortPersons.every(personId => servedPersons.has(personId))
+    && readerPersons.every(item => item?.personId && !item.partial?.records && !item.partial?.formerIds && !item.partial?.aliases && !item.partial?.externalIds && item.filmographyComplete !== false);
   for (const probe of records(reader?.keys)) {
     if (!probe) continue;
     // The S7 answer nests the key (`key: {scheme, value}`); a flat {scheme, value} probe is accepted too.
@@ -260,9 +312,21 @@ export async function compareParity({input = {}, membership = null, storedClaims
     }
   }
 
-  // ---- the watermark: the snapshot must be the one the claim is about ----
-  const stale = Boolean(watermark && snapshotRevision !== null && snapshotRevision !== undefined && watermark.revision !== snapshotRevision);
-  if (stale) add('stale_watermark', 'regression', {claimedRevision: watermark.revision ?? null, snapshotRevision});
+  // ---- the snapshot identity: the supplied digests must be the digests of the supplied inputs, and the S3 baseline
+  // manifest reports per-Person revision movement (a write to a low-revision Person is visible by name; a catalog MAX
+  // would hide it). There is no global revision counter and none is invented here. ----
+  const computedDigest = await snapshotDigest(input);
+  const computedMembership = await membershipDigest(input, membership);
+  const snapshotMatch = snapshot ? snapshot.digest === computedDigest && (snapshot.membershipDigest === undefined || snapshot.membershipDigest === computedMembership) : null;
+  if (!snapshot) add('snapshot_not_supplied', 'incomplete', {});
+  else if (!snapshotMatch) add('snapshot_mismatch', 'regression', {suppliedDigest: snapshot.digest ?? null, computedDigest, suppliedMembership: snapshot.membershipDigest ?? null, computedMembership});
+  const baselineRevisions = baseline?.manifest?.revisions ?? baseline?.revisions ?? null;
+  const manifest = baseline ? {
+    baselineSnapshot: baseline.snapshot ?? null,
+    baselineMembership: baseline.membership ?? null,
+    movedPersons: baselineRevisions && revisions ? sorted([...new Set([...Object.keys(baselineRevisions), ...Object.keys(revisions)])].filter(id => baselineRevisions[id] !== revisions[id])) : null,
+  } : null;
+  if (!facts) add('facts_not_supplied', 'incomplete', {});
 
   const ordered = findings.sort((a, b) => FINDING_CLASSES.indexOf(a.class) - FINDING_CLASSES.indexOf(b.class) || text(a.kind, b.kind) || text(JSON.stringify(a), JSON.stringify(b)));
   const ok = !ordered.some(finding => FAILING.has(finding.class));
@@ -270,11 +334,13 @@ export async function compareParity({input = {}, membership = null, storedClaims
   return {
     version: PARITY_VERSION,
     ok,
-    passed: ok && validation.ok && validation.complete,
+    passed: ok && validation.ok && validation.complete && Boolean(legacyInput) && snapshotMatch === true && Boolean(facts) && readerComplete,
     complete: validation.complete,
     validation: {ok: validation.ok, checks: validation.checks.map(check => ({name: check.name, ok: check.ok})), failed: validation.checks.filter(check => !check.ok).map(check => check.name)},
-    watermark: {claimed: watermark ?? null, snapshotRevision: snapshotRevision ?? null, stale},
-    snapshot: validation.snapshot,
+    snapshot: {digest: computedDigest, membershipDigest: computedMembership, supplied: snapshot ? {digest: snapshot.digest ?? null, membershipDigest: snapshot.membershipDigest ?? null} : null, match: snapshotMatch, validationSnapshot: validation.snapshot},
+    manifest,
+    legacy: {supplied: Boolean(legacyInput), persons: legacyPersons.length},
+    reader: {supplied: Boolean(reader), cohortPersons, complete: readerComplete},
     claims: {ok: claims.ok, missing: claims.missing, extra: claims.extra, wrong: claims.wrong, competing: claims.competing},
     facts: factComparison ? {ok: factComparison.ok, lost: factComparison.lost.length, altered: factComparison.altered.length, added: factComparison.added.length, rejected: factComparison.rejected.length} : null,
     groups: {legacyHumans: legacy.humans.length, evidenceHumans: evidence.humans.length, shadowPersons: shadowGroups.size, records: persons.length},
