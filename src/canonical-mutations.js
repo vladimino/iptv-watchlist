@@ -251,7 +251,7 @@ export async function mutateFilm(env,input){
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
  // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (before the writer's revision bump, so the bump stays right before the receipt tail) and outside the project statement cap, which
- // bounds the writer's own statements only. `null` while the index tables are absent: the batch is then exactly the old one.
+ // bounds the writer's own statements only. `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
  await commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1};
@@ -403,7 +403,7 @@ export async function mergeFilms(env,input){
  s.push([BUMP,['film',to,at]]);
  s.push([BUMP,['film',from,at]]);
  // AIR-808 S3.3: the derived search index moves in this SAME batch, outside the project statement cap (which bounds the writer's own statements): the owner proof of both closures before the first mutation, the preserved
- // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the index tables are absent.
+ // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the maintenance gate is closed or the index tables are absent.
  const index=await planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow:trace.localization??null});
  if(index){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the

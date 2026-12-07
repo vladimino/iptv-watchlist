@@ -348,7 +348,7 @@ export async function writeFilmFacts(env,input){
  statements.push(...plan.statements);
  statements.push([fenced.BUMP,['film',id,at]]);
  // AIR-808 S3.2b: the derived search index unit, planned over the Film's names AFTER this write and the localization rows this write adds, in the same fenced batch and outside the project
- // statement cap (that cap bounds the writer's own statements). `null` while the index tables are absent: the batch is then exactly the old one.
+ // statement cap (that cap bounds the writer's own statements). `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:plan.index.originalTitle},localization:plan.index.localization});
  await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1,written:true,changes:plan.changes,skipped:plan.skipped,...(plan.counts?{provenance:plan.counts}:{})};
