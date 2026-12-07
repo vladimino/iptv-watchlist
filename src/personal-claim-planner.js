@@ -1,25 +1,43 @@
 // AIR-842 (ADR 0246 node I6a, decision 6.3/14). The DORMANT relational exit of the canonical Letterboxd claim planner: the same proof the live
-// planner module (deliberately UNCHANGED here) makes for a trusted `letterboxd` claim of an existing Film, with the
-// ratings-side evidence replaced by the Stage A relations —
-//   * the legacy alias link is read from `personal_lineage` (`lb-<lid>` and `tmdb-<n>` naming ONE Film), never from the `ratings_view`
-//     projection and never from the documents link index, and
+// planner module (deliberately UNCHANGED here) makes for a trusted `letterboxd` claim of an existing Film, with the ratings-side evidence replaced
+// by the Stage A relations —
+//   * the Film/Person authority gate is REUSED unchanged (`readAuthority`: `d1`/`open`, rechecked at return, its generation carried on a pass —
+//     ADR 0246 replaces the Ratings-side proof and pin, not the Film authority contract; an `already` pass is a no-write result the writer cannot
+//     rescue, so this gate is never skipped), and
+//   * the legacy alias link is read from `personal_lineage` (`lb-<lid>` and `tmdb-<n>` naming ONE Film) plus the verified-pair evidence below,
+//     never from the `ratings_view` projection and never from the documents link index, and
 //   * the Film side is read from the verified Film claims (`film_external_id`, trusted and non-conflicting), exactly as the live planner reads it.
-// Nothing in the Worker imports this module (the acceptance tests prove the bundle holds none of it), it writes nothing, and it is not a second
-// resolver: it never derives a Film from an alias spelling, a title or any other inference. Lineage is an explicit baseline record; a missing or
-// disagreeing lineage row is `not_proved`/`conflict`, never a guess, and the two sides must agree on the SAME Film before anything passes. This is
-// the exit ADR 0246 decision 6.3 names for the claim planner ("reads lineage and Film claims, not the ratings_view fact_key index"); the marker
-// routing that would one day call it instead of the live planner is I2's, and the writer it would feed exists only after Stage A — no activation
-// here. The compat generation bump of decision 6.3 is NOT pinned by this planner: that is the exit. The live planner keeps pinning it until the
-// Stage A flip routes planning here, and the bump retires with its last consumer (I6b), not in this card.
+// Lineage alone is NOT pair evidence (ADR 0246 decision 2 calls it a historical reference; ADR 0241 decision 4 preserves already-written inferred
+// links/marks AS lineage and forbids their use as claim proof). The accepted reconciliation invariant therefore has two halves, both required:
+// lineage + the verified TMDB claim establish WHICH Film the pair names, and an attributed source observation for the claimed lid (the Stage A
+// evidence table: an observation recorded unattributed and settled `attributed` to that Film by an admission/baseline outcome — the same
+// attribution AIR-838's baseline accounting produces) establishes that the LID/TMDB pair itself was verified. A historical inferred pair has the
+// lineage and the TMDB claim but no attributed lid evidence, so it fails closed (`lid_pair_unverified`; an open conflict observation naming the lid
+// is `lid_pair_conflict`) and never becomes a trusted claim; its lineage and its facts stay preserved history. An already-trusted lid claim on the
+// Film is its own evidence (`already`, as in the live planner). There is no resolver: nothing here derives a Film from an alias spelling or a
+// title, and no upstream call is made.
+// Nothing in the Worker imports this module (the acceptance tests prove the bundle holds none of it), it writes nothing. This is the exit ADR 0246
+// decision 6.3 names for the claim planner; the marker routing that would one day call it instead of the live planner is I2's, and the writer it
+// would feed exists only after Stage A — no activation here. The compat generation bump of decision 6.3 is NOT pinned by this planner: that is
+// the exit. The live planner keeps pinning it until the Stage A flip routes planning here, and the bump retires with its last consumer (I6b).
+//
+// The returned guards fit the REAL writer: `canonical-mutations.js` `guardsOf` refuses more than 12 conditions in one claim batch, and the
+// backfill contributes three caller pins (Film/Person generation, ratings generation, publication) on top of the planner's. This planner therefore
+// returns NINE guards: the stage assertion, both lineage rows, the attributed lid evidence and the absence of a lid conflict observation travel as
+// ONE combined predicate (the batch asserts it atomically inside the same fence), and the remaining eight are the live planner's Film-side
+// conditions. Nine plus the backfill's three is exactly the cap, with no check dropped and no cap raised.
 //
 // Contract: docs/reference/domain/film-person.md (trusted Letterboxd claim), docs/reference/integrations/letterboxd-user-facts.md (relational
 // Personal facts). The verdict vocabulary (`pass`/`conflict`/`not_proved`) and every Film-side reason are the live planner's, preserved verbatim
-// so a caller can swap planners behind the marker without reclassification; the lineage reasons are new and typed: `lineage_absent`,
-// `lineage_conflict`, `lineage_claim_mismatch`.
-import {database,failed,many,one} from './film-person-authority.js';
+// so a caller can swap planners behind the marker without reclassification; the new typed reasons are `lineage_absent`, `lineage_conflict`,
+// `lineage_claim_mismatch`, `lid_pair_unverified`, `lid_pair_conflict`.
+import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {PersonalFactsError,STAGE_OPEN_SQL,markerState} from './personal-facts.js';
 
 export const RELATIONAL_CLAIM_VERDICTS=Object.freeze(['pass','conflict','not_proved']);
+// The most conditions one fenced claim batch may carry (`canonical-mutations.js` guardsOf). The planner's own count plus the backfill caller's
+// three pins must fit it — asserted in the fixtures against the real shapes.
+export const RELATIONAL_CLAIM_GUARD_CAP=12;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 const TMDB=/^[1-9]\d{0,11}$/;
 // The retirement rule, word for word the live planner's (a current 'retire' decision named by no restore).
@@ -45,23 +63,32 @@ async function stageMarker(db){
  return marker;
 }
 
-// Read-only. Mirrors the live planner's result shape, with `stageGeneration` (the Personal Stage A generation the proof was read at) in place
-// of the Film/Person marker generation, and `guards` in the same `{sql, params}` boolean-condition shape the live planner returns: the conditions
-// a future fenced claim batch asserts inside itself. The guards pin the stage marker, both lineage rows and every Film-side fact the proof read —
-// and deliberately NONE of `ratings_domain_authority`/`ratings_view`: a concurrent legacy write moving the compat generation does not refuse this
-// planner, while a moved lineage row, a moved claim or a moved stage marker refuses the batch whole.
-// Typed infrastructure failures THROW (a closed or absent stage, a read error) and are never a verdict — the live planner's rule, kept.
+// Read-only. Mirrors the live planner's result shape, with `stageGeneration` (the Personal Stage A generation the proof was read at) beside the
+// live `generation` (the Film/Person marker generation a pass carries), and `guards` in the same `{sql, params}` boolean-condition shape the live
+// planner returns: the conditions a future fenced claim batch asserts inside itself. The guards pin the stage marker, both lineage rows, the
+// attributed lid evidence and every Film-side fact the proof read — and deliberately NONE of `ratings_domain_authority`/`ratings_view`: a
+// concurrent legacy write moving the compat generation does not refuse this planner, while a moved lineage row, a settled-back observation, a
+// moved claim or a moved stage marker refuses the batch whole.
+// Typed infrastructure failures THROW (a held Film/Person authority, a closed or absent stage, a read error) and are never a verdict — the live
+// planner's rule, kept for BOTH gates.
 export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
  const l=typeof lid==='string'?lid:'',t=typeof tmdb==='string'||typeof tmdb==='number'?String(tmdb):'';
  if(!LID.test(l)||l.startsWith('tmdb_')||!TMDB.test(t))return verdict('not_proved','invalid_input',{lid:l||null,tmdb:t||null});
+ // 0. The Film/Person authority gate, reused unchanged from the live planner: it must be `d1`/`open` to plan at all (held/unreadable throw), and
+ // its generation is rechecked at return below. This applies to `already` too — a pass that writes nothing still asserts a served authority.
+ const gate=await readAuthority(env);
+ if(gate.state!=='open')throw failed('film_person_not_open');
  const db=database(env);
  if(!db||typeof db.prepare!=='function')throw failed('film_person_unavailable');
  const out=(state,reason,extra)=>verdict(state,reason,{lid:l,tmdb:t,...extra});
  const done=async result=>{
-  // The stage is re-read at the end (the live planner's end-to-end generation recheck, on the marker THIS planner pins): a flip, hold or reopen
-  // between the first read and now refuses the whole proof instead of answering from a torn snapshot.
-  const again=await stageMarker(db);
-  if(again.generation!==result.stageGeneration)throw new PersonalFactsError('marker_generation_moved');
+  // Both generations are re-read at the end (the live planner's end-to-end rechecks, on the two markers this planner pins): a held or reopened
+  // Film authority, or a flipped/held/reopened Personal stage, between the first read and now refuses the whole proof instead of answering from
+  // a torn snapshot.
+  const again=await readAuthority(env);
+  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
+  const stageAgain=await stageMarker(db);
+  if(stageAgain.generation!==result.stageGeneration)throw new PersonalFactsError('marker_generation_moved');
   return result;
  };
  try{
@@ -96,11 +123,17 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
   if(own.filter(row=>row.scheme==='tmdb').length!==1)return await done(out('conflict','film_has_other_tmdb_claim',{...base,filmId:owner}));
   const lids=own.filter(row=>row.scheme==='letterboxd').map(row=>String(row.value));
   if(lids.some(value=>value!==l))return await done(out('conflict','film_has_other_lid',{...base,filmId:owner}));
-  if(lids.length)return await done(out('pass','already',{...base,filmId:owner,already:true}));
+  // An existing trusted lid claim on this Film is the verified evidence itself (`already`, no write — and still behind both gates above).
+  if(lids.length)return await done(out('pass','already',{...base,generation:gate.generation,filmId:owner,already:true}));
+  // 4. Verified-pair evidence (the P1.2 invariant): an attributed source observation names this lid FOR this Film, and no open conflict observation
+  // names the lid. Indexed on both sides: the attributed lookup rides `personal_source_observation_film`, the conflict lookup the open partial index.
+  const attributed=await many(db,"SELECT 1 AS hit FROM personal_source_observation WHERE film_id=? AND claimed_scheme='letterboxd' AND claimed_value=? AND status='attributed' LIMIT 1",[owner,l]);
+  const conflicted=await many(db,"SELECT 1 AS hit FROM personal_source_observation INDEXED BY personal_source_observation_open WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status IN ('pending','conflict') AND status='conflict' LIMIT 1",[l]);
+  if(conflicted.length)return await done(out('conflict','lid_pair_conflict',{...base,filmId:owner}));
+  if(!attributed.length)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
   const guards=[
-   {sql:STAGE_OPEN_SQL,params:['A',stage.generation]},
-   {sql:'EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?)',params:[lidKey,owner]},
-   {sql:'EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?)',params:[tmdbKey,owner]},
+   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_source_observation WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status='attributed' AND film_id=?) AND NOT EXISTS (SELECT 1 FROM personal_source_observation INDEXED BY personal_source_observation_open WHERE claimed_scheme='letterboxd' AND claimed_value=? AND status IN ('pending','conflict') AND status='conflict')",
+    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,l,owner,l]},
    {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},
@@ -110,7 +143,7 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
    {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')=0",params:[owner]},
    {sql:"COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?",params:[owner,'tmdb:'+t,'tmdb:'+t]},
   ];
-  return await done(out('pass','proved',{...base,filmId:owner,already:false,lineage:{lidKey,tmdbKey,filmId:owner},guards}));
+  return await done(out('pass','proved',{...base,generation:gate.generation,filmId:owner,already:false,lineage:{lidKey,tmdbKey,filmId:owner},guards}));
  }catch(error){
   if(error instanceof PersonalFactsError)throw error;
   if(error?.code)throw error;
