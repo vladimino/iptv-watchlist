@@ -39,10 +39,10 @@ export async function planOwnerCommand(env, decisionId) {
   return {decision, absent, noop, revision};
 }
 
-const mark = (ctx, clock) => ({requestId: ctx.requestId, attempt: ctx.attempt, now: clock(), target: ctx.target});
+const markOf = (ctx, clock) => ({requestId: ctx.requestId, attempt: ctx.attempt, now: clock(), target: ctx.target});
 // The existing writer of the action, handed ONLY the decision id (and the receipt mark): revision, row and time come from the stored decision.
-function write(env, decision, ctx, clock) {
-  const base = {ownerDecision: decision.id, at: clock(), receiptMark: mark(ctx, clock)};
+function writeOwnerCommand(env, decision, ctx, clock) {
+  const base = {ownerDecision: decision.id, at: clock(), receiptMark: markOf(ctx, clock)};
   if (decision.action === 'detach') return splitPerson(env, {separate: decision.recordIds, ...base});
   const row = {scheme: decision.scheme, value: decision.value, recordId: decision.recordId};
   return (decision.action === 'reject' ? rejectKeyRow : reverseKeyRowRejection)(env, {...row, ...base});
@@ -52,7 +52,7 @@ function write(env, decision, ctx, clock) {
 // and a plan whose digest is not the receipt's is a decision that was edited (`producer_source_changed`, terminal). A read failure PROPAGATES: the receipt stays due instead of being abandoned on a transient error.
 export function ownerCommandOperation({replan, now = () => new Date().toISOString()} = {}) {
   if (typeof replan !== 'function') throw failed('film_person_invalid');
-  const planned = async (env, receipt) => {
+  const plannedCommand = async (env, receipt) => {
     let id = null;
     try { id = await replan(receipt); } catch { id = null; }
     if (!id) return null;
@@ -65,21 +65,21 @@ export function ownerCommandOperation({replan, now = () => new Date().toISOStrin
     atomic: true,
     // Is the effect already stored? Content alone is never proof (the receipts module turns an equal digest into `needs_review`); an absent effect lets the same request id be retried.
     readback: async (env, target, receipt) => {
-      const found = await planned(env, receipt);
+      const found = await plannedCommand(env, receipt);
       if (found && !found.ok) return {disposition: 'abandon', errorClass: SOURCE_CHANGED};
       if (!found) return {digest: null, revision: await revisionOf(database(env), target.id)};
       return {digest: found.plan.noop ? receipt.contentDigest : null, revision: found.plan.revision};
     },
     replay: async (env, receipt, ctx) => {
-      const found = await planned(env, receipt);
+      const found = await plannedCommand(env, receipt);
       if (!found) throw failed('producer_replan_unavailable');
       if (!found.ok) throw failed('film_person_invalid');
-      return write(env, found.plan.decision, ctx, now);
+      return writeOwnerCommand(env, found.plan.decision, ctx, now);
     },
     // Called only when the Person revision moved since planning. The stored decision captured the revision the owner saw and is never refreshed, so a moved Person never proceeds; an already stored effect or a vanished
     // Person is superseded; anything else is `stale` (abandoned for repair: the owner decides again).
     revalidate: async (env, receipt) => {
-      const found = await planned(env, receipt);
+      const found = await plannedCommand(env, receipt);
       if (!found || !found.ok) return 'stale';
       return found.plan.absent || found.plan.noop ? 'superseded' : 'stale';
     },
@@ -107,7 +107,7 @@ export async function applyOwnerCommand(env, {origin, decisionId, replan, now, p
     atomic: true,
     readback: hooks.readback,
     revalidate: hooks.revalidate,
-    run: ctx => write(env, plan.decision, ctx, clock),
+    run: ctx => writeOwnerCommand(env, plan.decision, ctx, clock),
   });
   return {...outcome, requestId};
 }
