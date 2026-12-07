@@ -20,9 +20,12 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
-// The staged (unnumbered) episode and universal candidates are authored against a complete v67 and guard on it; the active chain now has 0068 (AIR-862), so the template stops at 67 until those candidates are renumbered.
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+const templateV67=path.join(root,'template-v67.sqlite');
+// Ordinary cases run on the full current chain. Only the staged (unnumbered) episode file is authored against a complete v67 and guards on it, so the episode cases use the explicit v67 base below (AIR-862 put 0068 into the chain).
+assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+assert.equal(sqlite(templateV67,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
@@ -277,7 +280,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  const open=async w=>assert.equal((await E.openAdmission(w.env,{now:E_NOW()})).opened,true);
  // a retry due in the FUTURE is held work, never idle: the reconcile seals nothing, the run record being retired notwithstanding
  {
-  const w=world({films:0});
+  const w=world({films:0,from:templateV67});
   const w2=ep(w);
   sqlite(w2.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
   await open(w2);
@@ -293,7 +296,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  }
  // an unknown universal capability is not idle
  {
-  const w=world({films:0});ep(w);
+  const w=world({films:0,from:templateV67});ep(w);
   sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
   await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
   const broken={...w.env,DB:{...w.env.DB,prepare:text=>{if(/catalog_enrichment_catchup|universal_enabled/.test(String(text)))throw new Error('capability unreadable');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
@@ -303,7 +306,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  }
  // a persisted BACKED-OFF signal whose future-retry read fails is unknown, not idle: nothing is sealed while the read fails, nothing after recovery (the signal is still owed), and the final only after it is gone
  {
-  const w=world({films:0});ep(w);
+  const w=world({films:0,from:templateV67});ep(w);
   sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
   await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
   {const r=sqlite(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:901',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:901','tmdb','901',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:901','rated','${T}','k901');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:901','film','*',0,'active','verified',0,'${T}','${T}');DELETE FROM enrichment_signal;INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,armed_at,attempts,retry_at) VALUES ('anchor_changed','film:tmdb:901','','',1,0,'pending','${T}',1,'2099-01-01T00:00:00.000Z');`);assert.equal(r.status,0,r.stderr);}
@@ -321,7 +324,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  }
  // gate-off compatibility: a NORMAL legacy acquire through the real drain issues no expected failing statement, so the legacy tick reports no artificial SQL failure
  {
-  const w=world({films:0});
+  const w=world({films:0,from:templateV67});
   const legacyUp=upstream();
   const out=await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(legacyUp));
   assert.equal(out.stop,'idle');
@@ -331,7 +334,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  }
  // the generation fence: a successor that takes and releases a lease after the generation was read is never folded into the verdict
  {
-  const w=world({films:0});ep(w);
+  const w=world({films:0,from:templateV67});ep(w);
   sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
   await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
   const observed=await E.readAttemptGen(w.env);assert.equal(observed,1);
@@ -342,7 +345,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  }
  // a paused control closes as STOPPED with the successor kept (an ordinary pause is not stopAdmission), and the published final says so
  {
-  const w=world({films:0});ep(w);
+  const w=world({films:0,from:templateV67});ep(w);
   sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
   await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
   sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
