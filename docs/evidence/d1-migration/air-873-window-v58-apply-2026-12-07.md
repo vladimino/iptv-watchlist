@@ -5,7 +5,7 @@
 ## Pins used
 
 - Operator SHA-256 `a5f9042f84861a0f7e0eaf98e2b8f01fdd31e1b5883e751b56c31f2380eb1d1f`, manifest `9e08db6e9a3d8e78faf821e78660537c670dfe3ff2fde0bff17a7c64200ae41e`, reference `fc57fa14a19b675902aea54e4fac95fbae9b4fb01a0a4b1f313779b88edbf563`; Search gate `search-dark-0060:990dfcd6561bbc1cf2bd8edbd7bb2b796ed7a97e`; owner decision A for `canonical_producer_chain` ([record](https://trello.com/c/ErCrobvC#comment-6b15c5bf402bea196424632f)).
-- Serving Worker `iptv` version `8c992874-af13-4060-87d6-42397cbd9233` at 100% (deployed 12:16:51) for the whole run; all six Workflows had no non-terminal instance at 12:23.
+- Serving Worker `iptv` version `8c992874-af13-4060-87d6-42397cbd9233` at 100% (deployed 12:16:51), as observed at the preflight (about 12:23); it was not re-read during the run (see the gaps below). All six Workflows had no non-terminal instance at 12:23.
 
 ## Preflight (literal `--status`, 12:23:29)
 
