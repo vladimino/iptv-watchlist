@@ -498,14 +498,18 @@ const walk = async (env, input) => {
   walkDir('src');
   assert.deepEqual(importers, [], 'no Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
-  assert.ok(!/canonical-person-read(er|-model)|person-name-policy/.test(build), 'the build does not bundle it');
+  // AIR-756: the reader IS bundled now, but only as the scope of the drain's Person lane (readPersonForEnrichment); no route, page or MCP tool names it
+  assert.ok(/scopedImports\('src\/canonical-person-reader\.js','CanonicalPersonReader'/.test(build), 'the build bundles it as one scope');
+  assert.ok(!/CanonicalPersonReader\.(readCanonicalPerson|readPersonAliases|readPersonFilmography|resolvePersonByKey)/.test(fs.readFileSync('src/worker.js', 'utf8')), 'no Worker route reads through it');
   // the Person Enrichment modules (AIR-756) are the intended writer-side consumers of the shared name policy and are themselves dormant: no other module imports them and the build does not bundle them
   const enrichmentImporters = [];
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
   // the ONE integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
   assert.deepEqual(enrichmentImporters, ['src/catalog-enrichment-drain.js'], 'only the Catalog Enrichment drain imports the Person Enrichment modules');
-  assert.ok(!/person-enrichment/.test(build), 'the build does not bundle the Person Enrichment modules');
+  // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
+  for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
+  assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/catalog-enrichment-drain.js'"), 'the lane is scoped before the drain that calls it');
   // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it
   const ownerImporters = [];
   const walkOwner = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkOwner(full); else if (/\.(js|mjs)$/.test(entry.name) && entry.name !== 'canonical-person-owner.js' && /canonical-person-owner/.test(fs.readFileSync(full, 'utf8'))) ownerImporters.push(entry.name); } };
