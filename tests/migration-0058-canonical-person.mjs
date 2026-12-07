@@ -429,7 +429,9 @@ assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store i
 assert.equal(bundle.includes('src/canonical-person-membership.js'),false,'the membership writers (AIR-753) are not bundled either');
 assert.equal(bundle.includes('canonical-person-owner-registration'),false,'the dormant owner-decision registration is not bundled either');
 assert.equal(bundle.includes('canonical-person-owner-commands'),false,'the dormant owner commands are not bundled either');
-assert.equal(bundle.includes('canonical-person-reader'),false,'the dormant reader is not bundled either');
+// AIR-756: the reader is bundled as the scope of the drain's Person lane only (readPersonForEnrichment); the store, the membership writers, the registration, the commands and the owner editor stay out
+assert.equal(bundle.includes('src/canonical-person-reader.js'),true,'the reader is bundled for the Person lane');
+assert.equal(bundle.includes('canonical-person-owner-editor'),false,'the owner editor persistence is not bundled');
 assert.equal(bundle.includes('src/canonical-person-key.js')&&bundle.includes('src/canonical-person-shadow.js'),true,'the leaf and the writer hook are bundled (AIR-755)');
 for(const name of workerModules)for(const target of importsOf(name)){
  assert.notEqual(target,'canonical-person-store.js',name+' must not import the store');
