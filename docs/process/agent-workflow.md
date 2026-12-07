@@ -105,7 +105,7 @@ Before merge the Delivery Controller MUST check the latest PR HEAD and the actua
 
 The independent Reviewer checks this gate during review; the Controller checks it again immediately before merge. The policy is effective now as a manual gate. Any automated CI implementation must examine only affected ADR files and changed registry entries, not reject unrelated PRs because historical `Proposed` records already exist in `main`.
 
-Changed Mermaid diagrams require actual rendered GitHub visual QA, legibility and independent semantic review against code/contracts. Routine diagram edits do **not** require owner sign-off; retain an exceptional visual gate explicitly named in approved scope. Product UI acceptance stays with the owner when scoped.
+For changed Mermaid diagrams, the Executor inspects actual GitHub rendering and legibility and records the result in the PR. The Independent Reviewer checks that evidence and independently reviews semantics against code/contracts; duplicate visual inspection is not a delivery gate. Routine diagram edits do **not** require owner sign-off; retain an exceptional visual gate explicitly named in approved scope. Product UI acceptance stays with the owner when scoped.
 
 The Executor handles ordinary ADR/Markdown/Mermaid fixes and re-runs CI; no special handoff to ChatGPT solely to flip an approved ADR status. See [authorization and escalation](authorization-and-escalation.md).
 
@@ -298,7 +298,7 @@ A new or changed GET, HEAD, page or MCP read tool must pass `tests/get-write-aud
 
 Before implementation, record the documentation impact in the Trello card and implementation handoff using the [documentation governance matrix](documentation-governance.md). At independent review, compare the actual diff with that matrix; require the matching source, contract, evidence, ADR and diagram changes in the same delivery. A claimed `Documentation impact: none` needs a reason that survives review. Missing required documentation is a blocking finding even when tests are green. Do not defer it to a future cleanup card.
 
-Every material architectural change requires a new ADR that records alternatives, rationale, trade-offs, and supersession where applicable, plus corresponding Mermaid diagrams and technical contracts. Pure refactoring that preserves architectural decisions does not require a new ADR. Mermaid modifications retain the existing owner visual review gate.
+Every material architectural change requires a new ADR that records alternatives, rationale, trade-offs, and supersession where applicable, plus corresponding Mermaid diagrams and technical contracts. Pure refactoring that preserves architectural decisions does not require a new ADR. Mermaid modifications follow the Executor rendered QA and Independent Reviewer semantic review rule above; owner visual review applies only to a named exceptional gate.
 
 ## Visual QA
 

@@ -540,6 +540,9 @@ export const FILES={
  "canonical-person-0058-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-o2-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -700,6 +703,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "availability-reader.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {

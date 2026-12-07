@@ -493,6 +493,15 @@ export async function readDiscoveryGates(env,now=nowMs()){
  return out;
 }
 
+// AIR-849 (ADR 0248 decision 6, review P1.4): the published-EPG pin an availability correction must re-check at commit: the exact pinned run and generation the
+// owner correction's fenced decision was addressed to, read before that batch. Null when the published marker is not `d1`/`open` with a pinned run (or unreadable).
+export async function readPublishedPin(env){
+ try{
+  const row=await one(database(env),"SELECT programme_run_id AS programmeRunId, generation FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
+  return row&&typeof row.programmeRunId==='string'&&row.programmeRunId.length>0&&Number.isSafeInteger(Number(row.generation))?{programmeRunId:row.programmeRunId,generation:Number(row.generation)}:null;
+ }catch{return null;}
+}
+
 export async function readAuthority(env){
  const db=database(env);
  // ADR 0162: a missing binding, a missing schema_contract, a contract below 11 and a database without the tables are refused. Only the explicit local stand-in
