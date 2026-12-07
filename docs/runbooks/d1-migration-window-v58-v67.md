@@ -1,6 +1,6 @@
 # D1 migration window v58 to v67 (checkpoints A to E)
 
-**Status:** prepared under [AIR-873](https://trello.com/c/ErCrobvC), the one cross-stream schema delivery task that retires the accumulated numbered chain `0059` to `0067`. **DORMANT: merging this window authorizes nothing.** No file of it is applied, and applying needs the exact owner L3 plan and GO described below. Present production state is read live (`--status`), never from this page.
+**Status:** [AIR-873](https://trello.com/c/ErCrobvC), the one cross-stream schema delivery task that retires the accumulated numbered chain `0059` to `0067`. **Applied on 7 Dec 2026 (12:24-12:33 UTC, schema 58 to 67, checkpoints A to E under one owner L3 GO; [evidence](../evidence/d1-migration/air-873-window-v58-apply-2026-12-07.md)).** The operator remains in the repository as the record of the procedure; it does not run in deploy, and a repeat run stops (`already_at_target`). Present production state is read live (`--status`), never from this page.
 
 ## What it is
 
@@ -99,7 +99,7 @@ A file that is committed and read back is not yet an accepted operation. After t
 
 ## What the GO and the acceptance must contain
 
-Not part of this operator, and not granted by this page. Before any write the Controller records: the actual `main` head and the pins above; the operator CI and deploy; a fresh authorized read-only preflight (schema version, authority markers, flags, run and lease state, the serving Worker version); the exact `--status` digests; the per-file external quiet proof with its expiry; the target and the holdpoints; one owner L3 GO that names these exact operations. After each file, the atomic apply and its readback precede the next. Closing the task needs the verified final readback at schema 67, the dated evidence ([evidence index](../evidence/README.md)), the registry and reference delivery, the linked domain checkpoint acceptances and the native prerequisites reconciled. An operator merge alone is not delivery.
+This list is the record of what the executed window required; the window needs no further GO and is never repeated, and any new operation needs its own plan and GO. Not part of this operator, and not granted by this page. Before any write the Controller records: the actual `main` head and the pins above; the operator CI and deploy; a fresh authorized read-only preflight (schema version, authority markers, flags, run and lease state, the serving Worker version); the exact `--status` digests; the per-file external quiet proof with its expiry; the target and the holdpoints; one owner L3 GO that names these exact operations. After each file, the atomic apply and its readback precede the next. Closing the task needs the verified final readback at schema 67, the dated evidence ([evidence index](../evidence/README.md)), the registry and reference delivery, the linked domain checkpoint acceptances and the native prerequisites reconciled. An operator merge alone is not delivery.
 
 ## Acceptance matrix
 

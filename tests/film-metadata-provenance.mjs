@@ -249,7 +249,9 @@ for(const text of ['','a','abc','x'.repeat(55),'x'.repeat(56),'x'.repeat(63),'x'
 }
 
 // ---- 5. the comparator ----
-const batchSize=env=>{const seen={size:0};return {seen,env:{DB:{...env.DB,prepare:env.DB.prepare,batch:async list=>{seen.size=list.length;return env.DB.batch(list);}}}};};
+// The project statement cap bounds the WRITER's own statements; the derived search index unit of the merge (AIR-808 S3.3: owner proof, preserved names with their row guard, index rows) rides on top of it and is not counted.
+const INDEX_STATEMENT=/film_search_|owner_review_|to_film_id IN|from_id,to_film_id|DO UPDATE SET provenance_json=CASE|CAST\(film_id AS BLOB\)/;
+const batchSize=env=>{const seen={size:0};return {seen,env:{DB:{...env.DB,prepare:env.DB.prepare,batch:async list=>{seen.size=list.filter(item=>!INDEX_STATEMENT.test(String(item.text??item.sql??item.__sql??''))).length;return env.DB.batch(list);}}}};};
 {
  const {file,env}=fresh();await seed(env);setMode(file,'enforce');
  // fallback recovery (ADR 0214 worked example 1): an unconfirmed tmdb value fills; the earlier source confirms and replaces it, history keeps the old
