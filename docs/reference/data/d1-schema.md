@@ -740,7 +740,7 @@ The writers send the witness in the same batch (`src/identity-evidence-fence.js`
 
 ## Predictions migration control (schema v68, [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16, Accepted; not applied)
 
-`migrations/0068_prediction_migration_control.sql` (AIR-862, slice S1 of P18) follows a complete version 67 and refuses anything else before it changes an object. A deploy never applies it; applying is the separate owner-gated S1_APPLY operation. The contract is [prediction-migration-control-contract.md](prediction-migration-control-contract.md).
+`migrations/0068_prediction_migration_control.sql` (AIR-862, slice S1 of P18) follows a complete version 67 and refuses anything else before it changes an object. A deploy never applies it; applying is the separate owner-gated S1_APPLY operation. The exact single-file operator window (`--window v67`, one file, target 68), its Predictions-only preflight and readback are in the [apply plan](../../runbooks/prediction-migration-control-0068-apply.md) (offline preparation, not applied). The contract is [prediction-migration-control-contract.md](prediction-migration-control-contract.md).
 
 | Object | Contract |
 | --- | --- |

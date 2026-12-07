@@ -559,6 +559,9 @@ export const FILES={
  "migration-0068-prediction-control.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v67.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },

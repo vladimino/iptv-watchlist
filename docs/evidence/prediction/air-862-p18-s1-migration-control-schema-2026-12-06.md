@@ -26,3 +26,7 @@ Scope: [AIR-862](https://trello.com/c/xGwo1ZKa), slice S1 of node P18 ([ADR 0245
 Offline only. Not proven here: the apply on the production D1 (its preflight, quiescence and readback belong to S1_APPLY), the behaviour of the instrumented writers (S2), the journal activation (ENABLE) and anything about P8, P11 or the cutover. P18 is not complete.
 
 Tests: `tests/migration-0068-prediction-control.mjs`, `tests/prediction-migration-control.mjs`.
+
+## Apply preparation (AIR-863, offline, 7 Dec 2026)
+
+The single-file operator window `--window v67`, its reference (`scripts/d1-migration-window-v67-reference.json`), offline test (`tests/d1-migration-window-v67.mjs`) and the [apply plan](../../runbooks/prediction-migration-control-0068-apply.md) were prepared without touching the 0068 file (blob `d71dc0af…`, SHA-256 `1c0a4254…ad80f` unchanged). Nothing was applied, enabled, fenced or written to production; the apply and the numbered merge still need the exact owner GO.
