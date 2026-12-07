@@ -35,12 +35,12 @@
 // (no timer, no poll, no loop — a live reservation surfaces as S2's `wait`); and it never touches EPG, availability or any
 // downstream domain.
 //
-// THE CUTOVER (not delivered here; needs its own owner authorization for THIS source). The live wiring point is the Watchlist
-// route of the existing identity check: at activation that route calls this adapter (with the real bounded check) INSTEAD of
-// the older one-key coordinator, and the older path must refuse the `watchlist_admission` route from that moment — one source,
-// one writer, fenced by the admission marker generation every batch already asserts (a stale-generation attempt rolls back
-// whole and replans, never lands beside the new writer). Diary and rated-archive routes are untouched by this module: there is
-// no global toggle. Rollback of the code does not revert D1 data written by a committed admission.
+// THE FENCE (per source, composed by the wiring slice; the same contract as the other S5 adoptions): `admitWatchlistItem`
+// refuses `old_writer_not_fenced` BEFORE any check or Film read unless `options.fenceOldWriter()` resolves to exactly `true`
+// — a missing, false, non-true or throwing fence all fail closed. There is no flag, control row or default here and no global
+// toggle that could activate Diary or rated archive with this source; the admission marker `d1` pin every batch asserts is
+// enforced beneath the fence. The composing (cutover) slice supplies the proof that the older one-key writer refuses the
+// `watchlist_admission` route, so exactly one writer serves this source.
 import {SYSTEMIC,admitUnified,keyOfScheme} from './film-admission-unified.js';
 import {PAGE_CHECK_ROUTES,planIdentityEvidence} from './identity-evidence.js';
 import {recordRefusal as recordTypedRefusal} from './identity-evidence-refusal.js';
@@ -208,12 +208,20 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
  return pending(outcome.reason??'deferred','not_now');
 }
 
-// ONE Watchlist reference through the unified commit, LID-first. options: {check, env?, coverageEpoch?, recordRefusal?,
-// now?, policy?} (env/coverageEpoch only bind a typed refusal, as in `createWatchlistAcquire`). -> the S2 outcome plus
+// ONE Watchlist reference through the unified commit, LID-first. options: {fenceOldWriter, check, env?, coverageEpoch?,
+// recordRefusal?, now?, policy?} — `fenceOldWriter` is REQUIRED and exact-true (see the header: per source, composed by the
+// wiring slice; anything else refuses `old_writer_not_fenced` before any check or Film read); env/coverageEpoch only bind a
+// typed refusal, as in `createWatchlistAcquire`. -> the S2 outcome plus
 // `source` (the reference carried through) and `settlement` (above). A per-Film refusal is an outcome, never a throw; the
 // marker, the fence and the database throw exactly as S2 throws (SYSTEMIC), with the retained pair on the error.
 export async function admitWatchlistItem(env,item,options={}){
  const source=watchlistSourceOf(item);
+ let fenced=false;
+ try{fenced=typeof options.fenceOldWriter==='function'&&await options.fenceOldWriter()===true;}catch{fenced=false;}
+ if(!fenced){
+  const out={outcome:'refused',terminal:false,tmdb:null,lid:source?.lid??null,reason:'old_writer_not_fenced'};
+  return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,source})};
+ }
  let seenTmdb=null;
  const check=typeof options.check==='function'?async ctx=>{const got=await options.check(ctx);if(plain(got)&&got.state==='verified'&&got.tmdb!==undefined&&got.tmdb!==null)seenTmdb=String(got.tmdb);return got;}:options.check;
  const acquire=createWatchlistAcquire({item,check,...(options.env!==undefined?{env:options.env}:{}),...(options.coverageEpoch!==undefined?{coverageEpoch:options.coverageEpoch}:{}),...(options.recordRefusal!==undefined?{recordRefusal:options.recordRefusal}:{}),...(options.now!==undefined?{now:options.now}:{})});
