@@ -114,18 +114,25 @@ created or altered and no run is forced to manufacture a window.
 3. **Preservation snapshot.** The `published_epg_authority` row (pointer and generation), the stage
    count and the show/stage counts are recorded from the first read and must be identical after the
    bookmark reread; an intervening publish or assignment is `intervening_write` (refused before the
-   send) and the apply is re-planned at the next natural gap. An interrupted stage by itself does
-   not block correctness: E1a proves a stage begun before the schema publishes reference-less after
-   it, never mixed. The operator nevertheless refuses while a stage row is present
-   (`publish_stage_present`) and waits for the natural completion instead of racing the commit.
+   send) and the apply is re-planned at the next natural gap. Completed stages are retained
+   history: the publisher marks a stage `published` and keeps it forever (production retains
+   hundreds), so the total stage count is a preservation fact and never a blocker. Only an
+   actually active claim blocks — a `loading`/`validated` stage whose claim has not expired (a
+   NULL expiry proves nothing and counts as active): the operator refuses those
+   (`publish_stage_present`, detail `activeStages=<n>`) and waits for natural completion or
+   expiry instead of racing the commit. An expired interrupted stage does not block: E1a proves
+   a stage begun before the schema publishes reference-less after it, never mixed, and resumes
+   carry the same rule across this apply.
 4. **Targeted quiet.** The GO's `--quiet-until` must cover the reread, the batch and the readback;
    the operator refuses an expired proof or an observation older than 60 s.
-5. **Dormant boundary.** Immediately before the batch, read the serving Worker's effective
-   `AVAILABILITY_SOURCE_REFS` through the existing safe flag observation: it must be `off`. If it
-   is `on` or unknown, refuse (`flag_not_off`) — with the columns absent, the additive apply alone
-   would otherwise enable the E1a/E1b writers. No automatic flag change is made; the numbered
-   operator/Controller consumes this existing observation and records it in the acceptance
-   evidence. No new control plane.
+5. **Dormant boundary.** The Controller reads the serving Worker's effective
+   `AVAILABILITY_SOURCE_REFS` through the existing safe flag observation immediately before the
+   apply: it must read `off`. If it reads `on` or unknown, the GO must not be issued or confirmed
+   (the Controller-side not-off condition) — with the columns absent, the additive apply alone
+   would otherwise enable the E1a/E1b writers. The operator itself cannot see the Worker
+   environment; it enforces only the attestation's freshness and refuses an expired or missing
+   one (`flag_proof_expired`). No automatic flag change is made at either level, and no new
+   control plane is introduced; the observation is recorded in the acceptance evidence.
 6. **Recovery point.** One Time Travel bookmark (`before<N>`) is read before the final reread and
    reported with the result. A restore is a separate owner decision, never automatic.
 
@@ -148,7 +155,7 @@ any mismatch:
 
 | Reason | Meaning | Write state |
 | --- | --- | --- |
-| predecessor or chain mismatch, `intervening_write`, `start_mismatch`, pin/digest mismatch, `quiet_proof_expired`, `preflight_stale`, `flag_not_off`, `publish_stage_present`, `discovery_busy`, partial schema | refused before the send | none |
+| predecessor or chain mismatch, `intervening_write`, `start_mismatch`, pin/digest mismatch, `quiet_proof_expired`, `preflight_stale`, `flag_proof_expired`, `publish_stage_present`, `discovery_busy`, partial schema | refused before the send | none |
 | `statement_failed` | the batch was rejected and the readback equals the before-state | none (proven) |
 | `write_uncertain` | the response was lost, the readback is unreadable or differs | unknown: stop; a new `--status` and an owner decision; **never** an automatic retry or restore |
 
@@ -172,11 +179,12 @@ produced by the numbering step and change with any later edit:
 | Staged file SHA-256 / Git blob (preparation) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
 | Numbered file SHA-256 / Git blob | `15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0` / `537b9559dbfbd0c8e9491b78c60151e3c931b69d` |
 | `--manifest-sha256` (file pin and v68 reference) | `f5fe3b2afffe1191c4e6a18570e96a75dacd236ea98a010cb398c1e1cf2486d9` |
-| `--operator-sha256` (operator file) | `0f770ad11ae946434383bed321f3e980eb83e70ee13cdd21cd084a63ff4dbda9` |
+| `--operator-sha256` (operator file) | `a3ab34a7908cb267453e1b719e575c6cb15064ce3b9fc17764a76a71ba56c24d` |
 | v68 reference file SHA-256 | `4d63325dc9072a205e99b109c8454407d34f49ed79967a870d6cf0ac846ad3fd` |
 | Staged E1a bytes carried (provenance) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
 
-The GO also names the `--quiet-until` instant and the attestation behind it, the target identity
+The GO also names the `--quiet-until` instant and the attestation behind it, the
+`--flag-off-until` instant backed by the flag observation below, the target identity
 and serving Worker version observed for it (including that version's effective
 `AVAILABILITY_SOURCE_REFS` reading `off`), and states that no flag, Task, Access, backfill or
 forced-run change is included.
@@ -186,7 +194,10 @@ forced-run change is included.
 Record the result JSON (bookmark, before-image, readback) and the pre-apply flag-off observation
 in a dated evidence note, move the
 registry row and the schema contract section from staged to applied, and run the read-only status
-once more to see `already_at_target`. Acceptance of E2 is exactly that readback; the generation
+once more to see `already_at_target` and independently re-read the serving Worker's effective
+`AVAILABILITY_SOURCE_REFS` into the same evidence (still `off` — schema presence alone enables no
+writer; an `on` or unknown reading stops acceptance for an owner decision, with no automatic flag
+change). Acceptance of E2 is exactly that readback plus this flag observation; the generation
 current at the apply stays reference-less and reads `incomplete` until the first post-activation
 publication (E3), which is not part of this card.
 
@@ -203,7 +214,7 @@ candidate's publisher/Discovery fixtures are E1a compatibility fixtures and do n
 on-path binding semantics; `tests/availability-source-refs.mjs` and the AIR-848 binder tests stay
 the authority for writer semantics, and this candidate changes no writer byte. The exact operator
 package is proven by `tests/d1-migration-window-v68.mjs` (pins and reference regeneration equality,
-read-only status, populated apply, refusal classifications, atomic/lost/readback failures, quiet
+read-only status, populated apply with retained published stages and expired/live claims, refusal classifications, atomic/lost/readback failures, quiet
 and flag-off expiry, intervening and unrelated writes); see also the
 [numbered package evidence](../evidence/d1-migration/air-850-numbered-package-2026-12-07.md). Dated record:
 [evidence](../evidence/d1-migration/air-850-availability-source-refs-candidate-2026-12-07.md).

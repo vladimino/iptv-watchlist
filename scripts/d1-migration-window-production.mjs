@@ -1327,7 +1327,7 @@ async function executeV67(command,{binding,ctx,params,clock,root}){
 }
 
 // ---- AIR-850: one single-file window v68 -> v69 (0069, the availability typed source references E2 of ADR 0248; the E1a schema of AIR-846). The 38..54, v56, v58 and v67 manifests above are not rewritten. ----
-// PROVISIONAL PACKAGE: merging this section authorizes nothing and admits no numbered file. `--apply` of this window is the E2 schema apply and needs its own owner L3 GO naming the manifest digest, the operator digest, the quiet-proof expiry and the flag-off observation expiry, after schema delivery Controller admission. The affected writers are the EPG publisher and Discovery (assign, replay and, after E3, the binder), so the window reads only the Availability facts below (authority pointer/generation, stage presence, show/stage counts and reference counts, the Discovery lease by real expiry; the lease token never leaves this function): no global quiet ritual, no whole-platform state read. The serving Worker's effective AVAILABILITY_SOURCE_REFS is outside D1: the Controller's existing safe flag observation, attested by --flag-off-until, is the dormant-boundary proof; the operator cannot see the Worker environment and invents no control plane. Everything else (one atomic batch, pinned bytes, bookmark, fresh reread, readback, stop on unknown) is the v67 pattern.
+// PROVISIONAL PACKAGE: merging this section authorizes nothing and admits no numbered file. `--apply` of this window is the E2 schema apply and needs its own owner L3 GO naming the manifest digest, the operator digest, the quiet-proof expiry and the flag-off observation expiry, after schema delivery Controller admission. The affected writers are the EPG publisher and Discovery (assign, replay and, after E3, the binder), so the window reads only the Availability facts below (authority pointer/generation, stage presence and active claims, show/stage counts and reference counts, the Discovery lease by real expiry; the lease token never leaves this function): no global quiet ritual, no whole-platform state read. Completed stages are retained history and never block; only an actually active publication claim does. The serving Worker's effective AVAILABILITY_SOURCE_REFS is outside D1: the Controller's existing safe flag observation, attested by --flag-off-until, is the dormant-boundary proof; the operator cannot see the Worker environment and invents no control plane. Everything else (one atomic batch, pinned bytes, bookmark, fresh reread, readback, stop on unknown) is the v67 pattern.
 export const V68_BASE=68;
 export const V68_END=69;
 export const V68_TARGETS=[69];
@@ -1384,17 +1384,20 @@ export function chainReportV68(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
 }
 // The inert-state probe of E1a/E1b, the same text as SOURCE_REFS_PROBE_SQL in src/discovery-authority.js and src/published-epg.js, inlined so the operator stays standalone.
 const AVAILABILITY_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
-// The Availability facts of the window. Counts and codes only: the Discovery lease is judged by its real expiry against the clock (a row that exists but has expired, or holds no lease id, is not a writer) and its token never leaves this function. A present stage row is a prepared or in-flight publication: the apply waits for its natural completion rather than racing the publish commit; preservation across the reread catches anything that moved meanwhile.
+// The Availability facts of the window. Counts and codes only: the Discovery lease is judged by its real expiry against the clock (a row that exists but has expired, or holds no lease id, is not a writer) and its token never leaves this function. Completed stages are retained history: `published-epg.js` marks a stage `published` and keeps it forever, so the total stage count is a preservation fact and never a blocker. Only an actually active claim blocks — a `loading`/`validated` stage whose claim has not expired (a NULL expiry proves nothing and counts as active): the apply waits for its natural completion or expiry instead of racing the publish commit, and preservation across the reread catches anything that moved meanwhile. An expired interrupted stage does not block: the E1a proof carries it across the additive schema and it resumes reference-less.
 async function windowFactsV68(binding,state,{clock}){
  const tables=new Set(state.tables);
  const nowMs=clock();
  if(!Number.isFinite(nowMs))throw new OperatorStop('unknown_state',3,{reason:'clock'});
- const facts={authority:null,stageCount:null,showRows:null,stageRows:null,discoveryLease:null,discoveryLive:null,refsProbe:null,showRefs:null,stageRefs:null};
+ const facts={authority:null,stageCount:null,stageActive:null,showRows:null,stageRows:null,discoveryLease:null,discoveryLive:null,refsProbe:null,showRefs:null,stageRefs:null};
  if(tables.has('published_epg_authority')){
   const rows=await rowsOf(binding,'SELECT programme_run_id, generation FROM published_epg_authority');
   facts.authority=rows.length===1?{programmeRunId:rows[0].programme_run_id===null?null:String(rows[0].programme_run_id),generation:num(rows[0].generation)}:null;
  }
- if(tables.has('published_epg_stage'))facts.stageCount=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage','n')).n;
+ if(tables.has('published_epg_stage')){
+  facts.stageCount=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage','n')).n;
+  facts.stageActive=(await factOf(binding,"SELECT COUNT(*) AS n FROM published_epg_stage WHERE state IN ('loading','validated') AND (claim_expires_at IS NULL OR claim_expires_at > "+Math.floor(nowMs)+")",'n')).n;
+ }
  if(tables.has('published_epg_show'))facts.showRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_show','n')).n;
  if(tables.has('published_epg_stage_row'))facts.stageRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM published_epg_stage_row','n')).n;
  if(tables.has('discovery_lease')){
@@ -1442,10 +1445,10 @@ export function decideV68(state,{through,start=null,apply=false}={}){
  if(version>through)return {decision:'target_behind'};
  const item=V68_MANIFEST[0];
  const facts=state.windowFacts;
- if(!facts||!facts.authority||facts.stageCount===null||facts.showRows===null||facts.stageRows===null||!facts.discoveryLease||facts.discoveryLive===null||facts.discoveryLive===undefined)return {decision:'state_unreadable',next:item.version};
+ if(!facts||!facts.authority||facts.stageCount===null||facts.stageActive===null||facts.showRows===null||facts.stageRows===null||!facts.discoveryLease||facts.discoveryLive===null||facts.discoveryLive===undefined)return {decision:'state_unreadable',next:item.version};
  const inert=inertProblemsV68(state);
  if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(','),next:item.version};
- if(facts.stageCount>0)return {decision:'publish_stage_present',detail:'stageRows='+facts.stageCount,next:item.version};
+ if(facts.stageActive>0)return {decision:'publish_stage_present',detail:'activeStages='+facts.stageActive,next:item.version};
  if(facts.discoveryLive>0)return {decision:'discovery_busy',detail:'discovery_lease@'+facts.discoveryLease.expiresAt,next:item.version};
  return {decision:'apply',next:item.version};
 }
@@ -1469,7 +1472,7 @@ async function readV68(binding,opts){
  state.chain=chainReportV68(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
  return state;
 }
-const imageOfV68=state=>({authority:state.windowFacts?state.windowFacts.authority:null,facts:state.windowFacts?{stageCount:state.windowFacts.stageCount,showRows:state.windowFacts.showRows,stageRows:state.windowFacts.stageRows,refsProbe:state.windowFacts.refsProbe,showRefs:state.windowFacts.showRefs,stageRefs:state.windowFacts.stageRefs}:null});
+const imageOfV68=state=>({authority:state.windowFacts?state.windowFacts.authority:null,facts:state.windowFacts?{stageCount:state.windowFacts.stageCount,stageActive:state.windowFacts.stageActive,showRows:state.windowFacts.showRows,stageRows:state.windowFacts.stageRows,refsProbe:state.windowFacts.refsProbe,showRefs:state.windowFacts.showRefs,stageRefs:state.windowFacts.stageRefs}:null});
 const v68View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v68',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV68(state).length===0,problems:inertProblemsV68(state)},beforeImage:imageOfV68(state)}:null;
 async function executeV68(command,{binding,ctx,params,clock,root}){
  ctx.window='v68';

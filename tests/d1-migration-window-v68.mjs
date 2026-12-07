@@ -21,7 +21,7 @@ const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('a
 const status=(file,clock=at(NOW))=>Op.execute('status',{binding:d1Standin(file),clock,params:{window:'v68'}});
 
 // A v68 database shaped like the populated predecessor: published authority d1/open at run-seed generation 7, two show rows of two generations, one stage row, a Discovery lease row.
-const populated=({drift=false,lease='expired',stage=false}={})=>{
+const populated=({drift=false,lease='expired',stage=false,retained=false}={})=>{
  let file;
  if(drift){file=migrated(0);sqliteRun(file,driftedMigrationTexts(undefined,68).map(entry=>entry.text).join('\n'));}
  else file=migrated(68);
@@ -33,7 +33,8 @@ INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms,
 INSERT INTO published_epg_stage_row (programme_run_id, chunk_index, ordinal, kind, item_ordinal, film_id, channel_id, start_ms) VALUES ('stage-1',0,0,'show',0,'abc1','c1',3000);
 ${lease==='expired'?`UPDATE discovery_lease SET lease_id='tok-secret',expires_at=${NOW-1000},programme_run_id='run-seed' WHERE id=1;`:''}
 ${lease==='live'?`UPDATE discovery_lease SET lease_id='tok-secret',expires_at=${NOW+60000},programme_run_id='run-seed' WHERE id=1;`:''}
-${stage?`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_generation,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('stage-run','stage-run','published','x','loading','owner',0,0,0,0,0,'2026-12-07T00:00:00Z','2026-12-07T00:00:00Z');`:''}`);
+${stage?`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_expires_at,claim_generation,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('stage-run','stage-run','published','x','loading','owner',${stage==='future'?NOW+60000:stage==='expired'?NOW-1000:'NULL'},0,0,0,0,0,'2026-12-07T00:00:00Z','2026-12-07T00:00:00Z');`:''}
+${retained?`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_generation,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('ret-1','ret-1','published','x','published','owner',0,0,0,0,0,'2026-12-07T00:00:00Z','2026-12-07T00:00:00Z'),('ret-2','ret-2','published','y','published','owner',0,0,0,0,0,'2026-12-07T00:00:00Z','2026-12-07T00:00:00Z'),('ret-3','ret-3','published','z','published','owner',0,0,0,0,0,'2026-12-07T00:00:00Z','2026-12-07T00:00:00Z');`:''}`);
  return file;
 };
 const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason';
@@ -84,7 +85,7 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
  assert.equal(out.chain.verified,true,JSON.stringify(out.chain));assert.deepEqual(out.chain.acceptedAlternates,[]);assert.equal(out.filesPinned,true);
  assert.equal(out.plan[69].decision,'apply');assert.deepEqual(out.plan[69].remaining,[69]);
  assert.deepEqual(out.facts.authority,{programmeRunId:'run-seed',generation:7});
- assert.equal(out.facts.stageCount,0);assert.equal(out.facts.showRows,2);assert.equal(out.facts.stageRows,1);
+ assert.equal(out.facts.stageCount,0);assert.equal(out.facts.stageActive,0);assert.equal(out.facts.showRows,2);assert.equal(out.facts.stageRows,1);
  assert.equal(out.facts.discoveryLive,0);assert.equal(out.facts.discoveryLease.held,true);assert.equal(out.inert.ok,true);
  assert.equal(out.facts.refsProbe,0);assert.equal(out.facts.showRefs,null);
  assert.deepEqual(out.treeBeyondManifest,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>69).sort());
@@ -98,6 +99,9 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
  assert.ok(!JSON.stringify(sb).includes('tok-secret'),'no lease token in the busy status either');
  // a present stage row is a prepared or in-flight publication: wait for its natural completion
  const ss=await status(populated({stage:true}));assert.equal(ss.plan[69].decision,'publish_stage_present');
+ const sf=await status(populated({stage:'future'}));assert.equal(sf.plan[69].decision,'publish_stage_present');assert.match(sf.plan[69].detail,/^activeStages=1$/);
+ const se=await status(populated({stage:'expired'}));assert.equal(se.plan[69].decision,'apply');assert.equal(se.facts.stageActive,0);assert.equal(se.facts.stageCount,1);
+ const sr=await status(populated({retained:true}));assert.equal(sr.plan[69].decision,'apply');assert.equal(sr.facts.stageCount,3);assert.equal(sr.facts.stageActive,0);
 }
 
 // the exact apply: one atomic batch, the bookmark first, readback; authority and rows preserved, every new reference NULL
@@ -116,6 +120,19 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
  assert.equal(sql(file,'SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL')[0].n,0,'all pre-existing stage rows stay reference-less');
  // a second run is refused (the pinned start no longer matches), never a re-apply; nothing is written
  const error=await stop(run(db,params(),{ctx:{track(){}}}),'start_mismatch');assert.equal(error.details.state.schemaVersion,69);assert.equal(version(file),69);
+}
+
+// retained published history and an expired interrupted stage never block: apply succeeds with every stage and stage row intact
+{
+ const file=populated({retained:true,stage:'expired'});
+ const beforeStages=sql(file,'SELECT programme_run_id,state,target_programme_run_id FROM published_epg_stage ORDER BY programme_run_id');
+ const beforeStageRows=sql(file,'SELECT programme_run_id,chunk_index,ordinal,kind FROM published_epg_stage_row ORDER BY ordinal');
+ const out=await run(d1Standin(file));
+ assert.equal(out.writeState,'committed');assert.equal(version(file),69);
+ assert.deepEqual(sql(file,'SELECT programme_run_id,state,target_programme_run_id FROM published_epg_stage ORDER BY programme_run_id'),beforeStages,'retained and expired stages intact');
+ assert.deepEqual(sql(file,'SELECT programme_run_id,chunk_index,ordinal,kind FROM published_epg_stage_row ORDER BY ordinal'),beforeStageRows,'stage rows intact');
+ assert.equal(out.after.facts.stageCount,4);assert.equal(out.after.facts.stageActive,0);
+ assert.equal(out.after.facts.showRefs,0);assert.equal(out.after.facts.stageRefs,0);
 }
 
 // the accepted AIR-873 alternate (the drifted canonical_producer_chain) is accepted at v68 and v69, and only that
