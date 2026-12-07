@@ -20,7 +20,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,receiptedWrite} from './canonical-receipts.js';
 import {mutatePerson} from './canonical-mutations.js';
-import {firstAdmissionPerson,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
+import {plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {CONTENT_REFUSALS} from './canonical-person-adapters.js';
 
@@ -77,7 +77,7 @@ async function assertNoOtherOwner(db,id,items,holderOf){
   if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND e.person_id<>?'+(holder?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':''),[item.scheme,item.value,id,...(holder?[holder]:[])]))throw failed('identity_collision');
  }
 }
-const holderOf=async(env,id,items)=>{const plan=await readShadowPlan(env);return (await plannedHolderOf(env,plan,id,await firstAdmissionPerson(env,plan,id,{externalIds:items})))?.holder??null;};
+const holderOf=async(env,id,items)=>(await plannedHolderOf(env,await readShadowPlan(env),id,{externalIds:items}))?.holder??null;
 // Throws before any receipt: person_role_collision (the role id belongs to another Person, or differs from the stored row), identity_collision (a trusted id against a different stored trusted value of its scheme).
 // action: 'create' (absent, mode ensure), 'update' (the row exists and something is missing) or 'none'; `absent` is true only for an absent Person of a mode `existing` unit (nothing to create).
 export async function planPersonMutation(env,input){

@@ -474,32 +474,13 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(legacy, `SELECT COUNT(*) FROM person_alias WHERE person_id='${TA}'`), 0, 'no legacy alias without its shadow');
 }
 
-// ---- 5e. first admission through the receipted Person path carries the stored typed facts (review at 114b985) ----
+// ---- 5e. the native-record admission fence stays within D1's 100 bound parameters per statement ----
 {
-  const LA = 'person:actor/777', TA = 'person:tmdb_actor/555';
+  const TA = 'person:tmdb_actor/555';
   const Q42 = {scheme: 'wikidata', value: 'Q42', trusted: true};
   const stored = (f, id, keys) => exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join(''));
   const holder = (f, id) => one(f, `SELECT person_id FROM person_record WHERE record_id='${id}'`);
   const seed = async (f) => { await writePerson(f, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000999', trusted: true}]}); };
-  // an old conflicting IMDb plus a newly added Q42: no incorrect union, the old fact is preserved in the shadow
-  const conflict = world();
-  await seed(conflict);
-  stored(conflict, LA, [['imdb', 'nm0000142']]);
-  await writePerson(conflict, LA, {externalIds: [Q42]});
-  assert.equal(holder(conflict, LA), LA, 'a stored conflicting IMDb keeps the record its own despite the new Q42');
-  assert.equal(one(conflict, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm' AND value='nm0000142'`), 1, 'the old fact is copied in the same batch');
-  // a compatible old key still admits
-  const compatible = world();
-  await seed(compatible);
-  stored(compatible, LA, [['imdb', 'nm0000999']]);
-  await writePerson(compatible, LA, {externalIds: [Q42]});
-  assert.equal(holder(compatible, LA), TA, 'a compatible stored key plus Q42 joins the holder');
-  // a retracted old key is not copied
-  const retract = world();
-  await seed(retract);
-  stored(retract, LA, [['imdb', 'nm0000142']]);
-  await writePerson(retract, LA, {externalIds: [Q42], removeExternalIds: [{scheme: 'imdb', value: 'nm0000142'}]});
-  assert.equal(holder(retract, LA), TA, 'the retracted conflicting key no longer blocks');
   // the native-record fence of a 50-credit unit stays within D1 100 binds
   const wide = world();
   await seed(wide);

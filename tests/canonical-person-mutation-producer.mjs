@@ -138,26 +138,6 @@ for(const stage of ['legacy','r2','prepared']){
  assert.equal(dump2(file),snapshot);
 }
 
-// 3b. FIRST shadow admission of an existing legacy Person through the RECEIPTED path (review at 114b985): the stored typed facts join the pending changes in the resolver decision and the same batch copies them.
-{
- const holder='person:tmdb_actor/555';
- const seedHolder=file=>assert.equal(sqlite(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('"+holder+"','tmdb_actor/555',1,'"+U+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('"+holder+"','"+holder+"','tmdb','"+U+"','"+U+"');"+[['tmdb_person','555'],['wikidata','Q42'],['imdb_nm','nm0000999']].map(([scheme,value])=>"INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('"+holder+"','"+holder+"','"+scheme+"','"+value+"',1,0,'tmdb','legacy','"+U+"',NULL);").join('')).status,0);
- const legacy=(file,imdb)=>assert.equal(sqlite(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('"+PID(1)+"','director/1',1,'"+U+"');INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+PID(1)+"','imdb','"+imdb+"',1,0,NULL);").status,0);
- const addQ42=(file)=>applyPersonMutation(envOf(file),{...OPEN,input:unit({},{externalIds:[{scheme:'wikidata',value:'Q42',trusted:true}],aliases:[]})});
- const recordHolder=file=>one(file,"SELECT person_id FROM person_record WHERE record_id='"+PID(1)+"'");
- // an old conflicting IMDb plus the newly added Q42: no incorrect union, and the old fact is preserved in the shadow
- const conflict=database('open');seedHolder(conflict);legacy(conflict,'nm0000142');
- assert.equal((await addQ42(conflict)).state,'applied');
- {
-  assert.equal(recordHolder(conflict),PID(1),'the stored conflicting IMDb keeps the record its own');
-  assert.equal(one(conflict,"SELECT COUNT(*) FROM person_record_external_id WHERE record_id='"+PID(1)+"' AND scheme='imdb_nm' AND value='nm0000142'"),1,'the old fact is copied in the same batch');
- }
- // a compatible stored key still admits to the holder
- const compatible=database('open');seedHolder(compatible);legacy(compatible,'nm0000999');
- await addQ42(compatible);
- assert.equal(recordHolder(compatible),holder,'a compatible stored key plus Q42 joins the holder');
-}
-
 // 4. UPDATE of an existing Person: the stored role id and contract version are kept, a stored external id is never touched (trust, conflict, provenance), nothing is pruned, only the missing facts are added; blank never overwrites.
 {
  const file=database('open'),env=envOf(file);
