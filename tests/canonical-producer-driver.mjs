@@ -299,15 +299,15 @@ for(const stage of ['legacy','r2','prepared']){
  const unknown=await runEpgProducerPass(envOf(unknownFile),params({film:scripted({[ID(2)]:()=>FAIL('totally_new_code')})}));
  assert.deepEqual([unknown.state,unknown.code],['stopped','unclassified']);
 }
-// 8b. Planner refusals: a malformed Film unit and a credit list over 50 are per-unit results; the rest of the plan survives.
+// 8b. Planner refusals: a malformed Film unit and a credit list with a duplicated credit are per-unit results (a long list is not refused, ADR 0249); the rest of the plan survives.
 {
  const file=database('open'),film=scripted(),person=scripted();
- const credits=[{filmId:ID(2),credits:Array.from({length:51},(_,i)=>({personId:'person:tmdb:'+i,role:'actor'}))},{filmId:ID(3),credits:[{personId:'person:tmdb:1',role:'director'}]}];
+ const credits=[{filmId:ID(2),credits:[...Array.from({length:3},(_,i)=>({personId:'person:tmdb:'+i,role:'actor'})),{personId:'person:tmdb:0',role:'actor'}]},{filmId:ID(3),credits:[{personId:'person:tmdb:1',role:'director'}]}];
  const input=films(4);input[1]={id:ID(1),facts:'not an object'};
  const out=await runEpgProducerPass(envOf(file),params({film,films:input,credits,appliers:{film:film.apply,person:person.apply}}));
  assert.equal(out.state,'complete');
  const list=results(file);
- assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_credits',ID(2),'refused_permanent','film_person_bounded'],['film_facts',ID(1),'refused_permanent','film_person_invalid']].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:1));
+ assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_credits',ID(2),'refused_permanent','film_person_invalid'],['film_facts',ID(1),'refused_permanent','film_person_invalid']].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:1));
  assert.equal(film.log.includes(ID(1)),false,'a refused unit is never applied');
  assert.deepEqual(person.log,[ID(3)],'the credit unit that is fine survives');
  assert.equal(out.counts.failed,2);

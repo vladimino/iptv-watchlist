@@ -250,14 +250,16 @@ const run=(file,sql)=>sqlite(file,sql);
  const file=database();
  const e=env(file);
  await person(e,'person:actor/a');await person(e,'person:director/a');await person(e,'person:tmdb_actor/9');
- await mutatePerson(e,{id:'person:actor/a',expectedRevision:1,at:AT,person:{roleId:'actor/a',contractVersion:1,aliases:[{kind:'name',value:'Original Name'}],externalIds:[{scheme:'tmdb',value:'9',trusted:true}]}});
+ // AIR-755: the director record of the same native key joins this holder and revises it, so the holder is at revision 2 here.
+ await mutatePerson(e,{id:'person:actor/a',expectedRevision:2,at:AT,person:{roleId:'actor/a',contractVersion:1,aliases:[{kind:'name',value:'Original Name'}],externalIds:[{scheme:'tmdb',value:'9',trusted:true}]}});
  await film(e,'film:tmdb:1');await film(e,'film:tmdb:2');
  for(const [id,rev] of [['film:tmdb:1',1],['film:tmdb:2',1]])await mutateFilm(e,{id,expectedRevision:rev,at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/a',role:'actor'},{personId:'person:director/a',role:'director'}]}});
  await auto(e,'film','film:tmdb:1','Фильм один',2);
- await auto(e,'person','person:actor/a','Имя',2);
+ // AIR-755: credit writes revise the credited holder, so its revision is read, not assumed.
+ await auto(e,'person','person:actor/a','Имя',Number(rows(file,"SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:actor/a'")[0].revision));
  const result=await readPersons(e,['person:actor/a','person:director/a','person:tmdb_actor/9','person:actor/none']);
  const a=result.items.get('person:actor/a');
- assert.deepEqual([a.role,a.source,a.revision,a.name.value],['actor','letterboxd',3,'Имя']);
+ assert.deepEqual([a.role,a.source,a.name.value],['actor','letterboxd','Имя']);assert.equal(a.revision,Number(rows(file,"SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:actor/a'")[0].revision),'the read model reports the stored revision (credit writes and the shadow revise the holder, AIR-755)');
  assert.deepEqual(a.aliases,[{kind:'name',value:'Original Name'}]);
  assert.deepEqual(a.externalIds,[{scheme:'tmdb',value:'9',trusted:true,conflicting:false}]);
  assert.deepEqual(a.filmography.map(item=>[item.filmId,item.role,item.title.tier]),[['film:tmdb:1','actor','automatic'],['film:tmdb:2','actor','none']]);

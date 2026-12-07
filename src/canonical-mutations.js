@@ -10,6 +10,8 @@
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
+// AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit} from './film-search-index-unit.js';
 
 export const MUTATION_STATEMENT_CAP=60;
@@ -96,11 +98,12 @@ const MERGED_ALIAS_COPY="INSERT INTO film_alias (film_id,kind,value,provenance_j
  +" WHEN "+MISSING+" IS NULL THEN film_alias.provenance_json"
  +" WHEN json_array_length("+OLDT+")=0 THEN '['||"+MISSING+"||']'"
  +" ELSE substr(rtrim("+OLDT+",'"+WS_TRIM+"'),1,length(rtrim("+OLDT+",'"+WS_TRIM+"'))-1)||','||"+MISSING+"||']' END";
-async function commit(env,gate,statements,entities,tail=[],index=[]){
+async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION_STATEMENT_CAP){
  const db=database(env);
  if(!db||typeof db.batch!=='function')throw failed('film_person_unavailable');
  // The writer's own statements are capped; the receipt tail (AIR-374 P3-0a, at most two statements, after the revision bump) rides on top of the cap.
- if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)throw failed('film_person_bounded');
+ // `cap` is the writer's own cap plus the statements of its Person shadow (AIR-755): the legacy statements stay capped at MUTATION_STATEMENT_CAP.
+ if(statements.length>cap||tail.length>2)throw failed('film_person_bounded');
  // The index unit (AIR-808 S3.2b) rides BEFORE the writer's last statement (its revision bump) so the bump stays immediately in front of the receipt tail, as every receipt reader expects.
  // A merge (AIR-808 S3.3) places its index statements at named positions of the writer's statements: `index={insert:[[position,[statement,...]],...]}` puts them in front of statements[position].
  const placed=Array.isArray(index)?(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements):statements.flatMap((item,at)=>[...index.insert.filter(([position])=>position===at).flatMap(([,list])=>list),item]);
@@ -121,6 +124,9 @@ async function commit(env,gate,statements,entities,tail=[],index=[]){
   if(/UNIQUE constraint failed: film_external_id/i.test(message))throw failed('identity_collision',error);
   if(/UNIQUE constraint failed: film_person_credit|UNIQUE constraint failed: index 'film_person_credit_order'/i.test(message))throw failed('credit_ordinal_conflict',error);
   if(/UNIQUE constraint failed: person\.role_id/i.test(message))throw failed('person_role_collision',error);
+  // AIR-755: the shadow's own refusals (a second owner of a claimed key; a membership or marker that moved between the read and the commit)
+  if(/person_key_claim_conflict/i.test(message))throw failed('person_key_claim_conflict',error);
+  if(/person_record_membership|person_record_marker|canonical_person_marker/i.test(message))throw failed('film_person_precondition',error);
   if(/FOREIGN KEY constraint failed/i.test(message))throw failed('film_person_reference',error);
   // an UNCERTAIN outcome (the batch may have committed before the answer was lost) wakes too: a wake with nothing runnable is a no-op, and the committed signal never waits for the reconcile alone
   await wakeEnrichment(env,statements);
@@ -130,7 +136,7 @@ async function commit(env,gate,statements,entities,tail=[],index=[]){
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),commit:(env,gate,statements,entities,tail,index)=>commit(env,gate,statements,entities,tail,index),filmId,personId,revisionOf,text,json};
+export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
@@ -184,6 +190,29 @@ function head(gate,entities){
  return out;
 }
 
+// ADR 0249: set-based legacy credit statements. The order of the input is the contract of the standing writer and is kept: an existing credit keeps its ordinal, a credit with an explicit ordinal takes it, and a credit without one is appended after the
+// highest ordinal of its role AT ITS POSITION in the list. The list is cut into contiguous runs of the same kind (explicit or appended), one statement per run, so a homogeneous list of any length is one statement and a mixed list is a few, each run seeing
+// the rows of the runs before it. A pair listed twice counts once (its first occurrence); removals run first, as before.
+function creditStatements(filmId,remove,upsert){
+ const out=[];
+ for(const item of [...remove,...upsert])if(!ROLES.has(item.role))throw failed('film_person_invalid');
+ if(remove.length)out.push(['DELETE FROM film_person_credit WHERE film_id=? AND EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,\'$[0]\')=film_person_credit.person_id AND json_extract(value,\'$[1]\')=film_person_credit.role)',[filmId,JSON.stringify(remove.map(item=>[personId(item.personId),item.role]))]]);
+ const runs=[];
+ for(const item of upsert){
+  const person=personId(item.personId),explicit=item.ordinal!==undefined&&item.ordinal!==null;
+  if(explicit&&(!Number.isInteger(item.ordinal)||item.ordinal<0))throw failed('film_person_invalid');
+  const last=runs[runs.length-1];
+  if(last&&last.explicit===explicit)last.items.push(explicit?[person,item.role,item.ordinal]:[person,item.role]);
+  else runs.push({explicit,items:[explicit?[person,item.role,item.ordinal]:[person,item.role]]});
+ }
+ for(const run of runs){
+  if(run.explicit)out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,o FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,json_extract(value,\'$[2]\') AS o,MIN(key) FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,JSON.stringify(run.items),filmId]]);
+  else out.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,p,r,(SELECT COALESCE(MAX(m.ordinal),-1)+1 FROM film_person_credit m WHERE m.film_id=? AND m.role=r)+ROW_NUMBER() OVER (PARTITION BY r ORDER BY k)-1 FROM (SELECT json_extract(value,\'$[0]\') AS p,json_extract(value,\'$[1]\') AS r,MIN(key) AS k FROM json_each(?) GROUP BY 1,2) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=? AND c.person_id=p AND c.role=r)',[filmId,filmId,JSON.stringify(run.items),filmId]]);
+ }
+ return out;
+}
+
+
 // One Film: its row, typed external ids, aliases and credits. Absent fields are left as they are.
 // input: {id, expectedRevision, at, film:{contractVersion, canonicalIdentity?, originalTitle?, externalIds?, removeExternalIds?, aliases?},
 //         credits?:{upsert?:[{personId,role,ordinal?}], remove?:[{personId,role}]}, requireExisting?:true, guards?:[{sql,params}]}
@@ -225,6 +254,9 @@ export async function mutateFilm(env,input){
  // AIR-653: an operation that froze authority pins at its approval (see approvedPinsOf) binds them here too, so the domain batch asserts them next to the receipt reservation's.
  if(input.approvedPins!==undefined&&input.approvedPins!==null)bindApprovedPins(gate,input.approvedPins);
  const db=database(env);
+ // AIR-755: only a write that changes credits touches the Person tables, so only it reads the Person schema state.
+ const creditsTouched=(input.credits?.upsert||[]).length>0||(input.credits?.remove||[]).length>0;
+ const shadowPlan=creditsTouched?await readShadowPlan(env):null;
  const redirect=await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[id]);
  if(redirect)throw failed('film_person_redirect');
  const entities=[{kind:'film',id,expected}];
@@ -237,23 +269,17 @@ export async function mutateFilm(env,input){
  for(const item of film.removeExternalIds||[])statements.push(['DELETE FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
  for(const item of film.externalIds||[])statements.push(['INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(film_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
  for(const item of film.aliases||[])statements.push(['INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(film_id,kind,value) DO NOTHING',[id,item.kind||'title',text(item.value),json(item.provenance)]]);
- for(const item of input.credits?.remove||[]){
-  if(!ROLES.has(item.role))throw failed('film_person_invalid');
-  statements.push(['DELETE FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?',[id,personId(item.personId),item.role]]);
- }
- for(const item of input.credits?.upsert||[]){
-  if(!ROLES.has(item.role))throw failed('film_person_invalid');
-  const person=personId(item.personId);
-  if(item.ordinal!==undefined&&(!Number.isInteger(item.ordinal)||item.ordinal<0))throw failed('film_person_invalid');
-  // An existing credit keeps its ordinal. A new one without an ordinal is appended after the highest of its role.
-  statements.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,?,?,COALESCE(?,(SELECT COALESCE(MAX(ordinal),-1)+1 FROM film_person_credit WHERE film_id=? AND role=?)) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?)',[id,person,item.role,item.ordinal??null,id,item.role,id,person,item.role]]);
- }
+ // ADR 0249: credits travel as bound JSON lists, so the statement count does not depend on the list size.
+ statements.push(...creditStatements(id,input.credits?.remove||[],input.credits?.upsert||[]));
+ // AIR-755: the shadow of the credit changes, after the legacy credit statements, in the same batch.
+ const shadow=shadowPlan?creditShadowStatements({assertSql,BUMP},shadowPlan,{filmId:id,upsert:input.credits?.upsert||[],remove:input.credits?.remove||[],at}):[];
+ statements.push(...shadow);
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
  // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (before the writer's revision bump, so the bump stays right before the receipt tail) and outside the project statement cap, which
- // bounds the writer's own statements only. `null` while the index tables are absent: the batch is then exactly the old one.
+ // bounds the writer's own statements only. `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
- await commit(env,gate,statements,entities,tail,index?index.statements:[]);
+ await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
 }
 
@@ -262,7 +288,7 @@ export async function mutateFilm(env,input){
 // `presence` (AIR-374 P3a, ADR 0130) adds ONE assertion INSIDE the same fenced batch, before the row upsert: 'existing' requires the Person row to exist when the batch runs (it never creates one), 'absent' requires that it does not (it never
 // overwrites one). A Person that appeared or vanished after the caller's last read then fails the whole batch (receipt tail included) with `film_person_precondition`. Without the option nothing changes (the upsert creates or updates, as every other caller relies on).
 // `uniqueTrusted: true` (ADR 0130) adds ONE more assertion in the same batch: no OTHER Person owns any of the trusted, non-conflicting external ids this call upserts (schema v1 has no unique index for person_external_id, unlike film_external_id), so a trusted
-// owner that appears after the caller's read rolls the whole batch back with `film_person_precondition`. At most 40 external ids (100 binds per D1 statement). Without it nothing changes.
+// owner that appears after the caller's read rolls the whole batch back with `film_person_precondition`. The trusted ids travel as one bound JSON list (ADR 0249: no count ceiling of our own). Without it nothing changes.
 export async function mutatePerson(env,input){
  const id=personId(input?.id),expected=revisionOf(input?.expectedRevision),at=text(input?.at),person=input?.person||{};
  if(!Number.isInteger(person.contractVersion))throw failed('film_person_invalid');
@@ -271,6 +297,8 @@ export async function mutatePerson(env,input){
  if(input.uniqueTrusted!==undefined&&input.uniqueTrusted!==true)throw failed('film_person_invalid');
  const tail=receiptTail(input.receiptMark,{kind:'person',id});
  const gate=bindProducerFence(env,assertWritable(await readWriterGate(env)));
+ const shadowPlan=await readShadowPlan(env);
+ const plannedHolder=await plannedHolderOf(env,shadowPlan,id,person);
  const entities=[{kind:'person',id,expected}];
  const statements=head(gate,entities);
  // ADR 0211 decision 3 (AIR-605): optional caller guards, the same bounded shape as mutateFilm's, asserted INSIDE the batch (an invalidated Film plan, a stale epoch, a lost lease or a moved control generation refuse the Person unit).
@@ -279,15 +307,23 @@ export async function mutatePerson(env,input){
  if(input.presence==='absent')statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]);
  if(input.uniqueTrusted===true){
   const trusted=(person.externalIds||[]).filter(item=>trustedFlag(item)===1);
-  if(trusted.length>40)throw failed('film_person_bounded');
-  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id WHERE trusted=1 AND conflicting=0 AND person_id<>? AND (scheme,value) IN (VALUES '+trusted.map(()=>'(?,?)').join(',')+'))'),[id,...trusted.flatMap(item=>[text(item.scheme),String(item.value)])]]);
+  // AIR-755 (review P1 #1): with the schema ready, another legacy Person that holds the key is not a collision when ITS record is held by the same holder as this record (role siblings and compatible bridges are one human); the holder is proven in this batch. Without the schema nothing changes.
+  const relax=plannedHolder?plannedHolder.holder:null;
+  if(trusted.length)statements.push([assertSql('NOT EXISTS (SELECT 1 FROM person_external_id e WHERE e.trusted=1 AND e.conflicting=0 AND e.person_id<>? AND (e.scheme,e.value) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'+(relax?' AND NOT COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id=e.person_id)=?,0)':'')+')'),[id,JSON.stringify(trusted.map(item=>[text(item.scheme),String(item.value)])),...(relax?[relax]:[])]]);
  }
  statements.push(['INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET role_id=excluded.role_id,contract_version=excluded.contract_version,updated_at=excluded.updated_at',[id,roleId,person.contractVersion,at]]);
- for(const item of person.removeExternalIds||[])statements.push(['DELETE FROM person_external_id WHERE person_id=? AND scheme=? AND value=?',[id,text(item.scheme),String(item.value)]]);
- for(const item of person.externalIds||[])statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,?,?,?) ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]]);
- for(const item of person.aliases||[])statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING',[id,item.kind||'name',text(item.value),json(item.provenance)]]);
+ // ADR 0249: external ids and aliases travel as bound JSON lists (one statement each however long), so the legacy statement count does not depend on the number of items.
+ const removed=(person.removeExternalIds||[]).map(item=>[text(item.scheme),String(item.value)]);
+ if(removed.length)statements.push(['DELETE FROM person_external_id WHERE person_id=? AND (scheme,value) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))',[id,JSON.stringify(removed)]]);
+ const externalIds=(person.externalIds||[]).map(item=>[text(item.scheme),String(item.value),trustedFlag(item),item.conflicting?1:0,json(item.provenance)]);
+ if(externalIds.length)statements.push(['INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\'),json_extract(value,\'$[3]\'),json_extract(value,\'$[4]\') FROM json_each(?) WHERE true ON CONFLICT(person_id,scheme,value) DO UPDATE SET trusted=excluded.trusted,conflicting=excluded.conflicting,provenance_json=excluded.provenance_json',[id,JSON.stringify(externalIds)]]);
+ const aliases=(person.aliases||[]).map(item=>[item.kind||'name',text(item.value),json(item.provenance)]);
+ if(aliases.length)statements.push(['INSERT INTO person_alias (person_id,kind,value,provenance_json) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\') FROM json_each(?) WHERE true ON CONFLICT(person_id,kind,value) DO NOTHING',[id,JSON.stringify(aliases)]]);
+ // AIR-755: the shadow of this write (record, evidence, aliases, claims), identity first, in the same batch; before the legacy BUMP.
+ const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
+ statements.push(...shadow);
  statements.push([BUMP,['person',id,at]]);
- await commit(env,gate,statements,entities,tail);
+ await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
 }
 
@@ -305,6 +341,10 @@ export async function mergeFilms(env,input){
  const expectedFrom=revisionOf(input?.expected?.from),expectedTo=revisionOf(input?.expected?.to);
  const gate=bindProducerFence(env,assertWritable(await readWriterGate(env)));
  const db=database(env);
+ // AIR-755: a merge moves credits, so its batch keeps the Person shadow of the credits in step (the shadow credit references the retired Film row it deletes).
+ const shadowPlan=await readShadowPlan(env);
+ await assertNoCreditConflict(env,shadowPlan,{from,to});
+ const shadow=mergeFilmShadowStatements({assertSql,BUMP},shadowPlan,{from,to,at});
  const existing=await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[from]);
  if(existing){
   if(existing.to_film_id===to)return {merged:false,already:true,from,to};
@@ -322,6 +362,7 @@ export async function mergeFilms(env,input){
  if(decisions&&await one(db,'SELECT 1 AS present FROM tmdb_retirement_decision WHERE film_id=? LIMIT 1',[from]))throw failed('film_person_retirement_history');
  const entities=[{kind:'film',id:from,expected:expectedFrom},{kind:'film',id:to,expected:expectedTo}];
  const s=head(gate,entities);
+ s.push(...shadow.proof);
  if(decisions)s.push([assertSql('NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?)'),[from]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[to]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[from]]);
@@ -337,6 +378,7 @@ export async function mergeFilms(env,input){
  const namesAt=s.length;
  // The survivor's own credits keep their ordinals; the retired Film's credits follow them in their own order (their ordinal plus the survivor's next free one), so no ordinal collides however the statement is evaluated.
  s.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,c.person_id,c.role,c.ordinal+(SELECT COALESCE(MAX(s.ordinal),-1)+1 FROM film_person_credit s WHERE s.film_id=? AND s.role=c.role) FROM film_person_credit c WHERE c.film_id=? AND NOT EXISTS (SELECT 1 FROM film_person_credit s WHERE s.film_id=? AND s.person_id=c.person_id AND s.role=c.role)',[to,to,from,to]]);
+ s.push(...shadow.adopt);
  s.push(["INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,provenance_json,authority,reason,at) SELECT 'film:'||?||':'||json_object('reason',reason,'value',value,'source',source),'film',?,value,source,provenance_json,authority,reason,at FROM localization_conflict WHERE entity_kind='film' AND entity_id=? ON CONFLICT(id) DO NOTHING",[to,to,from]]);
  s.push(['INSERT INTO watchlist_film (film_id,updated_at) SELECT ?,updated_at FROM watchlist_film WHERE film_id=? ON CONFLICT(film_id) DO NOTHING',[to,from]]);
  s.push(['UPDATE film_redirect SET to_film_id=? WHERE to_film_id=? AND from_id<>?',[to,from,to]]);
@@ -383,6 +425,7 @@ export async function mergeFilms(env,input){
   s.push(['DELETE FROM catalog_enrichment_state WHERE film_id=?',[from]]);
   s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);
  }
+ s.push(...shadow.retire);
  const FILM_ROW_DELETE='DELETE FROM film WHERE id=?';
  let filmDeleteAt=-1;
  for(const sql of [
@@ -403,15 +446,15 @@ export async function mergeFilms(env,input){
  s.push([BUMP,['film',to,at]]);
  s.push([BUMP,['film',from,at]]);
  // AIR-808 S3.3: the derived search index moves in this SAME batch, outside the project statement cap (which bounds the writer's own statements): the owner proof of both closures before the first mutation, the preserved
- // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the index tables are absent.
+ // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the maintenance gate is closed or the index tables are absent.
  const index=await planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow:trace.localization??null});
  if(index){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
   // original single copy above is the whole behavior (no unapproved change of the legacy path).
   s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]});}
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);}
   catch(error){throw await mergeIndexRefusal(error,index);}
- }else await commit(env,gate,s,entities);
+ }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 
