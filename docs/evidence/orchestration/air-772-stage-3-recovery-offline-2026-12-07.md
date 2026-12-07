@@ -14,7 +14,7 @@ Scope: the stage 3 change set of [ADR 0238](../../adr/0238-canonical-producer-fa
 ## Limits
 
 - Natural §2.6 and decision 9 evidence from real runs is still collected in parallel from the delivered stage 2 telemetry; this note contains none and asserts no latency target.
-- The combined-tick subrequest, time and memory margin is asserted here only through the metered idle path (ceiling 40 statements) and the existing per-action budget tests; no platform number is assumed.
+- The combined-tick margin is measured in the review follow-up section below (real shared firing, metered D1/R2); no platform number is assumed.
 - Activation of the stage 3 behaviour stays gated as recorded in AIR-772; documentation and tests do not authorize a production operation.
 
 ## Review follow-up (HOLD review of 53723937)
