@@ -110,12 +110,72 @@ What a reader sees after the flip: the D1 documents only (an absent key is absen
 
 The dormant adapter (`src/letterboxd-rated-archive-unified.js`) admits one rated-archive item's identity through the unified coordinator: the item's own code re-proved by its page/TMDB check, both claims, evidence and both receipts in one fenced batch. **Nothing in this runbook authorizes wiring or activating it.** No step below is executed by a deploy, and no archive import, backfill or production verification is part of the dormant delivery.
 
-Activation, when proposed, needs all of the following as one separately owner-approved plan for the rated-archive source only:
+### Cutover proposal (proposal only — no owner GO yet)
 
-1. **Owner GO for this source.** No global toggle exists or may be used to activate it together with the Watchlist or Diary adoptions; each S5 source keeps its own gate.
-2. **The old-writer fence, proven live.** The composing wiring must supply `fenceOldWriter` resolving to exactly `true` for this source only — proof that the live rated writer cannot also admit the same item (no dual writers, ADR 0227). An uncomposed or unproven fence refuses `old_writer_not_fenced` before any effect; that refusal is the safe state, not an error to retry around.
-3. **A fresh L0 preflight at activation time:** the admission marker mode and generation, the current rated writer state for the in-scope candidates, and the absence of unresolved attempts for the affected keys. Marker or writer state from any earlier slice is history, not evidence.
-4. **Bounded verification under the existing step.** The queue decision, candidate compare-and-swap, intents and the rating write stay the rated step's, around the admission; a bounded run on natural candidate work only — no manufactured import, backfill, retry or lease reset to prove it.
-5. **Rollback boundary stated before cutover.** A code revert stops the dormant adapter (nothing calls it), but does not revert any D1 admission it committed; recovery of a committed admission is a fenced, owner-approved procedure, never a revert assumption.
+Status: dormant delivery merged (PR #1343, merge `ba65b1d`, post-merge CI/CD success). The section below is the concrete source-specific cutover proposal the activation gate above requires. **Nothing below is authorized by this document**: no wiring merge/deploy, marker change, import, backfill, retry/reset, flag, Task, Access change or data write may happen until the owner GO at holdpoint HP0. Current values (marker generation, candidate counts, receipt states) are never carried into activation from this text; HP2 reads them fresh.
 
-Until that plan exists and is approved, the correct operational posture is unchanged: the live rated step admits as today, and the adapter is reachable from no route, job or Admin action.
+#### Wiring point (one caller, one branch)
+
+- Sole caller today, and after wiring: the owner Admin archive-apply identity-step endpoint (`lbaIdentityStep`) → `LetterboxdRatedCandidates.identityStep`. No scheduler, cron, Workflow or other route calls `identityStep` (the wiring PR proves this by code search, as its dormancy test).
+- The step flow is unchanged up to the admission call: settle-only reconcile for recovering rows (below) → `follow(code)` → queue `decide` → TMDB `movieDetail` agreement → `commitVerified` candidate claim CAS (`pending → admitting` with `intendedTmdb`/`filmPath`/`evidenceDue`), rating write after admission, verified CAS. **Only** `commitVerified`'s at-`d1` admission call changes: `admitRatedAtD1`'s fresh-admission path is replaced by this adapter, called with the check built from this invocation's own answers:
+  - `fetched = {html: page.html, landing: page.landing, followCode: code}` — `followCode` is the exact code argument this invocation passed to `follow(...)`, captured at composition; the adapter never synthesizes it from the item and receives no other check;
+  - `detail = {detail: detail.detail}` (the step's existing stop/review handling before `commitVerified` is unchanged, so only a usable agreeing document reaches the adapter on this path);
+  - `item = {code, archiveSha256: sha, intendedTmdb: <recovering intent or null>, historicalTmdb: item.historicalTmdb}`.
+- Bundle: the adapter and the unified coordinator closure join the Worker by the existing `scopedImports` pattern in `build.mjs`, placed before `letterboxd-rated-candidates.js`; the wiring PR updates the dormancy/importer inventories to assert reachability **only** through this branch. No new endpoint, capability or Admin action: the existing owner boundary of the identity-step endpoint is inherited unchanged.
+
+#### Recovering `admitting` rows (existing intents preserved)
+
+- For every recovering row the existing settle-only reconcile (`admitVerifiedFilm` with `settleOnly`, incl. intent matching, kept-`pendingEvidence` recording for already-present pairs, and live-attempt waits) runs **first and unchanged**. The unified path never sees an unreconciled recovering row; a row settled from its intent finishes exactly as today (no fetch, no fresh evidence).
+- A recovering row answered `needs_check` is re-fetched as today and then admitted through the adapter with `intendedTmdb` from the row: a proof naming another movie is the adapter's `source_changed`, mapped to the existing `source_changed` terminal review. `evidenceDue` is discharged by the unified evidence row committed in the same batch (the step clears it on verified as today).
+- A row still carrying `pendingEvidence` at fresh-check time is **excluded from the bounded verification scope** (preflight item 5) and keeps its existing handling until owner disposition; kept evidence is never silently converted between subject kinds.
+
+#### Outcome mapping (adapter/coordinator → step vocabulary)
+
+| Unified/adapter outcome | Step disposition |
+| --- | --- |
+| `admitted` / `attached` / `present` | Existing ok path: claim re-read, rating write, verified CAS. (`present` from the coordinator is complete — claims, admission row and this check's evidence already recorded.) |
+| `conflict` `code_on_other_film` / `other_code_on_film` | Existing terminal mappings: `historical_alias_conflict` / `duplicate_tmdb`, behind the history guard as today. |
+| `conflict` (all other reasons: `split_owners`, `second_trusted_value`, `claim_held_untrusted_or_conflicting`, `lid_only_present`, `tmdb_retired`, `ledger_refuted`, `canonical_identity_mismatch`, `redirect_survivor_missing`, `mint_id_occupied`, …) | Terminal `needs_review` with the unified reason preserved verbatim (`reasonKind` default `review`; no new vocabulary registration needed). |
+| `refused` `source_changed` | Existing `source_changed` terminal review behind its guard. |
+| `refused` other definite (adapter proof refusals: `canonical_mismatch`, `og_url_*`, `code_invalid`/`code_foreign`, `code_conflict`, `original_code_mismatch`, `follow_provenance_missing`, `tmdb_*`, `detail_*`; coordinator `not_proved` / `evidence_not_in_force` / `evidence_ledger_absent`) | Terminal `needs_review` with the reason preserved — the same class the step already gives a disagreeing check. |
+| `source_unavailable` (transport) | Non-terminal: row stays `admitting` under the existing source-unavailable/retry handling; no attempt is charged by the adapter's classification. (Fetch/detail stops before `commitVerified` keep today's park/retry paths.) |
+| `wait` / `redirect` / `deferred` / `unknown` / `failed` / `history_exhausted` | Non-terminal `admitting` retry, as today's coordinator mapping (no terminal write). |
+
+Terminal dispositions are written only behind a **fresh** history guard: after a terminal unified outcome the step re-observes the lid key's history (the existing settle-only reconcile) and marks review with that guard, mirroring today's `finalize` semantics. A refused guard leaves the row `admitting` for the next step to replan — never terminal on a stale history.
+
+#### The real fence (no marker move, no new control state)
+
+- **The marker cannot quiesce**: `d1` is terminal (migration 0046 `one_way`/`chain` triggers; `closed` is reachable only `r2 → closed`). This proposal does not move the marker, add schema, a flag, a queue or an Admin action, and does not ask for a migration.
+- Fence layers, in order:
+  1. **Sole-caller branch exclusivity.** After the wiring deploy, `identityStep`'s at-`d1` fresh-admission branch calls only the adapter; the old fresh path (`admitRatedAtD1` → `admitVerifiedFilm` fresh admission for rated items) is removed. The settle-only reconcile remains and writes no fresh admission (receipt abandonment and kept-evidence recording for already-present pairs only). The adapter's `fenceOldWriter` is composed by the step as a fresh marker read (`d1` route) — defense in depth only; the coordinator re-asserts the marker generation inside its batch regardless.
+  2. **Shared-key serialization.** Old and new writers reserve the same `admission:lid:<code>` key under the one admission origin; simultaneous attempts serialize (`wait`/replan), so both can never commit a fresh admission for one code at once.
+  3. **Batch-level mutual fencing (ADR 0227).** The keep-first admission-row predicates and the unified owner-set/single-valued assertions make a late writer re-read and re-plan to `attach`/`present` or a typed refusal — never a second Film or duplicate claim.
+- Proof obligations in the wiring PR (fixtures through `identityStep`, not only the adapter): old-commit-then-unified (attach, one Film), unified-then-old-fresh-attempt (present, no duplicate), simultaneous old/new same code (one Film, claims once), recovering-row lifecycle across the switch (settle → `needs_check` → unified, incl. `source_changed`), and the sole-caller code-search test above.
+- Deploy overlap: a Workers deploy replaces the serving version; an identity-step request already in flight on the old version completes under old code. HP3 requires the owner's attestation that no identity-step request is in flight (the endpoint is owner-driven and synchronous; nothing schedules it), and layers 2–3 make any straggler convergent rather than dual.
+- Rejected alternative: a per-archive checkpoint flag in the candidates document (a new durable mode bit plus a flip surface, for staged per-archive rollout no current requirement asks for; revisit only if that requirement appears). Rejected: marker `closed` quiesce (impossible at terminal `d1` without schema change).
+
+#### Fresh preflight (read-only; presented at HP2, values never carried over)
+
+1. **Marker and schema**: mode/generation/version read (the cutover operator's read-only `status` path or equivalent operator read). Any mode other than `d1` aborts the plan.
+2. **Writer inventory**: deployed Worker version id, and the wiring PR's sole-caller proof.
+3. **Candidate state per in-scope archive**: counts by state plus checkpoint (`stopped`/cursor) from the existing owner identity-status read; every `admitting` row enumerated with `intendedTmdb`/`evidenceDue`/`pendingEvidence`/`historicalTmdb`. Any `admitting` row blocks HP3 until the existing step settles it or the owner dispositions it.
+4. **Receipts**: unresolved (`pending`/`failed`/`unknown`) receipt rows for `admission:lid:<code>` of every admitting row and of the verification candidate — zero, or dispositioned through the existing reconcile before HP3.
+5. **Verification candidate**: exactly one `pending` row with no `intendedTmdb`, `evidenceDue`, `pendingEvidence` or `historicalTmdb` and no unresolved receipts, named in the preflight report.
+
+#### Cutover sequence and holdpoints
+
+- **HP0 — Owner GO** on this proposal (scope, fence design, mapping). No GO, no wiring merge/deploy. (Wiring PR review may proceed before HP0; merging it to production is the activation and waits for HP3.)
+- **HP1 — Wiring PR**: independent exact-HEAD review and green CI, including the mixed-writer fixtures and bundle/dormancy inventory updates above. No S5a/S5b, S6 or historical-data changes.
+- **HP2 — Preflight report** (items 1–5, fresh values attached to AIR-828) reviewed by the owner/Controller. Any abort condition stops the sequence with no writes made.
+- **HP3 — Deploy window**: owner attestation that no identity-step request is in flight; deploy the wiring version; read back the deployed version id.
+- **HP4 — Bounded verification**: the owner invokes the existing identity-step endpoint for the single preflight-named code (requested-code path). Readbacks required: candidate row `verified`; Film with both trusted claims; admission row; evidence row (route `letterboxd_rated_archive`, `source_scope` = archive digest, subject `letterboxd_lid` = code, root = proof digest); receipts `admission:lid:<code>` and `admission:tmdb:<n>` applied under one origin; rating fact written by the step; no second Film. Any mismatch stops the sequence before any further invocation (see rollback).
+- **HP5 — Resume**: normal owner step use resumes; the first natural runs are observed. No bulk run, backfill or manufactured import is part of verification or resume.
+
+#### Rollback / forward recovery
+
+- **Before any unified admission commits** (up to HP3, or HP4 with no commit): revert the deploy to the previous Worker version. The marker was never moved and the unified path wrote nothing (its batch is atomic); the old step behaves byte-identically to today.
+- **After a unified admission commits**: a code revert does not and must not undo it. The admission is correct-by-proof (both claims verified, evidence retained); the old step detects `present` through the admission row and proceeds, and the lid claim remains a trusted fact (removing it would be a separate owner-gated correction, never part of rollback). Readers keyed on the historical short-code subject simply do not count the new lid-subject evidence row (lineage note for S9/S10). If HP4 readbacks mismatch: halt invocations, snapshot the affected keys, and the owner chooses fix-forward (a corrected wiring PR) or revert plus an owner-dispositioned correction — the executor performs no data rewrite under this plan.
+
+#### Explicitly not in this proposal
+
+S5a/S5b wiring, the S6 inferred path, historical migration or reconciliation (S9/S10), any schema/migration/flag/queue/Admin-endpoint change, marker transitions, production import/backfill/retry/reset, and retiring the ADR 0184 bridge. Until HP0, the posture is unchanged: the live rated step admits as today and the adapter is reachable from no route, job or Admin action.
