@@ -72,7 +72,14 @@ export const READ_RETRY_DELAYS=Object.freeze([500,1000,2000,4000,8000,16000,1600
 export const SEED_BATCH_RETRY_DELAYS=Object.freeze([1000,2000,4000,8000,16000]);
 const realSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const OVERLOAD_RE=/overloaded|too many resources consumed/i;
-export const isOverloadError=error=>OVERLOAD_RE.test(String(error?.message??error??''))||error?.status===429||error?.status===503;
+export const isOverloadError=error=>{
+ // Writers wrap transport failures (e.g. failed('film_person_unavailable', cause)): unwrap the cause chain so an
+ // overload rejection is still recognized as such, never masking a different underlying error.
+ for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause){
+  if(OVERLOAD_RE.test(String(current?.message??current??''))||current?.status===429||current?.status===503)return true;
+ }
+ return false;
+};
 function readRequestOf(init){
  if(!init?.body||typeof init.body!=='string')return true; // GET (describe/bookmark): nothing to mutate
  try{
@@ -400,7 +407,7 @@ export async function runSeed(binding,{at,batchSize=500,ctx={track:()=>{}},sleep
    "(SELECT COUNT(*) FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id IN (SELECT value FROM json_each(?)) AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) AND NOT EXISTS (SELECT 1 FROM person_record_alias s WHERE s.record_id=a.person_id AND s.kind=a.kind AND s.value=a.value AND s.source=COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('a.person_id')+"))) AS aliasGap,"+
    "(SELECT COUNT(*) FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE l.person_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)) AS creditGap,"+
    "(SELECT COUNT(*) FROM person_record r WHERE r.record_id IN (SELECT value FROM json_each(?)) AND r.person_id<>r.record_id AND NOT EXISTS (SELECT 1 FROM person_redirect d WHERE d.from_id=r.record_id)) AS redirectGap,"+
-   "(SELECT COUNT(*) FROM (SELECT 'tmdb_person' AS scheme,substr(record_id,19) AS value FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:director/*') k WHERE NOT EXISTS (SELECT 1 FROM person_key_claim c WHERE c.scheme=k.scheme AND c.value=k.value) AND "+holderSql('k')+" IS NOT NULL) AS claimGap",
+   "(SELECT COUNT(*) FROM (SELECT 'tmdb_person' AS scheme,substr(record_id,19) AS value FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:director/*') k WHERE "+holderSql('k')+" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM person_key_claim c WHERE c.scheme=k.scheme AND c.value=k.value AND c.person_id="+holderSql('k')+")) AS claimGap",
    [json,json,json,json,json,json,json]);
   const gaps={alias:num(probe?.aliasGap),credit:num(probe?.creditGap),redirect:num(probe?.redirectGap),claim:num(probe?.claimGap)};
   if(gaps.alias+gaps.credit+gaps.redirect+gaps.claim>0){

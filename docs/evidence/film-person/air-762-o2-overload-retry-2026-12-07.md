@@ -23,15 +23,15 @@ Offline proof (`tests/canonical-person-o2-production.mjs`, new section): read ov
 
 ## New pin and the GO this prepares
 
-`scripts/canonical-person-o2-production.mjs`: SHA-256 `a752a82794ffa87a9c1c9334dab9bdb021856046a654ff78a6b2af89de688334`, Git blob `ebcb99e69af8a80d4e9985689c12f6f03a2003c4`, 48,866 bytes. `--seed`/`--run` with the old pin now refuse (`operator_sha256_mismatch`) by design.
+`scripts/canonical-person-o2-production.mjs`: SHA-256 `3837189e578fdc69dccca9aa2b8b91bca7940c3343272f72540618e60d9b0890`, Git blob `038e97565de282bb7a1af03d92399f414e4c77ff`, 49,239 bytes. `--seed`/`--run` with the old pin now refuse (`operator_sha256_mismatch`) by design.
 
 Continuation, after independent review, CI/CD, merge and a **new owner GO on this pin**, from the actual paused state (3,000/57,803 seeded):
 
 ```
 node scripts/canonical-person-o2-production.mjs --target iptv --status
-node scripts/canonical-person-o2-production.mjs --target iptv --seed --confirm seed --operator-sha256 a752a82794ffa87a9c1c9334dab9bdb021856046a654ff78a6b2af89de688334 --at <UTC-ISO>
+node scripts/canonical-person-o2-production.mjs --target iptv --seed --confirm seed --operator-sha256 3837189e578fdc69dccca9aa2b8b91bca7940c3343272f72540618e60d9b0890 --at <UTC-ISO>
 node scripts/canonical-person-o2-production.mjs --target iptv --preflight --state-dir <STATE_DIR>
-node scripts/canonical-person-o2-production.mjs --target iptv --run --confirm run --operator-sha256 a752a82794ffa87a9c1c9334dab9bdb021856046a654ff78a6b2af89de688334 --at <UTC-ISO> --state-dir <STATE_DIR> --max-passes <ceil(ready/20)+100 from that preflight, minimum 100>
+node scripts/canonical-person-o2-production.mjs --target iptv --run --confirm run --operator-sha256 3837189e578fdc69dccca9aa2b8b91bca7940c3343272f72540618e60d9b0890 --at <UTC-ISO> --state-dir <STATE_DIR> --max-passes <ceil(ready/20)+100 from that preflight, minimum 100>
 node scripts/canonical-person-o2-production.mjs --target iptv --validate --state-dir <STATE_DIR>
 ```
 

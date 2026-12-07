@@ -284,6 +284,12 @@ const seededCounts={records:sql(file,'SELECT COUNT(*) n FROM person_record')[0].
  assert.deepEqual(delays,[],'no backoff sleeps for a write');
  assert.equal(Op.isOverloadError(Object.assign(new Error('D1 DB is overloaded. Too many resources consumed'),{status:503})),true);
  assert.equal(Op.isOverloadError(new Error('boom')),false);
+ // Writers wrap transport failures as failed(code, cause) with the code as the message: the overload underneath
+ // must still be recognized (the seed evidence writer rides on that wrap), a different cause must not match.
+ const wrapped=new Error('film_person_unavailable');wrapped.cause=Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});
+ assert.equal(Op.isOverloadError(wrapped),true,'an overload under a writer wrap is still an overload');
+ const wrappedOther=new Error('film_person_unavailable');wrappedOther.cause=new Error('boom');
+ assert.equal(Op.isOverloadError(wrappedOther),false,'a non-overload cause never matches');
 }
 
 // A small legacy world for the seed-retry and writer-no-retry proofs below.
@@ -320,6 +326,7 @@ function miniWorld(){
  assert.equal(out.seededBatches.length,1,'pass 1 seeded only the record with no person_record');
  assert.equal(out.seededBatches[0].records,1);
  assert.ok(out.repairedBatches.length>=1,'pass 2 repaired the pre-admitted record: '+JSON.stringify(out.repairedBatches));
+ assert.equal(out.repairedBatches[0].claim,1,'the probe counted the pre-admitted record missing native claim');
  assert.equal(sql(file,"SELECT COUNT(*) n FROM person_record_alias WHERE record_id='"+LA('mini-a')+"'")[0].n,1,'repair filled the missing alias');
  assert.ok(sql(file,"SELECT COUNT(*) n FROM film_person_credit_record WHERE record_id='"+LA('mini-a')+"' AND source='legacy'")[0].n===1,'repair filled the missing credit');
  // A non-transient batch failure is never retried: exactly one attempt, then the named stop.
