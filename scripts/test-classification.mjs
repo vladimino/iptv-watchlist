@@ -567,6 +567,9 @@ export const FILES={
  "event-history-import-schema.mjs": {
   "suite": "core"
  },
+ "event-history-import-manifest-candidate.mjs": {
+  "suite": "core"
+ },
  "event-history-import.mjs": {
   "suite": "core"
  },
