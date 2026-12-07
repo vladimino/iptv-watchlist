@@ -1,5 +1,5 @@
 // AIR-756 (ADR 0236 section 5). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
-// DORMANT: nothing in the Worker imports this module. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
+// Inert while the `person` scope row is off: the drain's Person lane is its only caller. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
 import {clean,causeDigest} from './person-enrichment-plan.js';
 
 export const TMDB_BASE='https://api.themoviedb.org/3/person/';

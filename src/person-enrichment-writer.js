@@ -1,5 +1,5 @@
-// AIR-756 (ADR 0236 sections 5-7, ADR 0242): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. DORMANT: nothing in the Worker imports it, it is not bundled, and no route,
-// job or cron calls it; the `person` scope stays off, so `stepWork`/`stepAi` never reach it today.
+// AIR-756 (ADR 0236 sections 5-7, ADR 0242): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. Reached only through the drain's Person lane (src/person-enrichment-lane.js), which does nothing
+// while the `person` scope row is off (the default), so `stepWork`/`stepAi` never reach it today.
 //
 // It adds no table, no authority and no second write path to the Person domain. The name effect is written into the tables that already hold it, in the SAME fenced batch (ADR 0119 atomic mode) as
 //   - the guarded outcome statement of the unit (`person_enrichment_state`, built by src/person-enrichment-store.js), and
@@ -23,7 +23,7 @@ import {fenced} from './canonical-mutations.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY, defineOperation, digestOf, receiptedWrite} from './canonical-receipts.js';
 import {producerRequestId} from './canonical-producer-adapters.js';
-import * as Store from './person-enrichment-store.js';
+import {runStatement} from './person-enrichment-store.js';
 
 export const PERSON_NAME_OPERATION = 'person_enrichment_name';
 export const PERSON_ENRICHMENT_ORIGIN = 'person_enrichment';
@@ -139,7 +139,7 @@ export async function commitPersonEnrichment(env, input, {now, policy = RETRY_PO
   if (input.effect === null) {
     // Nothing canonical to write: the guarded outcome alone, exactly as the store builds it. The store's statement carries the captured Person revision (`personRevision`), so a change of only the canonical
     // revision after the plan refuses it as well; no receipt and no extra round trip.
-    return {status: (await Store.runStatement(env, input.outcomeStatement)) ? 'applied' : 'guarded_out'};
+    return {status: (await runStatement(env, input.outcomeStatement)) ? 'applied' : 'guarded_out'};
   }
   const clock = typeof now === 'function' ? now : () => input.at;
   const target = {kind: 'person', id: input.personId};

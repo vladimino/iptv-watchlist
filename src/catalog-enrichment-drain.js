@@ -11,6 +11,9 @@ import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,un
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
+import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,peekDue as peekPersonDue,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
+import {rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable} from './person-enrichment-store.js';
+import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
@@ -329,7 +332,10 @@ export async function earliestWake(env,{now,universal=false,strict=false}){
  // an open catch-up that is waiting between passes is a due time too (the parked run wakes for it); an absent table or row is nothing.
  let pass=null;
  if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch(error){if(strict)throw error;pass=null;}}
- const times=[part?.at,anchor?.at,signal,pass?.at].filter(Boolean).sort();
+ // the Person lane (AIR-756): a backed-off retry or a recheck of a finished unit; scope off or an absent table is nothing
+ let personWake=null;
+ try{personWake=await nextPersonWake(env,{now});}catch(error){if(strict)throw error;personWake=null;}
+ const times=[part?.at,anchor?.at,signal,pass?.at,personWake].filter(Boolean).sort();
  return times[0]??null;
 }
 
@@ -347,6 +353,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
   if(catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=now))return true;
  }
  if(await repairPending(env))return true;
+ if(await hasPersonRunnable(env,{now}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
  const due=await dueFilms(env,{now,universal,occurrences});
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete;
@@ -366,7 +373,7 @@ export async function idleProof(env,{now,reader=undefined}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,personAi=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
@@ -377,7 +384,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let baseLive=0,baseBackground=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={personUnits:0,personSignals:0,personRearmed:0,personAi:0,personErrors:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -408,6 +415,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
+ const personSkip=new Set();let aiAfter=null,aiSettled=false;
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  try{
   result=await loop();
@@ -460,6 +468,18 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
+   // AIR-756: the Person lane inside this same lease, generation and budget. Scope off (the default) is ONE read and nothing else; a lane failure never blocks Film work.
+   let personPicks={live:null,background:null},personScope=null;
+   try{
+    personScope=await personScopeOn(env);
+    if(personScope){
+     const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
+     const signals=await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:room});
+     counts.personSignals+=signals;consumed+=signals;
+     if(room()){const rearmed=await rearmPersonRechecks(env,{generation,leaseId,now:clock()});counts.personRearmed+=rearmed;consumed+=rearmed;}
+     personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip});
+    }
+   }catch(error){counts.personErrors++;counts.lastError=String(error?.code||'person_lane').slice(0,80);personPicks={live:null,background:null};}
    const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
    // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
    if(universal&&occurrences?.state==='present'&&!due.addressed.length)occAfter=occurrences.next;
@@ -470,15 +490,41 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
    const addressed=due.addressed.find(item=>!skip.has(item.filmId))||null;
-   const klass=nextClass({hasLive:due.live.length>0||!!addressed,hasBackground:due.background.length>0,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   const klass=nextLane({filmLive:due.live.length>0||!!addressed,filmBackground:due.background.length>0,personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
     if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
+    // the Workers AI fallback (ADR 0236 section 7) runs only when nothing else is runnable, only for a Person the lookups left without a name, and only when the caller injected a runner (none while AI is off)
+    if(personScope&&typeof personAi==='function'&&!aiSettled&&counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt){
+     try{
+      const page=await personAiPage(env,{now:clock(),after:aiAfter});
+      aiAfter=page.next;if(page.next===null)aiSettled=true;
+      const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
+      if(ran.ran){counts.personAi+=ran.results.length;continue;}
+      if(!aiSettled)continue;
+     }catch(error){counts.personErrors++;counts.lastError=String(error?.code||'person_ai').slice(0,80);aiSettled=true;}
+    }
     const wakeAt=await earliestWake(env,{now:clock(),universal});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }
    if(counts.films>=maxFilms)return finish('handover');
+   const personPick=personPicks[klass];
+   const filmPick=(klass==='live'&&addressed)||due[klass][0]||null;
+   // fairness: with Film work due in the class the Person lane takes at most one unit in four (pickInLane); a Person unit never waits behind Films that are not there
+   if(personPick&&pickInLane({filmDue:!!filmPick,personDue:true,committedFilm:counts.units,committedPerson:counts.personUnits})==='person'){
+    try{
+     const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl});
+     counts.steps++;
+     const progressed=result.recorded===true||result.status==='applied';
+     if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
+     else personSkip.add(personUnitKey(personPick));
+    }catch(error){
+     counts.errors++;counts.personErrors++;personSkip.add(personUnitKey(personPick));counts.lastError=String(error?.code||'person_unit').slice(0,80);
+     if(counts.errors>=3)return finish('error_backoff');
+    }
+    continue;
+   }
    const pickAddressed=klass==='live'&&addressed?addressed:null;
    const pick=pickAddressed||due[klass][0];
    if(pickAddressed)counts.addressed++;

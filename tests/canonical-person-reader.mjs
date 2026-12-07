@@ -503,7 +503,8 @@ const walk = async (env, input) => {
   const enrichmentImporters = [];
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
-  assert.deepEqual(enrichmentImporters, [], 'no module outside the Person Enrichment modules imports them');
+  // the ONE integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
+  assert.deepEqual(enrichmentImporters, ['src/catalog-enrichment-drain.js'], 'only the Catalog Enrichment drain imports the Person Enrichment modules');
   assert.ok(!/person-enrichment/.test(build), 'the build does not bundle the Person Enrichment modules');
   // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it
   const ownerImporters = [];

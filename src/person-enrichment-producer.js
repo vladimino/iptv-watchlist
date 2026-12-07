@@ -1,11 +1,11 @@
-// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. DORMANT: nothing in the Worker imports this module, and nothing here reads or writes while the `person` scope is off.
+// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. Runs only inside the drain's Person lane, and nothing here reads or writes while the `person` scope is off (the default).
 //
 // The WRITER PORT contract (`deps.commit`) mirrors the approved conditional receipt+state batch: the port receives the effect AND the exact guarded outcome statement and MUST execute both in ONE fenced batch (the outcome
 // applies only when its guards hold: lease, control generation, plan and refresh epochs, parent Person epoch, no pending causal signal, not retired), under an idempotent request id. It answers one of
 //   'applied'     the effect and the outcome committed together
 //   'noop'        the identical request already committed (replay or a lost acknowledgment): nothing was repeated
 //   'guarded_out' a guard failed: neither the effect nor the outcome was written
-// Any other answer is refused. The production adapter (existing mutatePerson / receipt writers) is deferred; this module never infers success from the effect it asked for.
+// Any other answer is refused. The production adapter is src/person-enrichment-writer.js (commitPersonEnrichment), wired by src/person-enrichment-lane.js; this module never infers success from the effect it asked for.
 // deps: {readPerson(env,personId)->{keys:{tmdb_person?,wikidata?},original,effective:<the PERSISTED fact of the stored display: {recordId,origin,status,source,authority,value,language,provenance,sourceVersion,observedAt}>|null,revision}|null, commit, fetchImpl, aiRunner}
 // A decided display that does not replace the stored one is still a credible alias: keep it as a variant (never the stored display itself).
 const keptAsVariant=(decision,replaced,current)=>decision.display&&!replaced&&decision.display.value!==current?.value?[{value:decision.display.value,source:decision.display.source,kind:decision.display.kind||'alias'},...decision.variants]:decision.variants;
@@ -13,7 +13,7 @@ import {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt as
 import {declaredLanguage} from './localization-resolution.js';
 import {lookup} from './person-enrichment-sources.js';
 import {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
-import * as Store from './person-enrichment-store.js';
+import {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf} from './person-enrichment-store.js';
 
 export const CODE_VERSION='pn-1';
 const COMMIT_STATUS=new Set(['applied','noop','guarded_out']);
@@ -40,10 +40,10 @@ function effectNames(decision,replaceDisplay,current,ctx){
 }
 
 export async function stepWork(env,{work,deps,generation,leaseId,now}){
- const scope=await Store.readScope(env);
+ const scope=await readScope(env);
  if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
  const guards={generation,leaseId,planEpoch:work.planEpoch,refreshEpoch:work.refreshEpoch,parentEpoch:work.parentEpoch};
- const record=outcome=>Store.recordOutcome(env,{work,outcome,generation,leaseId,now}).then(result=>({ran:true,outcome,...result}));
+ const record=outcome=>recordOutcome(env,{work,outcome,generation,leaseId,now}).then(result=>({ran:true,outcome,...result}));
  const person=await deps.readPerson(env,work.personId);
  if(!person)return record({status:'not_applicable',reason:'person_gone'});
  const key=work.source==='tmdb'?person.keys?.tmdb_person:person.keys?.wikidata;
@@ -73,7 +73,7 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  if(!hasWork)return record(outcome);
  const unitKey=`enrich:pn:${work.personId}:name:${work.source}`;
  const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
- const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,at:now,source:work.source,guards:{...guards,personRevision:person.revision},effect,outcomeStatement:Store.outcomeStatement({work,outcome,generation,leaseId,now,personRevision:person.revision})});
+ const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,at:now,source:work.source,guards:{...guards,personRevision:person.revision},effect,outcomeStatement:outcomeStatement({work,outcome,generation,leaseId,now,personRevision:person.revision})});
  const status=checked(result);
  return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
 }
@@ -83,12 +83,12 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
 // Eligibility is decided per person from those facts and the exact input digest (model + prompt version + input line); a failed, stale or already answered input is never sent. Every item (accepted, null or retry) is ONE conditional
 // outcome through the same fenced port (`effect:null` for state-only), under an idempotent request id.
 export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL}){
- const scope=await Store.readScope(env);
+ const scope=await readScope(env);
  if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
  const eligible=[];
  for(const base of persons){
-  const row=await Store.readAiState(env,base.personId);
-  const person={...base,aiRevision:row?row.revision:null,answeredDigest:Store.answeredDigestOf(row),aiFailures:row?.failures||0};
+  const row=await readAiState(env,base.personId);
+  const person={...base,aiRevision:row?row.revision:null,answeredDigest:answeredDigestOf(row),aiFailures:row?.failures||0};
   const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
   const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
   const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
@@ -103,7 +103,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const unitKey=`enrich:pn:${person.personId}:name:ai:${PROMPT_VERSION}`;
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:person.planEpoch,aiRevision:person.aiRevision,status:outcome.status,reason:outcome.reason});
   const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
-   outcomeStatement:Store.aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision,personRevision:person.revision})});
+   outcomeStatement:aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision,personRevision:person.revision})});
   return {id:person.personId,outcome:outcome.reason,status:checked(result)};
  };
  const acceptedIds=new Set(batch.accepted.map(item=>item.id));
@@ -118,7 +118,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
   const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
    effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
-   outcomeStatement:Store.aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision,personRevision:entry.person.revision})});
+   outcomeStatement:aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision,personRevision:entry.person.revision})});
   results.push({id:accepted.id,status:checked(result)});
  }
  for(const rejected of batch.rejected){

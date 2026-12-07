@@ -1,5 +1,5 @@
 // AIR-756 (ADR 0236 section 5-7). The STORAGE side of Person Enrichment inside the existing Catalog Enrichment: the typed Person signals of the shared inbox, their guarded consumption, the bootstrap page, the indexed
-// due selection and the guarded outcome of one unit of work. DORMANT: nothing in the Worker imports this module. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
+// due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off: the drain's Person lane is its only caller. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
 // Writes touch only `enrichment_signal`, `person_enrichment_state` and the scope cursor; the canonical name write is the producer's, through the existing fenced Person writers.
 import {database,failed,many,one} from './film-person-authority.js';
 import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
@@ -146,6 +146,32 @@ export async function runStatement(env,[sql,params]){
  let row;
  try{row=await db(env).prepare(sql+' RETURNING person_id').bind(...params).first();}catch(error){throw failed('film_person_unavailable',error);}
  return Boolean(row);
+}
+const PENDING_CAUSE_ROW="NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=person_enrichment_state.person_id AND g.state='pending' AND g.acked_version<g.version)";
+// ---- recheck, wake and runnable proof (the durable time-based reopen of a finished unit and the parked/idle verdicts of the shared drain) ----
+// A finished unit whose `recheck_at` has passed is reopened by ONE guarded statement (a refresh epoch moves, so an in-flight plan of the old attempt fails its outcome); the same guards as every outcome.
+export async function rearmRechecks(env,{generation,leaseId,now,limit=50}){
+ instant(now);
+ const control=controlGuard(generation),lease=leaseGuard(leaseId,now);
+ const sql=`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='recheck',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE rowid IN (SELECT rowid FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=? ORDER BY recheck_at LIMIT ?) AND ${PENDING_CAUSE_ROW} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} RETURNING person_id`;
+ try{return (await db(env).prepare(sql).bind(now,now,now,limit,...control.params,...lease.params).all()).results?.length??0;}catch(error){throw failed('film_person_unavailable',error);}
+}
+// The earliest future time something of the Person lane becomes runnable (a backed-off retry or a recheck), or null. Scope off: null.
+export async function nextWake(env,{now}){
+ instant(now);
+ try{
+ const row=await one(db(env),`SELECT MIN(t) AS at FROM (SELECT MIN(retry_at) AS t FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') AND retry_at>? UNION ALL SELECT MIN(recheck_at) FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at>?) WHERE ${SCOPE_ON}`,[now,now]);
+ return row?.at??null;
+ }catch(error){if(absent(error))return null;throw error;}
+}
+// Is anything of the lane runnable now (a signal, a due unit or a reopen)? Used by the drain's runnable proof.
+export async function hasRunnable(env,{now}){
+ instant(now);
+ try{
+ if((await runnableSignals(env,{now,limit:1})).length)return true;
+ const row=await one(db(env),`SELECT 1 AS found WHERE ${SCOPE_ON} AND (EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=?) OR EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=?))`,[now,now]);
+ return Boolean(row);
+ }catch(error){if(absent(error))return false;throw error;}
 }
 // ---- metrics: coverage, retries, backlog per cohort and status ----
 export async function metrics(env){
