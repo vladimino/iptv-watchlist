@@ -17,7 +17,7 @@
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many} from './film-person-authority.js';
-import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,nameInputsAfter,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
+import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,resolveLocalization} from './localization-resolution.js';
 import {ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
@@ -79,4 +79,78 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
  catch(error){throw failed('film_search_index_unplannable',error);}
  return {statements:[...(proven?[]:ownerEvidenceStatements(token,assertSql)),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
+}
+
+
+// ---- AIR-808 S3.3: the merge (src/canonical-mutations.js mergeFilms) ------------------------------------------------------------------------------------------------------------------------------
+const encoder=new TextEncoder();
+// SQLite compares TEXT bytewise (BINARY collation): the survivor keeps its source row unless the retired Film observed that source STRICTLY later.
+const bytewiseGreater=(left,right)=>{
+ if(typeof left!=='string'||typeof right!=='string')return false;
+ const a=encoder.encode(left),b=encoder.encode(right);
+ for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])return a[i]>b[i];
+ return a.length>b.length;
+};
+
+// PURE. The automatic source rows of the survivor AFTER the merge: exactly the upsert of the merge (`ON CONFLICT(film_id,source) DO UPDATE ... WHERE excluded.observed_at>stored.observed_at`).
+export function mergedSourceRows(to,fromSources,toSources){
+ const rows=new Map(toSources.map(row=>[row.source,row]));
+ for(const row of fromSources){
+  const held=rows.get(row.source);
+  if(!held||bytewiseGreater(row.observed_at,held.observed_at))rows.set(row.source,{...row,id:to});
+ }
+ return [...rows.values()];
+}
+
+// The merge unit of ONE merge of `from` into `to`, planned for mergeFilms before it commits. Returns null while the index tables are absent (the batch is then exactly the old one); a partial schema
+// fails closed (`film_search_index_schema_inconsistent`); the owner domain must be provably D1-authoritative (`localization_owner_unavailable`).
+//   proof     owner evidence of BOTH Films (the survivor's closure and the source's closure, each unbounded and proved set-wise) plus the marker generation: placed BEFORE the first mutation, so a closure that
+//             moved, a re-linked owner row or an owner commit between plan and commit refuses the whole batch before anything is written;
+//   names     the source's authoritative names preserved as alias FACTS of the survivor (mergedNameStatements: original title, the authoritative display title RESOLVED from the source's own rows and owner
+//             evidence, never its possibly stale projection row, and, for an owner conflict of the source, every candidate separately, no winner) and the whole-row size guard of each touched alias;
+//   removal   the source's index rows, BEFORE the Film delete (the foreign key refuses the delete while a row remains);
+//   unit      the survivor's replacement, built from the actual post-merge inputs: its own original title, ALL aliases (its own, the source's copied ones and the preserved names), the merged localization
+//             sources and the localization dimension row the merge leaves, and the owner evidence over the UNION of both closures. An owner conflict (more than one distinct value) indexes no title.
+// `localizationRow` is the raw film_dimension row of the source that the merge moves to the survivor (or null when the survivor keeps its own): the caller's reconcile decision, not re-derived here.
+export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow=null}){
+ if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
+ // AIR-808 dark gate (ADR 0243): closed means the exact legacy merge, whatever the schema state: no schema probe, no owner read, no merged-name statement.
+ if(!filmSearchIndexMaintenanceActive())return null;
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ let state;
+ try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
+ if(state==='absent')return null;
+ if(state!=='present')throw failed('film_search_index_schema_inconsistent');
+ const [tokenFrom,tokenTo]=await Promise.all([readOwnerReviewToken(env,from,{bounded:false}),readOwnerReviewToken(env,to,{bounded:false})]);
+ let namesFrom,namesTo,dimensionsFrom,dimensionsTo,sourcesFrom,sourcesTo;
+ try{
+  [namesFrom,namesTo,dimensionsFrom,dimensionsTo,sourcesFrom,sourcesTo]=await Promise.all([readFilmNameInputs(db,from),readFilmNameInputs(db,to),many(db,DIMENSION_SQL,[from]),many(db,DIMENSION_SQL,[to]),many(db,SOURCE_SQL,[from]),many(db,SOURCE_SQL,[to])]);
+ }catch(error){throw failed('film_person_unavailable',error);}
+ const source=displayTitleOf(from,{dimensions:dimensionsFrom,sources:sourcesFrom},tokenFrom);
+ const preserved=mergedNameStatements({from,to,at,originalTitle:namesFrom.originalTitle,displayTitle:source.title,ownerCandidates:source.tier==='owner_conflict'?tokenFrom.values:[],copiedAliases:namesFrom.aliases,assertSql});
+ const dimensions=localizationRow?[{id:to,status:localizationRow.status,source:localizationRow.source??null,source_version:localizationRow.source_version??null,provenance_json:localizationRow.provenance_json??null,value:localizationRow.value??null,authority:localizationRow.authority??null,updated_at:localizationRow.updated_at}]:dimensionsTo;
+ const union={...tokenTo,values:[...tokenTo.values,...tokenFrom.values]};
+ const {title,tier}=displayTitleOf(to,{dimensions,sources:mergedSourceRows(to,sourcesFrom,sourcesTo)},union);
+ const aliases=[...namesTo.aliases,...namesFrom.aliases].map(item=>item.value).concat(preserved.aliases.map(item=>item.value));
+ let unit;
+ try{unit=planFilmIndexUnit({filmId:to,displayTitle:title,originalTitle:namesTo.originalTitle,aliases});}
+ catch(error){throw failed('film_search_index_unplannable',error);}
+ const pair=item=>[item.sql,item.params];
+ return {
+  proof:[...ownerEvidenceStatements(tokenFrom,assertSql),...ownerEvidenceStatements(tokenTo,assertSql)],
+  names:preserved.statements.map(pair),
+  touched:preserved.aliases,
+  removal:planFilmIndexRemoval(from).map(pair),
+  unit:unit.statements.map(pair),
+  rows:unit.rows,tier,tokens:{from:tokenFrom,to:tokenTo},
+ };
+}
+
+// The typed refusal of a merge batch the database rolled back. The whole-row guard of the merged alias rows (src/film-search-index-writer.js) measures the composed row inside the
+// transaction and fails with the SQLite overflow of its own statement; only that rollback is `film_search_index_row_too_large`. A lost fence, revision or owner proof keeps its own
+// refusal. Nothing here models the row in JS.
+export async function mergeIndexRefusal(error,index){
+ // Only the guard's own rollback is a row-size refusal; a lost fence, revision or owner proof keeps its real refusal (the database measured the composed row in the transaction).
+ return index&&isMergedRowOverflow(error)?failed('film_search_index_row_too_large',error):error;
 }

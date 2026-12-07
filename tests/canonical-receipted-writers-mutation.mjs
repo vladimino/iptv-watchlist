@@ -14,8 +14,8 @@ const PLAIN="await fenced.commit(env,gate,statements,entities);";
 const writerCommit=(file,name,hint,from=COMMIT,to=PLAIN)=>['the receipt tail of '+name+' is not appended',file,from,to,hint];
 // [name, file, text, replacement, whether it must occur once]
 const MUTANTS=[
- ['commit ignores the receipt tail',MUT,"db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(","db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements)].map("],
- ['the tail comes before the writer statements',MUT,"db.batch([...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements),...tail].map(","db.batch([...tail,...(index.length?[...statements.slice(0,-1),...index,statements[statements.length-1]]:statements)].map("],
+ ['commit ignores the receipt tail',MUT,"db.batch([...placed,...tail].map(","db.batch([...placed].map("],
+ ['the tail comes before the writer statements',MUT,"db.batch([...placed,...tail].map(","db.batch([...tail,...placed].map("],
  ['the tail counts against the writer cap',MUT,"if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)","if(statements.length+tail.length>MUTATION_STATEMENT_CAP||tail.length>2)"],
  ['the tail length is not bounded',MUT,"||tail.length>2)throw failed('film_person_bounded');","||false)throw failed('film_person_bounded');"],
  ['the writer cap is not enforced',MUT,"if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)","if(tail.length>2)"],
