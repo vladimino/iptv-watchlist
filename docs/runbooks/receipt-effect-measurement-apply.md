@@ -1,6 +1,6 @@
-# Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (not applied)
+# Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873)
 
-**Status:** delivered by [AIR-725](https://trello.com/c/0ifXMIaN) (node D1 of [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted 5 Dec 2026). The file is **not applied**. Applying it is node D2 ([AIR-726](https://trello.com/c/vohj09bc)) under a separate owner GO; a deploy applies nothing. Whether it has been applied is read live (`schema_contract`), never from this paragraph. **This runbook authorizes no operation.** The dormant operator is delivered by D2 (below) and needs its own L3 GO.
+**Status:** delivered by [AIR-725](https://trello.com/c/0ifXMIaN) (node D1 of [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted 5 Dec 2026). The file was **applied on 7 Dec 2026 at 12:28 UTC** inside the shared AIR-873 window (checkpoint C, one owner L3 GO; [evidence](../evidence/d1-migration/air-873-window-v58-apply-2026-12-07.md)), with the measurement gate left `off`; no repeat apply is needed or allowed. A deploy applies nothing, and the present state is read live (`schema_contract`), never from this paragraph. **This runbook authorizes no new operation**: the gate switch (node D4) and the writer (node D3) stay separate. The D2 operator (below) is kept as the record of the single-file procedure.
 
 ## The approved bytes
 
@@ -21,7 +21,7 @@ It is **inert**: it creates no table, writes no row and backfills nothing; every
 
 ## Prerequisites (checked immediately before the GO is used)
 
-1. Owner GO naming the file pins above, the number and predecessor version 62.
+1. Owner GO naming the file pins above, the number and predecessor version 62 (given for the shared AIR-873 window and executed once; historical).
 2. Live read: `schema_contract.version = 62`; the three tables exist; `canonical_write_receipt` has `operation_key` and no `measure_state`; `film_metadata_provenance_control` has one row and no `measure_gate` column.
 3. No in-flight Worker batch depends on the receipt shape: the applied UPDATE of old code stays valid with the gate `off`, so no quiesce is needed for the apply itself.
 4. Repository head on `main` carries the same file bytes (blob and SHA-256 above).
@@ -48,7 +48,7 @@ Forward-only. A deploy rollback reverts no D1 object. Removing or changing a col
 
 ## Operator
 
-`scripts/receipt-effect-measurement-0063-production.mjs` ([AIR-726](https://trello.com/c/vohj09bc), node D2) is **dormant**: merging it authorizes nothing. It pins the exact bytes above independently of the argument the caller passes and needs the owner's exact L3 GO for `--apply`.
+`scripts/receipt-effect-measurement-0063-production.mjs` ([AIR-726](https://trello.com/c/vohj09bc), node D2) was **dormant** until the shared window: merging it authorized nothing. It pins the exact bytes above independently of the argument the caller passes. The apply itself was done by the shared `--window v58` operator (AIR-873), so this single-file operator is not run.
 
 | Command | Effect |
 | --- | --- |

@@ -9,6 +9,7 @@
 // The registry DIFFERENTIAL_COVERAGE (what handoffReadiness trusts) is checked here against the scenarios that really ran. No Worker, R2, TMDB or production access.
 // DIFFERENTIAL_REGISTRY_SOURCE points the test at a mutant copy of the registry; DIFFERENTIAL_INJECT adds a deliberately unclassified difference
 // (tests/canonical-differential-mutation.mjs).
+import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -98,6 +99,7 @@ const PREDICATES={
  noop_write_keeps_updated_at:d=>['film_metadata','watchlist_film'].includes(d.table)&&d.kind==='column'&&d.column==='updated_at'&&String(d.projector)>String(d.canonical),
  canonical_identity_requires_trusted_tmdb:d=>d.table==='film'&&d.kind==='column'&&d.column==='canonical_identity'&&d.projector!==null&&d.canonical===null,
  projector_import_stage2_dimensions:d=>d.table==='film_dimension'&&((d.kind==='column'&&/\|localization$/.test(d.key)&&d.projectorRow?.status==='provisional'&&!d.projectorRow?.authority&&['value','source','source_version','provenance_json','updated_at'].includes(d.column))||(d.kind==='only_canonical'&&['metadata','fingerprint','prediction'].includes(d.row?.dimension))||(d.kind==='column'&&/\|identity$/.test(d.key)&&['next_action','last_error','failure_reason','retry_at','attempts'].includes(d.column)&&(d.projector===null||d.projector==='none'||d.projector===0))),
+ merge_preserves_source_names:d=>d.table==='film_alias'&&d.kind==='only_canonical'&&['merged_title','merged_owner_candidate'].includes(d.row?.kind),
  credit_ordinals_kept:d=>d.table==='film_person_credit'&&d.kind==='column'&&d.column==='ordinal',
 };
 const KNOWN=new Map([...P6_DIFFERENTIAL_EXCEPTIONS,...EXTRA_EXCEPTIONS].map(item=>[item.id,item]));
@@ -222,7 +224,7 @@ const merged=await scenario('redirect_merge_retired_into_survivor',{setup:seedPr
   await mergeFilms(env,{from:RETIRED,to:SURVIVOR,expected:{from:revisions[RETIRED],to:revisions[SURVIVOR]},at:T2,evidence:{verified:true}});
   await canonicalApply(file,{persons:[],films:[survivor]},T2);
  },
- accepts:['identity_provenance_title_source','updated_at_is_write_time','credit_ordinals_kept'],expects:[],
+ accepts:['identity_provenance_title_source','updated_at_is_write_time','credit_ordinals_kept','merge_preserves_source_names'],expects:['merge_preserves_source_names'],
  check:({left,right})=>{for(const file of [left,right]){assert.equal(rows(file,"SELECT to_film_id t FROM film_redirect WHERE from_id='"+RETIRED+"'")[0].t,SURVIVOR);assert.equal(rows(file,"SELECT COUNT(*) c FROM film WHERE id='"+RETIRED+"'")[0].c,0,'the retired Film row is gone');assert.ok(rows(file,"SELECT COUNT(*) c FROM film_alias WHERE film_id='"+SURVIVOR+"' AND value='Matrix Alt'")[0].c===1,'its alias moved');}}});
 
 // 10. Redirect refusal: a redirected id is refused by both paths on a refresh; clearing its membership is refused by the canonical writer and silently skipped by the projector

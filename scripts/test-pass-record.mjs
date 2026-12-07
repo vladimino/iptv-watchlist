@@ -17,8 +17,8 @@ import path from 'node:path';
 
 export const RECORD_NAME='iptv-test-all-passed';
 export const RECORD_LIMIT=50;
-// The paths whose change needs the suite. .githooks/pre-push asks this module (`classify`), so the hook and the record share one rule.
-export const EXECUTABLE_PATHS=/^(src\/|scripts\/|tests\/|migrations\/|public\/|data\/|build\.mjs$|package(-lock)?\.json$|wrangler\.jsonc$|\.github\/workflows\/|\.githooks\/)/;
+// The paths whose change needs the suite. Markdown under migrations/ (the registry and the on-hold index) is documentation, not a migration: only the SQL and other files there need the suite. .githooks/pre-push asks this module (`classify`), so the hook and the record share one rule.
+export const EXECUTABLE_PATHS=/^(src\/|scripts\/|tests\/|migrations\/(?!.*\.md$)|public\/|data\/|build\.mjs$|package(-lock)?\.json$|wrangler\.jsonc$|\.github\/workflows\/|\.githooks\/)/;
 // The snapshot must hash the bytes on disk: no file-system monitor or untracked cache may vouch for a file.
 const SNAPSHOT_CONFIG=['-c','core.fsmonitor=false','-c','core.untrackedCache=false'];
 

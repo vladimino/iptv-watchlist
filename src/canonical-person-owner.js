@@ -46,7 +46,7 @@ function linksOf(sourceKey, state, payload) {
 }
 
 // One stored decision: a plain object of the documented shape, else a damaged snapshot. `recordId` of a reject/reverse decision names the row's record; a detach lists the records to separate.
-function decisionOf(entry) {
+export function decisionOf(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !text(entry.id, 64) || !ACTIONS.has(entry.action) || !text(entry.at, 32)) throw failed(OWNER_UNAVAILABLE);
   // The decided Person and its revision are what the owner saw when deciding; they are the authorization of the operation, never refreshed by a caller.
   if (!isId(entry.personId) || !Number.isSafeInteger(entry.revision) || entry.revision < 0) throw failed(OWNER_UNAVAILABLE);
