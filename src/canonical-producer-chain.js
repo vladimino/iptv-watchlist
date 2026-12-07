@@ -8,7 +8,7 @@ import {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery} from './canonical
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,
  CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,
- fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,
+ fenceStatements,recordLeaseRenewal,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,leaseExpired,
 } from './canonical-producer-fence.js';
 
 const {assertSql,FENCE}=fenced;
@@ -181,7 +181,7 @@ async function restart(env,{programmeRunId,generation,revision,epoch,at,nowMs,fr
 
 export async function takeoverChain(env,{chain,generation,at,nowMs,run}={}){
  const now=nowMs??Date.parse(at);
- const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<now;
+ const expired=leaseExpired(chain,now);
  if(!expired||(chain.owner_state!=='pending'&&chain.owner_state!=='active'))return {state:'live',chain};
  const ledger=ledgerStateOf(chain);
  // ADR 0238 decision 5 (stage 3, proven new schema): ONE due function (lease floor, ladder floor, retry floor) decides the takeover of an expired owner, for the hourly reconcile and the fast path alike. An unreadable fact is no decision.

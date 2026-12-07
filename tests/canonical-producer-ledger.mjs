@@ -706,10 +706,20 @@ for(const [label,base,mutate] of [
  assert.equal(open('new'),0,'at five the SQL predicate, the switch gate and the operator agree: closed');
  assert.equal(count(producerOpenChainsSql('new')),0);
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:sixth.recovery_attempts,at:at(20000),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner');
- // a compatible stage-2 writer that restarts without carrying the ledger is refused at the schema boundary (the sixth, and one that does not count the restart at all)
- const writer=sqliteRaw(w.file,"UPDATE canonical_producer_chain SET owner_state='pending',stopped_by=NULL,recovery_class=NULL,owner_epoch=owner_epoch+1,owner_instance='pw_x_"+(Number(sixth.owner_epoch)+1)+"',claim_nonce=NULL,recovery_attempts=recovery_attempts+1,revision=revision+1 WHERE programme_run_id='"+P+"'");
- assert.notEqual(writer.status,0,'the schema trigger refuses a restart that bypasses the ledger');
+ // the ordinary streak is back at zero (a credited reset): the ledger, not the shared counter, is the bound, so the sixth proof-gated restart stays refused with `recovery_attempts` 0
+ assert.equal(sqliteRaw(w.file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1,updated_at='"+at(20002)+"' WHERE programme_run_id='"+P+"'").status,0);
+ assert.equal(chainRow(w.file).recovery_attempts,0);assert.equal(chainRow(w.file).identity_restarts,5);
+ const restartSql=carry=>"UPDATE canonical_producer_chain SET owner_state='pending',stopped_by=NULL,recovery_class=NULL,owner_epoch=owner_epoch+1,owner_instance='pw_x_"+(Number(sixth.owner_epoch)+1)+"',claim_nonce=NULL,"+carry+"revision=revision+1 WHERE programme_run_id='"+P+"'";
+ // the ACTUAL stage-2 compatible dual writer (both counters advance in one UPDATE) is refused at identity 5: the schema bound holds for the code that runs during a rollback
+ const stage2=sqliteRaw(w.file,restartSql('recovery_attempts=recovery_attempts+1,identity_restarts=identity_restarts+1,'));
+ assert.match(String(stage2.stderr),/producer_identity_ledger_refused/,'the stage 2 dual writer is refused at identity_restarts 5');
+ // a writer older than stage 2 (it knows nothing of the ledger) is refused too, as a separate writer
+ const preLedger=sqliteRaw(w.file,restartSql('recovery_attempts=recovery_attempts+1,'));
+ assert.match(String(preLedger.stderr),/producer_identity_ledger_refused/,'the pre-ledger writer is refused');
  assert.equal(chainRow(w.file).owner_state,'stopped');assert.equal(chainRow(w.file).identity_restarts,5);
+ // the same real row is read by every consumer: the SQL open-chain predicate and the switch gate stay closed with recovery_attempts 0, and the stop outcome stays `owner`
+ assert.equal(open('new'),0);assert.equal(count(producerOpenChainsSql('new')),0);
+ assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:0,at:at(20000),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner');
  // forward: reading the same row again changes nothing (the ledger and the trigger stay correct)
  assert.equal(Fence.proofGatedRecoverable(await Chain.readChain(w.env,P),G),false);
 }

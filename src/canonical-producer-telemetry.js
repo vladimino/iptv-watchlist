@@ -181,7 +181,7 @@ export function streakNoticeEvent({before,after,threshold=STREAK_NOTICE_THRESHOL
  if(aEpoch===bEpoch+1){
   const bRev=whole(before.revision),aRev=whole(after.revision);
   if(bRev===null||aRev!==bRev+1||after.owner_state!=='pending')return null;
-  if(was<threshold&&now>=threshold&&(recoverable(before)||before.owner_state==='pending'||before.owner_state==='active')){kind='degraded';started=iso(after.streak_started_at);}
+  if(was<threshold&&now>=threshold&&recoverable(before)){kind='degraded';started=iso(after.streak_started_at);}
   else if(was>=threshold&&now===0){kind='recovered';started=iso(before.streak_started_at);}
  }else if(aEpoch===bEpoch){
   if(recoverable(after)&&now>=threshold){kind='degraded';started=iso(after.streak_started_at);}

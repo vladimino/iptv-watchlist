@@ -317,6 +317,11 @@ function unitCostInput(ctx,entry){
 // ADR 0238 2.6 observation: `params.onTiming(kind, ms, ok)` (optional) receives the elapsed time of ONE awaited operation scope, whether it finished or threw (`ok` false), under a fixed kind name
 // (plan2, fingerprint, open, setup, held_read, unit, flush, sweep, coverage, complete). The clock is read only when an observer is present, and an observer exception never changes the pass.
 async function timed(params,kind,fn){
+ // The sweep phase is marked on the params for its duration so that `durable` can tell a settlement from a slice commit (see `onSettle`).
+ if(kind==='sweep'){params.inSweep=true;try{return await timedInner(params,kind,fn);}finally{params.inSweep=false;}}
+ return timedInner(params,kind,fn);
+}
+async function timedInner(params,kind,fn){
  if(typeof params.onTiming!=='function')return fn();
  const clock=clockOf(params),start=clock();
  let ok=false;
@@ -340,8 +345,9 @@ async function runSlices(env,ctx){
  // ceiling (a unit by its kind and input size, a sweep read or settle, the completion). Asked BEFORE every unit, every sweep read and write and the completion; a refusal ends the
  // step `partial` with reason `budget` at a durable boundary (the slice prefix is committed first, nothing is claimed), and the next step resumes from the cursor.
  const admitted=(op,detail)=>typeof params.admit!=='function'||params.admit(op,detail)!==false;
- // `params.onDurable()` (optional) is told after every commit that succeeded: a slice, a sweep settle, the completion.
- const durable=()=>{if(typeof params.onDurable==='function')params.onDurable();};
+ // `params.onDurable()` (optional) is told after every commit that succeeded: a slice, a sweep settle, the completion. `params.onSettle()` (optional) is told after a sweep settlement only (the supersession commit of an earlier run's results), the one non-slice commit that is consumption.
+ // During the sweep the acknowledged commits are settlements of an earlier run's results: the one non-slice commit that is consumption, reported apart through `onSettle`.
+ const durable=()=>{if(typeof params.onDurable==='function')params.onDurable();if(params.inSweep===true&&typeof params.onSettle==='function'){try{params.onSettle();}catch{/* observation only */}}};
  let run=ctx.run,index=ctx.startIndex,slices=0,deadlineHit=false,budgetHit=false,commitFailed=false;
  let folded=runFields(run);
  const total=emptyCounts();

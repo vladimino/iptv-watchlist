@@ -295,6 +295,12 @@ export function creditOf(chain,run){
 //  leaseFloor  `lease_expires_at + margin` for pending and active; none for stopped.
 //  ladderFloor `updated_at + delay(rung)`, rung 0 on credit, otherwise `recovery_attempts + 1`. Computed, not stored.
 //  retryFloor  `next_attempt_at`, the ONE durable not-before fact, only for a genuine retry constraint (a typed error's Retry-After); an old writer's hour-scale value is honoured once and cleared by the next epoch CAS.
+// ADR 0238 decision 5: on a proven new schema the lease floor of the due function is INCLUSIVE (due at lease + margin), so the expiry that every actor uses (hourly takeover, fast takeover, the rule-7 "lease has not elapsed" test) is `lease + margin <= now`. Old and invalid schemas keep the strict test.
+export function leaseExpired(chain,nowMs){
+ const lease=Date.parse(chain?.lease_expires_at);
+ if(!Number.isFinite(lease)||!Number.isFinite(nowMs))return false;
+ return ledgerStateOf(chain)==='new'?lease+CHAIN_BOUNDARY_MARGIN_MS<=nowMs:lease+CHAIN_BOUNDARY_MARGIN_MS<nowMs;
+}
 export function producerNotBefore(chain,run,{marginMs=CHAIN_BOUNDARY_MARGIN_MS}={}){
  if(!chain||typeof chain!=='object')return {known:false,reason:'chain_unreadable'};
  const state=chain.owner_state;

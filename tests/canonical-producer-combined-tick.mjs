@@ -19,7 +19,7 @@ const AT='2026-12-06T10:00:00.000Z';
 const P='run-p',G=10;
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
 assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8');
+const source=fs.readFileSync('dist/server/index.js','utf8').replace('const DiscoveryAuthority=(()=>{','const DiscoveryAuthority=globalThis.__discoveryAuthority??(()=>{');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-combined-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -62,7 +62,7 @@ function worldOf(){
   LETTERBOXD_USERNAME:'tester',TMDB_API_READ_ACCESS_TOKEN:'fixture-token',EPG_XML_URL:'https://epg.test/x.xml'};
  return {file,env,meter,created,bucket};
 }
-const makeContext=()=>{const logs=[];const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(l){logs.push(String(l));},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('not found',{status:404})});
+const makeContext=()=>{const logs=[];const context=vm.createContext({__discoveryAuthority:globalThis.__discoveryAuthorityStandIn,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(l){logs.push(String(l));},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('not found',{status:404})});
  vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);return {context,logs};};
 async function fire(w,{when=Date.now()}={}){
  const {context,logs}=makeContext();
@@ -108,6 +108,59 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
  assert.equal(new Set(w.created.producer).size,1);
  note('overlapping pair (winner + loser)',w,{ms:Math.max(a.ms,b.ms),heapKb:Math.max(a.heapKb,b.heapKb)});
 }
+// (d) an ELIGIBLE Discovery recovery in the same firing: the Discovery workflow record of the published generation is `stopped` with its recovery already due (the incident shape of discovery-fast-recovery.mjs, case 3), so the
+// unchanged fast Discovery path hands it to its existing reconcile (D1 pointer read, R2 records, Workflow binding) while the Producer path recovers its own due chain. The Discovery authority is the same stand-in that
+// fixture uses (the ledger/authority tables are not part of this schema template). Both outcomes are asserted; the Discovery outcome is compared with the Discovery-only firing of the same case (Producer path absent) and
+// the Producer share is the difference in physical calls.
+const discoveryTicks=logs=>logs.map(l=>{try{return typeof l==='string'?JSON.parse(l):l;}catch{return null;}}).filter(o=>o?.event==='discovery_recovery_tick').map(o=>({kind:o.kind,state:o.state,reason:o.reason}));
+const gate={ready:true,held:false,tables:true,mode:'d1',cutover:'open',version:11,generation:1,programmeRunId:P,publishedProgrammeRunId:P,transfer:'idle'};
+globalThis.__discoveryAuthorityStandIn={ownsKey:()=>false,readAuthority:async()=>gate,readWorkflow:async()=>({handled:false}),writeWorkflow:async()=>({handled:false,saved:false}),routeRead:async()=>({handled:false}),routeWrite:async()=>({handled:false}),readContinuation:async()=>({handled:false}),writeContinuation:async()=>({handled:false}),readLease:async()=>({handled:false}),acquireLease:async()=>({lease:{id:'11111111-2222-4333-8444-555555555555',expiresAt:Date.now()+90000}}),renewLease:async()=>({ok:true}),releaseLease:async()=>({handled:false})};
+let soloTicks=null;
+const seedDiscovery=async w=>{
+ const put=(key,value)=>w.bucket.put(key,JSON.stringify(value));
+ const iso=new Date().toISOString();
+ await put('programme.json',{runId:P,updatedAt:iso,films:[{id:'w1',tmdbId:'42',title:'Hot Film',original:'Hot Film',year:2020,runtime:100,shows:[]}]});
+ await put('sync.json',{runId:'sync-1',stage:'complete',updatedAt:iso,events:[{id:'evt-1',type:'epg',at:iso}]});
+ await put('epg/discovery-resolution.json',{});
+ await put('epg/published-generation.json',{phase:'published',programmeRunId:P});
+ await put('epg/resolver-continuation.json',{stage:'paused',reason:'epg_committed',at:iso,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:P});
+ await put('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:P,series:0,instanceId:'discovery_runp_0',phase:'stopped',reason:'step_failure',updatedAt:iso,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:{attempts:1,reason:'step_failure',at:iso,dueAt:new Date(Date.now()-60000).toISOString(),quarantined:false}});
+};
+{
+ const solo=worldOf();await seedDiscovery(solo);
+ solo.env.PRODUCER_WORKFLOW=undefined;
+ solo.meter.statements=0;solo.meter.batches=0;solo.meter.r2=0;
+ const soloRun=await fire(solo);
+ soloTicks=discoveryTicks(soloRun.logs);
+ assert.ok(soloTicks.length>=1,'the Discovery-only firing ran the fast Discovery path on the due case: '+JSON.stringify(soloRun.logs.slice(0,5)));
+ assert.notEqual(soloTicks[0].reason,'fast_tick_error','the Discovery path decided the case (no tick error)');
+ const w=worldOf();await seedDiscovery(w);await stopDue(w);
+ w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
+ const run=await fire(w);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome of the combined firing equals its standalone outcome');
+ assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
+ const entry=note('eligible discovery recovery + producer recover+create',w,run);
+ entry.discoveryOnly={d1Statements:solo.meter.statements,d1Batches:solo.meter.batches,r2Operations:solo.meter.r2,workflowCreates:solo.created.discovery.length,tickOutcomes:soloTicks};
+ entry.producerShare={d1Statements:w.meter.statements-solo.meter.statements,d1Batches:w.meter.batches-solo.meter.batches,r2Operations:w.meter.r2-solo.meter.r2,discoveryCreatesCombined:w.created.discovery.length};
+ assert.equal(w.created.discovery.length,solo.created.discovery.length,'the Producer path does not change what the Discovery path creates');
+}
+// (e) the largest REAL Producer series: the recover commits, the create answer is lost (a transport error after the platform may have created), the revalidation reads the marker, the published pair and the chain, and the
+// retry creates the SAME id; with the eligible Discovery recovery in the same firing. Physical calls are counted at the D1 and the Workflow binding (create attempts are platform subrequests).
+{
+ const w=worldOf();await seedDiscovery(w);await stopDue(w);
+ let attempts=0;
+ w.env.PRODUCER_WORKFLOW={create:async({id})=>{attempts++;if(attempts===1)throw new Error('Network connection lost.');w.created.producer.push(id);}};
+ w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
+ const run=await fire(w);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.equal(attempts,2,'one lost create answer and one revalidated retry of the same id');
+ assert.equal(new Set(w.created.producer).size,1);
+ assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome is unchanged next to the uncertain-create series');
+ assert.equal(w.created.discovery.length,1,'the Discovery recovery created its instance in the same firing');
+ const entry=note('uncertain create + revalidated retry + eligible discovery recovery',w,run);
+ entry.platformCreateAttempts=attempts;
+}
 // failure isolation in BOTH directions through the real firing
 {
  // the Discovery path fails (its R2 and Workflow reads throw): the Producer path still recovers
@@ -117,15 +170,16 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
  const run=await fire(w);
  assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled'],'neither promise rejects the firing');
  assert.equal(w.created.producer.length,1,'a failing Discovery path never prevents the Producer recovery');
+ assert.ok(discoveryTicks(run.logs).every(t=>t.state==='failed'||t.state==='refused'||t.reason==='fast_tick_error'||t.reason==='workflow_unavailable')||discoveryTicks(run.logs).length===0,'the Discovery failure is its own typed outcome');
 }
 {
- // the Producer path fails (its create throws synchronously): the Discovery path is not affected and the firing completes
- const w=worldOf();await stopDue(w);
+ // the Producer path fails (its create throws synchronously): the Discovery path is not affected and ACTUALLY recovers its due case in the same firing
+ const w=worldOf();await seedDiscovery(w);await stopDue(w);
  w.env.PRODUCER_WORKFLOW={create:()=>{throw new Error('producer workflow down');}};
- const discoveryOk=[];
- w.env.DISCOVERY_WORKFLOW={create:async({id})=>{discoveryOk.push(id);return {id};},get:async()=>({status:async()=>({status:'running'})})};
  const run=await fire(w);
  assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome equals its standalone outcome although the Producer path failed');
+ assert.equal(w.created.discovery.length,1,'the Discovery recovery created its instance: the Producer failure stayed inside its own promise');
  assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_chain")[0].n===1,'the chain row exists: the Producer failure stayed inside its own promise');
 }
 // the measured margin against the subrequest limit the Producer already budgets against (reported, not a platform claim)

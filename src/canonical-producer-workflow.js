@@ -7,7 +7,7 @@ import {reconcileEpgRun} from './canonical-epg-person-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,
- snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
+ snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,leaseExpired,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
@@ -375,8 +375,11 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
 // The drain of pending rows to the R2 Events Log runs last; R2 never blocks or fails the Producer.
 const producerEventLog=line=>{try{console.log(JSON.stringify(line));}catch{/* a log line is never part of the reconcile */}};
 
-export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_DELIVERY_HOLD}={}){
+// `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
+export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD}={}){
  if(hold!==false)return {ran:false,reason:HELD_BY_DELIVERY};
+ const tick=()=>Number.isFinite(nowPin)?nowPin:clock();
+ let now=tick();
  let outcomes=null,drained=null;
  try{
   if(typeof env?.PRODUCER_WORKFLOW?.create!=='function')return {ran:false,reason:'workflow_unavailable'};
@@ -386,7 +389,7 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   let published;
   try{published=await readPublished(env);}catch{return {ran:false,reason:'authority_unreadable'};}
   if(!published?.ready||!published.programmeRunId)return {ran:false,reason:'epg_not_open'};
-  const P=published.programmeRunId,g=Number(published.generation),at=iso(now);
+  const P=published.programmeRunId,g=Number(published.generation);let at=iso(now);
   const counts={launched:0,takeover:0,relaunch:0,reopen:0,recover:0,supersede:0,skipped:0};
   // An unreadable chain is NOT a missing chain: never fall into the launch branch on a failed read (the launch is for a proven absence only).
   let chain;
@@ -413,10 +416,15 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
   if(ledgerStateOf(chain)==='new'&&['pending','active','stopped'].includes(chain.owner_state)){try{dueRun=await readChainRun(env,chain);}catch{dueRun=undefined;}}
   const dueNotBefore=()=>{if(dueRun===undefined)return null;const floor=producerNotBefore(chain,dueRun);return floor.known?floor.notBefore:null;};
   const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:dueNotBefore()}));emitTelemetry(streakNoticeEvent({before:chain,after:result?.chain}));}catch{/* telemetry is never part of the reconcile */}};
+  // Proven new schema: the same revalidated successor series as the fast path and the hand-off (an uncertain create is retried for the SAME id and only while the chain is still ours to start; an observed claim is no create).
+  // The first create skips the extra read only where the returned row proves the exact epoch, instance, state and generation. Old and invalid schemas keep today's bare create.
   const start=async(result)=>{
    if(!result||result.state==='skipped'||result.state==='skip'||result.state==='live'||result.state==='wait'||result.state==='held')return;
    const id=result.instanceId||producerInstanceId(P,result.epoch);
-   await createInstance(env,id,{programmeRunId:P,epoch:result.epoch});
+   if(ledgerStateOf(chain)!=='new'){await createInstance(env,id,{programmeRunId:P,epoch:result.epoch});return;}
+   const row=result.chain;
+   const fresh=Boolean(row&&row.owner_epoch===result.epoch&&row.owner_instance===id&&row.owner_state==='pending'&&row.claim_nonce==null&&Number(row.input_generation)===g);
+   await createInstance(env,id,{programmeRunId:P,epoch:result.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:result.epoch,id,clock:tick}),revalidateFirst:!fresh});
   };
   if(!chain){
    if(passed?.pass_state==='passed')return {ran:true,reason:'already_current',...counts,outcomes};
@@ -427,7 +435,9 @@ export async function reconcileProducerChain(env,{now=Date.now(),hold=PRODUCER_D
    }
    return {ran:true,reason:'launch',...counts,outcomes};
   }
-  const expired=Date.parse(chain.lease_expires_at)+CHAIN_BOUNDARY_MARGIN_MS<now;
+  // The decision time is read NOW (after the reads above), on the real clock.
+  now=tick();at=iso(now);
+  const expired=leaseExpired(chain,now);
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
    const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.takeover++;tele('takeover',t);await start(t);}else if(t.state==='wait')counts.wait=(counts.wait||0)+1;
   }else if(chain.owner_state==='released'){
@@ -495,7 +505,7 @@ export function fastProducerRule(chain,nowMs,{notBefore=null}={}){
  const leaseMs=Date.parse(chain.lease_expires_at);
  // An unparsable lease is an unreadable fact, never "not expired": no decision (and never an ensure on the age alone).
  if(!Number.isFinite(leaseMs))return {rule:state==='pending'?8:11,action:'noop',reason:'lease_unreadable'};
- const expired=leaseMs+CHAIN_BOUNDARY_MARGIN_MS<nowMs;
+ const expired=leaseExpired(chain,nowMs);
  if(expired){
   if(!Number.isFinite(notBefore))return {rule:state==='pending'?6:10,action:'noop',reason:'due_unknown'};
   if(nowMs>=notBefore)return {rule:state==='pending'?5:9,action:'takeover'};
@@ -518,7 +528,7 @@ function fastSuccessorCheck(env,{P,g,epoch,id,leaseValid=false,clock=Date.now}){
   // The successor of this epoch already claimed (a live owner holds it): observed, nothing to create.
   if(row.owner_state==='active'||(row.owner_state==='pending'&&row.claim_nonce!=null))return {ok:true,claimed:true};
   if(row.owner_state!=='pending')return {ok:false,reason:'chain_changed'};
-  if(leaseValid){const lease=Date.parse(row.lease_expires_at);if(!Number.isFinite(lease)||lease+CHAIN_BOUNDARY_MARGIN_MS<clock())return {ok:false,reason:'lease_expired'};}
+  if(leaseValid){if(!Number.isFinite(Date.parse(row.lease_expires_at))||leaseExpired(row,clock()))return {ok:false,reason:'lease_expired'};}
   return {ok:true};
  };
 }
@@ -551,7 +561,7 @@ export async function reconcileProducerRecovery(env,{now,clock=Date.now,hold=PRO
   const decidedAt=tick();
   const verdict=fastProducerRule(chain,decidedAt,{notBefore});
   if(verdict.action==='noop')return {ran:true,fast:true,action:'noop',rule:verdict.rule,reason:verdict.reason};
-  const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:notBefore}));}catch{/* telemetry is never part of the tick */}};
+  const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:notBefore}));emitTelemetry(streakNoticeEvent({before:chain,after:result?.chain}));}catch{/* telemetry is never part of the tick */}};
   if(verdict.action==='recover'||verdict.action==='takeover'){
    // The CAS time is the real clock AT the CAS (the reads above took time); the due function inside the chain function decides again on it.
    const casAt=tick();
@@ -731,7 +741,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // The plan facts come from ACKNOWLEDGED rows only: the open/resume/replay row the driver reports at the point it is obtained (`onOpen`, before any late return), each acknowledged slice commit (`onSlice`: the counter delta inside the
  // plan, `failed` included), the acknowledged durable commits that are not slices (sweep settlements, the completion), and the receipts this execution settled. Before any open (a receipt-only or time yield ahead of the open) one
  // ADMITTED addressed read of the run of (P, g) supplies the actual pass; a missing run is "no plan opened", a failed or unadmitted read is an UNKNOWN plan (transient stop, never a proven infeasible budget or a within-plan handoff).
- const planState={refPass:undefined,opened:false,discontinuity:false,unknown:false,sliceConsumed:0,sliceEvents:0,durable:0,receiptAcks:0};
+ const planState={refPass:undefined,opened:false,discontinuity:false,unknown:false,sliceConsumed:0,sliceEvents:0,durable:0,settled:0,receiptAcks:0};
  const newRules=()=>fence.ledger==='new';
  const baselinePass=()=>chain&&chain.progress_generation!=null&&Number(chain.progress_generation)===Number(fence.inputGeneration)&&chain.progress_pass!=null&&Number.isInteger(Number(chain.progress_pass))?Number(chain.progress_pass):null;
  const comparePass=pass=>{
@@ -757,21 +767,27 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   // A pass summary that names its pass but whose open row was never reported (an `already_complete` answer): compare it, never trust it over a reported open.
   if(!planState.opened&&Number.isInteger(pass?.passNo)){planState.opened=true;comparePass(pass.passNo);}
  };
+ // The run fact of (P, g) is read at most ONCE, only when the epoch has a reference pass to compare against and no open row of this execution was reported, and only under the established single-operation admission: the
+ // statement budget (`admit('entry')`), the wall time left for one operation (`PRODUCER_ATTEMPT_OP_ALLOWANCE_MS`) and the lease left for one unit (`PRODUCER_LEASE_UNIT_BOUND_MS`). Otherwise, and for a failed read or a MISSING run
+ // while a reference pass existed (whether that pass was lost is not proven), the plan is UNKNOWN: a transient stop, never a proven within-plan handoff. A genuinely late boundary therefore costs a recoverable stop, not an unbounded read.
  const resolvePlan=async()=>{
   if(planState.opened||planState.discontinuity||planState.unknown)return;
-  // Nothing consumed in this execution: the idle code stands and no plan fact is needed.
   if(planState.receiptAcks===0&&planState.durable===0)return;
-  if(!admit('entry')){planState.unknown=true;return;}
+  // No reference pass and no opened plan: there is nothing the consumption could be compared against.
+  if(baselinePass()===null)return;
+  if(timeLeft()<PRODUCER_ATTEMPT_OP_ALLOWANCE_MS||!leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS)||!admit('entry')){planState.unknown=true;return;}
   try{
-   const run=await readChainRun(ienv,{programme_run_id:P,input_generation:fence.inputGeneration});
+   const run=await scope('chain_read',()=>readChainRun(ienv,{programme_run_id:P,input_generation:fence.inputGeneration}));
+   const pass=run?whole(run.pass_no):null;
+   if(pass===null){planState.unknown=true;return;}
    planState.opened=true;
-   if(run)comparePass(whole(run.pass_no));
+   comparePass(pass);
   }catch{planState.unknown=true;}
  };
  const admission=async idleCode=>{
   await resolvePlan();
-  const settled=Math.max(0,planState.durable-planState.sliceEvents);
-  return handoffAdmission({discontinuity:planState.discontinuity,planUnknown:planState.unknown,consumed:planState.sliceConsumed+settled,receiptAcks:planState.receiptAcks,ambiguous:Boolean(tele?.progress&&(tele.progress.uncertainSlices>0||tele.progress.firstUnknown===true)),idleCode});
+  // Consumption: the counter deltas of acknowledged slice commits inside the reference plan (`onSlice`) plus the sweep settlements the driver reported DIRECTLY (`onSettle`); the completion is the end of the pass, never a hand-off, and is not consumption.
+  return handoffAdmission({discontinuity:planState.discontinuity,planUnknown:planState.unknown,consumed:planState.sliceConsumed+planState.settled,receiptAcks:planState.receiptAcks,ambiguous:Boolean(tele?.progress&&(tele.progress.uncertainSlices>0||tele.progress.firstUnknown===true)),idleCode});
  };
  const admit=(op,detail)=>{
   const cost=op==='receipt'?operationCost('receipt')*Math.max(1,Number(detail?.count)||1):operationCost(op,detail);
@@ -1011,7 +1027,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
     published=await readPublished(ienv);
     {const gate=await boundary(scoped,'rebase_read');if(gate)return gate;}
     const rebased=await rebaseChain(ienv,{fence,revision:fence.revision,generation:Number(published.generation),at:nowIso()});
-    if(rebased.state==='rebased'){for(const key of ['leaseRenewedAtMs','leaseGapMaxMs','leaseRenewals'])rebased.fence[key]=fence[key];fence=rebased.fence;rebases++;chain=rebased.chain??chain;planState.refPass=undefined;planState.opened=false;planState.unknown=false;planState.sliceConsumed=0;planState.sliceEvents=0;planState.durable=0;planState.receiptAcks=0;planState.discontinuity=false;return work();}
+    if(rebased.state==='rebased'){for(const key of ['leaseRenewedAtMs','leaseGapMaxMs','leaseRenewals'])rebased.fence[key]=fence[key];fence=rebased.fence;rebases++;chain=rebased.chain??chain;planState.refPass=undefined;planState.opened=false;planState.unknown=false;planState.sliceConsumed=0;planState.sliceEvents=0;planState.durable=0;planState.settled=0;planState.receiptAcks=0;planState.discontinuity=false;return work();}
     // `rebaseChain` stops the chain itself at the rebase cap (a committed stop with its readback); any other answer wrote nothing and no stop is claimed.
     if(rebased.state==='stopped')return certify(rebased.chain,'producer_input_unstable')||{state:'dormant',code:'producer_stop_unverified'};
     return {state:'dormant',code:'producer_stop_unverified'};
@@ -1060,9 +1076,14 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
    admit,
    // Durable progress is ACKNOWLEDGED progress: a committed slice, a committed settle, a committed completion (the driver calls this after each commit succeeded).
    onDurable:durableAck,
+   onSettle:()=>{planState.settled++;},
    onOpen:({run})=>noteOpen(run,snap.label),
    onSlice:slice=>{if(tele)noteSlice(tele.progress,slice);noteSliceDelta(slice);},
-   onComplete:({run})=>{if(tele&&typeof run?.completed_at==='string')noteEnd({result:'complete',at:run.completed_at,observed:false});},
+   onComplete:({run})=>{
+    if(tele&&typeof run?.completed_at==='string')noteEnd({result:'complete',at:run.completed_at,observed:false});
+    // The acknowledged completion (the run and the chain complete in ONE atomic commit): the streak this epoch CLAIMED is the one that completed, so its recovery observation is built from the claimed row alone. No readback; a lost observation is not recoverable from the log.
+    try{if(chain&&Number(chain.owner_epoch)===epoch&&typeof run?.completed_at==='string')emitTelemetry(streakNoticeEvent({before:chain,after:{...chain,owner_state:'complete'}}));}catch{/* telemetry only */}
+   },
    beforePassComplete:async()=>{
     const done=await drainEpgReceipts(scoped,plan,fence,admit,receiptAck,()=>drainGate(scoped),scope);
     return done?.yield===true?(done.deadline===true?{yield:true,deadline:true}:{yield:true}):undefined;

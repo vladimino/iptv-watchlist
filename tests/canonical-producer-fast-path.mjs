@@ -225,6 +225,64 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  assert.equal(Number(chainRow(w.file).owner_epoch),2,'one epoch was created, never two: '+JSON.stringify(results));
  assert.equal(new Set(created).size,created.length>0?1:0,'one deterministic id');
 }
+{
+ // the lease boundary is INCLUSIVE on a proven new schema and the same for every actor: at lease + margin exactly a pending row is EXPIRED (a takeover candidate, never ensured) and an active row is takeover-due; one millisecond earlier a pending row is ensured and an active one is live
+ const w=world(NEW);await launchAndClaim(w);
+ const lease=Date.parse(chainRow(w.file).lease_expires_at),edge=lease+Fence.CHAIN_BOUNDARY_MARGIN_MS;
+ const newRow={ledger_schema:'new'};
+ const old=iso(edge-2*PRODUCER_FAST_TICK_MS);
+ const pend={...newRow,owner_state:'pending',owner_epoch:2,lease_expires_at:iso(lease),updated_at:old};
+ assert.equal(fastProducerRule(pend,edge-1,{notBefore:0}).action,'ensure','one millisecond before the boundary the lease has not elapsed');
+ assert.equal(fastProducerRule(pend,edge,{notBefore:0}).action,'takeover','at the boundary the pending row is expired: a takeover candidate, no ensure');
+ assert.equal(fastProducerRule({...pend,owner_state:'active'},edge-1,{notBefore:0}).reason,'live_owner');
+ assert.equal(fastProducerRule({...pend,owner_state:'active'},edge,{notBefore:0}).action,'takeover');
+ // the real takeover CAS agrees at the boundary and one millisecond earlier
+ assert.equal((await Chain.takeoverChain(w.env,{chain:await Chain.readChain(w.env,P),generation:G,at:iso(edge-1),nowMs:edge-1})).state,'live');
+ const t=await Chain.takeoverChain(w.env,{chain:await Chain.readChain(w.env,P),generation:G,at:iso(edge),nowMs:edge});
+ assert.ok(['pending','wait'].includes(t.state),'at the boundary the takeover is decided by the due function, not "live": '+t.state);
+ // the real ensure path: a pending row at the boundary is not ensured (its create series is revalidated against the same inclusive test)
+ const w2=world(NEW);await launchAndClaim(w2);
+ await quiet(()=>reconcileProducerRecovery(w2.env,{now:Date.parse(chainRow(w2.file).lease_expires_at)+Fence.CHAIN_BOUNDARY_MARGIN_MS+60000,hold:false}));
+ const row=chainRow(w2.file),l2=Date.parse(row.lease_expires_at),e2=l2+Fence.CHAIN_BOUNDARY_MARGIN_MS;
+ created.length=0;
+ const calls=[];
+ const env={...w2.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);throw new Error('Network connection lost.');}}};
+ let clockNow=e2-PRODUCER_FAST_TICK_MS;
+ const out=await quiet(()=>reconcileProducerRecovery(env,{clock:()=>{const v=clockNow;clockNow=e2;return v;},hold:false}));
+ assert.equal(out.action,'ensure');assert.equal(calls.length,0,'the revalidation sees the lease elapsed AT the boundary: no create: '+JSON.stringify(out));assert.equal(out.result,'lease_expired');
+}
+{
+ // HOURLY actor (shared-actor regression): the decision reads the real clock AFTER the publication/chain/outcome reads, not the time taken at entry
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ const stopped=(await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
+ const nb=Fence.producerNotBefore(stopped,await Chain.readChainRun(w.env,stopped)).notBefore;
+ const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+ let n=0;created.length=0;
+ const delayed=await quiet(()=>reconcileProducerChain(w.env,{clock:()=>n++===0?nb-120000:nb,hold:false}));
+ assert.equal(delayed.recover,1,'a read delayed past the due time recovers on the clock at the decision: '+JSON.stringify(delayed));
+ assert.equal(created.length,1);
+}
+{
+ // HOURLY lost create reply + observed claim: the retry is revalidated, the claim is observed, no stale second create
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+ const calls=[];
+ const env={...w.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);sqlite(w.file,"UPDATE canonical_producer_chain SET owner_state='active',claim_nonce='eeeeeeee-ffff',revision=revision+1");throw new Error('Network connection lost.');}}};
+ const out=await quiet(()=>reconcileProducerChain(env,{now:tick(3),hold:false}));
+ assert.equal(out.recover,1);
+ assert.equal(calls.length,1,'the hourly create series observes the claim and does not create again: '+JSON.stringify(out));
+}
+{
+ // HOURLY: the published pair moved between the CAS and the retry: no retry
+ const w=world(NEW);const claimed=await launchAndClaim(w);
+ await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:'producer_timeout',recoveryClass:'transient'});
+ const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+ const calls=[];
+ const env={...w.env,PRODUCER_WORKFLOW:{create:async({id})=>{calls.push(id);sqlite(w.file,"UPDATE published_epg_authority SET generation=generation+1");throw new Error('Network connection lost.');}}};
+ await quiet(()=>reconcileProducerChain(env,{now:tick(3),hold:false}));
+ assert.equal(calls.length,1,'a moved publication stops the hourly retry');
+}
 // wiring: the fast cron firing starts the Producer path as an independent promise with its own catch, on the real clock
 {
  const worker=fs.readFileSync('src/worker.js','utf8');

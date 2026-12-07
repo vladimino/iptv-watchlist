@@ -416,6 +416,9 @@ export const FILES={
  "canonical-producer-plan-discontinuity.mjs": {
   "suite": "core"
  },
+ "canonical-producer-handoff-scenarios.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-combined-tick.mjs": {
   "suite": "core"
  },

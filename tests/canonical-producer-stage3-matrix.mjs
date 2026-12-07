@@ -112,7 +112,7 @@ const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_pro
  const base={programme_run_id:P,ledger_schema:'new',owner_epoch:7,revision:10,recovery_attempts:3,streak_started_at:AT,recovery_class:'transient',owner_state:'stopped',stopped_by:'producer_timeout'};
  const pend={...base,owner_epoch:8,revision:11,recovery_attempts:4,owner_state:'pending',stopped_by:null,recovery_class:null};
  assert.equal(streakNoticeEvent({before:base,after:pend}).notice,'degraded','a recover crossing the threshold');
- assert.equal(streakNoticeEvent({before:{...base,owner_state:'active',recovery_class:null,stopped_by:null},after:pend}).notice,'degraded','a takeover of a dead owner crossing the threshold');
+ assert.equal(streakNoticeEvent({before:{...base,owner_state:'active',recovery_class:null,stopped_by:null},after:pend}),null,'a takeover of a dead owner crossing the threshold is NOT a degradation until a durable recoverable stop shows it (ADR 0238 decision 9)');
  for(const refused of [{recovery_class:'authority'},{recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'},{recovery_class:'fail_closed'},{recovery_class:'terminal'}])assert.equal(streakNoticeEvent({before:{...base,...refused},after:pend}),null,'no degradation notice for '+JSON.stringify(refused));
  // an active takeover crossed the threshold, then the epoch stopped above it: the durable recoverable stop carries the notice
  const stopAbove={...base,owner_epoch:8,revision:14,recovery_attempts:4};
@@ -125,5 +125,35 @@ const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_pro
  const ok=streakNoticeEvent({before:{...base,recovery_attempts:5,owner_state:'active',revision:10},after:{...pend,recovery_attempts:0,streak_started_at:null,revision:11}});
  assert.deepEqual([ok.notice,ok.streakStartedAt],['recovered',AT]);
  assert.equal(streakNoticeEvent({before:{...base,ledger_schema:'old'},after:{...pend,ledger_schema:'old'}}),null,'proven new schema only');
+}
+{
+ // the REAL fast reconcile, a subsequent durable stop above the threshold and the normal completion on the real Workflow, with the captured notices: one degraded notice per observed durable
+ // recoverable state (never a spurious one for an authority streak), the recovery notice at the completion of the claimed streak, all under ONE streak key (the reader pairs them; a lost observation is not recoverable)
+ const {reconcileProducerRecovery}=await import('../src/canonical-producer-workflow.js');
+ const world=producerWorld();
+ const {env}=world;
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
+ degrade(world,STREAK_NOTICE_THRESHOLD-1);
+ const claimed=await Chain.claimChain(env,{programmeRunId:P,epoch:1,instanceId:Fence.producerInstanceId(P,1),nonce:'aaaaaaaa-bbbb-cccc-dddd-ffffffffffff',generation:10,revision:Number(row(world).revision),at:AT,nowMs:ms,ledger:'new'});
+ const fence={kind:'chain',programmeRunId:P,epoch:1,nonce:'aaaaaaaa-bbbb-cccc-dddd-ffffffffffff',inputGeneration:10,revision:claimed.chain.revision,ledger:'new'};
+ const stopped=(await Chain.stopChain(env,{fence,revision:claimed.chain.revision,at:new Date(ms+1000).toISOString(),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
+ const nb=Fence.producerNotBefore(stopped,await Chain.readChainRun(env,stopped)).notBefore;
+ const lines=await capture(async()=>{
+  const out=await reconcileProducerRecovery(env,{clock:()=>nb,hold:false});
+  assert.equal(out.result,'pending',JSON.stringify(out));
+ });
+ assert.deepEqual(lines.map(l=>l.notice),['degraded'],'the fast recover crossing the threshold from a durable recoverable stop: '+JSON.stringify(lines));
+ const key=lines[0].streakKey;
+ // the successor epoch runs on the real Workflow to its normal completion: the recovery notice of the same streak
+ const done=await capture(async()=>{assert.equal((await driveChain(world,{generation:10})).last.state,'complete');});
+ assert.deepEqual(done.map(l=>l.notice),['recovered'],'the normal completion reports the recovery of the claimed streak: '+JSON.stringify(done));
+ assert.equal(done[0].streakKey,key,'one streak key for the degraded and the recovered notice');
+ void launched;
+}
+{
+ // an AUTHORITY stop that is recovered and completes never produces a degraded notice (not a durable recoverable stop)
+ const base={programme_run_id:P,ledger_schema:'new',owner_epoch:7,revision:10,recovery_attempts:3,streak_started_at:AT,recovery_class:'authority',owner_state:'stopped',stopped_by:'producer_authority_changed'};
+ const pend={...base,owner_epoch:8,revision:11,recovery_attempts:4,owner_state:'pending',stopped_by:null,recovery_class:null};
+ assert.equal(streakNoticeEvent({before:base,after:pend}),null,'no degraded notice for an authority streak');
 }
 console.log('canonical-producer-stage3-matrix: 116 healthy hand-offs past the former cap, uncredited streak not held by count or epoch and gated by the ladder, genuine Retry-After consumed, one degradation and one recovery notice per streak');
