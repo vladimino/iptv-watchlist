@@ -233,37 +233,6 @@ export async function plannedHolderOf(env,plan,id,person){
  if(plan.state!=='ready'||!PERSON_ID.test(id))return null;
  return planRecord(database(env),id,incomingRowsOf(id,person));
 }
-// The same admission decision for the records a credit write or a Film merge admits: the credited Persons that have no record yet, no native sibling holder, and carry legacy bridge keys are judged by the SAME resolver over the same neighborhood
-// (one shared read). Returns Map id -> {holder,fence}; at most ADMIT_EXPLICIT_MAX per write get an explicit membership (the rest stay their own computed candidates, never wrongly joined, decided later by reconciliation).
-const ADMIT_EXPLICIT_MAX=20;
-export async function planCreditAdmissions(env,plan,personIds){
- const ids=sortedUnique(personIds);
- if(plan.state!=='ready'||!ids.length||ids.length>SHADOW_CREDIT_PERSONS_MAX)return new Map();
- const db=database(env);
- const absent=(await many(db,'SELECT p.id AS id FROM person p WHERE p.id IN ('+marks(ids)+') AND NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=p.id)',ids)).map(row=>row.id);
- if(!absent.length)return new Map();
- const siblings=sortedUnique(absent.map(nativeSiblingOf).filter(Boolean));
- const held=new Set(siblings.length?(await many(db,'SELECT record_id FROM person_record WHERE record_id IN ('+marks(siblings)+')',siblings)).map(row=>row.record_id):[]);
- const open=absent.filter(id=>{const sibling=nativeSiblingOf(id);return !(sibling&&held.has(sibling));});
- if(!open.length)return new Map();
- const legacy=await many(db,'SELECT person_id,scheme,value,trusted,conflicting,provenance_json FROM person_external_id WHERE person_id IN ('+marks(open)+')',open);
- const items=open.map(id=>({id,rows:incomingRowsOf(id,{externalIds:legacy.filter(row=>row.person_id===id).map(row=>({scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1}))})}));
- const decided=await admitByResolver(db,items);
- return new Map([...decided.entries()].sort((a,b)=>a[0]<b[0]?-1:1).slice(0,ADMIT_EXPLICIT_MAX));
-}
-// The explicit membership statements of those admissions, before the set-based admission (which then leaves them alone), with the shared fence once.
-function explicitAdmissionStatements(sql,admissions,at){
- const out=[];
- const fences=new Set();
- for(const [id,{holder,fence}] of admissions){
-  out.push(assertion(sql,'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id=?) AND EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',[id,holder,holder]));
-  if(!fences.has(fence)){fences.add(fence);out.push(...admissionFenceStatements(sql,fence));}
-  const incompatible=incompatibleSql(id);
-  if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
-  out.push(['INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO NOTHING',[id,holder,recordSourceOf(id),at,at]]);
- }
- return out;
-}
 // The shadow statements of ONE `mutatePerson` call, to be appended after the legacy Person statements and before the legacy BUMP (the record references the legacy row it was just upserted).
 // Returns the list; an absent schema returns only the proof.
 export async function personShadowStatements(env,sql,plan,{id,person,at,planned}){
@@ -297,17 +266,8 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
 // The shadow of the Person STATE writer (`recordPersonState`): its localization alias and held-value alias are legacy `person_alias` rows, so the same batch admits the record where needed, mirrors EVERY legacy alias of the Person into the record's shadow aliases
 // (set-based, idempotent, the source from the alias provenance or the record source, never overwriting a stored shadow alias), and revises the current holder, which is not the legacy Person id once the record joined another Person or was merged away.
 export async function stateShadowStatements(env,sql,plan,{id,at}){
- // A FIRST admission through this path (the Person has no record yet) carries the legacy keys the Person already holds, judged by the SAME shared resolver as the other standing paths (compatible bridge, native sibling, conflict). A record that already has
- // its shadow keeps its evidence as it is: a held localization alias is the only fact this write adds.
- let person={externalIds:[],aliases:[]},planned;
- if(plan.state==='ready'&&PERSON_ID.test(id)){
-  const db=database(env);
-  if(!(await one(db,'SELECT 1 AS ok FROM person_record WHERE record_id=?',[id]))){
-   const legacy=await many(db,'SELECT scheme,value,trusted,conflicting FROM person_external_id WHERE person_id=? ORDER BY scheme,value LIMIT 200',[id]);
-   person={externalIds:legacy.map(row=>({scheme:row.scheme,value:row.value,trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1})),aliases:[]};
-   planned=await plannedHolderOf(env,plan,id,person);
-  }
- }
+ // The state writer adds no typed key: its shadow keeps its evidence as it is (a held localization alias is the only fact this write adds); the record is admitted by native identity.
+ const person={externalIds:[],aliases:[]},planned=undefined;
  const out=await personShadowStatements(env,sql,plan,{id,person,at,planned});
  if(plan.state==='absent')return out;
  out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
@@ -323,13 +283,9 @@ function admitStatements(where,params,at){
 }
 // A record admitted through the credit path (or a merge) carries the legacy key and name facts the legacy Person already holds: they are mirrored set-based, typed by the same mapping as `typedLegacyKey`, idempotent, never overwriting a stored shadow row. A native key is forced trusted and not
 // rejected (ADR 0242). A legacy key that maps to no typed key is not mirrored (it stays in the legacy table, authority before O3, and in the baseline).
-const TYPED_SCHEME_SQL="(CASE WHEN e.scheme IN ('tmdb','tmdb_person') AND e.value NOT GLOB '*[^0-9]*' AND e.value GLOB '[1-9]*' AND length(e.value)<=12 THEN 'tmdb_person' WHEN e.scheme IN ('imdb','imdb_nm') AND e.value GLOB 'nm[0-9]*' AND substr(e.value,3) NOT GLOB '*[^0-9]*' AND length(e.value) BETWEEN 9 AND 12 THEN 'imdb_nm' WHEN e.scheme='wikidata' AND e.value GLOB 'Q[1-9]*' AND substr(e.value,2) NOT GLOB '*[^0-9]*' AND length(e.value)<=13 THEN 'wikidata' WHEN e.scheme IN ('letterboxd','letterboxd_person') AND e.value GLOB '[A-Za-z0-9]*' AND e.value NOT GLOB '*[^A-Za-z0-9._-]*' AND length(e.value)<=100 THEN 'letterboxd_person' END)";
 function legacyFactsStatements(where,params,at){
- const typed=TYPED_SCHEME_SQL;
- const native="(("+typed+"='tmdb_person' AND (r.record_id='person:tmdb_actor/'||e.value OR r.record_id='person:tmdb_director/'||e.value)) OR ("+typed+"='letterboxd_person' AND (r.record_id='person:actor/'||e.value OR r.record_id='person:director/'||e.value)))";
  return [
-  ["INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) SELECT r.record_id,r.person_id,"+typed+",e.value,CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,CASE WHEN "+native+" THEN 0 ELSE e.conflicting END,"+sourceSql('r.record_id')+",'legacy',?,json_object('observation',json_object('source',COALESCE(NULLIF(json_extract(CASE WHEN json_valid(e.provenance_json) THEN e.provenance_json END,'$.source'),''),'legacy'),'obtained','legacy','trusted',CASE WHEN "+native+" THEN 1 WHEN e.conflicting=1 THEN 0 ELSE e.trusted END,'provenance',CASE WHEN json_valid(e.provenance_json) THEN json(e.provenance_json) END,'importedAt',?),'events',json('[]')) FROM person_external_id e JOIN person_record r ON r.record_id=e.person_id WHERE "+typed+" IS NOT NULL AND r.record_id IN (SELECT p.id FROM person p WHERE "+where+") ON CONFLICT(record_id,scheme,value) DO NOTHING",[at,at,...params]],
-  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]],
+  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
  ];
 }
 const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];
@@ -346,7 +302,7 @@ const LEGACY_ORIGIN='legacy';
 const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,'"+LEGACY_ORIGIN+"',l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
 
 // The shadow statements of the credit part of one `mutateFilm` call, appended after the legacy credit statements. upsert: [{personId,role}], remove: [{personId,role}].
-export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at,admissions=new Map()}){
+export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at}){
  const out=[...shadowProof(sql,plan)];
  if(plan.state==='absent')return out;
  const ids=sortedUnique(upsert.map(item=>item.personId));
@@ -359,7 +315,6 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at,a
  }
  if(ids.length){
   const where='p.id IN ('+marks(ids)+')';
-  out.push(...explicitAdmissionStatements(sql,admissions,at));
   out.push(...admitStatements(where,ids,at));
   out.push(...legacyFactsStatements(where,ids,at));
   out.push(redirectStatement('r.record_id IN ('+marks(ids)+')',ids,at));
@@ -387,11 +342,10 @@ export async function assertNoCreditConflict(env,plan,{from,to}){
  if(plan.state!=='ready')return;
  if(await one(database(env),'SELECT '+CREDIT_CONFLICT_SQL+' AS conflict',[to,from]).then(row=>row&&Number(row.conflict)===1))throw failed('person_credit_conflict');
 }
-export function mergeFilmShadowStatements(sql,plan,{from,to,at,admissions=new Map()}){
+export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
  if(plan.state==='absent')return {proof:shadowProof(sql,plan),adopt:[],retire:[]};
  const credited='p.id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)';
  const adopt=[
-  ...explicitAdmissionStatements(sql,admissions,at),
   ...admitStatements(credited,[to],at),
   ...legacyFactsStatements(credited,[to],at),
   redirectStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],at),

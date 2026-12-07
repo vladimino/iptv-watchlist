@@ -11,7 +11,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
-import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,planCreditAdmissions,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 
 export const MUTATION_STATEMENT_CAP=60;
@@ -242,8 +242,7 @@ export async function mutateFilm(env,input){
   statements.push(['INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT ?,?,?,COALESCE(?,(SELECT COALESCE(MAX(ordinal),-1)+1 FROM film_person_credit WHERE film_id=? AND role=?)) WHERE NOT EXISTS (SELECT 1 FROM film_person_credit WHERE film_id=? AND person_id=? AND role=?)',[id,person,item.role,item.ordinal??null,id,item.role,id,person,item.role]]);
  }
  // AIR-755: the shadow of the credit changes, after the legacy credit statements, in the same batch.
- const creditAdmissions=shadowPlan?await planCreditAdmissions(env,shadowPlan,(input.credits?.upsert||[]).map(item=>item.personId)):new Map();
- const shadow=shadowPlan?creditShadowStatements({assertSql,BUMP},shadowPlan,{filmId:id,upsert:input.credits?.upsert||[],remove:input.credits?.remove||[],at,admissions:creditAdmissions}):[];
+ const shadow=shadowPlan?creditShadowStatements({assertSql,BUMP},shadowPlan,{filmId:id,upsert:input.credits?.upsert||[],remove:input.credits?.remove||[],at}):[];
  statements.push(...shadow);
  statements.push(...evidence.after);
  statements.push([BUMP,['film',id,at]]);
@@ -312,9 +311,7 @@ export async function mergeFilms(env,input){
  // AIR-755: a merge moves credits, so its batch keeps the Person shadow of the credits in step (the shadow credit references the retired Film row it deletes).
  const shadowPlan=await readShadowPlan(env);
  await assertNoCreditConflict(env,shadowPlan,{from,to});
- const creditedBoth=shadowPlan.state==='ready'?(await many(db,'SELECT DISTINCT person_id FROM film_person_credit WHERE film_id IN (?,?)',[from,to])).map(row=>row.person_id):[];
- const mergeAdmissions=await planCreditAdmissions(env,shadowPlan,creditedBoth);
- const shadow=mergeFilmShadowStatements({assertSql,BUMP},shadowPlan,{from,to,at,admissions:mergeAdmissions});
+ const shadow=mergeFilmShadowStatements({assertSql,BUMP},shadowPlan,{from,to,at});
  const existing=await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[from]);
  if(existing){
   if(existing.to_film_id===to)return {merged:false,already:true,from,to};

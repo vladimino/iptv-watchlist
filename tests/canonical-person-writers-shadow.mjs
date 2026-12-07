@@ -65,7 +65,7 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   assert.equal(one(file, `SELECT COUNT(*) FROM person_record WHERE record_id='${LA}'`), 1, 'the record itself is still admitted');
 }
 
-// ---- 1b. typed legacy schemes, retraction as evidence, credit-path admission carries the legacy facts (review P1 #4) ----
+// ---- 1b. typed legacy schemes, retraction as evidence, credit-path admission carries the legacy name facts (review P1 #4) ----
 {
   const file = world();
   // The standing producers write `tmdb` and `imdb`: they map to the typed shadow schemes, not into the void.
@@ -84,23 +84,12 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   // A native key is never revoked by a removal.
   await writePerson(file, LA, {removeExternalIds: [{scheme: 'letterboxd', value: 'clint-eastwood'}]});
   assert.deepEqual(sql(file, `SELECT trusted,conflicting FROM person_record_external_id WHERE record_id='${LA}' AND scheme='letterboxd_person'`), [{trusted: 1, conflicting: 0}], 'a bridge removal never revokes native identity');
-  // A record that first appears through the credit path carries the legacy key and name facts its legacy Person already holds.
+  // A record that first appears through the credit path carries the legacy name facts its legacy Person already holds; typed keys come from actual writes of the Person, the baseline handles history.
   const other = world();
   exec(other, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${TA}','${TA.slice(7)}',1,'${AT}');INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${TA}','tmdb','190',1,0,NULL),('${TA}','imdb','nm0000142',1,0,NULL);INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${TA}','name','Clint Eastwood',NULL);`);
   await mutateFilm(envOf(other), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:1', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: TA, role: 'actor'}]}});
-  assert.equal(one(other, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${TA}' AND ((scheme='tmdb_person' AND value='190' AND trusted=1 AND conflicting=0) OR (scheme='imdb_nm' AND value='nm0000142'))`), 2, 'the credit-path record carries its legacy keys');
-  assert.equal(one(other, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}' AND value='Clint Eastwood'`), 1, 'and its legacy name');
-  // review P1 #4 (2): the bridge key admitted with the record is CLAIMED, through the shared holder derivation, and its legacy provenance is kept as the observation's provenance (the import time is not an observation time).
-  assert.equal(one(other, "SELECT person_id FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000142'"), TA, 'a credit-admitted bridge key has its claim');
-  assert.equal(one(other, "SELECT person_id FROM person_key_claim WHERE scheme='tmdb_person' AND value='190'"), TA, 'and the native-equivalent key');
-  const prov = JSON.parse(one(other, `SELECT provenance_json FROM person_record_external_id WHERE record_id='${TA}' AND scheme='imdb_nm'`));
-  assert.ok(prov.observation.importedAt && !('observedAt' in prov.observation), 'import time is recorded as import time, no observation time is invented');
-  // two legacy Persons holding the same bridge key, credited together: ambiguous, no claim for either
-  const TB = 'person:tmdb_actor/191';
-  exec(other, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${TB}','${TB.slice(7)}',1,'${AT}');INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${TB}','imdb','nm0000999',1,0,'{"source":"manual"}'),('${TA}','imdb','nm0000999',1,0,NULL);`);
-  await mutateFilm(envOf(other), {id: 'film:tmdb:2', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:2', originalTitle: 'G', externalIds: [], aliases: []}, credits: {upsert: [{personId: TA, role: 'actor'}, {personId: TB, role: 'actor'}]}});
-  assert.equal(one(other, "SELECT COUNT(*) FROM person_key_claim WHERE scheme='imdb_nm' AND value='nm0000999'"), 0, 'a bridge key two Persons hold has no claim');
-  assert.equal(one(other, `SELECT json_extract(provenance_json,'$.observation.source') FROM person_record_external_id WHERE record_id='${TB}' AND scheme='imdb_nm'`), 'manual', 'the legacy provenance source is kept');
+  assert.equal(one(other, `SELECT COUNT(*) FROM person_record WHERE record_id='${TA}'`), 1, 'the credit-path record is admitted by native identity');
+  assert.equal(one(other, `SELECT COUNT(*) FROM person_record_alias WHERE record_id='${TA}' AND value='Clint Eastwood'`), 1, 'and carries its legacy name');
   // review P1 #4 (1): the legacy writer deletes BEFORE it upserts, so removing and upserting the same key in one call is a replacement, not a rejection; alias schemes collapse onto the same typed key.
   const rep = world();
   await writePerson(rep, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
@@ -171,29 +160,6 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   await writePerson(file6, TA, {externalIds: [nativeKey(TA), {scheme: 'imdb', value: 'nm0000142', trusted: false}]});
   await writePerson(file6, LA, {externalIds: [nativeKey(LA), {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
   assert.equal(holderOf(file6, LA), LA, 'a bridge asserted by only one side (the other untrusted) proposes nothing');
-  // (h) the SAME admission decision on the standing credit and merge paths (review P1.1): a credited Person without a record, whose legacy bridge keys the resolver accepts, is admitted to the holder; a conflicting one stays its own record.
-  const legacyPerson = (f, id, keys) => exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join(''));
-  const creditFilm = (f, id, identity, personId) => mutateFilm(envOf(f), {id, expectedRevision: rev(f, 'film', id), at: AT, film: {contractVersion: 1, canonicalIdentity: identity, originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId, role: 'actor'}]}});
-  const file7 = world();
-  await writePerson(file7, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
-  legacyPerson(file7, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000142']]);
-  await creditFilm(file7, 'film:tmdb:11', 'tmdb:11', LA);
-  assert.equal(holderOf(file7, LA), TA, 'credit path: the resolver-accepted bridge admits the record to the holder');
-  const file8 = world();
-  await writePerson(file8, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
-  legacyPerson(file8, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000999']]);
-  await creditFilm(file8, 'film:tmdb:11', 'tmdb:11', LA);
-  assert.equal(holderOf(file8, LA), LA, 'credit path: conflicting bridge keys leave the record its own');
-  assert.equal(one(file8, `SELECT COUNT(*) FROM person_record_external_id WHERE record_id='${LA}'`), 2, 'its legacy evidence is mirrored raw');
-  // merge path: the legacy credit exists before the merge; the merge admits the credited record by the same decision.
-  const file9 = world();
-  await writePerson(file9, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000142', trusted: true}]});
-  legacyPerson(file9, LA, [['wikidata', 'Q42'], ['imdb', 'nm0000142']]);
-  await mutateFilm(envOf(file9), {id: 'film:tmdb:21', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:21', originalTitle: 'F', externalIds: [], aliases: []}});
-  await mutateFilm(envOf(file9), {id: 'film:tmdb:22', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:22', originalTitle: 'F', externalIds: [], aliases: []}});
-  exec(file9, `INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:22','${LA}','actor',0);`);
-  await mergeFilms(envOf(file9), {from: 'film:tmdb:22', to: 'film:tmdb:21', expected: {from: rev(file9, 'film', 'film:tmdb:22'), to: rev(file9, 'film', 'film:tmdb:21')}, at: AT, evidence: {verified: true}});
-  assert.equal(holderOf(file9, LA), TA, 'merge path: the same decision admits the credited record');
   // a competing fact written between the read and the commit fails the whole batch (the fence on the facts the decision stood on); the replan then sees both holders of the key and leaves the record its own
   const file10 = world();
   await writePerson(file10, TA, {externalIds: [nativeKey(TA), Q42]});
@@ -221,24 +187,6 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   const late2 = {done: false};
   const racing2 = envOf(file12, {onBatch: async () => { if (!late2.done) { late2.done = true; seedKey(file12, B, 'imdb_nm', 'nm0000142'); } }});
   assert.equal(await code(writePerson(file12, LA, {externalIds: [nativeKey(LA), Q42]}, racing2)), 'film_person_precondition', 'a key discovered through the closure is fenced');
-  // (j) joint admission: A holds Q42; two incoming records both carry Q42 but different IMDb keys. Judged alone each would join A; jointly they are incompatible candidates and join nothing.
-  const file13 = world();
-  await writePerson(file13, TA, {externalIds: [nativeKey(TA), Q42]});
-  const C = 'person:actor/first', D = 'person:actor/second';
-  legacyPerson(file13, C, [['wikidata', 'Q42'], ['imdb', 'nm0000999']]);
-  legacyPerson(file13, D, [['wikidata', 'Q42'], ['imdb', 'nm0000888']]);
-  await mutateFilm(envOf(file13), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: C, role: 'actor'}, {personId: D, role: 'actor'}]}});
-  assert.equal(holderOf(file13, C), C, 'jointly incompatible: the first stays its own');
-  assert.equal(holderOf(file13, D), D, 'jointly incompatible: the second stays its own');
-  // a valid independent union: two incoming records with the same compatible key both join the holder
-  const D2 = 'person:director/first';
-  const file14 = world();
-  await writePerson(file14, TA, {externalIds: [nativeKey(TA), Q42]});
-  legacyPerson(file14, C, [['wikidata', 'Q42']]);
-  legacyPerson(file14, D2, [['wikidata', 'Q42']]);
-  await mutateFilm(envOf(file14), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: [{personId: C, role: 'actor'}, {personId: D2, role: 'actor'}]}});
-  assert.equal(holderOf(file14, C), TA, 'compatible record joins');
-  assert.equal(holderOf(file14, D2), TA, 'compatible record joins');
   // (f) before migration 0058 the veto is exactly the legacy one: the sibling collides.
   const legacy = legacyWorld();
   await writePerson(legacy, TA, {externalIds: [IMDB]});
@@ -481,14 +429,12 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   const stored = (f, id, keys) => exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');` + keys.map(([scheme, value]) => `INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',1,0,NULL);`).join(''));
   const holder = (f, id) => one(f, `SELECT person_id FROM person_record WHERE record_id='${id}'`);
   const seed = async (f) => { await writePerson(f, TA, {externalIds: [nativeKey(TA), Q42, {scheme: 'imdb', value: 'nm0000999', trusted: true}]}); };
-  // the native-record fence of a 50-credit unit stays within D1 100 binds
+  // a record whose evidence neighborhood names 50 native-capable keys (100 native record ids) still commits under D1's 100 bound parameters per statement
   const wide = world();
   await seed(wide);
-  const ids = Array.from({length: 50}, (_, index) => 'person:actor/' + (9000 + index));
-  ids.forEach((id, index) => stored(wide, id, [['letterboxd_person', id.split('/')[1]], ...(index === 0 ? [['wikidata', 'Q42'], ['imdb', 'nm0000999']] : [])]));
-  await mutateFilm(envOf(wide, {maxBinds: 100}), {id: 'film:tmdb:31', expectedRevision: 0, at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:31', originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: ids.map((personId, ordinal) => ({personId, role: 'actor', ordinal}))}});
-  assert.equal(one(wide, `SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:31'`), 50);
-  assert.equal(holder(wide, ids[0]), TA, 'the bridged record was admitted under the 100-bind fence');
+  const keys = Array.from({length: 49}, (_, index) => ({scheme: 'tmdb', value: String(8000 + index), trusted: false}));
+  await writePerson(wide, 'person:actor/9000', {externalIds: [nativeKey('person:actor/9000'), Q42, {scheme: 'imdb', value: 'nm0000999', trusted: true}, ...keys]}, envOf(wide, {maxBinds: 100}));
+  assert.equal(one(wide, `SELECT COUNT(*) FROM person_record WHERE record_id='person:actor/9000'`), 1, 'the wide-neighborhood write committed under 100 binds');
 }
 
 // ---- 5d. integrated parity: every fact the standing writers commit to the legacy authority has its shadow, across ALL writer paths (review P1 #2 and #3) ----
@@ -519,8 +465,9 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   await filmWrite(file, F1, {upsert: [{personId: LA, role: 'actor'}]});
   // a credit-only FIRST admission: legacy Persons that have no record yet are credited
   const CO = 'person:role/credit-only', ST = 'person:role/state-only';
-  legacyOnly(CO, [['imdb', 'nm0000777']]);
-  legacyOnly(ST, [['imdb', 'nm0000888']]);
+  // the actual legacy data shape (production census 2026-12-07): `letterboxd-role` keys, unmapped, no typed external id
+  legacyOnly(CO, [['letterboxd-role', 'actor/credit-only']]);
+  legacyOnly(ST, [['letterboxd-role', 'actor/state-only']]);
   await filmWrite(file, F2, {upsert: [{personId: CO, role: 'actor'}]});
   // a state-only FIRST admission: the receipted person_state path on a legacy Person that has no record
   const loc = {dimension: 'localization', status: 'provisional', updatedAt: AT, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Стейт'}, value: 'Стейт', nextAction: 'keep_provisional'};
