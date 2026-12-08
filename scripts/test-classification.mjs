@@ -1156,6 +1156,9 @@ export const FILES={
  "watchlist-d1.mjs": {
   "suite": "core"
  },
+ "watchlist-listing-evidence.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
