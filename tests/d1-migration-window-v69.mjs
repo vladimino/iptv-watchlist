@@ -78,7 +78,7 @@ const populated=({drift=false}={})=>{
  assert.throws(()=>Op.parseArgs(A(...good,'--flag-off-until','2026-12-08T12:00:00Z')),error=>error.reason==='usage','the flag-off proof belongs to v68 only');
  assert.throws(()=>Op.parseArgs(A(...swap('--confirm','yes'))),error=>error.reason==='confirm');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v69')).params.window,'v69');
- assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v70')),error=>error.reason==='usage');
+ assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v99')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...swap('--window','v68'))),error=>error.reason==='usage','the v68 window still requires its own proofs');
  assert.throws(()=>Op.parseArgs(A(...swap('--target','other'))),error=>error.reason==='target_invalid');
 }
@@ -204,7 +204,8 @@ const populated=({drift=false}={})=>{
 // the digests the GO names are printed verbatim in the runbook and cannot drift from the files
 {
  const runbook=fs.readFileSync('docs/runbooks/events-history-import.md','utf8');
- for(const value of [Op.v69ManifestSha256(),Op.operatorSha256(),Op.v69ReferenceSha256(),Op.V69_MANIFEST[0].sha256,Op.V69_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
+ // The operator digest is NOT asserted here: extending the shared operator for a later window (v70, AIR-813) changes it, and this runbook keeps the digest of its own preparation; the window-own pins (manifest, reference, file) must still name verbatim.
+ for(const value of [Op.v69ManifestSha256(),Op.v69ReferenceSha256(),Op.V69_MANIFEST[0].sha256,Op.V69_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
  assert.ok(runbook.includes('https://trello.com/c/LJzpZTIT'),'runbook links AIR-794');
 }
 console.log('d1-migration-window-v69 ok');

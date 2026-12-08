@@ -55,7 +55,7 @@ export const RETIRED_TABLES=['identity_assertion','identity_rule_version','ident
 export const TICK_GUARD_MINUTES=5;
 // The quiet-window observation is valid only briefly: the apply re-reads the real clock before every file and refuses when the reads took longer.
 export const PREFLIGHT_MAX_MS=60000;
-const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil','--flag-off-until':'flagOffUntil'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil','--flag-off-until':'flagOffUntil','--serving-until':'servingUntil'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const gitBlob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes])).digest('hex');
 // Comments are dropped from both sides: the operator sends the extracted statements (no comments), a database built from the raw file keeps them.
@@ -363,6 +363,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(params.window==='v56')return executeV56(command,{binding,ctx,params,clock,root});
  if(params.window==='v67')return executeV67(command,{binding,ctx,params,clock,root});
  if(params.window==='v69')return executeV69(command,{binding,ctx,params,clock,root});
+ if(params.window==='v70')return executeV70(command,{binding,ctx,params,clock,root});
  if(params.window==='v68')return executeV68(command,{binding,ctx,params,clock,root});
  if(params.window==='v58')return executeV58(command,{binding,ctx,params,clock,root,gates});
  ctx.applied=ctx.applied||[];
@@ -432,21 +433,21 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69';
+ const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
- if(v56||v58||v67||v68){
+ if(v56||v58||v67||v68||v70){
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.quietUntil||''))throw new OperatorStop('usage',2);
   quietUntilMs=Date.parse(parsed.quietUntil);
   if(!Number.isFinite(quietUntilMs))throw new OperatorStop('usage',2);
@@ -458,9 +459,16 @@ export function parseArgs(argv){
   flagOffUntilMs=Date.parse(parsed.flagOffUntil);
   if(!Number.isFinite(flagOffUntilMs))throw new OperatorStop('usage',2);
  }else if(parsed.flagOffUntil!==undefined)throw new OperatorStop('usage',2);
+ // v70 only: the expiry of the Controller's serving observation for exactly this invocation (ordinary deployment record: one compatible Worker version at 100%, and every nonterminal Catalog Enrichment Workflow instance on a compatible version_id). Required there; no other window takes it, and the operator itself cannot see the Worker fleet.
+ let servingUntilMs=null;
+ if(v70){
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(parsed.servingUntil||''))throw new OperatorStop('usage',2);
+  servingUntilMs=Date.parse(parsed.servingUntil);
+  if(!Number.isFinite(servingUntilMs))throw new OperatorStop('usage',2);
+ }else if(parsed.servingUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69?{window:v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{})}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70?{window:v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -504,7 +512,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const details={...(stop.details||{})};delete details.applied;
@@ -1742,6 +1750,230 @@ async function executeV69(command,{binding,ctx,params,clock,root}){
  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
  ctx.submitted=null;
  return {operation:'apply',window:'v69',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v69View(after)};
+}
+
+// ---- AIR-813: one single-file window v70 -> v71 (0071, the universal Film enrichment lifecycle objects of ADR 0244 node D5c). The 38..54, v56, v58, v67, v68 and v69 manifests above are not rewritten. ----
+// PROVISIONAL PACKAGE: merging this section authorizes nothing and admits no numbered file. `--apply` of this window is the D5c schema apply and needs its own owner L3 GO naming the manifest digest, the operator digest, the quiet-proof expiry and the serving-proof expiry, after schema delivery Controller admission. The affected writers are the Catalog Enrichment domain (its drain, emitters and the Film/Person writers that feed the inbox), so the window reads only the Catalog Enrichment facts below (the control row, the inbox digest excluding `present` rows, the scope digest, state/member/Person-state counts, running ticks, the projection_run lease by real expiry; the lease id never leaves this function): no global quiet ritual, no whole-platform state read. Per the owner decision A of 7 Dec 2026 the serving-side check is the ordinary one: the deployment record (one compatible Worker version at 100%) and every nonterminal Catalog Enrichment Workflow version_id are outside D1, so the Controller attests them behind --serving-until from the ordinary preflight data; the operator cannot see either and invents no control plane. The dormant boundary is in D1 itself: after the file, `universal_enabled` reads off (or no control row exists) and the catch-up table is empty; column presence alone enables no consumer. Everything else (one atomic batch, pinned bytes, bookmark, fresh reread, readback, stop on unknown) is the v68 pattern.
+export const V70_BASE=70;
+export const V70_END=71;
+export const V70_TARGETS=[71];
+export const V70_REFERENCE_FILE='scripts/d1-migration-window-v70-reference.json';
+export const V70_MANIFEST=[
+ step(71,'catalog_enrichment_universal','6943ddea8d45f34855cfdfffd8fa2484ac7e36b4','44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1','AIR-813'),
+];
+export const v70ManifestText=(root=ROOT)=>V70_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv70-reference '+v70ReferenceSha256(root)+'\n';
+export const v70ManifestSha256=(root=ROOT)=>sha256(v70ManifestText(root));
+export const v70ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V70_REFERENCE_FILE));
+export const v70ReferenceSha256=(root=ROOT)=>sha256(v70ReferenceBytes(root));
+const v70Cache=new Map();
+// The prior accepted AIR-873 alternate, unchanged and not broadened: `canonical_producer_chain` at its derived fingerprint (the table after 0067; neither 0068, 0069, 0070 nor 0071 touches it), under the recorded V58 owner decision. The same fingerprint is the only accepted one before and after the file. No other object, hash or range is ever accepted.
+export function loadV70Reference(root=ROOT){
+ const bytes=v70ReferenceBytes(root),key=sha256(bytes);
+ if(v70Cache.has(key))return v70Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v70'||data.baseVersion!==V70_BASE||data.endVersion!==V70_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V70_BASE||entry.toVersion!==V70_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V70_BASE,current);
+ for(let version=V70_BASE+1;version<=V70_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v70Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV70(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V70_BASE||version>V70_END)return empty;
+ const {at,transient:transientNames}=loadV70Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V70_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V70_END;v++)if(at.get(v).has(name)&&!at.get(V70_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+// The Catalog Enrichment facts of the window. Counts, digests and codes only: the drain lease is judged by its real expiry against the clock on the `catalog_enrichment` projection_run row (a row that exists but has expired is not a writer) and its lease id is never selected. The inbox digest excludes `present` rows: before the file there can be none, after it the Film-insert trigger may legitimately add pending ones, and every pre-existing row (Film kinds and the Person kinds of 0065 alike) must survive the rebuild byte for byte. A tick still marked running is reported but does not block on its own: every effect of a drain is fenced by the live lease, so the expired-lease tick writes nothing; the lease is the fence.
+async function windowFactsV70(binding,state,{clock}){
+ const tables=new Set(state.tables);
+ const nowMs=clock();
+ if(!Number.isFinite(nowMs))throw new OperatorStop('unknown_state',3,{reason:'clock'});
+ const iso=new Date(nowMs).toISOString();
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso))throw new OperatorStop('unknown_state',3,{reason:'clock'});
+ const facts={controlRows:null,control:null,universalColumn:null,universalEnabled:null,signalRows:null,signalDigest:null,presentRows:null,scopeDigest:null,personScopeRows:null,stateRows:null,memberRows:null,personStateRows:null,catchupRows:null,ticksRunning:null,leaseLive:null};
+ if(tables.has('catalog_enrichment_control')){
+  facts.universalColumn=(await columnCount(binding,'catalog_enrichment_control','universal_enabled'))===1?1:0;
+  const rows=await rowsOf(binding,'SELECT state, generation, revision FROM catalog_enrichment_control');
+  facts.controlRows=rows.length;
+  facts.control=rows.length===1?{state:rows[0].state,generation:num(rows[0].generation),revision:num(rows[0].revision)}:null;
+  if(facts.universalColumn===1&&rows.length===1)facts.universalEnabled=num((await rowsOf(binding,'SELECT universal_enabled FROM catalog_enrichment_control'))[0].universal_enabled);
+ }
+ if(tables.has('enrichment_signal')){
+  facts.signalRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM enrichment_signal','n')).n;
+  facts.presentRows=(await factOf(binding,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind = 'present'",'n')).n;
+  facts.signalDigest=await digestOf(binding,"SELECT kind, subject, source, part, version, acked_version, state, cause_digest, cause_ref, armed_at, attempts, last_error, retry_at FROM enrichment_signal WHERE kind <> 'present'");
+ }
+ if(tables.has('catalog_enrichment_scope')){
+  facts.scopeDigest=await digestOf(binding,'SELECT scope, activated, enabled, cutoff_at, bootstrap_state, bootstrap_cursor, revision, updated_at FROM catalog_enrichment_scope');
+  facts.personScopeRows=(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE scope = 'person'",'n')).n;
+ }
+ if(tables.has('catalog_enrichment_state'))facts.stateRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM catalog_enrichment_state','n')).n;
+ if(tables.has('catalog_enrichment_member'))facts.memberRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM catalog_enrichment_member','n')).n;
+ if(tables.has('person_enrichment_state'))facts.personStateRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM person_enrichment_state','n')).n;
+ if(tables.has('catalog_enrichment_catchup'))facts.catchupRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM catalog_enrichment_catchup','n')).n;
+ if(tables.has('catalog_enrichment_tick'))facts.ticksRunning=(await factOf(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE state NOT IN ('finished','stopped')",'n')).n;
+ if(tables.has('projection_run'))facts.leaseLive=(await factOf(binding,"SELECT COUNT(*) AS n FROM projection_run WHERE projection = 'catalog_enrichment' AND lease_id IS NOT NULL AND lease_until > '"+iso+"'",'n')).n;
+ return facts;
+}
+// What the file must leave untouched in the window: the control row (state, generation, revision), every pre-existing inbox row, the scope rows, and the state/member/Person-state counts. The new column reads its default on the existing control row and the trigger may add `present` rows afterwards; neither is a preservation fact.
+const preservedProblemsV70=(before,after)=>{
+ const problems=[];
+ if(before.windowFacts?.controlRows!==after.windowFacts?.controlRows)problems.push('control:rows');
+ if(stable(before.windowFacts?.control||null)!==stable(after.windowFacts?.control||null))problems.push('control');
+ if(before.windowFacts?.signalDigest!==after.windowFacts?.signalDigest)problems.push('signal_digest');
+ if(before.windowFacts?.scopeDigest!==after.windowFacts?.scopeDigest)problems.push('scope_digest');
+ for(const key of ['stateRows','memberRows','personStateRows'])if(before.windowFacts?.[key]!==after.windowFacts?.[key])problems.push(key);
+ return problems;
+};
+// Inert: before the file no universal column, catch-up table or `present` row exists (the chain report says the same by definition); after it the column exists and reads off (or no control row exists), the catch-up table is empty, and pre-existing inbox rows are preserved by the readback comparison.
+export function inertProblemsV70(state){
+ const problems=[],facts=state.windowFacts,version=state.schemaVersion;
+ if(!facts)return ['facts_unreadable'];
+ if(version>=V70_END){
+  if(facts.universalColumn!==1)problems.push('universal_column:absent');
+  if(facts.controlRows!==0&&facts.controlRows!==1)problems.push('control:rows');
+  if(facts.controlRows===1&&facts.universalEnabled!==0)problems.push('universal_enabled:not_off');
+  if(facts.catchupRows!==0)problems.push('catchup:not_empty');
+ }else{
+  if(facts.universalColumn!==0)problems.push('universal_column:present_early');
+  if(facts.catchupRows!==null)problems.push('catchup:present_early');
+  if(facts.presentRows!==0)problems.push('present_rows:present_early');
+ }
+ return problems;
+}
+export function decideV70(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V70_BASE||version>V70_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified',...(state.chain?.knownAlternateUnapproved?.length?{detail:'alternate_decision_missing'}:{})};
+ if(!V70_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const item=V70_MANIFEST[0];
+ const facts=state.windowFacts;
+ if(!facts||facts.controlRows===null||facts.controlRows===undefined||facts.universalColumn===null||facts.universalColumn===undefined||facts.signalDigest===null||facts.signalRows===null||facts.presentRows===null||facts.scopeDigest===null||facts.personScopeRows===null||facts.stateRows===null||facts.memberRows===null||facts.personStateRows===null||facts.leaseLive===null||facts.leaseLive===undefined)return {decision:'state_unreadable',next:item.version};
+ const inert=inertProblemsV70(state);
+ if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(','),next:item.version};
+ if(facts.leaseLive>0)return {decision:'enrichment_lease_held',detail:'liveLeases='+facts.leaseLive,next:item.version};
+ return {decision:'apply',next:item.version};
+}
+// The window is Catalog-Enrichment-only, so it does NOT use the historical `readState`. It reads the schema contract and the full schema definition (verified against the pinned reference, unchanged) and only the enrichment facts above; an unrelated authority or control change can neither stop it nor make a committed 0071 uncertain.
+async function readStateV70(binding){
+ try{
+  const contract=(await rowsOf(binding,'SELECT id, version, typeof(version) AS kind FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version),kind:row.kind}));
+  const master=await rowsOf(binding,"SELECT type, name, tbl_name AS tbl, sql FROM sqlite_master WHERE type IN ('table','index','trigger','view')");
+  if(!master.length)throw new OperatorStop('unknown_state',3,{reason:'empty_schema'});
+  const tables=new Set(master.filter(row=>row.type==='table').map(row=>row.name));
+  const schemaVersion=contract.length===1&&contract[0].id===1&&contract[0].kind==='integer'?contract[0].version:null;
+  return {contract,schemaVersion,master,tables:[...tables].sort(),markers:{},control:{},preserved:{},quiet:null,retired:null,chain:null};
+ }catch(error){
+  if(error instanceof OperatorStop)throw error;
+  throw new OperatorStop('unknown_state',3);
+ }
+}
+async function readV70(binding,opts){
+ const state=await readStateV70(binding);
+ state.windowFacts=await windowFactsV70(binding,state,opts);
+ state.chain=chainReportV70(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
+ return state;
+}
+const imageOfV70=state=>({controlRows:state.windowFacts?state.windowFacts.controlRows:null,control:state.windowFacts?state.windowFacts.control:null,universalColumn:state.windowFacts?state.windowFacts.universalColumn:null,signalRows:state.windowFacts?state.windowFacts.signalRows:null,presentRows:state.windowFacts?state.windowFacts.presentRows:null,catchupRows:state.windowFacts?state.windowFacts.catchupRows:null,personScopeRows:state.windowFacts?state.windowFacts.personScopeRows:null,ticksRunning:state.windowFacts?state.windowFacts.ticksRunning:null,leaseLive:state.windowFacts?state.windowFacts.leaseLive:null,signalDigest:state.windowFacts?state.windowFacts.signalDigest:null,scopeDigest:state.windowFacts?state.windowFacts.scopeDigest:null,stateRows:state.windowFacts?state.windowFacts.stateRows:null,memberRows:state.windowFacts?state.windowFacts.memberRows:null,personStateRows:state.windowFacts?state.windowFacts.personStateRows:null});
+const v70View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v70',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV70(state).length===0,problems:inertProblemsV70(state)},beforeImage:imageOfV70(state)}:null;
+async function executeV70(command,{binding,ctx,params,clock,root}){
+ ctx.window='v70';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV70(binding,{clock,root});
+ const digest=v70ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V70_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V70_END).sort();
+  return {operation:'status',window:'v70',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v70ReferenceSha256(root),filesPinned:pins,
+   files:V70_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v70View(current),
+   plan:{71:{remaining:current.schemaVersion===null?null:current.schemaVersion<71?[71]:[],...decideV70(current,{through:71})}},
+   unobservable:['an in-flight Catalog Enrichment drain that has not taken the projection_run lease yet','Workflow instances and their version_id (only the Controller attestation behind --serving-until proves every nonterminal Catalog Enrichment Workflow runs a compatible serving version)','Scheduled Tasks','deployed Worker version and traffic routing (only the Controller attestation behind --serving-until proves the ordinary deployment record: one compatible version at 100%)','D1 account and UUID, checked by the transport'],
+   externalValidity:'The apply re-reads the Catalog Enrichment facts (control row, inbox digest excluding present rows, scope digest, state/member/Person-state counts, running ticks, the projection_run lease by real expiry) immediately before the batch, after the Time Travel bookmark. The external proofs are the --quiet-until expiry (no Catalog Enrichment consumption or signal emission commits in the batch-plus-readback interval) and the --serving-until expiry (the Controller observed immediately before the apply: the ordinary deployment record with one compatible Worker version at 100% and every nonterminal Catalog Enrichment Workflow instance on a compatible version_id, reusing the ordinary preflight data; only on a real conflict does the apply stop and recheck after natural completion). The operator cannot see either and refuses when an expiry has passed.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V70_MANIFEST[0];
+ const verdict=decideV70(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v70',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v70View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v70View(current)});
+ const statements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ if(!Number.isFinite(params.quietUntilMs)||boundaryMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(!Number.isFinite(params.servingUntilMs)||boundaryMs>=params.servingUntilMs)throw new OperatorStop('serving_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, judged on a clock taken after both.
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before71:mark};}
+ const fresh=await readV70(binding,{clock,root});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v70View(fresh),beforeImage:imageOfV70(current)});
+ const again=decideV70(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v70View(fresh),beforeImage:imageOfV70(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(sendMs>=params.quietUntilMs)throw new OperatorStop('quiet_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(sendMs>=params.servingUntilMs)throw new OperatorStop('serving_proof_expired',3,{applied:[],file:path.basename(item.file)});
+ if(preservedProblemsV70(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v70View(fresh),beforeImage:imageOfV70(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV70(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ try{await binding.batch(statements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV70(binding,{clock,root});}catch{after=null;}
+  // Only a PROVEN statement rejection whose readback equals the before-state (version, chain, preserved facts, no new object) may end as "not applied". Everything else is unknown; nothing is retried or restored.
+  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV70(current,after).length===0&&inertProblemsV70(after).length===0;
+  ctx.track(clean?'none':'unknown');
+  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[],state:v70View(after),beforeImage:ctx.beforeImage||null});
+ }
+ let after;
+ try{after=await readV70(binding,{clock,root});}
+ catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
+ const problems=[];
+ if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
+ if(!after.chain.verified)problems.push('chain');
+ problems.push(...preservedProblemsV70(current,after));
+ problems.push(...inertProblemsV70(after).map(name=>'inert:'+name));
+ if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:v70View(after)});}
+ ctx.track('committed');
+ done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+ ctx.submitted=null;
+ return {operation:'apply',window:'v70',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v70View(after)};
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

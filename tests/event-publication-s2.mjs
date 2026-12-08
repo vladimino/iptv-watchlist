@@ -92,7 +92,7 @@ const mockStep=()=>({do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Er
 async function tickWorld(flag){
  objects.clear();
  const file=world();
- sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
+ sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
  const env={DB:withFaults(d1Standin(file)),BUCKET:bucket,CATALOG_ENRICHMENT_WORKFLOW:{create:async()=>{},get:async()=>({sendEvent:async()=>{}})}};
  if(flag)env.EVENTS_PUBLICATION=flag;
  let tick=0;const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
