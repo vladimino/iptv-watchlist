@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 
 const MID=Date.parse('2026-11-27T13:30:00.000Z');
@@ -496,7 +496,7 @@ for(const [name,seed,detail] of [
 
 // ---- the production reads are strict: a response without a result array is an error, never an empty table ----
 {
- const {createD1Adapter}=await import('../scripts/d1-backfill.mjs');
+ const {createD1Adapter}=await import('../scripts/d1-adapter.mjs');
  const target={accountId:'a'.repeat(32),apiToken:'t',endpoint:'https://example.test/client/v4',maxBatchStatements:2000,maxBatchBytes:8388608};
  const answer=body=>async()=>({ok:true,status:200,json:async()=>body});
  const strict=body=>createD1Adapter({target,databaseId:'d',fetchImpl:answer(body),retries:0}).allStrict('SELECT 1 AS n');

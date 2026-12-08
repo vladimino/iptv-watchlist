@@ -650,9 +650,9 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
  assert.ok(!/\bfetch\s*\(|R2_|\.get\(|\.put\(|env\.[A-Z_]{3,}/.test(source.replace(/\/\/.*$/gm,'')),'no network, no R2, no env binding');
  assert.ok(!/authorizesMint|isProofOfAbsence|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE/i.test(source.replace(/\/\/.*$/gm,'')),'no mint API, no schema');
  const importers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='identity-evidence-refusal.js'&&/identity-evidence-refusal/.test(fs.readFileSync('src/'+name,'utf8')));
- assert.deepEqual(importers,['identity-evidence-state.js','letterboxd-reverse-resolve.js','watchlist-admission-unified.js'],'only the typed state reader, the dormant reverse adapter of S4a (AIR-824: it records a transport-named refusal under its own hold) and the dormant Watchlist adapter of S5a (AIR-826: it records a checker-named refusal under its LID-first hold) import it');
+ assert.deepEqual(importers,['identity-evidence-state.js','letterboxd-diary-admission.js','letterboxd-reverse-resolve.js','watchlist-admission-unified.js'],'only the typed state reader, the dormant reverse adapter of S4a (AIR-824: it records a transport-named refusal under its own hold), the dormant Watchlist adapter of S5a (AIR-826: it records a checker-named refusal under its LID-first hold) and the dormant Diary adapter of S5b (AIR-827: it records a transport-named refusal under its own hold) import it');
  for(const entry of fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js'))){
-  if(['identity-evidence-state.js','identity-evidence-refusal.js','letterboxd-reverse-resolve.js','watchlist-admission-unified.js'].includes(String(entry)))continue;
+  if(['identity-evidence-state.js','identity-evidence-refusal.js','letterboxd-reverse-resolve.js','letterboxd-diary-admission.js','watchlist-admission-unified.js'].includes(String(entry)))continue;
   assert.ok(!/identity-evidence-state|identity-evidence-refusal/.test(fs.readFileSync(path.join('src',String(entry)),'utf8')),entry+' does not name the dormant S3 modules');
  }
  assert.deepEqual(PROVEN_ABSENT_RULES,[]);

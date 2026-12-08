@@ -76,6 +76,8 @@ The GO is recorded **before the numbered `0068` merges** and names the reviewed 
 
 Any later edit of the operator, the reference or the migration changes these values and needs a new review and a new GO. After the merge, `--status` is run again and its printed digests, `filesPinned` and bytes must equal the values above before the apply; a difference is a stop. The GO also names the `--quiet-until` instant and the owner's attestation behind it, which must cover the whole apply **and its readback** (the 60 s preflight, the batch and the readback), and the Worker version serving at the time. It states that no enable, fence, flag, Task or Access change is included; the operator makes no Task change. ENABLE and the S2 writer integration remain separate cards.
 
+The operator pin in the table above is the historical GO value for this already-applied window (equal to the apply evidence); it is deliberately not identified with the operator file's current digest, which legitimately changes as later windows extend the shared operator.
+
 ## Acceptance after the readback
 
 Record the result JSON (bookmarks, before-image, readback) in a dated evidence note under `docs/evidence/prediction/`, update the [migration registry](../../migrations/README.md) row from "Not applied" to the applied date, and run the read-only status once more to see `already_at_target`. Acceptance of S1_APPLY is exactly this readback; it does not enable, fence or change any behaviour (`journal_active = 0`, the control row `open`, the legacy authority unchanged).

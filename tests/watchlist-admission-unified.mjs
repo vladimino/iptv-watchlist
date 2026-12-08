@@ -20,6 +20,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
+import {evidenceInsertStatement,planIdentityEvidence} from '../src/identity-evidence.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as ADAPTER from '../src/watchlist-admission-unified.js';
 import {WATCHLIST_ROUTE,WATCHLIST_RULE_VERSION,admitWatchlistItem,admitWatchlistItems,classifyWatchlistCheck,classifyWatchlistReason,createWatchlistAcquire,watchlistEvidence,watchlistSettlementOf,watchlistSourceOf} from '../src/watchlist-admission-unified.js';
@@ -141,6 +142,8 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.equal((await classify(verifiedCheck(),{lid:'bad id'})).reason,'invalid_lid');
  assert.equal((await classify(null)).reason,'check_unreadable');
  assert.equal((await classifyWatchlistCheck(item,verifiedCheck(),{now:()=>AT})).reason,'page_tools_missing');
+ assert.equal((await classifyWatchlistCheck(item,verifiedCheck(),{now:()=>AT})).retry,'transport','missing tools is an uncharged operational failure, never a definite source refusal');
+ assert.equal((await classifyWatchlistCheck(item,verifiedCheck(),{now:()=>AT})).stop,true);
  // Transport stops keep stop + until; a 404 keeps the gone class.
  const stop=await classify({fetched:{stop:'rate_limited',until:1893456000000},detail:{detail:DETAIL}});
  assert.deepEqual([stop.state,stop.reason,stop.retry,stop.stop,stop.until],['unresolved','rate_limited','transport',true,1893456000000],JSON.stringify(stop));
@@ -238,6 +241,27 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.deepEqual(claims(h.file).map(row=>row.scheme+'|'+row.value).sort(),['letterboxd|1Vuo','tmdb|10750']);
  assert.equal(rows(h.file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,1,'the attach records this check’s evidence');
  assert.deepEqual(rows(h.file,'SELECT request_id,archive_sha256 FROM film_rated_admission'),[{request_id:'old-writer',archive_sha256:sha('9')}],'keep-first: the older admission row is never overwritten');
+}
+
+// ===== 5b. ADR 0217 8b legacy adoption: an existing legacy-key row keeps the ONE causal root =====
+{
+ const f=fresh();
+ seedFilm(f.file,FID,[['tmdb','10750']],{identity:'tmdb:10750'});
+ const seen=await classifyWatchlistCheck(itemOf(),verifiedCheck(),{tools,now:()=>AT});
+ assert.equal(seen.state,'verified');
+ const legacyPlan=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:'1Vuo'},relation:'same_work',object:{kind:'tmdb_movie',value:'10750'},polarity:'asserts',route:'watchlist_admission',method:'page_check',sourceRoot:seen.legacyDigest,
+  sourceRef:'watchlist:watchlist-lid-admission-v1:legacy:'+seen.legacyDigest,observedAt:AT});
+ const [insertSql,insertParams]=evidenceInsertStatement(legacyPlan,{filmId:FID,requestId:'legacy-seed',at:AT});
+ await f.db.prepare(insertSql).bind(...insertParams).run();
+ assert.equal(rows(f.file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,1);
+ const out=await goItem(f.env,itemOf(),{check:countingCheck(verifiedCheck()),now});
+ assert.deepEqual([out.outcome,out.id,out.added],['attached',FID,['letterboxd']],JSON.stringify(out));
+ const evRows=rows(f.file,"SELECT source_root,source_ref FROM film_identity_evidence WHERE relation='same_work'");
+ assert.equal(evRows.length,1,'no second distinct causal root for the same check: '+JSON.stringify(evRows));
+ assert.equal(evRows[0].source_root,seen.legacyDigest,'the legacy root is adopted, not the new common root beside it');
+ const lidClaim=rows(f.file,"SELECT provenance_json FROM film_external_id WHERE scheme='letterboxd'")[0];
+ assert.ok(lidClaim.provenance_json.includes(seen.legacyDigest),'the added claim records the adopted legacy root');
+ assert.ok(!lidClaim.provenance_json.includes(seen.proofDigest),'pair and evidence roots stay consistent under the adopted root');
 }
 
 // ===== 6. refusals and conflicts write nothing and stay pending; stops carry stop/until =====
@@ -346,9 +370,11 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.equal(first.outcome,'conflict',JSON.stringify(first));
  assert.deepEqual([first.pendingPair?.lid,first.pendingPair?.tmdb,first.pendingPair?.sourceCode],['1Vuo','10750','1Vuo'],'the acquired pair is retained on the non-commit outcome');
  assert.ok(first.pendingEvidence?.row,'its evidence is retained with it');
+ assert.deepEqual(first.envelope,{pair:first.pendingPair,evidence:first.pendingEvidence,source:first.source},'the returned envelope carries the original source automatically');
+ assert.deepEqual(first.settlement.envelope,first.envelope,'the settlement carries the same envelope');
  sqlite(f.file,"DELETE FROM film_external_id WHERE film_id='film:b' AND scheme='letterboxd'");
  const spy=countingCheck(()=>{throw new Error('must not check');});
- const retried=await admitWatchlistItem(f.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:first.pendingPair,evidence:first.pendingEvidence,source:first.source}});
+ const retried=await admitWatchlistItem(f.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:first.envelope});
  assert.deepEqual([retried.outcome,retried.id,retried.added,spy.calls],['attached','film:a',['letterboxd'],0],JSON.stringify(retried));
  assert.deepEqual([retried.settlement.state,retried.settlement.resolvedBy],['resolved','identity:10750']);
  // (b) a before-commit failure throws with the envelope on the error; resubmitting it commits with no new check.
@@ -360,18 +386,28 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.ok(thrown,'the before-commit failure throws');
  assert.equal(thrown.code,'film_person_unavailable',String(thrown?.stack||thrown));
  assert.deepEqual([thrown.pendingPair?.lid,thrown.pendingPair?.tmdb],['1Vuo','10750'],'the retained pair rides on the thrown failure');
+ assert.deepEqual(thrown.envelope,{pair:thrown.pendingPair,evidence:thrown.pendingEvidence,source:watchlistSourceOf(itemOf())},'the thrown failure carries the exact envelope with its original source');
  assert.deepEqual(films(g.file),[],'nothing committed before the failure');
  const spy2=countingCheck(()=>{throw new Error('must not check');});
- const committed=await admitWatchlistItem(g.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy2,envelope:{pair:thrown.pendingPair,evidence:thrown.pendingEvidence,source:watchlistSourceOf(itemOf())}});
+ const committed=await admitWatchlistItem(g.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy2,envelope:thrown.envelope});
  assert.deepEqual([committed.outcome,committed.id,spy2.calls,check.calls],['admitted',FID,0,1],JSON.stringify(committed));
- // (c) a mismatched or incomplete envelope refuses without effects and without a check.
+ // (c) a mismatched or incomplete envelope refuses without effects, requests or charges.
  const m=fresh();const beforeM=snapshot(m.file);
- const mismatch=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:{...first.pendingPair,lid:'Zz9',sourceCode:'Zz9'},evidence:first.pendingEvidence}});
- assert.deepEqual([mismatch.outcome,mismatch.reason,mismatch.settlement.state],['refused','pending_pair_mismatch','pending'],JSON.stringify(mismatch));
- const incomplete=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:first.pendingPair}});
+ const mismatch=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:{...first.envelope.pair,lid:'Zz9',sourceCode:'Zz9'},evidence:first.envelope.evidence,source:first.envelope.source}});
+ assert.deepEqual([mismatch.outcome,mismatch.reason,mismatch.settlement.state,mismatch.settlement.retry],['refused','pending_pair_mismatch','pending','not_now'],JSON.stringify(mismatch));
+ const missingSource=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:first.envelope.pair,evidence:first.envelope.evidence}});
+ assert.deepEqual([missingSource.outcome,missingSource.reason,missingSource.settlement.retry],['refused','pending_pair_incomplete','not_now'],JSON.stringify(missingSource));
+ const incomplete=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:first.envelope.pair,source:first.envelope.source}});
  assert.deepEqual([incomplete.outcome,incomplete.reason],['refused','pending_pair_incomplete'],JSON.stringify(incomplete));
- const wrongOccurrence=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{pair:first.pendingPair,evidence:first.pendingEvidence,source:{...first.source,firstSeenSnapshotId:'snap-other'}}});
- assert.equal(wrongOccurrence.reason,'pending_pair_mismatch');
+ const wrongSlug=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{...first.envelope,source:{...first.envelope.source,slug:'other-film'}}});
+ assert.equal(wrongSlug.reason,'pending_pair_mismatch',JSON.stringify(wrongSlug));
+ const wrongOccurrence=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{...first.envelope,source:{...first.envelope.source,firstSeenVersion:99}}});
+ assert.equal(wrongOccurrence.reason,'pending_pair_mismatch',JSON.stringify(wrongOccurrence));
+ const wrongQueuedAt=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{...first.envelope,source:{...first.envelope.source,queuedAt:'2026-01-01T00:00:00.000Z'}}});
+ assert.equal(wrongQueuedAt.reason,'pending_pair_mismatch',JSON.stringify(wrongQueuedAt));
+ const wrongRouteEvidence=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:'1Vuo'},relation:'same_work',object:{kind:'tmdb_movie',value:'10750'},polarity:'asserts',route:'ratings_diary',method:'page_check',sourceRoot:first.envelope.pair.proofDigest,sourceRef:'diary:1Vuo:page_check',observedAt:AT});
+ const wrongRoute=await admitWatchlistItem(m.env,itemOf(),{fenceOldWriter:FENCED,tools,now,check:spy,envelope:{...first.envelope,evidence:wrongRouteEvidence}});
+ assert.deepEqual([wrongRoute.outcome,wrongRoute.reason],['refused','pending_pair_mismatch'],'a Diary-route evidence envelope is not a Watchlist retry, even with a valid recomputed key: '+JSON.stringify(wrongRoute));
  assert.equal(spy.calls,0,'no envelope refusal ever checks the source');
  unchanged(m,beforeM,'mismatched/incomplete envelopes write nothing');
 }
@@ -403,6 +439,12 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.deepEqual([stopPass.stopped.index,stopPass.stopped.code,stopPass.results.length,seenS],[1,'transport_stop',2,['1Vuo','Cd2']],JSON.stringify(stopPass));
  assert.deepEqual([stopPass.results[1].settlement.stop,stopPass.results[1].settlement.until],[true,1893456000000]);
  assert.deepEqual(films(s.file),[FID],'only the first item admitted before the stop');
+ // (c2) a review-shaped 503 is a transport stop too (the live check stops on every transport-class outcome): the
+ // pass ends there and the next item is never checked.
+ const t503=fresh();const seen503=[];
+ const pass503=await goItems(t503.env,[itemOf(),itemOf({lid:'Cd2',slug:'other-film'})],{now,checkFor:item=>async()=>{seen503.push(item.lid);return item.lid==='1Vuo'?{fetched:{review:'fetch_failed',status:503},detail:{detail:DETAIL}}:verifiedCheck();}});
+ assert.deepEqual([pass503.stopped.index,pass503.stopped.code,pass503.results.length,seen503],[0,'transport_stop',1,['1Vuo']],JSON.stringify(pass503));
+ assert.deepEqual([pass503.results[0].settlement.stop,pass503.results[0].settlement.retry],[true,'transport']);
  // systemic stop: the second item moves the generation inside its check (after classification, at its commit); the
  // third is never attempted
  const m=fresh();

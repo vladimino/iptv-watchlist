@@ -12,6 +12,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Op from '../scripts/canonical-person-o2-production.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 
 const AT='2026-12-07T10:00:00.000Z';
 const sha=Op.operatorSha256();
@@ -250,6 +251,114 @@ const seededCounts={records:sql(file,'SELECT COUNT(*) n FROM person_record')[0].
  assert.equal(out.blockers.totals.pendingOwnerSame,1);
  assert.equal(sql(file2,'SELECT COUNT(*) n FROM person_merge')[0].n,0,'nothing merged on an owner decision the decision-less writer cannot prove');
  fs.rmSync(stateDir2,{recursive:true,force:true});
+}
+
+// ---- overload pacing/retry (production finding 07.12.2026: seed stopped at 3000/57803 on D1 overload) ----
+{
+ const fakeResponse=(status,body)=>({status,ok:status>=200&&status<300,clone(){return {text:async()=>body};},text:async()=>body,json:async()=>JSON.parse(body||'{}')});
+ const delays=[];const sleep=async ms=>{delays.push(ms);};
+ const selectInit={method:'POST',body:JSON.stringify({sql:'SELECT id FROM person',params:[]})};
+ // transient read failures (HTTP 503 overload, then overload at HTTP 200) retry with bounded backoff
+ let calls=0;
+ const flaky=async()=>{calls++;if(calls===1)return fakeResponse(503,'D1 DB is overloaded. Too many resources consumed within a 10 second window.');if(calls===2)return fakeResponse(200,'{"success":false,"errors":[{"message":"D1 DB is overloaded"}]}');return fakeResponse(200,'{"ok":true}');};
+ const fetch=Op.pacedFetch(flaky,{sleep,minIntervalMs:0});
+ const res=await fetch('https://example.invalid/query',selectInit);
+ assert.equal(res.status,200);
+ assert.equal(calls,3);
+ assert.deepEqual(delays,[500,1000]);
+ // a network throw on a read retries the same way
+ delays.length=0;calls=0;
+ const throwing=async()=>{calls++;if(calls<3)throw new TypeError('fetch failed');return fakeResponse(200,'{"ok":true}');};
+ assert.equal((await Op.pacedFetch(throwing,{sleep,minIntervalMs:0})('https://example.invalid/query',selectInit)).status,200);
+ assert.equal(calls,3);
+ assert.deepEqual(delays,[500,1000]);
+ // bounded exhaustion: a permanently overloaded read stops after the bounded attempts and returns the failure
+ delays.length=0;calls=0;
+ const exhausted=await Op.pacedFetch(async()=>{calls++;return fakeResponse(503,'overloaded');},{sleep,minIntervalMs:0})('https://example.invalid/query',selectInit);
+ assert.equal(exhausted.status,503);
+ assert.equal(calls,Op.READ_RETRY_DELAYS.length+1,'read retries are bounded, never infinite');
+ // writes are never retried at the transport layer, whatever the failure
+ delays.length=0;calls=0;
+ const writeRes=await Op.pacedFetch(async()=>{calls++;return fakeResponse(503,'overloaded');},{sleep,minIntervalMs:0})('https://example.invalid/query',{method:'POST',body:JSON.stringify({batch:[{sql:'INSERT INTO t VALUES (1)'}]})});
+ assert.equal(writeRes.status,503);
+ assert.equal(calls,1,'a write request is sent exactly once');
+ assert.deepEqual(delays,[],'no backoff sleeps for a write');
+ assert.equal(Op.isOverloadError(Object.assign(new Error('D1 DB is overloaded. Too many resources consumed'),{status:503})),true);
+ assert.equal(Op.isOverloadError(new Error('boom')),false);
+ // Writers wrap transport failures as failed(code, cause) with the code as the message: the overload underneath
+ // must still be recognized (the seed evidence writer rides on that wrap), a different cause must not match.
+ const wrapped=new Error('film_person_unavailable');wrapped.cause=Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});
+ assert.equal(Op.isOverloadError(wrapped),true,'an overload under a writer wrap is still an overload');
+ const wrappedOther=new Error('film_person_unavailable');wrappedOther.cause=new Error('boom');
+ assert.equal(Op.isOverloadError(wrappedOther),false,'a non-overload cause never matches');
+ // The write-path presentation of the same overload: the adapter converts a transient HTTP rejection of a write
+ // into D1Error kind=write_uncertain with the HTTP status in details.status and a generic message (no `overloaded`
+ // text). For the seed layer (atomic, idempotent batches only) that envelope is the explicit overload rejection too.
+ const writeUncertain=new D1Error('write_uncertain','A write request answered HTTP 500; its outcome is unknown and it is not retried',{status:500});
+ assert.equal(Op.isOverloadError(writeUncertain),true,'HTTP 500 write_uncertain (status in details) is the write-path overload presentation');
+ assert.equal(Op.isOverloadError(new D1Error('statement','statement failed',{status:400})),false,'a 400 statement failure is not overload');
+ const wrappedWriteUncertain=new Error('film_person_unavailable',{cause:new D1Error('write_uncertain','A write request answered HTTP 503; its outcome is unknown and it is not retried',{status:503})});
+ assert.equal(Op.isOverloadError(wrappedWriteUncertain),true,'a wrapped write_uncertain keeps its details.status readable');
+}
+
+// A small legacy world for the seed-retry and writer-no-retry proofs below.
+function miniWorld(){
+ const file=migrated();
+ exec(file,`
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;
+  INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}');
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${LA('mini-a')}','actor/mini-a',1,'${AT}'),('${TA(42)}','tmdb_actor/42',1,'${AT}');
+  INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES
+    ('${LA('mini-a')}','imdb','nm0000042',1,0,'{"source":"letterboxd","obtained":"bridge"}'),
+    ('${TA(42)}','imdb','nm0000042',1,0,'{"source":"tmdb","obtained":"external_ids"}');
+  INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES
+    ('${LA('mini-a')}','name','Mini A','{"source":"legacy"}'),('${TA(42)}','name','Mini A','{"source":"legacy"}');
+  INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES
+    ('film:tmdb:1','${LA('mini-a')}','actor',0),('film:tmdb:1','${TA(42)}','actor',1);
+ `);
+ return file;
+}
+{
+ // Seed batch overload: an atomic idempotent batch rejected as overloaded retries identically and completes;
+ // a record admitted before the stop (the 3000/57803 production shape, at fixture scale) is not re-admitted
+ // by pass 1 but its missing facts are repaired by pass 2.
+ const file=miniWorld();
+ exec(file,`INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${LA('mini-a')}','${LA('mini-a')}','letterboxd','${AT}','${AT}');`);
+ const db=d1Standin(file);
+ const delays=[];let batchCalls=0;
+ const flaky={...db,prepare:db.prepare,batch:async statements=>{batchCalls++;if(batchCalls===1)throw Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});if(batchCalls===2)throw new D1Error('write_uncertain','A write request answered HTTP 500; its outcome is unknown and it is not retried',{status:500});return db.batch(statements);}};
+ const out=await Op.execute('seed',{binding:flaky,params:{operatorSha256:sha,at:AT},sleep:async ms=>{delays.push(ms);},now});
+ assert.equal(out.missingAfter,0);
+ assert.deepEqual(delays,[1000,2000],'the seed batch retried the explicit overload twice with backoff');
+ assert.equal(out.seededBatches.length,1,'pass 1 seeded only the record with no person_record');
+ assert.equal(out.seededBatches[0].records,1);
+ assert.ok(out.repairedBatches.length>=1,'pass 2 repaired the pre-admitted record: '+JSON.stringify(out.repairedBatches));
+ assert.equal(out.repairedBatches[0].claim,1,'the probe counted the pre-admitted record missing native claim');
+ assert.equal(sql(file,"SELECT COUNT(*) n FROM person_record_alias WHERE record_id='"+LA('mini-a')+"'")[0].n,1,'repair filled the missing alias');
+ assert.ok(sql(file,"SELECT COUNT(*) n FROM film_person_credit_record WHERE record_id='"+LA('mini-a')+"' AND source='legacy'")[0].n===1,'repair filled the missing credit');
+ // A non-transient batch failure is never retried: exactly one attempt, then the named stop.
+ const file2=miniWorld();const db2=d1Standin(file2);
+ let boomCalls=0;
+ const boom={...db2,prepare:db2.prepare,batch:async()=>{boomCalls++;throw new Error('boom non-transient');}};
+ await stop(Op.execute('seed',{binding:boom,params:{operatorSha256:sha,at:AT},sleep:async()=>{},now}),'seed_write_uncertain');
+ assert.equal(boomCalls,1,'a non-overload batch failure stops after one attempt');
+}
+{
+ // Merge/split writer commits are never retried automatically: an overload at the writer's commit stops the
+ // run after exactly one batch attempt for that unit (the unit may be replayed by a rerun, never silently resent).
+ const file=miniWorld();const db=d1Standin(file);
+ await Op.execute('seed',{binding:db,params:{operatorSha256:sha,at:AT},sleep:async()=>{},now});
+ let mergeAttempts=0;
+ const overloaded={...db,prepare:db.prepare,batch:async statements=>{
+  if(statements.some(statement=>String(statement.text||'').includes('INSERT INTO person_merge'))){mergeAttempts++;throw Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});}
+  return db.batch(statements);
+ }};
+ const error=await stop(Op.execute('run',{binding:overloaded,params:{operatorSha256:sha,at:AT},sleep:async()=>{},now}),'writer_refused');
+ assert.equal(error.details.code,'film_person_unavailable');
+ assert.equal(mergeAttempts,1,'the merge commit was attempted exactly once');
+ assert.equal(sql(file,"SELECT COUNT(*) n FROM person_merge")[0].n,0,'nothing committed');
 }
 
 // the production wrapper composition on a stub binding (REST transport itself is proven by the 0058 operator test)

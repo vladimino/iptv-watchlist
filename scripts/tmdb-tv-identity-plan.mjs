@@ -177,7 +177,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   }
   let db=null;
   if(value('--d1-sqlite'))db=sqliteReader(privateDir(value('--d1-sqlite')));
-  else if(value('--database-id')){const {createD1Adapter,endpointFor}=await import('./d1-backfill.mjs');const target={accountId:String(process.env.D1_BACKFILL_ACCOUNT_ID||''),apiToken:String(process.env.D1_BACKFILL_API_TOKEN||''),endpoint:endpointFor(process.env.D1_BACKFILL_ENDPOINT)};db=createD1Adapter({target,databaseId:value('--database-id')});}
+  else if(value('--database-id')){const {createD1Adapter,endpointFor}=await import('./d1-adapter.mjs');const target={accountId:String(process.env.D1_BACKFILL_ACCOUNT_ID||''),apiToken:String(process.env.D1_BACKFILL_API_TOKEN||''),endpoint:endpointFor(process.env.D1_BACKFILL_ENDPOINT)};db=createD1Adapter({target,databaseId:value('--database-id')});}
   if(db){const state=await d1State(db,ids);films=state.films;preserved=state.preserved;holders=await d1Holders(db,numbers);}
   const plan=buildPlan({domain,artifactDir,films,holders,preserved,store,at});
   fs.mkdirSync(output,{recursive:true,mode:0o700});

@@ -60,7 +60,7 @@
 // this source. Rollback of the code does not revert D1 data written by a committed admission.
 import {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair} from './film-admission-unified.js';
 import {database,one} from './film-person-authority.js';
-import {PAGE_CHECK_ROUTES,planIdentityEvidence} from './identity-evidence.js';
+import {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence} from './identity-evidence.js';
 import {recordRefusal as recordTypedRefusal} from './identity-evidence-refusal.js';
 import {pageEvidence} from './letterboxd-identity.js';
 import {tmdbCheckState} from './domain/letterboxd-rated-admission.js';
@@ -74,11 +74,11 @@ export const REFUSAL_POLICIES=Object.freeze(['video','adult','tv','import_refuse
 // The retry classes of ADR 0207 decision 4b (the same names and reasons as the existing Diary/Watchlist classifier):
 // transport and not_now spend no source attempt; gone and definite are charged by the caller's own attempt policy.
 const TRANSPORT_REASONS=new Set(['forbidden','challenge','rate_limited','timeout','network_error','upstream_5xx','tmdb_unavailable','upstream_cooldown','transport','check_failed']);
+// (The pass-stop decision is NOT a second reason list: `tmdbCheckState` already classifies every transport outcome
+// `tmdb_unavailable` with retryClass `transport`, and a transport verdict stops the pass — as the live check stops on
+// every transport-class outcome, 5xx and review-shaped failures included.)
 const NOT_NOW_REASONS=new Set(['deferred','unavailable','admission_closed','admission_unavailable','in_flight','admission_skipped','admission_held','diary_cap','epoch_fenced','persist_failed','owner_requeued','entry_changed','checking','ownership_changed','wait','redirect','unknown','release_uncertain','old_writer_not_fenced']);
 const GONE_REASONS=new Set(['not_found']);
-// The answers after which a pass must make no further source request (a challenge, a forbidden answer, a rate limit or
-// the enforced shared cooldown), matching the live check's stop.
-const STOP_REASONS=new Set(['challenge','forbidden','rate_limited','upstream_cooldown']);
 export const RETRY_CLASSES=Object.freeze({transport:'transport',not_now:'not_now',gone:'gone',definite:'definite'});
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -135,7 +135,7 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
  }
  const fetched=check.fetched;
  if(!plain(fetched))return unresolved('check_unreadable');
- if(!tools||typeof tools.parseFilm!=='function')return unresolved('page_tools_missing',{stop:true});
+ if(!tools||typeof tools.parseFilm!=='function')return unresolved('page_tools_missing',{stop:true,retry:'transport'});
  let evidence=null;
  if(typeof fetched.html==='string'&&fetched.landing!==undefined&&fetched.landing!==null&&!fetched.stop&&!fetched.review){
   const landing=landingOf(fetched);
@@ -148,13 +148,13 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
  const seen=tmdbCheckState({fetched,evidence,detail:check.detail});
  const until=untilOf(seen,fetched,check.detail);
  if(seen.state==='tmdb_unavailable'){
-  const stopped=STOP_REASONS.has(seen.outcome)||(fetched.stop!==undefined&&fetched.stop!==null)||(plain(check.detail)&&check.detail.stop!==undefined&&check.detail.stop!==null);
+  const stopped=seen.retryClass==='transport';
   return unresolved(seen.outcome||'tmdb_unavailable',{...(stopped?{stop:true}:{}),...(until!==undefined?{until}:{})});
  }
  if(seen.state!=='tmdb_movie'){
   if(seen.state==='page_movie')return unresolved('detail_missing',{...(until!==undefined?{until}:{})});
   const reason=seen.outcome||seen.state;
-  return {...unresolved(reason,{...(seen.retryClass?{retry:seen.retryClass}:{})}),...(STOP_REASONS.has(reason)?{stop:true}:{}),...(until!==undefined?{until}:{}),...(seen.tmdbId?{tmdb:seen.tmdbId}:{})};
+  return {...unresolved(reason,{...(seen.retryClass?{retry:seen.retryClass}:{})}),...(seen.retryClass==='transport'?{stop:true}:{}),...(until!==undefined?{until}:{}),...(seen.tmdbId?{tmdb:seen.tmdbId}:{})};
  }
  const tmdb=seen.tmdbId;
  const bad=reason=>conflict(reason,{tmdb});
@@ -200,6 +200,26 @@ export async function watchlistEvidence(verified){
 
 const clockOfValue=now=>typeof now==='function'?now:()=>now||new Date().toISOString();
 
+// ADR 0217 decision 8b legacy adoption, the `evidencePlans` semantics of the d1 admission coordinator for this
+// source: when a row of this check's LEGACY key — own `watchlist_admission` route, or the `ratings_diary`
+// alternate sharing the Watchlist legacy digest (the live Diary check alternates exactly these) — already
+// exists, this check records under THAT legacy root, so one source keeps ONE causal root and the later check
+// neither adds a second root beside it nor counts as independent corroboration. No legacy row records under the
+// common root. Fail-closed: only an ABSENT ledger means "no legacy row"; an unreadable ledger or failed read
+// throws (`film_person_unavailable`, systemic), so an uncertain lookup can never mint a second root. The probe
+// key is the ledger's own v1 key over proposition/route/method/root — sourceRef and observedAt are not in it.
+// Read-only: no historical row is rewritten. -> the legacy root to adopt, or null.
+async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt}){
+ if(!env||typeof legacyDigest!=='string')return null;
+ if(await identityEvidenceStatus(env)==='absent')return null;
+ for(const route of [WATCHLIST_ROUTE,'ratings_diary']){
+  const probe=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:lid},relation:'same_work',object:{kind:'tmdb_movie',value:tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:legacyDigest,
+   sourceRef:'watchlist:'+lid+':legacy:'+legacyDigest,observedAt});
+  if(await readEvidence(env,probe.evidenceKey))return legacyDigest;
+ }
+ return null;
+}
+
 // The `acquire` of S2's LID-first hold for ONE Watchlist reference. options:
 //   item        {lid, slug, firstSeenSnapshotId?, firstSeenVersion?, queuedAt?} (the source reference; carried, never rewritten)
 //   check       the injected bounded check returning the raw answers (see the header); absence fails closed before any call
@@ -216,7 +236,7 @@ export function createWatchlistAcquire(options={}){
   if(!source||typeof source.lid!=='string'||!LID.test(source.lid))return stop('invalid_lid');
   if(typeof source.slug!=='string'||!SLUG.test(source.slug))return stop('slug_missing');
   if(typeof options.check!=='function')return stop('check_not_provided');
-  if(!options.tools||typeof options.tools.parseFilm!=='function')return stop('page_tools_missing',{stop:true});
+  if(!options.tools||typeof options.tools.parseFilm!=='function')return stop('page_tools_missing',{stop:true,retry:'transport'});
   let answer;
   try{answer=await options.check(ctx);}
   catch(error){
@@ -230,8 +250,18 @@ export function createWatchlistAcquire(options={}){
    return stop('check_failed');
   }
   if(seen.state==='verified'){
-   const evidence=await watchlistEvidence(seen);
-   return {ok:true,pair:{tmdb:seen.tmdb,lid:seen.lid,kind:'page_check',proofDigest:seen.proofDigest,sourceCode:seen.lid,title:seen.title,year:seen.year},evidence};
+   try{
+    // ADR 0217 8b legacy adoption: an existing legacy-key row for this source keeps the root (pair and evidence
+    // consistent); no legacy row keeps the common root. An unreadable ledger throws systemic and mints no second root.
+    const adopted=await adoptedLegacyRoot(options.env,{lid:seen.lid,tmdb:seen.tmdb,legacyDigest:seen.legacyDigest,observedAt:seen.observedAt});
+    const proofDigest=adopted??seen.proofDigest;
+    const proven={...seen,proofDigest};
+    const evidence=await watchlistEvidence(proven);
+    return {ok:true,pair:{tmdb:seen.tmdb,lid:seen.lid,kind:'page_check',proofDigest,sourceCode:seen.lid,title:seen.title,year:seen.year},evidence};
+   }catch(error){
+    if(error&&SYSTEMIC.has(String(error?.code)))throw error;
+    return stop('check_failed');
+   }
   }
   if(seen.state==='refused')return refusal(seen,ctx);
   const {state,...rest}=seen;
@@ -266,7 +296,7 @@ export function createWatchlistAcquire(options={}){
 // preserved, and the retained pair/evidence handoff riding along so a retry never re-checks the source for a pair already
 // acquired.
 export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={}){
- const base={lid,outcome:outcome?.outcome??null,source,...(outcome?.pendingPair?{pendingPair:outcome.pendingPair,pendingEvidence:outcome.pendingEvidence??null}:{})};
+ const base={lid,outcome:outcome?.outcome??null,source,...(outcome?.pendingPair?{pendingPair:outcome.pendingPair,pendingEvidence:outcome.pendingEvidence??null,envelope:{pair:outcome.pendingPair,evidence:outcome.pendingEvidence??null,source}}:{})};
  const pending=(reason,retry,extra={})=>({...base,state:'pending',terminal:false,reason:reason??null,retry,...extra});
  if(!outcome||typeof outcome!=='object')return pending('unresolved','not_now');
  if(outcome.outcome==='admitted'||outcome.outcome==='attached'||outcome.outcome==='present')
@@ -274,6 +304,8 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
  // The uncharged gate refusal: no source was checked and no attempt may be spent on it (an unavailable operational
  // fence, read again next pass), never a definite source refusal.
  if(outcome.reason==='old_writer_not_fenced')return pending('old_writer_not_fenced','not_now');
+ // An invalid retry envelope is the caller's contract error, not a source refusal: uncharged, read again next pass.
+ if(typeof outcome.reason==='string'&&outcome.reason.startsWith('pending_pair_'))return pending(outcome.reason,'not_now');
  if(outcome.outcome==='conflict')return pending(outcome.reason??'conflict','definite');
  if(outcome.outcome==='refused')return pending(outcome.reason??'refused','definite');
  if(outcome.outcome==='wait')return pending('in_flight','not_now',{...(outcome.dueAt?{retryAt:outcome.dueAt}:{})});
@@ -303,23 +335,43 @@ async function filmTmdb(env,filmId){
 }
 
 // The retained-pair envelope of an earlier non-committed attempt, normalized from either spelling
-// (`{pair,evidence}` — S2's own resubmission input — or `{pendingPair,pendingEvidence}`). -> {pair,evidence,source?} | null
+// (`{pair,evidence,source}` — the envelope this adapter itself returns — or S2's flat
+// pendingPair/pendingEvidence plus the `source` that attempt's outcome/error carried). The source is
+// REQUIRED on both spellings and is never reconstructed from the submitting call's fields: an envelope
+// without its original Watchlist source proves nothing about which reference it was acquired for.
 function envelopeOf(options){
- const raw=plain(options?.envelope)?options.envelope:(options?.pendingPair!==undefined||options?.pendingEvidence!==undefined?{pair:options.pendingPair,evidence:options.pendingEvidence}:null);
+ const raw=plain(options?.envelope)?options.envelope:(options?.pendingPair!==undefined||options?.pendingEvidence!==undefined?{pair:options.pendingPair,evidence:options.pendingEvidence,source:options?.source??null}:null);
  if(!raw)return null;
  return {pair:raw.pair??null,evidence:raw.evidence??null,source:plain(raw.source)?raw.source:null};
 }
+// Exact source/reference/occurrence equality (the Diary adoption's contract, with this source's occurrence
+// fields): every field of the normalized original source must equal this call's, legitimate nulls included
+// only when the original reference itself had them.
+const sameSource=(a,b)=>a.lid===b.lid&&a.slug===b.slug
+ &&(a.firstSeenSnapshotId??null)===(b.firstSeenSnapshotId??null)
+ &&(((a.firstSeenVersion??null)===(b.firstSeenVersion??null))||(a.firstSeenVersion!=null&&b.firstSeenVersion!=null&&Number(a.firstSeenVersion)===Number(b.firstSeenVersion)))
+ &&(a.queuedAt??null)===(b.queuedAt??null);
+// The retained envelope carried back on a non-committed outcome (or attached to a thrown failure): the pair,
+// its evidence and THIS attempt's original source, so a retry resubmits the exact envelope that was returned.
+const envelopeBack=(out,source)=>out?.pendingPair?{pair:out.pendingPair,evidence:out.pendingEvidence??null,source}:null;
 
 // ONE Watchlist reference through the unified commit, LID-first. options: {fenceOldWriter, check, tools, envelope?,
-// env?, coverageEpoch?, recordRefusal?, now?, policy?} — `fenceOldWriter` is REQUIRED and exact-true (see the header:
-// per source, composed by the wiring slice; anything else refuses `old_writer_not_fenced` before any check or Film read,
-// uncharged). With `envelope` (an S2 retained pair+evidence from an earlier attempt that did not commit), the envelope
-// is validated against THIS source reference (pair lid/source code and, when the envelope carries a source, its
-// occurrence fields) and resubmitted through S2's pair-known entry with NO source check; a mismatched or incomplete
-// envelope refuses `pending_pair_mismatch` / `pending_pair_incomplete` without effects and without a check.
-// env/coverageEpoch only bind a typed refusal, as in `createWatchlistAcquire`. -> the S2 outcome plus `source` (the
-// reference carried through) and `settlement` (above). A per-Film refusal is an outcome, never a throw; the marker, the
-// fence and the database throw exactly as S2 throws (SYSTEMIC), with the retained pair on the error for the caller to keep.
+// pendingPair?, pendingEvidence?, source?, env?, coverageEpoch?, recordRefusal?, now?, policy?} — `fenceOldWriter` is
+// REQUIRED and exact-true (see the header: per source, composed by the wiring slice; anything else refuses
+// `old_writer_not_fenced` before any check or Film read, uncharged). With a retained envelope (the exact
+// `{pair,evidence,source}` this adapter returned on an earlier non-committed outcome or thrown failure, or the flat
+// pendingPair/pendingEvidence+source spelling), the envelope is accepted only with its ORIGINAL source object,
+// exactly equal to this call's reference and occurrence on BOTH spellings (a missing source is
+// `pending_pair_incomplete`, a partial or different one `pending_pair_mismatch`), pair and evidence must name
+// this lid on the `watchlist_admission` route and validate exactly as S2 validates them; it then resubmits
+// through S2's pair-known entry with NO source check. A mismatched or incomplete envelope refuses without
+// effects, requests or charges (`retry:'not_now'`). Every outcome (and any thrown systemic error carrying S2's
+// retained pair) carries the original reference back as `source` — with the retained `envelope` attached on
+// every non-committed outcome, thrown failure and pass stop — so a retry never re-checks the source for a pair
+// already acquired. env/coverageEpoch only bind a typed refusal and the legacy-root adoption lookup, as in
+// `createWatchlistAcquire` (the coordinator env is used when no explicit env is given). -> the S2 outcome plus
+// `source`, `envelope?` and `settlement` (above). A per-Film refusal is an outcome, never a throw; the marker, the
+// fence and the database throw exactly as S2 throws (SYSTEMIC), with the retained envelope on the error for the caller to keep.
 export async function admitWatchlistItem(env,item,options={}){
  const source=watchlistSourceOf(item);
  let fenced=false;
@@ -329,36 +381,41 @@ export async function admitWatchlistItem(env,item,options={}){
   return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,source})};
  }
  const envelope=envelopeOf(options);
- if(envelope){
-  const refusedEnvelope=reason=>{
-   const out={outcome:'refused',terminal:false,tmdb:typeof envelope.pair?.tmdb==='string'?envelope.pair.tmdb:null,lid:source?.lid??null,reason};
-   return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb:out.tmdb,source})};
-  };
-  if(!plain(envelope.pair)||!plain(envelope.evidence?.row)||typeof envelope.evidence?.evidenceKey!=='string')return refusedEnvelope('pending_pair_incomplete');
-  const checked=verifiedPair(envelope.pair);
-  if(!checked.ok)return refusedEnvelope('pending_pair_mismatch');
-  const pair=checked.proof;
-  if(pair.lid!==source?.lid||pair.sourceCode!==source?.lid)return refusedEnvelope('pending_pair_mismatch');
-  // The applicable occurrence/reference, when the envelope carries one, must be this item's: a pair retained for another
-  // snapshot occurrence of another lid (or the same lid first seen elsewhere) is never resubmitted here.
-  if(envelope.source){
-   const there=watchlistSourceOf(envelope.source);
-   if(there?.lid!==source?.lid)return refusedEnvelope('pending_pair_mismatch');
-   if(there.firstSeenSnapshotId!==null&&there.firstSeenSnapshotId!==undefined&&source.firstSeenSnapshotId!==null&&source.firstSeenSnapshotId!==undefined&&String(there.firstSeenSnapshotId)!==String(source.firstSeenSnapshotId))return refusedEnvelope('pending_pair_mismatch');
-   if(there.firstSeenVersion!==null&&there.firstSeenVersion!==undefined&&source.firstSeenVersion!==null&&source.firstSeenVersion!==undefined&&Number(there.firstSeenVersion)!==Number(source.firstSeenVersion))return refusedEnvelope('pending_pair_mismatch');
+ try{
+  if(envelope){
+   const refusedEnvelope=reason=>{
+    const out={outcome:'refused',terminal:false,tmdb:typeof envelope.pair?.tmdb==='string'?envelope.pair.tmdb:null,lid:source?.lid??null,reason,retry:'not_now'};
+    return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb:out.tmdb,source})};
+   };
+   if(!plain(envelope.pair)||!plain(envelope.evidence?.row)||typeof envelope.evidence?.evidenceKey!=='string')return refusedEnvelope('pending_pair_incomplete');
+   if(!source||typeof source.lid!=='string'||!LID.test(source.lid)||typeof source.slug!=='string'||!SLUG.test(source.slug))return refusedEnvelope('pending_pair_incomplete');
+   if(!plain(envelope.source))return refusedEnvelope('pending_pair_incomplete');
+   if(!sameSource(watchlistSourceOf(envelope.source),source))return refusedEnvelope('pending_pair_mismatch');
+   const checked=verifiedPair(envelope.pair);
+   if(!checked.ok)return refusedEnvelope('pending_pair_mismatch');
+   const pair=checked.proof;
+   if(pair.lid!==source.lid||pair.sourceCode!==source.lid)return refusedEnvelope('pending_pair_mismatch');
+   if(envelope.evidence.row.route!==WATCHLIST_ROUTE)return refusedEnvelope('pending_pair_mismatch');
+   if(await evidenceFault(pair,envelope.evidence))return refusedEnvelope('pending_pair_mismatch');
+   const out=await admitUnified(env,{pair:envelope.pair,evidence:envelope.evidence,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
+   const tmdb=out?.pendingPair?.tmdb??pair.tmdb;
+   const back=envelopeBack(out,source);
+   return {...out,source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source.lid,tmdb,source})};
   }
-  if(await evidenceFault(pair,envelope.evidence))return refusedEnvelope('pending_pair_mismatch');
-  const out=await admitUnified(env,{pair:envelope.pair,evidence:envelope.evidence,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
-  const tmdb=out?.pendingPair?.tmdb??pair.tmdb;
-  return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb,source})};
+  let seenTmdb=null;
+  const check=typeof options.check==='function'?async ctx=>{const got=await options.check(ctx);if(plain(got)&&plain(got.detail)&&plain(got.detail.detail)&&got.detail.detail.id!==undefined)seenTmdb=String(got.detail.detail.id);return got;}:options.check;
+  const acquire=createWatchlistAcquire({item,check,tools:options.tools,env:options.env??env,...(options.coverageEpoch!==undefined?{coverageEpoch:options.coverageEpoch}:{}),...(options.recordRefusal!==undefined?{recordRefusal:options.recordRefusal}:{}),...(options.now!==undefined?{now:options.now}:{})});
+  const out=await admitUnified(env,{lid:item?.lid,acquire,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
+  let tmdb=seenTmdb&&/^[1-9]\d{0,11}$/.test(seenTmdb)?seenTmdb:(out?.pendingPair?.tmdb??null);
+  if(!tmdb&&(out?.outcome==='admitted'||out?.outcome==='attached'||out?.outcome==='present')&&out?.id)tmdb=await filmTmdb(env,out.id);
+  const back=envelopeBack(out,source);
+  return {...out,source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb,source})};
+ }catch(error){
+  // S2 already kept the acquired pair on the thrown error (`pendingPair`/`pendingEvidence`); carry the Watchlist
+  // source reference with it — as `source` and as the exact returned envelope — so the caller resubmits it unchanged.
+  if(error&&typeof error==='object'&&error.pendingPair){error.source=source;error.envelope={pair:error.pendingPair,evidence:error.pendingEvidence??null,source};}
+  throw error;
  }
- let seenTmdb=null;
- const check=typeof options.check==='function'?async ctx=>{const got=await options.check(ctx);if(plain(got)&&plain(got.detail)&&plain(got.detail.detail)&&got.detail.detail.id!==undefined)seenTmdb=String(got.detail.detail.id);return got;}:options.check;
- const acquire=createWatchlistAcquire({item,check,tools:options.tools,...(options.env!==undefined?{env:options.env}:{}),...(options.coverageEpoch!==undefined?{coverageEpoch:options.coverageEpoch}:{}),...(options.recordRefusal!==undefined?{recordRefusal:options.recordRefusal}:{}),...(options.now!==undefined?{now:options.now}:{})});
- const out=await admitUnified(env,{lid:item?.lid,acquire,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
- let tmdb=seenTmdb&&/^[1-9]\d{0,11}$/.test(seenTmdb)?seenTmdb:(out?.pendingPair?.tmdb??null);
- if(!tmdb&&(out?.outcome==='admitted'||out?.outcome==='attached'||out?.outcome==='present')&&out?.id)tmdb=await filmTmdb(env,out.id);
- return {...out,source,settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb,source})};
 }
 
 // A pass over independent Watchlist references, in order: one Film's typed refusal, conflict or unavailable source never
@@ -378,12 +435,12 @@ export async function admitWatchlistItems(env,items,options={}){
    const out=await admitWatchlistItem(env,item,{...options,check});
    results.push({index,...out});
    if(out?.reason==='old_writer_not_fenced')return {results,stopped:{index,code:'old_writer_not_fenced',reason:out.reason}};
-   if(out?.settlement?.stop===true||out?.detail?.stop===true)return {results,stopped:{index,code:'transport_stop',reason:out.reason??null,...(out.pendingPair?{pendingPair:out.pendingPair,pendingEvidence:out.pendingEvidence??null}:{})}};
+   if(out?.settlement?.stop===true||out?.detail?.stop===true)return {results,stopped:{index,code:'transport_stop',reason:out.reason??null,...(out.envelope?{envelope:out.envelope}:out.pendingPair?{pendingPair:out.pendingPair,pendingEvidence:out.pendingEvidence??null}:{})}};
   }catch(error){
    const code=String(error?.code||'unclassified');
-   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})}};
+   if(SYSTEMIC.has(code))return {results,stopped:{index,code,...(error.envelope?{envelope:error.envelope}:error.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null,source:watchlistSourceOf(item)}:{})}};
    const source=watchlistSourceOf(item);
-   results.push({index,outcome:'failed',terminal:false,reason:code,source,settlement:watchlistSettlementOf({outcome:'failed',reason:code},{lid:source?.lid??null,source}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})});
+   results.push({index,outcome:'failed',terminal:false,reason:code,source,...(error?.envelope?{envelope:error.envelope}:error?.pendingPair?{envelope:{pair:error.pendingPair,evidence:error.pendingEvidence??null,source}}:{}),settlement:watchlistSettlementOf({outcome:'failed',reason:code},{lid:source?.lid??null,source}),...(error?.pendingPair?{pendingPair:error.pendingPair,pendingEvidence:error.pendingEvidence??null}:{})});
   }
  }
  return {results,stopped:null};
