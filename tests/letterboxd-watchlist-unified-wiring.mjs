@@ -92,7 +92,9 @@ const opts = (at = NOW, over = {}) => ({clock: () => at, remaining: () => 120000
 const hits = sub => calls.filter(url => url.includes(sub)).length;
 const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
 const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook = null; tmdbOverride = null; filmOverride = null;};
-const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP};
+// The offered ledger source: the occurrence fields AND the row guard/token the real Sync step reads with the due list (an always-true guard here; fresh and replay both require both).
+const ROW_GUARD = ['INSERT INTO watchlist_cas (id, ok) SELECT 1, (SELECT 1)=1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok', []];
+const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP, guard: ROW_GUARD};
 
 // ===== 1. a verified Watchlist page admits through S2 (both claims, coherent receipts, bridge link) =====
 {
@@ -559,6 +561,100 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   const got = out.outcomes.get('W18a');
   assert.deepEqual([got?.class, got?.envelopePending], ['not_now', true], 'the early reservation exit positively exposes the owed tagged proof: ' + JSON.stringify(got));
   assert.equal((await pendingOf(f.env, 'W18a'))?.admissionEnvelope?.pair?.tmdb, '900228', 'the owed envelope is intact');
+}
+
+
+// ===== 19. a failed final write never reports absence: retained tag + Personal link + changed occurrence + failed CAS =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W19a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:19'}]);
+  add('W19a', 'fixture-w19a-2019', '900229', 'Fixture W19a', 2019);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W19a')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  await Identity.resolve(f.env, [{lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC}], opts());
+  hook = null;
+  assert.equal((await pendingOf(f.env, 'W19a'))?.admissionEnvelope?.pair?.tmdb, '900229', 'the tagged envelope is retained');
+  await Facts.bridgeDiaryFilm(f.env, {lid: 'W19a', tmdb: '900229'}).catch(() => null);
+  const FAILING = ['INSERT INTO watchlist_cas (id, ok) SELECT 1, (SELECT 0)=1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok', []];
+  const before = calls.length;
+  // a CHANGED occurrence stages the explicit stale-proof removal, but the final write is refused: the stored tag is still there
+  const out = await Identity.resolve(f.env, [{lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC, firstSeenSnapshotId: 'snap-OTHER', guard: FAILING}], opts(NOW + 61 * 60000));
+  assert.equal(calls.length, before, 'no source request');
+  const got = out.outcomes.get('W19a');
+  assert.equal(got?.envelopePending, true, 'a refused/failed final write is UNKNOWN (owed), never proven absence: ' + JSON.stringify(got));
+  assert.equal((await pendingOf(f.env, 'W19a'))?.admissionEnvelope?.pair?.tmdb, '900229', 'the durable tag is still retained');
+}
+
+// ===== 20. a competitor installs a tag after our read: entry_changed reports owed, not absent =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W20a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:20'}]);
+  add('W20a', 'fixture-w20a-2020', '900230', 'Fixture W20a', 2020);
+  // an untouched pair stored by a first (rolled-over) step supplies a real envelope for the competitor to install
+  const donor = fresh();
+  await Facts.applyDiaryEvidence(donor.env, [{lid: 'W20a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:20'}]);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W20a')) return;
+    moved = true;
+    sqlite(donor.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  await Identity.resolve(donor.env, [{lid: 'W20a', slug: 'fixture-w20a-2020', ...OCC}], opts());
+  hook = null;
+  const envelope = (await pendingOf(donor.env, 'W20a'))?.admissionEnvelope;
+  assert.ok(envelope, 'a real retained envelope exists to be installed by the competitor');
+  // the competing step's own check now answers with a missing page: this step stages a real entry write over an entry that was ABSENT when it read
+  site.delete('W20a');
+  let installed = false;
+  hook = async url => {
+    if (installed || !url.includes('boxd.it/W20a')) return;
+    installed = true;
+    // the step has reserved the entry by now; the competitor replaces the reserved entry with a tagged one under the exact stored bytes
+    const cur = await pendingOf(f.env, 'W20a');
+    await Facts.updateDiaryIdentity(f.env, {set: {W20a: {...cur, admissionEnvelope: envelope}}, expect: {W20a: JSON.stringify(cur)}});
+  };
+  const out = await Identity.resolve(f.env, [{lid: 'W20a', slug: 'fixture-w20a-2020', ...OCC}], opts());
+  hook = null;
+  const got = out.outcomes.get('W20a');assert.equal(installed, true);
+  assert.notEqual(got?.envelopePending, false, 'a contended final write (competitor installed a tag) never reports absence: ' + JSON.stringify(got));
+}
+
+// ===== 21. the actual source reaches the adapter: a moved scheduling timestamp neither mismatches nor re-stamps; a missing guard defers before any effect =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W21a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:21'}, {lid: 'W21b', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:21b'}]);
+  add('W21a', 'fixture-w21a-2021', '900231', 'Fixture W21a', 2021);
+  add('W21b', 'fixture-w21b-2021', '900232', 'Fixture W21b', 2021);
+  // complete occurrence but NO row guard/token: a fresh item defers before any source request or admission effect
+  const noGuard = {...OCC}; delete noGuard.guard;
+  const none = await Identity.resolve(f.env, [{lid: 'W21b', slug: 'fixture-w21b-2021', ...noGuard}], opts());
+  assert.equal(calls.length, 0, 'a missing guard made no source request');
+  assert.equal(none.counts.verified, 0, JSON.stringify(none.counts));
+  assert.deepEqual(filmRows(f), [], 'and no admission effect');
+  // the shared backlog holds W21a at an EARLIER scheduling position than its offered occurrence time (the loop overwrites the item's queuedAt with it)
+  await Facts.updateDiaryIdentity(f.env, {set: {}, backlogAdd: {W21a: {slug: 'fixture-w21a-2021', queuedAt: '2026-11-01T00:00:00.000Z', attempts: 0}}, expectBacklog: {W21a: null}});
+  assert.equal((await Facts.readDiaryIdentity(f.env)).backlog?.W21a?.queuedAt, '2026-11-01T00:00:00.000Z', 'the backlog position is seeded');
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W21a')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  await Identity.resolve(f.env, [{lid: 'W21a', slug: 'fixture-w21a-2021', ...OCC}], opts(NOW + 60000));
+  hook = null;
+  const tag = (await pendingOf(f.env, 'W21a'))?.admissionEnvelope;
+  assert.equal(tag?.source?.queuedAt, STAMP, 'the tag captured the OFFERED occurrence time, not the scheduling position');
+  const before = calls.length;
+  const replay = await Identity.resolve(f.env, [{lid: 'W21a', slug: 'fixture-w21a-2021', ...OCC}], opts(NOW + 3 * 3600000));
+  assert.equal(calls.length, before, 'an unchanged occurrence replays the retained proof with no source request (no mismatch from the moved scheduling time)');
+  assert.equal(replay.counts.verified, 1, JSON.stringify(replay.counts));
 }
 
 console.log('letterboxd-watchlist-unified-wiring: ok');

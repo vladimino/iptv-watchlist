@@ -105,7 +105,8 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  const id=identity({links:{f0:'603'}});await step(env,id);
- assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603']);
+ // AIR-826: NO outcome at all is unknown completion too — an inferred Personal link alone never settles it (an owed tagged proof could still be retained); the row stays due.
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['pending',null]);
 }
 // 2b. (AIR-826 residual) Completion unknown fails closed: an outcome carrying NO positively-proven absence
 // of an owed tagged proof never settles on an inferred link; the same link settles only when the outcome

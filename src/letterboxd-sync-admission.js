@@ -83,9 +83,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       if (outcome?.checked) counts.checked++;
       // An owed tagged unified proof is never settled on an inferred Personal link alone: the outcome
       // must positively prove absence (`envelopePending === false` from the final-entry sweep) — a
-      // missing flag on an outcome that exists is UNKNOWN completion and fails closed. (No outcome at
-      // all keeps the legacy no-answer path: the row simply stays due below.)
-      const owedEnvelope = outcome ? outcome.envelopePending !== false : false;
+      // missing flag on an outcome that exists, or no outcome at all, is UNKNOWN completion and fails
+      // closed: only explicit absence (`false`) or an actual verified settlement (label/settled) lets the
+      // row resolve through a Personal link; otherwise it stays due below.
+      const owedEnvelope = outcome ? outcome.envelopePending !== false : true;
       if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed')) {
         // Verified now, or already linked by another writer's receipt: resolved without a second write.
         // AIR-673 / ADR 0217 decision 9: a lid-only Film (a label with `lidOnly` and no TMDB movie, no linked alias) is a typed success of its own. Settlement accepts it in addition to "label or TMDB link"; it

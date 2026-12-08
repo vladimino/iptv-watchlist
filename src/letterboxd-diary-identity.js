@@ -529,12 +529,13 @@ const LetterboxdDiaryIdentity=(()=>{
     return;
    }
    const envU=late()?null:guarded(lid);
-   if(tagged&&(source.firstSeenSnapshotId==null||source.firstSeenVersion==null||source.queuedAt==null)){
-    // The current ledger source/token is unavailable on this offer: defer UNCHANGED with the exact
-    // tagged proof — never replay it beside a missing token, and never mask the absence with the
-    // stored source. An explicitly CHANGED occurrence still reaches the adapter and mismatches there.
-    record(item,'deferred',{admissionEnvelope:tagged});
-    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,envelopePending:true});
+   if(source.firstSeenSnapshotId==null||source.firstSeenVersion==null||source.queuedAt==null||!Array.isArray(item.guard)){
+    // The current ledger occurrence or row guard/token is unavailable on this offer (fresh AND replay): defer
+    // UNCHANGED before any admission effect — an exact tagged proof stays retained, never replayed beside a
+    // missing token and never masked with the stored source. An explicitly CHANGED occurrence still reaches
+    // the adapter and mismatches there.
+    if(tagged)record(item,'deferred',{admissionEnvelope:tagged});else defer(item,prior);
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,...(tagged?{envelopePending:true}:{})});
     return;
    }
    if(!envU){defer(item,prior);return;}
@@ -560,10 +561,10 @@ const LetterboxdDiaryIdentity=(()=>{
    try{
     if(tagged){
      // retained-pair recovery: resubmitted through S2's pair-known entry before any source request
-     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,envelope:tagged,...(intended?{intendedTmdb:intended}:{})});
+     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug,queuedAt:item.sourceQueuedAt??null},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,envelope:tagged,...(intended?{intendedTmdb:intended}:{})});
     }else{
      if(stopped||WRITE_RESERVE_MS>remaining()){defer(item,prior);return;}
-     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,...(intended?{intendedTmdb:intended}:{})});
+     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug,queuedAt:item.sourceQueuedAt??null},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,...(intended?{intendedTmdb:intended}:{})});
     }
    }catch(error){
     if(error&&error.pendingPair)persistEnvelope(error.pendingPair,error.pendingEvidence,error.source);
@@ -894,8 +895,9 @@ const LetterboxdDiaryIdentity=(()=>{
    record(item,outcome.reason,{tmdb:outcome.tmdb||null,until:Number.isFinite(outcome.until)?outcome.until:null});
   }
   let persisted=true,refused=[],conflicted=[];
+  const committedIds=new Set(),attemptedIds=new Set();
   // A real check that reached the source and got an answer (gone, definite or settled; not a transport stop) is the Monitor's proof of progress.
-  const answered=[...checked].some(lid=>settled.has(lid)||(set[lid]&&['gone','definite'].includes(classify(set[lid].reason))));
+  const answered=[...checked].some(lid=>settled.has(lid)||(set[lid]&&['gone','definite'].includes(storedClass(set[lid])||classify(set[lid].reason))));
   // The backlog ids that now have an entry (this step's, or one that already existed) leave it in the same write, bound to the record this step read.
   for(const item of wanted)if(Object.hasOwn(baseB,item.lid)&&!backlogAdd[item.lid]&&(set[item.lid]||settled.has(item.lid)||stored.films[item.lid]))backlogRemove.push(item.lid);
   {
@@ -908,23 +910,26 @@ const LetterboxdDiaryIdentity=(()=>{
    // AIR-673: the current-ownership assertion of every lid-only success rides in the SAME D1 batch as its entry write (a competing claim, a moved proof row or a missing own receipt refuses the write).
    for(const [lid,owned] of [...lidOwned]){try{ownerStatements.set(lid,await LetterboxdAdmissionD1.lidOnlySettlementGuard({lid,...owned}));}catch{ownershipLost.add(lid);}}
    const idsOf=[...new Set([...Object.keys(set),...clearNow,...removeNow,...Object.keys(backlogAdd)])];
+   for(const lid of idsOf)attemptedIds.add(lid);
    const pick=(map,lids)=>Object.fromEntries(lids.filter(lid=>Object.hasOwn(map,lid)).map(lid=>[lid,map[lid]]));
    const writeFor=lids=>{
     const inSet=pick(set,lids),inAdd=pick(backlogAdd,lids),inRemove=removeNow.filter(lid=>lids.includes(lid)),inClear=clearNow.filter(lid=>lids.includes(lid));
     return LetterboxdFacts.updateDiaryIdentity(env,{set:inSet,clear:inClear,backlogAdd:inAdd,backlogRemove:inRemove,backlogOnRefuse:pick(hints,lids),expect:expectOf([...Object.keys(inSet),...inClear,...inRemove,...Object.keys(inAdd)]),expectBacklog:Object.fromEntries([...Object.keys(inAdd),...inRemove].map(lid=>[lid,baseB[lid]??null])),extra:[...guardsOf(lids),...lids.filter(lid=>ownerStatements.has(lid)&&!ownershipLost.has(lid)).map(lid=>ownerStatements.get(lid))],...(answered?{checkedAt:iso(now)}:{})});
    };
-   const absorb=out=>{
+   const absorb=(out,lids)=>{
+    // a per-id write that returned (not refused/conflicted) is a CONFIRMED commit of that id's staged set/clear
+    for(const lid of lids)if(!(Array.isArray(out?.refused)&&out.refused.includes(lid))&&!(Array.isArray(out?.conflicts)&&out.conflicts.includes(lid)))committedIds.add(lid);
     for(const lid of Array.isArray(out?.refused)?out.refused:[])refused.push(lid);
     for(const lid of Array.isArray(out?.conflicts)?out.conflicts:[])conflicted.push(lid);
     counts.backlogFull+=Array.isArray(out?.full)?out.full.length:0;
    };
    try{
-    absorb(await writeFor(idsOf));
+    absorb(await writeFor(idsOf),idsOf);
    }catch(error){
     if(error&&error.code==='write_contention'&&idsOf.length>1){
      // Isolate: each id on its own (the first batch wrote nothing).
      for(const lid of idsOf){
-      try{absorb(await writeFor([lid]));}
+      try{absorb(await writeFor([lid]),[lid]);}
       catch(inner){if(inner&&inner.code==='write_contention')conflicted.push(lid);else{persisted=false;counts.persistFailed=1;break;}}
      }
     }else{
@@ -997,8 +1002,13 @@ const LetterboxdDiaryIdentity=(()=>{
   // missing boolean.
   for(const item of wanted){
    const o=outcomes.get(item.lid);if(!plainObj(o))continue;
+   // Absence is positively established only from a CONFIRMED durable state: the id's own write returned
+   // (committed set/clear), or no write was attempted for it and this step's authoritative read of the entry
+   // carried no envelope. A refused/failed/contended/unconfirmed write — or a lost final CAS where a competitor
+   // may have installed a tag since the read — is UNKNOWN, reported as owed (never false).
+   const unconfirmed=attemptedIds.has(item.lid)&&!committedIds.has(item.lid);
    const eff=clear.includes(item.lid)?null:(set[item.lid]||stored.films[item.lid]||null);
-   const owed=!!(plainObj(eff?.admissionEnvelope)&&eff.admissionEnvelope.v===1);
+   const owed=unconfirmed||!!(plainObj(eff?.admissionEnvelope)&&eff.admissionEnvelope.v===1);
    if(owed)o.envelopePending=true;else if(o.envelopePending!==true)o.envelopePending=false;
   }
   return {labels,counts,outcomes};

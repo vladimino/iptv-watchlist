@@ -255,7 +255,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const f = fresh();
   await Facts.applyDiaryEvidence(f.env, [{lid: 'W7gg', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:7'}]);
   add('W7gg', 'fixture-w7gg-2007', '900207', 'Fixture W7gg', 2007);
-  const out = await Identity.resolve(f.env, [{lid: 'W7gg', slug: 'fixture-w7gg-2007'}], opts(NOW, {route: 'watchlist_admission'}));
+  const out = await Identity.resolve(f.env, [{lid: 'W7gg', slug: 'fixture-w7gg-2007', firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: '2026-12-07T09:00:00.000Z', guard: ['INSERT INTO watchlist_cas (id, ok) SELECT 1, (SELECT 1)=1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok', []]}], opts(NOW, {route: 'watchlist_admission'}));
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
   const claims = claimRows(f).map(r => [r.scheme, r.value, r.trusted]);
   assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900207' && t === 1), 'the Watchlist branch committed the TMDB claim: ' + JSON.stringify(claims));
