@@ -81,10 +81,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const outcome = out?.outcomes instanceof Map ? out.outcomes.get(row.lid) : null;
       const tmdb = links.get(row.lid)?.tmdb;
       if (outcome?.checked) counts.checked++;
-      // An owed tagged unified proof (an in-flight retained envelope this step did not consume) is never
-      // settled on an inferred Personal link alone: reuse the local settlement only when completion is
-      // actually proven by this step's label or a settled outcome.
-      const owedEnvelope = outcome && outcome.checked === false && outcome.class === 'not_now' && outcome.reason === 'in_flight';
+      // An owed tagged unified proof (exposed on the outcome as `envelopePending`, never inferred from
+      // reason strings) is never settled on an inferred Personal link alone: reuse the local settlement
+      // only when completion is actually proven by this step's label or a settled outcome.
+      const owedEnvelope = outcome?.envelopePending === true;
       if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed')) {
         // Verified now, or already linked by another writer's receipt: resolved without a second write.
         // AIR-673 / ADR 0217 decision 9: a lid-only Film (a label with `lidOnly` and no TMDB movie, no linked alias) is a typed success of its own. Settlement accepts it in addition to "label or TMDB link"; it
