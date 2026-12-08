@@ -1,5 +1,5 @@
 // AIR-756 (ADR 0236 section 5). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
-// DORMANT: nothing in the Worker imports this module. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
+// Inert while the `person` scope row is off: the drain's Person lane is its only caller. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
 import {clean,causeDigest} from './person-enrichment-plan.js';
 
 export const TMDB_BASE='https://api.themoviedb.org/3/person/';
@@ -56,11 +56,25 @@ export function parseWikidataEntity(body,qid){
  return {status:candidates.length?'found':'absent',reason:candidates.length?null:'no_names',candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
 }
 // A failed transport or an HTTP error is `failed` (retry), a 404 on a proven key is `absent` (a proven absence is not a failure).
-export async function lookup({source,key,fetchImpl,signal}){
+// PRODUCTION SHAPE (AIR-756 review): the TMDB request carries the read-access Bearer token exactly like the Film fetcher (`env.TMDB_API_READ_ACCESS_TOKEN`), the Wikidata request the identifying User-Agent of the other Wikidata readers,
+// and BOTH go through the drain's shared upstream cooldown coordinator (`coordinator.fetch`, the provider scopes `tmdb` and `wikidata`; a cooldown skip is `cooldown`, a wait that costs no failure) under a request timeout. No new client.
+export const TIMEOUT_MS=Object.freeze({tmdb:12000,wikidata:15000});
+export const WIKIDATA_USER_AGENT='WatchlistAirtime/1.0 (personal film programme)';
+export async function lookup({source,key,fetchImpl,coordinator=null,token='',timeoutMs=TIMEOUT_MS[source]}){
  const url=source==='tmdb'?(TMDB_ID.test(String(key))?TMDB_BASE+key+'?append_to_response=translations,external_ids&language=ru-RU':null):source==='wikidata'?(QID.test(String(key))?WIKIDATA_BASE+key+'.json':null):null;
  if(!url)return {status:'unverified',reason:'bad_key',candidates:[]};
+ const headers=source==='tmdb'?{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}:{accept:'application/json','user-agent':WIKIDATA_USER_AGENT};
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),timeoutMs);
  let response;
- try{response=await fetchImpl(url,{signal,headers:{accept:'application/json'}});}catch(error){return {status:'failed',reason:'transport',candidates:[],detail:String(error?.name||'error')};}
+ try{
+  const init={headers,signal:controller.signal};
+  // the Special:EntityData host (www.wikidata.org) is not in the coordinator's host table (only the SPARQL host is): the scope is stated explicitly, and it is the same `wikidata` scope
+  response=await (coordinator?coordinator.fetch(fetchImpl,url,init,{scope:source}):fetchImpl(url,init));
+ }catch(error){
+  if(error?.code==='upstream_cooldown')return {status:'cooldown',reason:'upstream_cooldown',candidates:[],until:error.until??null};
+  return {status:'failed',reason:'transport',candidates:[],detail:String(error?.name||'error')};
+ }finally{clearTimeout(timer);}
  if(response.status===404)return {status:'absent',reason:'not_found',candidates:[]};
  if(response.status===429||response.status>=500)return {status:'failed',reason:'http_'+response.status,candidates:[]};
  if(!response.ok)return {status:'failed',reason:'http_'+response.status,candidates:[]};

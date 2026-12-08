@@ -4,12 +4,16 @@
 // the sqlite3-CLI D1 stand-in over the full migration chain; the module is not wired to any route (the inert block at the end
 // proves it), so nothing here touches the Worker or production.
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
+import crypto,{webcrypto} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import * as PublishedEpgModule from '../src/published-epg.js';
+import * as Authority from '../src/discovery-authority.js';
 import {
  FILM_DETAIL_ROUTE_CONTRACT,FILM_DETAIL_API_STATUS,FILM_DETAIL_HTML_STATUS,
  parseFilmDetailSegment,filmDetailPathSegment,canonicalFilmPermalink,filmDetailVerdict,
@@ -213,6 +217,144 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  const before=sha(file);
  for(const segment of ['tmdb_603','film:tmdb:603','tmdb_999999','tmdb_0','heat1995'])await verdict(file,segment,{displayTitles:resolvedDisplay});
  assert.equal(sha(file),before,'no verdict writes');
+}
+
+// ---- the shared display read itself, not a stub: a seeded owner title and a seeded owner
+//      conflict answer the same under the legacy and the canonical spelling (review round) ----
+{
+ const file=database();
+ sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ film(file,'film:tmdb:603',[['tmdb','603'],['letterboxd','heat1995']]);
+ film(file,'film:tmdb:604',[['tmdb','604']]);
+ const ownerEntry=(key,link,value)=>{
+  const payload=JSON.stringify({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:AT}});
+  sqlite(file,`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film',${q(key)},${q(payload)},${q(link)},'verified',1)`);
+ };
+ ownerEntry('k603','film:tmdb:603','Жара владельца');
+ ownerEntry('ka','film:tmdb:604','Название А');
+ ownerEntry('kb','film:tmdb:604','Название Б');
+ for(const segment of ['tmdb_603','heat1995','film:tmdb:603','film%3Atmdb%3A603']){
+  const r=await verdict(file,segment); // no injected displayTitles: the real shared read answers
+  assert.equal(r.verdict,'found',segment);
+  assert.deepEqual([r.display.state,r.display.title?.value,r.display.title?.tier],['resolved','Жара владельца','owner'],segment+' (real display read)');
+ }
+ for(const segment of ['tmdb_604','film%3Atmdb%3A604']){
+  const r=await verdict(file,segment);
+  assert.equal(r.verdict,'found',segment);
+  assert.equal(r.display.state,'title_conflict',segment+' (real display read)');
+  assert.deepEqual(r.display.conflict.candidates.map(c=>c.value).sort(),['Название А','Название Б'],segment);
+  assert.equal(r.display.title,null,segment+': a real owner conflict elects no title and falls back to nothing');
+ }
+}
+
+// ---- old order vs new verdict parity (ADR 0243 decision 5): the LIVE document status of the
+//      member-first `filmDocumentStatus` in src/worker.js, captured through the real Worker bundle
+//      (the AIR-531 fixture shape of tests/catalog-film.mjs) on the same database the new verdict
+//      reads. Each row pins actual old HTML status, new verdict and new HTML status; the rows whose
+//      statuses diverge are collected and asserted as one named set, so a divergence can neither be
+//      silently classified as parity nor appear unlisted. Bases: docs/evidence/air-879 table. ----
+{
+ const G='22222222-2222-4222-8222-222222222222';
+ const mem=new Map();
+ const memBucket={async get(key){return mem.has(key)?{etag:'e',json:async()=>structuredClone(mem.get(key))}:null;},async put(key,value){mem.set(key,JSON.parse(value));return {etag:'e'};},async list(){return {objects:[],truncated:false};}};
+ const file=database();
+ sqlite(file,"UPDATE published_epg_authority SET mode='d1' WHERE id=1;UPDATE discovery_authority SET mode='d1',cutover='open' WHERE id=1");
+ // Canonical side (the new verdict reads these tables).
+ film(file,'film:tmdb:603',[['tmdb','603'],['letterboxd','heat-1995']]);
+ film(file,'film:tmdb:556',[['tmdb','556']]);
+ film(file,'film:tmdb:777',[['tmdb','777']]);
+ film(file,'film:tmdb:888',[['tmdb','888']]);
+ film(file,'film:tmdb:7',[['tmdb','7']]);
+ film(file,'film:tmdb:8',[['tmdb','8'],['letterboxd','l8']]);retire(file,'film:tmdb:8','8','808','l8');
+ film(file,'film:tmdb:11',[['tmdb','11']]);film(file,'film:tmdb:11b',[['tmdb','11',0]]);
+ film(file,'film:tmdb:301',[['letterboxd','directlid']]);
+ film(file,'film:tmdbtv:88',[['tmdb_tv','88']]);
+ // Document side (the live route reads these): Discovery admissions, one payload disagreeing with its row.
+ const admitRow=(filmId,tmdb,state,payloadIdentity)=>{
+  const payload={id:filmId,tmdbId:String(tmdb),canonicalIdentity:payloadIdentity||'tmdb:'+tmdb,title:'Film '+filmId,original:'Original '+filmId,year:2020,genres:[],directors:[],actors:[],shows:[]};
+  sqlite(file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES (${q(filmId)},${q(tmdb)},'movie',${q('tmdb:'+tmdb)},1,${q(state)},${q(JSON.stringify(payload))})`);
+ };
+ admitRow('tmdb_7',7,'current');
+ admitRow('tmdb_8',8,'superseded');
+ admitRow('tmdb_11',11,'current','tmdb:999');
+ const member=id=>({id,title:'T '+id,original:'T '+id,year:2001,runtime:100,genres:[],directors:[],actors:[],shows:[]});
+ const linked=(id,t,trusted=true)=>({...member(id),tmdbId:t,tmdbLink:{status:trusted?'resolved':'pending',link:{type:'movie',id:t}}});
+ const now=Date.now();
+ const worldDb=d1Standin(file);
+ const published=await PublishedEpgModule.publishGeneration({DB:worldDb,BUCKET:memBucket},{programmeRunId:G,phase:'published',expectedProgrammeRunId:null,programme:{runId:G,updatedAt:new Date(now).toISOString(),watchlistCount:1,films:[member('heat-1995'),member('tmdb_555'),linked('alias-777','777'),linked('twin-a','888'),linked('twin-b','888'),linked('weak-889','889',false)]},watchlist:{updatedAt:new Date(now).toISOString(),films:[member('only-watchlist'),member('tmdb_556')]}},{now});
+ assert.equal(published.pointed,true,'the parity fixture is a real D1-published generation');
+ const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{'/':{type:'text/html',body:'<!doctype html><title>shell</title>'}},INITIAL_PERSONAL_RATINGS:{},
+  fetch:async()=>new Response('unexpected',{status:599})});
+ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);
+ vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);
+ vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',"const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n"),world);
+ vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
+ vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
+ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
+ for(const f of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),world);
+ world.DiscoveryAuthority=Authority;
+ const oldDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),envW,{waitUntil(){}});return r.status;};
+ // A second database whose Film/Person marker was never opened (the closed-port catalog fault of AIR-531).
+ const closedFile=path.join(root,'closed.sqlite');
+ sqlite(closedFile,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(closedFile,"UPDATE published_epg_authority SET mode='d1' WHERE id=1;UPDATE discovery_authority SET mode='d1',cutover='open' WHERE id=1");
+ const closedDb=d1Standin(closedFile),closedMem=new Map();
+ const closedBucket={async get(key){return closedMem.has(key)?{etag:'e',json:async()=>structuredClone(closedMem.get(key))}:null;},async put(key,value){closedMem.set(key,JSON.parse(value));return {etag:'e'};},async list(){return {objects:[],truncated:false};}};
+ const closedPublished=await PublishedEpgModule.publishGeneration({DB:closedDb,BUCKET:closedBucket},{programmeRunId:G,phase:'published',expectedProgrammeRunId:null,programme:{runId:G,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[member('heat-1995')]},watchlist:{updatedAt:new Date(now).toISOString(),films:[]}},{now});
+ assert.equal(closedPublished.pointed,true);
+ const rows=[];
+ const check=async(name,oldId,segment,oldEnv,newFile)=>{
+  const oldStatus=await oldDoc(oldId,oldEnv);
+  const r=await verdict(newFile,segment);
+  rows.push({name,oldStatus,verdict:r.verdict,html:r.htmlStatus});
+  return r;
+ };
+ await check('member-lid','heat-1995','heat-1995',undefined,file);
+ await check('member-watchlist-tmdb','tmdb_556','tmdb_556',undefined,file);
+ await check('member-no-canonical','tmdb_555','tmdb_555',undefined,file);
+ await check('single-owner','tmdb_777','tmdb_777',undefined,file);
+ await check('multiple-owners','tmdb_888','tmdb_888',undefined,file);
+ await check('weak-link','tmdb_889','tmdb_889',undefined,file);
+ await check('catalog-found','tmdb_7','tmdb_7',undefined,file);
+ await check('catalog-retired','tmdb_8','tmdb_8',undefined,file);
+ await check('catalog-conflict','tmdb_11','tmdb_11',undefined,file);
+ await check('catalog-absent','tmdb_999','tmdb_999',undefined,file);
+ await check('nonmember-lid','directlid','directlid',undefined,file);
+ await check('malformed-tmdb','tmdb_0','tmdb_0',undefined,file);
+ await check('canonical-film-spelling','film%3Atmdb%3A603','film%3Atmdb%3A603',undefined,file);
+ await check('canonical-tv-spelling','tmdb_tv:88','tmdb_tv:88',undefined,file);
+ const closedEnv={DB:closedDb,BUCKET:closedBucket};
+ await check('closed-catalog','tmdb_889','tmdb_889',closedEnv,closedFile);
+ await check('closed-nonmember-lid','blablabla','blablabla',closedEnv,closedFile);
+ const downEnv={DB:{prepare(){throw new Error('d1 down');}},BUCKET:memBucket};
+ assert.equal(await oldDoc('blablabla',downEnv),200,'an unreadable generation is unknown, never absence (old order)');
+ const down=await filmDetailVerdict(downEnv,'blablabla');
+ assert.deepEqual([down.verdict,down.htmlStatus,down.apiStatus],['unavailable',200,503],'an unreadable authority is the typed unavailable (new verdict)');
+ rows.push({name:'generation-down',oldStatus:200,verdict:down.verdict,html:down.htmlStatus});
+ assert.deepEqual(rows,[
+  {name:'member-lid',oldStatus:200,verdict:'found',html:200},
+  {name:'member-watchlist-tmdb',oldStatus:200,verdict:'found',html:200},
+  {name:'member-no-canonical',oldStatus:200,verdict:'absent',html:404},
+  {name:'single-owner',oldStatus:200,verdict:'found',html:200},
+  {name:'multiple-owners',oldStatus:409,verdict:'found',html:200},
+  {name:'weak-link',oldStatus:404,verdict:'absent',html:404},
+  {name:'catalog-found',oldStatus:200,verdict:'found',html:200},
+  {name:'catalog-retired',oldStatus:410,verdict:'retired',html:410},
+  {name:'catalog-conflict',oldStatus:409,verdict:'conflict',html:409},
+  {name:'catalog-absent',oldStatus:404,verdict:'absent',html:404},
+  {name:'nonmember-lid',oldStatus:404,verdict:'found',html:200},
+  {name:'malformed-tmdb',oldStatus:404,verdict:'invalid',html:404},
+  {name:'canonical-film-spelling',oldStatus:404,verdict:'found',html:200},
+  {name:'canonical-tv-spelling',oldStatus:404,verdict:'found',html:200},
+  {name:'closed-catalog',oldStatus:200,verdict:'unavailable',html:200},
+  {name:'closed-nonmember-lid',oldStatus:404,verdict:'unavailable',html:200},
+  {name:'generation-down',oldStatus:200,verdict:'unavailable',html:200},
+ ],'the old-order/new-verdict parity table, captured from the live document route and the new verdict on one database');
+ // The divergence set is exactly these rows (evidence table gives each its ADR basis); statuses that
+ // agree are parity even where the deciding mechanism differs, and are pinned as such above.
+ assert.deepEqual(rows.filter(r=>r.oldStatus!==r.html).map(r=>r.name),
+  ['member-no-canonical','multiple-owners','nonmember-lid','canonical-film-spelling','canonical-tv-spelling','closed-nonmember-lid'],
+  'every old/new divergence is one of the listed, ADR-grounded rows');
 }
 
 // ---- inert delivery: nothing imports it, nothing bundles it, no route registers it ----------------------------------
