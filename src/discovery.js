@@ -919,14 +919,23 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // AIR-374 P3c: the time the canonical Film admission may use inside this chunk: the persist limit minus the cost of three writes (one admission unit is several round trips), so a unit never starts when it could not finish before the checkpoint reserve.
  const canonicalLimit=()=>persistLimit()-writeEstimate(3);
  const lost=(e,failedAt)=>{if(e?.name==='LeaseLostError')e.timings??={...timings,sinceStartMs:Date.now()-t0,failedAt};return e;};
- // AIR-881: statements the Workflow meter counted inside each named phase of this chunk (reads and batched statements), read from the metered env when there is one. Counts only; a missing meter records nothing.
- const phaseStatements={};
- const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?meter.statements:null;}catch{return null;}};
- const inPhase=async (name,fn)=>{
+ // AIR-881: what the Workflow's D1 meter counted inside each named phase and each preflight operation of this chunk: prepared statements, standalone executed requests and batch calls, as separate numbers (a batch is one
+ // D1 query, however many statements it holds). Read from the metered env when there is one; a missing meter records nothing. `op` names one preflight operation (select, catalog, hydrate); `size` is its bounded input, when known.
+ const phaseUsage={},opUsage={};
+ const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?{prepares:meter.statements,requests:Number.isFinite(meter.requests)?meter.requests:0,batches:Number.isFinite(meter.batches)?meter.batches:0}:null;}catch{return null;}};
+ const addUsage=(into,name,before,after)=>{const row=into[name]||(into[name]={prepares:0,requests:0,batches:0});row.prepares+=Math.max(0,after.prepares-before.prepares);row.requests+=Math.max(0,after.requests-before.requests);row.batches+=Math.max(0,after.batches-before.batches);};
+ const inPhase=async (name,fn,op=null,size=null)=>{
   const before=meterNow();
   try{return await fn();}
-  catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;if(e&&typeof e==='object'&&!e.phaseStatements)e.phaseStatements=phaseStatements;throw e;}
-  finally{const after=meterNow();if(before!==null&&after!==null)phaseStatements[name]=(phaseStatements[name]||0)+Math.max(0,after-before);}
+  catch(e){
+   if(e&&typeof e==='object'){
+    if(!e.failedAt)e.failedAt=name;
+    if(op&&!e.failedOp){e.failedOp=op;e.failedOpSize=Number.isInteger(size)&&size>=0?size:null;}
+    if(!e.phaseUsage){e.phaseUsage=phaseUsage;e.opUsage=opUsage;}
+   }
+   throw e;
+  }
+  finally{const after=meterNow();if(before&&after){addUsage(phaseUsage,name,before,after);if(op)addUsage(opUsage,op,before,after);}}
  };
  const heartbeat=async()=>{
   if(!lease||lease.expiresAt-Date.now()>DISCOVERY_LEASE_RENEW_MARGIN_MS)return;
@@ -1019,13 +1028,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const lapNow=nextReplayLapAt&&nextReplayLapAt!==replayLapAt?nextReplayLapAt:null;
  const replayStats=source.programmeRunId?{programmeRunId:source.programmeRunId,epgCompletedAt:completion?.at||null,epgCompletionRecovered:completion?!!completion.recovered:null,clock:completion?'sync_completion_receipt':null,lastHopId:hopId,firstReplayChunkAt:priorStats?.firstReplayChunkAt||(replayRun.skipped?null:startedAt),firstAssignedAt,firstAssignedSinceCompletedMs:firstAssignedAt?(priorStats?.firstAssignedSinceCompletedMs??sinceCompleted(firstAssignedAt)):null,chunks:(priorStats?.chunks||0)+(replayRun.skipped||sameHop?0:1),coverage,coverageMilestones:milestones,lapCompletedAt:lapNow||priorStats?.lapCompletedAt||null,lapCompletedSinceCompletedMs:lapNow?sinceCompleted(lapNow):priorStats?.lapCompletedSinceCompletedMs??null}:null;
  const walkStarted=Date.now();
- const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}));
+ const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}),'select',Math.max(limit,DiscoveryAuthority.SELECT_PAGE));
  timings.walkMs=Date.now()-walkStarted;timings.pages=selected.queries;timings.concurrency=1;
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
- const films=(await inPhase('preflight',()=>loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS})))||{};
- const hydrate=keys=>inPhase('preflight',()=>hydrateCatalogFilms(env,films,keys,lease));
+ const films=(await inPhase('preflight',()=>loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}),'catalog'))||{};   // 'catalog' is the whole-catalog read: unscoped, one statement, no input size
+ const hydrate=keys=>inPhase('preflight',()=>hydrateCatalogFilms(env,films,keys,lease),'hydrate',new Set((keys||[]).map(String)).size);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
  // AIR-746: the cheap pass reads a Film in full only to touch it: a verified decision, stored or just confirmed by an alias, on a hot candidate. The candidates the chunk will score are matched against
@@ -1687,6 +1696,7 @@ function diagnosticTime(value){return typeof value==='string'&&value.length<=40&
 function diagnosticCount(value){return typeof value==='number'&&Number.isFinite(value)?value:null;}
 // Allowlisted Discovery codes first (typed `error.code` / `Error(code)` message). Never copy cause text.
 const TYPED_DISCOVERY_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
+const DIAGNOSTIC_OPS=new Set(['select','catalog','hydrate']);   // AIR-881: the three operations the `preflight` phase runs
 const DIAGNOSTIC_FAILED_AT=new Set(['preflight','cheap_decision','cheap_admission','replay_assignment','availability_binding','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
 const DIAGNOSTIC_FAILURE_KIND=new Set(['unique_constraint','input_invariant','fence','other']);
 function diagnosticErrorCode(error){

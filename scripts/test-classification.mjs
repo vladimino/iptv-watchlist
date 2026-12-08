@@ -1025,6 +1025,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-523 batched replay of a new generation's assigned rows. Round-trip and statement counts are asserted, wall time is not."
  },
+ "discovery-metered-preflight-failure.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.2. Metered paged-path chunk failing in preflight after a replay that wrote slots: exact per-phase and per-operation prepares, requests and batches, fixed-vocabulary log, no raw text. Counts only."
+ },
+ "discovery-active-replay-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.3. Replay, binder and selection cost on the deployed shape (full chain, AVAILABILITY_SOURCE_REFS=on, binding module), high fanout and already committed slots. Executed requests, batch calls and batched statements are kept apart; invariants and progress only, no throughput or wall clock."
+ },
  "discovery-replay-statement-cost.mjs": {
   "suite": "core",
   "note": "AIR-881 diagnostic. Metered D1 statements (reads plus batched statements) of one replay page on a new generation; counts only, no wall-clock threshold."

@@ -1,5 +1,6 @@
-// AIR-881 diagnostic (b): D1 statement cost of the replay on the first chunk of a NEW generation, offline. Counts only (queries + batched statements, which is what the
-// Workflow `meterD1` counts), never milliseconds. Nothing here calls Cloudflare, TMDB or production D1.
+// AIR-881 diagnostic (b), LEGACY BASELINE: prepared statements (executed reads + statements inside batches, the quantity the Workflow `meterD1` calls `statements`) of ONE replay page on a new generation, offline.
+// Migrations 0001-0011 only, no source-ref setting or binding, replay alone: this is NOT the deployed AIR-848 active replay+binder and is not a production cost attribution (see tests/discovery-active-replay-cost.mjs).
+// A prepare count is not a D1 request count: Cloudflare counts a `batch()` as one query. Counts only, never milliseconds. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -74,10 +75,11 @@ async function measure(page){
 
 const run=await measure(Authority.REPLAY_PAGE);
 const perRow=run.statements/run.written;
-// 14 Dec production read (AIR-881, 08.12.2026): 17 990 verified slots, 9 203 verified observations, 582 assigned on the new generation.
+// 8 Dec 2026 production read (AIR-881): 17 990 verified slots, 9 203 verified observations, 582 assigned on the new generation.
 const PROD_SLOTS=17990;
-const projected={statementsForLap:Math.round(PROD_SLOTS*perRow),chunksAt512:Math.ceil(PROD_SLOTS*perRow/512),chunksAt1000:Math.ceil(PROD_SLOTS*perRow/1000)};
-console.log(JSON.stringify({replayPage:Authority.REPLAY_PAGE,slotBatch:Authority.STATEMENT_CAP-2,fixture:run,statementsPerWrittenRow:Number(perRow.toFixed(3)),projectedForProductionBacklog:projected}));
+// HYPOTHETICAL arithmetic on prepares, not provider limits: 512 and 1 000 are illustrative divisors, and a D1 batch counts as one query whatever it holds.
+const projected={prepareEstimateForLap:Math.round(PROD_SLOTS*perRow),illustrativeChunksAt512Prepares:Math.ceil(PROD_SLOTS*perRow/512),illustrativeChunksAt1000Prepares:Math.ceil(PROD_SLOTS*perRow/1000)};
+console.log(JSON.stringify({replayPage:Authority.REPLAY_PAGE,slotBatch:Authority.STATEMENT_CAP-2,fixture:run,preparesPerWrittenRow:Number(perRow.toFixed(3)),hypotheticalProjection:projected}));
 // One replay page alone costs a bounded number of statements; the cost of a chunk is pages-in-slice x this, and the replay slice is limited by TIME only.
 assert.ok(run.perPage>0&&run.written===run.total,'every eligible slot is restored');
 console.log('discovery-replay-statement-cost ok');

@@ -446,14 +446,31 @@ async function cleanDiscoveryReportFaults(env,first,done){
  }catch{}
  return null;
 }
-// Counts the statements prepared through env.DB. Statements and batches are passed through untouched, because a
-// native D1 batch only accepts native prepared statements.
+// AIR-881. Three different quantities, never one number: `statements` counts `prepare` calls (a statement prepared, executed or not, alone or inside a batch); `requests` counts standalone executions
+// (`first`, `all`, `run`, `raw` and `exec`); `batches` counts `batch` calls. Cloudflare counts a `batch()` as ONE query against the per-invocation D1 query limit, so queries = requests + batches, and the
+// number of statements inside a batch is not a request count. Statements and batches are passed through as the native objects, because a native D1 batch only accepts native prepared statements: the
+// execution methods are redefined ON the native statement (and on what `bind` returns), never wrapped in a proxy. A statement that cannot be instrumented is counted in `uncounted`, and `requests` is then
+// reported as unknown.
+function countExecutions(statement,meter){
+ if(!statement||typeof statement!=='object')return statement;
+ let patched=true;
+ try{
+  for(const name of ['first','all','run','raw']){
+   const original=statement[name];
+   if(typeof original==='function')Object.defineProperty(statement,name,{configurable:true,writable:true,value:(...args)=>{meter.requests=(meter.requests||0)+1;return original.apply(statement,args);}});
+  }
+  const bind=statement.bind;
+  if(typeof bind==='function')Object.defineProperty(statement,'bind',{configurable:true,writable:true,value:(...args)=>countExecutions(bind.apply(statement,args),meter)});
+ }catch{patched=false;}
+ if(!patched)meter.uncounted=(meter.uncounted||0)+1;
+ return statement;
+}
 function meterD1(db,meter){
  if(!db||typeof db.prepare!=='function')return db;
  return new Proxy(db,{get(target,prop){
-  if(prop==='prepare')return sql=>{meter.statements++;return target.prepare(sql);};
+  if(prop==='prepare')return sql=>{meter.statements++;return countExecutions(target.prepare(sql),meter);};
   if(prop==='batch')return statements=>{meter.batches++;return target.batch(statements);};
-  if(prop==='exec')return (...args)=>{meter.statements++;return target.exec(...args);};
+  if(prop==='exec')return (...args)=>{meter.statements++;meter.requests=(meter.requests||0)+1;return target.exec(...args);};   // `exec` stays in `statements` (the 6 000 rollover meter) and is also one executed request
   if(prop==='withSession')return (...args)=>meterD1(target.withSession(...args),meter);
   const value=Reflect.get(target,prop,target);
   return typeof value==='function'?value.bind(target):value;
@@ -468,7 +485,7 @@ function meteredEnv(env,meter){
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
 const WORKFLOW_FAILURE_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
 const WORKFLOW_FAILURE_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','TimeoutError','AbortError','BudgetExhaustedError','D1Error','DOMException']);
-const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
+const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
 function workflowFailureClass(error){
  let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
  if(WORKFLOW_FAILURE_CODES.has(text))return 'code';
@@ -481,7 +498,7 @@ function workflowFailureCode(error){let code='';try{code=error&&typeof error==='
 // when the failure is positively recognised as transient infrastructure: the `discovery_unavailable` code, or a transient
 // class of the error or of its cause. Hard authority and fence codes, an unclassified or empty error and a non-error are
 // never recovered here; they end the instance as before and the hourly reconcile decides.
-const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','subrequest_limit','statement_limit','overloaded','d1_reset']);
+const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','api_request_limit','bind_limit','sql_size_limit','result_size_limit','subrequest_limit','statement_limit','overloaded','d1_reset']);
 const WORKFLOW_HARD_CODES=new Set(['discovery_fence','discovery_incomplete','discovery_not_authoritative','discovery_conflict','discovery_lease','discovery_bounded']);
 function workflowStepRecoverable(error,hint){
  const probe=value=>{
@@ -504,14 +521,24 @@ function logWorkflowFailure(step,error,meter,total){
  // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
  // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
  // of its own, so the cause's phase is read when the top error has none.
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,phaseStatements:workflowFailurePhaseStatements(error),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
 }
-// AIR-881: per-phase statement counts of the chunk (fixed phase names only, finite non-negative integers), so a limit failure shows which phase spent the budget.
-function workflowFailurePhaseStatements(error){
+// AIR-881: executed standalone requests and D1 queries (requests + batch calls) of the step, null while any statement could not be instrumented.
+function meterRequests(meter){return meter&&!meter.uncounted&&Number.isInteger(meter.requests||0)?(meter.requests||0):null;}
+function meterD1Queries(meter){const requests=meterRequests(meter);return requests===null||!Number.isInteger(meter.batches)?null:requests+meter.batches;}
+// The preflight operation that was running (fixed vocabulary), its bounded input size, and the per-phase / per-operation usage maps: fixed names, non-negative integers, no text of the error.
+function workflowFailureOp(error){try{const value=error?.failedOp||error?.cause?.failedOp;return typeof DIAGNOSTIC_OPS!=='undefined'&&DIAGNOSTIC_OPS.has(value)?value:'';}catch{return '';}}
+function workflowFailureOpSize(error){try{const value=error?.failedOpSize??error?.cause?.failedOpSize;return Number.isInteger(value)&&value>=0?value:null;}catch{return null;}}
+function workflowFailureUsage(error,field,vocabulary){
  const out={};
  try{
-  const source=error?.phaseStatements||error?.cause?.phaseStatements;
-  if(source&&typeof source==='object')for(const name of Object.keys(source))if(typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(name)){const value=source[name];if(Number.isInteger(value)&&value>=0)out[name]=value;}
+  const source=error?.[field]||error?.cause?.[field];
+  if(source&&typeof source==='object'&&typeof vocabulary!=='undefined')for(const name of Object.keys(source)){
+   if(!vocabulary.has(name))continue;
+   const row=source[name],clean={};
+   for(const key of ['prepares','requests','batches'])if(Number.isInteger(row?.[key])&&row[key]>=0)clean[key]=row[key];
+   out[name]=clean;
+  }
  }catch{}
  return out;
 }
@@ -732,7 +759,7 @@ function workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,
  const recovery=counted&&outcome.continuation?{...counted,checkpoint:checkpointIdentity(outcome.continuation)}:counted;
  return {phase:recovery?.quarantined?'stopped':'running',reason:recovery?.quarantined?'recovery_exhausted':null,programmeRunId:pinned,series,chunksThisInstance:chunks,lastProgress:outcome.summary||null,waitingUntil:recovery?.dueAt||null,recovery,
   lastUsefulProgressAt:outcome.usefulProgress?at:(sameRun&&record.lastUsefulProgressAt)||null,usefulProgressTrackedSince:(sameRun&&record.usefulProgressTrackedSince)||at,
-  invocation:{statements:meter.statements,batches:meter.batches},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
+  invocation:{statements:meter.statements,batches:meter.batches,requests:meterRequests(meter)},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
 }
 // AIR-687: pure. Real queue movement read from the actual chunk summary shape (see `chunkUsefulProgress` callers): a checked candidate (the count includes the cheap pass), a touched Film, an added Film,
 // an assigned or replayed slot, or a revalidated decision. An error chunk, a collision retry and a checkpoint-only chunk with none of these are not useful progress.
@@ -1462,7 +1489,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  // `meter` counts this invocation. A replay after a sleep starts a new invocation and a new meter, so each step also
  // returns what it spent and `tally.total` re-adds those cached outputs: it is the count of the whole instance.
  // Outputs written before this change carry no count and add nothing.
- const meter={statements:0,batches:0};
+ const meter={statements:0,batches:0,requests:0,uncounted:0};
  const tally={total:0};
  const failure={recoverable:false};
  const env=meteredEnv(rawEnv,meter);
