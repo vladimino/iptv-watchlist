@@ -21,7 +21,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter,renderSql} from './d1-backfill.mjs';
+import {createD1Adapter,renderSql} from './d1-adapter.mjs';
 import {createS3Store,InstallError,readInstallCredentials} from './r2-s3-store.mjs';
 import {readCredentials} from './r2-snapshot-export.mjs';
 import {isolatedGitEnv} from './git-env.mjs';

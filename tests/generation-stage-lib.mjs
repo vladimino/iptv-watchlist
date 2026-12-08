@@ -7,12 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {StageStop} from '../src/generation-stage.js';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import {spawnSync} from 'node:child_process';
-import {openSqlite as openSqliteProcess} from '../scripts/offline-import.mjs';
-import {renderSql} from '../scripts/d1-backfill.mjs';
+import {openSqlite as openSqliteProcess} from '../scripts/sqlite-adapter.mjs';
+import {renderSql} from '../scripts/d1-adapter.mjs';
 import {sqliteSync,sqliteRunner} from './sqlite-session.mjs';
-// AIR-408: the offline-import adapter keeps one sqlite3 process per database instead of starting one per statement.
+// AIR-408: the sqlite adapter keeps one sqlite3 process per database instead of starting one per statement.
 export const openSqlite=file=>openSqliteProcess(file,{runner:sqliteRunner});
 
 // Memory (CI incident 2026-11-25): `openSqlite().transaction()` keeps every statement of the transaction as text and then joins it into one script (and prefixes it again), so the

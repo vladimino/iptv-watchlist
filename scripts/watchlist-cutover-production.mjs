@@ -25,7 +25,7 @@
 //
 // Not here: the Ratings close, the Letterboxd mode switch, the root mirror reconciliation, the binding and the cron.
 import {pathToFileURL} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {createS3Store,InstallError,readInstallCredentials} from './r2-s3-store.mjs';
 import {readCredentials} from './r2-snapshot-export.mjs';

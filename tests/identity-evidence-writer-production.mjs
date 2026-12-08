@@ -310,7 +310,7 @@ const noWrite=(out,file,before)=>{assert.notEqual(out.exit,0);assert.equal(out.r
  assert.equal(batches(out.calls).length,0);assert.equal(out.calls.some(c=>c.url.endsWith('/time_travel/bookmark')),false);
  assert.equal(JSON.stringify(out).includes('SECRET-TOKEN-VALUE'),false);
  assert.deepEqual(out.result.files.map(f=>f.file),[...Op.PINNED_FILES],'the digest covers the actual transport');
- for(const f of ['scripts/d1-backfill.mjs','scripts/published-epg-production.mjs','src/film-person-authority.js','src/identity-evidence-writer.js'])assert.ok(Op.PINNED_FILES.includes(f),f);
+ for(const f of ['scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','src/film-person-authority.js','src/identity-evidence-writer.js'])assert.ok(Op.PINNED_FILES.includes(f),f);
 }
 {
  // a successful activation: ONE atomic batch with ONE statement (the change row), bookmarks before and after, a coherent readback, and the bounds of the call
