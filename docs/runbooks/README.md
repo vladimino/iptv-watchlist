@@ -23,6 +23,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Predictions cutover closure and catch-up (ADR 0245 P18 mechanism; **not executable until P11**, no production step authorized)](prediction-cutover-closure.md)
 - [Prediction auxiliary state in D1: checkpoint and outbox recovery and the AIR-554 handoff (D1 authority since 24 Nov 2026; the cutover procedure is **historical and non-executable** since the AIR-591 retirement)](prediction-aux-state-cutover.md)
 - [Ratings projection fact-key index, migration 0055: prerequisites, window, readback and forward-only rollback (applied 28 Nov 2026)](ratings-view-fact-key-index-0055-apply.md)
+- [Personal consumer exits: read-only operator report for the legacy generation pins (ADR 0246 node I6b, dormant; no production operation authorized)](personal-consumer-exits.md)
 - [Events history import: pinned tool, complete passes, conditional reads, owner decisions, parity and the switch stop conditions (AIR-793, ADR 0240 decision 8; prepared, not executed, needs its own owner L3 plan, AIR-794)](events-history-import.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244)](receipt-effect-measurement-apply.md)
 - [Producer progress baseline and identity ledger, migration 0067: preflight, apply order, readback, rollback compatibility and decision 9 telemetry, natural-event read plan and the AIR-873 apply delivery (applied 7 Dec 2026; ADR 0238)](producer-progress-ledger-migration.md)
