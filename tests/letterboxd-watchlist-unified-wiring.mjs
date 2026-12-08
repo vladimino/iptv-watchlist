@@ -34,7 +34,7 @@ vm.runInContext(bundle.replace(/export \{[^}]+ \};/g, '').replace('export defaul
 const Facts = world.__Facts, Identity = world.__Identity;
 assert.equal(typeof Identity.resolve, 'function', 'the live shared check is in the bundle');
 assert.equal(vm.runInContext('typeof WatchlistAdmissionUnified?.admitWatchlistItem', world), 'function', 'the watchlist adapter is bundled');
-assert.equal(vm.runInContext('typeof LetterboxdDiaryAdmission', world), 'undefined', 'the diary adapter is not bundled by this wiring (separate source, separate delivery)');
+assert.equal(vm.runInContext('typeof LetterboxdDiaryAdmission', world), 'object', 'the diary adapter is bundled alongside (merged #1367): both source branches are preserved, reachability stays route-scoped');
 
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-watchlist-wiring-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
@@ -288,7 +288,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   filmOverride = null;
 }
 
-// ===== 9. the Diary route is unchanged by this wiring (old writer, no S2 tmdb-key reservation) =====
+// ===== 9. the Diary route is served by its own branch (#1367, preserved by this merge), not the Watchlist branch =====
 {
   resetNet();
   const f = fresh();
@@ -297,8 +297,9 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   const out = await Identity.resolve(f.env, [{lid: 'W9jj', slug: 'fixture-w9jj-2009'}], opts(NOW, {route: 'ratings_diary'}));
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
   const claims = claimRows(f).map(r => [r.scheme, r.value, r.trusted]);
-  assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900209' && t === 1), 'old writer committed the TMDB claim: ' + JSON.stringify(claims));
-  assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation on the diary route — the old writer ran');
+  assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900209' && t === 1), 'the diary branch committed the TMDB claim: ' + JSON.stringify(claims));
+  assert.ok(claims.some(([s, v, t]) => s === 'letterboxd' && v === 'W9jj' && t === 1), 'and the trusted Letterboxd claim at admission (the Diary unified writer, preserved through this merge)');
+  assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'").length, 1, 'the Diary route used its own S2 admission (one tmdb-key receipt), not the Watchlist branch');
 }
 
 // ===== 10. the Sync admission step carries the real ledger occurrence into the check item =====
