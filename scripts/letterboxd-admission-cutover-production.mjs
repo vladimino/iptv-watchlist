@@ -18,7 +18,7 @@ import {createHash,webcrypto} from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {pathToFileURL} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {strictBinding} from './catalog-enrichment-activation-production.mjs';
 import {createS3Store} from './r2-s3-store.mjs';
@@ -64,7 +64,7 @@ const UNRESOLVED="('pending','failed','unknown')";
 const MOVED_LIKE="letterboxd/imports/%";
 
 // The bytes that run: this operator and every first-party module it executes. A transitive import of these files that is not listed (the Node runtime, `node:` built-ins) is pinned only by the exact clean commit.
-const PINNED_FILES=['scripts/letterboxd-admission-cutover-production.mjs','scripts/letterboxd-admission-freeze-audit.mjs','scripts/catalog-enrichment-activation-production.mjs','scripts/d1-backfill.mjs','scripts/published-epg-production.mjs','scripts/r2-s3-store.mjs','scripts/r2-snapshot-export.mjs','scripts/bundle-scope.mjs',
+const PINNED_FILES=['scripts/letterboxd-admission-cutover-production.mjs','scripts/letterboxd-admission-freeze-audit.mjs','scripts/catalog-enrichment-activation-production.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/r2-s3-store.mjs','scripts/r2-snapshot-export.mjs','scripts/bundle-scope.mjs',
  'src/letterboxd-admission-documents-import.js','src/letterboxd-admission-documents.js','src/letterboxd-admission-authority.js','src/ratings-d1.js','src/film-admission.js','src/catalog-enrichment-activation.js','src/domain/letterboxd-lid-only-proof.js'];
 export function bytesDigest(){
  const list=PINNED_FILES.map(file=>[file,createHash('sha256').update(fs.readFileSync(new URL('../'+file,import.meta.url))).digest('hex')]);

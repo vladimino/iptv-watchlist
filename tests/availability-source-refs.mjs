@@ -1,4 +1,4 @@
-// AIR-846 (ADR 0248 decisions 2, 9 and 12; E1a): the STAGED migration (unnumbered, outside the active chain) and the inert typed source references of published show rows.
+// AIR-846 (ADR 0248 decisions 2, 9 and 12; E1a): the typed source references of published show rows, now carried by the numbered migration 0069 (provisional E2 package, AIR-850) and applied here on the v68 predecessor slice.
 // Offline scratch sqlite only. Nothing here calls Cloudflare, TMDB or production D1.
 // Proves: the migration refuses what it must and, over a populated database, leaves every existing reference NULL; the four partial indexes are the ones the probes seek;
 // the publisher and Discovery write references ONLY when the setting is `on` AND the columns exist, and every other combination is byte for byte today's behaviour.
@@ -12,7 +12,7 @@ import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import vm from 'node:vm';
 
-const STAGED = fs.readFileSync('migrations/staged/availability-source-refs.sql', 'utf8');
+const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
@@ -23,17 +23,16 @@ const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies
 const INDEXES = ['published_epg_show_by_film', 'published_epg_show_reference_less', 'published_epg_show_unbound_lid', 'published_epg_show_unbound_tmdb'];
 const SHOW_COLUMNS = ['source_lid', 'source_tmdb', 'canonical_film_id'];
 
-// ---- A. The staged migration (unnumbered; applied here on top of the whole active chain) ----
-// Under the global D1 schema delivery gate (from migration 0068) the file is not a numbered migration: no number, no predecessor version, no schema_contract bump. The structural guards remain.
+// ---- A. The numbered migration 0069 (provisional package; applied here on the v68 predecessor slice) ----
+// The staged E1a file moved into migrations/0069_availability_source_refs.sql: predecessor guard (v68), the reviewed structural guard and DDL verbatim, downgrade-trigger re-assertion and the version bump to 69. Fixtures build to the predecessor explicitly so later migrations cannot break this fixed example.
 const activeChain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name));
-assert.equal(activeChain.some(name => /availability_source_refs/.test(name)), false, 'the staged file is outside the active chain');
-assert.equal(/^\d{4}_/.test('availability-source-refs.sql'), false, 'and carries no number');
-assert.ok(fs.existsSync('migrations/staged/availability-source-refs.sql'));
-assert.doesNotMatch(STAGED.replace(/^--.*$/gm, ''), /UPDATE schema_contract|version\s*=/i, 'no version bump and no predecessor version in the SQL');
-const base = migrated();
+assert.equal(activeChain.some(name => /availability_source_refs/.test(name)), true, 'the numbered file is in the active chain');
+assert.equal(fs.existsSync('migrations/staged/availability-source-refs.sql'), false, 'the staged copy moved into the numbered migration');
+assert.match(NUMBERED.replace(/^--.*$/gm, ''), /UPDATE schema_contract\s+SET version\s*=/i, 'the numbered file carries its version bump');
+const base = migrated(68);
 const baseVersion = version(base);
-const chain = withColumns => { const file = copyOf(base); if (withColumns) exec(file, STAGED); return file; };
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, STAGED).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+const chain = withColumns => { const file = copyOf(base); if (withColumns) exec(file, NUMBERED); return file; };
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, NUMBERED).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['missing show table', 'DROP TABLE published_epg_show;'],
@@ -53,8 +52,8 @@ const populated = copyOf(base);
 seed(populated);
 const showsBefore = sql(populated, 'SELECT * FROM published_epg_show ORDER BY programme_run_id, start_ms');
 const before = names(populated);
-exec(populated, STAGED);
-assert.equal(version(populated), baseVersion, 'the staged apply does not move the schema version');
+exec(populated, NUMBERED);
+assert.equal(version(populated), baseVersion + 1, 'the numbered apply bumps the predecessor version exactly once');
 assert.deepEqual(names(populated).filter(n => !before.includes(n)), INDEXES, 'only the four indexes are new objects');
 assert.deepEqual(before.filter(n => !names(populated).includes(n)), [], 'nothing removed');
 const showColumns = sql(populated, "SELECT name FROM pragma_table_info('published_epg_show')").map(r => r.name);
@@ -247,7 +246,7 @@ assert.equal(expectedLegacy.length, 14);
 {
   const {file} = await interrupted('before', undefined, 4);
   const before = stageState(file); assert.ok(before.chunks >= 2, 'real chunks were stored before the interruption'); assert.equal(before.refs, 0);
-  exec(file, STAGED);
+  exec(file, NUMBERED);
   const out = await resume(file, 'on');
   assert.equal(out.authoritative, true); assert.equal(sql(file, 'SELECT programme_run_id AS p FROM published_epg_authority')[0].p, 'run-r', 'the pointer moved to the resumed run');
   assert.deepEqual(sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id'), expectedLegacy, 'the same published shows as an uninterrupted legacy publication');
@@ -283,7 +282,7 @@ for (const off of [undefined, 'off']) {
 for (const schema of ['before', 'after']) for (const stop of [0]) {
   const {file} = await interrupted(schema, schema === 'after' ? 'on' : undefined, stop);
   assert.equal(stageState(file).chunks, 0, 'no chunk was stored'); assert.equal(Number(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage')[0].n), 1, 'the stage row exists');
-  if (schema === 'before') exec(file, STAGED);
+  if (schema === 'before') exec(file, NUMBERED);
   const out = await resume(file, 'on');
   assert.equal(out.authoritative, true);
   assert.ok(referenceless(finalRows(file)), schema + ': a pre-existing stage with zero chunks publishes reference-less');

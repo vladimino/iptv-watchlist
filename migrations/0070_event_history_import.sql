@@ -1,26 +1,15 @@
--- STAGED, UNNUMBERED, INERT (AIR-793): the Events history import manifest (ADR 0240 decision 8, H1; follow-up 5).
--- This file is NOT part of the active chain: every reader of `migrations/NNNN_*.sql` (the migration-window operator, `migrationHead()`, the fixtures that build the full chain, every apply path) reads only the top-level
--- directory and never `staged/`. It reserves NO number and writes no `schema_contract` version. Under the global D1 schema delivery gate (docs/process/agent-workflow.md) a new numbered migration cannot enter the chain
--- while earlier ones are unapplied, so it takes the next free number, an exact predecessor guard and the version raise only when the owner schedules the schema apply (AIR-794).
--- INERT. A deploy does not apply this file. Applying it is a separate owner GO (the schema apply of AIR-794). It writes no Event, no manifest row, no disposition and no schema_contract
--- row. Nothing reads or writes the new tables in the Worker: `src/event-history-import.js` is an offline import tool, no route, producer, Workflow or
--- reader calls it, and the legacy R2 / event_publication / merged-reader paths behave the same whether or not this file is applied.
--- Four tables, all STRICT, owned by the import tool (ADR 0240 decision 8: "a D1 table owned by the import tool; kept or retired at the freeze by an owner decision"):
---   event_import_pass         one row per listing PASS: a complete forward listing of the whole `events/items/` prefix. A truncated or failed listing is `abandoned`, never `complete`,
---                             so it can neither classify an object as absent nor count as a baseline. The cursor of an open pass makes it resumable across invocations.
---   event_import_manifest     one row per listed object: the listed version (etag, size), the body ACTUALLY read bound to the etag it was read under (read_etag, read_digest,
---                             read_size), what was applied to D1 (applied_etag, applied_digest, applied_gen, mapping_version) and one state. Never deleted. Absence is not a state: a key
---                             that a complete pass did not list is the row whose `last_pass` is below that pass (a range read, reported and never dropped), and a key that reappears
---                             is classified again.
---   event_import_exception    an object the tool refuses to map or to guess (an id above the legacy bound, an unmappable shape, a key that does not carry its body's time, several keys with
---                             different content for one id, a change it cannot classify as lawful, a body above the inline bound). One row per (key, version, code). Exceptions are never silent: an
---                             open one stops the switch.
---   event_import_disposition  an explicit owner decision for exactly one version of one key (`canonical` / `evidence` for a conflict group, `evidence_only` for an exception), with its approval
---                             source. Append-only. The tool never writes one by itself and has no default.
--- It reuses the write-only assertion sink `event_assert` of 0059 (codes `moved`, `witness`, `incomplete`): no second sink. It does not touch event_record, event_ref, event_source,
--- event_legacy_key (the import writes archive rows through the guards of 0059 unchanged), event_authority or any 0057 object.
--- It refuses a database without the Event tables, the authority marker and the publication index before it creates an object, and a partial presence of any new object fails closed. When numbered, the predecessor
--- guard (an exact `schema_contract.version`) is added in front and the version is raised after the last statement.
+-- Schema v70: the Events history import manifest (ADR 0240 decision 8, H1; the AIR-793 carrier, prepared as the numbered apply package by AIR-794).
+-- INERT. A deploy does not apply this file; applying it to production D1 is a separate owner-gated L3 operation (AIR-794) with its own preflight and readback (docs/runbooks/events-history-import.md), under the global D1 schema delivery gate. The number is the next free one at admission (0069, AIR-850, applied first); if the predecessor has moved when the number is admitted, the guard, bump and pins are recomputed and re-reviewed.
+-- What it adds, additive only: four empty STRICT tables owned by the offline import tool (`src/event-history-import.js`, never reached by the Worker) — `event_import_pass` (one resumable listing pass), `event_import_manifest` (one row per legacy object, bound to the etag/digest actually read and applied), `event_import_exception` (evidence-only refusals, never a body) and `event_import_disposition` (append-only owner decisions bound to one exact key version) — plus four indexes and eight guards that sit on the new tables only. No foreign key to a domain table, no trigger on a pre-existing table, no row of any pre-existing table is rewritten, and this file imports nothing and writes no Event, manifest row or disposition.
+-- It reuses the write-only assertion sink `event_assert` of 0059 (codes `moved`, `witness`, `incomplete`): no second sink. It does not touch event_record, event_ref, event_source, event_legacy_key, event_authority or any 0057 object, and the Events authority stays `r2` generation 0.
+-- It follows a complete version 69 and refuses anything else before it changes an object: the first statement inserts a row that CHECK (id = 1) the schema_contract CHECK forbids and so aborts the file. The version becomes 70 and never goes down.
+
+INSERT INTO schema_contract (id, version, note)
+SELECT 0, 0, 'refused'
+WHERE NOT (
+ (SELECT COUNT(*) FROM schema_contract) = 1
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 69)
+);
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
@@ -186,3 +175,16 @@ BEGIN
  SELECT RAISE(ABORT, 'event_import_disposition_no_delete');
 END;
 
+
+CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade
+BEFORE UPDATE OF version ON schema_contract
+FOR EACH ROW
+WHEN NEW.id = 1 AND NEW.version < OLD.version
+BEGIN
+ SELECT RAISE(ABORT, 'schema_contract_downgrade');
+END;
+
+UPDATE schema_contract
+SET version = 70,
+    note = 'Schema v70: the Events history import manifest (four empty tables, four indexes, eight guards; ADR 0240 decision 8, AIR-794). Additive only; the Events authority stays r2/0 and nothing in the Worker reads or writes the new tables. Follows a complete version 69.'
+WHERE id = 1 AND version = 69;

@@ -1,6 +1,6 @@
 // AIR-374 P2b: the fenced Person-state and localization-conflict writers (src/canonical-person-state.js), dormant. Fenced path refuses before `open`; request-id replay,
-// unknown outcome by readback, revision conflict, statement cap, fence loss; an owner or reviewed localization survives an automatic write and a refresh; the rows
-// equal the projector's (src/canonical-repository.js savePerson/saveFilm) on shared fixtures; identity, credits and other aliases are untouched; the module is
+// unknown outcome by readback, revision conflict, statement cap, fence loss; an owner or reviewed localization survives an automatic write and a refresh; the shared
+// fixtures pin the retired projector's outcomes directly (AIR-875: the projector repository is gone); identity, credits and other aliases are untouched; the module is
 // unimported and unbundled. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or Cloudflare access. CANON_PERSON_STATE_SOURCE points the file at a mutant
 // (tests/canonical-person-state-mutation.mjs).
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {createCanonicalRepository} from '../src/canonical-repository.js';
 import {mutateFilm,mutatePerson,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {planPersonState as planPersonCall,planLocalizationConflicts as planConflictCall,dispatch,readback,writerRoute,GAPS} from '../src/canonical-producers.js';
 
@@ -59,9 +58,6 @@ function seedPerson(file,stored,staleIdentity=false){
 }
 const dump=file=>JSON.stringify({dimension:rows(file,"SELECT dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at FROM person_dimension WHERE person_id='"+ID+"' ORDER BY dimension"),alias:rows(file,"SELECT kind,value,provenance_json FROM person_alias WHERE person_id='"+ID+"' ORDER BY kind,value"),conflict:rows(file,"SELECT * FROM localization_conflict ORDER BY id")});
 const revision=(file,kind,id)=>Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='"+kind+"' AND id='"+id+"'")??0);
-// The projector on its own database copy: the repository over the stand-in, writes applied one after another (no failure is injected here).
-const repoOf=file=>{const db=d1Standin(file);return createCanonicalRepository({get:(s,p=[])=>db.prepare(s).bind(...p).first(),all:async(s,p=[])=>(await db.prepare(s).bind(...p).all()).results,run:async(s,p=[])=>{await db.prepare(s).bind(...p).run();},transaction:fn=>fn()});};
-const projectorPerson=(localization,extra={})=>({id:ID,roleId:'director/1',contractVersion:1,externalIds:[],aliases:[],identity,localization,localizationConflicts:[],...extra});
 
 // 1. Pure rules, moved from the projector.
 if(on(1)){
@@ -124,7 +120,8 @@ if(on(2)){
  await assert.rejects(()=>recordPersonState(envOf(none),input),code('film_person_reference'),'the Person must exist');
 }
 
-// 3. Equivalence with the projector on shared fixtures: the same stored state and the same input give the same dimension, alias and conflict rows.
+// 3. Equivalence with the retired projector on shared fixtures: the same stored state and the same input give the same dimension, alias and conflict
+// rows. The literal snapshots below are the projector's rows, captured before its deletion (AIR-875); a refresh is a replay.
 if(on(3)){
  const FIXTURES=[
   ['fresh Person',null,loc()],
@@ -138,15 +135,17 @@ if(on(3)){
   ['a domain conflict carried by the input',loc({value:'Старое',provenance:{value:'Старое'}}),loc(),{localizationConflicts:[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}]}],
   ['owner kept and a domain conflict',reviewed('Владелец','owner'),loc(),{localizationConflicts:[{value:'Чужое',source:'tmdb',provenance:null,at:T2,reason:'untrusted_review'}]}],
  ];
+ const EXPECTED={"fresh Person": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "provisional", "source": "wikidata", "source_version": "provisional", "provenance_json": "{\"value\":\"Новое\"}", "value": "Новое", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep_provisional", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "provisional replaced by provisional": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "provisional", "source": "wikidata", "source_version": "provisional", "provenance_json": "{\"value\":\"Новое\"}", "value": "Новое", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep_provisional", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "reviewed dictionary kept against automatic": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "dictionary", "source_version": "dictionary", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь\"}", "value": "Словарь", "authority": "dictionary", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [{"kind": "name", "value": "Новое", "provenance_json": "{\"value\":\"Новое\"}"}], "conflict": [{"id": "person:person:director/1:{\"reason\":\"reviewed_kept\",\"value\":\"Новое\",\"source\":\"wikidata\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Новое", "source": "wikidata", "provenance_json": "{\"value\":\"Новое\"}", "authority": null, "reason": "reviewed_kept", "at": "2026-11-08T10:00:00.000Z"}]}, "owner kept against a dictionary review": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "owner", "source_version": "owner", "provenance_json": "{\"authority\":\"owner\",\"value\":\"Владелец\"}", "value": "Владелец", "authority": "owner", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [{"kind": "name", "value": "Словарь2", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь2\"}"}], "conflict": [{"id": "person:person:director/1:{\"reason\":\"owner_kept\",\"value\":\"Словарь2\",\"source\":\"dictionary\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Словарь2", "source": "dictionary", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь2\"}", "authority": "dictionary", "reason": "owner_kept", "at": "2026-11-08T10:00:00.000Z"}]}, "owner replaced by an owner review": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "owner", "source_version": "owner", "provenance_json": "{\"authority\":\"owner\",\"value\":\"Владелец2\"}", "value": "Владелец2", "authority": "owner", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep_reviewed", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "dictionary replaced by a dictionary review": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "dictionary", "source_version": "dictionary", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь3\"}", "value": "Словарь3", "authority": "dictionary", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep_reviewed", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "reviewed review with no authority in its provenance (SQL guard keeps it)": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "dictionary", "source_version": "dictionary", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь\"}", "value": "Словарь", "authority": "dictionary", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "same value as the reviewed one": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "dictionary", "source_version": "dictionary", "provenance_json": "{\"authority\":\"dictionary\",\"value\":\"Словарь\"}", "value": "Словарь", "authority": "dictionary", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": []}, "a domain conflict carried by the input": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "provisional", "source": "wikidata", "source_version": "provisional", "provenance_json": "{\"value\":\"Новое\"}", "value": "Новое", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep_provisional", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [], "conflict": [{"id": "person:person:director/1:{\"reason\":\"untrusted_review\",\"value\":\"Чужое\",\"source\":\"wikidata\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Чужое", "source": "wikidata", "provenance_json": "{\"x\":1}", "authority": null, "reason": "untrusted_review", "at": "2026-11-08T10:00:00.000Z"}]}, "owner kept and a domain conflict": {"dimension": [{"dimension": "identity", "status": "resolved", "source": "letterboxd", "source_version": "director/1", "provenance_json": "{\"scope\":\"role\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "stop", "updated_at": "2026-11-07T10:00:00.000Z"}, {"dimension": "localization", "status": "reviewed", "source": "owner", "source_version": "owner", "provenance_json": "{\"authority\":\"owner\",\"value\":\"Владелец\"}", "value": "Владелец", "authority": "owner", "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "keep", "updated_at": "2026-11-08T10:00:00.000Z"}], "alias": [{"kind": "name", "value": "Новое", "provenance_json": "{\"value\":\"Новое\"}"}], "conflict": [{"id": "person:person:director/1:{\"reason\":\"owner_kept\",\"value\":\"Новое\",\"source\":\"wikidata\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Новое", "source": "wikidata", "provenance_json": "{\"value\":\"Новое\"}", "authority": null, "reason": "owner_kept", "at": "2026-11-08T10:00:00.000Z"}, {"id": "person:person:director/1:{\"reason\":\"untrusted_review\",\"value\":\"Чужое\",\"source\":\"tmdb\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Чужое", "source": "tmdb", "provenance_json": null, "authority": null, "reason": "untrusted_review", "at": "2026-11-08T10:00:00.000Z"}]}};
  for(const [name,stored,incoming,extra] of FIXTURES){
-  const a=database('r2'),b=database('open');
-  seedPerson(a,stored,name!=='fresh Person');seedPerson(b,stored,name!=='fresh Person');
-  const repo=repoOf(a),env=envOf(b);
+  const b=database('open');
+  seedPerson(b,stored,name!=='fresh Person');
+  const env=envOf(b);
+  let afterFirst=null;
   for(const round of [1,2]){
-   await repo.savePerson({person:projectorPerson(incoming,extra)});
    const result=await recordPersonState(env,{id:ID,expectedRevision:revision(b,'person',ID),at:T2,requestId:'req-'+round,person:{identity,localization:incoming,localizationConflicts:extra?.localizationConflicts}});
-   assert.equal(dump(b),dump(a),name+' (round '+round+')');
-   if(round===2)assert.equal(result.already,true,name+': the refresh is a replay');
+   assert.deepEqual(JSON.parse(dump(b)),EXPECTED[name],name+' (round '+round+'): dimension, alias and conflict rows equal the retired projector\'s');
+   if(round===1)afterFirst=dump(b);
+   if(round===2){assert.equal(result.already,true,name+': the refresh is a replay');assert.equal(dump(b),afterFirst,name+': a replay writes nothing');}
   }
  }
 }
@@ -246,17 +245,16 @@ if(on(5)){
  assert.equal(revision(dropped,'person',ID),1);
 }
 
-// 6. Localization conflicts outside a merge: recorded as the projector records them, a repeat is a no-op, nothing is cleared, Film and Person.
+// 6. Localization conflicts outside a merge: recorded as the projector recorded them (full rows), a repeat is a no-op, nothing is cleared, Film and Person.
 if(on(6)){
  const film={id:'film:tmdb:5',contractVersion:1,canonicalIdentity:null,originalTitle:'T',externalIds:[],aliases:[],identity:dim('identity'),metadata:dim('metadata'),fingerprint:dim('fingerprint'),prediction:dim('prediction'),localization:loc({updatedAt:T}),localizationConflicts:[{value:'Чужое',source:'tmdb',provenance:{a:1},at:T2,reason:'untrusted_review'},{value:null,source:null,provenance:null,at:T2,reason:'no_value'}]};
- const a=database('r2'),b=database('open');
- await repoOf(a).saveFilm({film,watchlist:null});
+ const b=database('open');
  const env=envOf(b);
  await mutateFilm(env,{id:film.id,expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'T'}});
  const done=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:1,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([done.already,done.written,done.revision],[false,2,2]);
- const conflictRows=file=>JSON.stringify(rows(file,"SELECT * FROM localization_conflict ORDER BY id"));
- assert.equal(conflictRows(b),conflictRows(a),'the Film conflict rows equal the projector\'s');
+ const conflictRows=file=>rows(file,"SELECT * FROM localization_conflict ORDER BY id");
+ assert.deepEqual(conflictRows(b),[{"id": "film:film:tmdb:5:{\"reason\":\"no_value\",\"value\":null,\"source\":null}", "entity_kind": "film", "entity_id": "film:tmdb:5", "value": null, "source": null, "provenance_json": null, "authority": null, "reason": "no_value", "at": "2026-11-08T10:00:00.000Z"}, {"id": "film:film:tmdb:5:{\"reason\":\"untrusted_review\",\"value\":\"Чужое\",\"source\":\"tmdb\"}", "entity_kind": "film", "entity_id": "film:tmdb:5", "value": "Чужое", "source": "tmdb", "provenance_json": "{\"a\":1}", "authority": null, "reason": "untrusted_review", "at": "2026-11-08T10:00:00.000Z"}],'the Film conflict rows equal the retired projector\'s, full rows including ids and provenance');
  const batches=env.DB.calls.batches;
  const again=await recordLocalizationConflicts(env,{kind:'film',id:film.id,expectedRevision:2,at:T2,requestId:'c1',conflicts:film.localizationConflicts});
  assert.deepEqual([again.already,again.written,again.revision],[true,0,2]);
@@ -266,12 +264,11 @@ if(on(6)){
  assert.deepEqual([extra.written,extra.revision],[1,3]);
  assert.equal(one(b,"SELECT COUNT(*) FROM localization_conflict WHERE at='2030-01-01T00:00:00.000Z'"),0,'an existing conflict row is never rewritten');
  assert.equal(one(b,'SELECT COUNT(*) FROM localization_conflict'),3);
- // Person: the same rows as the projector's person write with the same domain conflicts.
- const pa=database('r2'),pb=database('open');seedPerson(pa);seedPerson(pb);
+ // Person: the same recorded domain conflict on the Person.
+ const pb=database('open');seedPerson(pb);
  const domain=[{value:'Чужое',source:'wikidata',provenance:{x:1},at:T2,reason:'untrusted_review'}];
- await repoOf(pa).savePerson({person:projectorPerson(loc(),{localizationConflicts:domain})});
  await recordLocalizationConflicts(envOf(pb),{kind:'person',id:ID,expectedRevision:0,at:T2,requestId:'p1',conflicts:domain});
- assert.equal(conflictRows(pb),conflictRows(pa));
+ assert.deepEqual(conflictRows(pb),[{"id": "person:person:director/1:{\"reason\":\"untrusted_review\",\"value\":\"Чужое\",\"source\":\"wikidata\"}", "entity_kind": "person", "entity_id": "person:director/1", "value": "Чужое", "source": "wikidata", "provenance_json": "{\"x\":1}", "authority": null, "reason": "untrusted_review", "at": "2026-11-08T10:00:00.000Z"}],'the Person conflict rows equal the retired projector\'s, full rows including ids and provenance');
  // Refusals: a redirected or missing Film, a missing Person, a stale revision, an empty list. Nothing is written by a refusal.
  const guard=database('open');seedPerson(guard);
  sqlite(guard,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:a',1,'t'),('film:b',1,'t');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:a','film:b','t')");
@@ -290,7 +287,7 @@ if(on(6)){
  assert.equal(one(pb,'SELECT COUNT(*) FROM localization_conflict'),1,'nothing clears a conflict outside a merge');
 }
 
-// 7. Producer registration: the planners validate, dispatch is dormant before `open`, and the readiness gaps stay until the differential harness (P6).
+// 7. Producer registration: the planners validate, dispatch is dormant before `open`, and the readiness gaps are the former P6 gap names (coverage is the historical registry record since AIR-875).
 if(on(7)){
  assert.deepEqual(planPersonCall({id:'film:x',at:T,requestId:'r',person:{identity}}).skipped,[{reason:'invalid_input'}]);
  assert.deepEqual(planPersonCall({id:ID,at:T,requestId:'',person:{identity}}).skipped,[{reason:'invalid_input'}]);
@@ -309,7 +306,7 @@ if(on(7)){
  assert.equal(r.results[0].status,'applied');
  const verdict=await readback(envOf(open),{fn:'recordLocalizationConflicts',input:{kind:'person',id:ID,expectedRevision:0}});
  assert.deepEqual([verdict.outcome,verdict.revision],['settle_by_replay',1]);
- assert.ok(GAPS.includes('person_dimension rows and Person localization state')&&GAPS.includes('localization_conflict rows outside a merge'),'readiness gaps are removed only by the computed P6 harness');
+ assert.ok(GAPS.includes('person_dimension rows and Person localization state')&&GAPS.includes('localization_conflict rows outside a merge'),'the former readiness gaps are named here; handoffReadiness credits them only through the historical differential coverage registry');
 }
 
 // 8. Static: dormant and scoped. Imported only by the producer routing module, not bundled, no R2/network, writes only its own tables.
@@ -327,4 +324,4 @@ if(on(8)){
  assert.ok(!written.has('person')&&!written.has('person_external_id')&&!written.has('film_person_credit')&&!written.has('film'),'identity, external ids and credits are not written here');
 }
 
-console.log('canonical-person-state: the fenced Person-state and conflict writers refuse before open, equal the projector\'s rows on shared fixtures, never downgrade an owner or reviewed localization, replay by content, settle unknown outcomes by replay and readback, refuse a stale revision or fence and the statement cap, touch no identity, credit or other alias, and stay dormant');
+console.log('canonical-person-state: the fenced Person-state and conflict writers refuse before open, pin the retired projector\'s fixture outcomes, never downgrade an owner or reviewed localization, replay by content, settle unknown outcomes by replay and readback, refuse a stale revision or fence and the statement cap, touch no identity, credit or other alias, and stay dormant');

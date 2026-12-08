@@ -1,15 +1,10 @@
-// AIR-794 (ADR 0240 decision 8, H1; AIR-793 staged carrier): the EXACT APPLY CANDIDATE for the staged
-// Events history import manifest, prepared offline before any number is assigned.
-// The candidate is derived mechanically from the reviewed staged bytes: a predecessor guard for the
-// then-actual schema version, the staged file VERBATIM (its own structural guard included), the
-// downgrade-trigger re-assertion and the version bump. At preparation time the actual predecessor is
-// v68 (0068 applied 7 Dec 2026, AIR-863), so the worked example below reads 68 -> 69; 69 is NOT
-// reserved (AIR-850's provisional package currently stands ahead of this one in the schema delivery
-// queue). When the schema delivery Controller assigns the number and confirms the predecessor, guard,
-// bump and pins are recomputed and re-reviewed (runbook: docs/runbooks/events-history-import.md).
-// Nothing here applies to production, merges a numbered migration, imports history or switches the
-// Events authority: scratch SQLite only, the staged file stays outside the active chain.
-// Proves over the real predecessor chain (0001..0068, built to the predecessor explicitly so a later
+// AIR-794 (ADR 0240 decision 8, H1): the ACTUAL numbered migration migrations/0070_event_history_import.sql
+// (predecessor v69 — 0069, AIR-850, applied first; number assigned in the shared schema queue and
+// re-verified before admission). The AIR-793 staged carrier moved into this file: its structural
+// guard and DDL statements are carried verbatim (the numbered header replaced the staged header
+// comments), wrapped by the predecessor guard and the version bump. Nothing here applies to
+// production, imports history or switches the Events authority: scratch SQLite only.
+// Proves over the real predecessor chain (0001..0069, built to the predecessor explicitly so a later
 // unrelated numbered migration cannot break this fixed worked example) with populated rows:
 // wrong-predecessor, duplicate, partial-presence, taken-name, missing-table/contract and mid-file
 // failures refuse atomically and leave the logical snapshot (`.dump`) unchanged; a clean apply bumps
@@ -24,38 +19,21 @@ import crypto from 'node:crypto';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const STAGED = fs.readFileSync('migrations/staged/event-history-import.sql', 'utf8');
-// The reviewed AIR-793 bytes (git blob 16b4162deee9d73d6445abb95f40ded039e3acca at preparation). A
-// change here invalidates the AIR-793 proof and this candidate together; re-prove both before numbering.
-const STAGED_SHA256 = '71411b7230978d3736171c3cddf6b3a5653574de7f28b352199c3cd610d660ea';
-assert.equal(crypto.createHash('sha256').update(STAGED).digest('hex'), STAGED_SHA256, 'staged bytes are the reviewed AIR-793 bytes');
-assert.equal(fs.readdirSync('migrations').some(name => /event-history-import|event_history_import/.test(name)), false, 'no number is reserved by this candidate: the carrier stays staged');
-const PREDECESSOR = 68;
-const CANDIDATE_VERSION = 69;
-// The predecessor guard: one contract row at exactly the predecessor version. The structural guard
-// (required Event tables, downgrade trigger, absence of every new object) rides verbatim inside the
-// staged file, so the pair fails closed on a wrong version, a partial presence and any taken name.
-const guardFor = predecessor => `INSERT INTO schema_contract (id, version, note)
-SELECT 0, 0, 'refused'
-WHERE NOT (
- (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = ${predecessor})
-);`;
-const tailFor = (predecessor, next) => `CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade
-BEFORE UPDATE OF version ON schema_contract
-FOR EACH ROW
-WHEN NEW.id = 1 AND NEW.version < OLD.version
-BEGIN
- SELECT RAISE(ABORT, 'schema_contract_downgrade');
-END;
-
-UPDATE schema_contract
-SET version = ${next},
-    note = 'Schema v${next}: the Events history import manifest (four empty tables, four indexes, eight guards; AIR-794 candidate for actual predecessor v${predecessor}; number to be assigned by the schema delivery Controller). Additive only; the Events authority stays r2 and nothing reads or writes the new tables in the Worker.'
-WHERE id = 1 AND version = ${predecessor};`;
-const candidateSql = (predecessor = PREDECESSOR, next = CANDIDATE_VERSION) => guardFor(predecessor) + '\n\n' + STAGED + '\n\n' + tailFor(predecessor, next) + '\n';
-assert.ok(candidateSql().includes(STAGED), 'the candidate carries the staged DDL verbatim');
-assert.match(candidateSql(), /version = 68/, 'candidate predecessor is the actual v68 at preparation');
+const NUMBERED = fs.readFileSync('migrations/0070_event_history_import.sql', 'utf8');
+// Pinned bytes of the numbered file (blob b68370f0083dd19eaf559aedeb1521509fe9dcd2 at package
+// preparation; the guard/DDL body is the reviewed AIR-793 staged blob 16b4162d verbatim). A change
+// here invalidates the operator pins together; re-prove and re-pin.
+const NUMBERED_SHA256 = 'b370b067653c1c5be15b7a5a59066850a8f6b10904e084d33ae69a405e3849fe';
+assert.equal(crypto.createHash('sha256').update(NUMBERED).digest('hex'), NUMBERED_SHA256, 'numbered bytes are the pinned package bytes');
+assert.equal(fs.existsSync('migrations/staged/event-history-import.sql'), false, 'the staged copy moved into the numbered migration');
+const PREDECESSOR = 69;
+const CANDIDATE_VERSION = 70;
+const candidateSql = () => NUMBERED;
+// The predecessor guard and bump wrap the verbatim carrier: the operator validator in
+// tests/d1-migration-window-v69.mjs pins the guard/bump shape and the statement count.
+assert.ok(NUMBERED.includes("AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 69)"), 'predecessor guard pins v69');
+assert.ok(NUMBERED.includes("WHERE id = 1 AND version = 69;"), 'version bump is gated on the predecessor');
+assert.ok(NUMBERED.includes("(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('film', 'event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert', 'event_authority', 'event_authority_assert', 'event_publication', 'film_prediction_pointer')) = 10"), 'the structural guard is carried verbatim');
 
 const runText = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const execText = (file, text) => { const r = runText(file, text); if (r.status !== 0) throw new Error(String(r.stderr)); };
@@ -89,14 +67,14 @@ VALUES (1, 'arch-seed-1', 'discovery', 'archive', 0, '${AT}', '${AT}',
  '${GEN}', 0, '${GEN}', '{}');`);
 
 const base = migrated(PREDECESSOR);
-assert.equal(version(base), PREDECESSOR, 'scratch chain built to the predecessor v68; the staged file is not in the active chain');
+assert.equal(version(base), PREDECESSOR, 'scratch chain built to the predecessor v69; the numbered file is not yet in it');
 assert.deepEqual(sql(base, 'SELECT mode, generation FROM event_authority WHERE id=1'), [{mode: 'r2', generation: 0}], 'predecessor authority is r2/0');
 assert.deepEqual(objects(base).filter(o => NEW_TABLES.includes(o.name) || NEW_INDEXES.includes(o.name) || NEW_TRIGGERS.includes(o.name)), [], 'the predecessor chain has none of the manifest objects');
 
 // ---- A. Wrong predecessor, duplicate, partial presence, taken names and missing facts refuse atomically ----
-const v67 = migrated(67);
-assert.equal(version(v67), 67);
-refuseCandidate(copyOf(v67), 'wrong predecessor (v67)');
+const v68 = migrated(68);
+assert.equal(version(v68), 68);
+refuseCandidate(copyOf(v68), 'wrong predecessor (v68)');
 const noContract = copyOf(base); execText(noContract, 'DELETE FROM schema_contract;');
 refuseCandidate(noContract, 'missing contract row');
 const tableMissing = copyOf(base); execText(tableMissing, 'DROP TABLE event_record;');
