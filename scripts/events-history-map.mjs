@@ -2,7 +2,7 @@
 // AIR-793 / ADR 0240 decision 8 (H1, H2): the offline measurement tool of the Events history import (src/event-history-import.js). `map` lists and reads `events/items/` through a READ-ONLY
 // source, maps every object with the real per-type mapper and prints AGGREGATES ONLY (counts, sizes, normalizations, exception codes): never a key, an id, an etag or a body. It
 // writes nothing anywhere (no D1, no R2, no file) and has no apply, import, switch, flag or Task command: a production run of the manifest passes is the separate owner-approved L3
-// plan (AIR-794), and this tool is pinned to TOOL_VERSION so that plan names exactly the code it runs.
+// plan (AIR-795, driven by scripts/events-history-import-production.mjs), and this tool is pinned to TOOL_VERSION so that plan names exactly the code it runs.
 //
 //   node scripts/events-history-map.mjs map --dir <directory>     offline rehearsal over a local copy (files named like the legacy keys, directories mirroring `events/items/`)
 //   node scripts/events-history-map.mjs map --r2                  the bucket-scoped Object Read credential from the environment (R2_SNAPSHOT_*, never printed), strict listing, no retries
