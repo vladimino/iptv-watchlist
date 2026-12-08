@@ -19,6 +19,7 @@
 // membership change are both in it, and a removed record is a seed. The delta is never a completion claim: the final validation against the live state is.
 import {canonicalPersons, nativeKey} from './canonical-person.js';
 import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, planMerge, planSplit, stableJson} from './canonical-person-membership.js';
+import {validKey} from '../canonical-person-key.js';
 
 export const RECONCILIATION_VERSION = 2;
 export const UNIT_KINDS = Object.freeze(['merge', 'split']);
@@ -459,12 +460,16 @@ export async function planDelta(baseline, input, options = {}) {
 
 // The claim of every key, derived from the membership exactly as the store does (`holderSql`, ADR 0242): a key some record NATIVELY carries belongs to the one Person holding those records (none if they are
 // several: a native key is never decided by a bridge row); any other key to the one Person holding it as a trusted, non-rejected row (none if several). `competing` lists the keys with no claim for that reason.
+// Only keys of a valid form are claimable at all: every writer path that maintains the stored map filters by the
+// shared `validKey` (KEY_FORMS, ADR 0236 decision 2 — e.g. a Letterboxd slug with spaces is not a key), so the
+// derived universe applies the same filter. The stored map is NOT filtered here: an invalid stored claim stays
+// visible to compareClaims as `extra` and fails parity, exactly as a missing or wrong-owner valid claim does.
 export function deriveClaims(input, membership) {
   const personById = id => personOf(membership, id);
   const native = new Map();
   for (const person of records(input.persons)) {
     const key = nativeKey(person.id);
-    if (!key) continue;
+    if (!key || !validKey(key.scheme, key.value)) continue;
     const token = key.scheme + ':' + key.value;
     if (!native.has(token)) native.set(token, new Set());
     native.get(token).add(personById(person.id));
@@ -473,6 +478,7 @@ export function deriveClaims(input, membership) {
   const present = new Set(records(input.persons).map(person => person.id));
   for (const row of records(input.externalIds)) {
     if (!present.has(row.recordId)) continue;
+    if (!validKey(row.scheme, row.value)) continue;
     const token = row.scheme + ':' + row.value;
     if (native.has(token)) continue;
     if (!bridge.has(token)) bridge.set(token, new Set());

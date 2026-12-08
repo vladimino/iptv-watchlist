@@ -161,8 +161,8 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  const unknown=run('filmScore(input)',pageFilm({actualRating:null,watched:'unknown',rating:{state:'unknown'},coverage:{state:'unavailable',reason:'stage_not_open'},consumed:false,firstWatchCandidate:false}));
  assert.match(unknown,/Оценка неизвестна/,'typed unknown reads as unknown on the Film Page, never as missing');
  assert.doesNotMatch(unknown,/Оценка Letterboxd не сохранена/);
- const partial=run('filmScore(input)',pageFilm({actualRating:null,watched:'unknown',rating:{state:'known',value:4},coverage:{state:'partial',reason:'open_source_observation'},consumed:true,firstWatchCandidate:false}));
- assert.match(partial,/Оценка неизвестна/,'a partial typed read is unproved on the Film Page even beside a known row');
+ const partial=run('filmScore(input)',pageFilm({actualRating:4,watched:'unknown',rating:{state:'known',value:4},coverage:{state:'partial',reason:'open_source_observation'},consumed:true,firstWatchCandidate:false}));
+ assert.match(partial,/>4\.0</,'a partial read still exposes its proven fact with the adapter-consistent shadow');
  const none=run('filmScore(input)',pageFilm({actualRating:null,watched:false,rating:{state:'none'},coverage:{state:'complete'},consumed:false,firstWatchCandidate:true}));
  assert.match(none,/Оценка Letterboxd не сохранена/,'typed none keeps the not-saved text, distinct from unknown');
  assert.doesNotMatch(none,/Оценка неизвестна/);
@@ -203,4 +203,47 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  assert.deepEqual(ids(),['tmdb_9'],'legacy unrated catalog film still offered (unchanged)');
 }
 
+// ---- Review residual P1.2: Watchlist Film Page typed text and the actual ownRatingOf badge path ----
+{
+ const watchFilm=()=>({id:'lidW',tmdbId:21,title:'Обычный',original:'Ordinary',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[]});
+ setEnrichment({lidW:{personal:typed('unknown',KNOWN.unknown,'unavailable'),actualRating:null}});
+ let score=run('filmScore(input)',watchFilm());
+ assert.match(score,/Оценка неизвестна/,'Watchlist Film Page: typed unavailable reads as unknown, not as not-saved');
+ assert.doesNotMatch(score,/Оценка Letterboxd не сохранена/);
+ setEnrichment({lidW:{personal:typed(false,KNOWN.none,'complete'),actualRating:null,watched:false}});
+ score=run('filmScore(input)',watchFilm());
+ assert.match(score,/Оценка Letterboxd не сохранена/,'Watchlist Film Page: typed none keeps the not-saved text');
+ assert.doesNotMatch(score,/Оценка неизвестна/);
+ setEnrichment({lidW:{personal:typed(true,KNOWN.known35,'complete'),actualRating:3.5,watched:true}});
+ score=run('filmScore(input)',watchFilm());
+ assert.match(score,/>3\.5</,'Watchlist Film Page: a known typed rating renders its value');
+ setEnrichment({lidW:{personal:MALFORMED,actualRating:4}});
+ score=run('filmScore(input)',watchFilm());
+ assert.match(score,/Оценка неизвестна/,'Watchlist Film Page: a malformed typed entry reads as unknown');
+ setEnrichment({lidW:{actualRating:4}});
+ score=run('filmScore(input)',watchFilm());
+ assert.match(score,/>4\.0</,'legacy Watchlist rendering unchanged');
+}
+{
+ const target=()=>({id:'lidX',tmdbId:9});
+ run('films=input',[{id:'lidX',tmdbId:9,title:'Бейдж'}]);
+ const badges=()=>run('scoreBadgesHTML(ownRatingOf(input),null,null)',target());
+ setEnrichment({lidX:{personal:typed(false,KNOWN.none,'complete'),actualRating:null},tmdb_9:{actualRating:4}});
+ assert.equal(run('ownRatingOf(input)',target()),null,'typed none on the direct entry: the legacy alias rating is not recovered');
+ assert.doesNotMatch(badges(),/МОЯ ОЦЕНКА/,'no actual-rating badge under typed none');
+ setEnrichment({lidX:{actualRating:4},tmdb_9:{personal:typed('unknown',KNOWN.unknown,'unavailable'),actualRating:null}});
+ assert.equal(run('ownRatingOf(input)',target()),null,'typed unavailable on the alias: the legacy direct rating is not recovered');
+ assert.doesNotMatch(badges(),/МОЯ ОЦЕНКА/);
+ setEnrichment({lidX:{personal:typed(false,KNOWN.known35,'complete'),actualRating:3.5},tmdb_9:{actualRating:4}});
+ assert.equal(run('ownRatingOf(input)',target()),3.5,'the typed known value wins over a disagreeing legacy alias');
+ assert.match(badges(),/МОЯ ОЦЕНКА/);
+ setEnrichment({lidX:{personal:MALFORMED,actualRating:4},tmdb_9:{actualRating:4}});
+ assert.equal(run('ownRatingOf(input)',target()),null,'a malformed typed entry yields no rating');
+ setEnrichment({lidX:{personal:typed(false,KNOWN.known35,'complete'),actualRating:3.5},tmdb_9:{personal:typed(false,KNOWN.known35,'complete'),actualRating:3.5}});
+ assert.equal(run('ownRatingOf(input)',target()),3.5,'agreeing typed spellings keep the value');
+ setEnrichment({lidX:{actualRating:4},tmdb_9:{actualRating:4}});
+ assert.equal(run('ownRatingOf(input)',target()),4,'legacy agreement rule unchanged without typed entries');
+ setEnrichment({lidX:{actualRating:4},tmdb_9:{actualRating:5}});
+ assert.equal(run('ownRatingOf(input)',target()),null,'legacy disagreement still yields no rating');
+}
 console.log('Personal consumers client (AIR-837): viewing filter, NEW badge, Finds client and Similar predicates passed');
