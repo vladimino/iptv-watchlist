@@ -495,4 +495,69 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.deepEqual([settledFields[0].state, settledFields[0].reason], ['pending', 'upstream_5xx'], 'an exposed owed proof (envelopePending, any retry class) stays pending; the inferred Personal link does not settle it');
 }
 
+// ===== 17. missing occurrence defers unchanged; explicitly changed occurrence invalidates =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W17a', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:17'}]);
+  add('W17a', 'fixture-w17a-2017', '900227', 'Fixture W17a', 2017);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W17a')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W17a', slug: 'fixture-w17a-2017', ...OCC}], opts());
+  assert.equal(first.counts.verified, 0);
+  assert.equal((await pendingOf(f.env, 'W17a'))?.admissionEnvelope?.pair?.tmdb, '900227', 'the tagged envelope exists');
+  hook = null;
+  const before = calls.length;
+  const missing = await Identity.resolve(f.env, [{lid: 'W17a', slug: 'fixture-w17a-2017'}], opts(NOW + 61 * 60000));
+  assert.equal(missing.counts.verified, 0, JSON.stringify(missing.counts));
+  assert.equal(calls.length, before, 'a missing occurrence/token made no source request and no replay beside no token');
+  const pendMiss = await pendingOf(f.env, 'W17a');
+  assert.equal(pendMiss?.admissionEnvelope?.pair?.tmdb, '900227', 'the tagged proof is intact while the current source is unavailable');
+  assert.equal(missing.outcomes.get('W17a')?.envelopePending, true, 'and the outcome positively exposes the owed obligation');
+  const changed = await Identity.resolve(f.env, [{lid: 'W17a', slug: 'fixture-w17a-2017', ...OCC, firstSeenSnapshotId: 'snap-OTHER'}], opts(NOW + 62 * 60000));
+  assert.equal(changed.counts.verified, 0, JSON.stringify(changed.counts));
+  assert.equal(calls.length, before, 'an explicitly changed occurrence invalidated without any source request');
+  assert.equal((await pendingOf(f.env, 'W17a'))?.admissionEnvelope, undefined, 'the changed occurrence is the explicit stale-proof decision (unchanged source would have been deferred, not cleared)');
+}
+
+// ===== 18. active reservation + existing Personal link: the outcome still positively exposes the owed proof =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W18a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:18'}]);
+  add('W18a', 'fixture-w18a-2018', '900228', 'Fixture W18a', 2018);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W18a')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W18a', slug: 'fixture-w18a-2018', ...OCC}], opts());
+  assert.equal(first.counts.verified, 0);
+  const pend1 = await pendingOf(f.env, 'W18a');
+  assert.equal(pend1?.admissionEnvelope?.pair?.tmdb, '900228');
+  hook = null;
+  // the pair is admitted by a direct adapter call and the Personal link exists BEFORE the next step:
+  // an active competing reservation must still not let that inferred link settle the owed proof
+  const seeded = await admitWatchlistItem({DB: f.env.DB}, {lid: 'W18a', slug: 'fixture-w18a-2018', ...OCC}, {
+    fenceOldWriter: async () => true, tools: loadPageTools(), now: () => new Date().toISOString(),
+    check: async () => ({fetched: {html: site.get('W18a').html, landing: new URL('https://letterboxd.com/film/fixture-w18a-2018/'), followCode: 'W18a'}, detail: {detail: JSON.parse(movies.get('900228'))}, observedAt: new Date().toISOString()}),
+  });
+  assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
+  const bridged = await Facts.bridgeDiaryFilm(f.env, {lid: 'W18a', tmdb: '900228'});
+  assert.equal(bridged.state, 'linked', JSON.stringify(bridged));
+  assert.equal((await Facts.diaryLinks(f.env, ['W18a'])).get('W18a')?.tmdb, '900228');
+  await Facts.updateDiaryIdentity(f.env, {set: {W18a: {...pend1, reservation: {checkId: 'other-step-check', until: new Date(NOW + 61 * 60000 + 300000).toISOString(), route: 'watchlist_admission'}}}});
+  const before = calls.length;
+  const out = await Identity.resolve(f.env, [{lid: 'W18a', slug: 'fixture-w18a-2018', ...OCC}], opts(NOW + 61 * 60000));
+  assert.equal(calls.length, before, 'the active competing reservation made no source request');
+  const got = out.outcomes.get('W18a');
+  assert.deepEqual([got?.class, got?.envelopePending], ['not_now', true], 'the early reservation exit positively exposes the owed tagged proof: ' + JSON.stringify(got));
+  assert.equal((await pendingOf(f.env, 'W18a'))?.admissionEnvelope?.pair?.tmdb, '900228', 'the owed envelope is intact');
+}
+
 console.log('letterboxd-watchlist-unified-wiring: ok');

@@ -917,15 +917,27 @@ function filmTmdbViewKey(film){const tmdb=String(film?.tmdbId??'');return /^[1-9
 // Watchlist cards key films by Letterboxd lid; ratings_view also projects the verified tmdb_<n> of the same record. Titles are not compared.
 function filmEnrichmentItem(film){
  const films=enrichment.films||{},id=String(film?.id??''),primary=films[id],alias=filmTmdbViewKey(film),secondary=alias&&alias!==id?films[alias]:null;
- if(!secondary||typeof secondary!=='object')return primary&&typeof primary==='object'?primary:{};
- if(!primary||typeof primary!=='object')return secondary;
+ // AIR-837 (I2 review P1.2): once a typed entry is present on either spelling, `actualRating`/`watched` are that
+ // authority's derived shadows only — never recovered from the other spelling's legacy entry. A malformed typed entry
+ // deletes both shadows (fail closed: threshold and badges see no rating). Absent typed entry: the legacy merge below
+ // runs exactly as before.
+ const withTypedShadows=(item,typed)=>{
+  if(!typed)return item;
+  const out={...item};
+  if(typed==='malformed'){delete out.actualRating;delete out.watched;}
+  else{out.actualRating=typed.rating.state==='known'?typed.rating.value:null;out.watched=typed.watched==='unknown'?null:typed.watched;}
+  return out;
+ };
+ const typedOf=item=>item&&typeof item==='object'?typedPersonalOf(item):null;
+ if(!secondary||typeof secondary!=='object')return withTypedShadows(primary&&typeof primary==='object'?primary:{},typedOf(primary));
+ if(!primary||typeof primary!=='object')return withTypedShadows(secondary,typedOf(secondary));
  const item={...secondary,...primary};
  const primaryRating=Object.hasOwn(primary,'actualRating')?primary.actualRating:undefined,secondaryRating=Object.hasOwn(secondary,'actualRating')?secondary.actualRating:undefined;
  const primaryKnown=primaryRating!==undefined&&primaryRating!==null,secondaryKnown=secondaryRating!==undefined&&secondaryRating!==null;
  if(primaryKnown&&secondaryKnown&&Number(primaryRating)!==Number(secondaryRating))delete item.actualRating;
  else if(!primaryKnown&&secondaryKnown)item.actualRating=secondaryRating;
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
- return item;
+ return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
 // «Моя оценка» (AIR-585): the stored Letterboxd rating of the film, read through the same identity resolution as «Пересмотр»
 // (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint;
@@ -933,6 +945,26 @@ function filmEnrichmentItem(film){
 const ACTUAL_RATING_THRESHOLDS=[3.5,4,4.5];
 function meetsActualRating(film){if(state.minActualRating===null)return true;if(!ratingsLoaded)return false;const rating=ratingValue(filmEnrichmentItem(film));return rating!==null&&rating>=state.minActualRating;}
 function hasActualRating(film){const rating=filmEnrichmentItem(film).actualRating;return rating!==null&&rating!==undefined;}
+// AIR-837 (ADR 0246 I2): the typed Personal entry of the enrichment item, when the serving authority attached one (the `personal` field emitted by the enrichment view after the Stage A flip). Absent field is the legacy payload and every predicate below keeps its exact legacy behaviour; present but malformed fails closed — the film is in neither bucket and never falls back to the legacy fields, which belong to the other authority (no dual-read).
+function typedPersonalOf(item){
+ if(!item||typeof item!=='object'||!Object.hasOwn(item,'personal'))return null;
+ const p=item.personal;
+ if(!p||typeof p!=='object'||Array.isArray(p))return 'malformed';
+ const watchedOk=p.watched===true||p.watched===false||p.watched==='unknown';
+ const ratingOk=!!p.rating&&typeof p.rating==='object'&&!Array.isArray(p.rating)&&(p.rating.state==='unknown'||p.rating.state==='none'||p.rating.state==='known'&&Number.isFinite(p.rating.value));
+ const coverageOk=!!p.coverage&&typeof p.coverage==='object'&&['complete','partial','conflict','unavailable'].includes(p.coverage.state);
+ return watchedOk&&ratingOk&&coverageOk?p:'malformed';
+}
+// The decision-5 bucket, re-derived from the typed facts (never a payload flag): coverage not complete is neither «Новые» nor «Пересмотр», even when a fact row is already known.
+function typedPersonalBucket(p){
+ if(p==='malformed'||!p||p.coverage.state!=='complete')return 'none';
+ return p.watched===true||p.rating.state==='known'?'rewatch':'new';
+}
+function viewingMatches(film){
+ const typed=typedPersonalOf(filmEnrichmentItem(film));
+ if(typed)return typedPersonalBucket(typed)===(state.viewing==='rewatch'?'rewatch':'new');
+ return ratingsLoaded&&(state.viewing==='rewatch')===hasActualRating(film);
+}
 function filmFacets(film){const item=filmEnrichmentItem(film),fingerprint=item.fingerprint||{},mechanics=(fingerprint.plotMechanics||[]).filter(m=>Object.hasOwn(MECHANIC_LABELS,m)),moods=(item.moodIds||fingerprint.moodIds||item.prediction?.moodIds||[]).filter(id=>Object.hasOwn(MOOD_LABELS,id));return {mechanics:new Set(mechanics),moods:new Set(moods)};}
 function filterMoodOptions(){const search=$('#mood-search'),count=$('#mood-option-count');if(!search||!count)return;const query=normalizeMood(search.value);let visible=0;document.querySelectorAll('#moods label').forEach(label=>{const show=!query||normalizeMood(moodLabel(label.querySelector('input').value)).replace(/ё/g,'е').includes(query.replace(/ё/g,'е'));label.hidden=!show;if(show)visible++;});count.textContent=query?`${visible} из ${moods.length} вариантов`:`${moods.length} вариантов · частые выше`;}
 function updateFacetOptions(){
@@ -1063,7 +1095,7 @@ function updateExecutionOptions(){
  const empty=$('#execution-empty');if(empty)empty.hidden=sections.length>0;
  if(typeof box.querySelectorAll==='function')box.querySelectorAll('input').forEach(input=>{input.checked=!!state.execution[input.dataset.execution]?.has(input.value);});
 }
-function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||ratingsLoaded&&((state.viewing==='rewatch')===hasActualRating(film))) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size || film.genres.some(g => state.genres.has(g))) && (!state.mechanics.size||[...state.mechanics].some(m=>facets.mechanics.has(m))) && (!state.moods.size||[...state.moods].some(m=>facets.moods.has(m))) && matchesChannels(film) && matchesExecution(film); }
+function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size || film.genres.some(g => state.genres.has(g))) && (!state.mechanics.size||[...state.mechanics].some(m=>facets.mechanics.has(m))) && (!state.moods.size||[...state.moods].some(m=>facets.moods.has(m))) && matchesChannels(film) && matchesExecution(film); }
 // The lifecycle of a film at the viewing clock over its shows inside the product windows and the loaded programme (`findsWindowShows` and the envelope: none in the black zone),
 // restricted to the SELECTED channels when there are any (as the Finds do): a recording on another channel is not an archive for a viewer who chose this channel, and a
 // repeat on the chosen channel is the only show there. `archive` holds the ready recordings, `ahead` the show on air and the shows that start inside the next 24 hours; the
@@ -1190,7 +1222,7 @@ function aggregateUnproved(film,section,field){
 // A catalog page carries its own current prediction and fingerprint (null when none is current); a watchlist film reads the view index.
 // AIR-475: a permanent catalog page carries the owner's known rating and watched mark from the API (the ratings domain), not from the loaded watchlist index.
 function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
-function filmScore(film){const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${aggregateUnproved(film,'personal','rating')?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true&&!aggregateUnproved(film,'personal','rating')&&film?.aggregate?.personal?.fields?.rating?.status!=='absent'?'':rating}</div>${filmWhy(prediction)}</section>`;}
+function filmScore(film){const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${ratingUnproved||aggregateUnproved(film,'personal','rating')?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true&&!typedFilm&&!aggregateUnproved(film,'personal','rating')&&film?.aggregate?.personal?.fields?.rating?.status!=='absent'?'':rating}</div>${filmWhy(prediction)}</section>`;}
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return `<section class="film-section"><h2>Синопсис</h2>${text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>'}</section>`;}
 function filmPeople(label,people,key){if(!people?.length)return '';return `<div class="film-people-row"><h3>${label}</h3><div class="film-people">${creditLinks(people,key)}</div></div>`;}
 function filmCredits(film){const directors=filmPeople(film.directors?.length>1?'Режиссёры':'Режиссёр',film.directors,'directors'),actors=filmPeople('В ролях',film.actors,'actors');return `<section class="film-section"><h2>Люди</h2>${directors||actors?directors+actors:'<p class="film-missing">Режиссёр и актёры не указаны</p>'}</section>`;}
@@ -1522,9 +1554,10 @@ function lastChanceBadge(film){
  return lastChanceMark(archiveDeadline(film));
 }
 function catalogIsDiscoveryNew(film){
+ const item=filmEnrichmentItem(film),typed=typedPersonalOf(item);
+ if(typed)return typedPersonalBucket(typed)==='new';
  if(film?.watchedUnknown||film?.ratingUnknown||aggregateUnproved(film,'personal','watched')||aggregateUnproved(film,'personal','rating'))return false;
  if(film?.watched===true||film?.actualRating!=null)return false;
- const item=filmEnrichmentItem(film);
  return item.watched!==true&&item.actualRating==null;
 }
 function catalogBadge(film){
@@ -1847,7 +1880,9 @@ function findsEligible(film,now=nowMs(),known=watchlistIdentities(),scope=findsS
  if(film.tmdbId&&findsMarks.get(String(film.tmdbId))?.state==='marked')return false;
  if(known.ids.has(String(film.id))||(film.tmdbId&&known.tmdb.has(String(film.tmdbId))))return false;
  const local=enrichment.films?.[String(film.id)];
- if(local&&local.actualRating!==null&&local.actualRating!==undefined)return false;
+ const typed=typedPersonalOf(filmEnrichmentItem(film));
+ if(typed){if(typedPersonalBucket(typed)!=='new')return false;}
+ else if(local&&local.actualRating!==null&&local.actualRating!==undefined)return false;
  if(!findsStrong(film.prediction))return false;
  const avail=findsAvail(film,now,scope);
  if(avail)return findsPeriodAllows(avail.state,scope?.period);
@@ -1922,7 +1957,11 @@ function similarFacetBundle(fingerprint,prediction){const fresh=prediction&&!pre
 function similarNumbers(prediction){if(!prediction||prediction.stale||!Number.isFinite(prediction.predictedRating))return null;const numbers={rating:prediction.predictedRating,probability:Number.isFinite(prediction.probability4Plus)?prediction.probability4Plus:null,confidence:prediction.confidence};if(Object.hasOwn(prediction,'confidenceAssessment'))numbers.confidenceAssessment=prediction.confidenceAssessment;if(typeof prediction.fingerprintHash==='string')numbers.fingerprintHash=prediction.fingerprintHash;return numbers;}
 function similarViewItem(id){const item=enrichment.films?.[String(id)];return item&&typeof item==='object'?item:null;}
 function similarHasRating(item){return !!item&&item.actualRating!==null&&item.actualRating!==undefined;}
-function similarRewatch(item){return !!item&&(item.watched===true||similarHasRating(item));}
+function similarRewatch(item){
+ const typed=typedPersonalOf(item);
+ if(typed)return typedPersonalBucket(typed)==='rewatch';
+ return !!item&&(item.watched===true||similarHasRating(item));
+}
 function similarWatchlistView(film){const item=similarViewItem(film.id)||{},fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null;return {bundle:similarFacetBundle(fingerprint,item.prediction),prediction:similarNumbers(item.prediction),rewatch:similarRewatch(item)};}
 function similarCatalogView(film){return {bundle:similarFacetBundle(film.fingerprint,film.prediction),prediction:similarNumbers(film.prediction)};}
 function similarOverlap(left,right,leftPeople,rightPeople){return {mechanics:left.mechanics.filter(id=>right.mechanics.includes(id)),moods:left.moods.filter(id=>right.moods.includes(id)),execution:left.execution.filter(id=>right.execution.includes(id)),directors:leftPeople.directors.filter(id=>rightPeople.directors.includes(id)),actors:leftPeople.actors.filter(id=>rightPeople.actors.includes(id))};}
@@ -2007,9 +2046,9 @@ function buildSimilar(source,now=nowMs()){
   const verified=similarVerifiedIdentity(film);
   (sourceName==='catalog'?catalog:watchlist).push({film,source:sourceName,theme:similarTheme(overlap),prediction:view.prediction,until:findsUntil(film,now,null),key:verified||'id:'+film.id,options,badge:sourceName==='catalog'?'new':view.rewatch?'rewatch':'watchlist'});
  };
- const consumed=similarConsumedTmdb();
+ const {consumed,unproved}=similarTmdbSets();
  for(const film of films||[])if(film.catalogOnly!==true)consider(film,similarWatchlistView(film),'watchlist');
- if(findsFresh())for(const film of findsSource.films||[]){if(similarOnWatchlist(film))continue;if(film.tmdbId&&findsMarks.get(String(film.tmdbId))?.state==='marked')continue;if(similarCatalogBlocked(film,consumed))continue;consider(film,similarCatalogView(film),'catalog');}
+ if(findsFresh())for(const film of findsSource.films||[]){if(similarOnWatchlist(film))continue;if(film.tmdbId&&findsMarks.get(String(film.tmdbId))?.state==='marked')continue;if(similarCatalogBlocked(film,consumed,unproved))continue;consider(film,similarCatalogView(film),'catalog');}
  watchlist.sort(similarCompare);
  catalog.sort(similarCompare);
  const state={seen:new Set(),signatures:new Map(),mechanics:new Map(),franchises:new Map()},both=watchlist.length>0&&catalog.length>0;
@@ -2032,17 +2071,28 @@ function similarLidBridge(){
  if(findsFresh())for(const film of findsSource.films||[])if(film?.tmdbId&&film.canonicalIdentity==='tmdb:'+String(film.tmdbId))add(film.id,film.tmdbId);
  return {byLid,conflicted};
 }
-function similarConsumedTmdb(){
- const bridge=similarLidBridge(),consumed=new Set();
+function similarTmdbSets(){
+ const bridge=similarLidBridge(),consumed=new Set(),unproved=new Set();
  for(const [id,item] of Object.entries(enrichment.films||{})){
-  if(!similarRewatch(item))continue;
+  const typed=typedPersonalOf(item),bucket=typed?typedPersonalBucket(typed):null;
+  const target=bucket==='none'?unproved:bucket==='rewatch'||!typed&&similarRewatch(item)?consumed:null;
+  if(!target)continue;
   const own=/^tmdb_([1-9]\d*)$/.exec(id);
-  if(own){consumed.add(own[1]);continue;}
-  if(!bridge.conflicted.has(id)){const linked=bridge.byLid.get(id);if(linked)consumed.add(linked);}
+  if(own){target.add(own[1]);continue;}
+  if(!bridge.conflicted.has(id)){const linked=bridge.byLid.get(id);if(linked)target.add(linked);}
  }
- return consumed;
+ return {consumed,unproved};
 }
-function similarCatalogBlocked(film,consumed){if(similarRewatch(similarViewItem(film.id)))return true;const verified=similarVerifiedIdentity(film);return !!verified&&consumed.has(verified.slice(5));}
+function similarConsumedTmdb(){return similarTmdbSets().consumed;}
+function similarCatalogBlocked(film,consumed,unproved){
+ const typed=typedPersonalOf(filmEnrichmentItem(film));
+ if(typed)return typedPersonalBucket(typed)!=='new';
+ if(similarRewatch(similarViewItem(film.id)))return true;
+ const verified=similarVerifiedIdentity(film);
+ if(!verified)return false;
+ const tmdb=verified.slice(5);
+ return consumed.has(tmdb)||!!unproved?.has(tmdb);
+}
 function similarBadge(kind){if(kind==='new')return '<span class="film-similar-badge is-new" title="Фильм вне watchlist, не новинка проката">NEW</span>';if(kind==='rewatch')return '<span class="film-similar-badge is-rewatch">Пересмотр</span>';return '<span class="film-similar-badge">В watchlist</span>';}
 // A title opens the internal film page: a loaded film by its permalink (its own id when no TMDB movie is proven), a catalog-only film by `tmdb_<n>`
 // when its identity is verified. Anything else stays plain text. Never a jump to TMDB.
@@ -2065,9 +2115,19 @@ function ratingBridge(){
 function ownRatingOf(film){
  if(film?.id==null)return null;
  const id=String(film.id),others=[],{bridge,lidsByTmdb}=ratingBridge(),own=/^tmdb_([1-9]\d*)$/.exec(id);
- if(own){const lids=lidsByTmdb.get(own[1])||[];if(lids.length===1&&!bridge.conflicted.has(lids[0]))others.push(lids[0]);else if(lids.length>1)return ratingValue(similarViewItem(id));}
+ if(own){const lids=lidsByTmdb.get(own[1])||[];if(lids.length===1&&!bridge.conflicted.has(lids[0]))others.push(lids[0]);else if(lids.length>1){const typed=typedPersonalOf(similarViewItem(id));if(typed==='malformed')return null;if(typed)return typed.rating.state==='known'?typed.rating.value:null;return ratingValue(similarViewItem(id));}}
  else if(!bridge.conflicted.has(id)&&bridge.byLid.has(id))others.push('tmdb_'+bridge.byLid.get(id));
- const values=[id,...others].map(key=>ratingValue(similarViewItem(key))).filter(value=>value!==null);
+ const keys=[id,...others],typedValues=[];
+ // AIR-837 (I2 review P1.2 residual): a typed entry anywhere in the verified address set makes the typed authority
+ // the only rating source — known values must agree, none/unknown/malformed yield no rating, and no legacy value is
+ // recovered from another spelling. With no typed entry present the legacy agreement rule runs exactly as before.
+ for(const key of keys){
+  const typed=typedPersonalOf(similarViewItem(key));
+  if(typed==='malformed')return null;
+  if(typed)typedValues.push(typed.rating.state==='known'?typed.rating.value:null);
+ }
+ if(typedValues.length)return typedValues.every(value=>value===typedValues[0])?typedValues[0]:null;
+ const values=keys.map(key=>ratingValue(similarViewItem(key))).filter(value=>value!==null);
  return values.length&&values.every(value=>value===values[0])?values[0]:null;
 }
 function scoreBadgesHTML(actual,rating,chance){

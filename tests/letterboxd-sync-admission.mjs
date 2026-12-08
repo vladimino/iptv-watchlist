@@ -33,7 +33,7 @@ function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={
  const calls={resolve:[],links:0,routes:[]};
  return {calls,MAX_ATTEMPTS:max,
   resolve:async(env,items,opts)=>{calls.resolve.push(items.map(i=>i.lid+':'+i.slug));calls.routes.push(opts.route);calls.items=items;if(throws)throw new Error('x');
-   const outcomes=new Map();for(const item of items){const e=entries[item.lid];if(e)outcomes.set(item.lid,{checked:true,class:e.class||CLASS[e.reason]||'definite',reason:e.reason,retryAt:e.nextAttemptAt??null,attempts:e.attempts,streak:e.streak||0,terminal:e.attempts>=max});}
+   const outcomes=new Map();for(const item of items){const e=entries[item.lid];if(e)outcomes.set(item.lid,{checked:true,class:e.class||CLASS[e.reason]||'definite',reason:e.reason,retryAt:e.nextAttemptAt??null,attempts:e.attempts,streak:e.streak||0,terminal:e.attempts>=max,...(e.envelopePending!==undefined?{envelopePending:e.envelopePending}:{})});}
    return {labels:new Map(labels.map(l=>[l,{}])),counts,outcomes};},
   diaryLinks:async(env,lids)=>{calls.links++;return new Map(lids.filter(l=>links[l]).map(l=>[l,{tmdb:links[l]}]));}};
 }
@@ -106,6 +106,19 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  const id=identity({links:{f0:'603'}});await step(env,id);
  assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603']);
+}
+// 2b. (AIR-826 residual) Completion unknown fails closed: an outcome carrying NO positively-proven absence
+// of an owed tagged proof never settles on an inferred link; the same link settles only when the outcome
+// positively proves no obligation (`envelopePending:false`, the final-entry sweep's explicit absence).
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const unknown=identity({entries:{f0:{reason:'upstream_5xx',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z'}},links:{f0:'603'}});await step(env,unknown);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['pending',null],'missing envelopePending on an existing outcome is unknown completion: no settlement on the inferred link');
+}
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const known=identity({entries:{f0:{reason:'upstream_5xx',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z',envelopePending:false}},links:{f0:'603'}});await step(env,known);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603'],'positively proven absence keeps the legacy non-owed link settlement');
 }
 // 3. Terminal after the bounded attempts, and then never retried automatically.
 {

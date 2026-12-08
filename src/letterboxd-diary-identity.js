@@ -184,8 +184,8 @@ const LetterboxdDiaryIdentity=(()=>{
    movieDetail:async({tmdb})=>LetterboxdRatedCandidates.movieDetail(env,tmdb,budgeted(fetchImpl,remaining)),
   }:null;
   const ISO_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
-  const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),firstSeenSnapshotId:typeof item.firstSeenSnapshotId==='string'?item.firstSeenSnapshotId:null,firstSeenVersion:Number.isInteger(item.firstSeenVersion)?item.firstSeenVersion:null,seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
-  const notNowAll=reason=>{for(const item of page)outcomes.set(item.lid,{checked:false,class:'not_now',reason,retryAt:null,attempts:null,streak:null,terminal:false});};
+  const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),sourceQueuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:null,firstSeenSnapshotId:typeof item.firstSeenSnapshotId==='string'?item.firstSeenSnapshotId:null,firstSeenVersion:Number.isInteger(item.firstSeenVersion)?item.firstSeenVersion:null,seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
+  const notNowAll=reason=>{for(const item of page)outcomes.set(item.lid,{checked:false,class:'not_now',reason,retryAt:null,attempts:null,streak:null,terminal:false,envelopePending:true});};
   // AIR-602 / ADR 0207 decision 1: the admission marker is read FRESH before anything else. Under `closed` (and while it cannot be read) every id of this step is not-now and NOTHING is written: no source request,
   // no reservation, no entry, no backlog record (the reasons are not-now: no attempt, the place is kept, no ageing). `r2`, and an absent marker (the migration is not applied), run the code below unchanged.
   let admissionAtD1=false;
@@ -380,7 +380,9 @@ const LetterboxdDiaryIdentity=(()=>{
    // the item's own occurrence fields, compared verbatim against a retained envelope's source: a missing
    // or changed occurrence is a mismatch the adapter refuses, never masked by the stored source. Callers
    // that did not offer the current occurrence/token never reach this branch (the loop defers them).
-   const source={lid:typeof lid==='string'?lid:null,slug:typeof slug==='string'?slug:null,firstSeenSnapshotId:item.firstSeenSnapshotId??null,firstSeenVersion:item.firstSeenVersion??null,queuedAt:item.queuedAt??null};
+   // `queuedAt` here is the SOURCE occurrence time the caller offered (`sourceQueuedAt`), never the
+   // mutable scheduling queue position the shared norm defaults/backlog-overwrites below.
+   const source={lid:typeof lid==='string'?lid:null,slug:typeof slug==='string'?slug:null,firstSeenSnapshotId:item.firstSeenSnapshotId??null,firstSeenVersion:item.firstSeenVersion??null,queuedAt:item.sourceQueuedAt??null};
    if(tagged&&tagged.route!=='watchlist_admission'){
     // Another route's retained envelope: deferred UNCHANGED here — this shared due document is also serviced by
     // the Diary caller, which must never lose it to a Watchlist fresh check or a recording over it.
@@ -389,6 +391,14 @@ const LetterboxdDiaryIdentity=(()=>{
     return;
    }
    const envU=late()?null:guarded(lid);
+   if(tagged&&(source.firstSeenSnapshotId==null||source.firstSeenVersion==null||source.queuedAt==null)){
+    // The current ledger source/token is unavailable on this offer: defer UNCHANGED with the exact
+    // tagged proof — never replay it beside a missing token, and never mask the absence with the
+    // stored source. An explicitly CHANGED occurrence still reaches the adapter and mismatches there.
+    record(item,'deferred',{admissionEnvelope:tagged});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,envelopePending:true});
+    return;
+   }
    if(!envU){defer(item,prior);return;}
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
    const persistEnvelope=(pair,evidence,src)=>record(item,'deferred',{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
@@ -831,6 +841,17 @@ const LetterboxdDiaryIdentity=(()=>{
     const afterStep=lid=>clear.includes(lid)?null:set[lid]?JSON.stringify(set[lid]):base.get(lid)??null;
     if(Object.keys(claimSet).length||claimClear.length){try{await LetterboxdFacts.updateDiaryIdentity(env,{set:claimSet,clear:claimClear,expect:Object.fromEntries([...Object.keys(claimSet),...claimClear].map(lid=>[lid,afterStep(lid)]))});}catch{counts.persistFailed=1;}}
    }
+  }
+  // Positive obligation accounting: EVERY outcome this step returns states explicitly whether a tagged
+  // retained proof is still owed, derived from the final effective entry (this step's write, else the
+  // stored entry; a cleared/settled entry proves absence). Early exits (active reservation, entry
+  // changed, persist failed) are swept here too, so no caller ever infers "no obligation" from a
+  // missing boolean.
+  for(const item of wanted){
+   const o=outcomes.get(item.lid);if(!plainObj(o))continue;
+   const eff=clear.includes(item.lid)?null:(set[item.lid]||stored.films[item.lid]||null);
+   const owed=!!(plainObj(eff?.admissionEnvelope)&&eff.admissionEnvelope.v===1);
+   if(owed)o.envelopePending=true;else if(o.envelopePending!==true)o.envelopePending=false;
   }
   return {labels,counts,outcomes};
  }
