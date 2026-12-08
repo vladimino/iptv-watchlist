@@ -15,7 +15,7 @@ Operator-local, seed layer only — the shared adapter is untouched and merge/sp
 - `isOverloadError` additionally recognizes the write-path presentation: `kind==='write_uncertain'` with HTTP status 429/500/502/503/504 (any level of the cause chain, bounded). The seed batch and the typed-evidence seed writer — both atomic batches of proven-idempotent statements — retry that presentation with the existing bounded backoff; every other error keeps the existing named stop. A committed-but-unacknowledged seed batch replays as a no-op by construction (the same replay proofs as the writers).
 - Tests: unit asserts for the write_uncertain presentation (true) and a 400 statement failure (false) alongside the existing wrapped-cause asserts; the seed-batch overload fixture now throws the message form first and the write_uncertain form second, both retried (`[1000, 2000]`), then completes with repair semantics intact. Unchanged: lossless validation, idempotent rerun, delta, owner-blocker and writer no-retry proofs.
 
-New pin: SHA-256 `078dffe7ed4e3a27d7c6d3481ee139644a63073fd1ca5ac5f264ddd767eaa991`, Git blob `cc4bfdd99ea9000ea23827b266672e1507528ef7`, 49,582 bytes. Runbook seed bullet updated to name the write-path presentation.
+New pin: SHA-256 `2626e52da54bc568507cab80cd446064ec169329990ee0c4481f46afe19ec51c`, Git blob `d23edc5d8eda2ce164826d6692526e44339a4ffa`, 49,766 bytes. Runbook seed bullet updated to name the write-path presentation.
 
 ## Continuation this prepares (needs new owner GO on the new pin)
 
@@ -23,9 +23,9 @@ From the actual paused state (re-read with `--status` first; counts above are da
 
 ```
 node scripts/canonical-person-o2-production.mjs --target iptv --status
-node scripts/canonical-person-o2-production.mjs --target iptv --seed --confirm seed --operator-sha256 078dffe7ed4e3a27d7c6d3481ee139644a63073fd1ca5ac5f264ddd767eaa991 --at <UTC-ISO>
+node scripts/canonical-person-o2-production.mjs --target iptv --seed --confirm seed --operator-sha256 2626e52da54bc568507cab80cd446064ec169329990ee0c4481f46afe19ec51c --at <UTC-ISO>
 node scripts/canonical-person-o2-production.mjs --target iptv --preflight --state-dir <STATE_DIR>
-node scripts/canonical-person-o2-production.mjs --target iptv --run --confirm run --operator-sha256 078dffe7ed4e3a27d7c6d3481ee139644a63073fd1ca5ac5f264ddd767eaa991 --at <UTC-ISO> --state-dir <STATE_DIR> --max-passes <ceil(ready/20)+100 from that preflight, minimum 100>
+node scripts/canonical-person-o2-production.mjs --target iptv --run --confirm run --operator-sha256 2626e52da54bc568507cab80cd446064ec169329990ee0c4481f46afe19ec51c --at <UTC-ISO> --state-dir <STATE_DIR> --max-passes <ceil(ready/20)+100 from that preflight, minimum 100>
 node scripts/canonical-person-o2-production.mjs --target iptv --validate --state-dir <STATE_DIR>
 ```
 
