@@ -139,8 +139,10 @@ observation, not a gate.
 ## Not proven here / gates that remain
 
 No live production fact is claimed. Before any numbered merge: Controller admission re-reads the
-live predecessor (above), independent exact-HEAD review and CI, and the exact owner L3 GO naming
-the runbook pins, the `--quiet-until` attestation and the `--serving-until` serving observation.
+live predecessor (above), independent exact-HEAD review and CI, and the exact owner L3 GO binding
+the runbook pins, target, scope and preflight conditions; the fresh serving version and
+quiet/serving expiries are recorded after the post-merge delivery, immediately before the apply,
+within that same authorization (review clarification of 8 Dec 2026).
 After merge and post-merge CI/CD the Controller applies once, reads back (flag off, catch-up
 empty, preservation image equal) and records dated apply evidence. Setting `universal_enabled`,
 creating the catch-up row and running the pass remain D6 (AIR-814), a separate owner operation;

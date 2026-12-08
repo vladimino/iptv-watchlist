@@ -72,10 +72,14 @@ change beyond the same union rule applied to whatever kinds the then-actual pred
    predecessor/number, the registry
    ([migrations/README.md](../../migrations/README.md)) and the schema contract section.
 4. Independent exact-HEAD review and CI; record the exact owner L3 GO **before** the numbered file
-   merges, naming the pins below, the `--quiet-until` instant and its attestation, the
-   `--serving-until` instant and the serving observation behind it (ordinary deployment record:
-   one compatible Worker version at 100%; every nonterminal Catalog Enrichment Workflow instance
-   on a compatible version_id). Merge, then the required post-merge test/build and Deploy checks.
+   merges, binding the exact target, the migration file, the operator/reference/manifest pins and
+   the approved preflight conditions below. The fresh actuals — the compatible serving version and
+   the `--quiet-until` / `--serving-until` expiry instants with their attestations — are recorded
+   **after** the post-merge delivery below, immediately before the one apply, within that same
+   authorization: the deploy changes the serving version and preflight observations must be fresh
+   at execution, so no second owner approval is needed solely because fresh observations/expiries
+   replace stale ones while the approved pins, target, scope and predecessor are unchanged. Merge,
+   then the required post-merge test/build and Deploy checks.
 5. Re-run `--status`; its printed digests, `filesPinned` and target identity must equal the GO. A
    difference is a stop.
 6. Apply once (below), read back, and record dated evidence. The apply proves schema presence
@@ -143,10 +147,12 @@ manufacture a window.
    re-planned at the next natural gap.
 4. **Targeted quiet.** The GO's `--quiet-until` must cover the reread, the batch and the readback;
    the operator refuses an expired proof or an observation older than 60 s.
-5. **Serving attestation.** Immediately before the apply, the Controller observes through the
+5. **Serving attestation.** Immediately before the apply — after the verified post-merge delivery,
+   within the same GO authorization — the Controller observes through the
    ordinary deployment record that one compatible Worker version serves at 100% and that every
    nonterminal Catalog Enrichment Workflow instance runs a compatible version_id; that observation
-   backs `--serving-until`. The operator itself cannot see the Worker fleet; it enforces only the
+   backs `--serving-until` and its actual values (version and expiries) are recorded in the
+   acceptance evidence. The pre-merge GO does not freeze these fresh values. The operator itself cannot see the Worker fleet; it enforces only the
    attestation's freshness and refuses an expired or missing one (`serving_proof_expired`). No
    automatic change is made at either level, and no new control plane is introduced.
 6. **Dormant boundary.** After the batch the readback must show `universal_enabled` off on the
@@ -201,11 +207,16 @@ produced by the numbering step and change with any later edit:
 | `--operator-sha256` (operator file) | `3178b83a1964bc1996c8d57be3aac7f7bf7ee85bf4c868813068177a77765ea1` |
 | v70 reference file SHA-256 | `58c83ac42f689db8ac8db021d9131502ff0d610b7a5f00d6ec18d1025b212dc4` |
 
-The GO also names the `--quiet-until` instant and the attestation behind it, the
-`--serving-until` instant backed by the serving observation above, the target identity
-and serving Worker version observed for it (including that version's compatibility and the
-nonterminal Catalog Enrichment Workflow version_ids), and states that no flag flip, catch-up row,
-Task, Access, backfill or forced-run change is included.
+The GO also binds the target identity and states that no flag flip, catch-up row,
+Task, Access, backfill or forced-run change is included. The fresh actuals are recorded after the
+verified post-merge delivery, immediately before the one apply, within that same authorization:
+the `--quiet-until` instant and the attestation behind it, the `--serving-until` instant backed by
+the serving observation above (ordinary deployment record: one compatible Worker version at 100%;
+every nonterminal Catalog Enrichment Workflow instance on a compatible version_id), and the actual
+serving Worker version observed for it. They are not frozen by the pre-merge GO — the deploy
+changes the version and the observations must be fresh at execution — and refreshing them needs
+no second owner approval while the approved pins, target, scope and predecessor are unchanged.
+The recorded values go into the acceptance evidence with the result JSON.
 
 ## Acceptance after the readback
 
