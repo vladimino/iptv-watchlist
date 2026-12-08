@@ -656,6 +656,9 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-baseline.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },
