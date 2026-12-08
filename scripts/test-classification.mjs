@@ -1811,6 +1811,9 @@ export const FILES={
  "letterboxd-diary-identity.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-admission.mjs": {
+  "suite": "core"
+ },
  "prediction-skipped-event.mjs": {
   "suite": "core"
  },
