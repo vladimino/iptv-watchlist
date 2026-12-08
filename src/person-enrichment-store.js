@@ -184,11 +184,17 @@ export async function metrics(env){
  const backlog=rows.filter(row=>row.status==='due'||row.status==='deferred_repair').reduce((sum,row)=>sum+Number(row.n),0);
  const complete=rows.filter(row=>row.status==='complete'||row.status==='complete_with_gaps').reduce((sum,row)=>sum+Number(row.n),0);
  const total=rows.reduce((sum,row)=>sum+Number(row.n),0);
- // AIR-757 (ADR 0236 section 8): the portrait coverage class of its own, separate from name coverage: present/absent/unusable count the stored
- // source rows, failing counts portrait work rows that have recorded failures and are backed off. A schema without the portrait table (before the
- // staged schema is applied) reads as all-zero, the proven inert state; the failing count still comes from the state rows.
- let portrait={present:0,absent:0,unusable:0,failing:0};
- try{for(const row of await many(db(env),'SELECT status,COUNT(*) n FROM person_portrait_source GROUP BY status',[]))portrait[row.status]=Number(row.n);}catch(error){if(!absent(error))throw error;}
- portrait.failing=rows.filter(row=>row.part==='portrait'&&(row.status==='due'||row.status==='deferred_repair')&&Number(row.retries)>0).reduce((sum,row)=>sum+Number(row.n),0);
- return {rows:rows.map(row=>({cohort:row.cohort,part:row.part,source:row.source,status:row.status,count:Number(row.n),retries:Number(row.retries||0)})),backlog,complete,total,coverage:total?complete/total:0,portrait};
+ // AIR-757 (ADR 0236 section 8): portrait coverage at TWO labelled levels, never conflated. `portrait` is the EFFECTIVE coverage the ADR asks
+ // for: one class per Person that has any portrait source row - present if any row is present, else unusable if any row is unusable, else absent
+ // (classified through the rows' membership copy, no second store; Persons with no portrait row at all are not counted in any class). `sources` is
+ // the raw source-row count by status, kept separately because one Person legitimately holds several rows. `failing` counts backed-off portrait
+ // work rows. A schema without the portrait table (before the staged schema is applied) reads as all-zero, the proven inert state.
+ let portrait = {present: 0, absent: 0, unusable: 0, failing: 0};
+ let sources = {present: 0, absent: 0, unusable: 0};
+ try {
+  for (const row of await many(db(env), 'SELECT status,COUNT(*) n FROM person_portrait_source GROUP BY status', [])) sources[row.status] = Number(row.n);
+  for (const row of await many(db(env), `SELECT cls,COUNT(*) n FROM (SELECT person_id,CASE WHEN EXISTS (SELECT 1 FROM person_portrait_source p WHERE p.person_id=q.person_id AND p.status='present') THEN 'present' WHEN EXISTS (SELECT 1 FROM person_portrait_source p WHERE p.person_id=q.person_id AND p.status='unusable') THEN 'unusable' ELSE 'absent' END AS cls FROM (SELECT DISTINCT person_id FROM person_portrait_source) q) GROUP BY cls`, [])) portrait[row.cls] = Number(row.n);
+ } catch (error) { if (!absent(error)) throw error; }
+ portrait.failing = rows.filter(row => row.part === 'portrait' && (row.status === 'due' || row.status === 'deferred_repair') && Number(row.retries) > 0).reduce((sum, row) => sum + Number(row.n), 0);
+ return {rows: rows.map(row => ({cohort: row.cohort, part: row.part, source: row.source, status: row.status, count: Number(row.n), retries: Number(row.retries || 0)})), backlog, complete, total, coverage: total ? complete / total : 0, portrait, portraitSources: sources};
 }

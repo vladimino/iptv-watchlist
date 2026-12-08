@@ -103,13 +103,15 @@ const parentGuard = (ids, parent) => assertion('(SELECT merge_id FROM person_mer
 const CHILD_TABLES = Object.freeze(['person_record_external_id', 'person_record_alias', 'film_person_credit_record']);
 // AIR-757: the portrait source rows are membership child rows too (their denormalized person_id follows the record), but the table is staged
 // schema: a database without it is the proven inert state and merge/split simply have no portrait copy to move. One existence probe per
-// membership decision (these writers already read the whole neighbourhood); an unreadable probe skips the optional table and the decision's
-// own reads fail closed on their merits.
+// membership decision (these writers already read the whole neighbourhood), read ONCE and reused for every group of the decision. A SUCCESSFUL
+// absence (the probe answered: no table) is the inert state; an UNREADABLE probe is not absence - it propagates, because merging membership
+// while portrait rows exist and then silently keeping their stale person_id would diverge the denormalized copy the same batch must move.
 async function childTables(db) {
+  let row;
   try {
-    const row = await one(db, "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='person_portrait_source'");
-    return row ? [...CHILD_TABLES, 'person_portrait_source'] : CHILD_TABLES;
-  } catch { return CHILD_TABLES; }
+    row = await one(db, "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='person_portrait_source'");
+  } catch (error) { throw failed('film_person_unavailable', error); }
+  return row ? [...CHILD_TABLES, 'person_portrait_source'] : CHILD_TABLES;
 }
 
 async function personFacts(db, ids) {
@@ -465,10 +467,11 @@ export async function splitPerson(env, input) {
     statements.push(assertion('EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND reverted_by=?)', [reverts, splitId]));
   }
   statements.push(['DELETE FROM person_key_claim WHERE person_id=?', [person]]);
+  const tables = await childTables(db); // one probe for the whole decision, read before any statement of it is committed (and reused for every group)
   for (const group of groups) {
     const list = boundedJson(group.recordIds);
     statements.push(['UPDATE person_record SET person_id=?,updated_at=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, at, list]]);
-    for (const table of await childTables(db)) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
+    for (const table of tables) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
   }
   statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);

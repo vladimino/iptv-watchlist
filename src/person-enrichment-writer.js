@@ -176,7 +176,7 @@ function check(input) {
   if (typeof input.at !== 'string' || !ISO.test(input.at)) throw failed('film_person_invalid');
   if (!Number.isInteger(input.guards.personRevision) || input.guards.personRevision < 0) throw failed('film_person_invalid');
   if (input.effect !== null && !plain(input.effect)) throw failed('film_person_invalid');
-  if (input.part === 'portrait' && input.effect !== null) { portraitRow(input.effect.portrait); text(input.effect.sourceVersion, 200); }
+  if (input.part === 'portrait' && input.effect !== null) { portraitRow(input.effect.portrait); text(input.effect.sourceVersion, 200); if (!plain(input.effect.proof) || typeof input.effect.proof.key !== 'string' || !input.effect.proof.key.trim()) throw failed('film_person_invalid'); }
 }
 
 // The `deps.commit` of stepWork/stepAi. input: {personId, unitKey, requestId, at, source, guards:{..., personRevision}, effect|null, outcomeStatement}.

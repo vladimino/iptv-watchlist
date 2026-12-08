@@ -61,8 +61,11 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
   }
   if(found.status==='unverified')return record({status:'deferred_repair',reason:found.reason||'unverified',failureClass:'repairable',failureSignature:'unverified:'+(found.reason||'response'),retryAt:backoff(now,work.failures+1)});
   // present, absent and unusable are all settled source answers that are REMEMBERED as a portrait source row (the negative-index idea for absent;
-  // the rejected candidate as evidence for unusable); a transient failure above wrote nothing, so a previously usable row is never removed by an error
-  const sourceVersion=found.proof?.responseDigest||await causeDigest({source:work.source,key:String(found.proof?.key||key),status:found.reason||found.status});
+  // the rejected candidate as evidence for unusable); a transient failure above wrote nothing, so a previously usable row is never removed by an error.
+  // The source version binds BOTH rounds for the wikidata source: a Commons license/image change with an unchanged P18 still moves the version (and the
+  // request id), so the new answer is re-derived instead of reading as unchanged.
+  const sourceVersion=found.proof?.commonsResponseDigest?await causeDigest({source:work.source,key:found.proof.key,status:found.status,sourceFile:found.sourceFile,license:found.license,entityDigest:found.proof.responseDigest,commonsDigest:found.proof.commonsResponseDigest})
+   :found.proof?.responseDigest||await causeDigest({source:work.source,key:String(key),status:found.reason||found.status});
   if(work.refreshEpoch>0&&work.sourceVersion===sourceVersion&&work.status==='due'&&work.reason==='unchanged')return record({status:'complete',reason:'unchanged',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')});
   const outcome=found.status==='present'?{status:'complete',reason:'written',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')}
    :found.status==='absent'?{status:'complete',reason:'absent',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'absent')}
