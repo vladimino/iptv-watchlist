@@ -663,6 +663,12 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-claim-planner.mjs": {
+  "suite": "core"
+ },
+ "personal-aggregate.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },

@@ -9,10 +9,14 @@
 // caps below are runaway guards for the measurement run itself, which the owner GO may lower, never a gate on search.
 //
 //   node scripts/film-search-measure.mjs emit-sql W|R        the statements, caps and the statements digest of a phase
+//   node scripts/film-search-measure.mjs verify-step W|R <statement-id> <response.json>   one response, before the next statement is sent: CONTINUE or STOP
 //   node scripts/film-search-measure.mjs verify <results.json> [W|R]   the bundle judgement (phase auto-detected by digest)
 //   node scripts/film-search-measure.mjs summarize <results.json> [W|R]   counts, percentiles and placements
 // A results file is {"_statementsDigest": "<digest of emit-sql>", "_capturedAt": "<ISO UTC>",
 // "<statement id>": <D1 response envelope [{success,results,meta}] | rows array>}.
+// Every envelope must prove it wrote nothing: meta.rows_written must be present and exactly 0 (the
+// D1 adapter `inspect` convention, scripts/d1-backfill.mjs); a missing or nonzero value is a refusal,
+// never evidence of a read-only execution.
 // Exit status 1 on a refusal. Output holds counts, percentiles and plan words only: no title, no film
 // identifier and no query term ever leaves the database (the heaviest-Film statements return ranks).
 import {createHash} from 'node:crypto';
@@ -64,6 +68,23 @@ const explainCols={id:INT,parent:{min:-1},notused:INT,detail:TEXT};
 
 const aliasPerFilm='SELECT f.id AS film_id, COUNT(a.value) AS n, COALESCE(SUM(length(a.value)), 0) AS chars, COALESCE(MAX(length(a.value)), 0) AS max_len FROM film f LEFT JOIN film_alias a ON a.film_id = f.id GROUP BY f.id';
 
+// The owner reclassification contract, reproduced in SQL from the live code (no new resolver):
+// `classify` in src/owner-review-d1.js resolves a Film source_key to ONE identity link from the union of
+// the Film row 'film:'||key, the film_redirect target of 'film:'||key, and the trusted non-conflicting
+// external id (scheme 'tmdb' with the digits of a tmdb_<n> key, scheme 'letterboxd' with the key itself
+// when it does not start with 'tmdb_'); tmdb_tv keys are never looked up and stay held; zero or several
+// distinct resolutions stay held. `recomputed` applies exactly that to every stored Film key, so the
+// drift set below is stored-versus-recomputed under the CURRENT document (payloads held equal, as
+// changedLinks in src/film-search-index-unit.js compares (source_key, payload) sets per link): a future
+// edit's payload changes are that edit's own content and are measured by the phase-W2 owner-commit replay,
+// not inferred here. Survivors follow survivorsOf: a link that is a Film row is its own survivor
+// (film-first, even when it is also a redirect source), else the redirect chain end; a revisited node
+// is a cycle (in code a typed refusal), a chain ending nowhere is unresolved. The walk carries a path
+// string and a depth guard of 80 purely so a cycle cannot recurse forever in SQL.
+const RESOLVED_SET=e=>`(SELECT id FROM film WHERE id = 'film:' || ${e}.source_key UNION SELECT to_film_id FROM film_redirect WHERE from_id = 'film:' || ${e}.source_key UNION SELECT film_id FROM film_external_id WHERE trusted = 1 AND conflicting = 0 AND ((substr(${e}.source_key, 1, 5) = 'tmdb_' AND length(${e}.source_key) > 5 AND trim(substr(${e}.source_key, 6), '0123456789') = '' AND scheme = 'tmdb' AND value = substr(${e}.source_key, 6)) OR (substr(${e}.source_key, 1, 5) <> 'tmdb_' AND scheme = 'letterboxd' AND value = ${e}.source_key)))`;
+const CLASSIFIED=`WITH RECURSIVE classified AS (SELECT e.source_key AS source_key, e.identity_link AS stored_link, e.identity_state AS stored_state, CASE WHEN substr(e.source_key, 1, 7) = 'tmdb_tv' THEN 0 ELSE (SELECT COUNT(*) FROM ${RESOLVED_SET('e')}) END AS resolved_count, CASE WHEN substr(e.source_key, 1, 7) = 'tmdb_tv' THEN NULL ELSE (SELECT id FROM ${RESOLVED_SET('e')} LIMIT 1) END AS resolved_one FROM owner_review_entry e WHERE e.kind = 'film'), recomputed AS (SELECT source_key, stored_link, stored_state, resolved_count, CASE WHEN resolved_count = 1 THEN resolved_one END AS recomputed_link FROM classified)`;
+const CHANGED_WALK=`, stored AS (SELECT stored_link AS link, source_key FROM recomputed WHERE stored_state = 'verified' AND stored_link IS NOT NULL), fresh AS (SELECT recomputed_link AS link, source_key FROM recomputed WHERE recomputed_link IS NOT NULL), changed AS (SELECT link FROM (SELECT link FROM stored UNION SELECT link FROM fresh) all_links WHERE EXISTS (SELECT 1 FROM stored s WHERE s.link = all_links.link AND NOT EXISTS (SELECT 1 FROM fresh f WHERE f.link = s.link AND f.source_key = s.source_key)) OR EXISTS (SELECT 1 FROM fresh f WHERE f.link = all_links.link AND NOT EXISTS (SELECT 1 FROM stored s WHERE s.link = f.link AND s.source_key = f.source_key))), walk(origin, cur, path, depth) AS (SELECT link, link, '|' || link || '|', 0 FROM changed UNION ALL SELECT w.origin, r.to_film_id, w.path || r.to_film_id || '|', w.depth + 1 FROM walk w JOIN film_redirect r ON r.from_id = w.cur WHERE w.cur NOT IN (SELECT id FROM film) AND instr(w.path, '|' || r.to_film_id || '|') = 0 AND w.depth < 80), terminal AS (SELECT origin, cur FROM walk WHERE cur IN (SELECT id FROM film)), final AS (SELECT w.origin AS origin, w.cur AS cur, w.path AS path FROM walk w WHERE w.depth = (SELECT MAX(w2.depth) FROM walk w2 WHERE w2.origin = w.origin))`;
+
 // ---------- phase W: writer readiness (before the maintenance gate is enabled) ----------
 const W_STATEMENTS=Object.freeze({
  schema:cell('SELECT version FROM schema_contract WHERE id = 1',1,{version:INT},{minRows:1,phase:'W',answers:'schema version (stop rule: below 60 the search index tables do not exist)',classification:CLASS_W}),
@@ -73,11 +94,9 @@ const W_STATEMENTS=Object.freeze({
  alias_heaviest_chars:cell('SELECT ROW_NUMBER() OVER (ORDER BY chars DESC, n DESC, film_id) AS rank, n AS alias_count, chars AS alias_chars, max_len AS max_alias_len FROM ('+aliasPerFilm+') ORDER BY alias_chars DESC, alias_count DESC, film_id LIMIT 20',20,{rank:INT,alias_count:INT,alias_chars:INT,max_alias_len:INT},{minRows:1,phase:'W',answers:'the 20 Films with the most accumulated alias characters (the byte axis of the unit curve)',classification:CLASS_W}),
  redirect_histogram:cell('SELECT MIN(n, 50) AS fanin_cap50, COUNT(*) AS survivors FROM (SELECT f.id AS film_id, COUNT(r.from_id) AS n FROM film f LEFT JOIN film_redirect r ON r.to_film_id = f.id GROUP BY f.id) GROUP BY fanin_cap50 ORDER BY fanin_cap50 LIMIT 51',51,{fanin_cap50:INT,survivors:INT},{minRows:1,phase:'W',answers:'redirect fan-in per survivor Film (histogram; 50 means 50 or more): the closure axis of the owner-evidence proof',classification:CLASS_W}),
  redirect_heaviest:cell('SELECT ROW_NUMBER() OVER (ORDER BY n DESC, film_id) AS rank, n AS fanin FROM (SELECT f.id AS film_id, COUNT(r.from_id) AS n FROM film f LEFT JOIN film_redirect r ON r.to_film_id = f.id GROUP BY f.id) ORDER BY fanin DESC, film_id LIMIT 20',20,{rank:INT,fanin:INT},{minRows:1,phase:'W',answers:'the 20 survivors with the largest redirect fan-in (ranks only)',classification:CLASS_W}),
- owner_verified_histogram:cell("SELECT MIN(n, 50) AS rows_cap50, COUNT(*) AS links FROM (SELECT identity_link, COUNT(*) AS n FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'verified' AND identity_link IS NOT NULL GROUP BY identity_link) GROUP BY rows_cap50 ORDER BY rows_cap50 LIMIT 51",51,{rows_cap50:INT,links:INT},{minRows:1,phase:'W',answers:'verified owner rows per linked identity (histogram over links, 50 means 50 or more)',classification:CLASS_W}),
- owner_held_histogram:cell("SELECT MIN(n, 50) AS rows_cap50, COUNT(*) AS links FROM (SELECT identity_link, COUNT(*) AS n FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NOT NULL GROUP BY identity_link) GROUP BY rows_cap50 ORDER BY rows_cap50 LIMIT 51",51,{rows_cap50:INT,links:INT},{minRows:1,phase:'W',answers:'held owner rows per linked identity (histogram over links): the reclassification envelope of one ordinary owner edit',classification:CLASS_W}),
- owner_held_by_link:cell("SELECT COUNT(*) AS held_unlinked, (SELECT COUNT(*) FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NOT NULL) AS held_linked_rows FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NULL",1,{held_unlinked:INT,held_linked_rows:INT},{minRows:1,phase:'W',answers:'held rows without a link (no Film can be affected) and held rows carrying a link',classification:CLASS_W}),
- owner_held_heaviest:cell("SELECT ROW_NUMBER() OVER (ORDER BY held_count DESC, verified_count DESC, identity_link) AS rank, held_count, verified_count FROM (SELECT identity_link, SUM(identity_state = 'held') AS held_count, SUM(identity_state = 'verified') AS verified_count FROM owner_review_entry WHERE kind = 'film' AND identity_link IS NOT NULL GROUP BY identity_link HAVING held_count > 0) ORDER BY held_count DESC, verified_count DESC, identity_link LIMIT 20",20,{rank:INT,held_count:INT,verified_count:INT},{minRows:1,phase:'W',answers:'the 20 links carrying the most held owner rows, with their verified rows (ranks only): the heaviest single reclassification',classification:CLASS_W}),
- owner_held_resolution:cteCell("WITH RECURSIVE walk(link, cur, depth) AS (SELECT DISTINCT identity_link, identity_link, 0 FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NOT NULL UNION ALL SELECT w.link, r.to_film_id, w.depth + 1 FROM walk w JOIN film_redirect r ON r.from_id = w.cur WHERE w.depth < 8) SELECT (SELECT COUNT(DISTINCT identity_link) FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NOT NULL) AS held_links, (SELECT COUNT(DISTINCT cur) FROM walk WHERE cur NOT IN (SELECT from_id FROM film_redirect) AND cur IN (SELECT id FROM film)) AS held_terminal_films, (SELECT COUNT(DISTINCT identity_link) FROM owner_review_entry WHERE kind = 'film' AND identity_state = 'held' AND identity_link IS NOT NULL AND identity_link IN (SELECT id FROM film)) AS held_direct_films, (SELECT COUNT(DISTINCT link) FROM walk w WHERE NOT EXISTS (SELECT 1 FROM walk w2 WHERE w2.link = w.link AND w2.cur IN (SELECT id FROM film) AND w2.cur NOT IN (SELECT from_id FROM film_redirect))) AS held_unresolved_links",1,{held_links:INT,held_terminal_films:INT,held_direct_films:INT,held_unresolved_links:INT},{minRows:1,phase:'W',answers:'held links resolved through film_redirect (depth 8, the reader depth) to distinct terminal Films: the Film set one ordinary whole-set owner edit can reclassify at most',classification:CLASS_W}),
+ owner_reclassification_counts:cteCell(CLASSIFIED + " SELECT (SELECT COUNT(*) FROM recomputed) AS film_keys, (SELECT COUNT(*) FROM recomputed WHERE recomputed_link IS NOT NULL) AS recomputed_verified, (SELECT COUNT(*) FROM recomputed WHERE stored_state = 'verified') AS stored_verified, (SELECT COUNT(*) FROM recomputed WHERE stored_state <> 'verified' AND recomputed_link IS NOT NULL) AS held_to_verified, (SELECT COUNT(*) FROM recomputed WHERE stored_state = 'verified' AND recomputed_link IS NULL) AS verified_to_held, (SELECT COUNT(*) FROM recomputed WHERE stored_state = 'verified' AND recomputed_link IS NOT NULL AND stored_link IS NOT recomputed_link) AS relinked, (SELECT COUNT(*) FROM recomputed WHERE stored_state = 'verified' AND recomputed_link IS NOT NULL AND stored_link IS recomputed_link) AS unchanged_verified, (SELECT COUNT(*) FROM recomputed WHERE substr(source_key, 1, 7) = 'tmdb_tv') AS tv_keys, (SELECT COUNT(*) FROM recomputed WHERE substr(source_key, 1, 7) <> 'tmdb_tv' AND resolved_count > 1) AS ambiguous_keys, (SELECT COUNT(*) FROM recomputed WHERE substr(source_key, 1, 7) <> 'tmdb_tv' AND resolved_count = 0) AS unresolved_keys",1,{film_keys:INT,recomputed_verified:INT,stored_verified:INT,held_to_verified:INT,verified_to_held:INT,relinked:INT,unchanged_verified:INT,tv_keys:INT,ambiguous_keys:INT,unresolved_keys:INT},{minRows:1,phase:'W',answers:'stored versus recomputed classification of every Film owner key under the current document (classify reproduced in SQL; payloads held equal): held-to-verified, verified-to-held, relinked, unchanged, and the tv/ambiguous/unresolved held buckets; the buckets partition film_keys',classification:CLASS_W}),
+ owner_affected_links:cteCell(CLASSIFIED + CHANGED_WALK + " SELECT (SELECT COUNT(*) FROM changed) AS changed_links, (SELECT COUNT(DISTINCT cur) FROM terminal) AS affected_survivors, (SELECT COUNT(*) FROM final f WHERE f.cur NOT IN (SELECT id FROM film) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id = f.cur)) AS unresolved_changed_links, (SELECT COUNT(*) FROM final f WHERE f.cur NOT IN (SELECT id FROM film) AND EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id = f.cur AND instr(f.path, '|' || r.to_film_id || '|') > 0)) AS cycle_changed_links",1,{changed_links:INT,affected_survivors:INT,unresolved_changed_links:INT,cycle_changed_links:INT},{minRows:1,phase:'W',answers:'links whose verified (source_key, payload) set differs between stored and recomputed (changedLinks), and their distinct survivors under the film-first redirect walk (survivorsOf): both affected sides, with unresolved and cycle links counted separately, never folded into the survivor count',classification:CLASS_W}),
+ owner_affected_heaviest:cteCell(CLASSIFIED + CHANGED_WALK + ", survivors AS (SELECT DISTINCT cur AS film_id FROM terminal) SELECT ROW_NUMBER() OVER (ORDER BY a.n DESC, a.chars DESC, s.film_id) AS rank, a.n AS alias_count, a.chars AS alias_chars, a.max_len AS max_alias_len, (SELECT COUNT(*) FROM film_redirect r WHERE r.to_film_id = s.film_id) AS fanin, (SELECT COUNT(*) FROM owner_review_entry e WHERE e.kind = 'film' AND e.identity_state = 'verified' AND e.identity_link = s.film_id) AS stored_verified_rows FROM survivors s JOIN (" + aliasPerFilm + ") a ON a.film_id = s.film_id ORDER BY alias_count DESC, alias_chars DESC, s.film_id LIMIT 20",20,{rank:INT,alias_count:INT,alias_chars:INT,max_alias_len:INT,fanin:INT,stored_verified_rows:INT},{minRows:1,phase:'W',answers:'the 20 affected survivors with the most accumulated aliases, correlated with redirect fan-in and stored verified owner rows (ranks only): the phase-W2 selection axis for the heaviest real units',classification:CLASS_W}),
 });
 
 // ---------- phase R: reader workload (only after AIR-877 populated the index, its own GO) ----------
@@ -142,12 +161,14 @@ function rowsOf(value,id,refusals){
   if(first.success!==true||!Array.isArray(first.results)){refusals.push('result_failed:'+id);return null;}
   const meta=first.meta;
   const rowsRead=int(meta?.rows_read),duration=typeof meta?.duration==='number'&&meta.duration>=0?meta.duration:null;
-  if(rowsRead===null||duration===null)refusals.push('meta_missing:'+id);
+  const rowsWritten=int(meta?.rows_written);
+  if(rowsRead===null||duration===null||rowsWritten===null)refusals.push('meta_missing:'+id);
   else{
+   if(rowsWritten!==0)refusals.push('rows_written_nonzero:'+id+':'+rowsWritten);
    if(rowsRead>CAPS.rowsReadPerStatement)refusals.push('rows_read_cap:'+id+':'+rowsRead);
    if(duration>CAPS.msPerStatement)refusals.push('duration_cap:'+id+':'+Math.round(duration));
   }
-  return {rows:first.results,rowsRead:rowsRead??0,duration:duration??0};
+  return {rows:first.results,rowsRead:rowsRead??0,duration:duration??0,rowsWritten:rowsWritten??0};
  }
  refusals.push('plain_rows_without_meta:'+id);
  return null;
@@ -156,7 +177,7 @@ function checkStatement(set,id,value,{refusals}){
  const spec=set.statements[id];
  const got=rowsOf(value,id,refusals);
  if(!got)return null;
- const out={rows:undefined,rowsRead:got.rowsRead,duration:got.duration};
+ const out={rows:undefined,rowsRead:got.rowsRead,duration:got.duration,rowsWritten:got.rowsWritten};
  if(got.rows.length>spec.rowCap){refusals.push('row_cap:'+id+':'+got.rows.length);return out;}
  if(got.rows.length<spec.minRows){refusals.push('rows_missing:'+id+':'+got.rows.length);return out;}
  const columns=Object.keys(spec.columns).sort().join(',');
@@ -202,7 +223,7 @@ export function verify(results,{phase=null}={}){
   const got=checkStatement(set,id,results[id],{refusals});
   if(!got)continue;
   rowsReadTotal+=got.rowsRead;msTotal+=got.duration;
-  perStatement[id]={rowsRead:got.rowsRead,ms:Math.round(got.duration)};
+  perStatement[id]={rowsRead:got.rowsRead,rowsWritten:got.rowsWritten,ms:Math.round(got.duration)};
   if(got.rows)rows[id]=got.rows;
  }
  if(rowsReadTotal>CAPS.rowsReadTotal)refusals.push('rows_read_total:'+rowsReadTotal);
@@ -210,6 +231,17 @@ export function verify(results,{phase=null}={}){
  for(const id of set.order)if(rows[id])singleRules(detected,id,rows[id],stops);
  const ok=refusals.length===0&&stops.length===0;
  return {phase:detected,ok,refusals,stops,rows,totals:{rowsRead:rowsReadTotal,ms:Math.round(msTotal)},perStatement};
+}
+// One statement's response, judged BEFORE the next statement is sent (the runbook holdpoint):
+// envelope shape, rows_written exactly 0, the run caps, and that statement's own stop rule.
+// Cumulative totals remain the whole-bundle verify's job; a STOP here means do not send the next statement.
+export function verifyStep(phase,id,value){
+ const refusals=[],stops=[];
+ if(!SETS[phase]||!SETS[phase].statements[id])return {phase,id,decision:'STOP',refusals:['unknown_statement:'+phase+':'+id],stops,rowsRead:null,rowsWritten:null,ms:null};
+ const got=checkStatement(SETS[phase],id,value,{refusals});
+ if(got?.rows)singleRules(phase,id,got.rows,stops);
+ const ok=refusals.length===0&&stops.length===0;
+ return {phase,id,decision:ok?'CONTINUE':'STOP',refusals,stops,rowsRead:got?.rowsRead??null,rowsWritten:got?.rowsWritten??null,ms:got?Math.round(got.duration):null};
 }
 
 // ---------- summary ----------
@@ -238,8 +270,7 @@ function placeOnCurve(row){
 }
 function summarizeW(rows){
  const aliasHist=rows.alias_histogram??[],faninHist=rows.redirect_histogram??[];
- const heldHist=rows.owner_held_histogram??[],verifiedHist=rows.owner_verified_histogram??[];
- const resolution=rows.owner_held_resolution?.[0]??null,byLink=rows.owner_held_by_link?.[0]??null;
+ const counts=rows.owner_reclassification_counts?.[0]??null,affected=rows.owner_affected_links?.[0]??null;
  return {
   phase:'W',
   catalog:rows.catalog_counts?.[0]??null,
@@ -247,12 +278,12 @@ function summarizeW(rows){
   heaviestByCount:(rows.alias_heaviest_count??[]).map(placeOnCurve),
   heaviestByChars:(rows.alias_heaviest_chars??[]).map(placeOnCurve),
   redirectFanin:{survivors:histTotal(faninHist,'survivors'),p99:percentile(faninHist,'fanin_cap50','survivors',0.99),maxFanin:rows.redirect_heaviest?.[0]?.fanin??null,capBucket:50},
-  ownerRowsPerLink:{verifiedLinks:histTotal(verifiedHist,'links'),verifiedP99:percentile(verifiedHist,'rows_cap50','links',0.99),heldLinks:histTotal(heldHist,'links'),heldP99:percentile(heldHist,'rows_cap50','links',0.99)},
-  ownerHeldEnvelope:{
-   heldUnlinked:byLink?.held_unlinked??null,heldLinkedRows:byLink?.held_linked_rows??null,
-   heldLinks:resolution?.held_links??null,heldTerminalFilms:resolution?.held_terminal_films??null,heldDirectFilms:resolution?.held_direct_films??null,heldUnresolvedLinks:resolution?.held_unresolved_links??null,
-   heaviestLinkHeld:rows.owner_held_heaviest?.[0]?.held_count??null,
-   note:'held_terminal_films is the distinct Film set reachable from every currently held linked key through film_redirect (depth 8): an upper envelope for the Films one ordinary whole-set owner edit reclassifies, before per-edit filtering; held_unresolved_links resolve to no Film today',
+  ownerReclassification:{
+   counts,
+   changedLinks:affected?.changed_links??null,affectedSurvivors:affected?.affected_survivors??null,
+   unresolvedChangedLinks:affected?.unresolved_changed_links??null,cycleChangedLinks:affected?.cycle_changed_links??null,
+   heaviestAffectedSurvivors:(rows.owner_affected_heaviest??[]).map(row=>({...placeOnCurve(row),fanin:row.fanin,storedVerifiedRows:row.stored_verified_rows})),
+   note:'stored versus recomputed classification of the current document (payloads held equal): the exact drift set an ordinary whole-set recommit would reclassify today, both affected sides (stored link and recomputed link, resolved film-first to survivors). It is not an upper bound over stored held rows and not a prediction of a future edit payload; unresolved and cycle links are reported separately and never counted as survivors. Phase W2 replays the complete owner commit on the provider path to measure the batch itself.',
   },
   estimatesNote:'estStatements/estBytes interpolate the AIR-808 S3.2b offline fixture slopes (see code anchors); they place the heaviest real Films on the measured curve and are not a D1 measurement.',
  };
@@ -263,16 +294,24 @@ function summarizeR(rows,verdict){
  for(const id of SETS.R.order){
   if(!id.startsWith('explain_'))continue;
   const details=(rows[id]??[]).map(row=>row.detail);
+  // The first plan row is the driver statement itself; anything after it belongs to the SQL-side
+  // derivation of the term (scalar subquery), whose cost and temporary sorts are the measurement's
+  // own, never the reader's driver/probe/hydration cost. They are reported separately.
   plans[id]={
+   driverDetail:details[0]??null,
+   derivationDetails:details.slice(1),
+   driverUsesIndex:details.length?/USING (COVERING INDEX|INDEX|PRIMARY KEY)/.test(details[0]):false,
+   scansTermTable:details.length?/^SCAN film_search_term\b/.test(details[0]):false,
+   driverTempSort:details.length?details[0].includes('USE TEMP B-TREE'):false,
+   derivationTempSort:details.slice(1).some(d=>d.includes('USE TEMP B-TREE')),
    rows:details.length,
-   scansTermTable:details.some(d=>/^SCAN film_search_term\b/.test(d)&&!d.includes('USING INDEX')),
-   tempSort:details.some(d=>d.includes('USE TEMP B-TREE')),
    details,
   };
  }
  return {
   phase:'R',coverage,classCounts:counts,
   gramHotSurvival:counts&&counts.gram_hot_films>0?{driverFilms:counts.gram_hot_films,nameLikeFilms:counts.gram_hot_name_like_films}:null,
+  candidateCountsNote:'equal driver and name-LIKE counts are candidate-count agreement for one derived term, not ordered parity: full ordered sequence parity against the oracle is the phase-R2 traversal proof',
   plans,
   selectivityCountHot:rows.selectivity_count_hot?.[0]?.n??null,
   verdict,
@@ -293,6 +332,12 @@ function main(argv){
   if(command==='emit-sql'){
    console.log(JSON.stringify(emitSql(args[0]??'W'),null,1));
    return 0;
+  }else if(command==='verify-step'){
+   const [phase,id,file]=args;
+   if(!phase||!id||!file){console.error('usage: verify-step W|R <statement-id> <response.json>');return 2;}
+   const out=verifyStep(phase,id,readJson(file));
+   console.log(JSON.stringify(out,null,1));
+   return out.decision==='CONTINUE'?0:1;
   }else if(command==='verify'||command==='summarize'){
    const file=args[0];
    if(!file){console.error('usage: '+command+' <results.json> [W|R]');return 2;}
@@ -308,7 +353,7 @@ function main(argv){
    console.log(JSON.stringify(out,null,1));
    return out.ok?0:1;
   }
-  console.error('usage: emit-sql W|R | verify <results.json> [W|R] | summarize <results.json> [W|R]');
+  console.error('usage: emit-sql W|R | verify-step W|R <statement-id> <response.json> | verify <results.json> [W|R] | summarize <results.json> [W|R]');
   return 2;
  }catch(error){
   if(error&&error.code==='ENOENT')console.error('file not found: '+String(args[0]));

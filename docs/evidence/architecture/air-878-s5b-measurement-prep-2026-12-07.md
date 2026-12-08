@@ -15,23 +15,29 @@ two pinned statement sets (digest = SHA-256 over id, SQL and row cap per stateme
 
 | Phase | Statements | Digest | Answers |
 | --- | --- | --- | --- |
-| W — writer readiness, before maintenance enablement | 12 | `27d821bb50c29e6f983279d3bfd5bd32d4b8b4e8e43d347bb11c879705bd4730` | schema pin; catalog and owner-domain counts; alias histogram and the 20 heaviest Films by count and by characters (ranks only); redirect fan-in histogram and heaviest survivors; verified/held owner rows per link; held rows by link and unlinked; the held-link set resolved through `film_redirect` (depth 8) to distinct terminal Films — the owner-edit envelope of owner decision A |
+| W — writer readiness, before maintenance enablement | 10 | `bdf3a9a70448b11ce24b7934f2f8ae2ca96a35f29ad4e63fdf4c1202c1a21fca` | schema pin; catalog and owner-domain counts; alias histogram and the 20 heaviest Films by count and by characters (ranks only); redirect fan-in histogram and heaviest survivors; stored-versus-recomputed owner classification of every Film key under the live `classify` contract (held→verified, verified→held, relinked, unchanged; tv/ambiguous/unresolved buckets), the changed links and their film-first survivors, and the 20 heaviest affected survivors correlated with alias count/bytes, fan-in and stored verified rows (ranks only) |
 | R — reader workload, after AIR-877 parity | 11 | `fabc7735234291f8a787d910131988dbfc731f401b0bbadf9c1e8a7d57bccfad` | schema pin; index coverage against the catalog (sort coverage, per-kind rows, orphans); EXPLAIN QUERY PLAN for every reader driver shape (tier 1 exact, tier 2 prefix, tier 3 hottest and rarest gram, short-token, alphabetical walk, by-film probe) with terms derived inside SQL; the bounded selectivity count at the hottest gram; per-class candidate counts (exact, prefix, gram driver vs name-LIKE oracle, token, browse, watchlist browse) |
 
-Every statement is one read-only SELECT (the recursive held-link walk is one `WITH RECURSIVE … SELECT`;
-the EXPLAIN statements are validated to the same substance in the kit because the shared
-`assertReadOnly` pins a SELECT-first shape). Caps in `CAPS` are runaway guards for the measurement run
+Every statement is one read-only SELECT (the owner reclassification statements are one
+`WITH RECURSIVE … SELECT` reproducing `classify`/`changedLinks`/`survivorsOf`; the EXPLAIN statements
+are validated to the same substance in the kit because the shared `assertReadOnly` pins a SELECT-first
+shape). Caps in `CAPS` are runaway guards for the measurement run
 (rows read / duration from the response envelope); they are not product limits or latency gates, and no
 measured number becomes a gate afterwards: `FILM_SEARCH_WORK_BOUND` / `FILM_SEARCH_SET_MAX` stay
-provisional defaults until the measured evidence justifies a reviewed change. Results hold counts, ranks
-and plan words only — no title, alias, query term or film identifier leaves the database.
+provisional defaults until the measured evidence justifies a reviewed change. Every response envelope
+must additionally prove `meta.rows_written` present and exactly 0 (the `scripts/d1-backfill.mjs`
+`inspect` convention), judged per statement by `verify-step` before the next statement is sent; a
+missing or nonzero value is a refusal, never evidence of a read-only execution. Results hold counts,
+ranks and plan words only — no title, alias, query term or film identifier leaves the database.
 
-`verify` enforces the digest pin, per-statement shape and caps, payload-pattern absence, and the stop
-rules (schema below 60; phase R: empty index, incomplete sort coverage, orphan rows). `summarize`
+`verify` enforces the digest pin, per-statement shape and caps, `rows_written = 0`, payload-pattern
+absence, and the stop rules (schema below 60; phase R: empty index, incomplete sort coverage, orphan
+rows). `summarize`
 computes the weighted histogram percentiles, places the heaviest real Films on the AIR-808 S3.2b measured
 curve by interpolating its two fixture slopes (labelled offline estimates, not D1 claims), reports the
-owner-held envelope, and for phase R flags any unindexed term scan or temporary sort per plan, naming the
-derived-term subquery contribution separately from the driver verdict line.
+owner reclassification drift set with its heaviest affected survivors, and for phase R flags any
+unindexed driver scan or driver temporary sort, with the SQL-side term-derivation subquery lines (and
+their temporary sorts) reported separately from the driver verdict line.
 
 ## What the offline run proved
 
@@ -42,17 +48,23 @@ two-hop redirect chain, held/verified owner rows, and a populated index fixture:
   free of live surfaces (`fetch(`, `.prepare(`, `database(`, wrangler) and is named by neither
   `build.mjs` nor the Worker entry;
 - every phase-W statement answers on the fixture and the summary places the seed correctly (heaviest
-  Film 3 aliases / 65 chars, placement 17 statements by the labelled slope interpolation; held links
-  resolve 3 links → 2 terminal Films, 1 direct-present link set, 1 unresolved), with no identifier in
-  any output row;
+  Film 3 aliases / 65 chars, placement 17 statements by the labelled slope interpolation; owner drift:
+  8 keys recomputed — 2 held→verified including a held null-link key resolved through a trusted external
+  id and one through a redirect alone, 2 verified→held including a revocation by a conflicting external
+  id, 1 relink, 1 unchanged, tv/ambiguous/unresolved buckets partitioning the held remainder — 5 changed
+  links to 5 film-first survivors, heaviest affected survivor the 3-alias Film with fan-in 2), with no
+  identifier in any output row;
 - every phase-R statement answers on the populated fixture: coverage exact (zero Films without a sort
   row, zero orphans), class counts as seeded (hottest gram 3 Films by driver and by name-LIKE oracle,
   browse 5 named + 1 unnamed, watchlist browse 3), and no plan scans `film_search_term` without an index
   — the sort walk uses `film_search_sort_order`, the probe uses `film_search_term_by_film`;
 - every refusal fires: digest mismatch, missing result, plain rows without envelope meta, rows-read cap,
-  column mismatch, payload-pattern value, unknown result key; stop rules fire for schema 59, incomplete
+  nonzero or missing `meta.rows_written`, column mismatch, payload-pattern value, unknown result key;
+  `verify-step` returns CONTINUE only for a clean zero-write response and STOP for a writing response, a
+  schema stop and an unknown statement; stop rules fire for schema 59, incomplete
   sort coverage and orphan rows;
-- the CLI (`emit-sql`, `verify`, `summarize`) exits 0/1/2 as contracted and never writes its input file.
+- the CLI (`emit-sql`, `verify-step`, `verify`, `summarize`) exits 0/1/2 as contracted and never writes
+  its input file.
 
 Local fixture numbers above are stand-in evidence for the kit's arithmetic only. They are not D1
 measurements, not production counts and not provider limits, and nothing here claims D1 latency,
@@ -60,8 +72,10 @@ rows-written or batch behaviour.
 
 ## What remains (separately authorized)
 
-Per the runbook sequence: the phase-W GO and read (writer evidence before maintenance enablement), the
-conditional phase-W2 provider-path batch design only if W1 placement is material, and phases R1/R2 after
+Per the runbook sequence: the phase-W1 GO and read (writer census before maintenance enablement), the
+**mandatory** phase-W2 provider-path measurement that follows it as part of the same readiness proof
+(heaviest real units and an ordinary owner commit replayed on a throwaway shadow database, offline
+planner numbers labelled separately, production provably untouched), and phases R1/R2 after
 AIR-877's populated parity — R2 (dark-reader traversal against a read-only D1 binding, pages to
 exhaustion including empty continuations, exact oracle parity and latency) needs its harness presented
 with the R1 evidence under its own scoped GO. Until then `W` and `setMax` remain the reader's provisional

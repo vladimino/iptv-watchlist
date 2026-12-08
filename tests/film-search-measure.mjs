@@ -15,7 +15,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 
 const SCRIPT=path.resolve('scripts/film-search-measure.mjs');
 const K=await import(pathToFileURL(SCRIPT).href);
-const {SETS,PHASES,CAPS,emitSql,statementsDigest,verify,summarize,phaseOf,percentile}=K;
+const {SETS,PHASES,CAPS,emitSql,statementsDigest,verify,summarize,phaseOf,percentile,verifyStep}=K;
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-search-measure-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
@@ -47,14 +47,21 @@ INSERT INTO film_alias (film_id,kind,value) VALUES
  ('film:tmdb:3','alias','Alpha'),('film:tmdb:3','alias','Beta Gamma'),('film:tmdb:3','alias','${'x'.repeat(50)}'),
  ('film:tmdb:4','alias','Delta');
 INSERT INTO film_redirect (from_id,to_film_id,at) VALUES
- ('film:tmdb:1','film:tmdb:2','2026-12-01T00:00:00.000Z'),('film:tmdb:2','film:tmdb:3','2026-12-01T00:00:00.000Z');
+ ('film:tmdb:1','film:tmdb:2','2026-12-01T00:00:00.000Z'),('film:tmdb:2','film:tmdb:3','2026-12-01T00:00:00.000Z'),
+ ('film:tmdb:9','film:tmdb:3','2026-12-01T00:00:00.000Z');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES
+ ('film:tmdb:3','tmdb','101',1,0),('film:tmdb:4','tmdb','102',1,1),
+ ('film:tmdb:5','tmdb','103',1,0),('film:tmdb:6','tmdb','105',1,0);
 INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:3','x'),('film:tmdb:4','x'),('film:tmdb:5','x'),('film:tmdb:6','x');
 INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES
- ('film','k1','{}','film:tmdb:1','held',1),('film','k2','{}','film:tmdb:1','held',1),
- ('film','k3','{}','film:tmdb:4','held',1),('film','k4','{}','film:tmdb:99','held',1),
- ('film','k5','{}',NULL,'held',1),
- ('film','k6','{}','film:tmdb:3','verified',1),('film','k7','{}','film:tmdb:3','verified',1),('film','k8','{}','film:tmdb:3','verified',1),
- ('film','k9','{}','film:tmdb:4','verified',1),
+ ('film','tmdb_101','{}','film:tmdb:6','verified',1),
+ ('film','tmdb_102','{}','film:tmdb:4','verified',1),
+ ('film','tmdb_103','{}',NULL,'held',1),
+ ('film','tmdb:1','{}','film:tmdb:2','verified',1),
+ ('film','tmdb:9','{}',NULL,'held',1),
+ ('film','tmdb_tv:777','{}',NULL,'held',1),
+ ('film','lidunknown','{}',NULL,'held',1),
+ ('film','tmdb_105','{}','film:tmdb:6','verified',1),
  ('person','kp','{}',NULL,'held',1);`;
 // Populated index rows for phase R (fixture literals, not the planner): films 1..6 all have a sort row,
 // film 5 is the unnamed one; the gram 'alp' has the hottest posting list (films 1, 3 and 4).
@@ -68,7 +75,7 @@ INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES
  ('gram','alp','film:tmdb:4',0,1),('gram','gam','film:tmdb:6',0,1),
  ('token','alpha','film:tmdb:3',0,1),('token','beta','film:tmdb:3',0,1),('token','alpha','film:tmdb:4',0,1),('token','gamma','film:tmdb:6',0,1);`;
 function seeded(index=false){const file=copy();assert.equal(sqlite(file,SEED+(index?INDEX_SEED:'')).status,0);return file;}
-const envelope=(file,sql,meta={rows_read:10,duration:1.5})=>[{success:true,results:rows(file,sql),meta}];
+const envelope=(file,sql,meta={rows_read:10,duration:1.5,rows_written:0})=>[{success:true,results:rows(file,sql),meta}];
 function collect(file,phase){
  const set=SETS[phase];
  return {_statementsDigest:statementsDigest(phase),_capturedAt:'2026-12-07T10:00:00.000Z',...Object.fromEntries(set.order.map(id=>[id,envelope(file,set.statements[id].sql)]))};
@@ -76,7 +83,7 @@ function collect(file,phase){
 
 // 1. The emitted kit: two phases, read-only shapes, caps, pinned digests, frozen registries.
 assert.deepEqual(PHASES,['W','R']);
-assert.equal(statementsDigest('W'),'27d821bb50c29e6f983279d3bfd5bd32d4b8b4e8e43d347bb11c879705bd4730','phase W statements are pinned: a change is a new GO text');
+assert.equal(statementsDigest('W'),'bdf3a9a70448b11ce24b7934f2f8ae2ca96a35f29ad4e63fdf4c1202c1a21fca','phase W statements are pinned: a change is a new GO text');
 assert.equal(statementsDigest('R'),'fabc7735234291f8a787d910131988dbfc731f401b0bbadf9c1e8a7d57bccfad','phase R statements are pinned');
 for(const phase of PHASES){
  const out=emitSql(phase),set=SETS[phase];
@@ -108,14 +115,19 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  const file=seeded(false),bundle=collect(file,'W');
  const R=id=>bundle[id][0].results;
  assert.deepEqual(R('schema'),[{version:60}]);
- assert.deepEqual(R('catalog_counts'),[{films:6,redirect_sources:2,alias_rows:4,watchlist_films:4,owner_film_entries:9,owner_held:5,owner_verified:4}]);
+ assert.deepEqual(R('catalog_counts'),[{films:6,redirect_sources:3,alias_rows:4,watchlist_films:4,owner_film_entries:8,owner_held:4,owner_verified:4}]);
  assert.deepEqual(R('alias_heaviest_count')[0],{rank:1,alias_count:3,alias_chars:65,max_alias_len:50});
  assert.deepEqual(R('alias_heaviest_chars')[0],{rank:1,alias_count:3,alias_chars:65,max_alias_len:50});
- assert.equal(R('redirect_heaviest')[0].fanin,1);
- assert.deepEqual(R('owner_held_by_link'),[{held_unlinked:1,held_linked_rows:4}]);
- assert.deepEqual(R('owner_held_heaviest')[0],{rank:1,held_count:2,verified_count:0});
- // chain film:tmdb:1 -> film:tmdb:2 -> film:tmdb:3 resolves; film:tmdb:99 resolves nowhere.
- assert.deepEqual(R('owner_held_resolution'),[{held_links:3,held_terminal_films:2,held_direct_films:2,held_unresolved_links:1}]);
+ assert.equal(R('redirect_heaviest')[0].fanin,2,'film:tmdb:3 receives both the chain and the tmdb:9 redirect');
+ // Stored versus recomputed classification of the seeded keys (see SEED): tmdb_101 relinks 6->3,
+ // tmdb_102 revokes (conflicting external id), tmdb_103 held-NULL becomes verified to 5 through a
+ // trusted external id, tmdb:1 is ambiguous (Film row and redirect target), tmdb:9 held-NULL becomes
+ // verified to 3 through the redirect alone, tmdb_tv:777 is never looked up, lidunknown resolves nowhere.
+ assert.deepEqual(R('owner_reclassification_counts'),[{film_keys:8,recomputed_verified:4,stored_verified:4,held_to_verified:2,verified_to_held:2,relinked:1,unchanged_verified:1,tv_keys:1,ambiguous_keys:1,unresolved_keys:2}]);
+ const rc=R('owner_reclassification_counts')[0];
+ assert.equal(rc.recomputed_verified+rc.tv_keys+rc.ambiguous_keys+rc.unresolved_keys,rc.film_keys,'the held buckets partition the keys');
+ assert.deepEqual(R('owner_affected_links'),[{changed_links:5,affected_survivors:5,unresolved_changed_links:0,cycle_changed_links:0}]);
+ assert.deepEqual(R('owner_affected_heaviest')[0],{rank:1,alias_count:3,alias_chars:65,max_alias_len:50,fanin:2,stored_verified_rows:0});
  for(const id of SETS.W.order)for(const row of R(id))assert.ok(!('film_id' in row)&&!('identity_link' in row),id+': no identifier in the output rows');
  const verdict=verify(bundle);
  assert.equal(verdict.ok,true,JSON.stringify(verdict.refusals)+JSON.stringify(verdict.stops));
@@ -127,10 +139,12 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  assert.equal(out.summary.heaviestByCount[0].aliasCount,3);
  assert.equal(out.summary.heaviestByCount[0].avgAliasChars,22);
  assert.equal(out.summary.heaviestByCount[0].estStatements,17,'15 base + 3 aliases at the measured 0.5 slope');
- assert.equal(out.summary.redirectFanin.maxFanin,1);
- assert.deepEqual(out.summary.ownerHeldEnvelope.heldTerminalFilms,2);
- assert.equal(out.summary.ownerHeldEnvelope.heldUnlinked,1);
- assert.equal(out.summary.ownerHeldEnvelope.heaviestLinkHeld,2);
+ assert.equal(out.summary.redirectFanin.maxFanin,2);
+ assert.equal(out.summary.ownerReclassification.counts.held_to_verified,2,'a held NULL-link key becoming verified through a trusted external id is counted, not zero');
+ assert.equal(out.summary.ownerReclassification.counts.relinked,1);
+ assert.equal(out.summary.ownerReclassification.affectedSurvivors,5);
+ assert.equal(out.summary.ownerReclassification.heaviestAffectedSurvivors[0].aliasCount,3);
+ assert.equal(out.summary.ownerReclassification.heaviestAffectedSurvivors[0].fanin,2);
 }
 
 // 3. Phase R on the populated fixture: coverage, plans and class counts.
@@ -151,10 +165,14 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  const out=summarize(bundle);
  assert.equal(out.ok,true);
  for(const [id,plan] of Object.entries(out.summary.plans)){
-  assert.equal(plan.scansTermTable,false,id+': the driver/probe reads an index, never an unindexed term scan');
+  assert.equal(plan.scansTermTable,false,id+': the driver reads an index, never an unindexed term scan');
+  assert.equal(plan.driverTempSort,false,id+': the driver itself sorts by its index');
+  assert.ok(plan.driverDetail,id+': driver line reported separately from the derivation subquery');
  }
- assert.ok(out.summary.plans.explain_sort_walk.details.join(' ').includes('film_search_sort_order'),'the walk uses the sort-order index');
- assert.ok(out.summary.plans.explain_probe_by_film.details.join(' ').includes('film_search_term_by_film'),'the probe uses the by-film index');
+ assert.equal(out.summary.plans.explain_tier1_exact.driverUsesIndex,true);
+ assert.ok(out.summary.plans.explain_sort_walk.driverDetail.includes('film_search_sort_order'),'the walk uses the sort-order index');
+ assert.ok(out.summary.plans.explain_probe_by_film.driverDetail.includes('film_search_term_by_film'),'the probe uses the by-film index');
+ assert.ok(Array.isArray(out.summary.plans.explain_tier1_exact.derivationDetails),'derivation subquery lines are reported apart from the driver');
  assert.equal(out.summary.gramHotSurvival.driverFilms,3);
 }
 
@@ -168,8 +186,24 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  assert.ok(verify(missing).refusals.includes('result_missing:catalog_counts'));
  const plain=clone();plain.schema=[{version:60}];
  assert.ok(verify(plain).refusals.includes('plain_rows_without_meta:schema'));
- const overCap=clone();overCap.schema[0].meta={rows_read:CAPS.rowsReadPerStatement+1,duration:1};
+ const overCap=clone();overCap.schema[0].meta={rows_read:CAPS.rowsReadPerStatement+1,duration:1,rows_written:0};
  assert.ok(verify(overCap).refusals.some(r=>r.startsWith('rows_read_cap:schema')));
+ const wrote=clone();wrote.schema[0].meta={rows_read:1,duration:1,rows_written:2};
+ assert.ok(verify(wrote).refusals.includes('rows_written_nonzero:schema:2'),'a response that wrote rows is not read-only evidence');
+ const noMetaWritten=clone();delete noMetaWritten.schema[0].meta.rows_written;
+ assert.ok(verify(noMetaWritten).refusals.includes('meta_missing:schema'),'missing rows_written is refused, not assumed zero');
+ // verify-step: the per-statement holdpoint before the next statement is sent.
+ {
+  const good=clone().schema;
+  assert.equal(verifyStep('W','schema',good).decision,'CONTINUE');
+  const bad=JSON.parse(JSON.stringify(good));bad[0].meta.rows_written=1;
+  const stop=verifyStep('W','schema',bad);
+  assert.equal(stop.decision,'STOP');assert.ok(stop.refusals.includes('rows_written_nonzero:schema:1'));
+  const v59=JSON.parse(JSON.stringify(good));v59[0].results=[{version:59}];
+  const stop59=verifyStep('W','schema',v59);
+  assert.equal(stop59.decision,'STOP');assert.ok(stop59.stops.includes('search_index_schema_absent:59'));
+  assert.equal(verifyStep('W','nope',good).decision,'STOP');
+ }
  const oldSchema=clone();oldSchema.schema[0].results=[{version:59}];
  const oldVerdict=verify(oldSchema);
  assert.equal(oldVerdict.ok,false);assert.ok(oldVerdict.stops.includes('search_index_schema_absent:59'));
