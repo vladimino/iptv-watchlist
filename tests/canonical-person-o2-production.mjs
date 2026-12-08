@@ -201,8 +201,11 @@ const seededCounts={records:sql(file,'SELECT COUNT(*) n FROM person_record')[0].
  assert.equal(sql(file,'SELECT COUNT(*) n FROM person_record_external_id')[0].n,seededCounts.evidence);
  assert.deepEqual(legacyCounts(file),legacyBefore);
  assert.deepEqual(sql(file,'SELECT mode,generation FROM canonical_person_authority WHERE id=1')[0],{mode:'legacy',generation:0},'authority untouched');
+ const batchesBeforeValidate=db.calls.batches;
  const check=await Op.execute('validate',{binding:db,params:{stateDir},now});
  assert.equal(check.ok,true);
+ assert.equal(check.writes,false,'standalone validation writes nothing');
+ assert.equal(db.calls.batches,batchesBeforeValidate,'standalone validation sent no batch');
  assert.equal(check.competingClaims,1,'the one computed conflict (two native TMDB ids asserting nm0000600) stays a candidate, never a claim');
 }
 
@@ -359,6 +362,36 @@ function miniWorld(){
  assert.equal(error.details.code,'film_person_unavailable');
  assert.equal(mergeAttempts,1,'the merge commit was attempted exactly once');
  assert.equal(sql(file,"SELECT COUNT(*) n FROM person_merge")[0].n,0,'nothing committed');
+}
+
+{
+ // A spaced Letterboxd slug is not a claimable key (KEY_FORMS): seed creates no claim for it, the plan settles
+ // the record alone, and standalone validation against the original facts passes with no writes (the production
+ // shape of the 08.12.2026 claims_parity pause, at fixture scale).
+ const file=migrated();
+ exec(file,`
+  UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;
+  INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}');
+  INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${LA('Ana de Armas')}','actor/Ana de Armas',1,'${AT}');
+  INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${LA('Ana de Armas')}',1,'${AT}');
+  INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${LA('Ana de Armas')}','name','Ana de Armas','{"source":"legacy"}');
+  INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:1','${LA('Ana de Armas')}','actor',0);
+ `);
+ const db=d1Standin(file);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'air762-spaced-'));
+ await Op.execute('seed',{binding:db,params:{operatorSha256:sha,at:AT},sleep:async()=>{},now});
+ assert.equal(sql(file,"SELECT COUNT(*) n FROM person_key_claim WHERE scheme='letterboxd_person'")[0].n,0,'no claim is stored for an invalid-form key');
+ const run=await Op.execute('run',{binding:db,params:{operatorSha256:sha,at:AT,stateDir:dir},sleep:async()=>{},now});
+ assert.equal(run.done,true);
+ assert.equal(run.validation.ok,true);
+ const batchesBefore=db.calls.batches;
+ const check=await Op.execute('validate',{binding:db,params:{stateDir:dir},now});
+ assert.equal(check.ok,true);
+ assert.equal(check.factsComparison,'compared','validation compared against the original baseline facts');
+ assert.equal(db.calls.batches,batchesBefore,'standalone validation sent no batch');
+ fs.rmSync(dir,{recursive:true,force:true});
 }
 
 // the production wrapper composition on a stub binding (REST transport itself is proven by the 0058 operator test)
