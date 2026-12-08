@@ -273,6 +273,9 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-archive-unified.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -363,6 +366,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-reader.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-parity.mjs": {
   "suite": "core"
  },
  "canonical-person-state-mutation.mjs": {
@@ -537,6 +543,9 @@ export const FILES={
  "canonical-person-0058-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-o2-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -587,6 +596,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v67.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v68.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -655,6 +667,12 @@ export const FILES={
   "suite": "core"
  },
  "personal-guards.mjs": {
+  "suite": "core"
+ },
+ "personal-claim-planner.mjs": {
+  "suite": "core"
+ },
+ "personal-aggregate.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-settings.mjs": {
@@ -1524,6 +1542,9 @@ export const FILES={
   "suite": "core"
  },
  "film-localization-reconciler.mjs": {
+  "suite": "core"
+ },
+ "film-localization-reconciler-index.mjs": {
   "suite": "core"
  }, "film-localization-repair.mjs": {
   "suite": "core"
