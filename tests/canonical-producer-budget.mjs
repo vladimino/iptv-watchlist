@@ -99,7 +99,7 @@ for(const memory of ['fresh','same']){
  assert.deepEqual(stopped,{owner_state:'stopped',stopped_by:'producer_work_replayed',recovery_class:'transient',owner_epoch:1});
  // The existing reconciliation relaunches it into a new epoch after the backoff, and the chain completes without a duplicated or lost outcome.
  const row=await Chain.readChain(env,P);
- const t=Date.parse(row.next_attempt_at)+1000;
+ const t=(row.next_attempt_at?Date.parse(row.next_attempt_at)+1000:Date.now()+3600000);
  assert.equal((await Chain.recoverChain(env,{chain:row,generation:10,at:new Date(t).toISOString(),nowMs:t})).state,'pending');
  const rest=await driveChain(world,{generation:10});
  assert.equal(rest.last.state,'complete',JSON.stringify(rest.last));

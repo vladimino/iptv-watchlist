@@ -1461,5 +1461,60 @@ for(const [name,disturb] of [
  if(name!=='the programme generation changes late'&&storedStatus!==run.state.statusBefore)assert.equal(JSON.parse(storedStatus).checkpoint,'cheap_pass',name+': no final status after the lease is lost');
 }
 
+// 13. AIR-880 (ADR 0250 proposed): prior_settled replay on the real D1 paged path. A settled chunk
+// lands screened decisions; the next hop lands one more cheap-decision batch and then dies before
+// writing any status of its own (the old settled status is retained); advanceDiscovery
+// (recoverInterrupted:true) then resumes under prior_settled, the landed decisions are neither
+// duplicated nor lost, and the recovery chunk writes its own status.
+{
+ const items=[];for(let index=0;index<45;index++)items.push({...hotItem({key:'nf'+String(index).padStart(2,'0'),year:null,lastAiring:hotStart+200000+index}),title:'Show: episode '+index,normalizedTitle:'show episode '+index});
+ items.push({...hotItem({key:'alias1',year:1999,lastAiring:hotStart+300000}),title:'Known Alias',normalizedTitle:'known alias',confirmedTmdbId:'777'});
+ items.push(hotItem({key:'touch1',year:1998,lastAiring:hotStart+310000}));
+ const touchFilm={id:'tmdb_2000',tmdbId:'2000',canonicalIdentity:'tmdb:2000',title:'Film touch1',original:'Film touch1',year:1998};
+ const {file,env}=await fixture({items,catalog:{tmdb_2000:touchFilm}});
+ const first=chunkContext({clock:{offset:0},respond:()=>({results:[]})});
+ let lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ const one=await first.context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);
+ assert.equal(one.error,null,JSON.stringify(one));
+ assert.equal(one.screenedOut,39,'the settled chunk wrote the first cheap-pass batch');
+ assert.equal(one.reused,1);
+ const settled=JSON.parse(statusPayload(file));
+ assert.equal(settled.hopId,lease.lease.id,'the first chunk settled under its own hop');
+ assert.equal(typeof settled.finishedAt,'string');
+ const keysAfterFirst=new Set(sql(file,'SELECT observation_key AS k FROM discovery_decision').map(row=>row.k));
+ assert.ok(keysAfterFirst.size>=40,'the settled chunk decided at least the first cheap-pass batch');
+ await Authority.releaseLease(env,lease.lease);
+ // The dying hop: its first cheap-decision batch lands for real, then the write throws a limit error,
+ // before the cheap_pass status (which is written only after the cheap pass) or any final status.
+ const landedAuthority={...Authority,writeDecisionDelta:async(...args)=>{const written=await Authority.writeDecisionDelta(...args);throw Object.assign(new Error('D1 DB: too many SQL statements in a batch'),{code:'discovery_unavailable',written});}};
+ const dying=chunkContext({clock:{offset:0},respond:()=>({results:[]}),authority:landedAuthority});
+ lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ const dyingLease=lease.lease;let died=null;
+ try{await dying.context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);}catch(e){died=e;}
+ assert.ok(died,'the dying hop chunk threw');
+ assert.equal(died.failedAt,'cheap_decision',String(died.failedAt));
+ const landedByDying=sql(file,'SELECT observation_key, payload_json FROM discovery_decision').filter(row=>!keysAfterFirst.has(row.observation_key));
+ assert.ok(landedByDying.length>=1,'the dying hop landed at least one keyed decision before dying');
+ const landedPayloads=Object.fromEntries(landedByDying.map(row=>[row.observation_key,row.payload_json]));
+ const landedHistory=new Map(landedByDying.map(row=>[row.observation_key,Number(sql(file,`SELECT COUNT(*) AS n FROM discovery_decision_history WHERE observation_key='${row.observation_key}'`)[0].n)]));
+ assert.equal(JSON.parse(statusPayload(file)).hopId,settled.hopId,'the dying hop wrote no status of its own');
+ sql(file,'UPDATE discovery_lease SET expires_at=0 WHERE id=1');
+ sql(file,"UPDATE discovery_authority SET programme_run_id='"+RUN+"', published_programme_run_id='"+RUN+"' WHERE id=1");
+ const interruptedAt=new Date().toISOString();
+ sql(file,"UPDATE discovery_continuation SET revision=1, programme_run_id='"+RUN+"', payload_json='"+JSON.stringify({stage:'paused',reason:'interrupted',at:interruptedAt,hopId:dyingLease.id,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN,interruptions:2}).replaceAll("'","''")+"' WHERE id=1");
+ const recovery=chunkContext({clock:{offset:0},respond:()=>({results:[]}),sync:{runId:'sync-1',stage:'complete',updatedAt:interruptedAt}});
+ const resumed=await recovery.context.advanceDiscovery(env,{caller:'internal',recoverInterrupted:true});
+ assert.equal(resumed.recovery?.permit,'eligible',JSON.stringify(resumed.recovery));
+ assert.equal(resumed.recovery?.proof,'prior_settled',JSON.stringify(resumed.recovery));
+ for(const row of landedByDying){
+  const now=sql(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${row.observation_key}'`);
+  assert.equal(now.length,1,'the landed decision is still there exactly once: '+row.observation_key);
+  assert.equal(now[0].payload_json,landedPayloads[row.observation_key],'the landed decision was not rewritten: '+row.observation_key);
+  assert.equal(Number(sql(file,`SELECT COUNT(*) AS n FROM discovery_decision_history WHERE observation_key='${row.observation_key}'`)[0].n),landedHistory.get(row.observation_key),'no duplicate history for the landed decision: '+row.observation_key);
+ }
+ assert.notEqual(JSON.parse(statusPayload(file)).hopId,settled.hopId,'the recovery chunk wrote its own status');
+ assert.ok(resumed.discovery,'the recovery chunk settled a contract');
+}
+
 restoreClock();
 console.log('discovery chunk budget ok');

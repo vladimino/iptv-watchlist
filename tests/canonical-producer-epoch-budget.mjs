@@ -90,19 +90,17 @@ const endPathOf=(run,label)=>nonNegative(diff(run.marks.end,run.marks.end_path),
  }
 }
 {
- // 2e. the hand-off the epoch cap refuses: the chain is STOPPED on the record, within the same end ceiling
+ // 2e. ADR 0238 decision 4: under a proven new schema the epoch is a fencing identity, NOT a terminal bound: the hand-off past the former cap of 64 is admitted and creates the successor
+ // (the old-schema cap stays covered by canonical-producer-admission.mjs and the old-schema consumers).
  const world=producerWorld();const launched=await launch(world);
- // walk the chain to the cap through the legal hand-off transition (one epoch at a time), exactly as the hand-offs would have
  const walk=[];
  for(let epoch=2;epoch<=Fence.CHAIN_EPOCH_CAP;epoch++)walk.push("UPDATE canonical_producer_chain SET owner_epoch="+epoch+",owner_instance='"+Fence.producerInstanceId(P,epoch)+"',owner_state='pending',claim_nonce=NULL,handoff_count=handoff_count+1,revision=revision+1 WHERE programme_run_id='"+P+"'");
  const walked=sqlite(world.file,walk.join(';\n'));
  assert.equal(walked.status,0,String(walked.stderr));
  void launched;
  const run=await execute(world,Fence.CHAIN_EPOCH_CAP);
- assert.deepEqual([run.result.state,run.result.code],['stopped','producer_chain_epoch_cap'],JSON.stringify(run.result));
- const refused=endPathOf(run,'epoch cap refusal');
- assert.ok(refused.calls<=C.stop&&refused.statements<=C.stop,'refused hand-off then stop '+JSON.stringify(refused)+' under '+C.stop);
- assert.equal(one(world.file,"SELECT stopped_by||'/'||recovery_class FROM canonical_producer_chain"),'producer_chain_epoch_cap/fail_closed');
+ assert.deepEqual([run.result.state,run.result.epoch],['handoff',Fence.CHAIN_EPOCH_CAP+1],JSON.stringify(run.result));
+ assert.equal(Number(one(world.file,"SELECT owner_epoch FROM canonical_producer_chain")),Fence.CHAIN_EPOCH_CAP+1,'the successor epoch is recorded past the former cap');
 }
 {
  // 2f. a time stop (yieldTime) without progress

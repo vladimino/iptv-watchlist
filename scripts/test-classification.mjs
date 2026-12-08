@@ -273,6 +273,9 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-archive-unified.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -365,6 +368,9 @@ export const FILES={
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
+ "canonical-person-parity.mjs": {
+  "suite": "core"
+ },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -411,6 +417,24 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-telemetry.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-admission.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-fast-path.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-plan-discontinuity.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-handoff-scenarios.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-combined-tick.mjs": {
+  "suite": "core"
+ },
+ "canonical-producer-stage3-matrix.mjs": {
   "suite": "core"
  },
  "canonical-producer-attempt-prevention.mjs": {
@@ -517,6 +541,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-0058-production.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-o2-production.mjs": {
   "suite": "core"
  },
  "migration-0059-event-record.mjs": {
@@ -682,6 +709,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-binding-discovery.mjs": {
+  "suite": "core"
+ },
+ "availability-reader.mjs": {
   "suite": "core"
  },
  "staged-catalog-enrichment-episode.mjs": {
@@ -1503,6 +1533,9 @@ export const FILES={
   "suite": "core"
  },
  "film-localization-reconciler.mjs": {
+  "suite": "core"
+ },
+ "film-localization-reconciler-index.mjs": {
   "suite": "core"
  }, "film-localization-repair.mjs": {
   "suite": "core"

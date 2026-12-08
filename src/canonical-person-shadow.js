@@ -39,7 +39,7 @@ export function nativeSiblingOf(recordId){
 const isDirectorForm=recordId=>recordId.startsWith('person:tmdb_director/')||recordId.startsWith('person:director/');
 // The same two functions as SQL over a column expression `c` (record id).
 const siblingSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' THEN 'person:tmdb_director/'||substr("+c+",19) WHEN "+c+" GLOB 'person:tmdb_director/*' THEN 'person:tmdb_actor/'||substr("+c+",22) WHEN "+c+" GLOB 'person:actor/*' THEN 'person:director/'||substr("+c+",14) WHEN "+c+" GLOB 'person:director/*' THEN 'person:actor/'||substr("+c+",17) END)";
-const sourceSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' OR "+c+" GLOB 'person:tmdb_director/*' THEN 'tmdb' WHEN "+c+" GLOB 'person:actor/*' OR "+c+" GLOB 'person:director/*' THEN 'letterboxd' ELSE 'role' END)";
+export const sourceSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' OR "+c+" GLOB 'person:tmdb_director/*' THEN 'tmdb' WHEN "+c+" GLOB 'person:actor/*' OR "+c+" GLOB 'person:director/*' THEN 'letterboxd' ELSE 'role' END)";
 const DIRECTOR_SQL=c=>"("+c+" GLOB 'person:tmdb_director/*' OR "+c+" GLOB 'person:director/*')";
 
 // ---- the schema state of one writer call ----
@@ -60,7 +60,7 @@ export function shadowProof(sql,plan){
 // ---- mutatePerson ----
 // What the legacy Person write carries, as shadow records: its typed identity evidence and its source aliases. An id that is not a typed Person key (scheme and value form of ADR 0236 decision 2) is not stored as evidence: it is never invented or
 // coerced. A native row is fixed (ADR 0242 decision 1): the caller's trust and conflict flags never apply to it. A committed `removeExternalIds` of a non-native key is mirrored as a rejected assertion (a retraction event on the row, raw evidence kept); a native key is never revoked by it.
-function shadowRecordOf(id,person,at){
+export function shadowRecordOf(id,person,at){
  const source=recordSourceOf(id);
  const externalIds=[];
  for(const item of person.externalIds||[]){
@@ -263,18 +263,18 @@ export async function stateShadowStatements(env,sql,plan,{id,at}){
 
 // ---- mutateFilm credits and mergeFilms ----
 // Set-based admission of the records of credited Persons: a missing record joins the holder of its native sibling or is its own Person. Two statements, the actor forms first, so a Person credited as actor AND director in one write is admitted once.
-function admitStatements(where,params,at){
+export function admitStatements(where,params,at){
  const admit=(extra)=>["INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) SELECT p.id,COALESCE((SELECT r.person_id FROM person_record r WHERE r.record_id="+siblingSql('p.id')+"),p.id),"+sourceSql('p.id')+",?,? FROM person p WHERE "+where+" AND NOT EXISTS (SELECT 1 FROM person_record x WHERE x.record_id=p.id) AND "+extra,[at,at,...params]];
  return [admit('NOT '+DIRECTOR_SQL('p.id')),admit(DIRECTOR_SQL('p.id'))];
 }
 // A record admitted through the credit path (or a merge) carries the legacy key and name facts the legacy Person already holds: they are mirrored set-based, typed by the same mapping as `typedLegacyKey`, idempotent, never overwriting a stored shadow row. A native key is forced trusted and not
 // rejected (ADR 0242). A legacy key that maps to no typed key is not mirrored (it stays in the legacy table, authority before O3, and in the baseline).
-function legacyFactsStatements(where,params,at){
+export function legacyFactsStatements(where,params,at){
  return [
   ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
  ];
 }
-const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];
+export const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];
 // The holders of the records are revised (a merge, split or reconciliation that read them earlier fails closed); a claim stores its holder's revision after this batch, so the bump comes first.
 const bumpStatement=(where,params,at)=>["INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT DISTINCT 'person',r.person_id,1,? FROM person_record r WHERE "+where+" ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at",[at,...params]];
 const nativeKeysOf=ids=>{
@@ -285,7 +285,7 @@ const nativeKeysOf=ids=>{
 // A credit row mirrored from its legacy row. The legacy credit carries no source, character or source value, so the mirror records exactly what is known: source `legacy` (the origin is the legacy authority, NOT a guess from the record id),
 // the legacy display ordinal as the ordinal of that origin, and NULL character and source value (unknown, not empty). It never rewrites a (film, record, role) that any source already stored, so a richer contribution is kept as it is.
 const LEGACY_ORIGIN='legacy';
-const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,'"+LEGACY_ORIGIN+"',l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
+export const mirrorStatement=(filmWhere,idWhere,params,at)=>["INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT l.film_id,l.person_id,r.person_id,l.role,'"+LEGACY_ORIGIN+"',l.ordinal,NULL,NULL,? FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE "+filmWhere+idWhere+" AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)",[at,...params]];
 
 // The shadow statements of the credit part of one `mutateFilm` call, appended after the legacy credit statements. upsert: [{personId,role}], remove: [{personId,role}].
 export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at}){
