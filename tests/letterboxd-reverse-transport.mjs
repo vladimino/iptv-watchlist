@@ -10,6 +10,7 @@ import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
 import {classifyReverseAnswer,createReverseAcquire} from '../src/letterboxd-reverse-resolve.js';
 import * as TRANSPORT from '../src/letterboxd-reverse-transport.js';
 import {createReverseTransport,searchFilmPaths} from '../src/letterboxd-reverse-transport.js';
+import {createCoordinator} from '../src/upstream-cooldown.js';
 
 const tools=loadPageTools();
 const dir='tests/fixtures/air-678-letterboxd-real-markup/';
@@ -285,7 +286,8 @@ function fakeCoordinator(){
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
  const transport=createReverseTransport({authorized:true,fetchImpl,knownLanding:async()=>({lid:'1Vuo'}),yieldToWatchlist:async()=>++probes>1});
- assert.deepEqual(await transport.readState({tmdb:TMDB_ID}),{kind:'failure',cause:'network'});
+ const gated=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([gated.kind,gated.cause,gated.stop,gated.reason,gated.retry],['failure','network',true,'yield_to_watchlist','not_now'],'a mid-chain priority yield is a typed stop');
  assert.deepEqual(calls.map(c=>c.url),['https://boxd.it/1Vuo'],'no send after Watchlist becomes due mid-chain');
 }
 {
@@ -297,7 +299,7 @@ function fakeCoordinator(){
  ]);
  const transport=createReverseTransport({authorized:true,fetchImpl:inner.fetchImpl,coordinator});
  const answer=await transport.readState({tmdb:TMDB_ID});
- assert.deepEqual([answer.kind,answer.cause],['failure','network'],'a cooldown skip at the candidate send aborts the chain');
+ assert.deepEqual([answer.kind,answer.stop,answer.reason],['failure',true,'upstream_cooldown'],'a cooldown skip at the candidate send is a typed stop');
  assert.deepEqual(inner.calls.map(c=>c.url),['https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/'],'the candidate landing is never requested after the skip');
 }
 {
@@ -322,14 +324,16 @@ function fakeCoordinator(){
   ['/film/c/',()=>fakeResponse(200,REAL)],
  ]);
  const transport=createReverseTransport({authorized:true,fetchImpl,knownLanding:async()=>({lid:'1Vuo'}),maxRequests:2});
- assert.deepEqual(await transport.readState({tmdb:TMDB_ID}),{kind:'failure',cause:'network'});
+ const budgeted=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([budgeted.kind,budgeted.stop,budgeted.reason],['failure',true,'operation_budget_exhausted']);
  assert.equal(calls.length,2,'the operation budget stops the chain at two physical requests');
 }
 {
  // the operation deadline is checked at the gate before the first send
  const {calls,fetchImpl}=router([]);
  const transport=createReverseTransport({authorized:true,fetchImpl,operationMs:1,yieldToWatchlist:async()=>{await new Promise(r=>setTimeout(r,10));return false;}});
- assert.deepEqual(await transport.readState({tmdb:TMDB_ID}),{kind:'failure',cause:'timeout'});
+ const expired=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([expired.kind,expired.cause,expired.stop,expired.reason],['failure','timeout',true,'operation_deadline_exceeded']);
  assert.equal(calls.length,0,'an expired operation sends nothing');
 }
 
@@ -383,4 +387,117 @@ for(const [name,html] of [
  assert.deepEqual([verdict.state,verdict.reason],['unresolved','not_a_landing'],'a zero page without a validated recognizer is unresolved in the canary composition, never an import permission');
  assert.equal(importCalls(calls).length,0);
 }
+// ===== 11. the REAL coordinator: strict mode/read before every send, guard/after recording, typed stops (review round 2 P1.2) =====
+function fakeEnv({mode='enforce',cooldownUntil=null,failReads=false,failWrites=false}={}){
+ const state={mode,cooldownUntil,failReads,failWrites},writes=[];
+ const DB={prepare(sql){
+  const first=async()=>{
+   if(state.failReads)throw new Error('d1 read down');
+   if(sql.includes('FROM upstream_coordination'))return state.mode?{mode:state.mode}:null;
+   if(sql.includes('FROM upstream_cooldown'))return state.cooldownUntil?{until_at:state.cooldownUntil,reason:'rate_limited',retry_after_s:300}:null;
+   return null;
+  };
+  const run=async()=>{if(state.failWrites)throw new Error('d1 write down');writes.push(sql);return {};};
+  return {bind:()=>({first,run}),first,run};
+ }};
+ return {env:{DB},state,writes};
+}
+for(const mode of ['off','observe']){
+ const {env}=fakeEnv({mode});
+ const coordinator=createCoordinator(env,{caller:'reverse-test'});
+ const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([LANDING]))]]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,env});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([answer.kind,answer.stop,answer.reason],['failure',true,'cooldown_not_enforced'],mode+': a non-enforcing mode sends nothing, even in the read-only composition');
+ assert.equal(calls.length,0,mode);
+ const verdict=await classifyReverseAnswer(answer,{tmdb:TMDB_ID,tools,now:'2026-12-08T00:00:00.000Z'});
+ assert.deepEqual([verdict.state,verdict.reason,verdict.stop],['unresolved','cooldown_not_enforced',true],mode+': the typed stop survives classification');
+}
+{
+ const {env}=fakeEnv({failReads:true});
+ const coordinator=createCoordinator(env,{caller:'reverse-test'});
+ const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([LANDING]))]]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,env});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([answer.kind,answer.stop,answer.reason],['failure',true,'cooldown_unreadable'],'a D1 read failure refuses the send (the coordinator peek alone would hide it)');
+ assert.equal(calls.length,0);
+}
+{
+ const until=Date.now()+60000;
+ const {env}=fakeEnv({cooldownUntil:until});
+ const coordinator=createCoordinator(env,{caller:'reverse-test'});
+ const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([LANDING]))]]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,env});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([answer.stop,answer.reason,answer.until],[true,'upstream_cooldown',until],'an active cooldown row stops with its until before any send');
+ assert.equal(calls.length,0);
+}
+{
+ // mode flips enforce -> off after the first response: the hop is never sent
+ const world=fakeEnv({});
+ const coordinator=createCoordinator(world.env,{caller:'reverse-test'});
+ const {calls,fetchImpl}=router([
+  ['boxd.it/1Vuo',()=>{world.state.mode='off';return fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}});}],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
+ ]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,env:world.env,knownLanding:async()=>({lid:'1Vuo'})});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([answer.stop,answer.reason],[true,'cooldown_not_enforced']);
+ assert.deepEqual(calls.map(c=>c.url),['https://boxd.it/1Vuo'],'the strict read re-runs before the hop send');
+}
+{
+ // a body-only challenge on a 200 hop is returned (and stops classification) even when the cooldown WRITE fails
+ const world=fakeEnv({failWrites:true});
+ const coordinator=createCoordinator(world.env,{caller:'reverse-test'});
+ const challengeHtml='<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>';
+ const {calls,fetchImpl}=router([
+  ['boxd.it/1Vuo',()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}})],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(200,challengeHtml)],
+ ]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,env:world.env,knownLanding:async()=>({lid:'1Vuo'})});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.equal(answer.kind,'response','the detected challenge is not lost when recording fails');
+ const verdict=await classifyReverseAnswer(answer,{tmdb:TMDB_ID,tools,now:'2026-12-08T00:00:00.000Z'});
+ assert.deepEqual([verdict.state,verdict.reason,verdict.stop],['unresolved','challenge',true]);
+ assert.deepEqual(calls.map(c=>c.url),['https://boxd.it/1Vuo','https://letterboxd.com'+LANDING],'nothing is sent after the challenge hop');
+ assert.ok(coordinator.snapshot().writeFailed>=1,'the failed write is the coordinator stat, not a lost stop');
+}
+{
+ // composed with the adapter on the REAL coordinator: an intermediate 403 is written exactly once in total
+ const world=fakeEnv({});
+ const coordinator=createCoordinator(world.env,{caller:'reverse-test'});
+ const inner=router([
+  ['boxd.it/1Vuo',()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}})],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(403,'<html><body>forbidden</body></html>')],
+ ]);
+ const transport=createReverseTransport({authorized:true,fetchImpl:inner.fetchImpl,coordinator,env:world.env,knownLanding:async()=>({lid:'1Vuo'})});
+ const out=await acquireFor(transport,coordinator)({requestId:'r',attempt:1});
+ assert.deepEqual([out.ok,out.reason,out.stop],[false,'forbidden',true]);
+ assert.equal(world.writes.length,1,'one cooldown INSERT across transport guard/after and the adapter after');
+}
+{
+ // a gate stop at the import send: typed stop out of acquire, NO reconciliation send follows
+ let probes=0;
+ const {calls,fetchImpl}=router([
+  ['/search/',()=>fakeResponse(200,searchHtml([]))],
+  ['/tmdb/'+TMDB_ID,()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}})],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
+ ]);
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true,yieldToWatchlist:async()=>++probes>1});
+ const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
+ assert.deepEqual([out.ok,out.reason,out.stop,out.retry],[false,'yield_to_watchlist',true,'not_now']);
+ assert.deepEqual(calls.map(c=>c.url),['https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/'],'the import gate stop sends no /tmdb/ request and initiates no reconciliation');
+}
+{
+ // budget exhaustion inside the import chain is a typed stop after exactly the sends made
+ const {calls,fetchImpl}=router([
+  ['/tmdb/'+TMDB_ID,()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com/film/a/'}})],
+  ['/film/a/',()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com/film/b/'}})],
+ ]);
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,maxRequests:1});
+ const answer=await transport.resolveOrImport({tmdb:TMDB_ID});
+ assert.deepEqual([answer.stop,answer.reason],[true,'operation_budget_exhausted']);
+ assert.equal(calls.length,1);
+}
+
 console.log('letterboxd-reverse-transport: ok');

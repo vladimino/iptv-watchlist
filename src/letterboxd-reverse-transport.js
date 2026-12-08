@@ -14,13 +14,15 @@
 //     any `/tmdb/…` (the same id included) is a transport failure: the import request is sent at most once per operation, physically, not only logically.
 // A disallowed, off-site or unparseable hop target is a transport failure and is never fetched.
 //
-// GATES AT THE SEND BOUNDARY. When the composition supplies the shared coordinator and the Watchlist-priority probe, they are consulted before EVERY actual request (each hop
-// and the search-to-candidate follow included, sharing one per-operation budget below): the probe must answer exactly `false`, and the send itself goes through
-// `coordinator.fetch`, which peeks the enforcing cooldown before sending and records a signal response exactly once (the coordinator dedupes by response, so the adapter's
-// own `after` on the same response writes nothing twice). A probe that is due, invalid or throws, an exhausted budget or a cooldown skip aborts the chain before that
-// send as a transport failure. A 403/429/challenge response on any hop is returned at once and never followed. Per operation (one readState or one resolveOrImport,
-// candidate follow included) at most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time; each hop's timeout is the smaller of
-// its per-hop limit and the time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
+// GATES AT THE SEND BOUNDARY (review rounds 1-2). When the composition supplies the shared coordinator (and, for the strict read, the env), they are consulted before EVERY
+// actual request (each hop and the search-to-candidate follow included, sharing one per-operation budget below): the priority probe must answer exactly `false`; a narrow
+// STRICT cooldown read for this composition (the coordinator's own two SELECTs, fail-closed: mode row must read `enforce`, cooldown row must be readable and not cooling —
+// the coordinator's fail-open peek semantics for other callers are unchanged) must pass; sends go through the coordinator's `guard` path (the caller owns the body),
+// each bounded body — redirects included — is recorded once via `coordinator.after` before any follow decision, and a signal response on any hop is returned at once
+// and never followed regardless of whether recording persisted. Every gate refusal is ONE typed stop shape `{kind:'failure', stop:true, until, reason, retry}` that the
+// adapter's classification carries intact, so no reconciliation ever follows a stop. Per operation (one readState or one resolveOrImport, candidate follow included) at
+// most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time; each hop's timeout is the smaller of its per-hop limit and the
+// time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
 //
 // readState IS READ-ONLY and NEVER touches `/tmdb/<id>` (any request to that path, a HEAD included, can import server-side before it redirects). In order:
 //   1. a landing the caller already knows (`knownLanding({tmdb})`, injected; in a Worker composition an indexed D1 read of the trusted claim/slug the TMDB owner already
@@ -85,7 +87,7 @@ async function boundedText(response,maxBytes){
     const step=await reader.read();
     if(step.done)break;
     const value=step.value||new Uint8Array(0);
-    if(value.byteLength>maxBytes-total){truncated=true;if(total<maxBytes)chunks.push(value.subarray(0,maxBytes-total));break;}
+    if(value.byteLength>maxBytes-total){truncated=true;if(total<maxBytes){chunks.push(value.subarray(0,maxBytes-total));total=maxBytes;}break;}
     chunks.push(value);total+=value.byteLength;
    }
    try{const cancelled=reader.cancel();if(cancelled&&typeof cancelled.catch==='function')cancelled.catch(()=>{});}catch{/* the rest of the body is discarded */}
@@ -115,19 +117,48 @@ export function createReverseTransport(options={}){
  const recognizeZeroResult=typeof options.recognizeZeroResult==='function'?options.recognizeZeroResult:null;
  const yieldToWatchlist=typeof options.yieldToWatchlist==='function'?options.yieldToWatchlist:null;
  const coordinator=plain(options.coordinator)&&typeof options.coordinator.fetch==='function'&&typeof options.coordinator.peek==='function'&&typeof options.coordinator.after==='function'?options.coordinator:null;
+ const env=plain(options.env)&&options.env.DB&&typeof options.env.DB.prepare==='function'?options.env:null;
+ // The guard path for a caller that owns the body (the coordinator's own contract): sends peek through the coordinator, this transport records each read body once via after.
+ const guardedFetch=coordinator&&typeof coordinator.guard==='function'?coordinator.guard(fetchImpl):null;
 
  const newChain=()=>({sent:0,deadline:Date.now()+operationMs});
+ // The ONE typed stop shape at this boundary: a failure the adapter classification carries with stop/until/retry intact, so no reconciliation follows it.
+ const stopFailure=(reason,{until=null,retry='transport',cause='network'}={})=>({kind:'failure',cause,stop:true,until,reason,retry});
 
- // Before one actual send: the priority probe (exactly false), the shared physical-request budget and the operation deadline. Any refusal sends nothing.
+ // Narrow STRICT cooldown read for this composition only (the coordinator's own fail-open reads serve other callers unchanged): the mode row must exist and read
+ // `enforce`, and the cooldown row must actually be readable; any D1 error, absence or non-enforce mode refuses. SQL is the coordinator's own two reads.
+ async function strictCooldownStop(){
+  if(env){
+   try{
+    const modeRow=await env.DB.prepare('SELECT mode FROM upstream_coordination WHERE id = 1').first();
+    if(!modeRow||modeRow.mode!=='enforce')return stopFailure('cooldown_not_enforced');
+    const row=await env.DB.prepare('SELECT until_at FROM upstream_cooldown WHERE scope = ?').bind('letterboxd').first();
+    if(row&&Number(row.until_at)>Date.now())return stopFailure('upstream_cooldown',{until:Number(row.until_at)});
+   }catch{return stopFailure('cooldown_unreadable');}
+   return null;
+  }
+  if(coordinator){
+   let gate;
+   try{gate=await coordinator.peek('letterboxd');}catch{return stopFailure('cooldown_unreadable');}
+   if(!plain(gate)||gate.mode!=='enforce')return stopFailure('cooldown_not_enforced');
+   if(gate.skip!==false)return stopFailure('upstream_cooldown',{until:gate.until??null});
+  }
+  return null;
+ }
+
+ // Before one actual send: the priority probe (exactly false), the strict cooldown read, the shared physical-request budget and the operation deadline.
+ // Any refusal is a typed stop and sends nothing.
  async function gate(chain){
   if(yieldToWatchlist){
    let due;
-   try{due=await yieldToWatchlist();}catch{return failure('network');}
-   if(due!==false)return failure('network');
+   try{due=await yieldToWatchlist();}catch{return stopFailure('yield_to_watchlist',{retry:'not_now'});}
+   if(due!==false)return stopFailure('yield_to_watchlist',{retry:'not_now'});
   }
-  if(chain.sent>=maxRequests)return failure('network');
+  const cooldownStop=await strictCooldownStop();
+  if(cooldownStop)return cooldownStop;
+  if(chain.sent>=maxRequests)return stopFailure('operation_budget_exhausted');
   const remaining=chain.deadline-Date.now();
-  if(!(remaining>0))return failure('timeout');
+  if(!(remaining>0))return stopFailure('operation_deadline_exceeded',{cause:'timeout'});
   return {remaining};
  }
 
@@ -143,24 +174,27 @@ export function createReverseTransport(options={}){
    let response;
    try{
     const init={redirect:'manual',headers:{Accept:'text/html'},signal:AbortSignal.timeout(Math.min(perHopMs,gateResult.remaining))};
-    response=coordinator?await coordinator.fetch(fetchImpl,target.toString(),init,{scope:'letterboxd'}):await fetchImpl(target.toString(),init);
+    response=guardedFetch?await guardedFetch(target.toString(),init):coordinator?await coordinator.fetch(fetchImpl,target.toString(),init,{scope:'letterboxd'}):await fetchImpl(target.toString(),init);
    }catch(error){
-    // a coordinator skip (the cooldown became active since the adapter's logical gate) or a thrown timeout: no request was answered; never a fabricated response
+    // a coordinator skip at the send (the cooldown became active since the strict read) is a typed stop with its until; a thrown timeout stays a plain failure the adapter reconciles
+    if(error?.code==='upstream_cooldown')return {answer:stopFailure('upstream_cooldown',{until:error.until??null}),truncated:false};
     return {answer:failure(error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':'network'),truncated:false};
    }
    const status=response?.status;
    if(!Number.isInteger(status))return {answer:failure('network'),truncated:false};
+   // the body is read (bounded) for EVERY response, redirects included, and recorded once through the coordinator before any follow decision:
+   // a signal on any hop is returned at once and never followed, regardless of whether recording it persisted.
+   const {text,truncated}=await boundedText(response,maxBytes);
+   if(coordinator){try{await coordinator.after('letterboxd',{status,headers:response.headers,html:text});}catch{/* coordination never fails a read */}}
+   const answer={kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};
+   if(isChallenge(status,response.headers,text)||status===403||status===429)return {answer,truncated};
    if(status>=300&&status<400){
-    if(isChallenge(status,response.headers,''))return {answer:{kind:'response',status,headers:response.headers,html:'',finalUrl:target.toString()},truncated:false};
     const next=allowedHop(response.headers?.get?.('location'),target);
     if(!next)return {answer:failure('network'),truncated:false};
     url=next.toString();initial=false;
     continue;
    }
-   const {text,truncated}=await boundedText(response,maxBytes);
-   // a challenge behind a 200 (or any signal the header-only coordinator record could not see) is recorded once here; the coordinator dedupes by response
-   if(coordinator){try{await coordinator.after('letterboxd',{status,headers:response.headers,html:text});}catch{/* coordination never fails a read */}}
-   return {answer:{kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()},truncated};
+   return {answer,truncated};
   }
  }
 
