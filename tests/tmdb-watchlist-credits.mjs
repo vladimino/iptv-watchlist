@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {renderSql} from '../scripts/d1-backfill.mjs';
+import {renderSql} from '../scripts/d1-adapter.mjs';
 import {ALIAS_PROVENANCE,applyPlan,buildPlan,coCreditReview,fetchCredits,letterboxdTmdbLinks,resolvedSource,filmStatements,tmdbCredits,tmdbPath,watchlistFilms} from '../scripts/tmdb-watchlist-credits.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 

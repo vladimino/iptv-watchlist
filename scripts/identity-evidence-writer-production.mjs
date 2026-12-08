@@ -26,14 +26,14 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter} from './d1-backfill.mjs';
+import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {changeWriter,identityEvidenceControlStatus,CHANGE_KINDS,WRITER_STATES} from '../src/identity-evidence-writer.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes that run: this operator, the writer module and the strict adapter wiring. A changed module changes the digest the owner approved.
-export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-writer-production.mjs','src/identity-evidence-writer.js','src/identity-evidence-fence.js','src/film-person-authority.js','scripts/d1-backfill.mjs','scripts/published-epg-production.mjs']);
+export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-writer-production.mjs','src/identity-evidence-writer.js','src/identity-evidence-fence.js','src/film-person-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs']);
 export const IN_SCOPE=Object.freeze(['discovery_decision','discovery_owner','claim_alias_bridge']);
 export const ACTIONS=Object.freeze({activate:{kind:'activate',from:'off',to:'pending'},'drain-complete':{kind:'drain_complete',from:'pending',to:'on'},deactivate:{kind:'deactivate',from:['pending','on'],to:'off'},break:{kind:'break',from:['pending','on'],to:'off'}});
 export const COMMANDS=['status',...Object.keys(ACTIONS)];

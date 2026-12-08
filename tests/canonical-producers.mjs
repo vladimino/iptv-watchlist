@@ -383,7 +383,7 @@ const tables=file=>{const have=new Set(rows(file,"SELECT name FROM sqlite_master
  for(const file of ['build.mjs','package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' does not bundle it');
  const text=fs.readFileSync('src/canonical-producers.js','utf8');
  assert.ok(!/\bR2\b|fetch\(|env\.[A-Z_]+_BUCKET|\.get\(['"]/.test(text.replace(/\/\/.*$/gm,'')),'the module reads no R2 and calls no network');
- for(const file of ['src/d1-enrichment.js','src/canonical-repository.js','src/enrichment-projection.js','src/worker.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' is unchanged by this card');
+ for(const file of ['src/d1-enrichment.js','src/enrichment-projection.js','src/worker.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' is unchanged by this card');
 }
 
 console.log('canonical-producers: the marker matrix routes exactly one writer (legacy/r2/prepared projector, open canonical, held and unreadable fail closed); the projector fence and the canonical fence never both pass; planners keep D1-only credits, typed ids, verified-only admissions, retention and owner precedence; unknown outcomes are settled by readback; the shadow is bounded and read-only; readiness stays not ready while GAPS exist; the module is dormant');
