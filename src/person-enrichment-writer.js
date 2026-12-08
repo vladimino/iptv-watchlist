@@ -1,14 +1,18 @@
-// AIR-756 (ADR 0236 sections 5-7, ADR 0242): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. Reached only through the drain's Person lane (src/person-enrichment-lane.js), which does nothing
+// AIR-756 (ADR 0236 sections 5-7, ADR 0242) / AIR-757 (section 8): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. Reached only through the drain's Person lane (src/person-enrichment-lane.js), which does nothing
 // while the `person` scope row is off (the default), so `stepWork`/`stepAi` never reach it today.
 //
-// It adds no table, no authority and no second write path to the Person domain. The name effect is written into the tables that already hold it, in the SAME fenced batch (ADR 0119 atomic mode) as
+// It adds no authority and no second write path to the Person domain. The name effect and (AIR-757) the portrait effect are written into the
+// tables that already hold them, in the SAME fenced batch (ADR 0119 atomic mode) as
 //   - the guarded outcome statement of the unit (`person_enrichment_state`, built by src/person-enrichment-store.js), and
 //   - the Person revision bump and the applied receipt tail of the request,
 // so the effect and its outcome commit together or not at all. Where the names go:
 //   - the DISPLAY becomes the `person_localization_source` row of the member record that carries the proven key, one row per (record, source), with the value-bound provenance the shared policy
 //     (`src/domain/person-name-policy.js`) maps back to a candidate; an older observation never replaces a newer row of the same source;
 //   - every VARIANT and the accepted original become `person_record_alias` rows (kind `name`) of that record, with their own source, type and provenance, in ONE statement over `json_each` (no cap, no statement per name).
-// A Person's owner decision, reviewed dictionary value or key is never written here.
+// The portrait effect (AIR-757) is the `person_portrait_source` row of the same carrier record for the unit's source (one row per record and
+// source, the staged schema of the portrait table): present with its reference and captured license/attribution, absent as the remembered
+// explicit "no image", unusable as the rejected candidate with its license evidence and NO reference. An older observation never replaces a
+// newer row of the same source, exactly like the name rows. A Person's owner decision, reviewed dictionary value or key is never written here.
 //
 // Port contract (what `stepWork`/`stepAi` rely on): the answer is exactly `applied`, `noop` or `guarded_out`.
 //   applied      the effect, the outcome, the revision bump and the receipt committed in one batch.
@@ -26,6 +30,7 @@ import {producerRequestId} from './canonical-producer-adapters.js';
 import {runStatement} from './person-enrichment-store.js';
 
 export const PERSON_NAME_OPERATION = 'person_enrichment_name';
+export const PERSON_PORTRAIT_OPERATION = 'person_enrichment_portrait';
 export const PERSON_ENRICHMENT_ORIGIN = 'person_enrichment';
 const SOURCE = /^[a-z][a-z0-9_]{0,39}$/;
 const RESERVED = new Set(['owner', 'dictionary', 'reviewed']);
@@ -64,6 +69,29 @@ async function carrierRecord(db, personId, source, key) {
 
 const SOURCE_UPSERT = 'INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(person_id,source) DO UPDATE SET value=excluded.value,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>person_localization_source.observed_at';
 const ALIAS_UPSERT = "INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT ?,?,'name',json_extract(j.value,'$.value'),json_extract(j.value,'$.source'),json_extract(j.value,'$.language'),json_extract(j.value,'$.type'),?,json_extract(j.value,'$.provenance') FROM json_each(?) j WHERE 1 ON CONFLICT(record_id,kind,value,source) DO UPDATE SET language=excluded.language,type=excluded.type,observed_at=excluded.observed_at,provenance_json=excluded.provenance_json WHERE excluded.observed_at>person_record_alias.observed_at";
+const PORTRAIT_UPSERT = 'INSERT INTO person_portrait_source (record_id,person_id,source,status,reference,source_file,license,license_url,attribution,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,source) DO UPDATE SET status=excluded.status,reference=excluded.reference,source_file=excluded.source_file,license=excluded.license,license_url=excluded.license_url,attribution=excluded.attribution,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>person_portrait_source.observed_at';
+
+// The portrait row of the effect, checked here so a malformed value is a refusal (`film_person_invalid`) and never a database CHECK, which the
+// batch would report as a guard. The shape mirrors the staged table's CHECKs exactly: present carries a reference and no other status does;
+// absent carries no license fields (its source_file may still name the missing Commons candidate); unusable carries the license evidence of the
+// rejection and never a reference a reader could display.
+const PORTRAIT_STATUS = new Set(['present', 'absent', 'unusable']);
+function portraitRow(entry) {
+  if (!plain(entry) || !PORTRAIT_STATUS.has(entry.status)) throw failed('film_person_invalid');
+  const field = (value, max) => { if (value == null) return null; if (typeof value !== 'string' || !value.trim() || value.length > max) throw failed('film_person_invalid'); return value; };
+  const row = {status: entry.status, reference: field(entry.reference, 500), sourceFile: field(entry.sourceFile, 300), license: field(entry.license, 120), licenseUrl: field(entry.licenseUrl, 300), attribution: field(entry.attribution, 500)};
+  if (row.status === 'present' && (!row.reference || !/^https:\/\//.test(row.reference))) throw failed('film_person_invalid');
+  if (row.status !== 'present' && row.reference !== null) throw failed('film_person_invalid');
+  if (row.status === 'absent' && (row.license !== null || row.licenseUrl !== null || row.attribution !== null)) throw failed('film_person_invalid');
+  return row;
+}
+
+// The statements of ONE portrait effect. `request` is stamped in the stored provenance, which is how a readback finds what this request wrote.
+function portraitStatements({personId, recordId, source, effect, at, request}) {
+  const row = portraitRow(effect.portrait);
+  const provenance = {...(plain(effect.proof) ? effect.proof : {}), request};
+  return [[PORTRAIT_UPSERT, [recordId, personId, source, row.status, row.reference, row.sourceFile, row.license, row.licenseUrl, row.attribution, text(effect.sourceVersion, 200), JSON.stringify(provenance), request, at, at]]];
+}
 
 // The statements of ONE effect, in batch order. `request` is stamped in every stored provenance, which is how a readback finds what this request wrote.
 function effectStatements({personId, recordId, effect, at, request, scope}) {
@@ -96,7 +124,7 @@ async function writeEffect(env, input, ctx, at) {
   const entities = [{kind: 'person', id: personId, expected: input.guards.personRevision}];
   const statements = fenced.head(gate, entities);
   statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'), [recordId, personId]]);
-  for (const statement of effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope})) statements.push(statement);
+  for (const statement of input.part === 'portrait' ? portraitStatements({personId, recordId, source: input.source, effect, at, request: ctx.requestId}) : effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope})) statements.push(statement);
   statements.push(outcomeStatement, outcomeApplied, [fenced.BUMP, ['person', personId, at]]);
   const tail = fenced.receiptTail({requestId: ctx.requestId, attempt: ctx.attempt, now: at, target: ctx.target}, {kind: 'person', id: personId});
   await fenced.commit(env, gate, statements, entities, tail);
@@ -121,14 +149,34 @@ export function personNameOperation({now = () => new Date().toISOString()} = {})
   });
 }
 
+// Is a portrait row of this request stored? The request id is stamped in the row itself (and its provenance), so content alone is never proof.
+async function storedPortrait(db, requestId) {
+  return !!(await one(db, 'SELECT 1 AS x FROM person_portrait_source WHERE request_id=? LIMIT 1', [requestId]));
+}
+export function personPortraitOperation({now = () => new Date().toISOString()} = {}) {
+  return defineOperation({
+    operation: PERSON_PORTRAIT_OPERATION,
+    atomic: true,
+    readback: async (env, target, receipt) => {
+      const db = database(env);
+      return {digest: (await storedPortrait(db, receipt.requestId)) ? receipt.contentDigest : null, revision: await revisionOf(db, target.id)};
+    },
+    // As for the name operation: the effect is not kept in the receipt; the unit is re-planned from fresh facts by its own due state.
+    replay: async () => { throw failed('producer_replan_unavailable'); },
+    revalidate: async () => 'stale',
+  });
+}
+
 function check(input) {
   if (!plain(input) || !plain(input.guards)) throw failed('film_person_invalid');
   text(input.personId); text(input.unitKey, 300); text(input.source, 40);
+  if (input.part !== undefined && input.part !== 'portrait') throw failed('film_person_invalid');
   if (typeof input.requestId !== 'string' || !DIGEST.test(input.requestId)) throw failed('film_person_invalid');
   if (!Array.isArray(input.outcomeStatement) || typeof input.outcomeStatement[0] !== 'string') throw failed('film_person_invalid');
   if (typeof input.at !== 'string' || !ISO.test(input.at)) throw failed('film_person_invalid');
   if (!Number.isInteger(input.guards.personRevision) || input.guards.personRevision < 0) throw failed('film_person_invalid');
   if (input.effect !== null && !plain(input.effect)) throw failed('film_person_invalid');
+  if (input.part === 'portrait' && input.effect !== null) { portraitRow(input.effect.portrait); text(input.effect.sourceVersion, 200); }
 }
 
 // The `deps.commit` of stepWork/stepAi. input: {personId, unitKey, requestId, at, source, guards:{..., personRevision}, effect|null, outcomeStatement}.
@@ -143,12 +191,13 @@ export async function commitPersonEnrichment(env, input, {now, policy = RETRY_PO
   }
   const clock = typeof now === 'function' ? now : () => input.at;
   const target = {kind: 'person', id: input.personId};
-  const digest = await digestOf({operation: PERSON_NAME_OPERATION, unitKey: input.unitKey, requestId: input.requestId, personRevision: input.guards.personRevision, effect: input.effect});
-  const requestId = await producerRequestId({origin: PERSON_ENRICHMENT_ORIGIN, operation: PERSON_NAME_OPERATION, event: input.unitKey, target, digest});
-  const hooks = personNameOperation({now: clock});
+  const operation = input.part === 'portrait' ? PERSON_PORTRAIT_OPERATION : PERSON_NAME_OPERATION;
+  const digest = await digestOf({operation, unitKey: input.unitKey, requestId: input.requestId, personRevision: input.guards.personRevision, effect: input.effect});
+  const requestId = await producerRequestId({origin: PERSON_ENRICHMENT_ORIGIN, operation, event: input.unitKey, target, digest});
+  const hooks = input.part === 'portrait' ? personPortraitOperation({now: clock}) : personNameOperation({now: clock});
   let outcome;
   try {
-    outcome = await receiptedWrite(env, {requestId, operation: PERSON_NAME_OPERATION, origin: PERSON_ENRICHMENT_ORIGIN, target, expectedRevision: input.guards.personRevision, digest, now: clock, policy}, {
+    outcome = await receiptedWrite(env, {requestId, operation, origin: PERSON_ENRICHMENT_ORIGIN, target, expectedRevision: input.guards.personRevision, digest, now: clock, policy}, {
       atomic: true,
       readback: hooks.readback,
       revalidate: hooks.revalidate,

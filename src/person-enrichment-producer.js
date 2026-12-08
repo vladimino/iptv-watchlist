@@ -11,7 +11,7 @@
 const keptAsVariant=(decision,replaced,current)=>decision.display&&!replaced&&decision.display.value!==current?.value?[{value:decision.display.value,source:decision.display.source,kind:decision.display.kind||'alias'},...decision.variants]:decision.variants;
 import {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt as backoff,recheckAt,causeDigest} from './person-enrichment-plan.js';
 import {declaredLanguage} from './localization-resolution.js';
-import {lookup} from './person-enrichment-sources.js';
+import {lookup,lookupPortrait} from './person-enrichment-sources.js';
 import {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
 import {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf} from './person-enrichment-store.js';
 
@@ -49,6 +49,31 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
  const key=work.source==='tmdb'?person.keys?.tmdb_person:person.keys?.wikidata;
  // a missing key is NOT a proven absence of the human: it is non-applicable until a causal re-arm brings a key
  if(!key)return record({status:'not_applicable',reason:'no_proven_key'});
+ // AIR-757 (ADR 0236 section 8): the portrait part is planned from the same proven key and the same fences, through the same writer port, but its
+ // effect is the per-record portrait source row, never a name. It is independent of the name outcome in both directions: a name failure or gap
+ // neither blocks nor is blocked by the portrait, and the portrait is never identity evidence.
+ if(work.part==='portrait'){
+  const found=await lookupPortrait({source:work.source,key,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator||null,token:deps.token||''});
+  if(found.status==='cooldown')return record({status:'due',reason:'upstream_cooldown',noFailure:true,retryAt:found.until?new Date(found.until).toISOString():backoff(now,1)});
+  if(found.status==='failed'){
+   const transport=found.reason==='transport'||/^http_(429|5)/.test(found.reason||'');
+   return record({status:'due',reason:found.reason,failureClass:transport?'transport':'repairable',failureSignature:found.reason,retryAt:backoff(now,work.failures+1)});
+  }
+  if(found.status==='unverified')return record({status:'deferred_repair',reason:found.reason||'unverified',failureClass:'repairable',failureSignature:'unverified:'+(found.reason||'response'),retryAt:backoff(now,work.failures+1)});
+  // present, absent and unusable are all settled source answers that are REMEMBERED as a portrait source row (the negative-index idea for absent;
+  // the rejected candidate as evidence for unusable); a transient failure above wrote nothing, so a previously usable row is never removed by an error
+  const sourceVersion=found.proof?.responseDigest||await causeDigest({source:work.source,key:String(found.proof?.key||key),status:found.reason||found.status});
+  if(work.refreshEpoch>0&&work.sourceVersion===sourceVersion&&work.status==='due'&&work.reason==='unchanged')return record({status:'complete',reason:'unchanged',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')});
+  const outcome=found.status==='present'?{status:'complete',reason:'written',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'complete')}
+   :found.status==='absent'?{status:'complete',reason:'absent',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'absent')}
+   :{status:'complete_with_gaps',reason:'unusable',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'gaps'),gaps:['portrait_unusable']};
+  const unitKey=`enrich:pn:${work.personId}:portrait:${work.source}`;
+  const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
+  const effect={portrait:{status:found.status,reference:found.reference,sourceFile:found.sourceFile,license:found.license,licenseUrl:found.licenseUrl,attribution:found.attribution},proof:found.proof,sourceVersion};
+  const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,at:now,source:work.source,part:'portrait',guards:{...guards,personRevision:person.revision},effect,outcomeStatement:outcomeStatement({work,outcome,generation,leaseId,now,personRevision:person.revision})});
+  const status=checked(result);
+  return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
+ }
  const found=await lookup({source:work.source,key,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator||null,token:deps.token||''});
  // a shared-cooldown skip (UC1) is a wait, never a failure: the unit stays due until the cooldown ends and no attempt is counted
  if(found.status==='cooldown')return record({status:'due',reason:'upstream_cooldown',noFailure:true,retryAt:found.until?new Date(found.until).toISOString():backoff(now,1)});
