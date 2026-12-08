@@ -331,7 +331,7 @@ export async function commitPassComplete(env,{run,openAtCompletion,at}={}){
  await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at,renew:true,complete:true}),casRun(run),
   ["UPDATE canonical_producer_run SET pass_state='passed',applied_generation=source_generation,open_at_completion=?,completed_at=?,stopped_by=NULL,revision=revision+1,updated_at=? WHERE origin=? AND run_key=? AND revision=?",[openAtCompletion,at,at,run.origin,run.run_key,run.revision]],changesOne(),
   // ADR 0208: the `passed` outcome row LAST, after the chain completion (producerExtras) and this run update with their assertions, so it reads both as written.
-  ...(env?.producerFence?.kind==='chain'?passedOutcomeStatements(env.producerFence,at,typeof admittedPubMode==='function'?await admittedPubMode(env):null):[])],'slice',run);
+  ...(env?.producerFence?.kind==='chain'?passedOutcomeStatements(env.producerFence,at,typeof admittedPubMode==='function'?await admittedPubMode(env):null,env.producerFence.outcomeProvenance===true):[])],'slice',run);
  return {state:'committed',run:await readRun(env,{origin:run.origin,runKey:run.run_key})};
 }
 

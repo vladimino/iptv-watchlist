@@ -30,6 +30,7 @@ function settingsRender(){
  settingsEl('#settings-drain').innerHTML=catalogSettingsDrainHtml(read,now);
  settingsEl('#settings-backlog').innerHTML=catalogSettingsBacklogHtml(read);
  settingsEl('#settings-scopes').innerHTML=catalogSettingsScopesHtml(read);
+ settingsEl('#settings-receipts').innerHTML=catalogSettingsReceiptsHtml(read);
  settingsEl('#settings-cooldowns').innerHTML=catalogSettingsCooldownsHtml(read,now);
  settingsEl('#settings-attention').innerHTML=catalogSettingsAttentionHtml(read);
  for(const button of document.querySelectorAll('.settings-retry'))button.disabled=locked;
