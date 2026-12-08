@@ -36,9 +36,10 @@ const EXACT=new Set([
 
 // AIR-840 (ADR 0246 decision 6.2(b)): the slice fence of the legacy writers, shipped before any Personal stage flips. Each
 // Ratings-owned document key belongs to exactly one Personal slice (A facts, B Diary history/cursor/removal queue, C control
-// and import documents); its writer carries one guard that passes while that slice is not open at its flip generation and
-// refuses the whole batch after the flip, so a stale legacy writer cannot reopen against retired keys, and flipping one slice
-// never refuses another slice's writers. The guard is probed for: while `personal_stage` does not exist (the schema is not
+// and import documents); its writer carries one guard that passes only while no flip is recorded for that slice and
+// refuses the whole batch in every later marker state (held, closed or reopened at another generation) once one is, so a
+// stale legacy writer cannot reopen against retired keys (roll-forward only; the recorded flip_generation is the durable
+// never-again mark), and flipping one slice never refuses another slice's writers. The guard is probed for: while `personal_stage` does not exist (the schema is not
 // applied, today's production and every pre-activation database) no statement is added and the batch is exactly what it was;
 // the probe is a read-only catalogue SELECT in the write path, and once the table exists every writer invocation probes it
 // fresh, so the in-batch statement (not the probe) is what re-checks the slice at commit. The stage flip's own drain
@@ -64,7 +65,7 @@ export function sliceStageOfKey(key,admission=false){
  return null;
 }
 export function sliceFenceStatement(stage){
- return ["UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation) THEN 1 ELSE 0 END WHERE id=1",[stage]];
+ return ["UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1",[stage]];
 }
 async function sliceFenceStatements(db,stage){
  if(!stage)return [];

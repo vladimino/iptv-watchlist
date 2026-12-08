@@ -201,7 +201,7 @@ const claim=(scheme,value)=>({scheme,value});
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
  for(const name of ['personal_fact','personal_floor','personal_rating_history','personal_source_observation','personal_lineage','personal_reassignment','personal_displaced','PersonalFactsError','publishFloor','carryFloor','planHistoryImport','importRatingHistory','floorParity','recordSourceObservation','settleSourceObservation','STAGE_OPEN_SQL','personal_guard','personal_reassignment_item','mergePersonalRows','splitPersonalRows'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
- assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');
+ assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');
  // the retained comparator is still in the bundle exactly where it was (the module reads it, it does not copy or move it)
  assert.ok(bundle.includes('function compareObservations(a,b)')&&bundle.includes('function applyObservation(record,fact,incoming'));
  assert.ok(!/personal/i.test(fs.readdirSync('migrations').join(' ')),'no Personal file in the active chain');

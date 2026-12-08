@@ -136,16 +136,31 @@ export function guardsFromEnv(env){
 
 // ---- the slice fence of the legacy writers (ADR 0246 decision 6.2(b)) ----
 // One statement per Personal slice, shipped before the flip and carried by the LEGACY writers (in `src/ratings-d1.js`; this
-// builder is the same predicate for the new builder's fixtures and for any writer that builds its own batch): it passes while
-// the slice is not open at its flip generation and refuses the whole batch after the flip, so a stale legacy writer cannot
-// reopen against retired keys. It names only its own stage: flipping A never refuses a B or C writer. The new fact writer
-// needs no slice fence: its stage guard already requires the slice open at the flip generation, the exact complement.
+// builder is the same predicate for the new builder's fixtures and for any writer that builds its own batch): it passes only
+// while no flip is recorded for the slice, and refuses the whole batch in every later marker state — held, closed or reopened
+// at another generation — so a stale legacy writer can never reopen against retired keys after its slice has flipped
+// (roll-forward only; the recorded `flip_generation` is the durable never-again mark). It names only its own stage: flipping
+// A never refuses a B or C writer. The new fact writer needs no slice fence for its own stage: its stage guard already
+// requires the slice open at its flip generation, the exact complement.
 export const SLICES=Object.freeze(['A','B','C']);
 const SLICE_TARGETS=new Set(['ratings_domain_cas','personal_guard']);
 export function sliceFenceStatement(stage,target='ratings_domain_cas'){
  if(!SLICES.includes(stage))throw refuse('invalid_guard','slice');
  if(!SLICE_TARGETS.has(target))throw refuse('invalid_guard','slice_target');
- return ['UPDATE '+target+' SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state=\'open\' AND generation=flip_generation) THEN 1 ELSE 0 END WHERE id=1',[stage]];
+ return ['UPDATE '+target+' SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1',[stage]];
+}
+
+// ADR 0246 decision 6.2(a,d): the document-form guards (the reservation over the Diary-identity document and the executor
+// etag/revision fence over the executor document) predicate over Stage C documents, which stop being authoritative when C
+// flips even though the documents are retained until retirement. A new-writer batch carrying one of those guards therefore
+// also asserts the C slice condition (no flip recorded for C), so the document form fails closed atomically after the flip
+// instead of authorizing a fact from a non-authoritative document; the caller must then use the Stage C rows form (I5b),
+// never the document again. Guards over active independent tables (admission receipts, the Sync mode) are unaffected.
+const DOCUMENT_GUARD_SQL=new Set([RESERVATION_WRAPPER,EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL]);
+export function documentGuardsCondition(guards){
+ const list=guards??[];
+ if(!Array.isArray(list)||!list.some(item=>Array.isArray(item)&&DOCUMENT_GUARD_SQL.has(item[0])))return [];
+ return [sliceFenceStatement('C','personal_guard')];
 }
 
 // ---- acceptance of built guard statements by the new fact builder ----

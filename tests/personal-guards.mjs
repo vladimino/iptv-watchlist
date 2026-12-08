@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import {STAMP,after,before,clock,factRow,generation,history,obs,one,rows,sql,world} from './personal-facts-support.mjs';
+import {STAMP,after,before,clock,factRow,generation,history,markerSql,obs,one,rows,sql,world} from './personal-facts-support.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {importRatingHistory,writeObservation} from '../src/personal-facts.js';
 import * as Guards from '../src/personal-guards.js';
@@ -342,11 +342,25 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal((await put('letterboxd/facts/scans/diary-identity.json',{x:2})).refused,true);
  assert.equal((await put('letterboxd/ratings/run.json',{x:2})).refused,true);
  assert.equal((await put('letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',{x:1},{admission:true})).refused,true);
- // held is not open, and an open stage away from its flip generation is not the flipped slice: both pass (no slice is open at its flip generation for A again after the row is held)
+ // P1.1: a recorded flip never permits the legacy writer again, in any later marker state (roll-forward only)
  sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
- assert.ok((await put('letterboxd/facts/films/tmdb-4.json')).saved);
+ assert.equal((await put('letterboxd/facts/films/tmdb-4.json')).refused,true);
+ let heldViewError;try{await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]);}catch(error){heldViewError=error;}
+ assert.equal(heldViewError?.code,'ratings_domain_fence');
+ sql(w.file,`UPDATE personal_stage SET state='closed' WHERE stage='A';`);
+ assert.equal((await put('letterboxd/facts/films/tmdb-5.json')).refused,true);
  sql(w.file,`UPDATE personal_stage SET state='open',generation=9,flip_generation=1 WHERE stage='A';`);
- assert.ok((await put('letterboxd/facts/films/tmdb-5.json')).saved);
+ assert.equal((await put('letterboxd/facts/films/tmdb-7.json')).refused,true);
+}
+{
+ // P1.1 permits: no flip recorded yet (absent row, closed with flip_generation NULL, held with flip_generation NULL)
+ const w=world({template:after,films:['film:a'],stageA:false});
+ const put=async(key)=>{const cur=await readOwned(w.env,key);return putOwned(w.env,key,cur.owned?cur.etag:null,{x:1});};
+ assert.ok((await put('letterboxd/facts/films/tmdb-1.json')).saved);
+ sql(w.file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','closed',0,NULL,'${STAMP}');`);
+ assert.ok((await put('letterboxd/facts/films/tmdb-2.json')).saved);
+ sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
+ assert.ok((await put('letterboxd/facts/films/tmdb-3.json')).saved);
 }
 
 // ---- K  dormancy: neither module is named by the bundle or the Worker ----
@@ -355,6 +369,55 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.doesNotMatch(build,/personal-guards/);
  assert.doesNotMatch(build,/personal-facts/);
  assert.doesNotMatch(worker,/personal-guards|personal-facts/);
+}
+
+// ---- L  P1.2 document guards fail closed after C flips (A open throughout) ----
+{
+ const w=world({films:['film:a','film:b','film:c','film:d']});
+ const now=clock();
+ seedDiaryIdentity(w.file,'check-live-01',{offset:5});
+ seedSyncMode(w.file,{epoch:3});
+ const etag=seedExecutor(w.file);
+ const reservation=[effectGuardStatement(reservationGuard('check-live-01'))];
+ assert.deepEqual(Guards.documentGuardsCondition([]),[]);
+ assert.deepEqual(Guards.documentGuardsCondition(reservation),[pSlice('C','personal_guard')]);
+ assert.deepEqual(Guards.documentGuardsCondition([syncEpochStatement(3)]),[]);
+ assert.equal((await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:reservation,now})).outcome,'new');
+ assert.equal((await writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-b','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-b',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now})).outcome,'new');
+ // C flips while its documents are retained unchanged: both document forms now fail closed, atomically
+ sql(w.file,markerSql('C'));
+ const g0=generation(w.file);
+ await rejects(writeObservation(w.env,{filmId:'film:c',kind:'rating',observation:await obs('lb-c','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-c',guards:reservation,now,attempts:2}),'write_contention');
+ await rejects(writeObservation(w.env,{filmId:'film:d',kind:'rating',observation:await obs('lb-d','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-d',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now,attempts:2}),'write_contention');
+ assert.equal(factRow(w.file,'film:c','rating'),undefined);
+ assert.equal(factRow(w.file,'film:d','rating'),undefined);
+ assert.equal(history(w.file,'film:a').length,1);
+ assert.equal(generation(w.file),g0);
+ // history import under a document guard refuses whole too
+ await rejects(importRatingHistory(w.env,{filmId:'film:a',entries:[{kind:'first_observed',value:5,observedAt:'2026-12-06T11:00:00.000Z',source:'letterboxd_export',sourceRef:null,recordedAt:'2026-12-06T11:00:01.000Z',observationId:'c'.repeat(64)}],guards:reservation}),'write_contention');
+ assert.equal(history(w.file,'film:a').length,1);
+ // guards over active independent tables are unaffected by the C flip
+ assert.equal((await writeObservation(w.env,{filmId:'film:c',kind:'rating',observation:await obs('lb-c','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-c',guards:[syncEpochStatement(3)],now})).outcome,'new');
+}
+
+// ---- M  P1.3 the stage generation is pinned for the whole write (separate connections) ----
+{
+ const w=world({films:['film:a']});
+ const now=clock();
+ const envA={DB:d1Standin(w.file)};
+ let injected=false;
+ const envB={DB:d1Standin(w.file,{onBatch:async(statements)=>{
+  if(injected||!statements.some(s=>/INSERT INTO personal_fact|UPDATE personal_fact/.test(s.text)))return;
+  injected=true;
+  await writeObservation(envA,{filmId:'film:a',kind:'rating',observation:await obs('lb-fast','rating',5,'2026-12-06T10:00:50.000Z','owner'),sourceKey:'lb-fast',now});
+  sql(w.file,`UPDATE personal_stage SET generation=2,flip_generation=2 WHERE stage='A';`);
+ }})};
+ // the marker moves to a new open generation between the slow writer's read and its retry: pinned refusal, never a silent
+ // re-admission at generation 2; the competing fact at the pinned generation stands alone
+ await rejects(writeObservation(envB,{filmId:'film:a',kind:'rating',observation:await obs('lb-slow','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-slow',now,attempts:3}),'marker_generation_moved');
+ assert.equal(injected,true);
+ assert.equal(factRow(w.file,'film:a','rating').value,5);
+ assert.equal(history(w.file,'film:a').length,1);
 }
 
 console.log('personal-guards: all sections passed');

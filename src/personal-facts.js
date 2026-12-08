@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
-import {PersonalGuardError,validateGuardStatements} from './personal-guards.js';
+import {PersonalGuardError,documentGuardsCondition,validateGuardStatements} from './personal-guards.js';
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
 const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
@@ -131,7 +131,7 @@ const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation
 
 function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
  const at=now();
- const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...guards];
+ const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
  const value=columnValue(kind,incoming.value);
  if(decision.factChanged){
   if(state.fact)statements.push(['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND rev=?',
@@ -147,16 +147,21 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 }
 
 // The shared loop: read, decide with the retained comparator, commit ONE guarded batch, and on a refused guard (a concurrent writer or a moved floor) decide again on the new effective state, at most
-// WRITE_ATTEMPTS times (today's five CAS attempts). A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
+// WRITE_ATTEMPTS times (today's five CAS attempts). The stage marker generation read first is PINNED for the whole loop: a
+// retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
+// authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
+// write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
 async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);
- let ambiguous=null;
+ let ambiguous=null,pinnedGeneration=null;
  for(let attempt=0;attempt<attempts;attempt++){
   const state=await readState(db,filmId,kind,stage);
   const marker=markerState(state.marker);
   if(!marker.open)throw refuse(marker.reason,marker.detail);
+  if(pinnedGeneration===null)pinnedGeneration=marker.generation;
+  else if(marker.generation!==pinnedGeneration)throw refuse('marker_generation_moved',String(pinnedGeneration)+'->'+String(marker.generation));
   const decision=plan(kind,observation,state,floorMode);
   if(!decision.write){
    const replay=ambiguous!==null&&(decision.outcome==='unchanged'||decision.outcome==='older');
@@ -235,7 +240,7 @@ export async function importRatingHistory(env,{filmId,entries,stage='A',guards})
  const state=await readState(db,filmId,'rating',stage);
  const marker=markerState(state.marker);
  if(!marker.open)throw refuse(marker.reason,marker.detail);
- const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],...extra,
+ const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],...documentGuardsCondition(extra),...extra,
   ...rows.map(row=>['INSERT OR IGNORE INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
    [row.eventId,filmId,filmId,row.kind,row.occurrence,row.recordedAt,row.value,row.observedAt,row.source,row.sourceRef,row.observationId,row.previous?1:0,row.previous?row.previous.value:null,row.previous?.observedAt??null,row.previous?.source??null,row.previous?.observationId??null]])];
  try{await run(db,statements);}catch(error){
