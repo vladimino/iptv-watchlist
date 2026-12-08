@@ -1,6 +1,6 @@
 # Predictions cutover closure (ADR 0245, P18 contract; executed by P11)
 
-**Not executable today.** It needs the schema (S1, applied and read back as the separate S1_APPLY operation), the writer integration (S2, deployed after it) and the journal enabled (ENABLE) before the first P8 snapshot ([migration-control contract](../reference/data/prediction-migration-control-contract.md)). Executing any step is an L3 operation under the owner-approved P11 plan; this page authorizes none and nothing here was run against production. The scan-based `catchUp` in [change capture](../reference/data/prediction-change-capture.md) is **historical only**.
+**Not executable today.** It needs the schema (S1, applied and read back as the separate S1_APPLY operation), the writer integration (S2, delivered inertly by AIR-864 after that read-back: every legacy writer now carries the closure guard, commit head and events in its own batch and journals nothing while `journal_active=0`) and the journal enabled (ENABLE) before the first P8 snapshot ([migration-control contract](../reference/data/prediction-migration-control-contract.md)). Executing any step is an L3 operation under the owner-approved P11 plan; this page authorizes none and nothing here was run against production. The scan-based `catchUp` in [change capture](../reference/data/prediction-change-capture.md) is **historical only**.
 
 ## Before anything: read the present state live
 

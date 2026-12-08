@@ -3,7 +3,14 @@
 // missing tables are refused with prediction_domain_unavailable when PREDICTION_DB_REQUIRED is on (production); only without that variable
 // (local development and tests) is a database that has not installed this domain the stand-in that keeps the R2 objects. Mode d1 reads and
 // writes these tables and does not fall back to the objects. Immutable bodies stay in R2 and are verified before a pointer moves.
-// This module does not import. The Worker bundle wraps it in a scope. It does not insert a film row.
+// This module imports only the P18 journal statement builders below (the Worker bundle scope supplies them; offline it is a
+// plain ES import). It does not insert a film row.
+// AIR-864 (ADR 0245 decision 16, P18 S2): every fenced write batch below also carries the inert change-journal producer of
+// src/prediction-migration-control.js — the closure guard FIRST, the commit head BEFORE the source mutation, and the
+// reconstructible events LAST, all in the same atomic batch. While `journal_active=0` the head and the events insert
+// nothing (their statements carry that condition), so serving behaviour is unchanged; the statements only fail closed
+// when the closure is fenced (or the S1 schema is absent, which is why S2 deploys only after S1_APPLY's read-back).
+import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
 
 export const PREDICTION_CONTRACT=7;
 // AIR-438: hands the D1 binding to the step timer's wrapper. This module is where the prediction domain reaches D1, so the one place the timer
@@ -29,6 +36,31 @@ function guardStatements(env){
  const guard=env?.[COMMIT_GUARD];
  if(!guard)return [];
  return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
+}
+// AIR-864 (P18 S2 producer): the head of one main-stream journal group. The commit id is the stream generation itself
+// (`p18:main:<generation>`), so a replayed batch aborts at the head before its source write can run twice and a
+// conflicting payload under the same generation is refused by the same insert; `classifyReplay` then distinguishes an
+// equivalent replay from a conflict. The head and the events insert nothing while the journal is inactive.
+function journalHead(generation,writer,events){
+ const commitId='p18:main:'+generation;
+ return {commitId,statements:[writerGuardStatement(true),commitHeadStatement({commitId,stream:'main',generation,writer,committedAt:new Date().toISOString(),events})]};
+}
+const journalTail=(commitId,events)=>commitId?eventStatements({commitId,events}):[];
+// AIR-864 review P1.4: while the journal is inactive the writers emit ONLY the closure guard (atomic in-batch check);
+// no commit head, no events, no journal-only reads/diffs/hashing and no extra statement budget. `headFor` builds that
+// shape from the authority observation the writer already made.
+const headFor=(authority,generation,writer,events)=>authority.journalActive===true?journalHead(generation,writer,events):{commitId:null,statements:[writerGuardStatement(false)]};
+// Review P1.4 residual: a long text field (run document, lineage/display/features JSON) nested inside evidence JSON
+// can double past the 100KiB statement budget even when the source statement itself fits. Chunk such a field across
+// sibling events of the same commit (piece index/count in the row); reassembly is by journal order within the group.
+// Small rows keep the plain single-event evidence.
+const EVIDENCE_CHUNK_CHARS=30000;
+function chunkedRowEvents(family,kind,identity,row,longField){
+ const text=row[longField];
+ if(typeof text!=='string'||text.length<=EVIDENCE_CHUNK_CHARS)return [{family,kind,evidence:{...identity,row}}];
+ const pieces=[];
+ for(let at=0;at<text.length;at+=EVIDENCE_CHUNK_CHARS)pieces.push(text.slice(at,at+EVIDENCE_CHUNK_CHARS));
+ return pieces.map((piece,i)=>({family,kind,evidence:{...identity,row:{...row,[longField]:piece,[longField+'_piece']:i,[longField+'_pieces']:pieces.length}}}));
 }
 // AIR-712 S3 (ADR 0229 decision 8): the proof-aware writer. `saveProven` is the ONLY entry that carries a proof, and it is a separate entry from `saveMutable` on purpose: the legacy
 // entry never reads a proof and behaves exactly as before, so no caller is ambiguous about whether a proof was required. A proven write needs (1) the commit guard of a runner that holds the lease
@@ -258,6 +290,7 @@ function rethrowFence(error){
  if(error?.name==='OperatorStop'||error?.kind==='write_uncertain'||error?.kind==='batch_too_large')throw error;
  if(error?.code==='prediction_domain_cas'||error?.code==='prediction_domain_budget'||error?.code==='prediction_domain_busy')throw error;
  const message=String(error?.message||error);
+ if(/prediction_change_append_only/.test(message))throw failed('prediction_domain_cas',error);
  if(/CHECK constraint failed|UNIQUE constraint failed/i.test(message))throw failed('prediction_domain_cas',error);
  throw failed('prediction_domain_unavailable',error);
 }
@@ -311,11 +344,12 @@ export function predictionMutableKey(key){
 function leaseName(kind){return kind==='writer'?'writer':'runner';}
 
 function idleAuthority(version,bindingPresent,domain='absent'){
- return {mode:'r2',tables:false,domain,version,ready:false,binding:bindingPresent,generation:0,queueGeneration:0,profileGeneration:0,writes:null};
+ return {mode:'r2',tables:false,domain,version,ready:false,binding:bindingPresent,generation:0,queueGeneration:0,profileGeneration:0,writes:null,journalActive:false};
 }
 const AUTHORITY_TABLES_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+")";
-const AUTHORITY_ROW_SQL='SELECT mode, generation, queue_generation AS queueGeneration, profile_generation AS profileGeneration, writes FROM prediction_domain_authority WHERE id=1';
-// AIR-441. The schema contract, the table list and the authority marker in one batch of reads, the same three statements read in one snapshot. Returns null
+const AUTHORITY_ROW_SQL='SELECT mode, generation, queue_generation AS queueGeneration, profile_generation AS profileGeneration, writes, (SELECT journal_active FROM prediction_migration_control WHERE id=1) AS journalActive FROM prediction_domain_authority WHERE id=1';
+// AIR-441. The schema contract, the table list, the authority marker and (AIR-864) the journal activation bit in one
+// batch of reads, the same statements read in one snapshot. Returns null
 // whenever the batch cannot answer (a table of the domain is missing, the binding has no batch, the answer has another shape), and the caller then
 // asks them one at a time. It never reads anything the stepwise reader did not.
 async function readAuthorityTogether(db){
@@ -374,7 +408,14 @@ async function readAuthorityNow(db,env){
  catch(error){throw failed('prediction_domain_unavailable',error);}
  // ADR 0162: only mode d1 is served; a marker left in or restored to mode r2 is refused, never read as the R2 objects.
  if(!row||row.mode!=='d1'||(row.writes!=='open'&&row.writes!=='held'))throw failed('prediction_domain_unavailable');
- return {mode:'d1',tables:true,domain:'ready',version:Number(version),ready:true,binding:true,generation:Number(row.generation),queueGeneration:Number(row.queueGeneration),profileGeneration:Number(row.profileGeneration),writes:row.writes};
+ // AIR-864 (P1.4 review fix): the same authority observation carries the journal activation bit, so writers skip all
+ // journal-only payload construction, hashing, diffing reads and statement budget while inactive. It is monotone
+ // (activation is one-way, ENABLE drains writers first), and the in-batch closure guard still checks the control row
+ // atomically in every batch either way. An absent control table (a pre-0068 partial schema) reads as inactive here;
+ // the guard in every write batch still fails those writers closed, while reads keep serving as they did before S2.
+ let journalActive=together?Number(row.journalActive??0)===1:false;
+ if(!together)try{journalActive=Number((await one(db,'SELECT journal_active FROM prediction_migration_control WHERE id=1'))?.journal_active??0)===1;}catch{journalActive=false;}
+ return {mode:'d1',tables:true,domain:'ready',version:Number(version),ready:true,binding:true,generation:Number(row.generation),queueGeneration:Number(row.queueGeneration),profileGeneration:Number(row.profileGeneration),writes:row.writes,journalActive};
 }
 
 // AIR-441. One request of the runner (a next or a submit) asks for the authority marker a few dozen times: every routed read and every write begins with it.
@@ -409,8 +450,11 @@ function schemaProbe(sql){
 }
 function scopedDatabase(database,scope){
  const statements=new WeakMap();
- // `scope.aux` (AIR-553) is NOT dropped here: the auxiliary marker changes only by an owner flip, never inside a request, and every auxiliary write asserts the generation it read inside its own batch, so a stale read fails closed.
- const forget=()=>{scope.read=null;};
+ // `scope.aux` IS dropped here since AIR-864: an auxiliary write bumps the aux generation while the P18 journal is active
+ // (prediction-aux-d1.js), so a cached aux authority would be stale for the next auxiliary write of the same request and
+ // fail it closed; dropping it makes the next auxAuthority() read the marker afresh. While the journal is inactive the
+ // generation never moves, so the drop costs only the cached read.
+ const forget=()=>{scope.read=null;scope.aux=null;};
  const forgetSchema=()=>{scope.probes=new Map();};
  if(!(scope.probes instanceof Map))forgetSchema();
  const statementOf=(statement,sql,args=[])=>{
@@ -712,22 +756,43 @@ async function saveFingerprint(env,filmId,value,authority,fence=[]){
  const digest=await sha256(body);
  const features=featuresOf(value);
  const next=authority.generation+1;
+ const row={film_id:filmId,fingerprint_hash:hash,schema_version:features.fingerprintSchemaVersion??0,prompt_version:features.fingerprintPromptVersion,generated_at:features.generatedAt,invalidated_at:features.invalidatedAt,r2_key:key,content_sha256:digest,features_json:JSON.stringify(features)};
+ const journaled=authority.journalActive===true;
+ const events=journaled?chunkedRowEvents('fingerprint','changed',{filmId,generatedAt:features.generatedAt??null,producedBy:features.produced??null,binding:{fingerprintHash:hash,schemaVersion:row.schema_version,promptVersion:features.fingerprintPromptVersion}},row,'features_json'):[];
+ const head=headFor(authority,next,'prediction-d1:saveFingerprint',events);
  await fenced(env.DB,[
+  ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
   ...fence,
-  ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',[filmId,hash,features.fingerprintSchemaVersion??0,features.fingerprintPromptVersion,features.generatedAt,features.invalidatedAt,key,digest,JSON.stringify(features)]],
+  ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',Object.values(row)],
+  ...journalTail(head.commitId,events),
  ]);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
 }
 const COMMIT_EXTRA=Symbol.for('iptv.prediction.commitExtra');
 // `env[COMMIT_EXTRA]` = {filmId, statements}: statements that commit with that film's prediction batch and nowhere else.
 function extraStatements(env,filmId){const extra=env?.[COMMIT_EXTRA];return extra&&extra.filmId===filmId&&Array.isArray(extra.statements)?extra.statements:[];}
+// AIR-864: the same side channel carries the journal events of statements composed by the caller (the stage settle of
+// AIR-553: the aux module builds the statements, enrichment names the occurrence). Descriptors are plain
+// {family,kind,evidence} data; eventsOf validates them when the commit head is built.
+function extraJournalEvents(env,filmId){const extra=env?.[COMMIT_EXTRA];return extra&&extra.filmId===filmId&&Array.isArray(extra.journal)?extra.journal:[];}
+// Review residual P1.4: a composed extra may carry the activation bit its branch flags were chosen under. The
+// composing writer validates it against its own authority observation before any mutation: a mismatch (ENABLE
+// flipped between composition and this write, incl. across batchGuardedCommit retries that reuse the extras)
+// refuses `prediction_domain_cas` here, and the caller's outer retry recomposes the branch from fresh reads
+// instead of committing a mutation the journal cannot describe.
+function extraActivationMismatch(env,journaled,match){
+ const extra=env?.[COMMIT_EXTRA];
+ if(!extra||!match(extra)||typeof extra.journalActive!=='boolean')return false;
+ return extra.journalActive!==journaled;
+}
 // AIR-553: the same hook for a RUN write. `env[COMMIT_EXTRA]` = {runId, statements} commits with that run's (non-elect) save: the source revision bound to the run, the terminal Event's outbox row.
 // `pre` run BEFORE the run row is written (a compare-and-swap on the target's previous state); `statements` run after it.
 function extraRunStatements(env,runId){const extra=env?.[COMMIT_EXTRA];return extra&&extra.runId===runId&&Array.isArray(extra.statements)?extra.statements:[];}
 function extraRunPre(env,runId){const extra=env?.[COMMIT_EXTRA];return extra&&extra.runId===runId&&Array.isArray(extra.pre)?extra.pre:[];}
+function extraRunJournalEvents(env,runId){const extra=env?.[COMMIT_EXTRA];return extra&&extra.runId===runId&&Array.isArray(extra.journal)?extra.journal:[];}
 function pointerColumns(record){
  return [record?.tasteProfileVersion??null,record?.tasteProfileHash??null,record?.fingerprintHash??null,record?.fingerprintSchemaVersion??null,record?.predictionPromptVersion??null,typeof record?.predictedRating==='number'?record.predictedRating:null,record?.r2Key,record?.contentSha256,record?.generatedAt||record?.updatedAt||record?.replacedAt||null];
 }
@@ -741,7 +806,35 @@ async function savePredictions(env,filmId,bundle,authority,fence=[]){
   if(body.filmId&&body.filmId!==filmId)throw failed('prediction_domain_body_mismatch');
  }
  const next=authority.generation+1;
+ // AIR-864: the rows this save replaces, read before the batch so the journal names removals exactly (the generation
+ // CAS in the batch refuses the write if another writer moved the rows meanwhile: the read is then discarded with it).
+ const journaled=authority.journalActive===true;
+ if(extraActivationMismatch(env,journaled,extra=>extra.filmId===filmId))throw failed('prediction_domain_cas');
+ const oldPointer=journaled?await one(env.DB,'SELECT film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json FROM prediction_pointer WHERE film_id=?',[filmId]):null;
+ const oldLineage=journaled?await many(env.DB,'SELECT film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json FROM prediction_lineage WHERE film_id=? ORDER BY replaced_at',[filmId]):[];
+ const events=[];
+ let pointerRow=null;
+ if(bundle?.current){
+  const columns=pointerColumns(bundle.current);
+  if(columns[8]==null)throw failed('prediction_domain_unlinked');
+  pointerRow={film_id:filmId,taste_profile_version:columns[0],taste_profile_hash:columns[1],fingerprint_hash:columns[2],fingerprint_schema_version:columns[3],prediction_prompt_version:columns[4],predicted_rating:columns[5],r2_key:columns[6],content_sha256:columns[7],updated_at:columns[8],display_json:JSON.stringify(displayOf(bundle.current))};
+  if(journaled)events.push(...chunkedRowEvents('pointer',oldPointer?'changed':'added',{filmId,binding:{tasteProfileVersion:columns[0],tasteProfileHash:columns[1],fingerprintHash:columns[2],contentSha256:columns[7]}},pointerRow,'display_json'));
+ }else if(journaled&&oldPointer){
+  events.push({family:'pointer',kind:'removed',evidence:{filmId,binding:{tasteProfileVersion:oldPointer.taste_profile_version,tasteProfileHash:oldPointer.taste_profile_hash,fingerprintHash:oldPointer.fingerprint_hash,contentSha256:oldPointer.content_sha256}}});
+ }
+ const lineageRows=history.map(record=>{
+  if(typeof record?.replacedAt!=='string'||!record.replacedAt)throw failed('prediction_domain_unlinked');
+  return {film_id:filmId,replaced_at:record.replacedAt,predicted_rating:record.predictedRating??null,taste_profile_version:record.tasteProfileVersion??null,fingerprint_hash:record.fingerprintHash??null,r2_key:record.r2Key,content_sha256:record.contentSha256,display_json:JSON.stringify({...displayOf(record),replacedAt:record.replacedAt})};
+ });
+ const keptLineage=new Set(lineageRows.map(row=>row.replaced_at));
+ if(journaled){
+  for(const row of lineageRows)events.push(...chunkedRowEvents('lineage',oldLineage.some(old=>old.replaced_at===row.replaced_at)?'changed':'added',{filmId,replacedAt:row.replaced_at,binding:{r2Key:row.r2_key,contentSha256:row.content_sha256},rotatedOut:row.content_sha256},row,'display_json'));
+  for(const old of oldLineage)if(!keptLineage.has(old.replaced_at))events.push({family:'lineage',kind:'removed',evidence:{filmId,replacedAt:old.replaced_at,binding:{r2Key:old.r2_key,contentSha256:old.content_sha256},rotatedOut:old.content_sha256}});
+  events.push(...extraJournalEvents(env,filmId));
+ }
+ const head=headFor(authority,next,'prediction-d1:savePredictions',events);
  const statements=[
+  ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
@@ -749,18 +842,11 @@ async function savePredictions(env,filmId,bundle,authority,fence=[]){
   ['DELETE FROM prediction_pointer WHERE film_id=?',[filmId]],
   ['DELETE FROM prediction_lineage WHERE film_id=?',[filmId]],
  ];
- if(bundle?.current){
-  const current=bundle.current;
-  const columns=pointerColumns(current);
-  if(columns[8]==null)throw failed('prediction_domain_unlinked');
-  statements.push(['INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)',[filmId,...columns,JSON.stringify(displayOf(current))]]);
- }
- for(const record of history){
-  if(typeof record?.replacedAt!=='string'||!record.replacedAt)throw failed('prediction_domain_unlinked');
-  statements.push(['INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json) VALUES (?,?,?,?,?,?,?,?)',[filmId,record.replacedAt,record.predictedRating??null,record.tasteProfileVersion??null,record.fingerprintHash??null,record.r2Key,record.contentSha256,JSON.stringify({...displayOf(record),replacedAt:record.replacedAt})]]);
- }
+ if(pointerRow)statements.push(['INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)',Object.values(pointerRow)]);
+ for(const row of lineageRows)statements.push(['INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json) VALUES (?,?,?,?,?,?,?,?)',Object.values(row)]);
  // AIR-553 (ADR 0194 decision 2): the drain of the held stage names the staged row it settles; the row's deletion commits in THIS batch, under the same guards as the film's prediction.
  statements.push(...extraStatements(env,filmId));
+ statements.push(...journalTail(head.commitId,events));
  await fenced(env.DB,statements);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/predictions.json',bundle);
 }
@@ -773,22 +859,56 @@ async function saveProfile(env,value,authority){
  const digest=await sha256(body);
  const next=authority.generation+1,profileNext=authority.profileGeneration+1;
  const lineage=value.lineage===undefined?null:JSON.stringify(value.lineage);
+ const createdAt=value.updatedAt||body.updatedAt||body.createdAt||new Date().toISOString();
+ const journaled=authority.journalActive===true;
+ const before=journaled?await one(env.DB,'SELECT version FROM prediction_profile WHERE version=?',[version]):null;
+ const row={version,profile_hash:hash,active:1,created_at:createdAt,r2_key:key,content_sha256:digest,lineage_json:lineage};
+ const events=[];
+ if(journaled){
+  events.push(...chunkedRowEvents('profile',before?'changed':'added',{version},row,'lineage_json'));
+  // Review P1.2: the switch below demotes the previously active row in the same batch; journal that actual row change.
+  const prevActive=await one(env.DB,'SELECT version,profile_hash,created_at,r2_key,content_sha256,lineage_json FROM prediction_profile WHERE active=1');
+  if(prevActive&&prevActive.version!==version)events.push(...chunkedRowEvents('profile','changed',{version:prevActive.version},{version:prevActive.version,profile_hash:prevActive.profile_hash,active:0,created_at:prevActive.created_at,r2_key:prevActive.r2_key,content_sha256:prevActive.content_sha256,lineage_json:prevActive.lineage_json},'lineage_json'));
+ }
+ const head=headFor(authority,next,'prediction-d1:saveProfile',events);
  await fenced(env.DB,[
+  ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=?, profile_generation=? WHERE id=1 AND mode=\'d1\' AND generation=? AND profile_generation=?',[next,profileNext,authority.generation,authority.profileGeneration]],
   [FENCE_SQL,[]],
   ['UPDATE prediction_profile SET active=0 WHERE active=1',[]],
-  ['INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (?,?,1,?,?,?,?) ON CONFLICT(version) DO UPDATE SET profile_hash=excluded.profile_hash,active=1,created_at=excluded.created_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,lineage_json=excluded.lineage_json',[version,hash,value.updatedAt||body.updatedAt||body.createdAt||new Date().toISOString(),key,digest,lineage]],
+  ['INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (?,?,1,?,?,?,?) ON CONFLICT(version) DO UPDATE SET profile_hash=excluded.profile_hash,active=1,created_at=excluded.created_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,lineage_json=excluded.lineage_json',[version,hash,createdAt,key,digest,lineage]],
+  ...journalTail(head.commitId,events),
  ]);
  await mirror(env.BUCKET,PROFILE_KEY,value);
 }
-async function saveQueueDocument(env,queue,authority){
+async function saveQueueDocument(env,queue,authority,knownQueue){
  const {plain,stored:text}=queueTexts(queue);
  const next=authority.generation+1,queueNext=authority.queueGeneration+1;
+ // AIR-864: the retry records are the control state inside the queue document (a rebuild can prune them), so the
+ // journal names every record this write adds, changes or removes, diffed against the stored document. The caller
+ // that already read the queue (`writeQueue`'s head) passes it as `knownQueue` — the generation CAS below refuses
+ // the write if that document is no longer the stored one, so the diff stays exact without a second read.
+ const journaled=authority.journalActive===true;
+ const before=journaled?(knownQueue===undefined?await loadQueue(env.DB):knownQueue):null;
+ const oldRetries=!journaled?{}:(before?.retries&&typeof before.retries==='object'?before.retries:{});
+ const nextRetries=journaled?(queue?.retries&&typeof queue.retries==='object'?queue.retries:{}):{};
+ const sameRecord=(a,b)=>JSON.stringify(canonical(a??null))===JSON.stringify(canonical(b??null));
+ const events=[];
+ if(journaled)for(const filmId of [...new Set([...Object.keys(oldRetries),...Object.keys(nextRetries)])].sort()){
+  if(sameRecord(oldRetries[filmId],nextRetries[filmId]))continue;
+  if(Object.hasOwn(nextRetries,filmId)){
+   const record=nextRetries[filmId];
+   events.push({family:'retry_or_hold',kind:Object.hasOwn(oldRetries,filmId)?'changed':'added',evidence:{filmId,state:Number.isInteger(record?.attempts)&&record.attempts>=10?'held':'retry',reason:record?.kind||record?.scope||'retry',until:record?.retryAt??null}});
+  }else events.push({family:'retry_or_hold',kind:'removed',evidence:{filmId,state:'removed',reason:'queue_write',until:null}});
+ }
+ const head=headFor(authority,next,'prediction-d1:saveQueueDocument',events);
  await fenced(env.DB,[
+  ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=?, queue_generation=? WHERE id=1 AND mode=\'d1\' AND generation=? AND queue_generation=?',[next,queueNext,authority.generation,authority.queueGeneration]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
   ...queueStatements(text,queueNext),
+  ...journalTail(head.commitId,events),
  ]);
  await mirror(env.BUCKET,QUEUE_KEY,queue,plain);
  return queueNext;
@@ -799,7 +919,28 @@ async function saveRun(env,run,authority,elect){
  const next=authority.generation+1;
  const text=JSON.stringify(run);
  const at=run.updatedAt||run.completedAt||run.createdAt||new Date().toISOString();
+ const journaled=authority.journalActive===true;
+ if(extraActivationMismatch(env,journaled,extra=>extra.runId===runId))throw failed('prediction_domain_cas');
+ const events=[];
+ if(journaled){
+  // Review P1.2: journal the row as actually committed. The non-elect upsert does not touch `latest` on conflict, so
+  // the committed latest of this run is its stored value (or 0 for a new row); an elect demotes the previous latest
+  // row in the same batch, which gets its own event with its actual stored content.
+  const oldRun=await one(env.DB,'SELECT latest FROM prediction_run WHERE run_id=?',[runId]);
+  const latestNow=elect?1:(oldRun?Number(oldRun.latest):0);
+  events.push(...chunkedRowEvents('run_record','changed',{runId,state:run.status??null},{run_id:runId,latest:latestNow,updated_at:at,document_json:text},'document_json'));
+  if(elect){
+   const prev=await one(env.DB,'SELECT run_id,updated_at,document_json FROM prediction_run WHERE latest=1');
+   if(prev&&prev.run_id!==runId){
+    let prevState=null;try{prevState=JSON.parse(prev.document_json)?.status??null;}catch{/* the stored document is the evidence either way */}
+    events.push(...chunkedRowEvents('run_record','changed',{runId:prev.run_id,state:prevState},{run_id:prev.run_id,latest:0,updated_at:prev.updated_at,document_json:prev.document_json},'document_json'));
+   }
+  }
+  if(!elect)events.push(...extraRunJournalEvents(env,runId));
+ }
+ const head=headFor(authority,next,'prediction-d1:saveRun',events);
  const statements=[
+  ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
@@ -810,6 +951,7 @@ async function saveRun(env,run,authority,elect){
   statements.push(['INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES (?,1,?,?) ON CONFLICT(run_id) DO UPDATE SET latest=1, updated_at=excluded.updated_at, document_json=excluded.document_json',[runId,at,text]]);
  }else statements.push(['INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES (?,0,?,?) ON CONFLICT(run_id) DO UPDATE SET updated_at=excluded.updated_at, document_json=excluded.document_json',[runId,at,text]]);
  if(!elect)statements.push(...extraRunStatements(env,runId));
+ statements.push(...journalTail(head.commitId,events));
  await fenced(env.DB,statements);
  await mirror(env.BUCKET,'enrichment/runs/'+runId+'.json',run);
  if(elect)await mirror(env.BUCKET,LATEST_KEY,run);
@@ -831,7 +973,11 @@ export function leaseStatements(authority,name,value,previousToken){
 export async function mirrorLease(env,name,value){await mirror(env.BUCKET,name==='writer'?WRITER_KEY:RUNNER_KEY,value);}
 async function saveLease(env,name,value,previousToken,authority){
  const {token,statements}=leaseStatements(authority,name,value,previousToken);
- await fenced(env.DB,statements);
+ // AIR-864: a lease write moves the main generation, so it carries a journal commit head for exact coverage. It has
+ // zero events: no journal family names a lease (the schema CHECK is the contract), and the lease document is control
+ // state the closure takes directly (P11 steps 1-2), read live at the fence — never parity content.
+ const head=headFor(authority,authority.generation+1,'prediction-d1:saveLease:'+name,[]);
+ await fenced(env.DB,[...head.statements,...statements,...journalTail(head.commitId,[])]);
  await mirror(env.BUCKET,name==='writer'?WRITER_KEY:RUNNER_KEY,value);
  return token;
 }
@@ -854,7 +1000,7 @@ export async function saveMutable(env,key,value){
 
 export async function openQueue(env){
  const authority=await readPredictionAuthority(env?.DB,env);
- if(authority.mode==='d1')return {mode:'d1',version:authority.version,generation:authority.generation,queueGeneration:authority.queueGeneration,queue:await loadQueue(env.DB),object:null};
+ if(authority.mode==='d1')return {mode:'d1',version:authority.version,generation:authority.generation,queueGeneration:authority.queueGeneration,journalActive:authority.journalActive,queue:await loadQueue(env.DB),object:null};
  const object=await env.BUCKET.get(QUEUE_KEY);
  return {mode:'r2',tables:authority.tables,version:authority.version,generation:authority.generation,object,queue:object?await object.json():null};
 }
@@ -869,7 +1015,7 @@ export async function writeQueue(env,head,queue){
  const domain=domainOf(live,head);
  if(domain==='refuse')return null;
  if(domain==='d1'){
-  try{await saveQueueDocument(env,queue,head);return {etag:'d1'};}
+  try{await saveQueueDocument(env,queue,head,head.queue);return {etag:'d1'};}
   catch(error){if(error.code==='prediction_domain_cas')return null;throw error;}
  }
  return env.BUCKET.put(QUEUE_KEY,JSON.stringify(queue),{httpMetadata:{contentType:'application/json'},onlyIf:head.object?{etagMatches:head.object.etag}:{etagDoesNotMatch:'*'}});
@@ -877,7 +1023,7 @@ export async function writeQueue(env,head,queue){
 export async function openLease(env,key){
  const name=key===WRITER_KEY?'writer':'runner';
  const authority=await readPredictionAuthority(env?.DB,env);
- if(authority.mode==='d1'){const lease=await loadLease(env.DB,name);return {mode:'d1',version:authority.version,generation:authority.generation,name,token:lease?.token??null,value:lease?.value??null,object:null};}
+ if(authority.mode==='d1'){const lease=await loadLease(env.DB,name);return {mode:'d1',version:authority.version,generation:authority.generation,journalActive:authority.journalActive,name,token:lease?.token??null,value:lease?.value??null,object:null};}
  const object=await env.BUCKET.get(key);
  return {mode:'r2',tables:authority.tables,version:authority.version,generation:authority.generation,name,object,value:object?await object.json():null,token:null};
 }
@@ -894,7 +1040,7 @@ export async function writeLease(env,head,value){
 }
 export async function openProfile(env){
  const authority=await readPredictionAuthority(env?.DB,env);
- if(authority.mode==='d1')return {mode:'d1',version:authority.version,generation:authority.generation,profileGeneration:authority.profileGeneration,value:await loadProfile(env),object:null};
+ if(authority.mode==='d1')return {mode:'d1',version:authority.version,generation:authority.generation,profileGeneration:authority.profileGeneration,journalActive:authority.journalActive,value:await loadProfile(env),object:null};
  const object=await env.BUCKET.get(PROFILE_KEY);
  return {mode:'r2',version:authority.version,generation:authority.generation,object,value:object?await object.json():null};
 }
