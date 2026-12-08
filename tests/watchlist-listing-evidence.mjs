@@ -62,7 +62,11 @@ const LEGACY=[
  {sourceKey:'tmdb-12345',witnessedAt:at(0)},
  {sourceKey:'weird-key',witnessedAt:at(0)},
  {sourceKey:'tmdb-999',witnessedAt:'not-a-date'},
+ {sourceKey:'lb-lbB',witnessedAt:null},
+ {sourceKey:'lb-lbT',witnessedAt:null},
+ {sourceKey:'lb-lbT',witnessedAt:at(0),sourceRef:'ratings_view:lb-lbT'},
 ];
+let seedDigest=null;
 
 // ===== 1. staged schema: objects, set-once evidence, marker transitions =====
 {
@@ -93,7 +97,9 @@ const LEGACY=[
 {
  const made=open(false);
  assert.deepEqual(await Watchlist.readListingCapability(made.db),{ok:true,present:false});
- assert.deepEqual(await Evidence.listingParity(made.db),{ok:false,reason:'schema_absent'});
+ assert.deepEqual(await Evidence.listingParity(made.db,{legacyFacts:[]}),{ok:false,reason:'schema_absent'});
+ assert.deepEqual(await Evidence.listingParity(made.db),{ok:false,reason:'legacy_inventory_required'});
+ assert.deepEqual(await Evidence.seedListingEvidence(made.db,{expectedPointerVersion:0,now:NOW}),{ok:false,reason:'legacy_inventory_required'});
  assert.deepEqual(await Evidence.readListingEvidenceState(made.db),{state:'unavailable',reason:'schema_absent'});
  assert.deepEqual(await Evidence.activateListingCapture(made.db,{expectedPointerVersion:0,now:NOW}),{ok:false,reason:'unavailable'});
  await mustPublish(made,['lbA','lbB'],'legacy-1',1);
@@ -174,10 +180,17 @@ const LEGACY=[
  sqlite(made.file,"INSERT INTO watchlist_change (snapshot_id,kind,lid,ordinal,prev_ordinal) VALUES ('"+v2+"','removed','lbD',NULL,9);");
  await Evidence.activateListingCapture(made.db,{expectedPointerVersion:2,now:NOW});
  const before=await Evidence.listingParity(made.db,{legacyFacts:LEGACY});
- assert.deepEqual(before,{ok:true,counts:{ledger:5,retainedMembers:4,retainedChanges:5,pointerMembers:3,legacy:2},missing:19},JSON.stringify(before));
+ assert.deepEqual(before,{ok:true,counts:{ledger:5,retainedMembers:4,retainedChanges:5,pointerMembers:3,legacy:5},missing:22},JSON.stringify(before));
+ assert.deepEqual(await Evidence.seedListingEvidence(made.db,{expectedPointerVersion:2,now:NOW}),{ok:false,reason:'legacy_inventory_required'});
+ assert.deepEqual(await Evidence.seedListingEvidence(made.db,{legacyFacts:LEGACY,expectedPointerVersion:2,expectedLegacyDigest:'0'.repeat(64),now:NOW}),{ok:false,reason:'legacy_inventory_mismatch'});
+ assert.equal(evidenceCount(made.file),0,'mismatched pin writes nothing');
  const seeded=await Evidence.seedListingEvidence(made.db,{legacyFacts:LEGACY,expectedPointerVersion:2,now:NOW});
  assert.equal(seeded.ok,true,JSON.stringify(seeded));
- assert.deepEqual(seeded.legacy,{input:5,seeded:2,alreadyPresent:0,duplicateWithinInput:1,excluded:[{key:'weird-key',reason:'unresolvable_key'},{key:'tmdb-999',reason:'bad_witness_time'}]});
+ assert.deepEqual(seeded.legacy,{input:8,seeded:4,alreadyPresent:0,duplicateWithinInput:2,degradedTime:['tmdb:999'],excluded:[{key:'weird-key',reason:'unresolvable_key'}]});
+ assert.match(seeded.legacyDigest,/^[0-9a-f]{64}$/);
+ seedDigest=seeded.legacyDigest;
+ assert.deepEqual(seeded.classes,{retainedMembers:{seeded:3},retainedChanges:{seeded:1},pointerMembers:{seeded:0},ledger:{seeded:1}});
+ assert.deepEqual(seeded.accounting,{inputDistinct:9,seeded:9,alreadyPresent:0,excluded:1,unknownPrehistory:'unobservable_not_counted_as_input'});
  assert.equal(seeded.parity.missing,0);
  assert.deepEqual(evidenceOf(made.file,'letterboxd:lbA'),{source_key:'letterboxd:lbA',witness_kind:'legacy_fact',witnessed_at:at(0),source_ref:'ratings_view:lb-lbA'});
  assert.equal(evidenceOf(made.file,'letterboxd:lbB').witness_kind,'retained_member');
@@ -189,10 +202,13 @@ const LEGACY=[
  assert.equal(evidenceOf(made.file,'letterboxd:lbD').witness_kind,'retained_member');
  assert.deepEqual(evidenceOf(made.file,'letterboxd:lbL'),{source_key:'letterboxd:lbL',witness_kind:'ledger',witnessed_at:null,source_ref:'watchlist_admission_pending'});
  assert.deepEqual(evidenceOf(made.file,'tmdb:12345'),{source_key:'tmdb:12345',witness_kind:'legacy_fact',witnessed_at:at(0),source_ref:'legacy_fact:tmdb-12345'});
+ assert.deepEqual(evidenceOf(made.file,'tmdb:999'),{source_key:'tmdb:999',witness_kind:'legacy_fact',witnessed_at:null,source_ref:'legacy_fact:tmdb-999'},'malformed time preserves the known key with unknown time');
+ assert.deepEqual(evidenceOf(made.file,'letterboxd:lbT'),{source_key:'letterboxd:lbT',witness_kind:'legacy_fact',witnessed_at:at(0),source_ref:'ratings_view:lb-lbT'},'timed duplicate wins over earlier unknown occurrence');
  const again=await Evidence.seedListingEvidence(made.db,{legacyFacts:LEGACY,expectedPointerVersion:2,now:NOW});
  assert.equal(again.legacy.seeded,0);
- assert.equal(again.legacy.alreadyPresent,2);
- assert.equal(evidenceCount(made.file),7);
+ assert.equal(again.legacy.alreadyPresent,5);
+ assert.deepEqual(again.classes,{retainedMembers:{seeded:0},retainedChanges:{seeded:0},pointerMembers:{seeded:0},ledger:{seeded:0}});
+ assert.equal(evidenceCount(made.file),9);
  seedWorld=made;
 }
 
@@ -210,8 +226,9 @@ const LEGACY=[
  assert.deepEqual({ok:refused.ok,reason:refused.reason},{ok:false,reason:'conflict'});
  assert.equal(pointer(made.file).version,3,'gap refusal writes no snapshot');
  assert.equal(evidenceOf(made.file,'letterboxd:lbH'),null);
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:3,legacyFacts:LEGACY,now:NOW}),{ok:false,reason:'lagged',capturedThrough:2});
- const caught=await Evidence.catchUpListingEvidence(made.db,{expectedCapturedThrough:2,expectedPointerVersion:3,expectedGeneration:0,legacyFacts:LEGACY,now:NOW});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:3,legacyFacts:LEGACY,expectedLegacyDigest:seedDigest,now:NOW}),{ok:false,reason:'lagged',capturedThrough:2});
+ assert.deepEqual(await Evidence.catchUpListingEvidence(made.db,{expectedCapturedThrough:2,expectedPointerVersion:3,expectedGeneration:0,legacyFacts:LEGACY,now:NOW}),{ok:false,reason:'legacy_digest_required'});
+ const caught=await Evidence.catchUpListingEvidence(made.db,{expectedCapturedThrough:2,expectedPointerVersion:3,expectedGeneration:0,legacyFacts:LEGACY,expectedLegacyDigest:seedDigest,now:NOW});
  assert.equal(caught.ok,true,JSON.stringify(caught));
  assert.equal(caught.capturedThrough,3);
  assert.equal(caught.parity.missing,0);
@@ -221,9 +238,9 @@ const LEGACY=[
  assert.equal(capability(made.file).captured_through,4);
  await drain(made);
  // Seal: one fenced flip at generation+1; a second seal and any mode regression are refused.
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:99,expectedPointerVersion:4,legacyFacts:LEGACY,now:NOW}),{ok:false,reason:'generation_moved'});
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:4,legacyFacts:LEGACY,now:NOW}),{ok:true,mode:'sealed',generation:1});
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:1,expectedPointerVersion:4,legacyFacts:LEGACY,now:NOW}),{ok:false,reason:'sealed'});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:99,expectedPointerVersion:4,legacyFacts:LEGACY,expectedLegacyDigest:seedDigest,now:NOW}),{ok:false,reason:'generation_moved'});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:4,legacyFacts:LEGACY,expectedLegacyDigest:seedDigest,now:NOW}),{ok:true,mode:'sealed',generation:1,legacyDigest:seedDigest});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:1,expectedPointerVersion:4,legacyFacts:LEGACY,expectedLegacyDigest:seedDigest,now:NOW}),{ok:false,reason:'sealed'});
  refuses(made.file,"UPDATE watchlist_listing_capability SET mode='capture'",/watchlist_listing_capability_regress/);
  assert.deepEqual(await Evidence.readListingEvidenceState(made.db,{expectedGeneration:1}),{state:'sealed',generation:1,capturedThrough:4,pointerVersion:4});
  assert.equal((await Evidence.readListingEvidenceState(made.db,{expectedGeneration:7})).reason,'generation_mismatch');
@@ -255,9 +272,10 @@ const LEGACY=[
  assert.ok(pruned.removed+pruned.trimmed>0,'old snapshots pruned or trimmed: '+JSON.stringify(pruned));
  assert.equal(rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id WHERE s.version=1")[0].n,0,'v1 members pruned or trimmed away');
  assert.ok(evidenceOf(made.file,'letterboxd:lbB'),'evidence survives snapshot prune');
+ assert.deepEqual(await Evidence.everListed(made.db,['letterboxd:lbB']),{state:'unavailable',reason:'generation_required'},'omitted Stage A pin refuses');
  assert.deepEqual(await Evidence.everListed(made.db,['letterboxd:lbB','letterboxd:lbN','tmdb:12345','letterboxd:never-seen'],{expectedGeneration:1}),{state:'available',generation:1,listed:['letterboxd:lbB','letterboxd:lbN','tmdb:12345']});
  assert.equal((await Evidence.everListed(made.db,['letterboxd:lbB'],{expectedGeneration:2})).state,'unavailable');
- assert.equal((await Evidence.everListed(made.db,[])).reason,'shape');
+ assert.equal((await Evidence.everListed(made.db,[],{expectedGeneration:1})).reason,'shape');
  sealedWorld=made;
 }
 
@@ -294,12 +312,52 @@ const LEGACY=[
  // Evidence covers the current member lbA (hand-seeded) but not the departed ledger-only lbL: current-members==evidence would
  // report a false zero; the keyed parity includes the ledger class and refuses.
  sqlite(made.file,"INSERT INTO watchlist_listing_evidence (source_key,witness_kind,witnessed_at,source_ref) VALUES ('letterboxd:lbA','retained_member','"+at(1)+"','"+v1+"');");
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,now:NOW}),{ok:false,reason:'parity',counts:{ledger:1,retainedMembers:0,retainedChanges:0,pointerMembers:0,legacy:0}});
+ const emptyDigest=(await Evidence.legacyInventoryIdentity([])).digest;
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,now:NOW}),{ok:false,reason:'legacy_inventory_required'},'omitted inventory cannot seal');
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,legacyFacts:[],now:NOW}),{ok:false,reason:'legacy_digest_required'});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,legacyFacts:[],expectedLegacyDigest:'0'.repeat(64),now:NOW}),{ok:false,reason:'legacy_inventory_mismatch'});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,legacyFacts:[],expectedLegacyDigest:emptyDigest,now:NOW}),{ok:false,reason:'parity',counts:{ledger:1,retainedMembers:0,retainedChanges:0,pointerMembers:0,legacy:0}});
  assert.equal(capability(made.file).mode,'capture','refused seal writes nothing');
- const seeded=await Evidence.seedListingEvidence(made.db,{legacyFacts:[],expectedPointerVersion:1,now:NOW});
- assert.equal(seeded.ok,true);
+ const seeded=await Evidence.seedListingEvidence(made.db,{legacyFacts:[],expectedPointerVersion:1,expectedLegacyDigest:emptyDigest,now:NOW});
+ assert.equal(seeded.ok,true,JSON.stringify(seeded));
+ assert.equal(seeded.legacyDigest,emptyDigest);
  assert.equal(evidenceOf(made.file,'letterboxd:lbL').witness_kind,'ledger');
- assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,now:NOW}),{ok:true,mode:'sealed',generation:1});
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,legacyFacts:[],expectedLegacyDigest:emptyDigest,now:NOW}),{ok:true,mode:'sealed',generation:1,legacyDigest:emptyDigest});
+}
+
+// ===== 9. P1.3: a failed evidence insert cannot commit a snapshot; duplicates still work =====
+{
+ const made=open(false);
+ sqlite(made.file,STAGED);
+ assert.equal((await Evidence.activateListingCapture(made.db,{expectedPointerVersion:0,now:NOW})).ok,true);
+ const longObserved=' '.repeat(201)+'2026-12-07 10:00:00Z';
+ assert.ok(Number.isFinite(Date.parse(longObserved)),'fixture timestamp must be Date.parse-able');
+ const refused=await Watchlist.publishSnapshot(made.db,filmsOf(['lbBad']),{scanId:'bad-time',observedAt:longObserved,runId:'run-bad',slotKey:'20261207-1030'},ctx());
+ assert.equal(refused.ok,false,JSON.stringify(refused));
+ assert.equal(pointer(made.file).version,0,'pointer not advanced');
+ assert.equal(capability(made.file).captured_through,0,'prefix not advanced');
+ assert.equal(rows(made.file,'SELECT COUNT(*) AS n FROM watchlist_snapshot')[0].n,0,'no snapshot committed');
+ assert.equal(evidenceOf(made.file,'letterboxd:lbBad'),null);
+ await mustPublish(made,['lbBad','lbOk'],'good',1);
+ const first=evidenceOf(made.file,'letterboxd:lbBad');
+ assert.deepEqual(first,{source_key:'letterboxd:lbBad',witness_kind:'publication',witnessed_at:at(1),source_ref:'good'});
+ await mustPublish(made,['lbOk','lbBad','lbNew'],'good2',2);
+ assert.deepEqual(evidenceOf(made.file,'letterboxd:lbBad'),first,'duplicate capture keeps the first witness');
+ assert.equal(evidenceOf(made.file,'letterboxd:lbNew').witness_kind,'publication');
+}
+
+// ===== 10. seed retains a key whose retained snapshot time is outside the evidence shape =====
+{
+ const made=open(false);
+ const gap=oldPublish(made.file,['lbLong'],'longobs','x'.repeat(221));
+ assert.equal(gap.status,0,gap.stderr);
+ sqlite(made.file,STAGED);
+ assert.equal((await Evidence.activateListingCapture(made.db,{expectedPointerVersion:1,now:NOW})).ok,true);
+ const seeded=await Evidence.seedListingEvidence(made.db,{legacyFacts:[],expectedPointerVersion:1,now:NOW});
+ assert.equal(seeded.ok,true,JSON.stringify(seeded));
+ assert.deepEqual(evidenceOf(made.file,'letterboxd:lbLong'),{source_key:'letterboxd:lbLong',witness_kind:'retained_member',witnessed_at:null,source_ref:gap.snapshotId});
+ assert.equal(seeded.parity.missing,0);
+ assert.deepEqual(await Evidence.sealListingEvidence(made.db,{expectedGeneration:0,expectedPointerVersion:1,legacyFacts:[],expectedLegacyDigest:seeded.legacyDigest,now:NOW}),{ok:true,mode:'sealed',generation:1,legacyDigest:seeded.legacyDigest});
 }
 
 console.log('watchlist-listing-evidence: all assertions passed');

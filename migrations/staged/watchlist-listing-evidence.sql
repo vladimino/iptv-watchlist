@@ -11,9 +11,9 @@
 --
 -- watchlist_listing_evidence: one set-once row per raw source key ('letterboxd:<lid>' written by capture/seed; 'tmdb:<n>' only for a
 -- legacy fact keyed solely by TMDB id, written by the seed from its frozen inventory). Independent of Film existence or attribution:
--- an unresolved current member has evidence with no Film behind it. witness_kind is the FIRST recorded witness (INSERT OR IGNORE
--- semantics), never a chronological minimum; witnessed_at is that witness's own observed time or NULL when the time is unknown (a
--- ledger-only id). UPDATE and DELETE abort and every writer in this repository inserts INSERT OR IGNORE, so a recorded witness is
+-- an unresolved current member has evidence with no Film behind it. witness_kind is the FIRST recorded witness (conflict-targeted inserts,
+-- ON CONFLICT(source_key) DO NOTHING), never a chronological minimum; witnessed_at is that witness's own observed time or NULL when the time is unknown (a
+-- ledger-only id). UPDATE and DELETE abort and every writer in this repository inserts conflict-targeted, so a recorded witness is
 -- never rewritten or removed; pruneSnapshots never touches this table. The primary key is the reader's indexed lookup.
 --
 -- watchlist_listing_capability: the singleton capability marker, created EMPTY (an absent row with the objects present is invalid and

@@ -463,11 +463,12 @@ export async function publishSnapshot(source,films,scan,ctx={}){
   // The attempt's own staged rows must still be the whole list.
   [GUARD('CASE WHEN (SELECT COUNT(*) FROM watchlist_member WHERE snapshot_id=?)=? AND (SELECT COALESCE(MIN(ordinal),0) FROM watchlist_member WHERE snapshot_id=?)=0 AND (SELECT COALESCE(MAX(ordinal),-1) FROM watchlist_member WHERE snapshot_id=?)=?-1 AND (SELECT COUNT(DISTINCT lid) FROM watchlist_member WHERE snapshot_id=?)=? THEN 1 ELSE 0 END'),[snapshotId,count,snapshotId,snapshotId,count,snapshotId,count]],
   // ADR 0246 7.1 capture: one set-based statement over the attempt's staged members, then the captured_through advance, both BEFORE
-  // the snapshot insert (post-seal the seal fence admits the insert only on the advanced prefix). INSERT OR IGNORE keeps the first
-  // recorded witness; no retention writer, Film attribution or effect drain is involved, so a writer_closed retention or an
-  // unresolved id cannot lose evidence.
+  // the snapshot insert (post-seal the seal fence admits the insert only on the advanced prefix). The conflict target is source_key
+  // only, so a duplicate keeps the first recorded witness while any other constraint failure aborts the whole promotion instead of
+  // being silently skipped past an advanced prefix. No retention writer, Film attribution or effect drain is involved, so a
+  // writer_closed retention or an unresolved id cannot lose evidence.
   ...(listing.present?[
-   ['INSERT OR IGNORE INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT \'letterboxd:\'||lid,\'publication\',?,? FROM watchlist_member WHERE snapshot_id=?',[scan.observedAt,scan.scanId,snapshotId]],
+   ['INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT \'letterboxd:\'||lid,\'publication\',?,? FROM watchlist_member WHERE snapshot_id=? ON CONFLICT(source_key) DO NOTHING',[scan.observedAt,scan.scanId,snapshotId]],
    ['UPDATE watchlist_listing_capability SET captured_through=?, updated_at=? WHERE id=1 AND mode=? AND generation=? AND captured_through=?',[version,stamp,listing.mode,listing.generation,pointer.version]],
   ]:[]),
   ['INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)',[snapshotId,version,scan.scanId,scan.observedAt,stamp,count,digest,pointer.version,scan.slotKey??null,scan.runId??null]],
