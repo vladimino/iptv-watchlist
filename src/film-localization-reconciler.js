@@ -396,15 +396,17 @@ export function filmLocalizationReconcileOperation(){
 //   not_applied  no applied receipt and the Film is still at the planned revision with the intent's pre-image row: safe to resume the same intent;
 //   unknown      anything else (a post-write row without an applied receipt, a moved Film): never guessed, never written, for review.
 // PURE classification of an apply intent against its receipt and the Film (one snapshot): `applied` (the receipt is applied at exactly postRevision), `not_applied` (no applied receipt and the Film is still at
-// the planned revision with the pre-image row; `receiptState` and `nextAttemptAt` say whether a receipt of the intent is still NONTERMINAL (pending, unknown, needs_review): an attempt may then still be in flight,
-// so it is NOT a definite no effect), or `unknown`.
+// the planned revision with the pre-image row; `receiptState` and `nextAttemptAt` say whether a receipt of the intent is still NONTERMINAL (pending, failed, unknown — the canonical receipt states): an attempt may then still be in flight or backing off,
+// so it is NOT a definite no effect), or `unknown`. Every branch exposes the ACTUAL receipt state and attempt time
+// (AIR-877 review): a terminally `abandoned` receipt behind a moved image is distinguishable from a live one.
 function applyClass(intent,receipt,snapshot,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
+ const receiptState=receipt?.state??null,nextAttemptAt=receipt?.nextAttemptAt??null;
  const atIndex=intent.version===2?{indexIsPostImage:snapshot.revision===intent.postRevision&&sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{};
- if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision,...atIndex};
- if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),...atIndex,intent};
- if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage)&&(intent.version!==2||sameFilmSearchIndexImage(indexImage,intent.indexPreImage)))return {state:'not_applied',revision:snapshot.revision,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...atIndex};
- return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision,...atIndex};
+ if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
+ if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,receiptState,nextAttemptAt,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),...atIndex,intent};
+ if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage)&&(intent.version!==2||sameFilmSearchIndexImage(indexImage,intent.indexPreImage)))return {state:'not_applied',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
+ return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
 }
 // RECOVERY: settles a recorded intent against the actual applied receipt and the revision, including an unknown outcome (a lost reply). Read only. States:
 //   applied      the receipt of this request id is applied at exactly postRevision with the intent's digest: the intent is the pre-image token of an effect that exists;
@@ -819,9 +821,9 @@ export async function restoreIdentity({intent: given,runId}={}){
 function restoreClass(intent,receipt,snapshot,requestId,digest,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
  const at={revision:snapshot.revision,rowIsPostImage:sameImage(image,intent.postImage),rowIsPreImage:sameImage(image,intent.preImage),...(intent.version===2?{indexIsPostImage:sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{})};
- if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==digest))return {state:'unknown',reason:'receipt_mismatch',requestId,...at};
- if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision+1)return {state:'applied',requestId,receiptState:'applied',...at};
- if(receipt?.state==='applied')return {state:'unknown',reason:'applied_revision_mismatch',requestId,...at};
+ if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==digest))return {state:'unknown',reason:'receipt_mismatch',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
+ if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision+1)return {state:'applied',requestId,receiptState:'applied',nextAttemptAt:receipt?.nextAttemptAt??null,...at};
+ if(receipt?.state==='applied')return {state:'unknown',reason:'applied_revision_mismatch',requestId,receiptState:receipt.state,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
  if(snapshot.revision===intent.postRevision&&at.rowIsPostImage&&(intent.version!==2||at.indexIsPostImage))return {state:'not_applied',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
  return {state:'moved',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
 }

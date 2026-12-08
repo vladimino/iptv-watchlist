@@ -1,6 +1,6 @@
 // AIR-849 (ADR 0248 decisions 6 to 10; E1c): the coherent by-film availability reader, its three indexed probes, stale exclusion, caps and revalidation token, the
-// window-driver/sort/missing/negation/cursor contract, and the named correction statement of decision 6. Offline scratch sqlite over the FULL migration chain plus
-// the staged availability-source-refs migration (real tables, real triggers, real indexes). Nothing here calls Cloudflare, TMDB, R2 or production D1.
+// window-driver/sort/missing/negation/cursor contract, and the named correction statement of decision 6. Offline scratch sqlite over the migration chain prefix to v68 plus
+// the numbered 0069 availability migration (real tables, real triggers, real indexes; the legacy world below stays on the bare v68 prefix). Nothing here calls Cloudflare, TMDB, R2 or production D1.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -14,8 +14,9 @@ import {many} from '../src/film-person-authority.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-availability-reader-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const STAGED=fs.readFileSync('migrations/staged/availability-source-refs.sql','utf8');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=68).sort();
+// The numbered availability migration is applied explicitly on the <=68 prefix (its guard requires v68).
+const NUMBERED=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const plan=(file,query)=>{const r=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+query+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout).replace(/\s+/g,' ');};
@@ -23,7 +24,7 @@ const OPEN_FILM_PERSON="UPDATE film_person_baseline SET state='loading',referenc
 const base=path.join(root,'base.sqlite');
 sqlite(base,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(base,OPEN_FILM_PERSON);
-sqlite(base,STAGED);
+sqlite(base,NUMBERED);
 sqlite(base,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5");
 const legacyBase=path.join(root,'legacy.sqlite');
 sqlite(legacyBase,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));

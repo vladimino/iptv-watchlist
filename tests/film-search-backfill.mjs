@@ -218,11 +218,11 @@ const RUN='air877-s4-1';
  assert.deepEqual([lost.body.written.length,lost.body.uncertain.length,lost.body.cursor],[0,1,''],'the committed-but-unanswered write is uncertain and the cursor does not pass it');
  assert.ok(storedTerms(file,A).length>0,'the batch did commit before the reply was lost');
  const st=await call(env,{mode:'status',runId:'air877-lossy-1'});
- assert.deepEqual([st.body.items[0].recordedState,st.body.items[0].classification.state],[ 'unknown','applied']);
+ assert.deepEqual([st.body.items[0].recordedState,st.body.items[0].classification.state],[ 'applied','applied'],'the settlement boundary re-reads the actual receipt and records the applied proof immediately, even though the write reply was lost');
  const rec=await call(env,{mode:'recover',confirmGo:true,runId:'air877-lossy-1'});
- assert.deepEqual([rec.body.items[0].settled,rec.body.items[0].classification.state],[ 'applied','applied']);
+ assert.deepEqual([rec.body.items[0].settled,rec.body.items[0].classification.state],[undefined,'applied'],'recover has nothing left to settle');
  const st2=await call(env,{mode:'status',runId:'air877-lossy-1'});
- assert.equal(st2.body.items[0].recordedState,'applied','recover settled the classification durably');
+ assert.equal(st2.body.items[0].recordedState,'applied');
  await applyAll({DB:d1Standin(file),BUCKET:bucket},bucket,'air877-lossy-1',{limit:10,writeCap:10});
  assert.equal((await parityOf({DB:d1Standin(file),BUCKET:bucket})).zeroDifferences,true);
 }
@@ -239,7 +239,9 @@ const RUN='air877-s4-1';
  assert.ok(cut.body.d1Queries<=60,'the enforced meter never sends past the budget: '+cut.body.d1Queries);
  assert.ok(cut.body.stopped!==null,'a budget-cut page reports its stop, never a silent pass');
  const items=await statusAll(env,bucket,'air877-budget-1');
- assert.ok(items.every(item=>item.recordedState!=='recorded'),'no intent is left recorded-unsettled by a cut page: '+JSON.stringify(items.map(i=>i.recordedState)));
+ // A cut may land inside the settlement boundary's receipt re-read, leaving the intent `recorded` against its
+ // actual receipt — recoverable by classification (applied proof, or a live receipt to resume), never silent.
+ assert.ok(items.every(item=>item.recordedState!=='recorded'||item.classification.state==='applied'||item.classification.receiptState!==null),'no intent is left without a recoverable classification: '+JSON.stringify(items.map(i=>[i.recordedState,i.classification.state,i.classification.receiptState])));
  if(cut.body.uncertain.length){
   // A cut after reservation: the recorded intent is resumed through its own receipt (at its due time when the
   // receipt is still backing off), never replaced by a fresh intent.
@@ -352,9 +354,8 @@ const RUN='air877-s4-1';
  exec(file,"INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ("+q(C)+",'alternative','Moved Later',NULL);");
  bumpRevision(file,C);
  const refused=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-stale-1',requestId:reqId,...pinsFlat(st.body.pins)});
- assert.equal(refused.status,409,JSON.stringify(refused.body));
- assert.ok(refused.body.writes===0&&['localization_inputs_moved','film_person_revision_conflict'].includes(refused.body.reason),'stale pre-image refuses typed: '+JSON.stringify(refused.body));
- assert.equal(storedTerms(file,C).length,0,'the refused resume wrote no index row');
+ assert.deepEqual([refused.status,refused.body.state,refused.body.recordedState,refused.body.writes],[200,'not_applied','not_applied',0],'a moved intent with no receipt settles definite not_applied without opening one: '+JSON.stringify(refused.body));
+ assert.deepEqual([receiptsOf(file,C).length,storedTerms(file,C).length],[0,0],'no receipt was opened and no index row was written');
  const st2=await call(env,{mode:'status',runId:'air877-stale-1'});
  assert.equal(st2.body.items[0].recordedState,'not_applied','the refused resume settles the prior intent not_applied, freeing a fresh one');
  await applyAll(env,bucket,'air877-stale-1',{limit:10,writeCap:10});
@@ -417,6 +418,24 @@ const RUN='air877-s4-1';
  assert.deepEqual(page.body.written.map(w=>w.filmId),[F1]);
  assert.deepEqual(page.body.moved.map(m=>m.id),[F2]);
  assert.equal(storedTerms(file,F2).length,0,'the moved Film wrote nothing');
+ // The refusal behind F2's intent is a live FAILED receipt (retryable, nonterminal): the checkpoint must NOT
+ // read settled not_applied, and no fresh intent may overtake it until the receipt reaches a terminal state
+ // through due same-intent resumes (bounded retries, then abandonment by the receipt protocol).
+ assert.deepEqual(rows(file,"SELECT state FROM canonical_write_receipt WHERE target_id="+q(F2)).map(r=>r.state),['failed'],'the moved unit left a failed (retryable) receipt');
+ const stMoved=await call(env,{mode:'status',runId:'air877-pinmove-1'});
+ const movedItem=stMoved.body.items.find(entry=>entry.filmId===F2);
+ assert.deepEqual([movedItem.recordedState,movedItem.classification.state,movedItem.classification.receiptState],[ 'unknown','not_applied','failed'],'checkpoint truth: unsettled behind a live failed receipt, never terminal not_applied');
+ let disposed=false;
+ for(let guard=0;guard<10&&!disposed;guard++){
+  const st=await call(env,{mode:'status',runId:'air877-pinmove-1'});
+  const item=st.body.items.find(entry=>entry.filmId===F2);
+  const dueAt=item.classification.nextAttemptAt&&item.classification.nextAttemptAt>T3?item.classification.nextAttemptAt:T3;
+  const r=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-pinmove-1',requestId:item.requestId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+  if(r.body.state==='not_applied'&&r.body.recordedState==='not_applied')disposed=true;
+  else assert.equal(r.status,409,JSON.stringify(r.body));
+ }
+ assert.ok(disposed,'due resumes retire the failed receipt to terminal abandonment, checkpoint settled not_applied only then');
+ assert.deepEqual(rows(file,"SELECT state FROM canonical_write_receipt WHERE target_id="+q(F2)).map(r=>r.state),['abandoned'],'the actual receipt is terminally abandoned');
  await applyAll(env,bucket,'air877-pinmove-1',{limit:10,writeCap:10});
  assert.ok(storedTerms(file,F2).some(row=>row.term==='beta two'),'after pin refresh the moved Film is repaired under its new owner value');
  assert.equal((await parityOf(env)).zeroDifferences,true);
@@ -443,7 +462,7 @@ const RUN='air877-s4-1';
  const cut=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-budgetpost-1',...pinsOfParity(par),limit:10,writeCap:10},{queryLimit:90});
  assert.equal(cut.status,200,JSON.stringify(cut.body));
  assert.ok(cut.body.d1Queries<=90,'the meter never sends past the budget: '+cut.body.d1Queries);
- assert.equal(cut.body.stopped,'d1_query_budget','a post-reservation cut keeps the budget code: '+JSON.stringify(cut.body));
+ assert.deepEqual([cut.body.stopped,cut.body.error?.cause],['localization_checkpoint_settle_failed','d1_query_budget'],'a cut inside the settlement re-read stops as a failed durable settlement caused by the budget, never a silent pass: '+JSON.stringify(cut.body));
  assert.equal(cut.body.uncertain.length,1,'the cut Film is uncertain, not a normal continuation');
  assert.equal(cut.body.cursor,A);
  const st=await call(env,{mode:'status',runId:'air877-budgetpost-1'});
@@ -491,5 +510,32 @@ const RUN='air877-s4-1';
   const replay=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsDark});
   assert.deepEqual([replay.status,replay.body.alreadyApplied,replay.body.writes],[200,true,0],'the already-restored replay is idempotent and read-only while dark');
  }finally{globalThis[slot]=true;}
+}
+// ---- 13. Residual P1.1: due abandonment behind a moved image is terminal, exposed and settled — never in_flight ----
+{
+ const file=database();
+ const G='film:tmdb:102';
+ seedFilm(file,G);sourceRow(file,G,'Сто два');healthyRow(file,G,'Сто два');
+ const bucket=new MemoryBucket();
+ const db=d1Standin(file),real=db.batch.bind(db);let armed=true;
+ db.batch=async statements=>{const texts=statements.map(item=>item.text||'');if(armed&&texts.some(t=>/film_search_term/.test(t))&&!texts.some(t=>/INSERT INTO canonical_write_receipt/.test(t))){armed=false;throw new Error('D1_ERROR: lost before domain batch');}return real(statements);};
+ const env={DB:db,BUCKET:bucket};
+ const par=await parityOf(env);
+ const lost=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dueabandon-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.deepEqual([lost.body.uncertain.length,storedTerms(file,G).length],[1,0]);
+ // The Film moves before the receipt is due: classification must expose the live receipt state on the moved branch.
+ exec(file,"INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ("+q(G)+",'alternative','Moved Before Due',NULL);");
+ bumpRevision(file,G);
+ const st=await call(env,{mode:'status',runId:'air877-dueabandon-1'});
+ const item=st.body.items.find(entry=>entry.filmId===G);
+ assert.deepEqual([item.classification.state,item.classification.reason,item.classification.receiptState],['unknown','moved','unknown'],'moved image with a live unknown receipt, exposed as such');
+ const dueAt=item.classification.nextAttemptAt;
+ const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-dueabandon-1',requestId:item.requestId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+ assert.deepEqual([resumed.status,resumed.body.state,resumed.body.recordedState,resumed.body.writes],[200,'not_applied','not_applied',0],'due readback abandons the stale intent terminally — a completed disposition, not in_flight: '+JSON.stringify(resumed.body));
+ assert.deepEqual(rows(file,"SELECT state FROM canonical_write_receipt WHERE target_id="+q(G)).map(r=>r.state),['abandoned'],'the actual receipt is terminally abandoned');
+ assert.equal(storedTerms(file,G).length,0);
+ await applyAll(env,bucket,'air877-dueabandon-1',{limit:10,writeCap:10});
+ assert.ok(storedTerms(file,G).some(row=>row.term==='moved before due'),'after terminal disposition a fresh intent repairs the moved Film');
+ assert.equal((await parityOf(env)).zeroDifferences,true);
 }
 console.log('film-search-backfill: ok');
