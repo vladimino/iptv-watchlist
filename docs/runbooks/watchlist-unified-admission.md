@@ -1,6 +1,6 @@
 # Watchlist unified LID-first admission: cutover gate, fence and rollback
 
-**Status: dormant. No operation described here exists in production.** The adapter `src/watchlist-admission-unified.js` is not imported by any route, job, cron, Producer, Workflow or Admin action and is not bundled. The live Watchlist admission is the existing bounded same-run check through the older one-key coordinator, unchanged. This page records what must hold before the Watchlist route switches to the unified commit, and how to stop or roll back afterwards. It authorizes nothing by itself.
+**Status: wired live for the Watchlist route; natural verification pending.** The adapter `src/watchlist-admission-unified.js` is bundled and called only from the `watchlist_admission` branch of the shared check (`resolveAtD1Watchlist`); the `ratings_diary` route is unchanged by this wiring. The wiring was delivered under the Product Owner's **Option A disposition for AIR-826/S5a only** of 8 December 2026 ([disposition](https://github.com/vladimino/iptv-watchlist/pull/1368#issuecomment-7516093803)): ordinary reviewed wiring merge/deploy with natural production verification, no special window/drain/marker bump/new flag/schema/control row, mandatory pre-deploy candidate or forced canary. This page records that disposition, the wiring it approved, and how to stop or roll back afterwards. It authorizes no production operation by itself.
 
 ## Why this is a gate
 

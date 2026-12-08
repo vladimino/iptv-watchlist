@@ -49,7 +49,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const slug = member ? SLUG.exec(member.url)?.[1] ?? null : null;
       // The guard of the row's token (see `admissionRowGuard`): every write of the shared document that applies this row's budget carries it, so an owner action between this read and that write voids the stale seed.
       const guard = typeof repository.admissionRowGuard === 'function' ? repository.admissionRowGuard({lid: row.lid, attempts: row.attempts, updatedAt: row.updatedAt}) : null;
-      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
+      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, firstSeenSnapshotId: row.firstSeenSnapshotId ?? null, firstSeenVersion: row.firstSeenVersion ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
       if (!slug) needCurrent.push(item);
       items.push(item);
       if (snapshot === 'unavailable' && !slug) unreadable[row.lid] = true;

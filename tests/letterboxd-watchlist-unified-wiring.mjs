@@ -1,0 +1,325 @@
+// AIR-826 cutover wiring (owner option A, 2026-12-08): the shared live Watchlist check admitted through the unified
+// S2 coordinator for the watchlist_admission route only. This runs the GENERATED Worker bundle slice (built here every
+// time, as in letterboxd-diary-unified-wiring.mjs) on the real migration chain: resolve() with an in-process fetch
+// fake, real scoped cooldown, real S2/S3 modules. Covered: verified admission end-to-end with the occurrence carried
+// through, reservation takeover rolling the S2 commit back whole, changed durable intent, legacy pendingEvidence
+// read-first fallthrough, tagged-envelope recovery after a generation move and after a committed-but-lost reply,
+// cross-route envelope separation (a Watchlist envelope is deferred unchanged by the Diary route and vice versa),
+// present-from-D1 actual-owner/authoritative intent comparison with zero fetches, a review-shaped 503 stopping the
+// pass, the Diary route unchanged, and the Sync admission step carrying the ledger occurrence into the check item.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {webcrypto} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
+import {admissionStep} from '../src/letterboxd-sync-admission.js';
+import {admitWatchlistItem} from '../src/watchlist-admission-unified.js';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+
+execFileSync(process.execPath, ['build.mjs'], {stdio: 'ignore'});
+const bundle = fs.readFileSync('dist/server/index.js', 'utf8');
+const sandbox = {URL, URLSearchParams, Date, Map, Set, JSON, Object, Number, Promise, Intl, Response, Request, Headers,
+  console: {...console, log: () => {}}, crypto: webcrypto, atob, btoa, encodeURIComponent, decodeURIComponent,
+  TextEncoder, TextDecoder, Uint8Array, AbortSignal, structuredClone, setTimeout, clearTimeout, ASSETS: {},
+  fetch: async () => {throw new Error('no network in the wiring test');}};
+const world = vm.createContext(sandbox);
+vm.runInContext(bundle.replace(/export \{[^}]+ \};/g, '').replace('export default', 'globalThis.worker=').replace('export const DiscoveryContinuation', 'const DiscoveryContinuation')
+  + '\nglobalThis.__Facts=LetterboxdFacts;globalThis.__Identity=LetterboxdDiaryIdentity;globalThis.__RatingsD1=RatingsD1;',
+  world, {filename: 'worker-bundle.js'});
+const Facts = world.__Facts, Identity = world.__Identity;
+assert.equal(typeof Identity.resolve, 'function', 'the live shared check is in the bundle');
+assert.equal(vm.runInContext('typeof WatchlistAdmissionUnified?.admitWatchlistItem', world), 'function', 'the watchlist adapter is bundled');
+assert.equal(vm.runInContext('typeof LetterboxdDiaryAdmission', world), 'undefined', 'the diary adapter is not bundled by this wiring (separate source, separate delivery)');
+
+const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-watchlist-wiring-'));
+process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
+const sqlite = (file, text) => {const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr);};
+const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text + ';', encoding: 'utf8'}); if (r.status !== 0) throw new Error(r.stderr); const o = r.stdout.trim(); return o ? JSON.parse(o) : [];};
+const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+const template = path.join(root, 'template.sqlite');
+sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
+ + "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
+ + "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-12-07T09:00:00.000Z');"
+ + "INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'" + EMPTY + "','" + EMPTY + "','2026-12-07T09:00:00.000Z');"
+ + "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;"
+ + "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE upstream_coordination SET mode='enforce' WHERE id=1;INSERT INTO upstream_coordination (id,mode,revision,updated_at) SELECT 1,'enforce',1," + Date.now() + " WHERE NOT EXISTS (SELECT 1 FROM upstream_coordination WHERE id=1);"
+ + "UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-12-07T09:00:00.000Z' WHERE id=1;";
+const STAMP = '2026-12-07T09:00:00.000Z';
+const r2 = new Map(), etags = new Map(); let rev = 0;
+const bucket = {
+  async get(key) {return r2.has(key) ? {etag: etags.get(key), json: async () => structuredClone(r2.get(key))} : null;},
+  async put(key, value, options = {}) {const c = options.onlyIf; if (c?.etagDoesNotMatch === '*' && r2.has(key) || c?.etagMatches && c.etagMatches !== etags.get(key)) return null; r2.set(key, JSON.parse(value)); etags.set(key, String(++rev)); return {etag: etags.get(key)};},
+};
+let copies = 0;
+const fresh = () => {
+  const file = path.join(root, 'w-' + (copies++) + '.sqlite');
+  fs.copyFileSync(template, file); sqlite(file, OPEN);
+  const env = {DB: d1Standin(file), BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
+  env.__RatingsD1 = world.__RatingsD1;
+  return {file, env};
+};
+const seedFilm = (file, id, ids = []) => sqlite(file, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('" + id + "',1,NULL,'Seed','" + STAMP + "');" + ids.map(([scheme, value, trusted = 1, conflicting = 0]) => "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('" + id + "','" + scheme + "','" + value + "'," + trusted + "," + conflicting + ",'{}');").join(''));
+const filmRows = f => rows(f.file, 'SELECT id FROM film ORDER BY id');
+const claimRows = f => rows(f.file, 'SELECT film_id,scheme,value,trusted FROM film_external_id ORDER BY film_id,scheme,value');
+const evidenceRows = f => rows(f.file, "SELECT route,source_root,subject_value FROM film_identity_evidence WHERE relation='same_work' ORDER BY route,source_root");
+
+const headersOf = map => ({get: key => map[String(key).toLowerCase()] ?? null});
+const http = (status, body, hdrs = {}) => ({status, ok: status < 300, headers: headersOf(hdrs), async text() {return body;}});
+let site = new Map(), movies = new Map(), calls = [], hook = null, tmdbOverride = null, filmOverride = null;
+const fetchImpl = async url => {
+  url = String(url); calls.push(url);
+  if (hook) await hook(url);
+  const boxd = /^https:\/\/boxd\.it\/([A-Za-z0-9]+)$/.exec(url);
+  if (boxd) {const item = site.get(boxd[1]); return item ? http(301, '', {location: 'https://letterboxd.com/film/' + item.slug + '/'}) : http(404, '');}
+  const film = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]+)\/$/.exec(url);
+  if (film) {if (filmOverride) return filmOverride(); const item = [...site.values()].find(entry => entry.slug === film[1]); return item ? http(200, item.html) : http(404, '');}
+  const tm = /api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url); if (tm) {if (tmdbOverride) return tmdbOverride(); if (movies.has(tm[1])) return http(200, movies.get(tm[1]));}
+  return http(404, '');
+};
+const add = (lid, slug, tmdb, title, year) => {
+  site.set(lid, {slug, html: `<html><head><link rel="canonical" href="https://letterboxd.com/film/${slug}/"><link rel="shortlink" href="https://boxd.it/${lid}"><meta property="og:title" content="${title} (${year})"><script type="application/ld+json">${JSON.stringify({name: title, releasedEvent: [{startDate: String(year)}]})}</script></head><body data-tmdb-type="movie" data-tmdb-id="${tmdb}"></body></html>`});
+  movies.set(String(tmdb), JSON.stringify({id: Number(tmdb), title, original_title: title, release_date: year + '-05-01'}));
+};
+const NOW = Date.now();
+const opts = (at = NOW, over = {}) => ({clock: () => at, remaining: () => 120000, fetchImpl, route: 'watchlist_admission', ...over});
+const hits = sub => calls.filter(url => url.includes(sub)).length;
+const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
+const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook = null; tmdbOverride = null; filmOverride = null;};
+const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP};
+
+// ===== 1. a verified Watchlist page admits through S2 (both claims, coherent receipts, bridge link) =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W1aa', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:1'}]);
+  add('W1aa', 'fixture-w1aa-2001', '900201', 'Fixture W1aa', 2001);
+  const out = await Identity.resolve(f.env, [{lid: 'W1aa', slug: 'fixture-w1aa-2001', ...OCC}], opts());
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.deepEqual(filmRows(f).map(r => r.id), ['film:tmdb:900201']);
+  assert.deepEqual(claimRows(f).map(r => [r.scheme, r.value, r.trusted]), [['letterboxd', 'W1aa', 1], ['tmdb', '900201', 1]], 'both verified claims committed by S2 at admission');
+  assert.deepEqual(rows(f.file, 'SELECT tmdb,source_code,receipt_key FROM film_rated_admission'), [{tmdb: '900201', source_code: 'W1aa', receipt_key: 'd1'}]);
+  const ev = evidenceRows(f);
+  assert.equal(ev.length, 1); assert.equal(ev[0].route, 'watchlist_admission'); assert.match(ev[0].source_root, /^[0-9a-f]{64}$/);
+  assert.deepEqual(rows(f.file, "SELECT operation_key,state FROM canonical_write_receipt WHERE state='applied' ORDER BY operation_key").map(r => r.operation_key),
+    ['admission:lid:W1aa', 'admission:tmdb:900201']);
+  const links = await Facts.diaryLinks(f.env, ['W1aa']);
+  assert.equal(links.get('W1aa')?.tmdb, '900201', 'the bridge link was written by the existing path after the unified commit');
+  const pend = await pendingOf(f.env, 'W1aa');
+  assert.ok(!pend || pend.reason === 'claim_pending', 'entry settled (or handed to the claim step): ' + JSON.stringify(pend));
+}
+
+// ===== 2. reservation takeover mid-check rolls the S2 commit back whole (effectGuard) =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W2bb', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:2'}]);
+  add('W2bb', 'fixture-w2bb-2002', '900202', 'Fixture W2bb', 2002);
+  let took = false;
+  hook = async url => {
+    if (took || !url.includes('api.themoviedb.org')) return;
+    took = true;
+    const cur = (await Facts.readDiaryIdentity(f.env)).films.W2bb;
+    await Facts.updateDiaryIdentity(f.env, {set: {W2bb: {...cur, reservation: {checkId: 'takeover-check', until: cur.reservation.until, route: 'watchlist_admission'}}}, expect: {W2bb: JSON.stringify(cur)}});
+  };
+  const out = await Identity.resolve(f.env, [{lid: 'W2bb', slug: 'fixture-w2bb-2002', ...OCC}], opts());
+  assert.equal(took, true);
+  assert.equal(out.counts.verified, 0, JSON.stringify(out.counts));
+  assert.deepEqual(filmRows(f), [], 'a taken-over reservation wrote no Film');
+  assert.deepEqual(claimRows(f), [], 'and no claims');
+  const pend = await pendingOf(f.env, 'W2bb');
+  assert.equal(pend?.reservation?.checkId, 'takeover-check', JSON.stringify(pend));
+  assert.equal(pend?.admissionEnvelope, undefined, 'no envelope written into the taken-over entry');
+}
+
+// ===== 3. a durable intended movie the proof contradicts is a charged source change, pre-commit =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W3cc', watchedDate: '2026-12-07', rating: 5, ratingState: 'rated', sourceRef: 'diary:viewing:3'}]);
+  await Facts.updateDiaryIdentity(f.env, {set: {W3cc: {reason: 'network_error', class: 'transport', slug: 'fixture-w3cc-2003', attempts: 0, streak: 1, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission', intent: {tmdb: '900311'}}}});
+  add('W3cc', 'fixture-w3cc-2003', '900312', 'Fixture W3cc', 2003);
+  const out = await Identity.resolve(f.env, [{lid: 'W3cc', slug: 'fixture-w3cc-2003', ...OCC}], opts());
+  assert.equal(out.counts.verified, 0);
+  const pend = await pendingOf(f.env, 'W3cc');
+  assert.equal(pend?.reason, 'source_changed', JSON.stringify(pend));
+  assert.deepEqual(filmRows(f), [], 'no admission over the durable intent');
+  assert.equal((await Facts.diaryLinks(f.env, ['W3cc'])).get('W3cc')?.tmdb ?? null, null, 'and no link');
+}
+
+// ===== 4. envelope recovery: a generation move throws systemically, the tagged envelope carries the retry =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W4dd', watchedDate: '2026-12-07', rating: 2, ratingState: 'rated', sourceRef: 'diary:viewing:4'}, {lid: 'W4e2', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:4b'}]);
+  add('W4dd', 'fixture-w4dd-2004', '900204', 'Fixture W4dd', 2004);
+  add('W4e2', 'fixture-w4e2-2004', '900214', 'Fixture W4e2', 2014);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W4dd')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W4dd', slug: 'fixture-w4dd-2004', ...OCC}, {lid: 'W4e2', slug: 'fixture-w4e2-2004', ...OCC}], opts());
+  assert.equal(first.counts.verified, 0);
+  assert.equal(hits('boxd.it/W4e2'), 0, 'a systemic throw stops NEW source checks in this step, not just this item');
+  assert.deepEqual(filmRows(f), [], 'the stale generation committed nothing');
+  const pend = await pendingOf(f.env, 'W4dd');
+  assert.deepEqual([pend?.admissionEnvelope?.v, pend?.admissionEnvelope?.route, pend?.admissionEnvelope?.pair?.lid, pend?.admissionEnvelope?.pair?.tmdb, pend?.admissionEnvelope?.evidence?.row?.route,
+    pend?.admissionEnvelope?.source?.slug, pend?.admissionEnvelope?.source?.firstSeenSnapshotId, pend?.admissionEnvelope?.source?.firstSeenVersion, pend?.admissionEnvelope?.source?.queuedAt],
+    [1, 'watchlist_admission', 'W4dd', '900204', 'watchlist_admission', 'fixture-w4dd-2004', 'snap-9', 4, STAMP],
+    'the ACTUAL returned envelope with the real ledger occurrence, tagged, in the existing entry: ' + JSON.stringify(pend?.admissionEnvelope?.pair));
+  assert.equal(pend?.pendingEvidence, undefined, 'the legacy pendingEvidence format is untouched');
+  hook = null;
+  // the SHARED due document: the Diary caller services the same entry — it defers the Watchlist-owned envelope
+  // unchanged (no legacy fresh acquisition, no envelope drop), and the Watchlist caller consumes it next
+  const envelopeBefore = JSON.stringify(pend.admissionEnvelope);
+  const beforeDiary = calls.length;
+  const diary = await Identity.resolve(f.env, [{lid: 'W4dd', slug: 'fixture-w4dd-2004', ...OCC}], opts(NOW + 60 * 60000, {route: 'ratings_diary'}));
+  assert.equal(diary.outcomes.get('W4dd')?.checked, false, 'the Diary caller did not check the Watchlist-owned envelope');
+  assert.equal(calls.slice(beforeDiary).some(url => url.includes('W4dd') || url.includes('fixture-w4dd-2004')), false, 'the Diary caller made no source request for the Watchlist envelope');
+  assert.equal(JSON.stringify((await pendingOf(f.env, 'W4dd'))?.admissionEnvelope), envelopeBefore, 'the tagged envelope is intact after the Diary call');
+  const before = calls.length;
+  const second = await Identity.resolve(f.env, [{lid: 'W4dd', slug: 'fixture-w4dd-2004', ...OCC}], opts(NOW + 61 * 60000));
+  assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
+  assert.equal(calls.length, before, 'envelope recovery made no source request');
+  assert.ok(claimRows(f).some(r => r.scheme === 'letterboxd' && r.value === 'W4dd') && claimRows(f).some(r => r.scheme === 'tmdb' && r.value === '900204'), 'envelope recovery committed both claims for W4dd');
+  const settledPend = await pendingOf(f.env, 'W4dd');
+  assert.ok(!settledPend?.admissionEnvelope, 'the settled entry carries no stale envelope');
+}
+
+// ===== 5. a committed-but-lost reply: envelope resubmit reconciles with zero fetches =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W5ee', watchedDate: '2026-12-07', rating: 4.5, ratingState: 'rated', sourceRef: 'diary:viewing:5'}]);
+  add('W5ee', 'fixture-w5ee-2005', '900205', 'Fixture W5ee', 2005);
+  const realBatch = f.env.DB.batch.bind(f.env.DB);
+  let lost = false;
+  f.env.DB.batch = async statements => {
+    const r = await realBatch(statements);
+    if (!lost && JSON.stringify(statements).includes('film_external_id')) {lost = true; throw new Error('connection lost after commit');}
+    return r;
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W5ee', slug: 'fixture-w5ee-2005', ...OCC}], opts());
+  assert.equal(lost, true, 'the commit batch landed and its reply was lost');
+  assert.equal(first.counts.verified, 0, 'the caller never saw the commit');
+  assert.equal(filmRows(f).length, 1, 'but the admission DID commit');
+  const pend = await pendingOf(f.env, 'W5ee');
+  assert.equal(pend?.admissionEnvelope?.pair?.tmdb, '900205', 'the retained envelope rides on the pending entry');
+  f.env.DB.batch = realBatch;
+  const before = calls.length;
+  const second = await Identity.resolve(f.env, [{lid: 'W5ee', slug: 'fixture-w5ee-2005', ...OCC}], opts(NOW + 6 * 60000));
+  assert.equal(second.counts.verified + second.counts.bridged + second.counts.repaired, 1, JSON.stringify(second.counts));
+  assert.equal(calls.length, before, 'recovery made no source request');
+  assert.equal(filmRows(f).length, 1, 'still one Film: reconciled, not duplicated');
+  assert.equal((await Facts.diaryLinks(f.env, ['W5ee'])).get('W5ee')?.tmdb, '900205', 'the link completed from the retained envelope + owner');
+}
+
+// ===== 6. legacy pendingEvidence obligation is read first by the existing path (no adapter fetch) =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W6ff', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:6'}]);
+  seedFilm(f.file, 'film:tmdb:900206', [['tmdb', '900206'], ['letterboxd_short_code', 'W6ff']]);
+  sqlite(f.file, "INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('film:tmdb:900206','900206','W6ff','" + 'a'.repeat(64) + "','Fixture W6ff',2006,'d1','tmdb_900206','" + STAMP + "','legacy-seed-req','" + STAMP + "');");
+  add('W6ff', 'fixture-w6ff-2006', '900206', 'Fixture W6ff', 2006);
+  const {planIdentityEvidence} = await import('../src/identity-evidence.js');
+  const legacyDigest = 'b'.repeat(64);
+  await Facts.updateDiaryIdentity(f.env, {set: {W6ff: {reason: 'linking', class: 'intent', tmdb: '900206', evidenceDue: true, pendingEvidence: {subject: {kind: 'letterboxd_lid', value: 'W6ff'}, relation: 'same_work', object: {kind: 'tmdb_movie', value: '900206'}, polarity: 'asserts', route: 'watchlist_admission', method: 'page_check', sourceRoot: legacyDigest, sourceRef: 'diary:W6ff:legacy:' + legacyDigest, observedAt: '2026-12-08T10:00:00.000Z'}, slug: 'fixture-w6ff-2006', attempts: 0, streak: 0, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission'}}});
+  const out = await Identity.resolve(f.env, [{lid: 'W6ff', slug: 'fixture-w6ff-2006', ...OCC}], opts());
+  // read-first legacy obligation: the OLD coordinator path settled it — its single lid-key receipt and the
+  // legacy-rooted evidence row prove the adapter branch (two-key S2 commit) never ran for this entry
+  assert.equal(hits('boxd.it/W6ff'), 1, "exactly the legacy path's one bounded check");
+  assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation was made — the legacy path handled this entry');
+  assert.equal(out.counts.verified + out.counts.repaired, 1, JSON.stringify(out.counts));
+  assert.ok(evidenceRows(f).length >= 1, 'the legacy path recorded its evidence: ' + JSON.stringify(evidenceRows(f)));
+  assert.equal((await Facts.diaryLinks(f.env, ['W6ff'])).get('W6ff')?.tmdb, '900206');
+  void planIdentityEvidence;
+}
+
+// ===== 7. present-from-D1 reads the ACTUAL canonical owner: a pending intent naming another movie never links =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W7gg', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:7'}]);
+  add('W7gg', 'fixture-w7gg-2007', '900207', 'Fixture W7gg', 2007);
+  // seed the COMPLETE canonical pair B through the adapter directly (no Personal bridge link exists yet):
+  // the next resolve must compare the ACTUAL owner movie to the durable intent, never infer it from
+  // the intent or the Personal links index
+  const seeded = await admitWatchlistItem({DB: f.env.DB}, {lid: 'W7gg', slug: 'fixture-w7gg-2007', ...OCC}, {
+    fenceOldWriter: async () => true, tools: loadPageTools(), now: () => new Date().toISOString(),
+    check: async () => ({fetched: {html: site.get('W7gg').html, landing: new URL('https://letterboxd.com/film/fixture-w7gg-2007/'), followCode: 'W7gg'}, detail: {detail: JSON.parse(movies.get('900207'))}, observedAt: new Date().toISOString()}),
+  });
+  assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
+  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, null, 'no Personal link exists yet');
+  // a durable intent for a DIFFERENT movie now sits on W7gg's entry; the canonical pair (900207) is complete in D1.
+  await Facts.updateDiaryIdentity(f.env, {set: {W7gg: {reason: 'linking', class: 'intent', tmdb: '900208', slug: 'fixture-w7gg-2007', attempts: 0, streak: 0, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission'}}});
+  const before = calls.length;
+  const out = await Identity.resolve(f.env, [{lid: 'W7gg', slug: 'fixture-w7gg-2007', ...OCC}], opts(NOW + 30 * 60000));
+  assert.equal(out.counts.verified, 0, JSON.stringify(out.counts));
+  assert.equal(calls.length, before, 'present was answered from D1 with zero source requests');
+  const pend = await pendingOf(f.env, 'W7gg');
+  assert.equal(pend?.reason, 'source_changed', JSON.stringify(pend));
+  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, null, 'no link to the intent movie was written');
+}
+
+// ===== 8. a review-shaped 503 stops the pass: transport uncharged, no later check =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W8hh', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:8'}, {lid: 'W8i2', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:8b'}]);
+  add('W8hh', 'fixture-w8hh-2008', '900208', 'Fixture W8hh', 2008);
+  add('W8i2', 'fixture-w8i2-2008', '900218', 'Fixture W8i2', 2008);
+  filmOverride = () => http(503, '');
+  const out = await Identity.resolve(f.env, [{lid: 'W8hh', slug: 'fixture-w8hh-2008', ...OCC}, {lid: 'W8i2', slug: 'fixture-w8i2-2008', ...OCC}], opts());
+  assert.equal(out.counts.verified, 0);
+  assert.equal(hits('boxd.it/W8i2'), 0, 'no source check after the transport stop');
+  assert.equal(hits('fixture-w8i2-2008'), 0);
+  const pend = await pendingOf(f.env, 'W8hh');
+  assert.equal(pend?.attempts, 0, 'a transport stop charges no attempt: ' + JSON.stringify(pend));
+  assert.deepEqual(filmRows(f), []);
+  filmOverride = null;
+}
+
+// ===== 9. the Diary route is unchanged by this wiring (old writer, no S2 tmdb-key reservation) =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W9jj', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:9'}]);
+  add('W9jj', 'fixture-w9jj-2009', '900209', 'Fixture W9jj', 2009);
+  const out = await Identity.resolve(f.env, [{lid: 'W9jj', slug: 'fixture-w9jj-2009'}], opts(NOW, {route: 'ratings_diary'}));
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  const claims = claimRows(f).map(r => [r.scheme, r.value, r.trusted]);
+  assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900209' && t === 1), 'old writer committed the TMDB claim: ' + JSON.stringify(claims));
+  assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation on the diary route — the old writer ran');
+}
+
+// ===== 10. the Sync admission step carries the real ledger occurrence into the check item =====
+{
+  const seen = [];
+  const step = admissionStep({
+    repository: {
+      async dueAdmissions() {return {ok: true, rows: [{lid: 'W10a', firstSeenSnapshotId: 'snap-77', firstSeenVersion: 12, firstSeenAt: STAMP, attempts: 2, lastReason: 'network_error', updatedAt: STAMP}], pending: 1, overdue: 0, overdueUnknown: 0};},
+      async readSnapshot() {return {ok: true, snapshot: {films: [{lid: 'W10a', url: 'https://letterboxd.com/film/fixture-w10a-2010/'}]}};},
+      admissionRowGuard: () => null,
+      async settleAdmission() {return {ok: false, reason: 'conflict'};},
+    },
+    identity: {
+      MAX_ATTEMPTS: 6,
+      async resolve(env, items) {seen.push(...items); return {outcomes: new Map(), labels: new Map(), counts: {}};},
+      async diaryLinks() {return new Map();},
+    },
+    epochGuard: () => ['1=1', []],
+  });
+  const out = await step({env: {}, epoch: 1, now: () => Date.parse(STAMP), deadline: Date.now() + 60000}, {now: Date.parse(STAMP)});
+  assert.equal(seen.length, 1, JSON.stringify(out));
+  assert.deepEqual([seen[0].lid, seen[0].slug, seen[0].firstSeenSnapshotId, seen[0].firstSeenVersion], ['W10a', 'fixture-w10a-2010', 'snap-77', 12], 'the actual ledger occurrence reaches the shared check, not null placeholders');
+}
+
+console.log('letterboxd-watchlist-unified-wiring: ok');
