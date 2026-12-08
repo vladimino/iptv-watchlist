@@ -1,5 +1,5 @@
 // AIR-793 / ADR 0240 decision 8 (H1 and H2), follow-up 5. The manifest-driven history import of `events/items/` into the archive rows of migration 0059, over the manifest
-// schema of the staged, unnumbered migrations/staged/event-history-import.sql. INERT AND OFFLINE: nothing in the Worker imports this module, no route, Task, flag or cron reaches it, and it runs only where an operator hands it a
+// schema of migration 0070 (migrations/0070_event_history_import.sql; the AIR-793 staged carrier, numbered by AIR-794). INERT AND OFFLINE: nothing in the Worker imports this module, no route, Task, flag or cron reaches it, and it runs only where an operator hands it a
 // `source` (a read-only R2 adapter or a test double) and a D1 binding. Importing is invisible to every reader until the Events authority switch (archive rows are hidden while the
 // marker is `r2`, src/event-authority.js `archiveVisible`), so a pass and a re-pass change nothing a user can see.
 //

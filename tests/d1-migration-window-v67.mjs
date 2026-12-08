@@ -60,7 +60,7 @@ ${leases?`INSERT INTO prediction_lease (name,token,expires_at,document_json) VAL
  assert.throws(()=>Op.parseArgs(A(...good.slice(0,-2))),error=>error.reason==='usage','the external quiet proof expiry is required');
  assert.throws(()=>Op.parseArgs(A(...swap('--confirm','yes'))),error=>error.reason==='confirm');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v67')).params.window,'v67');
- assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v69')),error=>error.reason==='usage');
+ assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v70')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...swap('--target','other'))),error=>error.reason==='target_invalid');
 }
 

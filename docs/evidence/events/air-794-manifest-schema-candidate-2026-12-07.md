@@ -1,0 +1,20 @@
+# AIR-794: offline apply candidate for the Events history import manifest schema
+
+7 December 2026 (UTC). [AIR-794](https://trello.com/c/LJzpZTIT), [ADR 0240](../../adr/0240-events-are-d1-owned-relational-facts.md) decision 8 (H1). **Offline only:** scratch sqlite over the real migration chain to the actual predecessor. No production read or write, no apply, no import, no switch, no flag, no Scheduled Task. The base Events schema (0059, 0062, 0066) was already applied by AIR-873 and is accepted here without repeat apply; 0068 is applied (AIR-863), so the actual predecessor at preparation is v68.
+
+## What was proven, and by which test
+
+| Question | Result | Test |
+| --- | --- | --- |
+| Is the numbered candidate derived mechanically from the reviewed staged bytes, with no number reserved? | Yes: predecessor guard (one contract row at v68) + the staged file verbatim (SHA-256 `71411b7230978d3736171c3cddf6b3a5653574de7f28b352199c3cd610d660ea`, git blob `16b4162deee9d73d6445abb95f40ded039e3acca`) + downgrade-trigger re-assertion + version bump; the test asserts no numbered event-history-import file exists in `migrations/`. The worked example reads 68 to the next version; the schema delivery Controller assigns the actual number (AIR-850's provisional package currently stands ahead in the shared queue) and guard/bump/pins are recomputed then. | `tests/event-history-import-manifest-candidate.mjs` |
+| Does a clean apply over a populated v68 predecessor preserve everything and activate nothing? | Yes: with populated `film`, `event_publication` and archive `event_record` rows, the candidate bumps the version exactly once, adds exactly the four STRICT tables, four indexes and eight guards (every guard on a new table), leaves every pre-existing object definition and row byte-identical, keeps the authority at `r2`/0, leaves all four new tables empty, and `foreign_key_check` stays empty; writes to the pre-existing tables behave as before afterwards. | same |
+| Do wrong predecessor, duplicate, partial presence, taken names, missing facts and mid-file failures refuse atomically? | Yes: v67, a second apply on the candidate version, a pre-created `event_import_pass`, a taken index or trigger name, a dropped `event_record` or authority fence, a deleted contract row, and a bad statement after the DDL inside the transaction each abort and leave the logical snapshot (`.dump`) unchanged; the rolled-back apply does not move the version and leaves no new object. | same |
+| Scope of the compatibility claim | Schema-level only: the apply adds objects on new tables and changes no pre-existing definition or row. Reader/writer behaviour around a switch is owned by the AIR-793 suites and AIR-720 and is not re-proven here. No timing is asserted; local timings would be order-of-magnitude only. | — |
+
+Neighbouring suites re-run on the same tree, all passing: `tests/event-history-import-schema.mjs`, `tests/event-history-import.mjs`, `tests/event-history-import-mapper.mjs`, `tests/event-history-import-transport.mjs`, `tests/event-history-import-client.mjs`, `tests/events-history-map.mjs`, `tests/test-classification.mjs` (829 files, core 775).
+
+## Not yet done (by design)
+
+- Numbering: guard, bump, reference and pins are recomputed when the schema delivery Controller assigns the number and confirms the queue position; the existing window operator gains its window at admission following the v67/v68 pattern (no new framework, and no colliding window name while AIR-850's provisional 0069 is ahead).
+- Production apply: minimal prechecks, one atomic batch and immediate readback per [the runbook](../../runbooks/events-history-import.md#schema-apply-package-air-794-offline-preparation), under a separate exact owner GO. No live preflight was read for this offline preparation; the predecessor v68 rests on the AIR-863 acceptance recorded on the card, and the apply window re-reads live state.
+- Import passes and parity (AIR-795) and the authority switch (AIR-720) remain separate.

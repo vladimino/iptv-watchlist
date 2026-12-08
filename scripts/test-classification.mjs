@@ -557,6 +557,9 @@ export const FILES={
  "event-history-import-schema.mjs": {
   "suite": "core"
  },
+ "event-history-import-manifest-candidate.mjs": {
+  "suite": "core"
+ },
  "event-history-import.mjs": {
   "suite": "core"
  },
@@ -589,6 +592,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v68.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v69.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {

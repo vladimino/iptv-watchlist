@@ -129,7 +129,7 @@ try{
   }
   // Markdown under migrations/ is documentation; any other file there (SQL, a staged script) still needs the suite.
   for(const docs of ['migrations/README.md','migrations/on-hold/README.md','docs/runbooks/x.md'])assert.ok(!EXECUTABLE_PATHS.test(docs),docs);
-  for(const executable of ['migrations/0059_event_record.sql','migrations/staged/event-history-import.sql','migrations/notes.txt'])assert.ok(EXECUTABLE_PATHS.test(executable),executable);
+  for(const executable of ['migrations/0059_event_record.sql','migrations/0070_event_history_import.sql','migrations/notes.txt'])assert.ok(EXECUTABLE_PATHS.test(executable),executable);
   write(cwd,'src/a.js','export const a=3;\n');
   git(cwd,'add','-A');git(cwd,'commit','-qm','code');
   assert.equal(coveringRecord('HEAD',options),null,'an untested source change is not covered');

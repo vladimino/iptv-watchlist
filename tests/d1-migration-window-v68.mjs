@@ -72,7 +72,7 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
  assert.throws(()=>Op.parseArgs(A(...good.slice(0,-2))),error=>error.reason==='usage','the flag-off proof expiry is required');
  assert.throws(()=>Op.parseArgs(A(...swap('--confirm','yes'))),error=>error.reason==='confirm');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v68')).params.window,'v68');
- assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v69')),error=>error.reason==='usage');
+ assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v70')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...swap('--window','v67'))),error=>error.reason==='usage','the flag-off proof belongs to v68 only');
  assert.throws(()=>Op.parseArgs(A(...swap('--target','other'))),error=>error.reason==='target_invalid');
 }
@@ -221,7 +221,7 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
 // the digests the GO names are printed verbatim in the runbook and cannot drift from the files
 {
  const runbook=fs.readFileSync('docs/runbooks/availability-source-refs-apply.md','utf8');
- for(const value of [Op.v68ManifestSha256(),Op.operatorSha256(),Op.v68ReferenceSha256(),Op.V68_MANIFEST[0].sha256,Op.V68_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
+ for(const value of [Op.v68ManifestSha256(),Op.v68ReferenceSha256(),Op.V68_MANIFEST[0].sha256,Op.V68_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value); // the operator digest is this window's apply-time pin only; later windows legitimately grow the shared operator file
  assert.ok(runbook.includes('https://trello.com/c/s1l6mDEw'),'runbook links AIR-850');
 }
 console.log('d1-migration-window-v68 ok');
