@@ -63,9 +63,10 @@ const workerSource=fs.readFileSync('src/worker.js','utf8');
 const bundled=new Set(bundledModules({}));
 semanticInventory(data,{bundled,worker:workerSource,dictionarySource});
 
-// A6. `createCanonicalRepository` (whole-row film_metadata replace) has no runtime caller in src: it runs from scripts/d1-backfill.mjs and scripts/offline-import.mjs only.
-const repositoryUsers=fs.readdirSync('src',{recursive:true}).filter(name=>name.endsWith('.js')&&name!=='canonical-repository.js').filter(name=>fs.readFileSync(path.join('src',name),'utf8').includes('createCanonicalRepository'));
-assert.deepEqual(repositoryUsers,[],'no src module calls createCanonicalRepository');
+// A6. The legacy repository is retired (AIR-875): the file is gone and no module under src/ or scripts/ constructs it.
+assert.equal(fs.existsSync('src/canonical-repository.js'),false,'the legacy repository file is gone');
+const repositoryUsers=[...fs.readdirSync('src',{recursive:true}).filter(name=>name.endsWith('.js')).map(name=>path.join('src',name)),...fs.readdirSync('scripts').filter(name=>name.endsWith('.mjs')).map(name=>path.join('scripts',name))].filter(file=>fs.readFileSync(file,'utf8').includes('createCanonicalRepository'));
+assert.deepEqual(repositoryUsers,[],'no src or scripts module calls createCanonicalRepository');
 
 // A7. The exact-proof settle is unreachable for the scoped production operations: the real `film_facts` readback of both producers answers a digest, never `evidence` (executed in B6 and below), and the
 // receipt module is the only place that builds evidence for `mark_applied`. This is asserted on behaviour, not on "nobody may ever add a witness".

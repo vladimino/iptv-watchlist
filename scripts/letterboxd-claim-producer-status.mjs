@@ -128,7 +128,7 @@ function parseArgs(argv){
 
 // The production binding with every write refused before a request (this tool only reads).
 async function openReadOnlyBinding(env,fetchImpl){
- const {createD1Adapter}=await import('./d1-backfill.mjs');
+ const {createD1Adapter}=await import('./d1-adapter.mjs');
  const {createPublishedBinding,productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
  const adapter=createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl});
  const described=await adapter.describe();
