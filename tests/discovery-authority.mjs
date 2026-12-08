@@ -10,6 +10,7 @@ import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import {canonicalJson} from '../src/domain/discovery-observation-index.js';
+import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -1079,12 +1080,12 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
 // AIR-849 (ADR 0248 decision 6, review P1.4): the actual owner route. The D1 identity-correct execute runs its fenced
 // batch and then, only behind AVAILABILITY_SOURCE_REFS + the numbered columns, the named correction pinned to the run/
 // generation read before that batch; with the setting off the same execute is byte-identical legacy (no correction field
-// beyond null, no show row touched). Fresh full-chain DB so the harness's schema-11 database above stays untouched.
+// beyond null, no show row touched). Fresh full-chain DB so the harness's schema-11 database above stays untouched. The published stamp is the candidate owed day, so admission holds at any Madrid hour.
 {
  const corrDb=migrated(fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=68).sort().map(name=>name.slice(0,-4)));
  const corrSql=text=>{const result=sqliteSync(['-bail',corrDb.file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
  corrSql(fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8'));
- corrSql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+RUN+"',generation=5,finalized_run_id='"+RUN+"',madrid_run_key='"+new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid'}).format(new Date())+"';UPDATE discovery_authority SET programme_run_id='"+RUN+"',published_programme_run_id='"+RUN+"';");
+ corrSql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+RUN+"',generation=5,finalized_run_id='"+RUN+"',madrid_run_key='"+candidateOwedDay(Date.now())+"';UPDATE discovery_authority SET programme_run_id='"+RUN+"',published_programme_run_id='"+RUN+"';");
  corrSql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:old99',1,'2026-12-06T10:00:00.000Z'),('film:new41',1,'2026-12-06T10:00:00.000Z');");
  corrSql("INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:old99',1,'2026-12-06T10:00:00.000Z'),('film','film:new41',1,'2026-12-06T10:00:00.000Z');");
  corrSql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:old99','tmdb','99',1,0),('film:new41','tmdb','41',1,0);");
