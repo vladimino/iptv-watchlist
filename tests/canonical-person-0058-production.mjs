@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/canonical-person-0058-production.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';

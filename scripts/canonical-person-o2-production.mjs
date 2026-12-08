@@ -39,7 +39,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter} from './d1-backfill.mjs';
+import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {claimsOfList,holderSql,nativeKeyOf,readPersonSchema,stableJson,validKey} from '../src/canonical-person-key.js';

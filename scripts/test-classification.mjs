@@ -177,14 +177,7 @@ export const FILES={
  "canonical-dictionary-producer.mjs": {
   "suite": "core"
  },
- "canonical-differential-helper.mjs": {
-  "suite": "core"
- },
- "canonical-differential-mutation.mjs": {
-  "suite": "non-functional",
-  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
- },
- "canonical-differential.mjs": {
+ "canonical-test-database.mjs": {
   "suite": "core"
  },
  "canonical-discovery-admission-producer-mutation.mjs": {
@@ -301,12 +294,6 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-owner-action-atomic.mjs": {
-  "suite": "core"
- },
- "import-fence-helper.mjs": {
-  "suite": "core"
- },
- "film-dimension-import-fence.mjs": {
   "suite": "core"
  },
  "letterboxd-claim-activation-rehearsal.mjs": {
@@ -666,6 +653,9 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-guards.mjs": {
+  "suite": "core"
+ },
  "personal-claim-planner.mjs": {
   "suite": "core"
  },
@@ -839,15 +829,6 @@ export const FILES={
  "canonical-receipts.mjs": {
   "suite": "core"
  },
- "canonical-repository-context.mjs": {
-  "suite": "core"
- },
- "canonical-repository-projected-link.mjs": {
-  "suite": "core"
- },
- "canonical-repository.mjs": {
-  "suite": "core"
- },
  "card-ux.mjs": {
   "suite": "core"
  },
@@ -924,13 +905,10 @@ export const FILES={
  "cron-schedule-simulation.mjs": {
   "suite": "core"
  },
- "d1-backfill.mjs": {
+ "d1-adapter.mjs": {
   "suite": "core"
  },
  "d1-enrichment.mjs": {
-  "suite": "core"
- },
- "d1-projection-seed.mjs": {
   "suite": "core"
  },
  "d1-schema.mjs": {
@@ -960,9 +938,6 @@ export const FILES={
  "discovery-admission-packed.mjs": {
   "suite": "core",
   "note": "8,312-film write stays in core. newTrips*350<60000 is a cap on round trips at a fixed 350ms model, not the runner clock. localMs is only logged."
- },
- "discovery-archive-import.mjs": {
-  "suite": "core"
  },
  "admin-identity-owner-action.mjs": {
   "suite": "core"
@@ -1185,6 +1160,9 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-d1.mjs": {
+  "suite": "core"
+ },
+ "watchlist-listing-evidence.mjs": {
   "suite": "core"
  },
  "watchlist-discovery-ack.mjs": {
@@ -1448,11 +1426,21 @@ export const FILES={
  "film-admission-unified.mjs": {
   "suite": "core"
  },
+ "watchlist-admission-unified.mjs": {
+  "suite": "core"
+ },
  "film-availability.mjs": {
+  "suite": "core"
+ },
+ "film-search-backfill.mjs": {
   "suite": "core"
  },
  "film-search.mjs": {
   "suite": "core"
+ },
+ "film-search-measure.mjs": {
+  "suite": "core",
+  "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
  },
  "film-search-reader.mjs": {
   "suite": "core"
@@ -1640,9 +1628,6 @@ export const FILES={
  "fingerprint-source-derivation.mjs": {
   "suite": "core"
  },
- "fingerprint-version-import.mjs": {
-  "suite": "core"
- },
  "footer-canonical-producer.mjs": {
   "suite": "core"
  },
@@ -1812,6 +1797,9 @@ export const FILES={
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "letterboxd-diary-identity.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-diary-admission.mjs": {
   "suite": "core"
  },
  "prediction-skipped-event.mjs": {
@@ -1989,9 +1977,6 @@ export const FILES={
   "note": "Historical integration fixture, intentionally absent from the public suite."
  },
  "nonfilm-screening.mjs": {
-  "suite": "core"
- },
- "offline-importer.mjs": {
   "suite": "core"
  },
  "orphaned-continuation.mjs": {
@@ -2332,9 +2317,6 @@ export const FILES={
  "rating-history.mjs": {
   "suite": "core"
  },
- "rating-identity.mjs": {
-  "suite": "core"
- },
  "ratings-api.mjs": {
   "suite": "core"
  },
@@ -2520,9 +2502,6 @@ export const FILES={
  "suite-gate.mjs": {
   "suite": "support",
   "note": "Helper that skips nonFunctional callbacks unless IPTV_TEST_SUITE=non-functional. Executing this file runs no check."
- },
- "superseded-redirect.mjs": {
-  "suite": "core"
  },
  "synopsis.mjs": {
   "suite": "fixture",

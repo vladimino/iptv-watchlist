@@ -244,7 +244,7 @@ for(const [name,args] of [
  assert.equal(environment.BUCKET.objects.size,0,name+' refused before any storage access');
 }
 assert.ok(!(await tool(env(),'prediction_batch_start',{trigger:'scheduled',dryRun:true})).body.result.content[0].text.includes('"taskId" is required'),'a scheduled dry run needs no label');
-for(const name of ['epg_sync_start','epg_sync_step','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','letterboxd_claim_backfill','film_localization_repair']){
+for(const name of ['epg_sync_start','epg_sync_step','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','letterboxd_claim_backfill','film_localization_repair','film_search_backfill']){
  assert.equal(tools.find(item=>item.name===name).annotations.readOnlyHint,false,name);
 }
 // AIR-537: the owner-only Film/Person prepared-to-open operator is retired; neither the listing nor the instructions may name it.

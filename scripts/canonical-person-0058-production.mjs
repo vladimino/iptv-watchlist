@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,migrationStatements,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {PERSON_OBJECTS} from '../src/canonical-person-store.js';
 // The strict read transport of the identity writer operator: every read must be exactly ONE successful statement result carrying the rows array (a malformed HTTP 200 is an error, never an empty table) and a

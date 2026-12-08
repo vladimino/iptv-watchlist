@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
-import {copyOf,envOf,fresh,opened,root,sqlite} from './canonical-differential-helper.mjs';
+import {copyOf,envOf,fresh,opened,root,sqlite} from './canonical-test-database.mjs';
 import {P6_DIFFERENTIAL_EXCEPTIONS} from '../src/canonical-film-writers.js';
 import {EXTRA_EXCEPTIONS,DIFFERENTIAL_COVERAGE} from '../src/canonical-differential-registry.js';
 import {OPERATION_KINDS,operationRegistry,recordBaseline} from '../src/canonical-receipts.js';

@@ -326,5 +326,5 @@ function unframe(result,wellFormed=true){
  return result;
 }
 
-// `runner` for scripts/offline-import.mjs `openSqlite(file, {runner})`: the same persistent process, with the shape of the spawnSync call it replaces.
+// `runner` for scripts/sqlite-adapter.mjs `openSqlite(file, {runner})`: the same persistent process, with the shape of the spawnSync call it replaces.
 export const sqliteRunner=(args,input)=>sqliteSync(args,{input});

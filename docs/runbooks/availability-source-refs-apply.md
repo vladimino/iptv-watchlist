@@ -1,7 +1,6 @@
 # Availability typed source references: schema apply plan (E2, AIR-850)
 
-**Status:** provisional exact operator package prepared ([AIR-850](https://trello.com/c/s1l6mDEw));
-**not yet admitted, merged or applied.** Owner conditional L3 GO for this exact package:
+**Status:** **applied on 8 Dec 2026** ([AIR-850](https://trello.com/c/s1l6mDEw); [evidence](../evidence/d1-migration/air-850-0069-apply-2026-12-08.md)); this page is the plan the operation followed, kept as the reference of the window. Owner conditional L3 GO for this exact package:
 [2026-12-07](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7491334577),
 reconfirmed 2026-12-08 with the Discovery completion condition observed satisfied:
 [reconfirmation](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7511203587).
@@ -14,7 +13,7 @@ into it and no longer exists. This page is the exact package the schema delivery
 delivery nothing in it applies, activates a writer, changes a flag or a Task, or forces a
 producer run. The executor applies once after verified delivery, with a fresh preflight. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
 after this apply, and AIR-849/E1c continues independently. The schema contract is
-[d1-schema.md](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-provisional-inert-not-applied).
+[d1-schema.md](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-applied-2026-12-08-inert).
 
 ## The numbered file, derived mechanically
 
@@ -183,7 +182,8 @@ produced by the numbering step and change with any later edit:
 | Staged file SHA-256 / Git blob (preparation) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
 | Numbered file SHA-256 / Git blob | `15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0` / `537b9559dbfbd0c8e9491b78c60151e3c931b69d` |
 | `--manifest-sha256` (file pin and v68 reference) | `f5fe3b2afffe1191c4e6a18570e96a75dacd236ea98a010cb398c1e1cf2486d9` |
-| `--operator-sha256` (operator file) | `a3ab34a7908cb267453e1b719e575c6cb15064ce3b9fc17764a76a71ba56c24d` |
+| `--operator-sha256` (operator file) | `7ebaf921266fd63116001a2b3330de35bfe1b4b8afeebb74ebfefe5a98e7a033` |
+| Operator digest at the executed apply (2026-12-08, historical) | `a3ab34a7908cb267453e1b719e575c6cb15064ce3b9fc17764a76a71ba56c24d` |
 | v68 reference file SHA-256 | `4d63325dc9072a205e99b109c8454407d34f49ed79967a870d6cf0ac846ad3fd` |
 | Staged E1a bytes carried (provenance) | `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00` / `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9` |
 

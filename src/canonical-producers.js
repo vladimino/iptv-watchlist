@@ -11,8 +11,9 @@
 // - dispatch executes a plan only when the route is canonical; an unknown batch outcome is reported, never blindly retried, and is settled
 //   by readback (the entity revision) and a replay with the same request id.
 // - shadowCompare / handoffReadiness are read-only and bounded. AIR-374 P6 (ADR 0117): handoffReadiness is COMPUTED. A former GAP counts as cleared only when its
-//   fenced writer is registered in CALLS and RECONCILE here and the differential registry (src/canonical-differential-registry.js, verified against the harness
-//   run by tests/canonical-differential.mjs) marks it covered; every other condition of a `prepared` to `open` handoff is a named blocker. It is information for the
+//   fenced writer is registered in CALLS and RECONCILE here and the differential registry (src/canonical-differential-registry.js) marks it covered; that coverage is the
+//   historical proof of docs/evidence/d1-migration/air-374-p6-differential-harness-offline-2026-11-11.md (the harness that produced it was retired with the legacy
+//   repository; the registry is its record, not a current run result); every other condition of a `prepared` to `open` handoff is a named blocker. It is information for the
 //   owner's decision, never a permission, and nothing in the Worker calls it.
 import {PROJECTOR_MARKER_CONDITION,assertWritable,database,failed,many,one,readAuthority,readMarker} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';

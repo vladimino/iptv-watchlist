@@ -39,7 +39,7 @@ const migration=fs.readFileSync('migrations/0056_identity_evidence_commit_witnes
 // ===== 2. film_external_id: every insert site, and which can carry the bridge-claim shape =====
 {
  const sites=sitesOf(/INTO film_external_id/g);
- assert.deepEqual(sites,{'src/canonical-mutations.js':2,'src/canonical-repository.js':1,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
+ assert.deepEqual(sites,{'src/canonical-mutations.js':2,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
  // The bridge-claim shape (provenance source ratings_alias_bridge with adr 0184) is constructed in ONE module.
  const constructors=Object.entries(Object.fromEntries(text)).filter(([,body])=>/LETTERBOXD_CLAIM_SOURCE|source:\s*'ratings_alias_bridge'/.test(body)&&/adr:\s*'0184'/.test(body)).map(([file])=>file);
  assert.deepEqual(constructors,['src/canonical-letterboxd-claim.js'],'one constructor of the fenced provenance');

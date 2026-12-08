@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/upstream-cooldown-mode-production.mjs';
 import * as Report from '../scripts/upstream-cooldown-evidence-report.mjs';
 import {createCoordinator} from '../src/upstream-cooldown.js';
@@ -205,7 +205,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
 // ===== 6c. the production reads are strict (review P1-C): a malformed answer stops the status and the set BEFORE any write =====
 {
   const {PRODUCTION_ACCOUNT_ID, PRODUCTION_DATABASE_ID} = await import('../scripts/published-epg-production.mjs');
-  const {createD1Adapter} = await import('../scripts/d1-backfill.mjs');
+  const {createD1Adapter} = await import('../scripts/d1-adapter.mjs');
   const {sqliteSync} = await import('./sqlite-session.mjs');
   const adapterTarget = {accountId: 'a'.repeat(32), apiToken: 't', endpoint: 'https://example.test/client/v4', maxBatchStatements: 2000, maxBatchBytes: 8388608};
   const answer = body => async () => ({ok: true, status: 200, json: async () => body});
