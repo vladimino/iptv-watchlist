@@ -585,6 +585,9 @@ export const FILES={
  "d1-migration-window-v67.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v68.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
@@ -648,6 +651,12 @@ export const FILES={
   "suite": "core"
  },
  "personal-reassignment.mjs": {
+  "suite": "core"
+ },
+ "personal-claim-planner.mjs": {
+  "suite": "core"
+ },
+ "personal-aggregate.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-settings.mjs": {

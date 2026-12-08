@@ -76,7 +76,7 @@ The GO is recorded **before the numbered `0068` merges** and names the reviewed 
 
 Any later edit of the operator, the reference or the migration changes these values and needs a new review and a new GO. After the merge, `--status` is run again and its printed digests, `filesPinned` and bytes must equal the values above before the apply; a difference is a stop. The GO also names the `--quiet-until` instant and the owner's attestation behind it, which must cover the whole apply **and its readback** (the 60 s preflight, the batch and the readback), and the Worker version serving at the time. It states that no enable, fence, flag, Task or Access change is included; the operator makes no Task change. ENABLE and the S2 writer integration remain separate cards.
 
-**Current operator digest (not the historical GO pin).** The operator file's SHA-256 today is `dda37a259ad31007eea59d30b2c048b748ed9ce251bdd6a48390040eadeea7ee`: its bytes changed after the applied window only by the AIR-875 import-path extraction (`./d1-backfill.mjs` to `./d1-adapter.mjs`). The GO pin in the table above remains the executed historical value for the already-applied window; the current digest is a current-value check in `tests/d1-migration-window-v67.mjs`, not an authorization.
+The operator pin in the table above is the historical GO value for this already-applied window (equal to the apply evidence); it is deliberately not identified with the operator file's current digest, which legitimately changes as later windows extend the shared operator.
 
 ## Acceptance after the readback
 
