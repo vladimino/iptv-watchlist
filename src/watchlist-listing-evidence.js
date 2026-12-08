@@ -58,10 +58,16 @@ async function readPointer(db){
 }
 const isStamp=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
 // A retained snapshot time outside the evidence shape is recorded as unknown (key and provenance kept), never truncated or invented.
-const WITNESS_AT="CASE WHEN length(s.observed_at) BETWEEN 1 AND 200 THEN s.observed_at ELSE NULL END";
-const INSERT_MEMBERS="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',"+WITNESS_AT+",s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id WHERE s.version<=? ORDER BY s.version, m.lid ON CONFLICT(source_key) DO NOTHING";
-const INSERT_CHANGES="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||c.lid,'retained_member',"+WITNESS_AT+",s.snapshot_id FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE s.version<=? ORDER BY s.version, c.lid ON CONFLICT(source_key) DO NOTHING";
-const INSERT_POINTER="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',"+WITNESS_AT+",s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id JOIN watchlist_current cur ON cur.id=1 WHERE cur.version=? AND cur.snapshot_id=m.snapshot_id ON CONFLICT(source_key) DO NOTHING";
+// Timed-first across retained witnesses is structural: every class has a timed statement (usable snapshot time) and an untimed one
+// (out-of-shape snapshot time recorded as NULL), and seed/catch-up run ALL timed statements (in class order) before any untimed
+// one, so an untimed retained witness can never shadow a timed retained witness of another class or a later snapshot.
+const TIMED_AT='length(s.observed_at) BETWEEN 1 AND 200';
+const INSERT_MEMBERS_T="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',s.observed_at,s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id WHERE s.version<=? AND "+TIMED_AT+" ORDER BY s.version, m.lid ON CONFLICT(source_key) DO NOTHING";
+const INSERT_MEMBERS_U="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',NULL,s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id WHERE s.version<=? AND NOT ("+TIMED_AT+") ORDER BY s.version, m.lid ON CONFLICT(source_key) DO NOTHING";
+const INSERT_CHANGES_T="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||c.lid,'retained_member',s.observed_at,s.snapshot_id FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE s.version<=? AND "+TIMED_AT+" ORDER BY s.version, c.lid ON CONFLICT(source_key) DO NOTHING";
+const INSERT_CHANGES_U="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||c.lid,'retained_member',NULL,s.snapshot_id FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE s.version<=? AND NOT ("+TIMED_AT+") ORDER BY s.version, c.lid ON CONFLICT(source_key) DO NOTHING";
+const INSERT_POINTER_T="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',s.observed_at,s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id JOIN watchlist_current cur ON cur.id=1 WHERE cur.version=? AND cur.snapshot_id=m.snapshot_id AND "+TIMED_AT+" ON CONFLICT(source_key) DO NOTHING";
+const INSERT_POINTER_U="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||m.lid,'retained_member',NULL,s.snapshot_id FROM watchlist_member m JOIN watchlist_snapshot s ON s.snapshot_id=m.snapshot_id JOIN watchlist_current cur ON cur.id=1 WHERE cur.version=? AND cur.snapshot_id=m.snapshot_id AND NOT ("+TIMED_AT+") ON CONFLICT(source_key) DO NOTHING";
 const INSERT_LEDGER="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||p.lid,'ledger',NULL,'watchlist_admission_pending' FROM watchlist_admission_pending p WHERE p.first_seen_version<=? ON CONFLICT(source_key) DO NOTHING";
 const INSERT_LEDGER_CATCHUP="INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT 'letterboxd:'||p.lid,'ledger',NULL,'watchlist_admission_pending' FROM watchlist_admission_pending p WHERE p.first_seen_version>? AND p.first_seen_version<=? ON CONFLICT(source_key) DO NOTHING";
 const CHANGED=['SELECT changes() AS changed',[]];
@@ -244,15 +250,15 @@ export async function seedListingEvidence(source,{legacyFacts,expectedPointerVer
  const untimedAll=inventory.chosen.filter(row=>row.witnessedAt===null);
  const phase1=await legacyBatches(db,cap,timed);
  if(!phase1.ok)return {ok:false,reason:phase1.reason,legacyDigest:inventory.digest,seededLegacy:phase1.seeded};
- const d1Batch=await batchResults(db,[
+ const d1Timed=await batchResults(db,[
   capGuard(cap),
   [guardOf(pointerGuardSql),[expectedPointerVersion]],
-  [INSERT_MEMBERS,[expectedPointerVersion]],CHANGED,
-  [INSERT_CHANGES,[expectedPointerVersion]],CHANGED,
-  [INSERT_POINTER,[expectedPointerVersion]],CHANGED,
+  [INSERT_MEMBERS_T,[expectedPointerVersion]],CHANGED,
+  [INSERT_CHANGES_T,[expectedPointerVersion]],CHANGED,
+  [INSERT_POINTER_T,[expectedPointerVersion]],CHANGED,
  ]);
- if(d1Batch.outcome!=='ok')return {ok:false,reason:d1Batch.outcome,legacyDigest:inventory.digest};
- const [seededMembers,seededChanges,seededPointer]=d1Batch.changed;
+ if(d1Timed.outcome!=='ok')return {ok:false,reason:d1Timed.outcome,legacyDigest:inventory.digest};
+ const [timedMembers,timedChanges,timedPointer]=d1Timed.changed;
  let untimedFresh=[];
  try{
   const presentNow=untimedAll.length?await existingKeys(db,untimedAll.map(row=>row.key)):new Set();
@@ -260,6 +266,15 @@ export async function seedListingEvidence(source,{legacyFacts,expectedPointerVer
  }catch{return {ok:false,reason:'unavailable',legacyDigest:inventory.digest};}
  const phase3=await legacyBatches(db,cap,untimedFresh);
  if(!phase3.ok)return {ok:false,reason:phase3.reason,legacyDigest:inventory.digest,seededLegacy:phase1.seeded+phase3.seeded};
+ const d1Untimed=await batchResults(db,[
+  capGuard(cap),
+  [guardOf(pointerGuardSql),[expectedPointerVersion]],
+  [INSERT_MEMBERS_U,[expectedPointerVersion]],CHANGED,
+  [INSERT_CHANGES_U,[expectedPointerVersion]],CHANGED,
+  [INSERT_POINTER_U,[expectedPointerVersion]],CHANGED,
+ ]);
+ if(d1Untimed.outcome!=='ok')return {ok:false,reason:d1Untimed.outcome,legacyDigest:inventory.digest};
+ const [untimedMembers,untimedChanges,untimedPointer]=d1Untimed.changed;
  const ledgerBatch=await batchResults(db,[
   capGuard(cap),
   [guardOf(pointerGuardSql),[expectedPointerVersion]],
@@ -267,12 +282,14 @@ export async function seedListingEvidence(source,{legacyFacts,expectedPointerVer
  ]);
  if(ledgerBatch.outcome!=='ok')return {ok:false,reason:ledgerBatch.outcome,legacyDigest:inventory.digest};
  const seededLegacy=phase1.seeded+phase3.seeded;
- const classes={retainedMembers:{seeded:seededMembers??0},retainedChanges:{seeded:seededChanges??0},pointerMembers:{seeded:seededPointer??0},ledger:{seeded:ledgerBatch.changed[0]??0}};
+ const legacySeededKeys=new Set([...timed.map(row=>row.key),...untimedFresh.map(row=>row.key)]);
+ const coveredByOtherWitness=chosenKeys.filter(key=>!presentBefore.has(key)&&!legacySeededKeys.has(key)).length;
+ const classes={retainedMembers:{seeded:(timedMembers??0)+(untimedMembers??0)},retainedChanges:{seeded:(timedChanges??0)+(untimedChanges??0)},pointerMembers:{seeded:(timedPointer??0)+(untimedPointer??0)},ledger:{seeded:ledgerBatch.changed[0]??0}};
  const seededTotal=seededLegacy+classes.retainedMembers.seeded+classes.retainedChanges.seeded+classes.pointerMembers.seeded+classes.ledger.seeded;
  const parity=await listingParity(db,{legacyFacts});
  return {
   ok:true,legacyDigest:inventory.digest,
-  legacy:{input:legacyFacts.length,seeded:seededLegacy,alreadyPresent:chosenKeys.filter(key=>presentBefore.has(key)).length,duplicateWithinInput:inventory.duplicateWithinInput,degradedTime:inventory.degradedKeys,excluded:inventory.excluded},
+  legacy:{input:legacyFacts.length,seeded:seededLegacy,alreadyPresent:chosenKeys.filter(key=>presentBefore.has(key)).length,duplicateWithinInput:inventory.duplicateWithinInput,coveredByOtherWitness,degradedTime:inventory.degradedKeys,excluded:inventory.excluded},
   classes,
   accounting:{inputDistinct:inputUnion.size,seeded:seededTotal,alreadyPresent:presentBefore.size,excluded:inventory.excluded.length,unknownPrehistory:'unobservable_not_counted_as_input'},
   parity,
@@ -301,15 +318,18 @@ export async function catchUpListingEvidence(source,{expectedCapturedThrough,exp
  const result=await batchResults(db,[
   [guardOf('(SELECT COUNT(*) FROM watchlist_listing_capability WHERE id=1 AND mode=\'capture\' AND generation=? AND captured_through=?)=1'),[expectedGeneration,expectedCapturedThrough]],
   [guardOf(pointerGuardSql),[expectedPointerVersion]],
-  [INSERT_MEMBERS,[expectedPointerVersion]],CHANGED,
-  [INSERT_CHANGES,[expectedPointerVersion]],CHANGED,
-  [INSERT_POINTER,[expectedPointerVersion]],CHANGED,
+  [INSERT_MEMBERS_T,[expectedPointerVersion]],CHANGED,
+  [INSERT_CHANGES_T,[expectedPointerVersion]],CHANGED,
+  [INSERT_POINTER_T,[expectedPointerVersion]],CHANGED,
+  [INSERT_MEMBERS_U,[expectedPointerVersion]],CHANGED,
+  [INSERT_CHANGES_U,[expectedPointerVersion]],CHANGED,
+  [INSERT_POINTER_U,[expectedPointerVersion]],CHANGED,
   [INSERT_LEDGER_CATCHUP,[expectedCapturedThrough,expectedPointerVersion]],CHANGED,
   ['UPDATE watchlist_listing_capability SET captured_through=?, updated_at=? WHERE id=1 AND mode=\'capture\' AND generation=? AND captured_through=?',[expectedPointerVersion,iso(now),expectedGeneration,expectedCapturedThrough]],
  ]);
  if(result.outcome!=='ok')return {ok:false,reason:result.outcome};
- const [seededMembers,seededChanges,seededPointer,seededLedger]=result.changed;
- return {ok:true,capturedThrough:expectedPointerVersion,legacyDigest:inventory.digest,classes:{retainedMembers:{seeded:seededMembers??0},retainedChanges:{seeded:seededChanges??0},pointerMembers:{seeded:seededPointer??0},ledger:{seeded:seededLedger??0}},parity:await listingParity(db,{legacyFacts})};
+ const [timedMembers,timedChanges,timedPointer,untimedMembers,untimedChanges,untimedPointer,seededLedger]=result.changed;
+ return {ok:true,capturedThrough:expectedPointerVersion,legacyDigest:inventory.digest,classes:{retainedMembers:{seeded:(timedMembers??0)+(untimedMembers??0)},retainedChanges:{seeded:(timedChanges??0)+(untimedChanges??0)},pointerMembers:{seeded:(timedPointer??0)+(untimedPointer??0)},ledger:{seeded:seededLedger??0}},parity:await listingParity(db,{legacyFacts})};
 }
 
 // ---- seal --------------------------------------------------------------------
