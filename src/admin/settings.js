@@ -20,7 +20,7 @@ const catalogAbsentTable=error=>/no such table/i.test(String(error?.cause?.messa
 // Every read is bounded and honest about its coverage: the history reads at most PROVENANCE_HISTORY_CAP rows (`capped` says so), the outcome sum reads at most PROVENANCE_RUNS_CAP finished entries (`coverage` says how many were summed, how many
 // carried counts and whether older ones were left out), and a failed read is `unavailable`, never zero. Read-only counts; schema absent -> {configured:false}. No Film id, value or field text.
 const PROVENANCE_HISTORY_CAP=100000,PROVENANCE_RUNS_CAP=500;
-async function catalogProvenanceTotals(first,all){
+async function catalogProvenanceTotals(first,all,db){
  let control;
  try{control=await first('SELECT mode,revision FROM film_metadata_provenance_control WHERE id=1');}
  catch(error){if(catalogAbsentTable(error))return {configured:false,reason:'schema_missing'};throw error;}
@@ -49,7 +49,46 @@ async function catalogProvenanceTotals(first,all){
   }
   outcomes={...totals,coverage:{finishedRunsSummed:summed,runsWithCounts:withCounts,olderRunsNotSummed:rows.length>PROVENANCE_RUNS_CAP,window:PROVENANCE_RUNS_CAP}};
  }catch{/* reported as unavailable */}
- return {configured:true,mode:control.mode,revision:Number(control.revision),history,languageUpgradesWaiting:waiting,outcomes};
+ // ADR 0244 node D3 (AIR-727): the receipt-derived lifetime beside the tick attempts above. Measurement is separate from attribution and from
+ // attempts (decision 21): buckets are measured (attributed/unattributed), settled, unmeasured (mode off) and unknown (measure_state NULL: old
+ // code or a gate-off interval) — unknown is beside the totals, never inside them, and never read as zero. One bounded aggregate by origin over
+ // the partial attribution index; schema absent is honest `available:false`, a failed read stays unavailable.
+ let receipts={unavailable:true};
+ try{
+  if(typeof CanonicalReceiptMeasure!=='undefined'&&db){
+   const lifetime=await CanonicalReceiptMeasure.receiptLifetime(db);
+   if(lifetime.available){
+    const report={available:true,gate:await CanonicalReceiptMeasure.measureGateState(db),origins:lifetime.origins};
+    // Bounded stored-freeze windows (ADR 0244 decision 20): the newest three EPG lineages by outcome time (stored cumulative
+    // freezes + live residual, no recomputation by caller clock) and the newest closed C1 episode (stored seal freeze vs live
+    // interval sum). Each is independently best-effort: a failed section reads null/unknown, never a guessed total.
+    try{
+     const latest=await all('SELECT programme_run_id,input_generation,at,id FROM canonical_producer_outcome ORDER BY rowid DESC LIMIT 24',[]);
+     const seen=new Set(),epg=[];
+     for(const row of latest){
+      const key=row.programme_run_id+':'+row.input_generation;
+      if(seen.has(key))continue;seen.add(key);
+      const rep=await CanonicalReceiptMeasure.epgLineageReport(db,{programmeRunId:row.programme_run_id,inputGeneration:Number(row.input_generation)});
+      if(rep.available)epg.push({lineage:rep.lineage,payloadPresent:rep.payloadPresent,frozen:rep.frozen,live:rep.live,residual:rep.residual,lastOutcome:rep.outcomes.at(-1)??null});
+      if(epg.length>=3)break;
+     }
+     report.epg=epg;
+    }catch{report.epg=null;}
+    try{
+     if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&await CatalogEnrichmentEpisodeD1.episodeSchema(db)==='active'){
+      const episode=await first('SELECT lower_gen,closed_through,provenance_json,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL ORDER BY closed_through DESC LIMIT 1');
+      if(episode){
+       let frozen=null;try{frozen=episode.provenance_json?JSON.parse(episode.provenance_json):null;}catch{frozen=null;}
+       const live=await CanonicalReceiptMeasure.episodeProvenance(db,{lower:Number(episode.lower_gen),upper:Number(episode.closed_through)});
+       report.c1Episode={lowerGen:Number(episode.lower_gen),closedThrough:Number(episode.closed_through),closedAt:episode.closed_at,frozen,live:live.available?live:null,residual:frozen&&frozen.counts&&live.available?CanonicalReceiptMeasure.provenanceMinus(live,frozen):null};
+      }else report.c1Episode=null;
+     }else report.c1Episode=null;
+    }catch{report.c1Episode=null;}
+    receipts=report;
+   }else receipts={available:false,reason:lifetime.reason||'unavailable'};
+  }
+ }catch{/* reported as unavailable */}
+ return {configured:true,mode:control.mode,revision:Number(control.revision),history,languageUpgradesWaiting:waiting,outcomes,receipts};
 }
 async function catalogEnrichmentEffective(env){
  const db=env.DB;
@@ -76,7 +115,7 @@ async function catalogEnrichmentEffective(env){
    lists:film?{fallbackFill:film.fallbackFill||[],unconfirmedAgreement:film.unconfirmedAgreement||[],writtenUnderSupersededAnchor:film.writtenUnderSupersededAnchor||[],supersededKept:film.supersededKept||[],disagreement:film.disagreement||null}:null,retry:{action:'retry',filmId:row.film_id,part:row.part==='film'?undefined:row.part,source:row.source==='*'?undefined:row.source}};
  });
  out.attentionTruncated=attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
- out.provenance=await catalogProvenanceTotals(first,all);
+ out.provenance=await catalogProvenanceTotals(first,all,db);
  return out;
 }
 

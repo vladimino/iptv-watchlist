@@ -283,7 +283,7 @@ export async function completeChain(env,{fence:f,revision,at}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const pubMode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
- await commit(env,gate,[fence(gate),...fenceStatements(f),...completeChainStatements(f,at,revision),...passedOutcomeStatements(f,at,pubMode)]);
+ await commit(env,gate,[fence(gate),...fenceStatements(f),...completeChainStatements(f,at,revision),...passedOutcomeStatements(f,at,pubMode,f.outcomeProvenance===true)]);
  const chain=await readChain(env,f.programmeRunId);
  if(Number.isInteger(Number(chain?.revision)))f.revision=Number(chain.revision);
  return {state:'complete',chain};
@@ -297,15 +297,15 @@ export function completeChainStatements(fence,at,revision){
 
 // ADR 0208 (AIR-594): the outcome row of a terminal chain transition, appended LAST to the transition's own batch and asserted (`changes()=1`), only when the
 // Workflow's schema probe proved the outcome table active (`fence.outcomes === true`). The probe of an absent schema leaves the flag false: no row, today's batch.
-export function passedOutcomeStatements(fence,at,pubMode=null){
+export function passedOutcomeStatements(fence,at,pubMode=null,provenance=false){
  if(fence?.outcomes!==true)return [];
  const id=outcomeId(fence.programmeRunId,'passed',fence.inputGeneration);
- return [outcomeInsert({id,outcome:'passed',at,programmeRunId:fence.programmeRunId,epoch:fence.epoch,state:'complete',pubMode}),changesOne()];
+ return [outcomeInsert({id,outcome:'passed',at,programmeRunId:fence.programmeRunId,epoch:fence.epoch,state:'complete',pubMode,provenanceLineage:provenance?{programmeRunId:fence.programmeRunId,inputGeneration:fence.inputGeneration}:null}),changesOne()];
 }
-export function stoppedOutcomeStatements(fence,at,recovery,pubMode=null){
+export function stoppedOutcomeStatements(fence,at,recovery,pubMode=null,provenance=false){
  if(fence?.outcomes!==true)return [];
  const id=outcomeId(fence.programmeRunId,'stopped',fence.epoch);
- return [outcomeInsert({id,outcome:'stopped',at,recovery,programmeRunId:fence.programmeRunId,epoch:fence.epoch,state:'stopped',pubMode}),changesOne()];
+ return [outcomeInsert({id,outcome:'stopped',at,recovery,programmeRunId:fence.programmeRunId,epoch:fence.epoch,state:'stopped',pubMode,provenanceLineage:provenance?{programmeRunId:fence.programmeRunId,inputGeneration:fence.inputGeneration}:null}),changesOne()];
 }
 
 export function leaseRenewStatements(fence,at,nowMs,revision){
@@ -359,7 +359,7 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
  await commit(env,gate,[fence(gate),...fenceStatements(f,{ownerOnly:true}),
   ["UPDATE canonical_producer_chain SET owner_state='stopped',stopped_by=?,recovery_class=?,"+(newSchema?'':'streak_started_at=COALESCE(streak_started_at,?),')+"next_attempt_at=?,revision=revision+1,updated_at=? WHERE programme_run_id=? AND owner_epoch=? AND claim_nonce=? AND owner_state='active' AND input_generation=? AND revision=?",
    [stoppedBy,klass,...(newSchema?[]:[at]),next,at,f.programmeRunId,f.epoch,f.nonce,f.inputGeneration,revision]],changesOne(),
-  ...stoppedOutcomeStatements(f,at,stopRecovery({recoveryClass:klass,stoppedBy,attempts:stored?.recovery_attempts||0,streakStartedAt:stored?.streak_started_at||null,at,epoch:f.epoch,caps,ledger,identityRestarts}),typeof admittedPubMode==='function'?await admittedPubMode(env):null)]);
+  ...stoppedOutcomeStatements(f,at,stopRecovery({recoveryClass:klass,stoppedBy,attempts:stored?.recovery_attempts||0,streakStartedAt:stored?.streak_started_at||null,at,epoch:f.epoch,caps,ledger,identityRestarts}),typeof admittedPubMode==='function'?await admittedPubMode(env):null,f.outcomeProvenance===true)]);
  return {state:'stopped',chain:await readChain(env,f.programmeRunId)};
 }
 
@@ -369,7 +369,7 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
 // A complete or stopped chain adds no row. The owner path (`producer_chain_operator`) never passes it.
 // `clearStop` is set ONLY by the operator supersede of a stopped chain: the stored CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses a `superseded` row that still names its stop, so the operator clears `stopped_by`
 // with the state, and only when the immutable `stopped` outcome row of the same (P, epoch) and cause is proven in the same batch (a historical stop without it is refused, never silently erased). The hourly reconcile does not pass it and stays exactly as before (its pinned pre-existing behaviour for a stopped chain of an older run).
-export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clearStop=false}={}){
+export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clearStop=false,provenance=false}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const inFlight=outcome===true&&IN_FLIGHT_STATES.includes(chain.owner_state);
@@ -380,7 +380,7 @@ export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clear
  await commit(env,gate,[fence(gate),...guards,...evidenceGuard,
   ["UPDATE canonical_producer_chain SET owner_state='superseded',"+(clearStop===true?'stopped_by=NULL,':'')+"revision=revision+1,updated_at=? WHERE programme_run_id=? AND revision=? AND owner_state NOT IN ('superseded')",[at,chain.programme_run_id,chain.revision]],changesOne(),
   ...(inFlight?[outcomeInsert({id:outcomeId(chain.programme_run_id,'superseded',Number(chain.owner_epoch)),outcome:'superseded',at,recovery:'none',priorState:chain.owner_state,
-   programmeRunId:chain.programme_run_id,epoch:Number(chain.owner_epoch),state:'superseded',revision:Number(chain.revision)+1,pubMode}),changesOne()]:[])]);
+   programmeRunId:chain.programme_run_id,epoch:Number(chain.owner_epoch),state:'superseded',revision:Number(chain.revision)+1,pubMode,provenanceLineage:provenance?{programmeRunId:chain.programme_run_id,inputGeneration:Number(chain.input_generation)}:null}),changesOne()]:[])]);
  return {state:'superseded',chain:await readChain(env,chain.programme_run_id)};
 }
 
@@ -388,7 +388,7 @@ export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clear
 // stopped chain. One batch: the marker fence, then the insert guarded by the chain's CURRENT epoch, state `stopped` and revision, and by the `stopped` row of the same
 // (P, epoch) saying `eligible`; then `changes()=1`. The caller reads both rows first: an existing `held` row (a repeated tick) or a stop row that is absent (an outcome
 // of before activation) or not eligible means no write. Returns {state:'recorded'|'exists'|'not_eligible'|'skipped'}.
-export async function recordHeldOutcome(env,{chain,at}={}){
+export async function recordHeldOutcome(env,{chain,at,provenance=false}={}){
  if(!chain||chain.owner_state!=='stopped')return {state:'not_eligible'};
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
@@ -398,7 +398,7 @@ export async function recordHeldOutcome(env,{chain,at}={}){
  if(rows.some(row=>row.id===heldId))return {state:'exists'};
  if(!rows.some(row=>row.id===stopId&&row.recovery==='eligible'))return {state:'not_eligible'};
  const pubMode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
- await commit(env,gate,[fence(gate),outcomeInsert({id:heldId,outcome:'held',at,recovery:'owner',programmeRunId:P,epoch,state:'stopped',revision:Number(chain.revision),pubMode,
+ await commit(env,gate,[fence(gate),outcomeInsert({id:heldId,outcome:'held',at,recovery:'owner',programmeRunId:P,epoch,state:'stopped',revision:Number(chain.revision),pubMode,provenanceLineage:provenance?{programmeRunId:P,inputGeneration:Number(chain.input_generation)}:null,
   extra:{sql:"EXISTS (SELECT 1 FROM canonical_producer_outcome s WHERE s.id=? AND s.recovery='eligible')",params:[stopId]}}),changesOne()]);
  return {state:'recorded'};
 }

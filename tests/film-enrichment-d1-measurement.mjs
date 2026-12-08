@@ -519,13 +519,17 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  const source=fs.readFileSync('src/film-admission-unified.js','utf8');
  assert.match(source,/statements\.push\(\[fenced\.BUMP,\['film',id,at\]\]\)/);
  assert.doesNotMatch(source,/witnessBump|WITNESS_BUMP|canonical-receipt-measure/,'the admission writer never uses the witness variant');
- // D1 INERT-WIRING assertion: nothing in the Worker script uses the new module or the witness yet. Node D3 replaces this block with the all-route wiring assertions; it is not a permanent prohibition of D3.
+ // D1 INERT-WIRING assertion, replaced by node D3 (AIR-727): the writer and the receipt module import the vocabulary now; the receipts module
+ // takes the scope predicate, the settle fragment and the capability probe, the writer takes the tail/bump builders. One function owns the bump choice.
  const {bundledModules}=await import(pathToFileURL(path.resolve('scripts/film-writer-inventory.mjs')).href);
  const bundled=new Set(bundledModules({}));
  assert.equal(bundled.has('src/canonical-receipt-measure.js'),true,'the receipt module imports it for the scope predicate and the settle fragment (inert without the `settle` option)');
- const users=fs.readdirSync('src',{recursive:true}).filter(name=>name.endsWith('.js')&&name!=='canonical-receipt-measure.js').filter(name=>/canonical-receipt-measure/.test(fs.readFileSync(path.join('src',name),'utf8')));
- assert.deepEqual(users,['canonical-receipts.js'],'only the receipt module imports the vocabulary; no writer uses the witness variant before D3');
- assert.match(fs.readFileSync('src/canonical-receipts.js','utf8'),/import \{isMeasuredScope,settledMeasure\} from '\.\/canonical-receipt-measure\.js';/,'the receipt module takes only the scope predicate and the settle fragment: never bumpFor, measuredTail or the witness BUMP');
+ const users=fs.readdirSync('src',{recursive:true}).filter(name=>name.endsWith('.js')&&name!=='canonical-receipt-measure.js').filter(name=>/canonical-receipt-measure/.test(fs.readFileSync(path.join('src',name),'utf8'))).sort();
+ assert.deepEqual(users,['canonical-film-writers.js','canonical-producer-events.js','canonical-receipts.js','catalog-enrichment-episode-d1.js'],'node D3 wiring: the writer, the receipt module, the episode seal and the outcome insert (stored freeze payload) import the vocabulary, nobody else');
+ assert.match(fs.readFileSync('src/canonical-receipts.js','utf8'),/import \{isMeasuredScope,measureSchemaPresent,settledMeasure\} from '\.\/canonical-receipt-measure\.js';/,'the receipt module takes the scope predicate, the capability probe and the settle fragment; never bumpFor or measuredTail');
+ assert.match(fs.readFileSync('src/canonical-producer-events.js','utf8'),/import \{lineageProvenanceSql\} from '\.\/canonical-receipt-measure\.js';/,'the outcome insert takes only the stored-freeze payload builder');
+ assert.match(fs.readFileSync('src/canonical-film-writers.js','utf8'),/measuredTail\(\{/,'the writer builds the measured tail from the final plan');
+ assert.match(fs.readFileSync('src/canonical-film-writers.js','utf8'),/bumpFor\(\{/,'the writer takes its bump from the one scoped function');
 }
 
 // ---------------------------------------------------------------------------------------------------------------- Shapes: zero is not unknown; immutability; non-applied rows; scope on the row

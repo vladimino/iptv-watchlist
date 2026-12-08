@@ -86,6 +86,9 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   assert.equal(commonsLicense('CC BY-NC-SA 4.0').acceptable, false);
   assert.equal(commonsLicense('CC BY-SA 4.0 XYZ').acceptable, false, 'an unknown suffix is not a supported license');
   assert.equal(commonsLicense('CC BY-SA 9.9').acceptable, false, 'an unreal version is not a supported license');
+  for (const bogus of ['CC BY 4.9', 'CC BY-SA 1.1', 'CC BY 2.1', 'CC BY-SA 0.0', 'CC BY 4.0 Unported', 'CC BY 4.0 de', 'CC BY-SA 1.0 de', 'CC BY 3.0 zz', 'CC BY-SA 2.5 xx', 'CC BY 2.0 Unported', 'CC BY-SA 3.0 de extra']) assert.equal(commonsLicense(bogus).acceptable, false, bogus + ' is an in-range or invented license that Creative Commons never published');
+  for (const real of ['CC BY 1.0', 'CC BY 2.0', 'CC BY 2.5', 'CC BY 3.0', 'CC BY 4.0', 'CC BY-SA 1.0', 'CC BY-SA 2.0', 'CC BY-SA 2.5', 'CC BY-SA 3.0', 'CC BY-SA 4.0', 'CC BY-SA 3.0 Unported', 'CC BY 3.0 de', 'CC BY-SA 2.5 fr']) assert.equal(commonsLicense(real).acceptable, true, real + ' is a published license');
+  assert.deepEqual([commonsLicense('CC BY-SA 3.0 de').jurisdiction, commonsLicense('CC BY-SA 3.0').jurisdiction], ['de', undefined], 'the jurisdiction is part of the verdict identity');
   assert.equal(commonsLicense('Public domain nonsense').acceptable, false, 'public domain must be exact, not a prefix');
   assert.equal(commonsLicense('').acceptable, false); assert.equal(commonsLicense(null).shortName, null);
 
@@ -110,6 +113,34 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   const viaRedirect = parseCommonsImage(redirected, 'X.jpg');
   assert.equal(viaRedirect.status, 'present', 'an API-proven redirect to the answered title is accepted');
   assert.equal(viaRedirect.fileTitle, 'File:New Name.jpg', 'the resolved title is kept for the proof');
+  const linked = (short, url) => parseCommonsImage(commons(short, {Attribution: {value: 'Jane'}, LicenseUrl: {value: url}}), 'X.jpg');
+  assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/deed.en').status, 'present', 'the canonical deed link of the same family and version is accepted');
+  assert.equal(linked('CC BY-SA 3.0 de', 'https://creativecommons.org/licenses/by-sa/3.0/de/').status, 'present', 'a ported license needs its own jurisdiction link');
+  assert.equal(linked('CC BY 4.0', 'https://example.com/licenses/by/4.0/').reason, 'license_link_unusable', 'an arbitrary https site is not a license link');
+  assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by-nc/4.0/').reason, 'license_link_unusable', 'a link to a different (BY-NC) license conflicts with the named license');
+  assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by/3.0/').reason, 'license_link_unusable', 'a link of another version conflicts');
+  assert.equal(linked('CC BY-SA 4.0', 'https://creativecommons.org/licenses/by/4.0/').reason, 'license_link_unusable', 'a link of another family conflicts');
+  assert.equal(linked('CC BY-SA 3.0', 'https://creativecommons.org/licenses/by-sa/3.0/de/').reason, 'license_link_unusable', 'an unported license cannot carry a jurisdiction link');
+  assert.equal(linked('CC BY-SA 3.0 de', 'https://creativecommons.org/licenses/by-sa/3.0/').reason, 'license_link_unusable', 'a ported license cannot carry the generic link');
+  assert.equal(linked('CC BY 4.0', 'https://creativecommons.org.evil.example/licenses/by/4.0/').reason, 'license_link_unusable', 'a lookalike host is not creativecommons.org');
+  assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/?next=http://x').reason, 'license_link_unusable', 'a query string is not a canonical license URI');
+  assert.equal(linked('CC BY 4.9', 'https://creativecommons.org/licenses/by/4.9/').reason, 'license_unsupported', 'an in-range bogus version is unusable even with a well-formed link');
+  assert.equal(parseCommonsImage(commons('GFDL', {Attribution: {value: 'Jane'}, LicenseUrl: {value: 'https://example.com/x'}}), 'X.jpg').status, 'unusable');
+  // normalized -> redirect is a two-hop chain through the API metadata; an ambiguous page set and a conflicting source title prove nothing
+  const chained = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK});
+  chained.query.pages['9'].title = 'File:Final.jpg'; chained.query.normalized = [{from: 'File:x_y.jpg', to: 'File:X y.jpg'}]; chained.query.redirects = [{from: 'File:X y.jpg', to: 'File:Final.jpg'}];
+  const viaChain = parseCommonsImage(chained, 'x_y.jpg');
+  assert.deepEqual([viaChain.status, viaChain.fileTitle], ['present', 'File:Final.jpg'], 'a normalized -> redirect chain resolves to the answered title');
+  const brokenChain = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK});
+  brokenChain.query.pages['9'].title = 'File:Final.jpg'; brokenChain.query.redirects = [{from: 'File:Unrelated.jpg', to: 'File:Final.jpg'}];
+  assert.equal(parseCommonsImage(brokenChain, 'x_y.jpg').reason, 'title_mismatch', 'a hop that does not chain from the requested title proves nothing');
+  const conflicting = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK});
+  conflicting.query.pages['9'].title = 'File:Final.jpg'; conflicting.query.redirects = [{from: 'File:X.jpg', to: 'File:Final.jpg'}, {from: 'File:X.jpg', to: 'File:Other.jpg'}];
+  assert.equal(parseCommonsImage(conflicting, 'X.jpg').reason, 'title_mismatch', 'one source title with two targets is ambiguous');
+  const manyPages = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK});
+  manyPages.query.pages['10'] = {title: 'File:Other.jpg', missing: ''};
+  assert.deepEqual([parseCommonsImage(manyPages, 'X.jpg').status, parseCommonsImage(manyPages, 'X.jpg').reason], ['unverified', 'ambiguous_pages'], 'an ambiguous page set is never evidence, whichever object comes first');
+  assert.equal(parseCommonsImage({query: {pages: []}}, 'X.jpg').status, 'unverified'); assert.equal(parseCommonsImage({query: {pages: {}}}, 'X.jpg').status, 'unverified');
   const video = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK}); video.query.pages['9'].imageinfo[0].mime = 'video/mp4';
   assert.equal(parseCommonsImage(video, 'X.jpg').reason, 'not_an_image');
   const noMime = commons('CC BY 4.0', {Attribution: {value: 'Jane'}, ...BY_LINK}); delete noMime.query.pages['9'].imageinfo[0].mime;
@@ -136,6 +167,9 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   assert.deepEqual([mismatched.status, mismatched.reason], ['unverified', 'title_mismatch'], 'a Commons page for another file proves nothing about the requested file');
   const notFound = await lookupPortrait({source: 'wikidata', key: 'Q2680', fetchImpl: async () => ({status: 404, ok: false, json: async () => ({})})});
   assert.deepEqual([notFound.status, notFound.proof.key, notFound.proof.requestBound], ['absent', 'Q2680', true], 'an HTTP 404 is a request-bound absence for the requested key, never keyless evidence');
+  const endpoint404 = await lookupPortrait({source: 'wikidata', key: 'Q2680', fetchImpl: async url => String(url).includes('Special:EntityData') ? respond(wdBody)() : ({status: 404, ok: false, json: async () => ({})})});
+  assert.deepEqual([endpoint404.status, endpoint404.reason], ['failed', 'http_404'], 'a 404 of the Commons API endpoint names no file: it is a failed/unverified round, never the absence of the file');
+  assert.equal(endpoint404.proof.key, 'Q2680', 'the failure stays bound to the requested key');
   const failedSecond = await lookupPortrait({source: 'wikidata', key: 'Q2680', fetchImpl: async url => String(url).includes('Special:EntityData') ? respond(wdBody)() : ({status: 503, ok: false, json: async () => ({})})});
   assert.equal(failedSecond.status, 'failed', 'a Commons transport failure is a failure, never an absence');
   let called = false;
@@ -187,6 +221,32 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   assert.equal(failed.outcome.status, 'due'); assert.equal(portraitRows(file)[0].status, 'present', 'a retry error never removes a usable portrait');
   assert.equal((await readCanonicalPerson(env, PID)).portrait.reference, 'https://image.tmdb.org/t/p/w500/new.jpg');
   assert.equal((await Store.metrics(env)).portrait.failing, 1);
+}
+
+// ---- a Commons endpoint 404 never erases an existing usable Wikidata portrait; only a title-bound missing page is absence ----
+{
+  const file = await world(); const env = await prime(file);
+  seedPortrait(file, PID, PID, 'wikidata', 'present', 'https://upload.wikimedia.org/kept.jpg', {license: 'CC BY 4.0', attribution: 'Jane Doe'});
+  const p18 = respond({entities: {Q2680: {id: 'Q2680', labels: {}, claims: {P18: [{rank: 'normal', mainsnak: {datavalue: {type: 'string', value: 'BW.jpg'}}}]}}}});
+  const route = commonsAnswer => async url => String(url).includes('Special:EntityData') ? p18() : commonsAnswer();
+  const failed = await stepWork(env, {work: await pwork(env, 'wikidata'), deps: depsOf(file, {fetchImpl: route(async () => ({status: 404, ok: false, json: async () => ({})}))}), generation: 7, leaseId: LEASE, now: AT});
+  assert.equal(failed.outcome.status, 'due', 'a Commons endpoint 404 backs the unit off as a failure');
+  const [kept] = portraitRows(file);
+  assert.deepEqual([kept.status, kept.reference], ['present', 'https://upload.wikimedia.org/kept.jpg'], 'the stored usable portrait survives the endpoint 404');
+  assert.equal((await readCanonicalPerson(env, PID)).portrait.reference, 'https://upload.wikimedia.org/kept.jpg');
+  assert.equal(portraitRows(file).length, 1, 'no keyless or absent row was written');
+}
+
+// ---- failing is a conditional work-row count, not the size of the whole cohort/source/status group ----
+{
+  const file = await world(); const env = await prime(file);
+  const OTHER = 'person:tmdb_actor/99';
+  exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${OTHER}','tmdb_actor/99',1,'${AT}');`);
+  exec(file, `INSERT INTO person_enrichment_state (person_id,part,source,status,cohort,due_since,failures,updated_at) SELECT '${OTHER}',part,source,status,cohort,due_since,0,updated_at FROM person_enrichment_state WHERE person_id='${PID}' AND part='portrait' AND source='tmdb';`);
+  exec(file, `UPDATE person_enrichment_state SET failures=2 WHERE person_id='${PID}' AND part='portrait' AND source='tmdb';`);
+  const group = sql(file, "SELECT COUNT(*) n FROM person_enrichment_state WHERE part='portrait' AND source='tmdb' AND status IN ('due','deferred_repair')")[0].n;
+  assert.equal(Number(group), 2, 'the mixed group holds a zero-failure row and a failing row');
+  assert.equal((await Store.metrics(env)).portrait.failing, 1, 'only the row with failures counts, never the whole group');
 }
 
 // ---- Wikidata unusable license: stored as evidence, never displayed; TMDB precedence in the projection ----

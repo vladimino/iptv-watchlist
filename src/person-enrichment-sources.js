@@ -139,34 +139,64 @@ export function parseWikidataP18(body,qid){
  return none('malformed_claims');
 }
 
-// The machine-readable Commons license verdict from the extmetadata `LicenseShortName` (Extension:CommonsMetadata). The match is PRECISE, never a prefix guess: only the exact supported families pass -
-// CC0 1.0 (with or without its long dedication suffix), the exact `Public domain`, and CC BY / CC BY-SA at a real version (1.0-4.0) with the optional `Unported` or two-letter jurisdiction suffix Commons
-// actually emits. Anything else - NC/ND variants, unknown suffixes, GFDL, unknown text - is unsupported and the candidate is stored `unusable`. CC BY/CC BY-SA additionally require BOTH captured attribution
-// and a usable https license link (validated in the parser); CC0/public domain require neither.
+// The machine-readable Commons license verdict from the extmetadata `LicenseShortName` (Extension:CommonsMetadata). The match is EXACT, never a prefix or shape guess: CC0 1.0 (with or without its long
+// dedication suffix), the exact `Public domain`, and CC BY / CC BY-SA at a version Creative Commons actually published (1.0, 2.0, 2.5, 3.0, 4.0). A suffix is accepted only where that version really has it:
+// `Unported` for 3.0 only, and a two-letter jurisdiction port only for the ported generations 2.0, 2.5 and 3.0 with a known CC jurisdiction code (4.0 is international; 1.0 is not accepted ported).
+// Anything else - NC/ND variants, a version CC never published, an invented jurisdiction, GFDL, unknown text - is unsupported and the candidate is stored `unusable`. CC BY / CC BY-SA additionally require
+// captured attribution AND a license link whose canonical identity (family, version, jurisdiction) equals the license named (see `licenseLinkMatches`); CC0 / public domain require neither.
+const CC_VERSIONS=new Set(['1.0','2.0','2.5','3.0','4.0']);
+const CC_PORTED_VERSIONS=new Set(['2.0','2.5','3.0']);
+const CC_JURISDICTIONS=new Set(['ar','at','au','be','bg','br','ca','ch','cl','cn','co','cr','cz','de','dk','ec','ee','es','fi','fr','gr','gt','hk','hr','hu','ie','il','in','it','jp','kr','lu','mk','mt','mx','my','nl','no','nz','pe','ph','pl','pr','pt','ro','rs','se','sg','si','th','tw','ua','uk','us','ve','vn','za']);
 export function commonsLicense(shortName){
  const name=clean(typeof shortName==='string'?shortName:'');
  if(/^CC0 1\.0(?: Universal \(CC0 1\.0\) Public Domain Dedication)?$/.test(name))return {acceptable:true,requiresAttribution:false,requiresLink:false,family:'cc0',shortName:name};
  if(name==='Public domain')return {acceptable:true,requiresAttribution:false,requiresLink:false,family:'public-domain',shortName:name};
- const bysa=/^CC BY-SA ([1-4]\.[0-9])(?: Unported| [a-z]{2})?$/.exec(name);
- if(bysa)return {acceptable:true,requiresAttribution:true,requiresLink:true,family:'cc-by-sa',version:bysa[1],shortName:name};
- const by=/^CC BY ([1-4]\.[0-9])(?: Unported| [a-z]{2})?$/.exec(name);
- if(by)return {acceptable:true,requiresAttribution:true,requiresLink:true,family:'cc-by',version:by[1],shortName:name};
+ const match=/^CC (BY|BY-SA) ([0-9]\.[0-9])(?: (Unported)| ([a-z]{2}))?$/.exec(name);
+ if(match){
+  const [,kind,version,unported,jurisdiction]=match;
+  const valid=CC_VERSIONS.has(version)&&(!unported||version==='3.0')&&(!jurisdiction||(CC_PORTED_VERSIONS.has(version)&&CC_JURISDICTIONS.has(jurisdiction)));
+  if(valid)return {acceptable:true,requiresAttribution:true,requiresLink:true,family:kind==='BY'?'cc-by':'cc-by-sa',version,...(jurisdiction?{jurisdiction}:{}),shortName:name};
+ }
  return {acceptable:false,requiresAttribution:false,requiresLink:false,family:null,shortName:name||null};
+}
+// The license link must be the canonical Creative Commons URI of exactly the license named: https, creativecommons.org, /licenses/<by|by-sa>/<version>[/<jurisdiction>] with only the standard deed/legalcode
+// tail, no credentials, port, query or fragment. An arbitrary HTTPS URL, a different family (BY-NC), another version or another jurisdiction is a conflict, never a usable link.
+function licenseLinkMatches(verdict,value){
+ if(typeof value!=='string'||value.length>300)return false;
+ let url;try{url=new URL(value);}catch{return false;}
+ if(url.protocol!=='https:'||url.hostname!=='creativecommons.org'||url.port||url.username||url.password||url.search||url.hash)return false;
+ const parts=/^\/licenses\/(by|by-sa)\/([0-9]\.[0-9])(?:\/([a-z]{2}))?(?:\/(?:deed(?:\.[A-Za-z_-]+)?|legalcode(?:\.[A-Za-z_-]+)?)?)?$/.exec(url.pathname);
+ if(!parts)return false;
+ return parts[1]===(verdict.family==='cc-by'?'by':'by-sa')&&parts[2]===verdict.version&&(parts[3]??null)===(verdict.jurisdiction??null);
 }
 const plainText=value=>{const text=clean(String(value??'').replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#039;|&apos;/g,"'"));return text&&text.length<=500?text:null;};
 const httpsUrl=value=>typeof value==='string'&&value.length<=300&&/^https:\/\/[^\s]+$/.test(value)?value:null;
-// The File title proof of a Commons answer: the answered page must be the requested file - its title equal to a canonical spelling of the requested `File:` title, or reached from one through the API's
-// own `normalized`/`redirects` metadata (each entry must chain from a requested spelling to the answered title). Anything else is a mismatched response, never evidence about the requested file.
+// The File title proof of a Commons answer. The answer must hold exactly ONE page object (an ambiguous or malformed page set is never evidence), and that page's title must be reachable from a canonical
+// spelling of the requested `File:` title through the API's own `normalized` and `redirects` metadata, followed hop by hop (normalized -> redirect chains included). A source title with two different
+// targets is ambiguous and proves nothing. Anything else is a mismatched response, never evidence about the requested file.
 function provenFileTitle(body,fileName){
- const page=body?.query?.pages&&typeof body.query.pages==='object'&&!Array.isArray(body.query.pages)?Object.values(body.query.pages).find(item=>item&&typeof item==='object'):null;
- if(!page||typeof page.title!=='string'||!page.title)return {page:null,title:null};
- const spellings=new Set(['File:'+fileName,'File:'+fileName.replace(/_/g,' '),'File:'+fileName.replace(/ /g,'_')]);
- if(spellings.has(page.title))return {page,title:page.title};
+ const pages=body?.query?.pages;
+ if(!pages||typeof pages!=='object'||Array.isArray(pages))return {page:null,title:null,reason:'malformed_response'};
+ const keys=Object.keys(pages);
+ if(keys.length>1)return {page:null,title:null,reason:'ambiguous_pages'};
+ const page=keys.length===1?pages[keys[0]]:null;
+ if(!page||typeof page!=='object'||typeof page.title!=='string'||!page.title)return {page:null,title:null,reason:'malformed_response'};
+ const reachable=new Set(['File:'+fileName,'File:'+fileName.replace(/_/g,' '),'File:'+fileName.replace(/ /g,'_')]);
+ const hops=new Map();
  for(const list of [body?.query?.normalized,body?.query?.redirects]){
   if(!Array.isArray(list))continue;
-  for(const hop of list){if(hop&&spellings.has(hop.from)&&hop.to===page.title)return {page,title:page.title};}
+  for(const hop of list){
+   if(!hop||typeof hop.from!=='string'||typeof hop.to!=='string')continue;
+   if(hops.has(hop.from)&&hops.get(hop.from)!==hop.to)return {page,title:null};
+   hops.set(hop.from,hop.to);
+  }
  }
- return {page,title:null};
+ for(let guard=0;guard<=hops.size;guard++){
+  let grew=false;
+  for(const [from,to] of hops)if(reachable.has(from)&&!reachable.has(to)){reachable.add(to);grew=true;}
+  if(!grew)break;
+ }
+ return {page,title:reachable.has(page.title)?page.title:null};
 }
 
 // Parse -> {status:'present'|'absent'|'unusable'|'unverified', reference, sourceFile, fileTitle, license, licenseUrl, attribution, reason}. The answered page must prove the requested file (see
@@ -175,8 +205,8 @@ function provenFileTitle(body,fileName){
 export function parseCommonsImage(body,fileName){
  const none=reason=>({...blankPortrait(reason),fileTitle:null});
  if(typeof fileName!=='string'||!fileName.trim()||fileName.length>300)return none('bad_file_name');
- const {page,title}=provenFileTitle(body,fileName);
- if(!page)return none('malformed_response');
+ const {page,title,reason}=provenFileTitle(body,fileName);
+ if(!page)return none(reason);
  if(!title)return none('title_mismatch');
  if(page.missing!==undefined)return {status:'absent',reason:'file_missing',reference:null,sourceFile:fileName,license:null,licenseUrl:null,attribution:null,fileTitle:title,proof:null};
  const info=Array.isArray(page.imageinfo)?page.imageinfo[0]:null;
@@ -187,7 +217,8 @@ export function parseCommonsImage(body,fileName){
  const meta=info.extmetadata&&typeof info.extmetadata==='object'?info.extmetadata:null;
  const verdict=commonsLicense(meta?.LicenseShortName?.value);
  const attribution=plainText(meta?.Attribution?.value)||plainText(meta?.Artist?.value);
- const licenseUrl=httpsUrl(meta?.LicenseUrl?.value);
+ const rawLink=httpsUrl(meta?.LicenseUrl?.value);
+ const licenseUrl=verdict.requiresLink?(licenseLinkMatches(verdict,rawLink)?rawLink:null):rawLink;
  if(!verdict.acceptable)return {status:'unusable',reason:'license_unsupported',reference:null,sourceFile:fileName,license:verdict.shortName,licenseUrl,attribution,fileTitle:title,proof:null};
  if(verdict.requiresAttribution&&!attribution)return {status:'unusable',reason:'license_attribution_missing',reference:null,sourceFile:fileName,license:verdict.shortName,licenseUrl:null,attribution:null,fileTitle:title,proof:null};
  if(verdict.requiresLink&&!licenseUrl)return {status:'unusable',reason:'license_link_unusable',reference:null,sourceFile:fileName,license:verdict.shortName,licenseUrl:null,attribution,fileTitle:title,proof:null};
@@ -215,7 +246,8 @@ const portraitFailed=sent=>sent.status==='cooldown'?{...blankPortrait(sent.reaso
 
 // The portrait of ONE proven key. TMDB: one round. Wikidata: the entity round (P18) and, only for a candidate, the Commons round; a failure of either round is that round's failure, never an absence,
 // and a cooldown at either round stops the unit as a wait. Every settled answer carries proof bound to the requested key: body-proven answers carry the response digest, and request-bound negatives (an
-// HTTP 404, a missing entity) carry `requestBound: true` with a digest over the request itself, so a negative answer is always attributable to the record that carries the key - never keyless evidence.
+// HTTP 404 of a keyed TMDB/Wikidata entity request, a missing entity) carry `requestBound: true` with a digest over the request itself, so a negative answer is always attributable to the record that carries the key - never keyless evidence. A Commons endpoint 404 is NOT such a negative: it names no file, so it is a failed/unverified round (a stored usable portrait survives it); only a title-bound `missing` page
+// inside a successful Commons answer is the absence of that file.
 export async function lookupPortrait({source,key,fetchImpl,coordinator=null,token='',timeoutMs=TIMEOUT_MS[source]}){
  if(source==='tmdb'){
   if(!TMDB_ID.test(String(key)))return blankPortrait('bad_key');
@@ -241,7 +273,7 @@ export async function lookupPortrait({source,key,fetchImpl,coordinator=null,toke
   const proof={...p18.proof,fileName:p18.fileName,responseDigest:await causeDigest(entity.body)};
   const commonsUrl=COMMONS_API+'?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&redirects=1&titles='+encodeURIComponent('File:'+p18.fileName);
   const image=await portraitRequest({url:commonsUrl,headers:{accept:'application/json','user-agent':WIKIDATA_USER_AGENT},fetchImpl,coordinator,scope:'wikidata',timeoutMs:timeoutMs??TIMEOUT_MS.wikidata});
-  if(image.status!=='ok')return image.status==='absent_http'?{status:'absent',reason:image.reason,reference:null,sourceFile:p18.fileName,license:null,licenseUrl:null,attribution:null,proof}:{...portraitFailed(image),proof};
+  if(image.status!=='ok')return {...portraitFailed(image.status==='absent_http'?{status:'failed',reason:'http_404'}:image),proof};
   const parsed=parseCommonsImage(image.body,p18.fileName);
   if(parsed.status==='unverified')return {...parsed,proof};
   return {...parsed,proof:{...proof,fileTitle:parsed.fileTitle,commonsResponseDigest:await causeDigest(image.body)}};

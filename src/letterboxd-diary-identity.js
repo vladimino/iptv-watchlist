@@ -37,7 +37,11 @@ const LetterboxdDiaryIdentity=(()=>{
   return 'definite';
  }
  // The class an owner sees: an entry at the attempt cap is terminal and visible (`needs_owner_review`), never dropped.
- const visibleClass=entry=>!entry?null:(Number(entry.attempts)||0)>=MAX_ATTEMPTS&&classify(entry.reason)!=='settled'?'needs_owner_review':classify(entry.reason);
+ // The PERSISTED typed class (recorded by the writer that charged/backed off the entry) wins over re-deriving a
+ // class from the reason string: operational reasons (acquire_failed, cooldown_invalid, page_tools_missing)
+ // classify definite by name, and re-deriving would surface them as charged progress they never were.
+ const storedClass=entry=>['transport','not_now','gone','definite','settled','intent'].includes(entry?.class)?entry.class:null;
+ const visibleClass=entry=>{if(!entry)return null;const c=storedClass(entry)||classify(entry.reason);return (Number(entry.attempts)||0)>=MAX_ATTEMPTS&&c!=='settled'?'needs_owner_review':c;};
  // Review backoff after the n-th charged attempt: 12 h · 2^(n − 1), capped at 48 h. Transport backoff after the n-th consecutive transport stop: 15 min · 2^min(n − 1, 5).
  const reviewDelayMs=attempts=>Math.min(48*HOUR,12*HOUR*2**Math.min(Math.max(attempts-1,0),4));
  const transportDelayMs=streak=>15*MINUTE*2**Math.min(Math.max(streak-1,0),5);
@@ -153,12 +157,58 @@ const LetterboxdDiaryIdentity=(()=>{
  // route: 'ratings_diary' | 'watchlist_admission' (the caller whose step performs the check). Returns {labels,counts,outcomes}.
  async function resolve(env,items,{clock=()=>Date.now(),remaining:callerRemaining=()=>Infinity,fetchImpl:baseFetch=fetch,route='ratings_diary',lidOnlyRules=null}={}){
   // AIR-604 (ADR 0211 decision 5): the shared Letterboxd and TMDB cooldown. `off` and an unavailable state change nothing; an enforced cooldown stops the check as a transport stop `upstream_cooldown`, which costs no attempt.
-  const fetchImpl=typeof UpstreamCooldown==='undefined'||baseFetch.coordinator?baseFetch:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-identity:'+route}).guard(baseFetch);
+  const diaryCoordinator=typeof UpstreamCooldown==='undefined'?null:(baseFetch.coordinator||UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-identity:'+route}));
+  const fetchImpl=diaryCoordinator&&!baseFetch.coordinator?diaryCoordinator.guard(baseFetch):baseFetch;
   const counts={considered:0,bridged:0,verified:0,repaired:0,pending:0,deferred:0,skipped:0,checked:0,transport:0,notNow:0,gone:0,definite:0,atCap:0,capRefused:0,backlogFull:0},labels=new Map(),outcomes=new Map();
   const now=clock();
   // AIR-599 (fourth review of PR #1009): the reservation expires at now+RESERVATION_MS. No effect of this step may begin or run on after that: the time left is also bounded by the reservation (less the write reserve and a
   // 15 s margin), whatever deadline the caller passed (`Infinity` by default), so an expired holder has already stopped when another caller can take the id over. At commit the holder's writes are bound to its reservation anyway.
   const remaining=()=>Math.min(callerRemaining(),now+RESERVATION_MS-15000-clock());
+  // AIR-827 cutover transport: the shared bounded follow/movie reads, composed for the unified Diary adapter
+  // on the SAME guarded budgeted fetch the live check uses, so the existing per-request coordinator guard/after
+  // records every actual bounded response (real headers, Retry-After and challenge classification included);
+  // the adapter's own peek gates before each request and its synthetic re-recording is suppressed by
+  // `cooldownRecorded` on these answers. Live {stop/review} answers map onto the adapter's transport answers by
+  // the same pageReason classes the live check uses. The check is counted here, at the actual follow, so
+  // present/wait/retained-pair paths that never fetch never consume a source check.
+  const plainObj=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+  const diaryStopAnswer=reason=>{
+   if(reason==='network_error')return {kind:'failure',cause:'network'};
+   if(reason==='timeout')return {kind:'failure',cause:'timeout'};
+   if(reason==='rate_limited'||reason==='upstream_cooldown')return {kind:'response',status:429,headers:{get:()=>null},html:''};
+   if(reason==='forbidden'||reason==='challenge')return {kind:'response',status:403,headers:{get:()=>null},html:''};
+   if(reason==='not_found')return {kind:'response',status:404,headers:{get:()=>null},html:''};
+   if(reason==='upstream_5xx'||reason==='tmdb_unavailable')return {kind:'response',status:503,headers:{get:()=>null},html:''};
+   return {kind:'failure',cause:'network'};
+  };
+  const SYSTEMIC_CODES=new Set(['letterboxd_admission_closed','letterboxd_admission_unavailable','film_person_not_open','film_person_held','film_person_fence','film_person_unavailable','film_person_generation_moved','letterboxd_epoch_fence','receipt_schema_missing','receipt_baseline_missing','receipt_operation_key_missing','receipt_operation_key_invalid']);
+  const diaryTransport=diaryCoordinator&&typeof LetterboxdDiaryAdmission!=='undefined'&&typeof letterboxdPageTools==='function'?{
+   authorized:true,scope:'letterboxd',
+   follow:async({lid})=>{
+    if(!checked.has(lid)){checked.add(lid);counts.checked++;fetched++;}
+    const fetchedPage=await LetterboxdRatedCandidates.follow(budgeted(fetchImpl,remaining),lid);
+    if(!plainObj(fetchedPage))return {kind:'failure',cause:'network'};
+    if(fetchedPage.stop==='oversized')return {kind:'response',status:200,headers:{get:()=>null},html:'',finalUrl:'https://letterboxd.com/',cooldownRecorded:true};
+    if(fetchedPage.stop){
+     if(pageReason(fetchedPage)==='challenge')return {kind:'response',status:200,headers:{get:()=>null},html:'<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>',finalUrl:'https://letterboxd.com/film/'+lid+'/',cooldownRecorded:true};
+     return {...diaryStopAnswer(pageReason(fetchedPage)),cooldownRecorded:true};
+    }
+    if(fetchedPage.review){
+     if(fetchedPage.review==='fetch_failed'&&Number.isInteger(fetchedPage.status))return {kind:'response',status:fetchedPage.status,headers:{get:()=>null},html:'',cooldownRecorded:true};
+     return {kind:'response',status:200,headers:{get:()=>null},html:'',finalUrl:'https://letterboxd.com/',cooldownRecorded:true};
+    }
+    if(typeof fetchedPage.html!=='string'||!fetchedPage.landing)return {kind:'response',status:200,headers:{get:()=>null},html:'',finalUrl:'https://letterboxd.com/',cooldownRecorded:true};
+    return {kind:'response',status:200,headers:{get:()=>null},html:fetchedPage.html,finalUrl:String(fetchedPage.landing.href??fetchedPage.landing),followCode:lid,cooldownRecorded:true};
+   },
+   movieDetail:async({tmdb})=>{
+    const fetched=await LetterboxdRatedCandidates.movieDetail(env,tmdb,budgeted(fetchImpl,remaining));
+    if(!plainObj(fetched))return {kind:'failure',cause:'network'};
+    if(fetched.stop==='oversized')return {kind:'response',status:200,headers:{get:()=>null},detail:null,cooldownRecorded:true};
+    if(fetched.stop)return {...diaryStopAnswer(pageReason(fetched)),cooldownRecorded:true};
+    if(fetched.review)return {kind:'response',status:Number.isInteger(fetched.status)?fetched.status:200,headers:{get:()=>null},detail:null,cooldownRecorded:true};
+    return {kind:'response',status:200,headers:{get:()=>null},detail:fetched.detail,cooldownRecorded:true};
+   },
+  }:null;
   const ISO_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
   const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
   const notNowAll=reason=>{for(const item of page)outcomes.set(item.lid,{checked:false,class:'not_now',reason,retryAt:null,attempts:null,streak:null,terminal:false});};
@@ -221,8 +271,8 @@ const LetterboxdDiaryIdentity=(()=>{
   // The one place an entry is written from an outcome. Only `gone` and `definite` charge an attempt (with a fresh check id); `transport` raises the streak and backs off;
   // `not_now` and a link intent keep the count and are due again at the next run. The queue position is never changed.
   const dueOf=entry=>!entry?false:(entry.reason==='linking'?entry.evidenceDue===true:entry.intent?.evidenceDue===true);
-  const record=(item,reason,{tmdb=null,until=null}={})=>{
-   const cur=set[item.lid]||stored.films[item.lid]||null,cls=classify(reason),intent=LINK_REASONS.has(reason)||reason===CLAIM_REASON;
+  const record=(item,reason,{tmdb=null,until=null,admissionEnvelope=null,forceClass=null}={})=>{
+   const cur=set[item.lid]||stored.films[item.lid]||null,cls=forceClass||classify(reason),intent=LINK_REASONS.has(reason)||reason===CLAIM_REASON;
    // AIR-602 (review of PR #1018): the movie this id's own durable record named (a `linking` intent, or the `intent` an earlier not-now outcome carried) survives every outcome except the one that
    // settles it (`source_changed`): a wait, a transport stop or an unknown answer never discards it.
    const carried=reason==='source_changed'?null:(cur&&cur.reason==='linking'&&TMDB.test(String(cur.tmdb||''))?String(cur.tmdb):(TMDB.test(String(cur?.intent?.tmdb||''))?String(cur.intent.tmdb):null));
@@ -232,7 +282,7 @@ const LetterboxdDiaryIdentity=(()=>{
    if(intent||cls==='not_now'){/* no attempt, place kept, due at the next run */}
    else if(cls==='transport'){streak=streakBefore+1;next=Math.max(now+transportDelayMs(streak),Number.isFinite(until)?until:0);}// AIR-604: the later of the local backoff and the shared cooldown end
    else{attempts=before+1;streak=0;next=now+reviewDelayMs(attempts);checkId=cur?.reservation?.checkId||newCheckId();}
-   set[item.lid]={reason:String(reason).slice(0,64),class:intent?'intent':cls,slug:item.slug||cur?.slug||null,attempts,streak,queuedAt:(cur&&queuePos(cur))||item.queuedAt||iso(now),lastAttemptAt:iso(now),nextAttemptAt:iso(next),route,...(checkId?{checkId}:{}),...(carriedLid?{lidIntent:{proofDigest:carriedLid}}:{}),...(tmdb?{tmdb:String(tmdb)}:{}),...(cur?.requeued?{requeued:cur.requeued}:{}),...(carried?{intent:{tmdb:carried,...(dueOf(cur)?{evidenceDue:true}:{})},...(cur?.pendingEvidence?{pendingEvidence:cur.pendingEvidence}:{})}:{})};
+   set[item.lid]={reason:String(reason).slice(0,64),class:intent?'intent':cls,slug:item.slug||cur?.slug||null,attempts,streak,queuedAt:(cur&&queuePos(cur))||item.queuedAt||iso(now),lastAttemptAt:iso(now),nextAttemptAt:iso(next),route,...(checkId?{checkId}:{}),...(carriedLid?{lidIntent:{proofDigest:carriedLid}}:{}),...(tmdb?{tmdb:String(tmdb)}:{}),...(cur?.requeued?{requeued:cur.requeued}:{}),...(carried?{intent:{tmdb:carried,...(dueOf(cur)?{evidenceDue:true}:{})},...(cur?.pendingEvidence?{pendingEvidence:cur.pendingEvidence}:{})}:{}),...(admissionEnvelope?{admissionEnvelope}:{})};
    counts.pending++;
   };
   // An id this step could not reach is kept for the next ordinary step (due now, attempts unchanged), never dropped. A new id gets its entry (and its place in the queue).
@@ -340,8 +390,129 @@ const LetterboxdDiaryIdentity=(()=>{
    if(admitted.outcome==='source_changed'||admitted.outcome==='conflict'){if(admitted.finalized)return;record(item,admitted.outcome==='conflict'?'admission_conflict':'source_changed');return;}
    record(item,admitted.outcome==='held'||admitted.outcome==='redirect'?'admission_held':'deferred');
   };
+  // AIR-827 cutover (owner option A, 2026-12-08): the Diary route admits through the unified S2 coordinator
+  // (LetterboxdDiaryAdmission) instead of the older one-key coordinator. The shared check, budget gates,
+  // reservation (take/checkId), effectGuard, entry token CAS and Personal handoff around this branch are the
+  // existing ones, unchanged; the branch predicate is NOT claimed as a fence against an in-flight previous-version
+  // invocation (owner-accepted straggler risk, ADR 0241 amendment of 2026-12-08): ownership/atomicity stay with
+  // the run lease, the check reservation, coordinator receipts and D1 constraints. Legacy obligations are read
+  // FIRST by the existing path below (a stored legacy pendingEvidence input or a lid-only intent is never
+  // reinterpreted here), and the retained envelope is the ACTUAL returned pair/evidence/source as one tagged
+  // object in the existing entry — never reconstructed from the mutable slug/intent/root, and never mixed with
+  // the legacy pendingEvidence format.
+  const resolveAtD1Unified=async(item,prior)=>{
+   const lid=item.lid,intended=intentOf(prior),slug=item.slug||prior?.slug||null;
+   const tagged=plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1?prior.admissionEnvelope:null;
+   const envU=late()?null:guarded(lid);
+   if(!envU){defer(item,prior);return;}
+   // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
+   const persistEnvelope=(pair,evidence,source)=>record(item,'deferred',{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
+   const linkSettled=async(tmdb,src)=>{
+    if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
+    const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
+    if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src.evidenceRoot||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src.pair?.title??null,year:src.pair?.year??null,tmdb});return;}
+    record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
+   };
+   let out;
+   try{
+    if(tagged){
+     // retained-pair recovery: resubmitted through S2's pair-known entry before any source request
+     out=await LetterboxdDiaryAdmission.admitDiaryUnified(envU,{lid,slug,transport:diaryTransport,tools:letterboxdPageTools(),cooldown:diaryCoordinator,now:()=>iso(clock()),fenceOldWriter:async()=>true,envelope:tagged,...(intended?{intendedTmdb:intended}:{})});
+    }else{
+     if(stopped||WRITE_RESERVE_MS>remaining()){defer(item,prior);return;}
+     out=await LetterboxdDiaryAdmission.admitDiaryUnified(envU,{lid,slug,transport:diaryTransport,tools:letterboxdPageTools(),cooldown:diaryCoordinator,now:()=>iso(clock()),fenceOldWriter:async()=>true,...(intended?{intendedTmdb:intended}:{})});
+    }
+   }catch(error){
+    if(error&&error.pendingPair)persistEnvelope(error.pendingPair,error.pendingEvidence,error.source);
+    else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source);
+    else record(item,error?.code==='admission_identity_held'||error?.reason?'admission_held':ADMISSION_NOT_NOW[error?.code]||'deferred');
+    // a systemic failure (moved/closed marker, lost fence, unavailable database) stops NEW source checks in
+    // this step, exactly as a transport stop does — it is not a per-item outcome to charge and move past
+    if(SYSTEMIC_CODES.has(String(error?.code)))stopped=true;
+    return;
+   }
+   if(out.stop||out.detail?.stop)stopped=true;
+   switch(out.outcome){
+    case 'admitted':case 'attached':case 'present':{
+     // the actual verified TMDB: the committed pair, the retained proof, or the CURRENT canonical owner read
+     // back through the bridge — never the durable intent or the Personal links index as proof (a
+     // present-from-D1 outcome may carry only the owner id, for a pair this step never checked)
+     let tmdb=String(out.tmdb||out.pair?.tmdb||out.pendingPair?.tmdb||'');
+     if(!TMDB.test(tmdb)){
+      const bridge=await CanonicalCatalogReader.catalogFilmIdentityBridge(env,lid).catch(()=>null);
+      if(bridge?.state==='ok'&&bridge.tmdb&&(!out.id||!bridge.filmId||bridge.filmId===out.id))tmdb=String(bridge.tmdb);
+     }
+     if(!TMDB.test(tmdb)){record(item,'deferred');return;}
+     if(intended!==null&&tmdb!==intended){record(item,'source_changed');return;}
+     // the durable verified intent is persisted before the first non-atomic effect of this path (the link);
+     // the admission itself is S2's one atomic batch, so no intent window precedes it
+     await linkSettled(tmdb,out);return;
+    }
+    case 'conflict':{
+     // A conflict is a mutable canonical decision, never a success and never a stale charge: the catalog
+     // bridge reads claims only (no admission row, eligible evidence, ledger veto or retirement), so it can
+     // neither prove success nor bound this decision. Defer UNCHARGED with the exact retained envelope (when
+     // S2 acquired one); the next Diary step re-decides through S2 itself (zero fetches on resubmit). A pure
+     // definite source refusal is the only adapter refusal charged in this switch.
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else record(item,'deferred');
+     return;
+    }
+    case 'wait':{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else defer(item,prior);
+     outcomes.set(lid,{checked:checked.has(lid),class:'not_now',reason:'in_flight',retryAt:out.dueAt??null,attempts:Number(stored.films[lid]?.attempts)||0,streak:Number(stored.films[lid]?.streak)||0,terminal:false});return;
+    }
+    case 'source_unavailable':{
+     const detail=plainObj(out.detail)?out.detail:{};
+     if(detail.outcome==='source_changed'){record(item,'source_changed');return;}
+     if(detail.outcome==='refused'){record(item,detail.reason||'policy_refused');return;}
+     // the adapter's typed retry class is consumed as-is: transport/not_now operational answers are never
+     // reclassified as charged definite outcomes by this writer
+     const forceClass=detail.retry==='transport'?'transport':detail.retry==='not_now'?'not_now':null;
+     record(item,detail.reason||out.reason||'check_failed',{until:detail.until??out.until??null,...(forceClass?{forceClass}:{})});return;
+    }
+    case 'refused':{
+     // an invalid retained envelope is discarded as an explicit stale-proof decision (uncharged, cleared);
+     // a mutable ledger refusal (not_proved / evidence_not_in_force / evidence_ledger_absent) and any typed
+     // retry:'not_now' operational refusal defer UNCHARGED with the exact envelope retained (returned pair
+     // when S2 handed one back, else the prior tag unchanged); a pure definite source refusal charges once
+     if(out.reason==='pending_pair_mismatch'||out.reason==='pending_pair_incomplete'){record(item,'deferred');return;}
+     if(out.retry==='not_now'){
+      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+      else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source);
+      else record(item,'deferred');
+      return;
+     }
+     if(out.pendingPair&&(out.reason==='not_proved'||out.reason==='evidence_not_in_force'||out.reason==='evidence_ledger_absent')){persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);return;}
+     if(out.reason==='evidence_ledger_absent'){record(item,'deferred');return;}
+     record(item,'admission_failed');return;
+    }
+    case 'held':case 'redirect':{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source);
+     else record(item,'admission_held');
+     return;
+    }
+    default:{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source);
+     else record(item,'deferred');
+     return;
+    }
+   }
+  };
   const resolveAtD1=async(item,prior)=>{
    const lid=item.lid,intended=intentOf(prior),lidIntent=lidIntentOf(prior);
+   if(route==='ratings_diary'&&diaryTransport&&!lidIntent&&!prior?.pendingEvidence){await resolveAtD1Unified(item,prior);return;}
+   // A Diary-owned tagged envelope is deferred UNCHANGED here: this shared due document is also serviced by the
+   // Watchlist caller, which must never route the retained pair into a legacy fresh acquisition or drop it by
+   // recording over it. The Diary caller consumes it on its own next step (or local settlement above proves it).
+   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1){
+    record(item,'deferred',{admissionEnvelope:prior.admissionEnvelope});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    return;
+   }
    let verdict=null,checkedDigest=null,checkedRoot=null,lidProof=null;
    // AIR-673: a persisted LID-only intent is recovered through the SAME coordinator before any source request: a lost response (the admission applied, the entry survived) settles from the intent's own applied receipt with
    // no fetch; a live attempt waits (the entry, the intent, is kept); anything else falls through to the ordinary check, whose result is compared to the intent before it changes anything.
@@ -441,9 +612,18 @@ const LetterboxdDiaryIdentity=(()=>{
    if(!item.slug&&typeof prior?.slug==='string'&&SLUG.test(prior.slug))item.slug=prior.slug;
    // Another step holds this id's check reservation: it is neither checked nor written by this one (an expired reservation, left by a crashed step, is free).
    if(reservedActive(prior)&&!mine.has(lid)){counts.deferred++;outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:prior.reservation.until,attempts:attempts,streak:Number(prior.streak)||0,terminal:false});continue;}
+   // A Diary-owned tagged envelope is owed S2 proof, not a Personal link: an existing link (possibly inferred)
+   // settles nothing here. The owning Diary caller replays it through S2 below; any other caller defers it
+   // unchanged (no legacy fresh acquisition, no drop by recording over it).
+   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!=='ratings_diary'){
+    record(item,'deferred',{admissionEnvelope:prior.admissionEnvelope});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    continue;
+   }
    // Already linked: nothing to check. A pending entry on a linked id is a bridge that failed after the alias and the record link were committed (review of PR #720):
    // the committed projection is repaired (no outbound request, no admission, no new fact) and the entry is cleared only when that succeeded.
-   if(own.tmdb){
+   // A tagged envelope entry is excluded: it owes the adapter's own S2 replay (below), not this shortcut.
+   if(own.tmdb&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){
     settled.set(lid,'linked');
     // ADR 0184, AIR-559: a link that this step did NOT verify itself is never offered: the link index alone does not say how the pair was made (an inferred title/year import before AIR-559 left some
     // pairs unmarked). Only a `claim_pending` entry is served here, and only one this step created from its own verified bridge, an existing trusted bridge or a confirmed `link_failed` repair, for the
@@ -463,7 +643,7 @@ const LetterboxdDiaryIdentity=(()=>{
    if(!own.factKey){counts.skipped++;outcomes.set(lid,{checked:false,class:'not_now',reason:'unavailable',retryAt:null,attempts:prior?attempts:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
    // A bridge whose admission was confirmed but whose alias/record link did not commit (`link_failed` with its verified movie id) is completed locally:
    // no source request and no admission, whatever the source-attempt count. Only a confirmed admission ever writes this entry.
-   if(prior&&prior.reason==='link_failed'&&TMDB.test(String(prior.tmdb||''))){
+   if(prior&&prior.reason==='link_failed'&&TMDB.test(String(prior.tmdb||''))&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){
     if(late()){defer(item,prior);continue;}
     if(!(await take(item,prior)))continue;
     try{
@@ -493,11 +673,20 @@ const LetterboxdDiaryIdentity=(()=>{
    // Better same-row evidence keeps the retry alive: a newly seen usable slug is saved on the existing pending entry first (attempts and backoff unchanged), whatever follows.
    if(prior&&item.onPage&&item.slug&&prior.slug!==item.slug)set[lid]={...prior,slug:item.slug};
    if(!open){defer(item,prior);continue;}
+   // A Diary-owned tagged envelope is deferred UNCHANGED here for every other caller: this shared due
+   // document is also serviced by the Watchlist step, which must never route the retained pair into a legacy
+   // fresh acquisition or drop it by recording over it (the Diary caller consumes it on its own next step;
+   // the linked-repair path above already settled the case where completion is actually proven).
+   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!=='ratings_diary'){
+    record(item,'deferred',{admissionEnvelope:prior.admissionEnvelope});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    continue;
+   }
    // 1. An existing trusted D1 bridge is consumed, never re-proved or re-registered.
    let bridge=null;
    try{bridge=await CanonicalCatalogReader.catalogFilmIdentityBridge(env,lid);}catch(error){if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code)){defer(item,prior);continue;}bridge=null;}
    // At `d1` an unresolved intent (or an evidence obligation) of this id is settled by the coordinator, never replaced or bypassed by a bridge shortcut that performed no check.
-   if(bridge?.state==='ok'&&bridge.tmdb&&!(admissionAtD1&&(intentOf(prior)!==null||lidIntentOf(prior)!==null||prior?.pendingEvidence))){
+   if(bridge?.state==='ok'&&bridge.tmdb&&!(admissionAtD1&&(intentOf(prior)!==null||lidIntentOf(prior)!==null||prior?.pendingEvidence||prior?.admissionEnvelope))){
     item.bridged=true;
     if(late()){defer(item,prior);continue;}
     if(!(await take(item,stored.films[lid]||null)))continue;
@@ -509,7 +698,7 @@ const LetterboxdDiaryIdentity=(()=>{
      record(item,'link_conflict');continue;
     }catch{defer(item,prior);continue;}
    }
-   if(bridge&&(bridge.state==='conflict'||bridge.state==='retired')){record(item,'bridge_'+bridge.state);continue;}
+   if(bridge&&(bridge.state==='conflict'||bridge.state==='retired')&&!(route==='ratings_diary'&&plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){record(item,'bridge_'+bridge.state);continue;}
    // 2. A bounded source check, only for an id that is due and only while the lease leaves room.
    if(!item.slug){record(item,'slug_missing');continue;}
    if(stopped||fetched>=STEP_LIMIT||remaining()<STEP_BUDGET_MS){defer(item,prior);continue;}
@@ -604,7 +793,7 @@ const LetterboxdDiaryIdentity=(()=>{
    const prior=stored.films[lid]||null,entry=persisted&&set[lid]?set[lid]:prior;
    if(!persisted&&set[lid]){outcomes.set(lid,{checked:checked.has(lid),class:'not_now',reason:'persist_failed',retryAt:prior?.nextAttemptAt??null,attempts:prior?Number(prior.attempts)||0:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
    if(!entry){outcomes.set(lid,{checked:false,class:'not_now',reason:'deferred',retryAt:null,attempts:null,streak:0,terminal:false});continue;}
-   const n=Number(entry.attempts)||0,cls=LINK_REASONS.has(entry.reason)||entry.reason===CLAIM_REASON?'intent':classify(entry.reason);
+   const n=Number(entry.attempts)||0,cls=LINK_REASONS.has(entry.reason)||entry.reason===CLAIM_REASON?'intent':(storedClass(entry)||classify(entry.reason));
    if(n>=MAX_ATTEMPTS&&cls!=='settled'&&checked.has(lid))counts.atCap++;
    if(checked.has(lid)){const key=cls==='not_now'||cls==='intent'?'notNow':cls;counts[key]=(counts[key]||0)+1;}
    outcomes.set(lid,{checked:checked.has(lid),class:cls,reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});

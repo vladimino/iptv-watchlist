@@ -217,6 +217,34 @@ const unitOf = (plan, ...recordIds) => plan.units.find(unit => unit.kind === 'me
   assert.equal((await R.validateReconciliation(input, {[TA(5)]: TA(5), [TD(5)]: TA(5)}, {storedClaims: {'tmdb_person:5': TA(5)}, facts: {before: a, after: lostAlias}})).checks.at(-1).ok, false, 'a lost alias fails the lossless check');
 }
 
+// ---- 6b. derived claims respect KEY_FORMS: invalid-form keys are not claimable, stored ones still fail parity ----
+{
+  const spaced = LA('Ana de Armas');
+  const input = world([TA(5), TD(5), spaced, TA(800), TA(801), LA('b-actor'), TA(700)], [
+    bridge(TA(801), 'tmdb_person', '800'),
+    ev(LA('b-actor'), 'imdb_nm', 'nm0000999'), ev(TA(700), 'imdb_nm', 'nm0000999', {obtained: 'external_ids'}),
+    ev(TA(800), 'imdb_nm', 'bad value')
+  ]);
+  const membership = {[TA(5)]: TA(5), [TD(5)]: TA(5), [spaced]: spaced, [TA(800)]: TA(800), [TA(801)]: TA(801), [LA('b-actor')]: TA(700), [TA(700)]: TA(700)};
+  const derived = R.deriveClaims(input, membership);
+  assert.equal(derived.claims['tmdb_person:5'], TA(5), 'a valid native pair keeps its claim');
+  assert.equal(derived.claims['tmdb_person:800'], TA(800), 'native-first: a bridge row on 801 does not move the native claim');
+  assert.equal(derived.claims['imdb_nm:nm0000999'], TA(700), 'a valid bridge claim is preserved');
+  assert.ok(!('letterboxd_person:Ana de Armas' in derived.claims), 'a spaced native slug is not a claimable key (KEY_FORMS)');
+  assert.ok(!('imdb_nm:bad value' in derived.claims), 'an invalid-form bridge value is not a claimable key');
+  assert.ok(!derived.competing.some(item => item.key === 'letterboxd_person:Ana de Armas'), 'an invalid-form native key is not competing either');
+  assert.equal(R.compareClaims({...derived.claims}, derived.claims).ok, true);
+  const withInvalid = R.compareClaims({...derived.claims, 'letterboxd_person:Ana de Armas': spaced}, derived.claims);
+  assert.equal(withInvalid.ok, false, 'an invalid stored claim still fails parity as extra (the stored map is not filtered)');
+  assert.deepEqual(withInvalid.extra.map(item => item.key), ['letterboxd_person:Ana de Armas']);
+  const missingValid = R.compareClaims({}, derived.claims);
+  assert.equal(missingValid.ok, false);
+  assert.ok(missingValid.missing.some(item => item.key === 'tmdb_person:5'), 'a missing valid claim still fails');
+  const wrongValid = R.compareClaims({...derived.claims, 'tmdb_person:5': TA(800)}, derived.claims);
+  assert.equal(wrongValid.ok, false);
+  assert.ok(wrongValid.wrong.some(item => item.key === 'tmdb_person:5'), 'a wrong-owner valid claim still fails');
+}
+
 // ---- 7. the derived models are the SAME resolver: a plan never decides identity itself ----
 {
   const ids = [LA('x'), TA(42), TD(42)];

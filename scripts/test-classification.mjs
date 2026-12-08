@@ -582,6 +582,10 @@ export const FILES={
  "events-history-map.mjs": {
   "suite": "core"
  },
+ "events-history-import-driver.mjs": {
+  "suite": "core",
+  "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
+ },
  "receipt-effect-measurement-0063-production.mjs": {
   "suite": "core"
  },
@@ -687,6 +691,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-aggregate.mjs": {
+  "suite": "core"
+ },
+ "personal-consumers.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-settings.mjs": {
@@ -834,6 +841,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d1-measurement.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d3-measured-writer.mjs": {
   "suite": "core"
  },
  "canonical-readiness-classes.mjs": {
@@ -1456,6 +1466,9 @@ export const FILES={
  "film-availability.mjs": {
   "suite": "core"
  },
+ "film-detail-route.mjs": {
+  "suite": "core"
+ },
  "film-search-backfill.mjs": {
   "suite": "core"
  },
@@ -1826,6 +1839,9 @@ export const FILES={
  "letterboxd-diary-admission.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-unified-wiring.mjs": {
+  "suite": "core"
+ },
  "prediction-skipped-event.mjs": {
   "suite": "core"
  },
@@ -2025,6 +2041,9 @@ export const FILES={
   "suite": "core"
  },
  "person-name-review.mjs": {
+  "suite": "core"
+ },
+ "personal-consumers-client.mjs": {
   "suite": "core"
  },
  "personal-filters.mjs": {
