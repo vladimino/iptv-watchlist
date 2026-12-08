@@ -515,6 +515,9 @@ export const FILES={
  "person-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "person-enrichment-lane.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-writer.mjs": {
   "suite": "core"
  },
@@ -651,6 +654,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-reassignment.mjs": {
+  "suite": "core"
+ },
+ "personal-diary.mjs": {
   "suite": "core"
  },
  "personal-guards.mjs": {

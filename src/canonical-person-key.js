@@ -185,3 +185,17 @@ export function recordWriteStatements({person,records,at,bumped,assertSql}){
  statements.push(...claimsOfList([...keys.values()],bumped));
  return statements;
 }
+
+// A retired Person id resolves through person_redirect to the Person that holds it now. Read only; bounded, so a cycle is reported, not followed forever.
+export async function resolvePersonId(env,id,{maxDepth=8}={}){
+ let current=personId(id);
+ const seen=new Set();
+ for(let depth=0;depth<=maxDepth;depth++){
+  if(seen.has(current))return {id:current,cycle:true,redirected:depth>0};
+  seen.add(current);
+  const row=await one(database(env),'SELECT to_person_id FROM person_redirect WHERE from_id=?',[current]);
+  if(!row)return {id:current,cycle:false,redirected:depth>0};
+  current=row.to_person_id;
+ }
+ return {id:current,cycle:false,redirected:true,truncated:true};
+}

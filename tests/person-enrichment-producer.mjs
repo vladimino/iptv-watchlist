@@ -183,7 +183,7 @@ const aiFacts=async(over={})=>{
  assert.deepEqual(state(file,'ai'),{status:'complete',reason:'written',failures:0,transport_streak:0,failure_class:null,retry_at:null,l:64});
  // replay: the terminal answer recorded in the state suppresses the same input (read from the state, not from a caller flag): nothing is sent, nothing repeated
  const replay=await stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
- assert.deepEqual(replay,{ran:false,reason:'none_eligible',skipped:1});
+ assert.deepEqual(replay,{ran:false,reason:'none_eligible',skipped:1,settled:0});
  // a deliberate new input (the original changed) is a new attempt and writes again
  const reply=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Ганг Хо',confidence:'high'}]),usage:{prompt_tokens:1,completion_tokens:1}});
  const again=await stepAi(env,{persons:[await aiFacts({original:'宋康昊'})],deps:{aiRunner:reply,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
