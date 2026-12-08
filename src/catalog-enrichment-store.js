@@ -103,6 +103,38 @@ export async function changeControl(env,{action,expectedRevision,by,at,allowActi
 export const pauseControl=(env,input)=>changeControl(env,{...input,action:'pause'});
 export const resumeControl=(env,input)=>changeControl(env,{...input,action:'resume'});
 export const activateControl=(env,input)=>changeControl(env,{...input,action:'activate',allowActivate:true});
+// The universal flag flip (AIR-814 D6 preparation; ADR 0244 decision 9). The ONLY writer of
+// `catalog_enrichment_control.universal_enabled`: no runtime path calls it (the drain reads the flag per pick),
+// so flipping it is an owner operation executed through the thin production operator, never a side effect of a
+// deploy or a route. It is the `changeControl` CAS shape with the flag as the changed fact: the control must be
+// present at exactly `expectedRevision`, the flip bumps generation AND revision (the 0047 transition trigger
+// refuses anything else, fencing every in-flight batch of the older generation), and the result is read back.
+// Enabling requires an `active` control (the flag counts only while active, and an enable under a pause would be
+// a stored promise nobody approved); clearing is allowed from `active` or `paused` (the rollback stays available
+// while paused). -> {outcome:'applied'|'noop'|'rejected'|'uncertain', reason?, control, universal}; a rejected
+// outcome writes nothing, `uncertain` means the write was sent and the readback failed.
+export async function setUniversalEnabled(env,{enabled,expectedRevision,by,at}){
+ if(typeof enabled!=='boolean'||!Number.isInteger(expectedRevision)||expectedRevision<0||typeof by!=='string'||!by||by.length>200)throw failed('film_person_invalid');
+ instant(at);
+ const universal=await readUniversal(env);
+ if(universal.schema!=='present')return {outcome:'rejected',reason:'universal_schema_'+universal.schema,control:null,universal};
+ const current=await readControl(env);
+ if(current.tables===false)throw failed('catalog_enrichment_schema_missing');
+ if(!current.present)return {outcome:'rejected',reason:'control_absent',control:current,universal};
+ const raw=await one(db(env),'SELECT universal_enabled FROM catalog_enrichment_control WHERE id=1');
+ if(Number(raw?.universal_enabled)===Number(enabled))return {outcome:'noop',control:current,universal};
+ if(enabled&&current.state!=='active')return {outcome:'rejected',reason:'control_not_active',control:current,universal};
+ if(current.revision!==expectedRevision)return {outcome:'rejected',reason:'revision_moved',control:current,universal};
+ const statements=[["UPDATE catalog_enrichment_control SET universal_enabled=?,generation=generation+1,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND state IN ('active','paused') AND revision=? AND universal_enabled<>?",[enabled?1:0,at,by,expectedRevision,enabled?1:0]]];
+ try{await batch(env,statements);}catch(error){
+  if(/catalog_enrichment_control_transition/.test(String(error?.cause?.message||error?.message)))return {outcome:'rejected',reason:'transition_refused',control:await readControl(env),universal:await readUniversal(env)};
+  throw error;
+ }
+ let after,afterUniversal;
+ try{after=await readControl(env);afterUniversal=await readUniversal(env);}catch{return {outcome:'uncertain',control:null,universal:null};}
+ if(afterUniversal.schema==='present'&&afterUniversal.enabled===enabled&&after.revision>current.revision&&after.generation>current.generation)return {outcome:'applied',control:after,universal:afterUniversal};
+ return {outcome:'rejected',reason:'readback_mismatch',control:after,universal:afterUniversal};
+}
 
 // ---- lease (one `projection_run` row, a fresh random lease id per acquisition) ----
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
