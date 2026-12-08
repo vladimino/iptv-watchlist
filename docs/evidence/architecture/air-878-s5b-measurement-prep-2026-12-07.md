@@ -15,7 +15,7 @@ two pinned statement sets (digest = SHA-256 over id, SQL and row cap per stateme
 
 | Phase | Statements | Digest | Answers |
 | --- | --- | --- | --- |
-| W — writer readiness, before maintenance enablement | 10 | `bdf3a9a70448b11ce24b7934f2f8ae2ca96a35f29ad4e63fdf4c1202c1a21fca` | schema pin; catalog and owner-domain counts; alias histogram and the 20 heaviest Films by count and by characters (ranks only); redirect fan-in histogram and heaviest survivors; stored-versus-recomputed owner classification of every Film key under the live `classify` contract (held→verified, verified→held, relinked, unchanged; tv/ambiguous/unresolved buckets), the changed links and their film-first survivors, and the 20 heaviest affected survivors correlated with alias count/bytes, fan-in and stored verified rows (ranks only) |
+| W — writer readiness, before maintenance enablement | 10 | `be85241fec357dae4cc53712379c2d647a4349e38985f5823bceffa479c2c49e` | schema pin; catalog and owner-domain counts; alias histogram and the 20 heaviest Films by count and by characters (ranks only); redirect fan-in histogram and heaviest survivors; stored-versus-recomputed owner classification of every Film key under the live `classify` contract (held→verified, verified→held, relinked, unchanged; tv/ambiguous/unresolved buckets), the changed links and their film-first survivors with unresolved, cycle and depth-limited links counted separately, and the 20 heaviest affected survivors correlated with alias count/bytes, fan-in and stored verified rows (ranks only; empty at zero survivors) |
 | R — reader workload, after AIR-877 parity | 11 | `fabc7735234291f8a787d910131988dbfc731f401b0bbadf9c1e8a7d57bccfad` | schema pin; index coverage against the catalog (sort coverage, per-kind rows, orphans); EXPLAIN QUERY PLAN for every reader driver shape (tier 1 exact, tier 2 prefix, tier 3 hottest and rarest gram, short-token, alphabetical walk, by-film probe) with terms derived inside SQL; the bounded selectivity count at the hottest gram; per-class candidate counts (exact, prefix, gram driver vs name-LIKE oracle, token, browse, watchlist browse) |
 
 Every statement is one read-only SELECT (the owner reclassification statements are one
@@ -54,6 +54,11 @@ two-hop redirect chain, held/verified owner rows, and a populated index fixture:
   id, 1 relink, 1 unchanged, tv/ambiguous/unresolved buckets partitioning the held remainder — 5 changed
   links to 5 film-first survivors, heaviest affected survivor the 3-alias Film with fan-in 2), with no
   identifier in any output row;
+- a zero-drift variant of the same seed (stored links rewritten to the recomputed classification)
+  verifies and summarizes with zero changed links, zero affected survivors and an empty heaviest list
+  (cross-checked in both directions), and a depth-limited variant (a changed link whose redirect chain
+  runs past the walk depth guard) reports `depth_limited_links: 1` with `complete: false` instead of an
+  exact survivor set;
 - every phase-R statement answers on the populated fixture: coverage exact (zero Films without a sort
   row, zero orphans), class counts as seeded (hottest gram 3 Films by driver and by name-LIKE oracle,
   browse 5 named + 1 unnamed, watchlist browse 3), and no plan scans `film_search_term` without an index
@@ -74,7 +79,11 @@ rows-written or batch behaviour.
 
 Per the runbook sequence: the phase-W1 GO and read (writer census before maintenance enablement), the
 **mandatory** phase-W2 provider-path measurement that follows it as part of the same readiness proof
-(heaviest real units and an ordinary owner commit replayed on a throwaway shadow database, offline
+(a subset unit experiment for the heaviest real units, kept separate from a whole-document owner
+experiment — full Film+Person document, every identity fact classification reads including competing
+matches, and all affected survivors' closure loaded onto a throwaway shadow database set up by the
+migration chain itself, never the production-pinned migration-window operator, with an ordinary
+one-title edit sharing one atomic batch with the drift — offline
 planner numbers labelled separately, production provably untouched), and phases R1/R2 after
 AIR-877's populated parity — R2 (dark-reader traversal against a read-only D1 binding, pages to
 exhaustion including empty continuations, exact oracle parity and latency) needs its harness presented

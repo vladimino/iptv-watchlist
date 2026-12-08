@@ -83,7 +83,7 @@ function collect(file,phase){
 
 // 1. The emitted kit: two phases, read-only shapes, caps, pinned digests, frozen registries.
 assert.deepEqual(PHASES,['W','R']);
-assert.equal(statementsDigest('W'),'bdf3a9a70448b11ce24b7934f2f8ae2ca96a35f29ad4e63fdf4c1202c1a21fca','phase W statements are pinned: a change is a new GO text');
+assert.equal(statementsDigest('W'),'be85241fec357dae4cc53712379c2d647a4349e38985f5823bceffa479c2c49e','phase W statements are pinned: a change is a new GO text');
 assert.equal(statementsDigest('R'),'fabc7735234291f8a787d910131988dbfc731f401b0bbadf9c1e8a7d57bccfad','phase R statements are pinned');
 for(const phase of PHASES){
  const out=emitSql(phase),set=SETS[phase];
@@ -126,7 +126,7 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  assert.deepEqual(R('owner_reclassification_counts'),[{film_keys:8,recomputed_verified:4,stored_verified:4,held_to_verified:2,verified_to_held:2,relinked:1,unchanged_verified:1,tv_keys:1,ambiguous_keys:1,unresolved_keys:2}]);
  const rc=R('owner_reclassification_counts')[0];
  assert.equal(rc.recomputed_verified+rc.tv_keys+rc.ambiguous_keys+rc.unresolved_keys,rc.film_keys,'the held buckets partition the keys');
- assert.deepEqual(R('owner_affected_links'),[{changed_links:5,affected_survivors:5,unresolved_changed_links:0,cycle_changed_links:0}]);
+ assert.deepEqual(R('owner_affected_links'),[{changed_links:5,affected_survivors:5,unresolved_changed_links:0,cycle_changed_links:0,depth_limited_links:0}]);
  assert.deepEqual(R('owner_affected_heaviest')[0],{rank:1,alias_count:3,alias_chars:65,max_alias_len:50,fanin:2,stored_verified_rows:0});
  for(const id of SETS.W.order)for(const row of R(id))assert.ok(!('film_id' in row)&&!('identity_link' in row),id+': no identifier in the output rows');
  const verdict=verify(bundle);
@@ -145,6 +145,63 @@ assert.throws(()=>emitSql('X'),/unknown phase/);
  assert.equal(out.summary.ownerReclassification.affectedSurvivors,5);
  assert.equal(out.summary.ownerReclassification.heaviestAffectedSurvivors[0].aliasCount,3);
  assert.equal(out.summary.ownerReclassification.heaviestAffectedSurvivors[0].fanin,2);
+}
+
+// 2b. Zero-drift and depth-limited catalogs: an empty affected set is a valid measurement, and a
+// walk stopped by the depth guard is reported incomplete instead of exact.
+{
+ // No-drift: rewrite every stored link/state to the recomputed classification of the same seed, so a
+ // recommit changes nothing. owner_affected_heaviest legitimately returns zero rows.
+ const file=seeded(false);
+ assert.equal(sqlite(file,`
+  UPDATE owner_review_entry SET identity_link='film:tmdb:3', identity_state='verified' WHERE kind='film' AND source_key='tmdb_101';
+  UPDATE owner_review_entry SET identity_link=NULL, identity_state='held' WHERE kind='film' AND source_key='tmdb_102';
+  UPDATE owner_review_entry SET identity_link='film:tmdb:5', identity_state='verified' WHERE kind='film' AND source_key='tmdb_103';
+  UPDATE owner_review_entry SET identity_link=NULL, identity_state='held' WHERE kind='film' AND source_key='tmdb:1';
+  UPDATE owner_review_entry SET identity_link='film:tmdb:3', identity_state='verified' WHERE kind='film' AND source_key='tmdb:9';`).status,0);
+ const bundle=collect(file,'W');
+ const R=id=>bundle[id][0].results;
+ assert.deepEqual(R('owner_reclassification_counts'),[{film_keys:8,recomputed_verified:4,stored_verified:4,held_to_verified:0,verified_to_held:0,relinked:0,unchanged_verified:4,tv_keys:1,ambiguous_keys:1,unresolved_keys:2}]);
+ assert.deepEqual(R('owner_affected_links'),[{changed_links:0,affected_survivors:0,unresolved_changed_links:0,cycle_changed_links:0,depth_limited_links:0}]);
+ assert.deepEqual(R('owner_affected_heaviest'),[],'zero affected survivors legitimately return zero rows');
+ const verdict=verify(bundle);
+ assert.equal(verdict.ok,true,JSON.stringify(verdict.refusals)+JSON.stringify(verdict.stops));
+ assert.equal(verifyStep('W','owner_affected_heaviest',bundle.owner_affected_heaviest).decision,'CONTINUE');
+ const out=summarize(bundle);
+ assert.equal(out.ok,true);
+ assert.equal(out.summary.ownerReclassification.affectedSurvivors,0);
+ assert.deepEqual(out.summary.ownerReclassification.heaviestAffectedSurvivors,[]);
+ assert.match(out.summary.ownerReclassification.affectedSelection,/no affected survivor/);
+ assert.equal(out.summary.ownerReclassification.complete,true);
+ // Cross-statement consistency is refused in both directions.
+ const fakePositive=JSON.parse(JSON.stringify(bundle));
+ fakePositive.owner_affected_links[0].results=[{...fakePositive.owner_affected_links[0].results[0],affected_survivors:2}];
+ assert.ok(verify(fakePositive).refusals.includes('affected_heaviest_inconsistent:empty_at_positive_survivors'));
+ const driftBundle=collect(seeded(false),'W');
+ const fakeEmpty=JSON.parse(JSON.stringify(driftBundle));
+ fakeEmpty.owner_affected_heaviest[0].results=[];
+ assert.ok(verify(fakeEmpty).refusals.includes('affected_heaviest_inconsistent:empty_at_positive_survivors'));
+}
+{
+ // Depth-limited: a changed link whose redirect chain (intermediate Films absent, foreign keys off
+ // for this fixture copy only) runs past the walk depth guard before reaching the terminal Film.
+ const file=copy();
+ const raw=text=>{const r=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<26});assert.equal(r.status,0,r.stderr);};
+ const hops=['chainstart',...Array.from({length:83},(_,i)=>'chain:'+i)];
+ const redirects=hops.slice(0,-1).map((from,i)=>`('film:${from}','film:${hops[i+1]}','2026-12-01T00:00:00.000Z')`).join(',');
+ raw(`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:chain:82',1,'End','2026-12-01T00:00:00.000Z');
+ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ${redirects};
+ INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','chainstart','{}',NULL,'held',1);`);
+ const bundle=collect(file,'W');
+ const R=id=>bundle[id][0].results;
+ assert.deepEqual(R('owner_affected_links'),[{changed_links:1,affected_survivors:0,unresolved_changed_links:0,cycle_changed_links:0,depth_limited_links:1}]);
+ assert.deepEqual(R('owner_affected_heaviest'),[]);
+ const verdict=verify(bundle);
+ assert.equal(verdict.ok,true,JSON.stringify(verdict.refusals)+JSON.stringify(verdict.stops));
+ const out=summarize(bundle);
+ assert.equal(out.ok,true);
+ assert.equal(out.summary.ownerReclassification.depthLimitedLinks,1);
+ assert.equal(out.summary.ownerReclassification.complete,false,'a depth-limited link makes the affected set incomplete, never exact');
 }
 
 // 3. Phase R on the populated fixture: coverage, plans and class counts.

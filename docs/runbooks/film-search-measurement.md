@@ -54,7 +54,11 @@ verified-to-held, relinked, unchanged, plus the tv / ambiguous / unresolved held
 the keys. Changed links resolve to survivors film-first (a link that is a Film row is its own survivor,
 even when it is also a redirect source; otherwise the redirect chain end — `survivorsOf`, with a path
 guard against cycles in SQL and an explicit depth guard of 80 that catalog chains do not approach).
-Unresolved and cycle links are counted separately and never folded into the survivor count. This drift
+Unresolved and cycle links are counted separately and never folded into the survivor count; a link the
+depth guard stops before any terminal, cycle or unresolved end is counted `depth_limited_links` and
+makes the affected set **incomplete rather than exact** (reported as such in the summary). Zero affected
+survivors is a valid measured outcome — `owner_affected_heaviest` then returns zero rows by design, and
+`verify` cross-checks that emptiness against the survivor count in both directions. This drift
 set is exact for a recommit of the current document; a future edit's payload changes are that edit's own
 content and are measured by actually replaying the owner commit in W2, never inferred here.
 
@@ -78,7 +82,11 @@ measurements, not new limits, per the Workers Paid baseline).
    `node scripts/film-search-measure.mjs verify-step <W|R> <statement-id> <response.json>` —
    and stop on `STOP`. The per-statement check covers the envelope shape, `meta.rows_written` present and
    exactly 0 (the `inspect` convention of `scripts/d1-backfill.mjs`: a missing or nonzero value is not
-   evidence of a read-only execution), the per-statement caps, and that statement's own stop rule. This
+   evidence of a read-only execution), the per-statement caps, and that statement's own stop rule.
+   Accumulate the `rowsRead`/`ms` counters every `verify-step` returns across the run and stop
+   **before sending another statement** when the approved cumulative caps are reached; the
+   retrospective whole-bundle verification re-checks those totals but is not the enforcement point.
+   This
    holdpoint is the only point where a cap can stop the run mid-flight; verifying a completed bundle
    afterwards proves nothing about what was sent, so the bundle judgement never substitutes for it.
 3. Assemble one results file `{"_statementsDigest": ..., "_capturedAt": "<UTC>", "<id>": <envelope>, ...}`
@@ -108,43 +116,70 @@ W1 ranks and counts; it does not measure a batch. W2 measures the complete atomi
 heaviest real units and of an ordinary owner commit on the real provider path, before maintenance is
 enabled. Its GO is separate because it writes — to a throwaway target only:
 
-1. **Selection (identifiers stay local).** From the verified W1 bundle, the operator re-runs the heaviest
-   statements locally with `film_id` added *in the operator's own session only* (identifiers never enter
-   the evidence bundle or any published file) and selects: the heaviest Film unit by alias characters,
-   the heaviest by alias count, the largest redirect fan-in survivor, the heaviest affected survivor
-   from `owner_affected_heaviest`, and one median Film as the ordinary control. The selection is recorded
-   in evidence as ranks and counts, exactly as W1 reports them.
+1. **Selection — two experiments, not one subset.** (a) *Unit experiment* (a subset is correct here):
+   from the verified W1 bundle the operator re-runs the heaviest statements locally with `film_id`
+   added *in the operator's own session only* (identifiers never enter the evidence bundle or any
+   published file) and selects the heaviest Film unit by alias characters, the heaviest by alias count,
+   the largest redirect fan-in survivor, the heaviest affected survivor from `owner_affected_heaviest`
+   — or none when W1 reports zero affected survivors, a valid no-drift outcome — and one median Film as
+   the ordinary control. (b) *Owner experiment* (no selection): the workload is the **full current
+   owner document** — every Film and Person entry with its stored payload — because the real commit
+   reclassifies every entry and writes the whole set atomically; a shadow loaded with a few selected
+   Films cannot reproduce that classification or batch. The unit selection is recorded in evidence as
+   ranks and counts, exactly as W1 reports them.
 2. **Offline planner pass (labelled offline, never substituted for the provider result).** The selected
-   rows are exported (step 3's export) into the existing sqlite stand-in harness
+   unit rows are exported (step 3) into the existing sqlite stand-in harness
    (`tests/film-search-index-unit-budget.mjs` shape) and the complete batches are captured there with
-   `measureStatements`: statement count, binds, SQL bytes, bound bytes. These numbers sit in their own
-   column of the W2 evidence, named offline.
-3. **Target and export.** Under the W2 GO, create a throwaway shadow D1 database in the same account
-   (name recorded in the GO, e.g. `iptv-s5b-shadow`), apply the migration chain to the then-current
-   schema version with the existing migration operator, and load only the selected subset plus its
-   closure (Film rows, aliases, redirects, external ids, owner entries, localization sources and
-   dimension rows, authority markers) exported from production by the same read-only statements whose
-   responses must prove `rows_written = 0` (step 2's holdpoint applies to the export reads too).
-   Production is never written; its only role is the export reads.
+   `measureStatements`: statement count, binds, SQL bytes, bound bytes. The full owner document is
+   likewise captured offline on a stand-in copy with the existing owner-writer harness shape
+   (`tests/film-search-index-owner-writer.mjs`). These numbers sit in their own column of the W2
+   evidence, named offline.
+3. **Target, shadow setup and loads.** Under the W2 GO, create a throwaway shadow D1 database in the
+   same account (name recorded in the GO, e.g. `iptv-s5b-shadow`) and record the `database_id` and name
+   returned at creation. **Do not use `scripts/d1-migration-window-production.mjs` for the shadow:** it
+   is pinned to the production database UUID and name and refuses any other target — do not relax it.
+   Instead, verify the target identity first (read back id and name; they must equal the GO-recorded
+   shadow identity, and any mismatch stops the experiment before any write), then apply the migration
+   chain (`migrations/*.sql` in filename order, each file's own guard making a partial application fail
+   loudly) to the then-current schema version through the adapter's query endpoint, and read back
+   `schema_contract` to confirm the version the GO pinned. Lifecycle operations (create/describe/drop)
+   name the shadow `database_id` explicitly and nothing else. Loads, all exported from production by
+   read-only statements whose responses must prove `rows_written = 0` (the step-2 holdpoint applies):
+   for the unit experiment, only the selected subset plus its closure. For the owner experiment, the
+   **full owner document** (every `owner_review_entry` row, Film and Person, with stored payloads),
+   **every identity fact `classify` reads for any key** — the Film row `'film:'||key`, the redirect row
+   for that id, the trusted non-conflicting `film_external_id` rows for tmdb-digit and letterboxd keys,
+   and the Person rows by id/`role_id` — including the competing matches that make a key ambiguous, so
+   the shadow classification reproduces production exactly; plus **all** W1 affected survivors (not
+   only the heaviest) with the name, owner-evidence, redirect, localization-source/dimension and
+   authority-marker closure the writers and planner read. Production is never written; its only role
+   is the export reads.
 4. **Provider experiment.** Drive the existing writer entry points — `mutateFilm`, `writeFilmFacts`,
-   `recordLocalizationSources`, `writeFilmLocalizationProjection`, `mergeFilms` and the owner
-   whole-set `commit` — against the shadow database through the account's D1 REST query path (the
-   `createD1Adapter` pattern of `scripts/d1-backfill.mjs`, pointed at the shadow `databaseId`; the thin
-   prepare/bind/batch wiring over that adapter is presented with the W2 GO package before execution, it
-   is not invented here), with the search-index maintenance gate open in its offline test mode. For the
-   owner workload, replay an ordinary whole-set commit of the current document (exported slices,
-   payloads unchanged) on the shadow and check the affected survivor set against the W1 prediction —
-   disagreement is a finding, reported as such. Capture per batch: statement count, maximum binds, SQL
-   bytes, bound bytes, maximum row/string bytes, elapsed wall time of the provider round trips,
+   `recordLocalizationSources`, `writeFilmLocalizationProjection`, `mergeFilms` for the unit experiment,
+   and the owner whole-set `commit` for the owner experiment — against the shadow database through the
+   account's D1 REST query path (the `createD1Adapter` pattern of `scripts/d1-backfill.mjs`, pointed at
+   the shadow `databaseId`; the thin prepare/bind/batch wiring over that adapter is presented with the
+   W2 GO package before execution, it is not invented here), with the search-index maintenance gate open
+   in its offline test mode. The owner experiment runs two commits, reported separately:
+   (i) a **representative ordinary edit first** — change one entry's title payload in the shadow
+   document and run the whole-set commit, so the ordinary edit and the W1 drift reclassification share
+   the one real atomic batch; compare the actual affected survivors and packed batch against the W1
+   prediction (disagreement is a finding, reported as such); (ii) an **unchanged-payload recommit
+   control** on the now-aligned shadow, which should show zero drift and prices the ordinary no-drift
+   whole-set commit. When W1 reports zero drift, (i) is still run — it is then purely the ordinary
+   edit batch, and (ii) its control. Capture per batch: statement count, maximum binds, SQL bytes,
+   bound bytes, maximum row/string bytes, elapsed wall time of the provider round trips,
    `rows_written` from every response meta, and the outcome (applied, refused with its code, or
    replayed). A provider refusal is a result, recorded verbatim.
-5. **Boundary and recovery.** Every write lands in the shadow database only; production rows_written
-   stays provably 0 across the export. After readback, drop the shadow database (recorded in the GO;
-   dropping it touches no production data, marker, flag or schedule). Code rollback after W2 changes no
-   data anywhere. If a material provider regression appears — a heaviest real batch that does not fit,
-   or the owner commit batch materially beyond the AIR-808 S3.6 offline measurement — the evidence goes
-   to the owner with alternatives before maintenance is enabled. No speculative optimization and no hard
-   cap is introduced by the measurement.
+5. **Boundary and recovery.** Every write lands in the shadow database only, after its identity was
+   verified against the GO-recorded shadow id/name; production rows_written stays provably 0 across
+   the export, and the production-pinned migration operator is neither used nor relaxed. After
+   readback, drop the shadow database (recorded in the GO; dropping it touches no production data,
+   marker, flag or schedule). Code rollback after W2 changes no data anywhere. If a material provider
+   regression appears — a heaviest real batch that does not fit, or the owner commit batch materially
+   beyond the AIR-808 S3.6 offline measurement — the evidence goes to the owner with alternatives
+   before maintenance is enabled. No speculative optimization and no hard cap is introduced by the
+   measurement.
 
 ## Phase R2 outline: end-to-end traversal against D1 (harness decided with the R1 evidence)
 
@@ -177,8 +212,11 @@ reader and no new runtime surface; it is a harness GO, presented after R1.
   activation obligation requires. A Film that does not fit one provider batch is a material owner
   decision, never a silent cap (film-search.md activation obligation).
 - **Owner-edit envelope (owner decision A residual).** W1 reports the exact stored-versus-recomputed
-  drift set of the current document (both sides, film-first survivors, unresolved/cycle separate) and
-  W2 replays the complete owner commit carrying that workload on the provider path. If the measured
+  drift set of the current document (both sides, film-first survivors, unresolved/cycle/depth-limited
+  separate; a depth-limited link makes the set incomplete, and zero drift is a valid measured outcome)
+  and W2 replays the complete owner commit carrying that workload on the provider path — with the
+  full owner document loaded, including when W1 reports zero drift (then the ordinary-edit commit
+  and its unchanged recommit control still run). If the measured
   batch is material against the AIR-808 S3.6 offline measurement, it returns to the owner with the
   evidence and alternatives before enabling; otherwise it is recorded as measured residual workload,
   with no speculative optimization.
