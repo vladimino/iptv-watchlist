@@ -1460,6 +1460,10 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
+ "film-search-w2-adapter.mjs": {
+  "suite": "core",
+  "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."
+ },
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
