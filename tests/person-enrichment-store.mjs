@@ -87,7 +87,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  assert.equal((await Store.recordOutcome(envOf(file),{work:stale,outcome:{status:'complete'},...ctx()})).recorded,false,'stale refresh epoch');
  assert.equal(q(file,"SELECT status FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND source='tmdb' AND part='name'")[0].status,'due');
  // failure bookkeeping
- const fresh=(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).find(w=>w.source==='wikidata');
+ const fresh=(await Store.dueWork(envOf(file),{now:AT,cohort:'new'})).find(w=>w.source==='wikidata');
  await Store.recordOutcome(envOf(file),{work:fresh,outcome:{status:'due',failureClass:'transport',failureSignature:'http_503',retryAt:'2026-12-05T10:01:00.000Z'},...ctx()});
  const failedRow=q(file,"SELECT status,failures,transport_streak,failure_class,retry_at FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND source='wikidata'")[0];
  assert.deepEqual(failedRow,{status:'due',failures:1,transport_streak:1,failure_class:'transport',retry_at:'2026-12-05T10:01:00.000Z'});
@@ -144,7 +144,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  assert.deepEqual(after,{status:'due',refresh_epoch:1,reason:'causal_rearm'},'an already-due row is reopened and its refresh epoch moves');
  assert.deepEqual(await Store.recordOutcome(envOf(file),{work:planned,outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'stale refresh epoch');
  assert.deepEqual(await Store.recordOutcome(envOf(file),{work:{...planned,refreshEpoch:1,revision:planned.revision+1},outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'a plan that guessed the new row epochs but kept the old parent epoch is fenced by the parent epoch');
- const replanned=(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).find(w=>w.source==='wikidata');
+ const replanned=(await Store.dueWork(envOf(file),{now:AT,cohort:'new'})).find(w=>w.source==='wikidata');
  assert.equal(replanned.parentEpoch,1);
  assert.deepEqual(await Store.recordOutcome(envOf(file),{work:replanned,outcome:{status:'complete'},...ctx()}),{recorded:true},'the re-plan against the current facts commits');
  // 3. not_applicable (no proven key) is reopened by a later causal change, so a newly acquired key can apply

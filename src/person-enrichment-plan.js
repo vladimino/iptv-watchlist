@@ -1,5 +1,5 @@
 // AIR-756 (ADR 0236 section 5-7 and 10, as refined by ADR 0242). The PURE planner of Person Enrichment: unit keys, the Russian-first name hierarchy, the sufficiency predicate, Workers AI eligibility,
-// cohort fairness and retry/recheck timing. DORMANT: nothing in the Worker imports this module, it reads and writes nothing and calls no provider.
+// cohort fairness and retry/recheck timing. Inert with the scope off; it reads and writes nothing and calls no provider.
 import {nextClass} from './catalog-enrichment-plan.js';
 
 export const PARTS=Object.freeze(['name','portrait']);
@@ -94,7 +94,7 @@ export const personClass=cohort=>cohort==='history'?'background':'live';
 export function nextLane({filmLive,filmBackground,personLive,personHistory,committedLive=0,committedBackground=0}){
  return nextClass({hasLive:Boolean(filmLive||personLive),hasBackground:Boolean(filmBackground||personHistory),committedLive,committedBackground});
 }
-// Planning helper only: it is NOT wired into the bundled drain (ADR 0236 section 5 scheduling is a later S5 slice).
+// The in-class fairness of the drain's Person lane: Person takes at most one pick in four while Film work is due.
 export function pickInLane({filmDue,personDue,committedFilm=0,committedPerson=0}){
  if(!filmDue&&!personDue)return null;
  if(!personDue)return 'film';

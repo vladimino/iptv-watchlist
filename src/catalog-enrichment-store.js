@@ -562,8 +562,18 @@ export function tickEvent(row){
   counts:{films:whole(counts.films),signals:whole(counts.signals),units:whole(counts.units),steps:whole(counts.steps),statements:whole(counts.statements),failedStatements:whole(counts.failedStatements),
    committedLive:whole(counts.committedLive),committedBackground:whole(counts.committedBackground),yields:whole(counts.yields),deferred:whole(counts.deferred),errors:whole(counts.errors),disagreements:whole(counts.disagreements)},
   ...(provenanceCounts(counts.provenance)?{provenance:provenanceCounts(counts.provenance)}:{}),
+  // AIR-756: the Person lane's own counters, present only when the lane did something (scope off: the event is byte-identical to before)
+  ...(personCounts(counts)?{person:personCounts(counts)}:{}),
   ...(Number(row.pub_mode)===2?{pub:2}:{}),
   bySource};
+}
+function personCounts(counts){
+ const out={signals:whole(counts.personSignals)??0,units:whole(counts.personUnits)??0,rearmed:whole(counts.personRearmed)??0,settled:whole(counts.personSettled)??0,ai:whole(counts.personAi)??0,errors:whole(counts.personErrors)??0};
+ const ai={tokens:whole(counts.personAiTokens)??0,microUsd:whole(counts.personAiMicroUsd)??0,unknownUsage:whole(counts.personAiUnknown)??0};
+ // the coverage of the Person state as read once at the start of the run (the existing `metrics` read): finished units, backlog and recorded retries; a run that did not measure reports none of it
+ const state=whole(counts.personTotal)===null?null:{total:whole(counts.personTotal)??0,complete:whole(counts.personComplete)??0,backlog:whole(counts.personBacklog)??0,retries:whole(counts.personRetries)??0};
+ if(!Object.values(out).some(value=>value>0)&&!Object.values(ai).some(value=>value>0)&&!(state&&state.total>0))return null;
+ return {...out,...(Object.values(ai).some(value=>value>0)?{aiUsage:ai}:{}),...(state&&state.total>0?{state}:{})};
 }
 async function putTickEvent(env,event){
  if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
