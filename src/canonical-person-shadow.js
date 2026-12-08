@@ -39,7 +39,7 @@ export function nativeSiblingOf(recordId){
 const isDirectorForm=recordId=>recordId.startsWith('person:tmdb_director/')||recordId.startsWith('person:director/');
 // The same two functions as SQL over a column expression `c` (record id).
 const siblingSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' THEN 'person:tmdb_director/'||substr("+c+",19) WHEN "+c+" GLOB 'person:tmdb_director/*' THEN 'person:tmdb_actor/'||substr("+c+",22) WHEN "+c+" GLOB 'person:actor/*' THEN 'person:director/'||substr("+c+",14) WHEN "+c+" GLOB 'person:director/*' THEN 'person:actor/'||substr("+c+",17) END)";
-const sourceSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' OR "+c+" GLOB 'person:tmdb_director/*' THEN 'tmdb' WHEN "+c+" GLOB 'person:actor/*' OR "+c+" GLOB 'person:director/*' THEN 'letterboxd' ELSE 'role' END)";
+export const sourceSql=c=>"(CASE WHEN "+c+" GLOB 'person:tmdb_actor/*' OR "+c+" GLOB 'person:tmdb_director/*' THEN 'tmdb' WHEN "+c+" GLOB 'person:actor/*' OR "+c+" GLOB 'person:director/*' THEN 'letterboxd' ELSE 'role' END)";
 const DIRECTOR_SQL=c=>"("+c+" GLOB 'person:tmdb_director/*' OR "+c+" GLOB 'person:director/*')";
 
 // ---- the schema state of one writer call ----

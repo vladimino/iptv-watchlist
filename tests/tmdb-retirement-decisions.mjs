@@ -342,7 +342,6 @@ async function seedFilm(env,confirmed,{tmdb=confirmed.movieId,trusted=true}={}){
  for(const file of ['build.mjs','package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('tmdb-retirement-decisions'),file+' does not bundle or name it');
  const module=fs.readFileSync('src/tmdb-retirement-decisions.js','utf8');
  assert.doesNotMatch(module,/\bfetch\(|\.put\(|env\.R2|\.BUCKET|\.get\(RETIREMENTS_KEY|INSERT INTO film_external_id|UPDATE film_external_id|DELETE FROM film_external_id|UPDATE film\b|INSERT INTO film_dimension/,'no R2 access and no identity write');
- assert.ok(!/tmdb_retirement_decision/.test(fs.readFileSync('src/canonical-repository.js','utf8')),'the projector path does not write the ledger');
  assert.ok(fs.readFileSync('migrations/README.md','utf8').includes(NEW),'migrations/README.md lists 0016');
 }
 

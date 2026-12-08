@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
-import {D1Error,DEFAULT_ENDPOINT,DEFAULT_MAX_BATCH_BYTES,DEFAULT_MAX_BATCH_STATEMENTS,TARGET_DATABASE_NAME,createD1Adapter,endpointFor} from './d1-backfill.mjs';
+import {D1Error,DEFAULT_ENDPOINT,DEFAULT_MAX_BATCH_BYTES,DEFAULT_MAX_BATCH_STATEMENTS,TARGET_DATABASE_NAME,createD1Adapter,endpointFor} from './d1-adapter.mjs';
 
 const REPO_ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const PEOPLE_PER_ROLE=10;

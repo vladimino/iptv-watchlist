@@ -1,13 +1,12 @@
-// AIR-850 (ADR 0248 decision 12; E2 offline preparation): the EXACT APPLY CANDIDATE for the staged
-// availability typed source references, prepared before any number is assigned.
-// The candidate is derived mechanically from the reviewed staged bytes: a predecessor guard for the
-// then-actual schema version, the staged file VERBATIM (five nullable columns, four partial indexes),
-// and the version bump. At preparation time the actual predecessor is v68 (0068 applied 7 Dec 2026),
-// so the candidate below reads 68 -> 69; 69 is NOT reserved. When the schema delivery Controller
-// assigns the number, predecessor, bump and pins are recomputed and re-reviewed (runbook:
-// docs/runbooks/availability-source-refs-apply.md). Nothing here applies to production, merges a
-// numbered migration or activates a writer: scratch SQLite only, the staged file stays outside the
-// active chain, and the setting stays off by default.
+// AIR-850 (ADR 0248 decision 12; E2 numbered package, provisional): the ACTUAL numbered migration
+// migrations/0069_availability_source_refs.sql (predecessor v68; provisional number pending schema
+// delivery Controller admission and the exact owner L3 GO; runbook
+// docs/runbooks/availability-source-refs-apply.md). The staged E1a file has moved into this numbered
+// file: its structural guard and DDL statements are carried verbatim (the numbered header replaced
+// the staged header comments), wrapped by the predecessor guard and the version bump. Nothing here
+// applies to production or activates a writer: scratch SQLite only, and the setting stays off by
+// default. Admission to main and the apply remain gated; if the predecessor moves, guard, bump and
+// pins are recomputed and re-reviewed.
 // Proves over the real predecessor chain (0001..0068, built to the predecessor explicitly so a later
 // unrelated numbered migration cannot break this fixed worked example) with populated rows:
 // wrong-predecessor, duplicate, taken-column and mid-file failures refuse atomically and leave the
@@ -27,42 +26,30 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
 
-const STAGED = fs.readFileSync('migrations/staged/availability-source-refs.sql', 'utf8');
-// The reviewed E1a bytes (blob 3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9 at preparation). A change here
-// invalidates the E1a proof and this candidate together; re-prove both before numbering.
-const STAGED_SHA256 = '2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00';
-assert.equal(crypto.createHash('sha256').update(STAGED).digest('hex'), STAGED_SHA256, 'staged bytes are the reviewed E1a bytes');
-assert.equal(fs.existsSync('migrations/0069_availability_source_refs.sql'), false, 'no number is reserved by this candidate');
+const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
+// Pinned bytes of the provisional numbered file (blob 537b9559dbfbd0c8e9491b78c60151e3c931b69d at
+// package preparation). A change here invalidates the operator pins together; re-prove and re-pin.
+const NUMBERED_SHA256 = '15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0';
+assert.equal(crypto.createHash('sha256').update(NUMBERED).digest('hex'), NUMBERED_SHA256, 'numbered bytes are the pinned package bytes');
+assert.equal(fs.existsSync('migrations/staged/availability-source-refs.sql'), false, 'the staged copy moved into the numbered migration');
 const PREDECESSOR = 68;
 const CANDIDATE_VERSION = 69;
-const structureGuard = `
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'published_epg_show')
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'published_epg_stage_row')
- AND NOT EXISTS (SELECT 1 FROM pragma_table_info('published_epg_show') WHERE name IN ('source_lid', 'source_tmdb', 'canonical_film_id'))
- AND NOT EXISTS (SELECT 1 FROM pragma_table_info('published_epg_stage_row') WHERE name IN ('source_lid', 'source_tmdb'))
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('published_epg_show_by_film', 'published_epg_show_unbound_tmdb', 'published_epg_show_unbound_lid', 'published_epg_show_reference_less'))`;
-const guardFor = predecessor => `INSERT INTO schema_contract (id, version, note)
-SELECT 0, 0, 'refused'
-WHERE NOT (
- (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = ${predecessor})${structureGuard}
-);`;
-const tailFor = (predecessor, next) => `CREATE TRIGGER IF NOT EXISTS schema_contract_no_downgrade
-BEFORE UPDATE OF version ON schema_contract
-FOR EACH ROW
-WHEN NEW.id = 1 AND NEW.version < OLD.version
-BEGIN
- SELECT RAISE(ABORT, 'schema_contract_downgrade');
-END;
-
-UPDATE schema_contract
-SET version = ${next},
-    note = 'Schema v${next}: the availability typed source references (AIR-850 candidate for actual predecessor v${predecessor}; number to be assigned by the schema delivery Controller). Additive nullable columns and four partial indexes; existing rows stay reference-less.'
-WHERE id = 1 AND version = ${predecessor};`;
-const candidateSql = (predecessor = PREDECESSOR, next = CANDIDATE_VERSION) => guardFor(predecessor) + '\n\n' + STAGED + '\n\n' + tailFor(predecessor, next) + '\n';
-assert.ok(candidateSql().includes(STAGED), 'the candidate carries the staged DDL verbatim');
-assert.match(candidateSql(), /version = 68/, 'candidate predecessor is the actual v68 at preparation');
+const candidateSql = () => NUMBERED;
+// The DDL statements are the reviewed E1a statements verbatim (the operator validator in
+// tests/d1-migration-window-v68.mjs pins the guard/bump shape and the statement count).
+assert.deepEqual(NUMBERED.split('\n').filter(line => /^ALTER TABLE|^CREATE INDEX/.test(line)), [
+ 'ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT;',
+ 'ALTER TABLE published_epg_show ADD COLUMN source_tmdb TEXT;',
+ 'ALTER TABLE published_epg_show ADD COLUMN canonical_film_id TEXT;',
+ 'ALTER TABLE published_epg_stage_row ADD COLUMN source_lid TEXT;',
+ 'ALTER TABLE published_epg_stage_row ADD COLUMN source_tmdb TEXT;',
+ 'CREATE INDEX published_epg_show_by_film ON published_epg_show (canonical_film_id, programme_run_id, start_ms) WHERE canonical_film_id IS NOT NULL;',
+ 'CREATE INDEX published_epg_show_unbound_tmdb ON published_epg_show (programme_run_id, source_tmdb) WHERE canonical_film_id IS NULL AND source_tmdb IS NOT NULL;',
+ 'CREATE INDEX published_epg_show_unbound_lid ON published_epg_show (programme_run_id, source_lid) WHERE canonical_film_id IS NULL AND source_lid IS NOT NULL;',
+ 'CREATE INDEX published_epg_show_reference_less ON published_epg_show (programme_run_id) WHERE source_lid IS NULL AND source_tmdb IS NULL;',
+], 'the numbered file carries the reviewed E1a DDL statements verbatim');
+assert.match(NUMBERED, /version = 68/, 'candidate predecessor is the actual v68 at package preparation');
+assert.match(NUMBERED, /SET version = 69/, 'candidate bumps exactly to v69');
 
 const runText = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const execText = (file, text) => { const r = runText(file, text); if (r.status !== 0) throw new Error(String(r.stderr)); };
@@ -183,8 +170,8 @@ assert.equal(Number(sql(volume, 'SELECT COUNT(*) AS n FROM published_epg_show')[
 assert.equal(Number(sql(volume, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE source_lid IS NOT NULL OR source_tmdb IS NOT NULL OR canonical_film_id IS NOT NULL')[0].n), 0, 'every volume row stays reference-less');
 // Stepwise timing on a second copy attributes the cost per statement of the staged file itself.
 const stepwise = migrated(PREDECESSOR); seedVolume(stepwise);
-const alterLines = STAGED.split('\n').filter(line => /^ALTER TABLE/.test(line)).join('\n');
-const indexLine = name => STAGED.split('\n').filter(line => line.startsWith('CREATE INDEX ' + name + ' ')).join('\n');
+const alterLines = NUMBERED.split('\n').filter(line => /^ALTER TABLE/.test(line)).join('\n');
+const indexLine = name => NUMBERED.split('\n').filter(line => line.startsWith('CREATE INDEX ' + name + ' ')).join('\n');
 const timed = (label, text) => { const start = Date.now(); execText(stepwise, text); return [label, Date.now() - start]; };
 const timings = Object.fromEntries([
   timed('alterColumns', alterLines),

@@ -515,7 +515,7 @@ const claiming=statements=>statements.some(item=>/INSERT INTO film_external_id/i
 
 // ---- 7. the REAL REST binding: strict reads, lost reply, malformed answers ------------------------------------------------------------------------------
 {
- const {createD1Adapter}=await import('../scripts/d1-backfill.mjs');
+ const {createD1Adapter}=await import('../scripts/d1-adapter.mjs');
  const {productionTarget,trackProductionWrites}=await import('../scripts/published-epg-production.mjs');
  const rest=async(file,{onRequest=null}={})=>{
   const wire=[];

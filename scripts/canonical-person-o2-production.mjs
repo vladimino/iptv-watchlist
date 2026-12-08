@@ -13,14 +13,17 @@
 //                facts, classifications, competing claims and validation-SQL counts. With --state-dir it also saves
 //                baseline.json (plan + watermark) and facts.json (record-keyed shadow facts) LOCALLY for the later
 //                delta/validation; it writes nothing to D1.
-//   --seed       the only bulk materialization: idempotent keyset batches over the legacy `person` ids. Each batch is
-//                ONE D1 batch using the S4 statements themselves (admitStatements: a missing record joins its native
-//                sibling's holder or becomes its own Person; legacyFactsStatements: name aliases; mirrorStatement:
-//                legacy-source credits, suppressed where a named source already holds the credit; redirects; native
-//                claims), fenced on the canonical Person authority (legacy, generation read) and the Film/Person
-//                marker. Then typed legacy keys a record still lacks are written through writeRecordEvidence (the S1
-//                writer) with the S4 shadowRecordOf mapping — the ONE definitions, no second identity logic. A failed
-//                batch stops the run (seed_write_uncertain); a rerun resumes (every statement is idempotent).
+//   --seed       the only bulk materialization: idempotent keyset batches. Pass 1 selects only records with no
+//                person_record yet (indexed NOT EXISTS), pass 2 repairs any fact gap a probe finds on already
+//                admitted records. Each batch is ONE D1 batch using the S4 statements themselves
+//                (admitStatements: a missing record joins its native sibling's holder or becomes its own Person;
+//                legacyFactsStatements: name aliases; mirrorStatement: legacy-source credits, suppressed where a
+//                named source already holds the credit; redirects; native claims), fenced on the canonical Person
+//                authority (legacy, generation read) and the Film/Person marker. Then typed legacy keys a record
+//                still lacks are written through writeRecordEvidence (the S1 writer) with the S4 shadowRecordOf
+//                mapping — the ONE definitions, no second identity logic. A failed batch stops the run
+//                (seed_write_uncertain) unless it was an explicit D1 overload rejection: an atomic, idempotent
+//                seed batch (only) retries with bounded backoff. Every statement is idempotent, so a rerun resumes.
 //   --run        resumable passes: fresh consistent snapshot, causal delta against the saved baseline, otherwise the
 //                full recomputed plan; nextBatch units are executed through mergePersons/splitPerson with LIVE
 //                revisions. A writer precondition/revision refusal recomputes the plan; a second refusal of the same
@@ -36,11 +39,11 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter} from './d1-backfill.mjs';
+import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
-import {claimsOfList,nativeKeyOf,readPersonSchema,stableJson,validKey} from '../src/canonical-person-key.js';
-import {admitStatements,incomingRowsOf,legacyFactsStatements,mirrorStatement,recordSourceOf,redirectStatement,shadowRecordOf} from '../src/canonical-person-shadow.js';
+import {claimsOfList,holderSql,nativeKeyOf,readPersonSchema,stableJson,validKey} from '../src/canonical-person-key.js';
+import {admitStatements,incomingRowsOf,legacyFactsStatements,mirrorStatement,recordSourceOf,redirectStatement,shadowRecordOf,sourceSql} from '../src/canonical-person-shadow.js';
 import {readOwnerPersonSnapshot} from '../src/canonical-person-owner.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
 import {mergePersons,splitPerson} from '../src/canonical-person-membership.js';
@@ -55,6 +58,85 @@ const PAGE_SIZE=2000;
 const SNAPSHOT_TRIES=3;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const stop=(reason,details={})=>new OperatorStop(reason,3,details);
+
+// ---- transport pacing and bounded overload retry (operator-local; the shared adapter is NOT changed) ----
+// Proven live 07.12.2026: D1 rejects request bursts with "overloaded ... within a 10 second window" (seed stopped
+// at record 3000/57803). This wrapper sits only in this operator's fetch chain, under accountedFetch: every request
+// start is paced to a minimum interval, and READ requests (GETs and SELECT bodies) retry transient failures — a
+// network throw, HTTP 429/5xx, or an `overloaded` message even at HTTP 200 — with bounded exponential backoff.
+// Write requests are NEVER retried at this layer: an ambiguous write outcome stays a stop for readback. The one
+// deliberate exception is the seed batch call layer below (atomic, idempotent statements; explicit overload only);
+// merge/split writer commits are never retried automatically. The shared adapter keeps retries:0 for all else.
+export const PACING_MIN_INTERVAL_MS=75;
+export const READ_RETRY_DELAYS=Object.freeze([500,1000,2000,4000,8000,16000,16000,16000]);
+export const SEED_BATCH_RETRY_DELAYS=Object.freeze([1000,2000,4000,8000,16000]);
+const realSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const OVERLOAD_RE=/overloaded|too many resources consumed/i;
+export const isOverloadError=error=>{
+ // Writers wrap transport failures (e.g. failed('film_person_unavailable', cause)): unwrap the cause chain so an
+ // overload rejection is still recognized as such, never masking a different underlying error. On the write path
+ // the adapter presents the same D1 overload refusal as a `write_uncertain` D1Error carrying the HTTP status in
+ // `details.status` (429/500/502/503/504; the generic envelope above has no "overloaded" text): that presentation
+ // is the seed batch's explicit overload too. (D1Error stores the status in details, never on .status itself.)
+ const statusOf=value=>value?.details?.status??value?.status;
+ for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause){
+  if(OVERLOAD_RE.test(String(current?.message??current??''))||statusOf(current)===429||statusOf(current)===503)return true;
+  if(current?.kind==='write_uncertain'&&[429,500,502,503,504].includes(statusOf(current)))return true;
+ }
+ return false;
+};
+function readRequestOf(init){
+ if(!init?.body||typeof init.body!=='string')return true; // GET (describe/bookmark): nothing to mutate
+ try{
+  const parsed=JSON.parse(init.body);
+  return Boolean(parsed&&typeof parsed.sql==='string'&&/^\s*select\b/i.test(parsed.sql)&&!parsed.batch);
+ }catch{return false;}
+}
+export function pacedFetch(fetchImpl,{sleep=realSleep,minIntervalMs=PACING_MIN_INTERVAL_MS}={}){
+ let lastStart=0;
+ let chain=Promise.resolve();
+ const pace=()=>{
+  const turn=chain.then(async()=>{
+   const wait=Math.max(0,lastStart+minIntervalMs-Date.now());
+   if(wait>0)await sleep(wait);
+   lastStart=Date.now();
+  });
+  chain=turn.catch(()=>{});
+  return turn;
+ };
+ return async(url,init)=>{
+  const isRead=readRequestOf(init);
+  let attempt=0;
+  for(;;){
+   await pace();
+   let response;
+   try{response=await fetchImpl(url,init);}
+   catch(error){
+    if(isRead&&attempt<READ_RETRY_DELAYS.length){await sleep(READ_RETRY_DELAYS[attempt++]);continue;}
+    throw error;
+   }
+   if(!isRead||attempt>=READ_RETRY_DELAYS.length)return response;
+   const status=response?.status??0;
+   let overloaded=false;
+   try{overloaded=OVERLOAD_RE.test(await response.clone().text());}catch{}
+   if(status===429||status>=500||overloaded){await sleep(READ_RETRY_DELAYS[attempt++]);continue;}
+   return response;
+  }
+ };
+}
+// One bounded retry loop for the seed batch call and the seed evidence writer only: both send atomic batches of
+// proven-idempotent statements, so re-sending the identical batch after an explicit overload rejection is safe
+// even in the worst case (a committed batch replays as a no-op). Any other error propagates unchanged.
+async function withOverloadRetry(fn,{sleep=realSleep}={}){
+ let attempt=0;
+ for(;;){
+  try{return await fn();}
+  catch(error){
+   if(isOverloadError(error)&&attempt<SEED_BATCH_RETRY_DELAYS.length){await sleep(SEED_BATCH_RETRY_DELAYS[attempt++]);continue;}
+   throw error;
+  }
+ }
+}
 
 // ---- strict reads over a binding (exact in production through exactBinding; a malformed answer is never empty data) ----
 const rowsOf=async(binding,sql,params=[])=>{
@@ -271,9 +353,13 @@ export function seedStatements(ids,{at,personGeneration,filmGeneration}){
  ];
 }
 
-async function writeBatch(binding,statements,ctx,{reason}){
+async function writeBatch(binding,statements,ctx,{reason,retryOverload=false,sleep=realSleep}){
+ const run=()=>binding.batch(statements.map(([sql,params])=>binding.prepare(sql).bind(...params)));
  ctx.track('unknown');
- try{await binding.batch(statements.map(([sql,params])=>binding.prepare(sql).bind(...params)));}
+ try{
+  if(retryOverload)await withOverloadRetry(run,{sleep});
+  else await run();
+ }
  catch(error){
   if(error instanceof OperatorStop)throw error;
   throw stop(reason,{code:error?.code??'error'});
@@ -287,21 +373,52 @@ async function liveRevisions(binding,ids){
  return Object.fromEntries(rows.map(row=>[row.id,num(row.revision)]));
 }
 
-export async function runSeed(binding,{at,batchSize=500,ctx={track:()=>{}}}){
+export async function runSeed(binding,{at,batchSize=500,ctx={track:()=>{}},sleep=realSleep}){
  const schema=await readPersonSchema({DB:binding});
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
  if(schema.mode!=='legacy')throw stop('authority_not_legacy',{mode:schema.mode,generation:schema.generation});
  const filmMarker=await oneOf(binding,'SELECT mode,cutover,generation FROM film_person_authority WHERE id=1');
  if(!filmMarker||filmMarker.mode!=='d1'||filmMarker.cutover!=='open')throw stop('film_person_marker_unexpected');
  const filmGeneration=num(filmMarker.generation);
- const batches=[];
+ const batches=[],repairs=[];
+ const seedBatch=async ids=>{await writeBatch(binding,seedStatements(ids,{at,personGeneration:schema.generation,filmGeneration}),ctx,{reason:'seed_write_uncertain',retryOverload:true,sleep});};
+ // Pass 1: only records with no person_record yet (indexed NOT EXISTS on the record primary key), in legacy id
+ // order. A resume therefore does not re-pay no-op batches over the seeded prefix; the final completeness
+ // count below still proves every legacy person ends seeded, whatever order the passes ran in.
  let cursor='';
+ for(;;){
+  const rows=await rowsOf(binding,'SELECT p.id FROM person p WHERE p.id>? AND NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=p.id) ORDER BY p.id LIMIT ?',[cursor,batchSize]);
+  if(!rows.length)break;
+  const ids=rows.map(row=>row.id);
+  await seedBatch(ids);
+  batches.push({first:ids[0],last:ids[ids.length-1],records:ids.length});
+  cursor=ids[ids.length-1];
+  if(rows.length<batchSize)break;
+ }
+ // Pass 2 (repair): a record admitted by a standing writer may hold a person_record whose legacy aliases or
+ // credits were never mirrored, or miss a redirect or a claim. One probe per batch counts exactly the rows
+ // the repair statements would insert or re-derive (the same length/JSON bounds and source derivation as
+ // legacyFactsStatements, the same any-source suppression as mirrorStatement, the shared holderSql for
+ // claims); a complete batch skips the write entirely, a gapped batch runs the same idempotent statements,
+ // so partially filled facts keep their repair semantics and are never excluded by pass 1.
+ cursor='';
  for(;;){
   const rows=await rowsOf(binding,'SELECT id FROM person WHERE id>? ORDER BY id LIMIT ?',[cursor,batchSize]);
   if(!rows.length)break;
   const ids=rows.map(row=>row.id);
-  await writeBatch(binding,seedStatements(ids,{at,personGeneration:schema.generation,filmGeneration}),ctx,{reason:'seed_write_uncertain'});
-  batches.push({first:ids[0],last:ids[ids.length-1],records:ids.length});
+  const json=JSON.stringify(ids);
+  const probe=await oneOf(binding,
+   "SELECT "+
+   "(SELECT COUNT(*) FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id IN (SELECT value FROM json_each(?)) AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) AND NOT EXISTS (SELECT 1 FROM person_record_alias s WHERE s.record_id=a.person_id AND s.kind=a.kind AND s.value=a.value AND s.source=COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('a.person_id')+"))) AS aliasGap,"+
+   "(SELECT COUNT(*) FROM film_person_credit l JOIN person_record r ON r.record_id=l.person_id WHERE l.person_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=l.film_id AND c.record_id=l.person_id AND c.role=l.role)) AS creditGap,"+
+   "(SELECT COUNT(*) FROM person_record r WHERE r.record_id IN (SELECT value FROM json_each(?)) AND r.person_id<>r.record_id AND NOT EXISTS (SELECT 1 FROM person_redirect d WHERE d.from_id=r.record_id)) AS redirectGap,"+
+   "(SELECT COUNT(*) FROM (SELECT 'tmdb_person' AS scheme,substr(record_id,19) AS value FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND record_id GLOB 'person:director/*') k WHERE "+holderSql('k')+" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM person_key_claim c WHERE c.scheme=k.scheme AND c.value=k.value AND c.person_id="+holderSql('k')+")) AS claimGap",
+   [json,json,json,json,json,json,json]);
+  const gaps={alias:num(probe?.aliasGap),credit:num(probe?.creditGap),redirect:num(probe?.redirectGap),claim:num(probe?.claimGap)};
+  if(gaps.alias+gaps.credit+gaps.redirect+gaps.claim>0){
+   await seedBatch(ids);
+   repairs.push({first:ids[0],last:ids[ids.length-1],records:ids.length,...gaps});
+  }
   cursor=ids[ids.length-1];
   if(rows.length<batchSize)break;
  }
@@ -331,8 +448,12 @@ export async function runSeed(binding,{at,batchSize=500,ctx={track:()=>{}}}){
    if(!typed.length)continue;
    ctx.track('unknown');
    try{
-    const revs=await liveRevisions(binding,[holder]);
-    await writeRecordEvidence({DB:binding},{personId:holder,expectedRevision:revs[holder]??0,at,records:[{recordId:id,source:recordSourceOf(id),externalIds:typed}]});
+    // The evidence writer sends one atomic, replay-proven batch per record, so an explicit overload rejection
+    // retries identically here; any other failure (including a revision conflict) keeps the stop above.
+    await withOverloadRetry(async()=>{
+     const revs=await liveRevisions(binding,[holder]);
+     await writeRecordEvidence({DB:binding},{personId:holder,expectedRevision:revs[holder]??0,at,records:[{recordId:id,source:recordSourceOf(id),externalIds:typed}]});
+    },{sleep});
    }catch(error){
     if(error instanceof OperatorStop)throw error;
     throw stop('evidence_seed_failed',{recordId:id,code:error?.code??'error'});
@@ -346,7 +467,7 @@ export async function runSeed(binding,{at,batchSize=500,ctx={track:()=>{}}}){
  }
  const missing=await oneOf(binding,'SELECT COUNT(*) AS n FROM person p WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=p.id)');
  if(!missing||num(missing.n)!==0)throw stop('seed_incomplete',{missing:missing?num(missing.n):null});
- return {seededBatches:batches,evidenceBatches,evidenceRecordsWritten:evidenceRecords,missingAfter:0};
+ return {seededBatches:batches,repairedBatches:repairs,evidenceBatches,evidenceRecordsWritten:evidenceRecords,missingAfter:0};
 }
 
 // ---- passes (run) ----
@@ -457,7 +578,7 @@ function loadState(stateDir){
 }
 
 // ---- execute (the testable core, like the 0058 operator) ----
-export async function execute(command,{binding,ctx={track:()=>{}},params={},now=()=>new Date().toISOString()}={}){
+export async function execute(command,{binding,ctx={track:()=>{}},params={},now=()=>new Date().toISOString(),sleep=realSleep}={}){
  const stateDir=params.stateDir??null;
  if(command==='status'){
   return {operation:'status',writes:false,writeState:'none',...await readStatus(binding)};
@@ -492,7 +613,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},now=
  // write commands: the exact-file pin is checked before any read or write
  if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
  if(command==='seed'){
-  const out=await runSeed(binding,{at:params.at,batchSize:params.batchSize??500,ctx});
+  const out=await runSeed(binding,{at:params.at,batchSize:params.batchSize??500,ctx,sleep});
   return {operation:'seed',writes:true,writeState:'committed',operatorSha256:operatorSha256(),...out};
  }
  if(command==='run'){
@@ -570,16 +691,18 @@ export async function runCanonicalPersonO2Production({argv=process.argv,env=proc
   else{
    target=productionTarget(env);
    if(target.accountId!==PRODUCTION_ACCOUNT_ID)throw stop('account_mismatch');
-   // retries:0 — no request of this operator is ever repeated automatically (a write never is anyway).
-   const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0});
+   // The shared adapter keeps retries:0; pacing and the bounded READ retry live only in this operator's fetch
+   // chain (pacedFetch, under accountedFetch). Write requests are paced but never retried at this layer.
+   const paced=pacedFetch(fetchImpl,{sleep:deps?.sleep});
+   const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(paced),retries:0});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
-   if(parsed.command==='seed'||parsed.command==='run')ctx.bookmark=await readBookmark(target,fetchImpl);
+   if(parsed.command==='seed'||parsed.command==='run')ctx.bookmark=await readBookmark(target,paced);
   }
-  const result=await execute(parsed.command,{binding,ctx,params:parsed.params,now:deps?.now});
+  const result=await execute(parsed.command,{binding,ctx,params:parsed.params,now:deps?.now,sleep:deps?.sleep});
   let after=null;
-  if((parsed.command==='seed'||parsed.command==='run')&&target)try{after=await readBookmark(target,fetchImpl);}catch{after=null;}
+  if((parsed.command==='seed'||parsed.command==='run')&&target)try{after=await readBookmark(target,paced);}catch{after=null;}
   return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})}};
  }catch(error){
   const stopError=normalize(error);

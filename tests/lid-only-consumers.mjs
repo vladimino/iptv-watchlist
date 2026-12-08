@@ -71,7 +71,6 @@ const SPELLING=[/startsWith\('film:tmdb:/,/'film:tmdb:'\s*\+/,/\^film:tmdb:/,/sl
 const KNOWN={
  'src/canonical-producer-workflow.js':'resolves the movie from claim rows first (AIR-671); the spelling is only the target of a genuinely unclaimed movie',
  'src/owner-review-d1.js':'filmMatches: an identity link first; a spelling fallback that can only under-match a film:lb: Film, never assert a claim',
- 'src/offline-importer.js':'legacy import of stored ids (migration tool, not a reader of live Films)',
  'src/worker.js':'rated label hand-off: `tmdb_<n>` -> `film:tmdb:<n>` for a LABEL lookup only; a Film attached after minting as film:lb: loses the label, never gains a wrong one',
  'src/film-admission.js':'the minting spelling of a NEW movie Film; ownership is resolved first (resolveAdmissionFilm)',
  'src/canonical-film-writers.js':'documents the minting namespace; ownership is asserted in the batch (decision 8d)',

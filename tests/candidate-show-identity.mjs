@@ -6,11 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {candidateShowIdentity,createEpgRepository,distinctCandidateShows} from '../src/epg-repository.js';
 import {publishStaged} from '../src/generation-stage.js';
-import {D1Error} from '../scripts/d1-backfill.mjs';
-import {openSqlite as openSqliteProcess} from '../scripts/offline-import.mjs';
-import {verifyParity} from '../src/offline-importer.js';
+import {D1Error} from '../scripts/d1-adapter.mjs';
+import {openSqlite as openSqliteProcess} from '../scripts/sqlite-adapter.mjs';
 import {sqliteSync,sqliteRunner} from './sqlite-session.mjs';
-// AIR-408: the offline-import adapter keeps one sqlite3 process per database instead of starting one per statement.
+// AIR-408: the sqlite adapter keeps one sqlite3 process per database instead of starting one per statement.
 const openSqlite=file=>openSqliteProcess(file,{runner:sqliteRunner});
 
 // ADR-0025: a candidate show is the whole EPG entry (channel, start, end, title). Two entries for one slot with different titles
@@ -100,12 +99,12 @@ await assert.rejects(publishStaged(adapter(resumed,3),generation('run-1',shows),
 await publishStaged(adapter(resumed),generation('run-1',shows),{...context,nonce:'nonce-2',now:()=>'2026-10-27T03:00:00.000Z'});
 assert.deepEqual(dump(resumed),dump(legacy),'a resumed staged import writes the same final rows');
 
-// 5. Parity reads candidate shows independently: every distinct source entry must be stored once.
+// 5. An independent read of the stored shows: every distinct source entry must be stored once.
 const identities=list=>[...new Set(list.map(show=>JSON.stringify([show.channelId,show.startMs,show.endMs??null,show.epgTitle??null])))].sort();
-const spec={candidates:[{id:'invented film|1999',programmeRunId:'run-1',evidenceKey:'evidence-invented film|1999',title:'Invented Film',normalizedTitle:'invented film',shows:identities(shows)}]};
-assert.equal((await verifyParity(openSqlite(legacy),spec)).mismatched.length,0);
+const storedShows=async id=>(await openSqlite(legacy).all('SELECT channel_id,start_ms,end_ms,epg_title FROM candidate_show WHERE programme_run_id=? AND observation_key=?',['run-1',id])).map(row=>JSON.stringify([row.channel_id,row.start_ms,row.end_ms,row.epg_title])).sort();
+assert.deepEqual(await storedShows('invented film|1999'),identities(shows),'every distinct show is stored exactly once');
 ok(legacy,"DELETE FROM candidate_show WHERE observation_key='invented film|1999' AND epg_title='Invented Film (version 2)';");
-assert.deepEqual((await verifyParity(openSqlite(legacy),spec)).mismatched.map(item=>[item.table,item.field]),[['candidate_show','shows']]);
+assert.notDeepEqual(await storedShows('invented film|1999'),identities(shows),'the deleted distinct show is detected by the independent read');
 
 fs.rmSync(root,{recursive:true,force:true});
-console.log('Candidate show identity: helper keeps every distinct entry and one of each exact repeat, migration 0003 keeps rows and widens the unique identity, legacy and staged paths (incl. resume) write the same rows, replay in any order, independent show parity passed');
+console.log('Candidate show identity: helper keeps every distinct entry and one of each exact repeat, migration 0003 keeps rows and widens the unique identity, legacy and staged paths (incl. resume) write the same rows, replay in any order, independent stored-show read passed');

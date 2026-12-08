@@ -15,8 +15,9 @@ import {captureWriteGuard,resolveFilmIdentityBatch} from '../src/film-aggregate-
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-availability-binding-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const STAGED=fs.readFileSync('migrations/staged/availability-source-refs.sql','utf8');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=68).sort();
+// The numbered availability migration is applied explicitly on the <=68 prefix (its guard requires v68).
+const NUMBERED=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8');
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const plan=(file,query)=>{const r=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+query+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout).replace(/\s+/g,' ');};
@@ -24,7 +25,7 @@ const OPEN_FILM_PERSON="UPDATE film_person_baseline SET state='loading',referenc
 const base=path.join(root,'base.sqlite');
 sqlite(base,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(base,OPEN_FILM_PERSON);
-sqlite(base,STAGED);
+sqlite(base,NUMBERED);
 sqlite(base,"UPDATE published_epg_authority SET mode='d1', cutover='open'");
 let copies=0;
 const world=()=>{const file=path.join(root,'w-'+(copies++)+'.sqlite');fs.copyFileSync(base,file);return file;};
