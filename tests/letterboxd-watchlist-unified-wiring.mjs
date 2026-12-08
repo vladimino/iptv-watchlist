@@ -9,6 +9,7 @@
 // pass, the Diary route unchanged, and the Sync admission step carrying the ledger occurrence into the check item.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {webcrypto} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -320,6 +321,182 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   const out = await step({env: {}, epoch: 1, now: () => Date.parse(STAMP), deadline: Date.now() + 60000}, {now: Date.parse(STAMP)});
   assert.equal(seen.length, 1, JSON.stringify(out));
   assert.deepEqual([seen[0].lid, seen[0].slug, seen[0].firstSeenSnapshotId, seen[0].firstSeenVersion], ['W10a', 'fixture-w10a-2010', 'snap-77', 12], 'the actual ledger occurrence reaches the shared check, not null placeholders');
+}
+
+// ===== 11. split-owner conflict: re-decided through S2, charged once guard-bound (never link-by-bridge) =====
+{
+  resetNet();
+  const f = fresh();
+  seedFilm(f.file, 'film:tmdb:900217', [['tmdb', '900217']]);
+  seedFilm(f.file, 'film:other-2', [['letterboxd', 'W11a']]);
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W11a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:11'}]);
+  add('W11a', 'fixture-w11a-2011', '900217', 'Fixture W11a', 2011);
+  let cleared = false;
+  hook = async url => {
+    if (cleared || !url.includes('api.themoviedb.org')) return;
+    cleared = true;
+    sqlite(f.file, "DELETE FROM film_external_id WHERE film_id='film:other-2' AND scheme='letterboxd';");
+  };
+  const out = await Identity.resolve(f.env, [{lid: 'W11a', slug: 'fixture-w11a-2011', ...OCC}], opts());
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.notEqual((await pendingOf(f.env, 'W11a'))?.reason, 'admission_conflict', 'the changed decision was re-evaluated before the final write, not charged stale');
+  assert.equal((await Facts.diaryLinks(f.env, ['W11a'])).get('W11a')?.tmdb, '900217');
+}
+{
+  resetNet();
+  const f = fresh();
+  seedFilm(f.file, 'film:tmdb:900218', [['tmdb', '900218']]);
+  seedFilm(f.file, 'film:other-3', [['letterboxd', 'W11b']]);
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W11b', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:11b'}]);
+  add('W11b', 'fixture-w11b-2011', '900218', 'Fixture W11b', 2011);
+  const first = await Identity.resolve(f.env, [{lid: 'W11b', slug: 'fixture-w11b-2011', ...OCC}], opts());
+  assert.equal(first.counts.verified, 0, JSON.stringify(first.counts));
+  const pend1 = await pendingOf(f.env, 'W11b');
+  assert.deepEqual([pend1?.reason, pend1?.attempts, pend1?.admissionEnvelope], ['admission_conflict', 1, undefined], 'definite conflict charged exactly once, no envelope retained for a retry loop: ' + JSON.stringify(pend1));
+  assert.equal((await Facts.diaryLinks(f.env, ['W11b'])).get('W11b')?.tmdb ?? null, null, 'no link was written over the conflict');
+  const second = await Identity.resolve(f.env, [{lid: 'W11b', slug: 'fixture-w11b-2011', ...OCC}], opts());
+  assert.ok(second.counts.deferred >= 1, JSON.stringify(second.counts));
+  assert.equal((await pendingOf(f.env, 'W11b'))?.attempts, 1, 'still charged once: no loop');
+}
+
+// ===== 12. retained pair under a ledger veto: both claims match, still no link; charged once, guard-bound =====
+{
+  resetNet();
+  const f = fresh();
+  add('W12a', 'fixture-w12a-2012', '900219', 'Fixture W12a', 2012);
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W12a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:12'}]);
+  const seeded = await admitWatchlistItem({DB: f.env.DB}, {lid: 'W12a', slug: 'fixture-w12a-2012', ...OCC}, {
+    fenceOldWriter: async () => true, tools: loadPageTools(), now: () => new Date().toISOString(),
+    check: async () => ({fetched: {html: site.get('W12a').html, landing: new URL('https://letterboxd.com/film/fixture-w12a-2012/'), followCode: 'W12a'}, detail: {detail: JSON.parse(movies.get('900219'))}, observedAt: new Date().toISOString()}),
+  });
+  assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  sqlite(f.file, "INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,observed_at,origin,request_id,recorded_at) VALUES ('" + sha('veto-W12a') + "','film:x','letterboxd_lid','W12a','same_work','tmdb_movie','900219','refutes','owner_action','owner_statement','" + sha('veto-root-W12a') + "','owner','" + STAMP + "','live','req-veto','" + STAMP + "');");
+  // a durable intent keeps this entry on the coordinator path (the bridge shortcut is excluded by intent,
+  // exactly as in live code) — the vetoed pair must still never link
+  await Facts.updateDiaryIdentity(f.env, {set: {W12a: {reason: 'linking', class: 'intent', tmdb: '900219', slug: 'fixture-w12a-2012', attempts: 0, streak: 0, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission'}}});
+  const out = await Identity.resolve(f.env, [{lid: 'W12a', slug: 'fixture-w12a-2012', ...OCC}], opts());
+  assert.equal(out.counts.verified, 0, 'a ledger-refuted pair is never linked as if admitted: ' + JSON.stringify(out.counts));
+  const pend = await pendingOf(f.env, 'W12a');
+  assert.deepEqual([pend?.reason, pend?.attempts, pend?.admissionEnvelope], ['admission_conflict', 1, undefined], 'the still-valid refusal charges exactly once, guard-bound, with no envelope retained: ' + JSON.stringify(pend));
+  assert.equal((await Facts.diaryLinks(f.env, ['W12a'])).get('W12a')?.tmdb ?? null, null, 'no Personal link was written over the veto');
+}
+
+// ===== 13. conflict removed after S2 decides: the decision guard rolls the terminal write back =====
+{
+  resetNet();
+  const f = fresh();
+  seedFilm(f.file, 'film:tmdb:900220', [['tmdb', '900220']]);
+  seedFilm(f.file, 'film:other-4', [['letterboxd', 'W13a']]);
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W13a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:13'}]);
+  add('W13a', 'fixture-w13a-2013', '900220', 'Fixture W13a', 2013);
+  const realBatch = f.env.DB.batch.bind(f.env.DB);
+  let cleared = false;
+  f.env.DB.batch = async statements => {
+    if (!cleared && JSON.stringify(statements).includes('admission_conflict')) {
+      cleared = true;
+      sqlite(f.file, "DELETE FROM film_external_id WHERE film_id='film:other-4' AND scheme='letterboxd';");
+    }
+    return realBatch(statements);
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W13a', slug: 'fixture-w13a-2013', ...OCC}], opts());
+  assert.equal(cleared, true, 'the rival claim was removed after the decision, before its terminal write');
+  assert.equal(first.counts.verified, 0);
+  const pend1 = await pendingOf(f.env, 'W13a');
+  assert.notEqual(pend1?.reason, 'admission_conflict', 'no stale charge landed: ' + JSON.stringify(pend1));
+  assert.equal(pend1?.attempts || 0, 0, 'and no attempt was charged');
+  f.env.DB.batch = realBatch;
+  const second = await Identity.resolve(f.env, [{lid: 'W13a', slug: 'fixture-w13a-2013', ...OCC}], opts(NOW + 360000));
+  assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
+  assert.equal((await Facts.diaryLinks(f.env, ['W13a'])).get('W13a')?.tmdb, '900220', 'the next step admits and links the now-single owner');
+}
+
+// ===== 14. intake authority: internal due items defer unchanged; a tagged proof rehydrates its exact source =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W14a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:14'}]);
+  add('W14a', 'fixture-w14a-2014', '900221', 'Fixture W14a', 2014);
+  await Facts.updateDiaryIdentity(f.env, {set: {W14a: {reason: 'network_error', class: 'transport', slug: 'fixture-w14a-2014', attempts: 0, streak: 1, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission'}}});
+  const before = calls.length;
+  const out = await Identity.resolve(f.env, [], opts());
+  assert.equal(out.counts.verified, 0, JSON.stringify(out.counts));
+  assert.equal(calls.length, before, 'an internally created due item made no source request');
+  assert.deepEqual(filmRows(f), [], 'and no fresh admission ran beside the ledger token');
+  const pend = await pendingOf(f.env, 'W14a');
+  assert.equal(pend?.attempts || 0, 0, 'deferred unchanged and uncharged: ' + JSON.stringify(pend));
+}
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W14b', watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:14b'}]);
+  add('W14b', 'fixture-w14b-2014', '900222', 'Fixture W14b', 2014);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W14b')) return;
+    moved = true;
+    sqlite(f.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  const first = await Identity.resolve(f.env, [{lid: 'W14b', slug: 'fixture-w14b-2014', ...OCC}], opts());
+  assert.equal(first.counts.verified, 0);
+  const pend1 = await pendingOf(f.env, 'W14b');
+  assert.equal(pend1?.admissionEnvelope?.source?.firstSeenSnapshotId, 'snap-9', 'the tagged envelope carries the real occurrence');
+  hook = null;
+  const before = calls.length;
+  const second = await Identity.resolve(f.env, [{lid: 'W14b', slug: 'fixture-w14b-2014'}], opts(NOW + 61 * 60000));
+  assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
+  assert.equal(calls.length, before, 'the tagged proof resubmitted with its exact source and zero source requests, though the item arrived unoffered');
+  assert.equal((await Facts.diaryLinks(f.env, ['W14b'])).get('W14b')?.tmdb, '900222');
+}
+
+// ===== 15. the persisted typed class survives to the returned outcome; transport stops the pass =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W15a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:15'}, {lid: 'W15b', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:15b'}]);
+  add('W15a', 'fixture-w15a-2015', '900223', 'Fixture W15a', 2015);
+  add('W15b', 'fixture-w15b-2015', '900224', 'Fixture W15b', 2015);
+  filmOverride = () => {throw new Error('down');};
+  const out = await Identity.resolve(f.env, [{lid: 'W15a', slug: 'fixture-w15a-2015', ...OCC}, {lid: 'W15b', slug: 'fixture-w15b-2015', ...OCC}], opts());
+  assert.equal(out.counts.verified, 0);
+  const got = out.outcomes.get('W15a');
+  assert.deepEqual([got?.class, got?.attempts], ['transport', 0], 'an operational check failure surfaces as transport (uncharged), not re-derived definite: ' + JSON.stringify(got));
+  assert.equal(Identity.visibleClass(await pendingOf(f.env, 'W15a')), 'transport', 'and the visible class is the stored typed class');
+  assert.equal(hits('boxd.it/W15b'), 0, 'no later source check after the transport stop');
+  filmOverride = null;
+}
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W15c', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:15c'}]);
+  add('W15c', 'fixture-w15c-2015', '900225', 'Fixture W15c', 2015);
+  await Facts.updateDiaryIdentity(f.env, {set: {W15c: {reason: 'acquire_failed', class: 'transport', slug: 'fixture-w15c-2015', attempts: 0, streak: 1, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: new Date(NOW + 3600000).toISOString(), route: 'watchlist_admission'}}});
+  const out = await Identity.resolve(f.env, [{lid: 'W15c', slug: 'fixture-w15c-2015', ...OCC}], opts());
+  const got = out.outcomes.get('W15c');
+  assert.deepEqual([got?.class, got?.attempts], ['transport', 0], 'a stored operational class is never re-derived as definite progress: ' + JSON.stringify(got));
+  assert.equal(hits('boxd.it/W15c'), 0, 'not due yet: no source request');
+}
+
+// ===== 16. the Sync settlement never resolves an owed tagged proof on an inferred Personal link =====
+{
+  const settledFields = [];
+  const step = admissionStep({
+    repository: {
+      async dueAdmissions() {return {ok: true, rows: [{lid: 'W16a', firstSeenSnapshotId: 'snap-16', firstSeenVersion: 3, firstSeenAt: STAMP, attempts: 2, lastReason: 'deferred', updatedAt: STAMP}], pending: 1, overdue: 0, overdueUnknown: 0};},
+      async readSnapshot() {return {ok: true, snapshot: {films: [{lid: 'W16a', url: 'https://letterboxd.com/film/fixture-w16a-2016/'}]}};},
+      admissionRowGuard: () => null,
+      async settleAdmission(env, fields) {settledFields.push(fields); return {ok: true};},
+    },
+    identity: {
+      MAX_ATTEMPTS: 6,
+      async resolve() {return {outcomes: new Map([['W16a', {checked: false, class: 'not_now', reason: 'in_flight', retryAt: null, attempts: 2, streak: 0, terminal: false}]]), labels: new Map(), counts: {}};},
+      async diaryLinks() {return new Map([['W16a', {tmdb: '900299'}]]);},
+    },
+    epochGuard: () => ['1=1', []],
+  });
+  await step({env: {}, epoch: 1, now: () => Date.parse(STAMP), deadline: Date.now() + 60000}, {now: Date.parse(STAMP)});
+  assert.equal(settledFields.length, 1, JSON.stringify(settledFields));
+  assert.deepEqual([settledFields[0].state, settledFields[0].reason], ['pending', 'in_flight'], 'an in-flight tagged obligation stays pending; the inferred Personal link does not settle it');
 }
 
 console.log('letterboxd-watchlist-unified-wiring: ok');

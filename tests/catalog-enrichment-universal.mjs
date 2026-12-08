@@ -1,6 +1,6 @@
-// AIR-811 (ADR 0244 node D5a): the universal Film enrichment lifecycle, OFFLINE and INERT. Synthetic fixtures only, on the real migration chain with the STAGED migration
-// (migrations/staged/catalog-enrichment-universal.sql) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
-//  A  the staged objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the staged file is outside the active chain
+// AIR-811 (ADR 0244 node D5a): the universal Film enrichment lifecycle, OFFLINE and INERT. Synthetic fixtures only, on the real migration chain with the numbered universal migration
+// (migrations/0071_catalog-enrichment-universal.sql, AIR-813 D5c) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
+//  A  the universal objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the predecessor chain ends at v70 without them
 //  B  the capability branches of `readUniversal` (absent, off, on, unavailable)
 //  C  the universal consumer: LID-only Film without a `tmdb` claim, no member row, flag off consumes nothing, paused control and a lost lease apply nothing, the flag cleared before commit applies nothing, the moot rule
 //  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
@@ -21,6 +21,7 @@ import * as D from '../src/catalog-enrichment-drain.js';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
+import {migrationStatements} from '../scripts/published-epg-production.mjs';
 import {universalPriorityClass,priorityClass,computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
@@ -32,18 +33,21 @@ const one=(file,text)=>rows(file,text)[0];
 const refused=(file,text,pattern)=>{const r=run(file,text);assert.notEqual(r.status,0,'must be refused: '+text.slice(0,120));if(pattern)assert.match(String(r.stderr),pattern);};
 
 const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const STAGED=fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8');
-const base=path.join(root,'base.sqlite');           // the active chain, no staged objects (the "before D5c" schema)
-sql(base,ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
-const full=path.join(root,'full.sqlite');           // the active chain plus the staged objects (the "after D5c" schema)
-fs.copyFileSync(base,full);sql(full,STAGED);
+const UNIVERSAL_FILE='0071_catalog_enrichment_universal.sql';
+const NUMBERED=fs.readFileSync('migrations/'+UNIVERSAL_FILE,'utf8');
+// the early-prefix template (v59) cannot take the numbered guard, so it applies the migration's DDL statements only (guard excluded; the version tail no-ops there)
+const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statement+';').join('\n');
+const base=path.join(root,'base.sqlite');           // the predecessor chain to v70, no universal objects (the "before D5c" schema)
+sql(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+const full=path.join(root,'full.sqlite');           // the predecessor chain plus the numbered universal migration (the "after D5c" schema)
+fs.copyFileSync(base,full);sql(full,NUMBERED);
 // the held acknowledgement objects (0058 and 0059) applied to the CURRENT chain without their version guards and bumps (the held files refuse any chain that is not at version 58): the DDL is the frozen one, the data path is the real one
 const heldDdl=name=>fs.readFileSync('migrations/on-hold/'+name,'utf8').replace(/INSERT INTO schema_contract.*?\n\);\n/s,'').replace(/UPDATE schema_contract.*?;\n/s,'');
 const fullAck=path.join(root,'full-ack.sqlite');      // the CURRENT chain plus the staged objects plus the frozen acknowledgement objects: the real producer and the real reader on one database
 fs.copyFileSync(full,fullAck);sql(fullAck,heldDdl('0058_watchlist_discovery_handoff.sql')+'\n'+heldDdl('0059_watchlist_discovery_ack.sql'));
 const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
 const hold=path.join(root,'hold.sqlite');
-fs.copyFileSync(holdBase,hold);sql(hold,STAGED);
+fs.copyFileSync(holdBase,hold);sql(hold,UNIVERSAL_DDL);
 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -82,23 +86,23 @@ const LEASE='lease-u-1';
 async function lease(w){const got=await S.acquireLease(w.env,{leaseId:LEASE,now:clock()});assert.equal(got.acquired,true);return LEASE;}
 const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='prepare')return text=>{if(pattern.test(text))throw new Error('injected read failure');return target.prepare(text);};const value=target[prop];return typeof value==='function'?value.bind(target):value;}})});
 
-// ---------------------------------------------------------------- A. the staged objects ----------------------------------------------------------------
+// ---------------------------------------------------------------- A. the universal objects ----------------------------------------------------------------
 {
- // the staged file is NOT in the active chain: no reader of `migrations/NNNN_*.sql` can see it, and it carries no number
- assert.equal(ACTIVE.some(name=>/universal/i.test(name)),false);
- assert.equal(/^\d{4}_/.test('catalog-enrichment-universal.sql'),false);
+ // the numbered universal migration is in the active chain and the staged carrier has moved into it
+ assert.equal(ACTIVE.includes(UNIVERSAL_FILE),true);
+ assert.equal(fs.existsSync('migrations/staged/catalog-enrichment-universal.sql'),false);
  // before D5c the schema has neither the kind nor the flag; after it, both
  assert.equal(rows(base,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present')")[0].n,0);
  assert.equal(rows(full,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present')")[0].n,2);
  // the rebuild keeps the existing rows and the thirteen existing emitter triggers (they name the table, so they keep resolving it)
  const before=path.join(root,'a-before.sqlite');
  fs.copyFileSync(base,before);
- sql(before,tmdbFilm(1)+"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at,cause_digest,cause_ref,attempts,last_error,retry_at) VALUES ('admitted','tmdb:9','rated','',3,'pending','"+T+"',NULL,'x',2,'e','"+FUTURE+"');");
+ sql(before,tmdbFilm(1)+"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at,cause_digest,cause_ref,attempts,last_error,retry_at) VALUES ('admitted','tmdb:9','rated','',3,'pending','"+T+"',NULL,'x',2,'e','"+FUTURE+"'),('person_admitted','person:actor/mira','','',2,'pending','"+T+"',NULL,'person',1,NULL,NULL),('person_changed','person:actor/mira','','',4,'consumed','"+T+"',NULL,'person_merge',0,NULL,NULL);");
  const copy=rows(before,'SELECT * FROM enrichment_signal ORDER BY kind,subject');
  const triggersBefore=rows(before,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND sql LIKE '%enrichment_signal%'")[0].n;
- sql(before,STAGED);
- assert.deepEqual(rows(before,'SELECT * FROM enrichment_signal ORDER BY kind,subject'),copy,'every inbox row survives the rebuild unchanged');
- assert.equal(rows(before,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND sql LIKE '%enrichment_signal%'")[0].n,triggersBefore+1,'the thirteen emitters stay and exactly the Film-insert trigger is added');
+ sql(before,NUMBERED);
+ assert.deepEqual(rows(before,'SELECT * FROM enrichment_signal ORDER BY kind,subject'),copy,'every inbox row survives the rebuild unchanged, Person kinds included');
+ assert.equal(rows(before,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND sql LIKE '%enrichment_signal%'")[0].n,triggersBefore+1,'the existing emitters stay and exactly the Film-insert trigger is added');
  sql(before,"INSERT INTO film_external_id VALUES ('film:tmdb:1','letterboxd','lbx-a',1,0,NULL);");
  assert.equal(signals(before,"kind='anchor_changed' AND subject='film:tmdb:1'").length,1,'an existing emitter still fires on the rebuilt table');
  // the carrier: one `present` row per inserted Film, pending, in the Film-insert transaction; the code emitter list is unchanged

@@ -233,7 +233,7 @@ export function createWatchlistAcquire(options={}){
  const item=options.item,clock=clockOfValue(options.now);
  const source=watchlistSourceOf(item);
  return async function acquire(ctx){
-  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...extra});
+  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...(classifyWatchlistReason(reason)==='transport'?{stop:true}:{}),...extra});
   if(!source||typeof source.lid!=='string'||!LID.test(source.lid))return stop('invalid_lid');
   if(typeof source.slug!=='string'||!SLUG.test(source.slug))return stop('slug_missing');
   if(typeof options.check!=='function')return stop('check_not_provided');
