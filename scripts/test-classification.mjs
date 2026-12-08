@@ -1451,6 +1451,10 @@ export const FILES={
  "film-search.mjs": {
   "suite": "core"
  },
+ "film-search-measure.mjs": {
+  "suite": "core",
+  "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
+ },
  "film-search-reader.mjs": {
   "suite": "core"
  },
