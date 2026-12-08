@@ -181,10 +181,15 @@ ${leases?`INSERT INTO prediction_lease (name,token,expires_at,document_json) VAL
  const bindD={prepare:text=>{const st=d.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {...bound,async all(){if(String(text).includes('FROM schema_contract ORDER BY')){r4++;if(r4===2)sqliteRun(d.file,"UPDATE prediction_aux_authority SET generation=generation+1 WHERE id=1");}return bound.all();},first:()=>bound.first()};}};},batch:s=>d.db.batch(s)};
  await stop(run(bindD),'intervening_write');assert.equal(version(d.file),67);
 }
-// the digests the GO names are printed verbatim in the runbook and cannot drift from the files
+// the historical GO digests are printed verbatim in the runbook and equal the immutable apply evidence; the operator's current digest is asserted separately, labelled current, never as the historical authorization
 {
  const runbook=fs.readFileSync('docs/runbooks/prediction-migration-control-0068-apply.md','utf8');
- for(const value of [Op.v67ManifestSha256(),Op.operatorSha256(),Op.v67ReferenceSha256(),Op.V67_MANIFEST[0].sha256,Op.V67_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
+ const evidence=fs.readFileSync('docs/evidence/prediction/air-863-p18-s1-apply-2026-12-07.md','utf8');
+ const historicalOperator=/\|\s*Operator\s*\|\s*`([0-9a-f]{64})`/.exec(evidence)?.[1];
+ assert.ok(historicalOperator,'the apply evidence names the historical operator pin');
+ for(const value of [Op.v67ManifestSha256(),historicalOperator,Op.v67ReferenceSha256(),Op.V67_MANIFEST[0].sha256,Op.V67_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
+ assert.ok(runbook.includes('Current operator digest'),'the current operator digest is labelled current, separate from the historical GO pin');
+ assert.ok(runbook.includes(Op.operatorSha256()),'runbook names the current operator digest '+Op.operatorSha256());
  assert.ok(runbook.includes('https://trello.com/c/bSQOfx7l'));assert.ok(!runbook.includes('xGwo1ZKa'),'AIR-863 links to its own card');
 }
 console.log('d1-migration-window-v67 ok');

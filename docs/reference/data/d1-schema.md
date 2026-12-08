@@ -159,7 +159,7 @@ The programme generation unit is the one unit the executor cannot send as one re
 
 ## Enrichment projector (schema v4)
 
-> **Historical implementation (AIR-537 slice 3, 19 Nov 2026).** The enrichment projector, its runner and its write arms were removed from the repository; it had been off the cron since ADR 0155. The three tables below stay in the schema and `/api/d1/status` still counts their rows read-only; no Worker code writes them now (only the retained offline seed script `scripts/d1-projection-seed.mjs` can). The method, input and TMDB-retirement text after the table describes the pre-retirement implementation and is not an executable or current contract.
+> **Historical implementation (AIR-537 slice 3, 19 Nov 2026).** The enrichment projector, its runner and its write arms were removed from the repository; it had been off the cron since ADR 0155. The three tables below stay in the schema and `/api/d1/status` still counts their rows read-only; no Worker code writes them now (the offline seed script that could write them was likewise deleted). The method, input and TMDB-retirement text after the table describes the pre-retirement implementation and is not an executable or current contract.
 
 [ADR 0056](../../adr/0056-d1-enrichment-write-through.md): migration `0004` adds three tables.
 
