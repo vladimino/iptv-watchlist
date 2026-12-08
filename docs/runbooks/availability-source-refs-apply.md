@@ -1,6 +1,6 @@
 # Availability typed source references: schema apply plan (E2, AIR-850)
 
-**Status:** **applied on 8 Dec 2026** ([evidence](../evidence/d1-migration/air-850-0069-apply-2026-12-08.md)); this page is the plan the operation followed, kept as the reference of the window. Owner conditional L3 GO for this exact package:
+**Status:** **applied on 8 Dec 2026** ([AIR-850](https://trello.com/c/s1l6mDEw); [evidence](../evidence/d1-migration/air-850-0069-apply-2026-12-08.md)); this page is the plan the operation followed, kept as the reference of the window. Owner conditional L3 GO for this exact package:
 [2026-12-07](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7491334577),
 reconfirmed 2026-12-08 with the Discovery completion condition observed satisfied:
 [reconfirmation](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7511203587).
