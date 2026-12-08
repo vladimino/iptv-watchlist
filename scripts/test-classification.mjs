@@ -662,6 +662,9 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-consumer-exits.mjs": {
+  "suite": "core"
+ },
  "personal-baseline.mjs": {
   "suite": "core"
  },
