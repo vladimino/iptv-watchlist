@@ -9,7 +9,8 @@ Offline preparation evidence for the remaining additive schema package of [AIR-7
 
 ## Offline proof (pinned v71 predecessor, populated)
 
-- **Preservation:** 5,001 pre-existing outcome rows (1 legacy stopped + 5,000 seeded stopped rows) are byte-identical across the staged apply (id/state/attempts/delivered_at/at compared before/after); every historical `provenance_json` stays NULL — zero backfill.
+- **Preservation:** 5,001 pre-existing outcome rows (1 legacy stopped + 5,000 seeded stopped rows) are identical across the staged apply (rowid and every pre-existing column compared before/after, read from the live table definition); every historical `provenance_json` stays NULL — zero backfill.
+- **Old-probe vs new-shape (review P1.1):** the predecessor carries exactly 8 `canonical_producer_outcome%` objects (what the pre-#1364 probe `aee5810b:src/canonical-producer-events.js:109-129` requires) and the apply makes 10, which that probe reads as `invalid`; the #1364 probe accepts both. §13 asserts the 8 → 10 count, so the rollout floor (a #1364-compatible serving version) is pinned by a test, not only by the runbook.
 - **Guard:** a second apply refuses; the same file on a v68 predecessor refuses before creating any object (no `provenance_json` column afterwards).
 - **Probe verdicts:** unstaged v71 schema reads `{verdict: 'active', payload: false}` (legacy shape, compatible code path); after the staged apply `{verdict: 'active', payload: true}`; the payload column is immutable after insert (update refused by `canonical_producer_outcome_provenance_immutable`).
 - **Real paths on the v71 fixture:** §8 exercises the Workflow pass and stop→held→recovered-stop outcomes with the payload applied — stored freezes are recorded atomically in each outcome batch, sequenced by durable `rowid` insertion order, with the zero baseline for a lineage's first outcome and NULL after a payload-less predecessor.

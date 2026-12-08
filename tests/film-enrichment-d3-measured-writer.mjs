@@ -487,20 +487,29 @@ const seedChain=file=>{
  const file=world(template71);
  assert.equal(sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-old-e1-stopped','run-old',7,'stopped',1,'"+T+"',0,'pending',0,'"+T+"','"+T+"')").status,0);
  // populated predecessor proof (AIR-727 preparation): 5,000 pre-existing outcome rows must survive the additive apply
- // byte-identical with payload NULL (zero backfill) — measured on the pinned v71 fixture, not an empty template
+ // identical (all pre-existing columns and rowid) with payload NULL (zero backfill) — measured on the pinned v71 fixture, not an empty template
  let bulkSql='BEGIN;\n';
  for(let i=0;i<5000;i++)bulkSql+="INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-bulk"+i+"-g7-stopped','bulk"+i+"',7,'stopped',1,'"+T+"',0,'pending',0,'"+T+"','"+T+"');\n";
  bulkSql+='COMMIT;\n';
  assert.equal(sqlite(file,bulkSql).status,0,'seed 5,000 populated outcome rows');
- const beforeRows=rows(file,'SELECT id,state,attempts,delivered_at,at FROM canonical_producer_outcome ORDER BY rowid');
+ // every pre-existing column plus rowid (the durable insertion order the lineage freeze sequences by), read from the live table definition
+ const oldColumns=rows(file,"SELECT name FROM pragma_table_info('canonical_producer_outcome') ORDER BY cid").map(row=>row.name);
+ assert.ok(!oldColumns.includes('provenance_json'),'the predecessor has no payload column');
+ const preservedSql='SELECT rowid AS _rowid,'+oldColumns.join(',')+' FROM canonical_producer_outcome ORDER BY rowid';
+ const beforeRows=rows(file,preservedSql);
  assert.equal(beforeRows.length,5001);
+ // pre-#1364 code (aee5810b:src/canonical-producer-events.js:109-129) accepts ONLY a schema whose `canonical_producer_outcome%` objects number exactly
+ // 8 (table, pending index, six triggers); any other count is the verdict `invalid`, which stops the EPG Producer chain (canonical-producer-workflow.js:855-859).
+ const legacyObjectCount=()=>Number(rows(file,"SELECT COUNT(*) n FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%'")[0].n);
+ assert.equal(legacyObjectCount(),8,'the predecessor carries exactly the 8 objects the pre-#1364 probe requires');
  assert.deepEqual(await EV.readOutcomeSchemaDetail({DB:d1Standin(file)}),{verdict:'active',payload:false},'unstaged schema: active without payload');
  const applyT0=performance.now();
  assert.equal(sqlite(file,STAGED).status,0,'the staged payload applies on the populated pinned v71 predecessor');
  const applyMs=Math.round(performance.now()-applyT0);
  process.stdout.write('COST staged payload apply on 5,001 outcome rows '+applyMs+'ms\n');
  assert.equal(rows(file,"SELECT version FROM schema_contract WHERE id=1")[0].version,72);
- assert.deepEqual(rows(file,'SELECT id,state,attempts,delivered_at,at FROM canonical_producer_outcome ORDER BY rowid'),beforeRows,'every pre-existing outcome row preserved byte-identical across the additive apply');
+ assert.deepEqual(rows(file,preservedSql),beforeRows,'every pre-existing outcome row (all pre-existing columns and rowid) preserved identical across the additive apply');
+ assert.equal(legacyObjectCount(),10,'the apply adds two objects: a pre-#1364 serving version would read 10 != 8 as invalid, so the rollout floor is the #1364-compatible version');
  assert.equal(rows(file,'SELECT COUNT(*) n FROM canonical_producer_outcome WHERE provenance_json IS NOT NULL')[0].n,0,'zero backfill: every historical payload stays NULL');
  assert.equal(rows(file,"SELECT provenance_json FROM canonical_producer_outcome WHERE id='canonical_producer-old-e1-stopped'")[0].provenance_json,null,'pre-existing rows keep NULL payload (unknown), never backfilled');
  assert.deepEqual(await EV.readOutcomeSchemaDetail({DB:d1Standin(file)}),{verdict:'active',payload:true},'staged schema: the payload variant is proven active');
