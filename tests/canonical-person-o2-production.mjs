@@ -12,7 +12,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Op from '../scripts/canonical-person-o2-production.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 
 const AT='2026-12-07T10:00:00.000Z';
 const sha=Op.operatorSha256();

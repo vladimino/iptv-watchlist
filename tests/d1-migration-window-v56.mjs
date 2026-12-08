@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as ProducerEvents from '../src/canonical-producer-events.js';

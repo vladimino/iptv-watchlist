@@ -14,8 +14,8 @@
 //   incoming one as a conflict and an alias, and the SQL upsert carries the same guard again inside the batch, so a state this snapshot did not see cannot be overwritten.
 //
 // Equivalence: for the same stored state and the same input, the statements below produce the same person_dimension, person_alias and localization_conflict rows as
-// the projector's writePerson/noteHeldLocalization (src/canonical-repository.js); tests/canonical-person-state.mjs proves it on shared fixtures and the later
-// differential harness runs both on one fixture through the pure planners exported here.
+// the retired projector's writePerson/noteHeldLocalization did; tests/canonical-person-state.mjs pins those outcomes on shared fixtures through the pure planners
+// exported here.
 //
 // Idempotency (owner decision 5): `requestId` is a required, stable key the caller derives from the source event; it is validated and returned. There is NO table for
 // a person-state receipt in schema 16 and this change adds no migration: a replay is recognised by CONTENT instead (the stored rows already equal what the write would

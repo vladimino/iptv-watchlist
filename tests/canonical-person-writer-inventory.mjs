@@ -9,7 +9,6 @@ const WRITE = new RegExp('(INSERT INTO|UPDATE|DELETE FROM|REPLACE INTO)\\s+(' + 
 // class -> files. `shadowed` writers append the Person shadow to their own batch; the others have a stated reason not to.
 const CLASSES = {
   shadowed: ['src/canonical-mutations.js', 'src/canonical-person-state.js'],
-  'offline importer and projector (D1 import under the held or prepared marker; not in the Worker bundle, no standing runtime writer)': ['src/canonical-repository.js'],
   'S2 membership writer (splits mint a legacy Person for a new holder; ADR 0236 decision 7)': ['src/canonical-person-membership.js'],
   'operator script (offline or owner-run; guarded when the person schema exists)': ['scripts/tmdb-watchlist-credits.mjs', 'scripts/local-d1.mjs', 'scripts/epg-producer-m2b-synthetic.mjs'],
 };

@@ -49,7 +49,7 @@
 // separate scoped owner GO on this package (runbook) is the authority. No production call is made by delivering it.
 import {createGateReuse,failed,one,readAuthority} from './film-person-authority.js';
 import {canonicalJson,readReceipt} from './canonical-receipts.js';
-import {DIAGNOSE_D1_QUERY_LIMIT,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX,applyLocalizationReconcile,checkIntent,countedEnv,diagnoseFilmSearchParity,proveRecoveryNow,recoverLocalizationReconcile,recoverRestoreLocalization,restoreLocalizationReconcile,resumeLocalizationReconcile} from './film-localization-reconciler.js';
+import {DIAGNOSE_D1_QUERY_LIMIT,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX,RECONCILE_OPERATION,RECONCILE_ORIGIN,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX,applyLocalizationReconcile,checkIntent,countedEnv,diagnoseFilmSearchParity,proveRecoveryNow,recoverLocalizationReconcile,recoverRestoreLocalization,restoreLocalizationReconcile,resumeLocalizationReconcile} from './film-localization-reconciler.js';
 import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState} from './film-search-index-writer.js';
 
 export const BACKFILL_MODES=Object.freeze(['parity','status','apply_page','recover','resume_intent','restore']);
@@ -77,6 +77,26 @@ const codeOf=error=>budgetHitOf(error)?'d1_query_budget':error?.code||'unclassif
 // A receipt of an attempt that may still be in flight: nonterminal and not yet due. Such an attempt may still land,
 // so it is NEVER a definite no effect (the AIR-664 rule, reused).
 const inFlightOf=(proof,nowIso)=>proof?.state==='not_applied'&&NONTERMINAL.includes(proof.receiptState)&&!(proof.nextAttemptAt&&proof.nextAttemptAt<=nowIso);
+// ONE effective S4 disposition over the raw receipt/image classification (the raw classification stays on every
+// answer as diagnostic only): status, recover and resume_intent all decide by this, so a terminally proven
+// no-effect intent can never be reopened by a later raw `unknown/moved` reading. Terminal not_applied is exactly:
+// a terminally abandoned receipt (any image), or a moved image with no receipt ever reserved, or the planned
+// image with no receipt. A live pending/failed/unknown receipt is never terminal — in flight before its due
+// time, resumable at/after it. Mismatches stay unknown for review, never inferred applied from content.
+const effectiveDisposition=(classification,nowIso)=>{
+ if(classification?.state==='applied')return 'applied';
+ if(classification?.reason==='receipt_mismatch'||classification?.reason==='applied_revision_mismatch')return 'unknown';
+ if(classification?.receiptState==='abandoned')return 'not_applied';
+ if(classification?.state==='unknown'&&classification?.reason==='moved'){
+  if(classification?.receiptState==null)return 'not_applied';
+  return classification?.nextAttemptAt&&classification.nextAttemptAt>nowIso?'in_flight':'resumable';
+ }
+ if(classification?.state==='not_applied'){
+  if(classification.receiptState==null)return 'not_applied';
+  return inFlightOf(classification,nowIso)?'in_flight':'resumable';
+ }
+ return 'unknown';
+};
 // A definite no effect: no receipt was ever reserved, or the attempt ended (failed, abandoned) and the Film is unchanged.
 const definiteNoEffect=proof=>(proof?.state==='not_applied'||proof?.state==='moved')&&(proof.receiptState===null||proof.receiptState===undefined||proof.receiptState==='failed'||proof.receiptState==='abandoned');
 const validRunId=value=>typeof value==='string'&&KEY_PART.test(value);
@@ -229,7 +249,11 @@ export function backfillCheckpoint(env,{runId}={}){
    if(state!=='restored'){
     let actual;
     try{actual=await readReceipt(env,intent.requestId);}catch(error){throw failed(budgetHitOf(error)?'d1_query_budget':'checkpoint_unavailable',error);}
+    // Fail closed on a mismatched binding (the canonical same-request check): a receipt row under this id that
+    // is not this operation/origin/target/content is corruption, never a basis to retain a proposed settlement.
+    if(actual&&!(actual.operation===RECONCILE_OPERATION&&actual.origin===RECONCILE_ORIGIN&&actual.target?.kind==='film'&&actual.target?.id===intent.id&&actual.contentDigest===intent.digest))throw failed('checkpoint_corrupt');
     if(actual?.state==='applied'&&actual.appliedRevision===intent.postRevision&&actual.contentDigest===intent.digest){state='applied';receiptState='applied';}
+    else if(actual?.state==='applied')throw failed('checkpoint_corrupt');
     else if(actual&&NONTERMINAL.includes(actual.state)){if(state==='not_applied'||state==='applied')state='unknown';receiptState=actual.state;}
     else if(actual?.state==='abandoned'){if(state!=='applied')state='not_applied';receiptState='abandoned';errorClass=actual.errorClass||errorClass;}
     else if(!actual){if(state==='applied')state='unknown';receiptState=null;}
@@ -310,37 +334,36 @@ async function walkIntents(env,{runId,after,mode,clock,counter,limit}){
    if(budgetHitOf(error)){out.stopped='d1_query_budget';out.hasMore=true;break;}
    out.counts.unavailable++;out.items.push({filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,state:'unavailable',code:codeOf(error)});out.examined++;out.nextCursor=requestId;continue;
   }
-  const item={filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,classification:{state:classification.state,reason:classification.reason||null,receiptState:classification.receiptState??null,nextAttemptAt:classification.nextAttemptAt??null,revision:classification.revision??null}};
+  const disposition=effectiveDisposition(classification,clock());
+  const item={filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,disposition,classification:{state:classification.state,reason:classification.reason||null,receiptState:classification.receiptState??null,nextAttemptAt:classification.nextAttemptAt??null,revision:classification.revision??null}};
   if(mode==='recover'&&recordedState!=='applied'&&recordedState!=='restored'){
-   if(classification.state==='applied'){
+   if(disposition==='applied'){
     const settleError=await settle(intent,{state:'applied',receiptState:'applied',via:'recover'});
     item.settled=settleError?null:'applied';if(settleError)item.settleError=settleError;
-   }else if(inFlightOf(classification,clock())){
-    item.state='in_flight';out.counts.inFlight++;
-   }else if(classification.state==='not_applied'&&(classification.receiptState===null||classification.receiptState===undefined||classification.receiptState==='abandoned')){
-    // Definite no effect with nothing left to replay: no receipt was ever reserved, or the receipt is terminally
-    // abandoned (visible attention in D1, never silently dropped). Only these may be settled not_applied here.
-    const settleError=await settle(intent,{state:'not_applied',errorClass:classification.reason||classification.receiptState||null,receiptState:classification.receiptState??null,via:'recover'});
-    item.settled=settleError?null:'not_applied';if(settleError)item.settleError=settleError;
-   }else if(classification.state==='not_applied'){
+   }else if(disposition==='not_applied'){
+    // Terminal definite no effect (abandoned receipt, or no receipt ever reserved): settle once. An intent
+    // already recorded not_applied stays exactly as it is — repeated recover never appends or reopens it, even
+    // when the raw image classification has since moved on (it remains diagnostic only, below).
+    if(recordedState!=='not_applied'){
+     const settleError=await settle(intent,{state:'not_applied',errorClass:classification.receiptState==='abandoned'?'abandoned':classification.reason||null,receiptState:classification.receiptState??null,via:'recover'});
+     item.settled=settleError?null:'not_applied';if(settleError)item.settleError=settleError;
+    }
+   }else if(disposition==='in_flight'){
+    item.state='in_flight';
+   }else if(disposition==='resumable'){
     // A due pending/failed/unknown receipt: the same intent must be resumed through its existing receipt
     // (`resume_intent`), never settled around and never replaced by a fresh intent. Reported, not settled.
-    item.state='resumable';out.counts.resumable++;
-   }else if(classification.state==='unknown'){
-    if(classification.receiptState==='abandoned'&&classification.reason==='moved'){
-     // Terminal abandonment behind a moved image: definite no effect of this intent, durably settled as such
-     // (the abandoned receipt itself stays visible as D1 attention, never silently dropped).
-     const settleError=await settle(intent,{state:'not_applied',errorClass:'abandoned',receiptState:'abandoned',via:'recover'});
-     item.settled=settleError?null:'not_applied';if(settleError)item.settleError=settleError;
-    }else{
-     const settleError=await settle(intent,{state:'unknown',errorClass:classification.reason||null,receiptState:classification.receiptState??null,via:'recover'});
-     item.settled=settleError?null:'unknown';if(settleError)item.settleError=settleError;
-    }
+    item.state='resumable';
+   }else{
+    const settleError=await settle(intent,{state:'unknown',errorClass:classification.reason||null,receiptState:classification.receiptState??null,via:'recover'});
+    item.settled=settleError?null:'unknown';if(settleError)item.settleError=settleError;
    }
   }
-  if(classification.state==='applied')out.counts.applied++;
-  else if(classification.state==='not_applied')out.counts.notApplied++;
-  else if(classification.state==='unknown')out.counts.unknown++;
+  if(disposition==='applied')out.counts.applied++;
+  else if(disposition==='not_applied')out.counts.notApplied++;
+  else if(disposition==='unknown')out.counts.unknown++;
+  else if(disposition==='in_flight')out.counts.inFlight++;
+  else if(disposition==='resumable')out.counts.resumable++;
   out.items.push(item);out.examined++;out.nextCursor=requestId;
  }
  return out;
@@ -461,22 +484,18 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
    const settleError=entry.state==='applied'?null:await settleVia({state:'applied',receiptState:'applied',via:'recover'});
    return {status:200,body:{ok:settleError===null,mode,...brief,state:'applied',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
   }
-  // Terminal dispositions that owe no new attempt (checkpoint-only settlements, available while dark):
-  // a terminally abandoned receipt is definite no effect of this intent, and a moved intent that never reserved
-  // a receipt is settled without opening one. Receipt mismatches stay stops — never inferred from content.
-  if(apply.receiptState==='abandoned'&&apply.reason!=='receipt_mismatch'&&apply.reason!=='applied_revision_mismatch'){
-   const settleError=entry.state==='not_applied'?null:await settleVia({state:'not_applied',errorClass:'abandoned',receiptState:'abandoned',via:'recover'});
-   return {status:200,body:{ok:settleError===null,mode,...brief,state:'not_applied',writes:0,settleError,recordedState:settleError?entry.state:'not_applied',pins:publicPins(pins),...meter()}};
-  }
-  if(apply.state==='unknown'&&apply.reason==='moved'&&apply.receiptState==null){
-   const settleError=entry.state==='not_applied'?null:await settleVia({state:'not_applied',errorClass:'moved_no_receipt',receiptState:null,via:'recover'});
+  const disposition=effectiveDisposition(apply,clock());
+  // Terminal dispositions owe no attempt (checkpoint-only settlements, available while dark): a terminally
+  // abandoned receipt, and a moved intent that never reserved a receipt, are definite no effect — settled here
+  // without opening or replaying anything, under the same ONE disposition status/recover use.
+  if(disposition==='not_applied'){
+   const settleError=entry.state==='not_applied'?null:await settleVia({state:'not_applied',errorClass:apply.receiptState==='abandoned'?'abandoned':apply.reason||null,receiptState:apply.receiptState??null,via:'recover'});
    return {status:200,body:{ok:settleError===null,mode,...brief,state:'not_applied',writes:0,settleError,recordedState:settleError?entry.state:'not_applied',pins:publicPins(pins),...meter()}};
   }
   // From here a NEW D1 effect would be required: the dark contract applies exactly as for apply_page/restore.
   try{await assertEffectGate(meteredEnv);}catch(error){return {...gateErrorReply(error,mode,meter),body:{...gateErrorReply(error,mode,meter).body,...brief,pins:publicPins(pins)}};}
-  if(inFlightOf(apply,clock()))return {status:409,body:{ok:false,mode,reason:'intent_in_flight',writes:null,...brief,nextAttemptAt:apply.nextAttemptAt??null,pins:publicPins(pins),...meter()}};
-  const resumable=apply.state==='not_applied'||(apply.state==='unknown'&&apply.reason==='moved');
-  if(!resumable)return {status:409,body:{ok:false,mode,reason:'intent_unknown',writes:null,...brief,applyState:apply.state,applyReason:apply.reason||null,pins:publicPins(pins),...meter()}};
+  if(disposition==='in_flight')return {status:409,body:{ok:false,mode,reason:'intent_in_flight',writes:null,...brief,nextAttemptAt:apply.nextAttemptAt??null,pins:publicPins(pins),...meter()}};
+  if(disposition!=='resumable')return {status:409,body:{ok:false,mode,reason:'intent_unknown',writes:null,...brief,applyState:apply.state,applyReason:apply.reason||null,pins:publicPins(pins),...meter()}};
   let result;
   try{result=await resumeLocalizationReconcile(meteredEnv,{intent,checkpoint:port,now:clock,approvedPins:approvedOf(pins)});}
   catch(error){

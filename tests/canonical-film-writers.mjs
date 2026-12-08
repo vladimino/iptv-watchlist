@@ -9,7 +9,6 @@ import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
-import {createCanonicalRepository} from '../src/canonical-repository.js';
 import {fenced,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {planFilmWrite,writerRoute,dispatch,readback,readRevisions,GAPS} from '../src/canonical-producers.js';
 import {filmFactsOf} from '../src/canonical-producer-workflow.js';
@@ -319,28 +318,19 @@ if(section('9')){
  await assert.rejects(w({dimensions:{identity:{...dim('identity'),dimension:'fingerprint'}}}),code('film_person_invalid'));
 }
 
-// 10. Equivalence with the projector: the same inputs give the same rows in the projector's tables.
+// 10. The accepted stage-2 difference (ADR 0218/AIR-661, exception projector_import_stage2_dimensions): modulo that named exception and the identity
+// provenance titleSource (stripped by the dump), the canonical writers produce exactly the rows the retired projector repository produced. The literal
+// snapshots below are that projector oracle's rows, captured before its deletion; the clear path is pinned the same way.
 if(section('10')){
- const adapter=file=>{const db=d1Standin(file);return {run:async(text,params=[])=>{await db.prepare(text).bind(...params).run();},get:async(text,params=[])=>db.prepare(text).bind(...params).first(),all:async(text,params=[])=>(await db.prepare(text).bind(...params).all()).results};};
- const projected=fresh('prepared');
- const repo=createCanonicalRepository(adapter(projected.file));
- const film={id:ID,contractVersion:1,canonicalIdentity:'tmdb:603',originalTitle:'The Matrix',externalIds:[{scheme:'tmdb',value:'603',trusted:true,conflicting:false,provenance:null}],aliases:[],localizationConflicts:[],identity:dim('identity'),metadata:dim('metadata',{status:'fresh',source:'tmdb',sourceVersion:null,provenance:null}),localization:LOC()};
- await repo.projectFilm({film,metadata:META,watchlist:true});
- await repo.projectFilmSyncState({filmId:ID,sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T}});
- const canonical=fresh('open');
- await seed(canonical.env);
- await writeFilmFacts(canonical.env,facts());
- // ADR 0218 stage 2 (AIR-661, exception projector_import_stage2_dimensions): the projector repository writes no metadata lifecycle row and no processing field
- // on the identity row; everything else is identical.
  const stage2=text=>JSON.stringify(JSON.parse(text).map(([table,list])=>[table,table==='film_dimension'?list.filter(item=>item.dimension!=='metadata').map(item=>item.dimension==='identity'?{...item,next_action:null,last_error:null,failure_reason:null,retry_at:null,attempts:0}:item):list]));
- assert.equal(rows(projected.file,"SELECT COUNT(*) n FROM film_dimension WHERE dimension='metadata'")[0].n,0,'the projector repository inserts no metadata dimension row');
- assert.equal(stage2(dump(canonical.file,OWNED,true)),stage2(dump(projected.file,OWNED)),'identical rows for identical inputs, apart from the named exceptions identity_provenance_title_source and projector_import_stage2_dimensions');
- assert.ok(JSON.parse(rows(canonical.file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,'the named exception is visible');
+ const {env,file}=fresh('open');
+ await seed(env);
+ await writeFilmFacts(env,facts());
+ assert.deepEqual(JSON.parse(stage2(dump(file,OWNED,true))),[["film", [{"id": "film:tmdb:603", "contract_version": 1, "canonical_identity": "tmdb:603", "original_title": "The Matrix", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_metadata", [{"film_id": "film:tmdb:603", "schema_version": 1, "year": 1999, "runtime": 136, "synopsis": "A hacker learns the truth.", "poster": "/p.jpg", "url": "https://example.test/m", "genres_json": "[\"sci-fi\",\"action\"]", "people_version": 2, "payload_json": "{\"k\":\"v\"}", "r2_key": "metadata/603.json", "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_sync_state", [{"film_id": "film:tmdb:603", "metadata_at": "2026-11-11T10:00:00.000Z", "synopsis_fetched_at": "2026-11-11T10:00:00.000Z", "people_names_version": 2, "people_localized_at": "2026-11-11T10:00:00.000Z"}]], ["watchlist_film", [{"film_id": "film:tmdb:603", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_dimension", [{"film_id": "film:tmdb:603", "dimension": "identity", "status": "resolved", "source": "discovery", "source_version": "tmdb:603", "provenance_json": "{\"tmdbId\":\"603\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": null, "updated_at": "2026-11-11T10:00:00.000Z"}, {"film_id": "film:tmdb:603", "dimension": "localization", "status": "provisional", "source": "tmdb", "source_version": "tmdb:2026-11", "provenance_json": "{\"query\":\"title\"}", "value": "Матрица", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "none", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_external_id", [{"film_id": "film:tmdb:603", "scheme": "tmdb", "value": "603", "trusted": 1, "conflicting": 0, "provenance_json": null}]]],'identical rows for identical inputs, apart from the named exceptions identity_provenance_title_source and projector_import_stage2_dimensions');
+ assert.ok(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,'the named exception is visible: the canonical identity provenance carries titleSource');
  assert.deepEqual(P6_DIFFERENTIAL_EXCEPTIONS.filter(item=>item.status==='accepted').map(item=>item.id).sort(),['blank_never_overwrites','identity_provenance_title_source','redirected_film_refused','reviewed_owner_rows_protected','sync_null_clock_keeps_stored']);
- // clearing: the projector's releaseFilm / null sync / null metadata give the rows the canonical clear gives
- await repo.releaseFilm(ID);await repo.projectFilmSyncState({filmId:ID,sync:null});await repo.projectFilm({film,metadata:null,watchlist:null});
- await writeFilmFacts(canonical.env,{...facts({requestId:'clear',expectedRevision:2}),metadata:null,sync:null,watchlist:false});
- assert.equal(stage2(dump(canonical.file,OWNED,true)),stage2(dump(projected.file,OWNED)),'identical rows after the clear (stage-2 exception as above)');
+ await writeFilmFacts(env,{...facts({requestId:'clear',expectedRevision:2}),metadata:null,sync:null,watchlist:false});
+ assert.deepEqual(JSON.parse(stage2(dump(file,OWNED,true))),[["film", [{"id": "film:tmdb:603", "contract_version": 1, "canonical_identity": "tmdb:603", "original_title": "The Matrix", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_metadata", []], ["film_sync_state", []], ["watchlist_film", []], ["film_dimension", [{"film_id": "film:tmdb:603", "dimension": "identity", "status": "resolved", "source": "discovery", "source_version": "tmdb:603", "provenance_json": "{\"tmdbId\":\"603\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": null, "updated_at": "2026-11-11T10:00:00.000Z"}, {"film_id": "film:tmdb:603", "dimension": "localization", "status": "provisional", "source": "tmdb", "source_version": "tmdb:2026-11", "provenance_json": "{\"query\":\"title\"}", "value": "Матрица", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "none", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_external_id", [{"film_id": "film:tmdb:603", "scheme": "tmdb", "value": "603", "trusted": 1, "conflicting": 0, "provenance_json": null}]]],'identical rows after the clear (stage-2 exception as above)');
 }
 
 // 11. Producers: the planner, dispatch and readback registration; the route stays dormant below open; the module is imported only by the producers module.

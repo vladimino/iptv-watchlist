@@ -4,7 +4,7 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createEpgRepository} from '../src/epg-repository.js';
-import {renderSql} from './d1-backfill.mjs';
+import {renderSql} from './d1-adapter.mjs';
 
 const kindOf=statement=>{
  const match=statement.match(/^\s*(INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)/i);

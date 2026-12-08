@@ -98,6 +98,7 @@ async function statusAll(env,bucket,runId){
  }
  return items;
 }
+const eventObjects=(bucket,runId,requestId)=>[...bucket.objects.keys()].filter(key=>key.startsWith('film-search-backfill/air-877/'+runId+'/events/'+requestId+'/')).length;
 
 // ---- 1. The whole-catalog backfill loop to a complete zero parity, with concurrent writes between pages ----
 const RUN='air877-s4-1';
@@ -361,6 +362,15 @@ const RUN='air877-s4-1';
  await applyAll(env,bucket,'air877-stale-1',{limit:10,writeCap:10});
  assert.ok(storedTerms(file,C).some(row=>row.term==='moved later'),'the fresh intent repaired the moved Film including the new alias');
  assert.equal((await parityOf(env)).zeroDifferences,true);
+ // ONE effective disposition: after the fresh repair the old intent still counts terminal not_applied (raw
+ // classification is diagnostic only), and repeated recover neither appends nor reopens it.
+ const eventsBeforeStale=eventObjects(bucket,'air877-stale-1',reqId);
+ const stFinal=await call(env,{mode:'status',runId:'air877-stale-1'});
+ assert.equal(stFinal.body.counts.unknown,0,'no unresolved unknown remains in the run accounting');
+ assert.deepEqual(stFinal.body.items.find(entry=>entry.requestId===reqId).disposition,'not_applied');
+ await call(env,{mode:'recover',confirmGo:true,runId:'air877-stale-1'});
+ assert.equal(eventObjects(bucket,'air877-stale-1',reqId),eventsBeforeStale,'repeated recover appends nothing to the terminal intent');
+ assert.equal((await call(env,{mode:'status',runId:'air877-stale-1'})).body.items.find(entry=>entry.requestId===reqId).recordedState,'not_applied','the terminal checkpoint state is stable');
 }
 
 // ---- 9. HOLD P1.1: lost checkpoint settlement — D1 effect stands, recover settles it durably afterwards ----
@@ -439,6 +449,12 @@ const RUN='air877-s4-1';
  await applyAll(env,bucket,'air877-pinmove-1',{limit:10,writeCap:10});
  assert.ok(storedTerms(file,F2).some(row=>row.term==='beta two'),'after pin refresh the moved Film is repaired under its new owner value');
  assert.equal((await parityOf(env)).zeroDifferences,true);
+ const eventsBeforePinmove=eventObjects(bucket,'air877-pinmove-1',movedItem.requestId);
+ const stPinFinal=await call(env,{mode:'status',runId:'air877-pinmove-1'});
+ assert.equal(stPinFinal.body.counts.unknown,0,'the abandoned moved intent counts terminal, never unknown, after the fresh repair');
+ assert.deepEqual(stPinFinal.body.items.find(entry=>entry.requestId===movedItem.requestId).disposition,'not_applied');
+ await call(env,{mode:'recover',confirmGo:true,runId:'air877-pinmove-1'});
+ assert.equal(eventObjects(bucket,'air877-pinmove-1',movedItem.requestId),eventsBeforePinmove,'repeated recover never reopens the terminal intent');
 }
 
 // ---- 11. HOLD P1.2: budget cuts keep the budget code through the cause chain (pre-record and post-reservation) ----
@@ -531,11 +547,17 @@ const RUN='air877-s4-1';
  assert.deepEqual([item.classification.state,item.classification.reason,item.classification.receiptState],['unknown','moved','unknown'],'moved image with a live unknown receipt, exposed as such');
  const dueAt=item.classification.nextAttemptAt;
  const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-dueabandon-1',requestId:item.requestId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
- assert.deepEqual([resumed.status,resumed.body.state,resumed.body.recordedState,resumed.body.writes],[200,'not_applied','not_applied',0],'due readback abandons the stale intent terminally — a completed disposition, not in_flight: '+JSON.stringify(resumed.body));
+ assert.deepEqual([resumed.status,resumed.body.state,resumed.body.recordedState,resumed.body.writes],[200,'not_applied','not_applied',0],'due readback abandons the stale intent terminally — a completed disposition, not in_flight: '+JSON.stringify(resumed.body)+' receipts='+JSON.stringify(rows(file,"SELECT state,attempts,error_class FROM canonical_write_receipt WHERE target_id="+q(G))));
  assert.deepEqual(rows(file,"SELECT state FROM canonical_write_receipt WHERE target_id="+q(G)).map(r=>r.state),['abandoned'],'the actual receipt is terminally abandoned');
  assert.equal(storedTerms(file,G).length,0);
  await applyAll(env,bucket,'air877-dueabandon-1',{limit:10,writeCap:10});
  assert.ok(storedTerms(file,G).some(row=>row.term==='moved before due'),'after terminal disposition a fresh intent repairs the moved Film');
  assert.equal((await parityOf(env)).zeroDifferences,true);
+ const eventsBeforeAbandon=eventObjects(bucket,'air877-dueabandon-1',item.requestId);
+ const stAbandonFinal=await call(env,{mode:'status',runId:'air877-dueabandon-1'});
+ assert.equal(stAbandonFinal.body.counts.unknown,0,'the abandoned intent counts terminal not_applied, never unknown, after repair');
+ assert.deepEqual(stAbandonFinal.body.items.find(entry=>entry.requestId===item.requestId).disposition,'not_applied');
+ await call(env,{mode:'recover',confirmGo:true,runId:'air877-dueabandon-1'});
+ assert.equal(eventObjects(bucket,'air877-dueabandon-1',item.requestId),eventsBeforeAbandon,'repeated recover appends nothing to the abandoned intent');
 }
 console.log('film-search-backfill: ok');

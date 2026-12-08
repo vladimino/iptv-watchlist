@@ -247,7 +247,7 @@ if(ONLY!=='mutant'){
  assert.ok(registry.filter(entry=>entry.class==='exception').every(entry=>!entry.moved),'an exception is never "moved"');
  const accounted=new Set(registry.map(entry=>entry.file));
  // Not runtime readers of a mirror: the importer, backfill and diagnostic code, a text label, and the reader itself.
- const OTHER=new Set(['src/offline-importer.js','src/enrichment-projection.js','src/domain/film-person-backfill.js','src/domain/film-person-reader.js','src/canonical-catalog-reader.js','src/admin/letterboxd-archive-view.js','src/domain/film-person-diagnostics.js']);
+ const OTHER=new Set(['src/enrichment-projection.js','src/domain/film-person-backfill.js','src/domain/film-person-reader.js','src/canonical-catalog-reader.js','src/admin/letterboxd-archive-view.js','src/domain/film-person-diagnostics.js']);
  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(dir+'/'+e.name):[dir+'/'+e.name]);
  const found=walk('src').filter(file=>file.endsWith('.js')&&/['"`](titles|people|metadata)\.json['"`]/.test(fs.readFileSync(file,'utf8')));
  assert.deepEqual(found.filter(file=>!accounted.has(file)&&!OTHER.has(file)),[],'a source file names a mirror but is neither in the registry nor a documented non-reader');
