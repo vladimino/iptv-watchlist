@@ -100,7 +100,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.deepEqual(await readMonitorFacts(env,{now:NOW}),{configured:false,reason:'no_control'});
  const T0=ago(HOUR),T=ago(HOUR);
  sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}'),('film:b',2,NULL,'B','${T}'),('film:c',2,NULL,'C','${T}');
-  INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;
+  INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;
   INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');
   INSERT INTO catalog_enrichment_member VALUES ('film:a','rated','${T}','k1'),('film:b','rated','${T}','k2'),('film:c','rated','${T}','k3');
   INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,pending_since,retry_at,updated_at) VALUES

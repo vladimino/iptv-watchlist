@@ -41,7 +41,7 @@ const fingerprint=text=>String(text).replace(/'(?:[^']|'')*'/g,"'?'").replace(/\
 const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);};
 function world(){const file=path.join(root,'w-'+(worlds++)+'.sqlite');fs.copyFileSync(template,file);return {file,env:{DB:d1Standin(file,profiling?{onQuery:async text=>record(text),onBatch:async list=>{for(const item of list)record(item.text);}}:{})}};}
 const filmSql=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
-const activate=(scopes)=>`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','harness');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`+scopes.map(scope=>`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');`).join('');
+const activate=(scopes)=>`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','harness');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`+scopes.map(scope=>`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');`).join('');
 const signal=id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`;
 
 const res=(status,body='')=>({status,ok:status>=200&&status<300,headers:{get:()=>null},text:async()=>body,body:null});

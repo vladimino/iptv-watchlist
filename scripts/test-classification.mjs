@@ -591,6 +591,9 @@ export const FILES={
  "d1-migration-window-v68.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v69.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
@@ -638,6 +641,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-universal.mjs": {
