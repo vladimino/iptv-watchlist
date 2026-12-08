@@ -114,7 +114,11 @@ candidate-count agreement for one term, not ordered parity; ordered parity is R2
 
 W1 ranks and counts; it does not measure a batch. W2 measures the complete atomic batches of the
 heaviest real units and of an ordinary owner commit on the real provider path, before maintenance is
-enabled. Its GO is separate because it writes — to a throwaway target only:
+enabled. Its GO is separate because it writes — to a throwaway target only. The exact proposed GO
+parameters (export scope, shadow lifecycle/schema pin/identity, adapter wiring, batches, readback,
+cleanup, stop conditions) are frozen in the
+[W2 GO envelope](../../evidence/architecture/air-878-s5b-w2-go-envelope-2026-12-08.md); this section is
+the standing procedure it parameterizes:
 
 1. **Selection — two experiments, not one subset.** (a) *Unit experiment* (a subset is correct here):
    from the verified W1 bundle the operator re-runs the heaviest statements locally with `film_id`
