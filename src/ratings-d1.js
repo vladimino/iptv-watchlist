@@ -259,6 +259,45 @@ function epochFenceBase(env){
  return statements;
 }
 
+// AIR-840 (ADR 0246 decision 6.2(b)): the slice fence of the legacy writers, shipped before any Personal stage flips. Each
+// Ratings-owned document key belongs to exactly one Personal slice (A facts, B Diary history/cursor/removal queue, C control
+// and import documents); its writer carries one guard that passes while that slice is not open at its flip generation and
+// refuses the whole batch after the flip, so a stale legacy writer cannot reopen against retired keys, and flipping one slice
+// never refuses another slice's writers. The guard is probed for: while `personal_stage` does not exist (the schema is not
+// applied, today's production and every pre-activation database) no statement is added and the batch is exactly what it was;
+// the probe is a read-only catalogue SELECT in the write path, and once the table exists every writer invocation probes it
+// fresh, so the in-batch statement (not the probe) is what re-checks the slice at commit. The stage flip's own drain
+// (decision 6.4) is what excludes a batch built before the apply; no writer is admitted across it.
+const SLICE_BY_KEY={
+ 'letterboxd/facts/links.json':'A',
+ 'letterboxd/facts/conflicts.json':'A',
+ 'letterboxd/diary/history.json':'B',
+ 'letterboxd/diary/state.json':'B',
+ 'letterboxd/ratings/run.json':'C',
+ 'letterboxd/ratings/migration.json':'C',
+ 'letterboxd/ratings/executor.json':'C',
+ 'letterboxd/ratings/orchestration.json':'C',
+ 'enrichment/removal-rating-lookups.json':'B',
+};
+export function sliceStageOfKey(key,admission=false){
+ if(admission===true)return 'C';
+ if(typeof key!=='string')return null;
+ if(Object.hasOwn(SLICE_BY_KEY,key))return SLICE_BY_KEY[key];
+ if(key==='letterboxd/facts/scans/diary-identity.json')return 'C';
+ if(key.startsWith('letterboxd/facts/films/')&&key.endsWith('.json')&&key.length<240)return 'A';
+ if(key.startsWith('letterboxd/facts/scans/')&&key.endsWith('.json')&&key.length<240)return 'A';
+ return null;
+}
+export function sliceFenceStatement(stage){
+ return ["UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation) THEN 1 ELSE 0 END WHERE id=1",[stage]];
+}
+async function sliceFenceStatements(db,stage){
+ if(!stage)return [];
+ const present=await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'");
+ if(!present.length)return [];
+ return [sliceFenceStatement(stage)];
+}
+
 // `saved` keeps its meaning for every caller (the stored etag, or null). AIR-559 adds an explicit, backward-compatible account of WHY it is null, for a caller that must not
 // confuse a rollback with a write: `refused: true` when a fence or guard of the batch did not hold (the batch rolled back, nothing was written), `committed: true`
 // when the batch committed but the read-back found another etag (a later write replaced it; the write happened). A read-back that throws after a committed
@@ -274,7 +313,8 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
  const now=new Date().toISOString();
  const statements=writeStatements(key,text,etag,now,previousEtag,mode);
  const bump=statements.pop();
- try{await fenced(gate.db,[...statements,...(extra||[]),...epochFence(env),bump]);}
+ const slice=await sliceFenceStatements(gate.db,sliceStageOfKey(key,admission));
+ try{await fenced(gate.db,[...statements,...slice,...(extra||[]),...epochFence(env),bump]);}
  catch(error){
   if(error.code==='ratings_domain_fence')return {owned:true,saved:null,refused:true};
   throw error;
@@ -351,7 +391,8 @@ export async function projectView(env,records,{extra=[]}={}){
  if(!gate.open)return {owned:false,changed:0};
  const statements=await viewWrites(gate.db,records);
  if(!statements.length)return {owned:true,changed:0};
- const batch=[["UPDATE ratings_domain_authority SET generation=generation WHERE id=1 AND mode='d1' AND cutover='open'",[]],[FENCE_SQL,[]],...epochFence(env),...(extra||[]),...statements,["UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'",[]]];
+ const slice=await sliceFenceStatements(gate.db,'A');
+ const batch=[["UPDATE ratings_domain_authority SET generation=generation WHERE id=1 AND mode='d1' AND cutover='open'",[]],[FENCE_SQL,[]],...slice,...epochFence(env),...(extra||[]),...statements,["UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'",[]]];
  await fenced(gate.db,batch);
  return {owned:true,changed:statements.length};
 }

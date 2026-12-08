@@ -654,6 +654,9 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-guards.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },

@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
+import {PersonalGuardError,validateGuardStatements} from './personal-guards.js';
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
 const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
@@ -114,12 +115,12 @@ function guardStatement({stage,marker,state,kind,filmId,floorMode}){
  const params=[stage,marker.generation,filmId,kind,...(state.fact?[Number(state.fact.rev)]:[]),filmId,kind,...(state.floor?[state.floor.observation_id]:[])];
  return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' AND '+factCondition+' AND '+floorCondition+' THEN 1 ELSE 0 END WHERE id=1',params];
 }
-// Extra guards are the carrier of the cross-stage guards that I5a ports (reservation, admission, sync epoch, executor fence). Internal code only, never request input; only the exact guard shape is accepted here.
-const EXTRA_GUARD=/^UPDATE personal_guard SET ok=CASE WHEN [\s\S]+ THEN 1 ELSE 0 END WHERE id=1$/;
+// Extra guards are the carrier of the cross-stage guards ported by AIR-840 (`src/personal-guards.js`: the reservation
+// effectGuard, the admission assertions, the sync epoch, the executor and producer fences, in their exact legacy shapes).
+// Internal code only, never request input; only those exact shapes are accepted here.
 function extraGuards(list){
- if(list===undefined||list===null)return [];
- if(!Array.isArray(list)||list.length>64)throw refuse('invalid_guard');
- return list.map(item=>{if(!Array.isArray(item)||typeof item[0]!=='string'||!EXTRA_GUARD.test(item[0])||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard');return [item[0],item[1]];});
+ try{return validateGuardStatements(list);}
+ catch(error){if(error instanceof PersonalGuardError)throw refuse('invalid_guard',error.detail);throw error;}
 }
 
 const HISTORY_SQL='INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) '
@@ -227,13 +228,14 @@ export function planHistoryImport(filmId,entries){
   return {eventId:filmId+'|'+key+'|'+occurrence,filmId,kind:entry.kind,occurrence,recordedAt:entry.recordedAt,value:entry.value,observedAt:entry.observedAt,source:entry.source,sourceRef:entry.sourceRef??null,observationId:entry.observationId,previous};
  });
 }
-export async function importRatingHistory(env,{filmId,entries,stage='A'}){
+export async function importRatingHistory(env,{filmId,entries,stage='A',guards}){
  const rows=planHistoryImport(filmId,entries);
+ const extra=extraGuards(guards);
  const db=handle(env);
  const state=await readState(db,filmId,'rating',stage);
  const marker=markerState(state.marker);
  if(!marker.open)throw refuse(marker.reason,marker.detail);
- const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],
+ const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],...extra,
   ...rows.map(row=>['INSERT OR IGNORE INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
    [row.eventId,filmId,filmId,row.kind,row.occurrence,row.recordedAt,row.value,row.observedAt,row.source,row.sourceRef,row.observationId,row.previous?1:0,row.previous?row.previous.value:null,row.previous?.observedAt??null,row.previous?.source??null,row.previous?.observationId??null]])];
  try{await run(db,statements);}catch(error){
