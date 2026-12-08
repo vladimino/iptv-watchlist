@@ -12,6 +12,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Op from '../scripts/canonical-person-o2-production.mjs';
+import {D1Error} from '../scripts/d1-backfill.mjs';
 
 const AT='2026-12-07T10:00:00.000Z';
 const sha=Op.operatorSha256();
@@ -290,6 +291,14 @@ const seededCounts={records:sql(file,'SELECT COUNT(*) n FROM person_record')[0].
  assert.equal(Op.isOverloadError(wrapped),true,'an overload under a writer wrap is still an overload');
  const wrappedOther=new Error('film_person_unavailable');wrappedOther.cause=new Error('boom');
  assert.equal(Op.isOverloadError(wrappedOther),false,'a non-overload cause never matches');
+ // The write-path presentation of the same overload: the adapter converts a transient HTTP rejection of a write
+ // into D1Error kind=write_uncertain with the HTTP status in details.status and a generic message (no `overloaded`
+ // text). For the seed layer (atomic, idempotent batches only) that envelope is the explicit overload rejection too.
+ const writeUncertain=new D1Error('write_uncertain','A write request answered HTTP 500; its outcome is unknown and it is not retried',{status:500});
+ assert.equal(Op.isOverloadError(writeUncertain),true,'HTTP 500 write_uncertain (status in details) is the write-path overload presentation');
+ assert.equal(Op.isOverloadError(new D1Error('statement','statement failed',{status:400})),false,'a 400 statement failure is not overload');
+ const wrappedWriteUncertain=new Error('film_person_unavailable',{cause:new D1Error('write_uncertain','A write request answered HTTP 503; its outcome is unknown and it is not retried',{status:503})});
+ assert.equal(Op.isOverloadError(wrappedWriteUncertain),true,'a wrapped write_uncertain keeps its details.status readable');
 }
 
 // A small legacy world for the seed-retry and writer-no-retry proofs below.
@@ -319,7 +328,7 @@ function miniWorld(){
  exec(file,`INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${LA('mini-a')}','${LA('mini-a')}','letterboxd','${AT}','${AT}');`);
  const db=d1Standin(file);
  const delays=[];let batchCalls=0;
- const flaky={...db,prepare:db.prepare,batch:async statements=>{batchCalls++;if(batchCalls<=2)throw Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});return db.batch(statements);}};
+ const flaky={...db,prepare:db.prepare,batch:async statements=>{batchCalls++;if(batchCalls===1)throw Object.assign(new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window.'),{status:503});if(batchCalls===2)throw new D1Error('write_uncertain','A write request answered HTTP 500; its outcome is unknown and it is not retried',{status:500});return db.batch(statements);}};
  const out=await Op.execute('seed',{binding:flaky,params:{operatorSha256:sha,at:AT},sleep:async ms=>{delays.push(ms);},now});
  assert.equal(out.missingAfter,0);
  assert.deepEqual(delays,[1000,2000],'the seed batch retried the explicit overload twice with backoff');
