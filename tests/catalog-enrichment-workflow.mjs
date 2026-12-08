@@ -181,10 +181,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  // AIR-811 review: the occurrence cursor survives a REAL handover through the run record (readRunRecord / casRunRecord), not a hand-passed value. The registered reader serves a long CLEAN list (nothing addressable), so the drain
  // only passes over it; the successor must start reading AFTER the cursor its predecessor recorded, never from the head again.
  {
-  const staged=path.join(root,'universal-template.sqlite');
-  fs.copyFileSync(template,staged);
-  assert.equal(sqlite(staged,fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8')).status,0);
-  const u=world({films:6,from:staged,universal:true});
+  const u=world({films:6,universal:true}); // the chain head (0070) already carries the universal objects, so the ordinary template is the universal template
   const seen=[];
   const PAGES=60;
   registerOccurrenceReader(async page=>{

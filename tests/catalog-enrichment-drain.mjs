@@ -32,7 +32,7 @@ function world(films=6,{active=true}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  const ids=Array.from({length:films},(_,i)=>100+i);
  assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')+'DELETE FROM enrichment_signal;').status,0);
- if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
  return {file,env:{DB:d1Standin(file)},ids};
 }
 const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
@@ -556,9 +556,9 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  metrics.delayedAnchor={stop:second.stop,films:second.counts.films,tmdbRequests:tmdbCalls(up)-before};
  assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:702'"),[{scope:'discovery'}],'a delayed canonical admission resolves on the claim event');
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id IN ('film:tmdb:701','film:tmdb:702')")[0].n,2);
- // no self-wake: the producer's own writes created no pending inbox row of any kind
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND NOT (kind='admitted' AND source='discovery')")[0].n,0,'zero inbox changes from the producer\'s own complete write cycle');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending'")[0].n,0);
+ // no self-wake: the producer's own writes created no pending inbox row of any kind. The seeded Films' own `present` carrier rows (0070, pending and inert while the flag is off) are not producer self-wake and are excluded.
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present' AND NOT (kind='admitted' AND source='discovery')")[0].n,0,'zero inbox changes from the producer\'s own complete write cycle');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present'")[0].n,0);
 
  // overlap with rated: a Film that is also a rated member has ONE state set and is enriched once
  sqlite(w.file,film(710)+`INSERT OR IGNORE INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
