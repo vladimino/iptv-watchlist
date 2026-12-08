@@ -919,7 +919,15 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // AIR-374 P3c: the time the canonical Film admission may use inside this chunk: the persist limit minus the cost of three writes (one admission unit is several round trips), so a unit never starts when it could not finish before the checkpoint reserve.
  const canonicalLimit=()=>persistLimit()-writeEstimate(3);
  const lost=(e,failedAt)=>{if(e?.name==='LeaseLostError')e.timings??={...timings,sinceStartMs:Date.now()-t0,failedAt};return e;};
- const inPhase=async (name,fn)=>{try{return await fn();}catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;throw e;}};
+ // AIR-881: statements the Workflow meter counted inside each named phase of this chunk (reads and batched statements), read from the metered env when there is one. Counts only; a missing meter records nothing.
+ const phaseStatements={};
+ const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?meter.statements:null;}catch{return null;}};
+ const inPhase=async (name,fn)=>{
+  const before=meterNow();
+  try{return await fn();}
+  catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;if(e&&typeof e==='object'&&!e.phaseStatements)e.phaseStatements=phaseStatements;throw e;}
+  finally{const after=meterNow();if(before!==null&&after!==null)phaseStatements[name]=(phaseStatements[name]||0)+Math.max(0,after-before);}
+ };
  const heartbeat=async()=>{
   if(!lease||lease.expiresAt-Date.now()>DISCOVERY_LEASE_RENEW_MARGIN_MS)return;
   try{await fence();}catch(e){throw lost(e,'heartbeat');}

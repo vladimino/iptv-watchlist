@@ -1025,6 +1025,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-523 batched replay of a new generation's assigned rows. Round-trip and statement counts are asserted, wall time is not."
  },
+ "discovery-replay-statement-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 diagnostic. Metered D1 statements (reads plus batched statements) of one replay page on a new generation; counts only, no wall-clock threshold."
+ },
  "discovery-replay-timeline.mjs": {
   "suite": "core",
   "note": "AIR-535 offline replay benchmark. Round trips per restored row and chunk counts under a MODELLED clock are asserted; no wall-clock or latency threshold."

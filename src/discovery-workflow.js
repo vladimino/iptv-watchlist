@@ -462,7 +462,7 @@ function meterD1(db,meter){
 function meteredEnv(env,meter){
  if(!env||!env.DB||typeof env.DB.prepare!=='function')return env;
  const db=meterD1(env.DB,meter);
- return new Proxy(env,{get(target,prop){return prop==='DB'?db:Reflect.get(target,prop,target);}});
+ return new Proxy(env,{get(target,prop){return prop==='DB'?db:prop==='discoveryStatementMeter'?meter:Reflect.get(target,prop,target);}});
 }
 // A step failure is logged as classes from fixed lists, never as the text of the exception: the text of a D1,
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
@@ -504,7 +504,16 @@ function logWorkflowFailure(step,error,meter,total){
  // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
  // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
  // of its own, so the cause's phase is read when the top error has none.
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,phaseStatements:workflowFailurePhaseStatements(error),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+}
+// AIR-881: per-phase statement counts of the chunk (fixed phase names only, finite non-negative integers), so a limit failure shows which phase spent the budget.
+function workflowFailurePhaseStatements(error){
+ const out={};
+ try{
+  const source=error?.phaseStatements||error?.cause?.phaseStatements;
+  if(source&&typeof source==='object')for(const name of Object.keys(source))if(typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(name)){const value=source[name];if(Number.isInteger(value)&&value>=0)out[name]=value;}
+ }catch{}
+ return out;
 }
 function workflowFailurePhase(error){
  const pick=value=>typeof value==='string'&&typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(value)?value:'';

@@ -1665,6 +1665,8 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.equal(failureLines[0].phase,'preflight',JSON.stringify(failureLines));
  assert.equal(failureLines[0].causeClass,'statement_limit',JSON.stringify(failureLines));
  assert.equal(failureLines[0].code,'discovery_unavailable',JSON.stringify(failureLines));
+ // AIR-881: the per-phase statement counts are logged as a plain object of fixed phase names and integers (empty when the chunk ran without a meter).
+ assert.ok(failureLines[0].phaseStatements&&typeof failureLines[0].phaseStatements==='object'&&Object.values(failureLines[0].phaseStatements).every(Number.isInteger),JSON.stringify(failureLines));
  assert.equal(failureLines[1].causeClass,'network_connection_lost',JSON.stringify(failureLines));
  assert.equal(failureLines[1].phase,'',JSON.stringify(failureLines));
  // The held record over the untouched settled status: reconcile clears it (first backoff armed),
