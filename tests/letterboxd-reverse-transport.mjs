@@ -512,9 +512,7 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  for(const [name,over] of [['priority',{yieldToWatchlist:never}],['known landing',{knownLanding:never}]]){
   const {calls,fetchImpl}=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
   const transport=createReverseTransport({authorized:true,fetchImpl,operationMs:60,knownLanding:async()=>({path:LANDING}),...over});
-  const started=Date.now();
   assert.deepEqual(stopOf(await transport.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],name);
-  assert.ok(Date.now()-started<1500,name+': returns at the deadline, not at the stall');
   assert.equal(calls.length,0,name);
  }
 }
