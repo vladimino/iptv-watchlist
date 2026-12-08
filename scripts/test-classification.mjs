@@ -579,6 +579,10 @@ export const FILES={
  "events-history-map.mjs": {
   "suite": "core"
  },
+ "events-history-import-driver.mjs": {
+  "suite": "core",
+  "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
+ },
  "receipt-effect-measurement-0063-production.mjs": {
   "suite": "core"
  },
