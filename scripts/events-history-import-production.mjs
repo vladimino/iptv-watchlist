@@ -23,7 +23,9 @@
 //   --readiness --legacy-link-file F --parity-file F   read-only switchReadiness from the two --out-file results (ready is progress evidence only; accepted needs AIR-720's final pass).
 //
 // Rollback/recovery: before any switch the import is invisible and additive; a stopped run resumes from the manifest (committed pages stay, held rows stay held, a lost batch is
-// re-derived by the next sweep). A write whose outcome is unknown stops the invocation (writeState unknown) — reconcile with --status, never blind-retry. Code rollback never reverts D1.
+// re-derived by the next sweep). A write whose outcome is unknown stops the invocation (writeState unknown) — reconcile with `--status`, never blind-retry. In production the adapter is
+// latched on the first proven `write_uncertain` outcome: no further write is dispatched in that invocation (not even the library's listing-abandon write), so `unknown` can never be
+// overwritten by a later apparent success. Code rollback never reverts D1.
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -34,7 +36,7 @@ import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PROD
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
 import {r2Source} from './events-history-map.mjs';
-import {TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
+import {TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,parseLegacyKey,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
@@ -154,16 +156,18 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    let authority=null;
    try{const proven=await importAuthority(env);authority={mode:proven.mode,proof:proven.proof,generation:proven.generation};}
    catch(error){authority={error:String(error?.code||error?.message||'unavailable')};} // report, never guess a route
-   let importSchema='present',manifest=null,latestPass=null,openExceptions=null;
+   let importSchema='present',manifest=null,latestCompletePass=null,latestAttemptedPass=null,openExceptions=null;
    try{await requireImportSchema(env);}
    catch(error){if(error?.code==='import_schema_absent')importSchema='absent';else throw error;}
    if(importSchema==='present'){
     manifest=await manifestCounts(env);
     const latest=(await env.DB.prepare("SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1").bind().all()).results?.[0]??null;
-    latestPass=latest?await passSummary(env,Number(latest.pass_id)):null;
+    latestCompletePass=latest?await passSummary(env,Number(latest.pass_id)):null;
+    const attempted=(await env.DB.prepare("SELECT pass_id,cursor FROM event_import_pass ORDER BY pass_id DESC LIMIT 1").bind().all()).results?.[0]??null;
+    latestAttemptedPass=attempted?{...await passSummary(env,Number(attempted.pass_id)),cursorPresent:attempted.cursor!=null}:null;
     openExceptions=Object.fromEntries(((await env.DB.prepare("SELECT code,count(*) AS n FROM event_import_exception WHERE state='open' GROUP BY code ORDER BY code").bind().all()).results??[]).map(row=>[row.code,Number(row.n)]));
    }
-   const summary={tool:TOOL_VERSION,mapping:MAPPING_VERSION,operatorSha256:operatorSha256(),schemaVersion:versionRow?Number(versionRow.version):null,importSchema,authority,manifest,latestPass,openExceptions};
+   const summary={tool:TOOL_VERSION,mapping:MAPPING_VERSION,operatorSha256:operatorSha256(),schemaVersion:versionRow?Number(versionRow.version):null,importSchema,authority,manifest,latestCompletePass,latestAttemptedPass,openExceptions};
    return {summary,detail:summary};
   }
   case 'listing':{
@@ -172,7 +176,8 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
   }
   case 'read':{
    const swept=await readSweep(env,source,{after:args.after??null,pageSize:args.pageSize,maxRows:args.maxRows,carry});
-   const summary={command,verdict:swept.verdict,read:swept.read,held:swept.held,exceptions:swept.exceptions,examined:swept.examined,remaining:swept.remaining,absent:swept.absent,gone:swept.gone.length,changed:swept.changed.length,next:swept.next,normalized:swept.normalized,stats:swept.stats};
+   const openExceptions=Number((await env.DB.prepare("SELECT count(*) AS n FROM event_import_exception WHERE state='open'").bind().all()).results?.[0]?.n??0);
+   const summary={command,verdict:swept.verdict,read:swept.read,held:swept.held,exceptions:swept.exceptions,openExceptions,examined:swept.examined,remaining:swept.remaining,absent:swept.absent,gone:swept.gone.length,changed:swept.changed.length,next:swept.next,normalized:swept.normalized,stats:swept.stats};
    return {summary,detail:swept};
   }
   case 'apply':{
@@ -182,11 +187,12 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
   }
   case 'decisions':{
    await requireImportSchema(env);
-   const rows=(await env.DB.prepare("SELECT x.code AS code,x.legacy_key AS legacy_key,x.etag AS etag,x.evidence AS evidence,m.event_id AS event_id,m.state AS manifest_state FROM event_import_exception x JOIN event_import_manifest m ON m.legacy_key=x.legacy_key AND m.etag=x.etag WHERE x.state='open' ORDER BY x.code,x.legacy_key").bind().all()).results??[];
+   const rows=(await env.DB.prepare("SELECT x.code AS code,x.legacy_key AS legacy_key,x.etag AS etag,x.evidence AS evidence,m.event_id AS event_id,m.state AS manifest_state,m.size AS size,m.read_digest AS read_digest FROM event_import_exception x JOIN event_import_manifest m ON m.legacy_key=x.legacy_key AND m.etag=x.etag WHERE x.state='open' ORDER BY x.code,x.legacy_key").bind().all()).results??[];
    const open=rows.map(row=>{
     let evidence=null;
     try{evidence=JSON.parse(row.evidence);}catch{evidence=null;}
-    return {code:row.code,legacyKey:row.legacy_key,etag:row.etag,eventId:row.event_id,manifestState:row.manifest_state,differing:Array.isArray(evidence?.differing)?evidence.differing:null,siblings:Array.isArray(evidence?.siblings)?evidence.siblings.map(sibling=>({key:sibling.key,etag:sibling.etag,state:sibling.state})):null};
+    const parsed=parseLegacyKey(row.legacy_key);
+    return {code:row.code,legacyKey:row.legacy_key,etag:row.etag,eventId:row.event_id,manifestState:row.manifest_state,size:row.size==null?null:Number(row.size),readDigest:row.read_digest??null,keyMs:parsed.ok?parsed.ms:null,differing:Array.isArray(evidence?.differing)?evidence.differing:null,siblings:Array.isArray(evidence?.siblings)?evidence.siblings.map(sibling=>({key:sibling.key,etag:sibling.etag,state:sibling.state})):null};
    });
    const summary={command,open:open.length,conflicts:open.filter(item=>item.code==='conflict_multi_key'),exceptions:open.filter(item=>item.code!=='conflict_multi_key')};
    return {summary,detail:summary};
@@ -242,9 +248,24 @@ function unwrapResultFile(file){
 }
 
 // ---- production wiring (only reached without injected binding/source; never in the offline tests) ----
+// Sticky latch on a PROVEN uncertain write outcome only (`D1Error.kind === 'write_uncertain'`: a lost/transient/unproven write response). A proven statement rejection does not latch —
+// its batch is known not to have committed. Once latched, no write is dispatched again in this invocation (reads still pass), so a later apparent success can never overwrite the
+// original unknown outcome in the write tracker, and the library's own follow-up writes (e.g. listing abandon) are refused before dispatch.
+export const isWriteUncertain=error=>{
+ for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause)if(current?.kind==='write_uncertain')return true;
+ return false;
+};
+export function latchWriteUncertain(adapter,state={uncertain:false}){
+ const guarded=method=>async(...args)=>{
+  if(state.uncertain)throw new OperatorStop('write_uncertain',3);
+  try{return await adapter[method](...args);}
+  catch(error){if(isWriteUncertain(error))state.uncertain=true;throw error;}
+ };
+ return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
+}
 function openProductionBinding(env,fetchImpl,ctx){
  const target=productionTarget(env);
- const adapter=trackProductionWrites(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS}),ctx);
+ const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
  return {adapter,target,async binding(){
   const described=await adapter.describe();
   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
@@ -281,7 +302,15 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
   throw stop;
  }
  const {summary,detail}=outcome;
- if(args.outFile)fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n');
+ if(args.outFile){
+  // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.
+  try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n');}
+  catch(error){
+   const stop=stopFor(error);
+   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
+   throw stop;
+  }
+ }
  out(JSON.stringify(summary,null,1));
  return summary;
 }

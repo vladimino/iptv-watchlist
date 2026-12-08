@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {operatorSha256,parseArgs,runEventsHistoryImportProduction} from '../scripts/events-history-import-production.mjs';
+import {isWriteUncertain,latchWriteUncertain,operatorSha256,parseArgs,runEventsHistoryImportProduction} from '../scripts/events-history-import-production.mjs';
+import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
 
 const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();
@@ -92,6 +94,7 @@ const driveSweep=async(w,kind,maxRows)=>{
  assert.equal(r2.summary.verdict,'continue');
  const r3=await run(w,writeArgs('read',['--max-rows','3','--after',r2.summary.next,'--carry-file',readOut(2),'--out-file',readOut(3)]));
  assert.equal(r3.summary.verdict,'done');
+ assert.equal(r3.summary.openExceptions,1,'the read cycle itself reports the still-open exception for routing');
  assert.equal(count(w,'event_import_manifest',"state='held'"),7);
  assert.equal(count(w,'event_import_exception',"code='invalid_json' AND state='open'"),1);
 
@@ -106,6 +109,8 @@ const driveSweep=async(w,kind,maxRows)=>{
  assert.equal(decisions.summary.conflicts.length,2);
  assert.deepEqual(decisions.summary.conflicts.map(item=>item.etag).sort(),[w.source.objects.etagOf(dupOne),w.source.objects.etagOf(dupTwo)].sort(),'the decision points name the exact etags');
  assert.ok(decisions.summary.conflicts.every(item=>item.eventId==='dup'&&item.differing?.includes('details')),'the differing field names are reported, never a body');
+ assert.deepEqual(decisions.summary.conflicts.map(item=>item.keyMs).sort((a,b)=>a-b),[Date.parse(T(10)),Date.parse(T(11))],'the key timestamps are the actual differing facts for the owner');
+ assert.ok(decisions.summary.conflicts.every(item=>item.size>0&&/^[0-9a-f]{64}$/.test(item.readDigest)),'size and read digest are reported per candidate key');
  assert.equal(decisions.summary.exceptions.length,1);assert.equal(decisions.summary.exceptions[0].code,'invalid_json');
 
  // A legacy writer publishes while the import waits: the write is behind every cursor, the next complete pass must find it.
@@ -157,7 +162,9 @@ const driveSweep=async(w,kind,maxRows)=>{
  const final=await run(w,['--status']);
  assert.deepEqual(final.summary.manifest,{imported:7,alias:1,evidence:1});
  assert.deepEqual(final.summary.openExceptions,{});
- assert.equal(final.summary.latestPass.kind,'verification');
+ assert.equal(final.summary.latestCompletePass.kind,'verification');
+ assert.equal(final.summary.latestAttemptedPass.passId,final.summary.latestCompletePass.passId);
+ assert.equal(final.summary.latestAttemptedPass.cursorPresent,false);
  assert.equal(count(w,'event_legacy_key'),8,'seven canonical keys plus the one registered alias');
 }
 
@@ -170,6 +177,121 @@ const driveSweep=async(w,kind,maxRows)=>{
  const {summary,printed}=await run(null,['--measure'],{source,binding:null});
  assert.equal(summary.objects,3);assert.equal(summary.mapped,2);assert.deepEqual(summary.exceptions,{invalid_json:1});
  for(const secret of ['secret-measure','secret-film','events/items','secret-broken'])assert.ok(!printed.includes(secret),'measure output is aggregates only: '+secret);
+}
+
+// ---- exception-only corpus: apply says done, openExceptions routes to the same decisions path ----
+{
+ const w=world({source:memorySource({pageSize:2})});
+ putLegacy(w.source,legacy('only-good','epg',T(1),{films:1}));
+ const broken=keyOf('only-broken',T(2));
+ w.source.objects.put(broken,'{broken');
+ await run(w,writeArgs('listing',['--kind','baseline']));
+ assert.equal((await driveSweep(w,'read',2)).verdict,'done');
+ const applied=await run(w,writeArgs('apply',['--max-rows','10']));
+ assert.equal(applied.summary.verdict,'done','no held row and no conflict waiter remain');
+ assert.equal(applied.summary.openExceptions,1,'done does not mean decided: the non-conflict exception is still open');
+ assert.equal(applied.summary.imported,1);
+ const decisions=await run(w,['--decisions']);
+ assert.equal(decisions.summary.conflicts.length,0);
+ assert.equal(decisions.summary.exceptions.length,1);assert.equal(decisions.summary.exceptions[0].code,'invalid_json');
+ await run(w,writeArgs('record-exception',['--key',broken,'--etag',w.source.objects.etagOf(broken),'--approval-source','https://example.test/decision/only-broken']));
+ assert.equal((await run(w,writeArgs('exceptions-apply'))).summary.resolved,1);
+ assert.equal((await driveSweep(w,'apply',2)).verdict,'done');
+ assert.deepEqual((await run(w,['--status'])).summary.openExceptions,{});
+ const parity=await run(w,['--parity']);
+ assert.equal(parity.summary.ok,true,JSON.stringify(parity.summary));assert.equal(parity.summary.checked,2);
+}
+
+// ---- uncertain write latch (unit): proven statement rejection does not latch, write_uncertain does, and then nothing dispatches ----
+{
+ assert.equal(isWriteUncertain(Object.assign(new Error('x'),{kind:'write_uncertain'})),true);
+ assert.equal(isWriteUncertain(Object.assign(new Error('x'),{kind:'statement'})),false);
+ assert.equal(isWriteUncertain(new Error('plain')),false);
+ let calls=0;
+ const rejected={async executeRendered(){calls++;throw Object.assign(new Error('proven rejection'),{kind:'statement'});},async run(){calls++;},async executeSql(){calls++;},async transaction(fn){calls++;return fn();}};
+ const latchedRejected=latchWriteUncertain(rejected);
+ await assert.rejects(()=>latchedRejected.executeRendered([]),/proven rejection/);
+ assert.equal(latchedRejected.writeUncertainLatched(),false,'a proven statement rejection never latches: its batch is known not to have committed');
+ await assert.rejects(()=>latchedRejected.executeRendered([]),/proven rejection/);
+ assert.equal(calls,2,'the next write was still dispatched after a proven rejection');
+ let uncertainCalls=0;
+ const uncertain={async executeRendered(){uncertainCalls++;throw Object.assign(new Error('lost'),{kind:'write_uncertain'});},async run(){uncertainCalls++;},async executeSql(){uncertainCalls++;},async transaction(){uncertainCalls++;}};
+ const latchedUncertain=latchWriteUncertain(uncertain);
+ await assert.rejects(()=>latchedUncertain.executeRendered([]),error=>error.kind==='write_uncertain');
+ assert.equal(latchedUncertain.writeUncertainLatched(),true);
+ await assert.rejects(()=>latchedUncertain.executeRendered([]),error=>error.reason==='write_uncertain');
+ await assert.rejects(()=>latchedUncertain.run('INSERT INTO t VALUES (1)'),error=>error.reason==='write_uncertain');
+ assert.equal(uncertainCalls,1,'zero write dispatches after the uncertain outcome');
+}
+
+// ---- production composition over a fake D1 REST transport: a lost listing-page response commits, then stops ----
+const REST_ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE'};
+function restFetch(file,{loseBatchAt=null}={}){
+ const calls=[];let writeBatches=0;
+ const lite=(input,json)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
+ const answer=(body,code=200)=>({ok:code>=200&&code<300,status:code,json:async()=>body});
+ const fetchImpl=async(url,init)=>{
+  calls.push({url:String(url),method:init.method,body:init.body});
+  if(init.method==='GET')return answer({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
+  const body=JSON.parse(init.body);
+  if(body.batch){
+   const allSelect=body.batch.every(item=>/^\s*select\b/i.test(item.sql));
+   if(allSelect){
+    const results=[];
+    for(const item of body.batch){
+     const result=lite(item.sql,true);
+     if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+     const out=String(result.stdout).trim();
+     results.push({success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}});
+    }
+    return answer({success:true,result:results});
+   }
+   writeBatches++;
+   const result=lite('BEGIN;\n'+body.batch.map(item=>item.sql).join('\n')+'\nCOMMIT;');
+   if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+   if(writeBatches===loseBatchAt)throw new TypeError('network down');
+   return answer({success:true,result:body.batch.map(()=>({success:true,results:[],meta:{rows_written:1}}))});
+  }
+  const result=lite(String(body.sql),true);
+  if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+  const out=String(result.stdout).trim();
+  return answer({success:true,result:[{success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}}]});
+ };
+ return {fetchImpl,calls};
+}
+const writeBatchesOf=calls=>calls.filter(call=>call.body&&JSON.parse(call.body).batch&&!JSON.parse(call.body).batch.every(item=>/^\s*select\b/i.test(item.sql)));
+{
+ const w=world({source:memorySource({pageSize:2})});
+ for(let i=0;i<5;i++)putLegacy(w.source,legacy('u'+i,'epg',T(i),{films:i}));
+ const mock=restFetch(w.file,{loseBatchAt:2});
+ await assert.rejects(
+  ()=>runEventsHistoryImportProduction({argv:writeArgs('listing',['--kind','baseline']),env:REST_ENV,fetchImpl:mock.fetchImpl,source:w.source,binding:null,out:()=>{}}),
+  error=>error.reason==='write_uncertain'&&error.details?.writeState==='unknown'&&error.details?.writes===null);
+ const writes=writeBatchesOf(mock.calls);
+ assert.equal(writes.length,2,'pass insert + first page batch dispatched; the library abandon write and everything after it were latched off');
+ assert.ok(!mock.calls.some(call=>String(call.body).includes("state='abandoned'")),'no abandon batch was dispatched');
+ assert.equal(count(w,'event_import_manifest',"state='listed'"),2,'the lost-response page had in fact committed');
+ // Read-only reconciliation in a fresh invocation identifies the interrupted pass and its committed progress.
+ const mock2=restFetch(w.file);
+ let printed='';
+ const summary=await runEventsHistoryImportProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock2.fetchImpl,source:w.source,binding:null,out:text=>{printed+=text;}});
+ assert.equal(summary.latestCompletePass,null);
+ assert.equal(summary.latestAttemptedPass.state,'listing');
+ assert.equal(summary.latestAttemptedPass.listed,2);
+ assert.equal(summary.latestAttemptedPass.cursorPresent,true);
+ assert.deepEqual(summary.manifest,{listed:2});
+ assert.equal(writeBatchesOf(mock2.calls).length,0,'status dispatched no write');
+ assert.ok(!printed.includes('SECRET-TOKEN-VALUE'));
+}
+{
+ // A local --out-file failure after a committed operation keeps the actual writeState.
+ const w=world({source:memorySource({pageSize:2})});
+ putLegacy(w.source,legacy('o1','epg',T(1),{films:1}));
+ const mock=restFetch(w.file);
+ await assert.rejects(
+  ()=>runEventsHistoryImportProduction({argv:writeArgs('listing',['--kind','baseline','--out-file','/nonexistent-air795-dir/out.json']),env:REST_ENV,fetchImpl:mock.fetchImpl,source:w.source,binding:null,out:()=>{}}),
+  error=>error.details?.writeState==='committed'&&error.details?.writes===true);
+ assert.equal(count(w,'event_import_pass',"state='complete'"),1,'the listing really committed before the local file failure');
 }
 
 // ---- dormancy: the Worker never reaches this driver, and it contains no switch writer ----
