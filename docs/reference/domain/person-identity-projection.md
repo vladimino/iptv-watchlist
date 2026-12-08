@@ -59,6 +59,10 @@ These do not add the other source:
 
 A verified Film may be a TMDB movie or a TMDB TV entry. The TV id is the Film's identity, not a person id.
 
+## Shadow parity harness (S8)
+
+This derived grouping is the **legacy side** of the dormant offline parity harness ([canonical Person reference](canonical-person.md#offline-shadowparity-harness-card-s8-air-759-dormant), card S8 [AIR-759](https://trello.com/c/9KHB6NgO)): the harness runs `canonicalPersons` without stored evidence over the same snapshot as the shadow membership and the S7 reader, and classifies every grouping difference as expected dedup (the evidence model joins or separates exactly so) or a regression. The projection itself is unchanged and stays the consumer contract until O3; nothing here reads the new model.
+
 ## Rollback
 
 The module stores nothing. Revert restores the previous behavior. There is no flag, binding, row or schedule to undo. An owner `different` undoes a coCredit or owner join on the next projection; the records stay as they are.
