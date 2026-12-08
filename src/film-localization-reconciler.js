@@ -453,7 +453,7 @@ async function commitIntent(env,port,intent,{clock,policy,approvedPins}){
   const outcome=await writeIntent(env,intent,{clock,policy,approvedPins});
   if(appliedOf(outcome,intent)){state='applied';ran=outcome.ran!==false;already=outcome.already===true||outcome.ran===false;}
   else{state='unknown';errorClass=outcome?.errorClass||outcome?.reason||outcome?.state||'unclassified';receiptState=outcome?.state??null;waiting=outcome?.ran===false;}
- }catch(error){errorClass=error?.code||'unclassified';state=REPLAN.has(errorClass)?'not_applied':'unknown';}
+ }catch(error){errorClass=budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified';state=REPLAN.has(errorClass)?'not_applied':'unknown';}
  let settleError=null;
  try{await port.settle(intent,{state,errorClass,receiptState,...(state==='applied'?{revision:intent.postRevision}:{})});}catch(error){settleError=error?.code||'localization_checkpoint_settle_failed';}
  return {state,errorClass,settleError,ran,already,waiting,receiptState};
@@ -756,7 +756,7 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
    if(outcome==='absent'){out.absent++;out.cursor=id;continue;}
    if(outcome==='noop'){out.noop++;out.cursor=id;continue;}
    intent=await intentOf({runId,at,revision,inputs,plan,index});
-  }catch(error){stop(id,error?.code||'unclassified');break;}
+  }catch(error){stop(id,budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified');break;}
   // Fail closed: nothing is written for this Film unless its intent is durably recorded. The Film was read, so it stays counted as examined.
   try{await port.record(intent);}catch(error){stop(id,CHECKPOINT_FAILED,{cause:error?.code||null});break;}
   const result=await commitIntent(env,port,intent,{clock,policy,approvedPins});
@@ -766,6 +766,10 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
   // A failed durable settlement is never completion: the pass stops and the Film is not passed over.
   if(result.settleError){stop(id,'localization_checkpoint_settle_failed',{cause:result.settleError});break;}
   if(result.state==='unknown'){stop(id,result.errorClass||'unclassified');break;}
+  // AIR-877 review: with operation pins supplied (the S4 page contract) a not-applied unit is NOT fully reconciled —
+  // the pass stops AT it (cursor stays at the last settled Film) instead of advancing past a moved unit. Without
+  // pins the legacy AIR-663 behaviour (report `moved`, advance) is exact.
+  if(approvedPins&&result.state==='not_applied'){stop(id,result.errorClass||'not_applied');break;}
   out.cursor=id;
  }
  return out;

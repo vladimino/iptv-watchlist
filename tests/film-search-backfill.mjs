@@ -227,7 +227,7 @@ const RUN='air877-s4-1';
  assert.equal((await parityOf({DB:d1Standin(file),BUCKET:bucket})).zeroDifferences,true);
 }
 
-// ---- 4. The per-invocation budget cuts a page honestly; the next page continues at the settled cursor ----
+// ---- 4. The per-invocation budget cuts a page honestly; an uncertain cut is resumed same-intent, never replanned ----
 {
  const file=database();
  for(const [id,value] of [['film:tmdb:21','Двадцать один'],['film:tmdb:22','Двадцать два'],['film:tmdb:23','Двадцать три']]){seedFilm(file,id);sourceRow(file,id,value);healthyRow(file,id,value);}
@@ -240,6 +240,17 @@ const RUN='air877-s4-1';
  assert.ok(cut.body.stopped!==null,'a budget-cut page reports its stop, never a silent pass');
  const items=await statusAll(env,bucket,'air877-budget-1');
  assert.ok(items.every(item=>item.recordedState!=='recorded'),'no intent is left recorded-unsettled by a cut page: '+JSON.stringify(items.map(i=>i.recordedState)));
+ if(cut.body.uncertain.length){
+  // A cut after reservation: the recorded intent is resumed through its own receipt (at its due time when the
+  // receipt is still backing off), never replaced by a fresh intent.
+  const st=await call(env,{mode:'status',runId:'air877-budget-1'});
+  const item=st.body.items.find(entry=>entry.requestId===cut.body.uncertain[0].requestId);
+  assert.ok(item,'the uncertain intent is in the checkpoint');
+  const dueAt=item.classification.nextAttemptAt&&item.classification.nextAttemptAt>T3?item.classification.nextAttemptAt:T3;
+  const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-budget-1',requestId:item.requestId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+  assert.equal(resumed.status,200,JSON.stringify(resumed.body));
+  assert.ok(resumed.body.state==='applied'&&(resumed.body.writes===1||resumed.body.alreadyApplied===true),JSON.stringify(resumed.body));
+ }
  await applyAll(env,bucket,'air877-budget-1',{limit:10,writeCap:10});
  assert.equal((await parityOf(env)).zeroDifferences,true);
 }
@@ -258,10 +269,8 @@ const RUN='air877-s4-1';
   const par=dark.body;
   const pins={expectedFilmPersonGeneration:par.pins.start.filmPerson.generation,expectedSchemaVersion:par.pins.start.filmPerson.version,expectedOwnerReviewGeneration:par.pins.start.ownerReview.generation,expectedOwnerReviewWrites:par.pins.start.ownerReview.writes};
   const page=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dark-1',...pins,limit:10,writeCap:10});
-  assert.equal(page.status,200,JSON.stringify(page.body));
-  assert.deepEqual([page.body.ok,page.body.written.length,page.body.stopped],[false,0,'localization_checkpoint_failed']);
-  assert.equal(page.body.error.cause,'film_search_backfill_v1_out_of_scope','the version 1 intent is refused typed at record time');
-  assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length,storedTerms(file,id).length,dimRow(file,id)],[0,0,0,null],'dark means exactly nothing written: the stale projection was refused at the checkpoint before any batch');
+  assert.deepEqual([page.status,page.body.reason,page.body.writes],[409,'film_search_backfill_maintenance_dark',0],'the dark gate refuses before any pass, whatever the page would classify');
+  assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length,storedTerms(file,id).length,dimRow(file,id)],[0,0,0,null],'dark means exactly nothing written');
  }finally{globalThis[slot]=true;}
 }
 
@@ -275,8 +284,212 @@ const RUN='air877-s4-1';
  const par=await call(env,{mode:'parity'});
  assert.deepEqual([par.status,par.body.reason],[503,'film_search_index_schema_inconsistent']);
  const page=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-partial-1',expectedFilmPersonGeneration:2,expectedSchemaVersion:Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),expectedOwnerReviewGeneration:1,expectedOwnerReviewWrites:'open',limit:10,writeCap:10});
- assert.equal(page.status,200,JSON.stringify(page.body));
- assert.deepEqual([page.body.written.length,page.body.stopped],[0,'film_search_index_schema_inconsistent']);
+ assert.deepEqual([page.status,page.body.reason,page.body.writes],[503,'film_search_index_schema_inconsistent',0]);
  assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length],[0,0]);
+}
+// ---- 7. HOLD P1.1: lost reservation reply (domain batch never ran) — due same-intent resume, fresh intent refused ----
+{
+ const file=database();
+ const A='film:tmdb:51',Bf='film:tmdb:52';
+ seedFilm(file,A);sourceRow(file,A,'Пятьдесят один');healthyRow(file,A,'Пятьдесят один');
+ seedFilm(file,Bf);sourceRow(file,Bf,'Пятьдесят два');healthyRow(file,Bf,'Пятьдесят два');
+ const bucket=new MemoryBucket();
+ const db=d1Standin(file),real=db.batch.bind(db);let armed=true;
+ // The reservation batch (INSERT receipt) commits; the domain batch (term writes, no receipt INSERT) is lost BEFORE it runs.
+ db.batch=async statements=>{const texts=statements.map(item=>item.text||'');if(armed&&texts.some(t=>/film_search_term/.test(t))&&!texts.some(t=>/INSERT INTO canonical_write_receipt/.test(t))){armed=false;throw new Error('D1_ERROR: lost before domain batch');}return real(statements);};
+ const env={DB:db,BUCKET:bucket};
+ const par=await parityOf(env);
+ const lost=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-lostres-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.equal(lost.status,200,JSON.stringify(lost.body));
+ assert.deepEqual([lost.body.written.length,lost.body.uncertain.length,lost.body.cursor],[0,1,''],'the lost reservation reply is uncertain and the cursor does not pass it');
+ assert.equal(storedTerms(file,A).length,0,'the domain batch never ran');
+ const receiptRows=rows(file,"SELECT state,attempts,next_attempt_at FROM canonical_write_receipt WHERE target_id="+q(A));
+ assert.equal(receiptRows.length,1,'the reservation committed');
+ assert.ok(['pending','failed','unknown'].includes(receiptRows[0].state),JSON.stringify(receiptRows));
+ const st=await call(env,{mode:'status',runId:'air877-lostres-1'});
+ const item=st.body.items.find(entry=>entry.filmId===A);
+ assert.ok(item,'the intent is recorded');
+ assert.deepEqual([item.recordedState,item.classification.state],[ 'unknown','not_applied']);
+ assert.ok(item.classification.nextAttemptAt>T3,'the receipt is backing off at the page clock: '+item.classification.nextAttemptAt);
+ const reqId=item.requestId;
+ const early=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-lostres-1',requestId:reqId,...pinsFlat(st.body.pins)});
+ assert.deepEqual([early.status,early.body.reason,early.body.writes],[409,'intent_in_flight',null],'before due the same intent cannot be resumed yet');
+ assert.equal(Number(one(file,"SELECT attempts FROM canonical_write_receipt WHERE target_id="+q(A)+" ORDER BY attempts DESC LIMIT 1")),1,'no retry happened before due');
+ const rec0=await call(env,{mode:'recover',confirmGo:true,runId:'air877-lostres-1'});
+ assert.deepEqual([rec0.body.counts.inFlight,rec0.body.items[0].state],[1,'in_flight'],'recover reports in-flight without settling around it');
+ const dueAt=item.classification.nextAttemptAt;
+ const parDue=await parityOf(env);
+ const fresh=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-lostres-1',...pinsOfParity(parDue),limit:10,writeCap:10},{now:()=>dueAt});
+ assert.equal(fresh.status,200,JSON.stringify(fresh.body));
+ assert.deepEqual([fresh.body.written.length,fresh.body.stopped,fresh.body.error?.cause],[0,'localization_checkpoint_failed','film_search_backfill_unsettled_intent'],'a fresh intent over the unsettled prior is refused at record time');
+ const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-lostres-1',requestId:reqId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+ assert.deepEqual([resumed.status,resumed.body.state,resumed.body.writes],[200,'applied',1],JSON.stringify(resumed.body));
+ assert.ok(storedTerms(file,A).length>0,'the resumed exact intent landed its index unit');
+ assert.equal(rows(file,"SELECT state FROM canonical_write_receipt WHERE target_id="+q(A)+" AND state='applied'").length,1);
+ const again=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-lostres-1',requestId:reqId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+ assert.deepEqual([again.status,again.body.alreadyApplied,again.body.writes],[200,true,0]);
+ await applyAll({DB:d1Standin(file),BUCKET:bucket},bucket,'air877-lostres-1',{limit:10,writeCap:10});
+ assert.equal((await parityOf({DB:d1Standin(file),BUCKET:bucket})).zeroDifferences,true);
+}
+
+// ---- 8. HOLD P1.1: stale pre-image — resume refuses typed, settles not_applied, then a fresh intent may repair ----
+{
+ const file=database();
+ const C='film:tmdb:61';
+ seedFilm(file,C);sourceRow(file,C,'Шестьдесят один');healthyRow(file,C,'Шестьдесят один');
+ const bucket=new MemoryBucket();
+ const db=d1Standin(file),real=db.batch.bind(db);let armed=true;
+ // The reservation batch itself is lost before it runs: intent recorded, no receipt, no effect.
+ db.batch=async statements=>{const texts=statements.map(item=>item.text||'');if(armed&&texts.some(t=>/INSERT INTO canonical_write_receipt/.test(t))){armed=false;throw new Error('D1_ERROR: lost at reservation');}return real(statements);};
+ const env={DB:db,BUCKET:bucket};
+ const par=await parityOf(env);
+ const lost=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-stale-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.deepEqual([lost.body.written.length,lost.body.uncertain.length],[0,1]);
+ assert.deepEqual([receiptsOf(file,C).length,storedTerms(file,C).length],[0,0]);
+ const st=await call(env,{mode:'status',runId:'air877-stale-1'});
+ const reqId=st.body.items[0].requestId;
+ // The Film moves after the intent was recorded: its pre-image is stale.
+ exec(file,"INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ("+q(C)+",'alternative','Moved Later',NULL);");
+ bumpRevision(file,C);
+ const refused=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-stale-1',requestId:reqId,...pinsFlat(st.body.pins)});
+ assert.equal(refused.status,409,JSON.stringify(refused.body));
+ assert.ok(refused.body.writes===0&&['localization_inputs_moved','film_person_revision_conflict'].includes(refused.body.reason),'stale pre-image refuses typed: '+JSON.stringify(refused.body));
+ assert.equal(storedTerms(file,C).length,0,'the refused resume wrote no index row');
+ const st2=await call(env,{mode:'status',runId:'air877-stale-1'});
+ assert.equal(st2.body.items[0].recordedState,'not_applied','the refused resume settles the prior intent not_applied, freeing a fresh one');
+ await applyAll(env,bucket,'air877-stale-1',{limit:10,writeCap:10});
+ assert.ok(storedTerms(file,C).some(row=>row.term==='moved later'),'the fresh intent repaired the moved Film including the new alias');
+ assert.equal((await parityOf(env)).zeroDifferences,true);
+}
+
+// ---- 9. HOLD P1.1: lost checkpoint settlement — D1 effect stands, recover settles it durably afterwards ----
+{
+ const file=database();
+ const D='film:tmdb:71';
+ seedFilm(file,D);sourceRow(file,D,'Семьдесят один');healthyRow(file,D,'Семьдесят один');
+ class FlakyBucket extends MemoryBucket{
+  constructor(){super();this.armed=true;}
+  async put(key,body,options){if(this.armed&&key.includes('/events/')){this.armed=false;throw new Error('D1_ERROR: settlement lost');}return super.put(key,body,options);}
+ }
+ const bucket=new FlakyBucket();
+ const env={DB:d1Standin(file),BUCKET:bucket};
+ const par=await parityOf(env);
+ const page=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-settle-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.equal(page.status,200,JSON.stringify(page.body));
+ assert.deepEqual([page.body.written.map(w=>w.filmId),page.body.stopped,page.body.cursor],[ [D],'localization_checkpoint_settle_failed','']);
+ assert.ok(storedTerms(file,D).length>0,'the D1 effect committed before the settlement was lost');
+ const st=await call(env,{mode:'status',runId:'air877-settle-1'});
+ assert.deepEqual([st.body.items[0].recordedState,st.body.items[0].classification.state],[ 'recorded','applied'],'the lost settlement leaves the intent recorded against an applied receipt');
+ const rec=await call(env,{mode:'recover',confirmGo:true,runId:'air877-settle-1'});
+ assert.equal(rec.body.items[0].settled,'applied');
+ const st2=await call(env,{mode:'status',runId:'air877-settle-1'});
+ assert.equal(st2.body.items[0].recordedState,'applied','recover completes the durable settlement without a second write');
+ const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-settle-1',requestId:st2.body.items[0].requestId,...pinsFlat(st2.body.pins)});
+ assert.deepEqual([resumed.status,resumed.body.alreadyApplied,resumed.body.writes],[200,true,0]);
+ assert.equal((await parityOf(env)).zeroDifferences,true);
+}
+
+// ---- 10. HOLD P1.2: a real mid-page owner pin move stops the page AT the moved Film (pins supplied) ----
+{
+ const file=database();
+ const F1='film:tmdb:81',F2='film:tmdb:82',F3='film:tmdb:83';
+ seedFilm(file,F1);sourceRow(file,F1,'Восемьдесят один');healthyRow(file,F1,'Восемьдесят один');
+ seedFilm(file,F2);sourceRow(file,F2,'Восемьдесят два');healthyRow(file,F2,'Восемьдесят два');
+ addOwner(file,{key:'b82',link:F2,value:'Alpha Two'});
+ seedFilm(file,F3);sourceRow(file,F3,'Восемьдесят три');healthyRow(file,F3,'Восемьдесят три');
+ await seedIndex(file,F3,{displayTitle:'Восемьдесят три',originalTitle:null,aliases:[]});
+ const bucket=new MemoryBucket();
+ const db=d1Standin(file),realBatch=db.batch.bind(db);let armed=true;
+ // A concurrent owner write lands between F2's receipt reservation and its domain batch: the reservation commits
+ // under the page pins, then F2's owner evidence and the owner generation move before its batch runs.
+ db.batch=async statements=>{
+  const texts=statements.map(item=>item.text||'');
+  const isReservation=armed&&texts.some(t=>/INSERT INTO canonical_write_receipt/.test(t)&&t.includes("'"+F2+"'"));
+  const result=await realBatch(statements);
+  if(isReservation){armed=false;exec(file,"UPDATE owner_review_entry SET payload_json="+q(ownerPayload('Beta Two'))+",generation=2 WHERE source_key='b82';UPDATE owner_review_authority SET generation=generation+1 WHERE id=1;");}
+  return result;
+ };
+ const env={DB:db,BUCKET:bucket};
+ const par=await parityOf(env);
+ const page=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-pinmove-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.equal(page.status,200,JSON.stringify(page.body));
+ assert.deepEqual([page.body.stopped,page.body.cursor,page.body.examined],[ 'localization_inputs_moved',F1,2],'the moved unit stops the page at its previous cursor, F3 unexamined');
+ assert.deepEqual(page.body.written.map(w=>w.filmId),[F1]);
+ assert.deepEqual(page.body.moved.map(m=>m.id),[F2]);
+ assert.equal(storedTerms(file,F2).length,0,'the moved Film wrote nothing');
+ await applyAll(env,bucket,'air877-pinmove-1',{limit:10,writeCap:10});
+ assert.ok(storedTerms(file,F2).some(row=>row.term==='beta two'),'after pin refresh the moved Film is repaired under its new owner value');
+ assert.equal((await parityOf(env)).zeroDifferences,true);
+}
+
+// ---- 11. HOLD P1.2: budget cuts keep the budget code through the cause chain (pre-record and post-reservation) ----
+{
+ const file=database();
+ const id='film:tmdb:95';seedFilm(file,id);sourceRow(file,id,'Девяносто пять');healthyRow(file,id,'Девяносто пять');
+ const bucket=new MemoryBucket();
+ const env={DB:d1Standin(file),BUCKET:bucket};
+ const pre=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-budgetpre-1',expectedFilmPersonGeneration:2,expectedSchemaVersion:Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),expectedOwnerReviewGeneration:1,expectedOwnerReviewWrites:'open',limit:10,writeCap:10},{queryLimit:2});
+ assert.deepEqual([pre.status,pre.body.reason,pre.body.writes],[503,'d1_query_budget',0],'a pre-record budget cut names the budget, never a wrapper code');
+ assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length],[0,0]);
+}
+{
+ const file=database();
+ const A='film:tmdb:96',Bf='film:tmdb:97';
+ seedFilm(file,A);sourceRow(file,A,'Девяносто шесть');healthyRow(file,A,'Девяносто шесть');
+ seedFilm(file,Bf);sourceRow(file,Bf,'Девяносто семь');healthyRow(file,Bf,'Девяносто семь');
+ const bucket=new MemoryBucket();
+ const env={DB:d1Standin(file),BUCKET:bucket};
+ const par=await parityOf(env);
+ const cut=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-budgetpost-1',...pinsOfParity(par),limit:10,writeCap:10},{queryLimit:90});
+ assert.equal(cut.status,200,JSON.stringify(cut.body));
+ assert.ok(cut.body.d1Queries<=90,'the meter never sends past the budget: '+cut.body.d1Queries);
+ assert.equal(cut.body.stopped,'d1_query_budget','a post-reservation cut keeps the budget code: '+JSON.stringify(cut.body));
+ assert.equal(cut.body.uncertain.length,1,'the cut Film is uncertain, not a normal continuation');
+ assert.equal(cut.body.cursor,A);
+ const st=await call(env,{mode:'status',runId:'air877-budgetpost-1'});
+ const item=st.body.items.find(entry=>entry.requestId===cut.body.uncertain[0].requestId);
+ assert.ok(item,'the uncertain intent is recorded');
+ const dueAt=item.classification.nextAttemptAt&&item.classification.nextAttemptAt>T3?item.classification.nextAttemptAt:T3;
+ const resumed=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-budgetpost-1',requestId:item.requestId,...pinsFlat(st.body.pins)},{now:()=>dueAt});
+ assert.equal(resumed.status,200,JSON.stringify(resumed.body));
+ assert.ok(resumed.body.state==='applied'&&(resumed.body.writes===1||resumed.body.alreadyApplied===true),JSON.stringify(resumed.body));
+ await applyAll(env,bucket,'air877-budgetpost-1',{limit:10,writeCap:10});
+ assert.equal((await parityOf(env)).zeroDifferences,true);
+}
+
+// ---- 12. HOLD P1.3: dark gate — stored v2 restore/resume effects refuse while dark, read-only recovery remains ----
+{
+ const file=database();
+ const E='film:tmdb:99';
+ seedFilm(file,E);sourceRow(file,E,'Девяносто девять');healthyRow(file,E,'Девяносто девять');
+ const bucket=new MemoryBucket();
+ const env={DB:d1Standin(file),BUCKET:bucket};
+ const par=await parityOf(env);
+ const applied=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dark-restore-1',...pinsOfParity(par),limit:10,writeCap:10});
+ assert.equal(applied.body.written.length,1);
+ const reqId=applied.body.written[0].requestId;
+ const revBefore=revision(file,E),termsBefore=storedTerms(file,E).length,receiptsBefore=receiptsOf(file,E).length;
+ const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
+ try{
+  globalThis[slot]=false;
+  const pinsNow=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
+  const darkRestore=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsNow});
+  assert.deepEqual([darkRestore.status,darkRestore.body.reason,darkRestore.body.writes],[409,'film_search_backfill_maintenance_dark',0],'a stored v2 restore writes nothing while dark');
+  assert.deepEqual([revision(file,E),storedTerms(file,E).length,receiptsOf(file,E).length],[revBefore,termsBefore,receiptsBefore],'no new receipt, revision or index effect while dark');
+  const darkPage=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dark-restore-1',...pinsNow,limit:10,writeCap:10});
+  assert.deepEqual([darkPage.status,darkPage.body.reason,darkPage.body.writes],[409,'film_search_backfill_maintenance_dark',0],'a dark noop page cannot claim it processed a backfill');
+  const darkResume=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsNow});
+  assert.deepEqual([darkResume.status,darkResume.body.state,darkResume.body.alreadyApplied,darkResume.body.writes],[200,'applied',true,0],'read-only recovery of the historical applied receipt stays available while dark');
+ }finally{globalThis[slot]=true;}
+ const pinsLive=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
+ const restored=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsLive});
+ assert.deepEqual([restored.status,restored.body.state,restored.body.writes],[200,'restored',1]);
+ assert.equal(storedTerms(file,E).length,0);
+ try{
+  globalThis[slot]=false;
+  const pinsDark=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
+  const replay=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsDark});
+  assert.deepEqual([replay.status,replay.body.alreadyApplied,replay.body.writes],[200,true,0],'the already-restored replay is idempotent and read-only while dark');
+ }finally{globalThis[slot]=true;}
 }
 console.log('film-search-backfill: ok');

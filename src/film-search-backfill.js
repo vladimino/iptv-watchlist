@@ -20,26 +20,43 @@
 //   version, owner-review generation and writes) and asserts them inside every receipt reservation and domain batch
 //   (`approvedPins` pass-through of `applyLocalizationReconcile`). A legitimate owner write between pages moves the
 //   owner generation: the next page answers `pins_mismatch` with `writes: 0`, the controller refreshes the pins from a
-//   parity/status answer and re-presents the SAME cursor. Nothing is bypassed and no Film is skipped: the cursor
-//   advances only over Films the page fully settled.
+//   parity/status answer and re-presents the SAME cursor. With pins supplied, a not-applied (moved) unit also stops
+//   the page AT that Film — the cursor advances only over Films the page fully settled, never over a moved unit.
+// - SAME-INTENT RESUME, NO FRESH INTENT OVER AN UNSETTLED ONE: `recover` settles only classifications that need no
+//   replay (applied proof, or definite no effect with no live receipt). A due pending/failed/unknown receipt behind
+//   a recorded intent is reported `resumable` and is retired or replayed ONLY by `resume_intent`, which re-issues
+//   that exact intent through its existing receipt after the due check, under fresh pins. The checkpoint `record`
+//   refuses a fresh intent for a Film with an unsettled prior intent (`film_search_backfill_unsettled_intent`), so
+//   an apply page can never leave the prior receipt behind by replanning around it.
+// - DARK GATE FOR EVERY NEW EFFECT: apply_page, resume_intent and restore require the static maintenance gate open
+//   and both 0060 tables present before any new D1 effect (`film_search_backfill_maintenance_dark` /
+//   `..._index_schema_absent` / `film_search_index_schema_inconsistent`, always `writes: 0`). Read-only recovery of
+//   historical receipts and the idempotent already-restored replay write nothing and stay available while dark.
 // - BUDGET: one invocation counts its own D1 queries with the existing enforcing meter (1,000 per Worker invocation on
 //   Paid, a batch counting once). The meter refuses locally before the binding, so an invocation never sends more; a
-//   page the budget cuts stops at the last settled Film (normal continuation at `cursor`), and a Film whose write the
-//   budget cut is `uncertain` in the checkpoint, classified by `recover`, never retried blind.
+//   page the budget cuts stops at the last settled Film, and the budget code is preserved through the cause chain
+//   (`d1_query_budget`, never a wrapper code): with no uncertain Film it is a normal continuation at `cursor`, with
+//   an uncertain Film it is NOT — that intent is recovered/resumed first, never blindly retried.
 // - RESPONSES carry counts, Film ids, request ids, digests and pins — never an intent body, a title value or an R2
-//   key. `writes` is a number only when proved and attributed to this call; it is null while an effect is unproved.
+//   key. `writes` is a number only when proved and attributed to this call (resume_intent/restore); apply_page
+//   deliberately returns no numeric writes — its `written` briefs are the settled-applied intents of the page,
+//   replays included, because the pass does not attribute per-intent commits. It is null while an effect is unproved.
 // A merge of this module or the tool listing is NOT a production GO: `confirmGo` is a technical safeguard, the
 // separate scoped owner GO on this package (runbook) is the authority. No production call is made by delivering it.
 import {createGateReuse,failed,one,readAuthority} from './film-person-authority.js';
 import {canonicalJson} from './canonical-receipts.js';
-import {DIAGNOSE_D1_QUERY_LIMIT,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX,applyLocalizationReconcile,checkIntent,countedEnv,diagnoseFilmSearchParity,proveRecoveryNow,recoverLocalizationReconcile,recoverRestoreLocalization,restoreLocalizationReconcile} from './film-localization-reconciler.js';
+import {DIAGNOSE_D1_QUERY_LIMIT,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX,applyLocalizationReconcile,checkIntent,countedEnv,diagnoseFilmSearchParity,proveRecoveryNow,recoverLocalizationReconcile,recoverRestoreLocalization,restoreLocalizationReconcile,resumeLocalizationReconcile} from './film-localization-reconciler.js';
+import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState} from './film-search-index-writer.js';
 
-export const BACKFILL_MODES=Object.freeze(['parity','status','apply_page','recover','restore']);
+export const BACKFILL_MODES=Object.freeze(['parity','status','apply_page','recover','resume_intent','restore']);
 export const BACKFILL_RESTORE_RUN_ID='air877-film-search-backfill-restore-1';
 export const BACKFILL_PREFIX='film-search-backfill/air-877/';
 export const BACKFILL_D1_QUERY_LIMIT=DIAGNOSE_D1_QUERY_LIMIT;
 export const BACKFILL_STATUS_PAGE=25;
 export const BACKFILL_V1_OUT_OF_SCOPE='film_search_backfill_v1_out_of_scope';
+export const BACKFILL_UNSETTLED_INTENT='film_search_backfill_unsettled_intent';
+export const BACKFILL_MAINTENANCE_DARK='film_search_backfill_maintenance_dark';
+export const BACKFILL_INDEX_SCHEMA_ABSENT='film_search_backfill_index_schema_absent';
 const HEX64=/^[0-9a-f]{64}$/;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const KEY_PART=/^[A-Za-z0-9_.:-]{1,200}$/;
@@ -52,7 +69,7 @@ const ENTRY_ESTIMATE=48;
 const bump=(map,key)=>{map[key]=(map[key]||0)+1;};
 const clockOf=now=>typeof now==='function'?now:()=>new Date().toISOString();
 const budgetHitOf=error=>{for(let item=error;item;item=item.cause)if(item?.code==='d1_query_budget')return true;return false;};
-const codeOf=error=>error?.code||(budgetHitOf(error)?'d1_query_budget':null)||'unclassified';
+const codeOf=error=>budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified';
 // A receipt of an attempt that may still be in flight: nonterminal and not yet due. Such an attempt may still land,
 // so it is NEVER a definite no effect (the AIR-664 rule, reused).
 const inFlightOf=(proof,nowIso)=>proof?.state==='not_applied'&&NONTERMINAL.includes(proof.receiptState)&&!(proof.nextAttemptAt&&proof.nextAttemptAt<=nowIso);
@@ -74,6 +91,8 @@ const intentPrefix=runId=>prefixOf(runId)+'intents/';
 const intentKey=(runId,requestId)=>intentPrefix(runId)+safeId(requestId)+'.json';
 const eventPrefix=(runId,requestId)=>prefixOf(runId)+'events/'+safeId(requestId)+'/';
 const eventKey=(runId,requestId,seq)=>eventPrefix(runId,requestId)+String(seq).padStart(4,'0')+'.json';
+const filmIndexPrefix=(runId,filmId)=>prefixOf(runId)+'by-film/'+encodeURIComponent(filmId)+'/';
+const filmMarkerKey=(runId,filmId,requestId)=>filmIndexPrefix(runId,filmId)+safeId(requestId)+'.json';
 async function listKeysPage(bucket,prefix,{afterKey,limit}){
  let out;
  try{out=await bucket.list(afterKey?{prefix,startAfter:afterKey,limit:limit+1}:{prefix,limit:limit+1});}catch(error){throw failed('checkpoint_unavailable',error);}
@@ -149,6 +168,29 @@ const assertScoped=intent=>{
  return intent;
 };
 const scopedTo=(intent,runId)=>intent.runId===runId&&ISO.test(intent.at);
+// The per-Film index the record guard reads: one immutable marker per recorded intent, written by `record` itself
+// (create-once, full readback like every object here). This package has never run in production, so every recorded
+// intent of every real run carries its marker from its first record; there is no pre-marker checkpoint to migrate.
+// The guard is cooperative under the runbook's single-controller contract (one caller drives a run at a time, as
+// AIR-664 does): two truly concurrent invocations could both pass the check, and the receipt protocol's revision
+// CAS still admits at most one effect per Film revision — the fence, never the checkpoint, is the safety proof.
+async function priorIntents(bucket,runId,filmId){
+ const out=[];
+ let afterKey;
+ for(;;){
+  const {keys,more}=await listKeysPage(bucket,filmIndexPrefix(runId,filmId),{afterKey,limit:100});
+  for(const key of keys){
+   const requestId=key.slice(key.lastIndexOf('/')+1,-'.json'.length);
+   const raw=await readJson(bucket,intentKey(runId,requestId));
+   if(raw===null)throw failed('checkpoint_corrupt');
+   const intent=assertScoped(await checkIntent(raw));
+   if(!scopedTo(intent,runId)||intent.id!==filmId||intent.requestId!==requestId)throw failed('checkpoint_corrupt');
+   out.push({intent,state:stateOfEvents(await readEvents(bucket,intent,runId))});
+  }
+  if(!more||!keys.length)return out;
+  afterKey=keys.at(-1);
+ }
+}
 // The `checkpoint` port the reconciler requires: record BEFORE the write is permitted, settle the outcome after.
 export function backfillCheckpoint(env,{runId}={}){
  if(!validRunId(runId))throw failed('film_person_invalid');
@@ -157,7 +199,16 @@ export function backfillCheckpoint(env,{runId}={}){
   record:async given=>{
    const intent=assertScoped(await checkIntent(given));
    if(!scopedTo(intent,runId))throw failed('checkpoint_scope');
+   // Never issue a fresh intent for a Film whose prior intent is still unsettled (`recorded`/`unknown` outcome
+   // events): that prior intent can still land through its existing receipt (in flight, backing off, or due for
+   // the same-intent resume), and a second intent would leave its receipt behind. Settled states
+   // (`applied`/`not_applied`/`restored`) are the only ones a fresh intent may follow. The intent being recorded
+   // itself (a resume re-recording the same request id) is exempt by identity.
+   for(const prior of await priorIntents(bucket,runId,intent.id)){
+    if(prior.intent.requestId!==intent.requestId&&(prior.state==='recorded'||prior.state==='unknown'))throw failed(BACKFILL_UNSETTLED_INTENT);
+   }
    await createOnce(bucket,intentKey(runId,intent.requestId),intent);
+   await createOnce(bucket,filmMarkerKey(runId,intent.id,intent.requestId),{filmId:intent.id,requestId:intent.requestId,digest:intent.digest});
   },
   settle:async(given,result)=>{
    const intent=assertScoped(await checkIntent(given));
@@ -201,13 +252,23 @@ const pinArgsError=args=>{
 };
 const wantedPins=args=>({filmPersonGeneration:args.expectedFilmPersonGeneration,schemaVersion:args.expectedSchemaVersion,ownerReviewGeneration:args.expectedOwnerReviewGeneration,ownerReviewWrites:args.expectedOwnerReviewWrites});
 const pinMismatch=(pins,args)=>{const wanted=wantedPins(args);return Object.keys(wanted).filter(name=>approvedOf(pins)[name]!==wanted[name]);};
+// The dark contract for every NEW S4 D1 effect (apply_page, resume_intent, restore): the static maintenance gate
+// must be open and both 0060 tables present, reusing the reconciler's own static/schema checks. Read-only recovery
+// of historical receipts and the idempotent already-restored replay never pass through here — they write nothing.
+async function assertEffectGate(env){
+ if(!filmSearchIndexMaintenanceActive())throw failed(BACKFILL_MAINTENANCE_DARK);
+ const state=await filmSearchIndexSchemaState(requireDb(env));
+ if(state==='absent')throw failed(BACKFILL_INDEX_SCHEMA_ABSENT);
+ if(state==='inconsistent')throw failed('film_search_index_schema_inconsistent');
+}
+const gateErrorReply=(error,mode,meter)=>{const reason=codeOf(error);const status=reason==='d1_query_budget'||reason==='film_search_index_schema_inconsistent'?503:409;return {status,body:{ok:false,mode,reason,writes:0,...meter()}};};
 
 // ---- status / recover over the recorded intents (one bounded listing page per call) ----
 async function walkIntents(env,{runId,after,mode,clock,counter,limit}){
  const bucket=bucketOf(env);
  const startKey=after?intentKey(runId,after):'';
  const {keys,more}=await listKeysPage(bucket,intentPrefix(runId),{afterKey:startKey||undefined,limit:BACKFILL_STATUS_PAGE});
- const out={items:[],examined:0,nextCursor:after||'',hasMore:more,stopped:null,failure:null,counts:{applied:0,notApplied:0,unknown:0,inFlight:0,unavailable:0}};
+ const out={items:[],examined:0,nextCursor:after||'',hasMore:more,stopped:null,failure:null,counts:{applied:0,notApplied:0,unknown:0,inFlight:0,resumable:0,unavailable:0}};
  const settle=async(intent,body)=>{try{await appendEvent(bucket,intent,runId,body);return null;}catch(error){return codeOf(error);}};
  for(const key of keys){
   if(counter&&counter.n+ENTRY_ESTIMATE>limit){out.stopped='d1_query_budget';out.hasMore=true;break;}
@@ -228,16 +289,22 @@ async function walkIntents(env,{runId,after,mode,clock,counter,limit}){
    if(budgetHitOf(error)){out.stopped='d1_query_budget';out.hasMore=true;break;}
    out.counts.unavailable++;out.items.push({filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,state:'unavailable',code:codeOf(error)});out.examined++;out.nextCursor=requestId;continue;
   }
-  const item={filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,classification:{state:classification.state,reason:classification.reason||null,receiptState:classification.receiptState??null,revision:classification.revision??null}};
+  const item={filmId:intent.id,requestId,digest:intent.digest,version:intent.version,recordedState,classification:{state:classification.state,reason:classification.reason||null,receiptState:classification.receiptState??null,nextAttemptAt:classification.nextAttemptAt??null,revision:classification.revision??null}};
   if(mode==='recover'&&recordedState!=='applied'&&recordedState!=='restored'){
    if(classification.state==='applied'){
     const settleError=await settle(intent,{state:'applied',receiptState:'applied',via:'recover'});
     item.settled=settleError?null:'applied';if(settleError)item.settleError=settleError;
    }else if(inFlightOf(classification,clock())){
     item.state='in_flight';out.counts.inFlight++;
-   }else if(classification.state==='not_applied'&&definiteNoEffect(classification)){
-    const settleError=await settle(intent,{state:'not_applied',errorClass:classification.reason||null,receiptState:classification.receiptState??null,via:'recover'});
+   }else if(classification.state==='not_applied'&&(classification.receiptState===null||classification.receiptState===undefined||classification.receiptState==='abandoned')){
+    // Definite no effect with nothing left to replay: no receipt was ever reserved, or the receipt is terminally
+    // abandoned (visible attention in D1, never silently dropped). Only these may be settled not_applied here.
+    const settleError=await settle(intent,{state:'not_applied',errorClass:classification.reason||classification.receiptState||null,receiptState:classification.receiptState??null,via:'recover'});
     item.settled=settleError?null:'not_applied';if(settleError)item.settleError=settleError;
+   }else if(classification.state==='not_applied'){
+    // A due pending/failed/unknown receipt: the same intent must be resumed through its existing receipt
+    // (`resume_intent`), never settled around and never replaced by a fresh intent. Reported, not settled.
+    item.state='resumable';out.counts.resumable++;
    }else if(classification.state==='unknown'){
     const settleError=await settle(intent,{state:'unknown',errorClass:classification.reason||null,receiptState:classification.receiptState??null,via:'recover'});
     item.settled=settleError?null:'unknown';if(settleError)item.settleError=settleError;
@@ -251,7 +318,7 @@ async function walkIntents(env,{runId,after,mode,clock,counter,limit}){
  return out;
 }
 
-// args: {mode?:'parity'|'status'|'apply_page'|'recover'|'restore' (omitted means the read-only parity), confirmGo?,
+// args: {mode?:'parity'|'status'|'apply_page'|'recover'|'resume_intent'|'restore' (omitted means the read-only parity), confirmGo?,
 // runId?, after?, requestCursor?, sortAfter?, termAfter?, limit?, writeCap?, requestId? (restore),
 // expectedFilmPersonGeneration?, expectedSchemaVersion?, expectedOwnerReviewGeneration?, expectedOwnerReviewWrites?
 // (apply_page and restore)}. options: {now?, queryLimit? (tests)}. Returns {status, body}.
@@ -284,7 +351,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   try{
    const pins=await readPins(metered.env);
    const walk=await walkIntents(metered.env,{runId:args.runId,after:cursor||'',mode,clock,counter:metered.counter,limit});
-   return {status:walk.failure?503:200,body:{ok:!walk.failure,mode,runId:args.runId,failure:walk.failure,pins:publicPins(pins),...walk,...meter()}};
+   return {status:walk.failure?503:200,body:{ok:!walk.failure&&walk.counts.resumable===0,mode,runId:args.runId,failure:walk.failure,pins:publicPins(pins),...walk,...meter()}};
   }catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),...meter()}};}
  }
  // Every remaining mode writes (D1 effects, or checkpoint settlements in recover) and needs confirmGo.
@@ -308,6 +375,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   if(!pins.ready)return {status:409,body:{ok:false,mode,reason:'authority_not_ready',writes:0,pins:publicPins(pins),...meter()}};
   const mismatched=pinMismatch(pins,args);
   if(mismatched.length)return {status:409,body:{ok:false,mode,reason:'pins_mismatch',writes:0,mismatched,pins:publicPins(pins),...meter()}};
+  try{await assertEffectGate(meteredEnv);}catch(error){return gateErrorReply(error,mode,meter);}
   let port;
   try{port=backfillCheckpoint(meteredEnv,{runId:args.runId});}catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:0,...meter()}};}
   let run;
@@ -327,8 +395,62 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   try{
    const pins=await readPins(metered.env);
    const walk=await walkIntents(metered.env,{runId:args.runId,after:cursor||'',mode,clock,counter:metered.counter,limit});
-   return {status:walk.failure?503:200,body:{ok:!walk.failure,mode,runId:args.runId,failure:walk.failure,pins:publicPins(pins),...walk,...meter()}};
+   return {status:walk.failure?503:200,body:{ok:!walk.failure&&walk.counts.resumable===0,mode,runId:args.runId,failure:walk.failure,pins:publicPins(pins),...walk,...meter()}};
   }catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:null,...meter()}};}
+ }
+ // resume_intent: ONE already-recorded intent resumed through its OWN existing receipt (the reconciler's resume
+ // path under fresh pins). This is the only way a due pending/failed/unknown receipt behind a recorded intent is
+ // retired or replayed; a fresh intent for that Film is refused at record time while this one is unsettled.
+ if(mode==='resume_intent'){
+  if(args.requestId===undefined||!validRequestId(args.requestId))return {status:400,body:{ok:false,reason:'invalid_request_id',writes:0}};
+  if(args.after!==undefined||args.requestCursor!==undefined||args.sortAfter!==undefined||args.termAfter!==undefined||args.limit!==undefined||args.writeCap!==undefined)return {status:400,body:{ok:false,reason:'invalid_arguments_for_resume_intent',writes:0}};
+  const invalid=pinArgsError(args);
+  if(invalid)return {status:400,body:{ok:false,reason:invalid,writes:0}};
+  let metered;
+  try{metered=countedEnv(env,{limit});}catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:0}};}
+  const meter=()=>({d1Queries:metered.counter.n,d1QueryLimit:limit});
+  const meteredEnv={...metered.env,gateReuse:createGateReuse()};
+  let pins,entry;
+  try{pins=await readPins(meteredEnv);entry=await readBackfillIntent(meteredEnv,{runId:args.runId,requestId:args.requestId});}
+  catch(error){return {status:409,body:{ok:false,mode,reason:codeOf(error),writes:0,...meter()}};}
+  if(!pins.ready)return {status:409,body:{ok:false,mode,reason:'authority_not_ready',writes:0,pins:publicPins(pins),...meter()}};
+  const mismatched=pinMismatch(pins,args);
+  if(mismatched.length)return {status:409,body:{ok:false,mode,reason:'pins_mismatch',writes:0,mismatched,pins:publicPins(pins),...meter()}};
+  const intent=entry.intent;
+  const brief={filmId:intent.id,requestId:intent.requestId,digest:intent.digest,recordedState:entry.state};
+  const port=backfillCheckpoint(meteredEnv,{runId:args.runId});
+  const settleVia=async body=>{try{await port.settle(intent,body);return null;}catch(error){return codeOf(error);}};
+  if(entry.state==='restored')return {status:200,body:{ok:true,mode,...brief,state:'restored',alreadyApplied:true,writes:0,pins:publicPins(pins),...meter()}};
+  let proof;
+  try{proof=await proveRecoveryNow(meteredEnv,{intent,runId:BACKFILL_RESTORE_RUN_ID});}
+  catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:null,...brief,...meter()}};}
+  const {apply,restore}=proof;
+  if(restore.state==='applied'){
+   const settleError=entry.state==='restored'?null:await settleVia({state:'restored',via:'restore'});
+   return {status:200,body:{ok:settleError===null,mode,...brief,state:'restored',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
+  }
+  if(apply.state==='applied'){
+   const settleError=entry.state==='applied'?null:await settleVia({state:'applied',receiptState:'applied',via:'recover'});
+   return {status:200,body:{ok:settleError===null,mode,...brief,state:'applied',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
+  }
+  // From here a NEW D1 effect would be required: the dark contract applies exactly as for apply_page/restore.
+  try{await assertEffectGate(meteredEnv);}catch(error){return {...gateErrorReply(error,mode,meter),body:{...gateErrorReply(error,mode,meter).body,...brief,pins:publicPins(pins)}};}
+  if(inFlightOf(apply,clock()))return {status:409,body:{ok:false,mode,reason:'intent_in_flight',writes:null,...brief,nextAttemptAt:apply.nextAttemptAt??null,pins:publicPins(pins),...meter()}};
+  const resumable=apply.state==='not_applied'||(apply.state==='unknown'&&apply.reason==='moved');
+  if(!resumable)return {status:409,body:{ok:false,mode,reason:'intent_unknown',writes:null,...brief,applyState:apply.state,applyReason:apply.reason||null,pins:publicPins(pins),...meter()}};
+  let result;
+  try{result=await resumeLocalizationReconcile(meteredEnv,{intent,checkpoint:port,now:clock,approvedPins:approvedOf(pins)});}
+  catch(error){
+   const reason=codeOf(error);
+   // A checkpoint record failure permits no write at all (proven no effect); anything else is unproved.
+   return {status:503,body:{ok:false,mode,reason,writes:reason==='localization_checkpoint_failed'?0:null,...brief,pins:publicPins(pins),...meter()}};
+  }
+  if(result.state==='applied'){
+   const fresh=result.ran===true&&result.already!==true;
+   return {status:200,body:{ok:!result.settleError,mode,...brief,state:'applied',...(fresh?{writes:1}:{alreadyApplied:true,writes:0}),settleError:result.settleError||null,pins:publicPins(pins),...meter()}};
+  }
+  if(result.waiting)return {status:409,body:{ok:false,mode,reason:'intent_in_flight',writes:null,...brief,receiptState:result.receiptState||null,pins:publicPins(pins),...meter()}};
+  return {status:409,body:{ok:false,mode,reason:result.errorClass||'intent_not_applied',writes:result.state==='not_applied'?0:null,...brief,state:result.state,settleError:result.settleError||null,pins:publicPins(pins),...meter()}};
  }
  // restore: ONE Film back to its recorded index pre-image, from its applied version 2 intent, under fresh pins.
  if(args.requestId===undefined||!validRequestId(args.requestId))return {status:400,body:{ok:false,reason:'invalid_request_id',writes:0}};
@@ -357,6 +479,9 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   const settleError=entry.state==='restored'?null:await settleRestored();
   return {status:200,body:{ok:settleError===null,mode,...brief,state:'restored',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
  }
+ // A NEW restore effect needs active maintenance and the present schema, exactly as apply_page does; the
+ // already-restored replay above is read-only recovery and stays available while dark.
+ try{await assertEffectGate(meteredEnv);}catch(error){return gateErrorReply(error,mode,meter);}
  if(inFlightOf(restore,clock()))return {status:409,body:{ok:false,mode,reason:'restore_in_flight',writes:null,...brief,pins:publicPins(pins),...meter()}};
  const eligible=apply.state==='applied'&&apply.revision===intent.postRevision&&apply.rowIsPostImage===true&&apply.indexIsPostImage===true&&restore.state==='not_applied';
  if(!eligible)return {status:409,body:{ok:false,mode,reason:restore.state==='unknown'?'restore_unknown':'localization_restore_moved',writes:0,...brief,applyState:apply.state,restoreState:restore.state,pins:publicPins(pins),...meter()}};
