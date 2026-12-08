@@ -597,6 +597,9 @@ export const FILES={
  "d1-migration-window-v69.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v70.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
@@ -646,6 +649,9 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-universal-apply-candidate.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal.mjs": {
   "suite": "core"
  },
@@ -660,6 +666,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-reassignment.mjs": {
+  "suite": "core"
+ },
+ "personal-consumer-exits.mjs": {
   "suite": "core"
  },
  "personal-baseline.mjs": {
