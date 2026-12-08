@@ -268,6 +268,8 @@ async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt}){
 //   env?, coverageEpoch? (env also binds the legacy-root adoption lookup; without env a typed refusal is returned
 //   UNRECORDED and no adoption lookup is made), recordRefusal? (the S3c writer; injected in tests)
 // -> `async acquire(ctx)`; ctx is S2's attempt context ({requestId, attempt}), used only to bind a refusal row to THIS hold's own attempt.
+// `intendedTmdb`, when supplied by the wiring caller, is the durable intended movie of an earlier verified check: an acquired pair naming
+// a DIFFERENT movie is `source_changed` (charged definite) BEFORE any commit — the proof is never silently admitted over a durable intent.
 export function createDiaryAcquire(options={}){
  const clock=clockOf(options.now);
  return async function acquire(ctx){
@@ -293,15 +295,18 @@ export function createDiaryAcquire(options={}){
    if(seen.skip)return stop('upstream_cooldown',{retry:'transport',stop:true,until:seen.until??null,answerClass:'cooldown',outcome:'unresolved'});
    return null;
   };
-  // ONE actual request: its scope's gate first (`{skipped}` when refused, with no transport call), then the transport, then the
+  // ONE actual request: the gate first (`{skipped}` when refused, with no transport call), then the transport, then the
   // shared-cooldown record of a sent response IN THE SAME scope (it writes only for a challenge, a 403 or a 429).
+  // A composition that already recorded the actual bounded responses (the live per-request guard inside the
+  // bounded fetch) marks its answers `cooldownRecorded:true`; re-recording a synthetic final status would lose
+  // Retry-After/challenge fidelity and could spuriously extend a cooldown, so those answers are never re-recorded.
   const observe=async(operation,scope,request)=>{
    const refused=await gate(scope);
    if(refused)return {skipped:refused};
    calls[operation]++;
    let answer;
    try{answer=await transport[operation](request);}catch{answer={kind:'failure',cause:'network'};}
-   if(plain(answer)&&answer.kind==='response'&&Number.isInteger(answer.status))await cooldown.after(scope,{status:answer.status,headers:answer.headers,html:typeof answer.html==='string'?answer.html:''});
+   if(plain(answer)&&answer.kind==='response'&&Number.isInteger(answer.status)&&answer.cooldownRecorded!==true)await cooldown.after(scope,{status:answer.status,headers:answer.headers,html:typeof answer.html==='string'?answer.html:''});
    return answer;
   };
   // a typed refusal is EVIDENCE, recorded only through S3c's writer under this hold's own attempt; it never creates a Film and is never absence
@@ -345,6 +350,9 @@ export function createDiaryAcquire(options={}){
    // consistent); no legacy row keeps the common root. An unreadable ledger throws systemic and mints no second root.
    const adopted=await adoptedLegacyRoot(options.env,{lid,tmdb:seen.tmdb,legacyDigest:rooted.legacyDigest,observedAt});
    const proofDigest=adopted??rooted.root;
+   // the durable intended movie, when the wiring caller carries one, binds BEFORE any commit: a proof naming
+   // another movie is a charged source change, never an admission over the intent (the live writer's semantics)
+   if(options.intendedTmdb!==undefined&&String(options.intendedTmdb)!==seen.tmdb)return stop('source_changed',{outcome:'source_changed',retry:'definite',charged:true});
    const proven={state:'verified',lid,slug,tmdb:seen.tmdb,path:seen.path,title:seen.title,year:seen.year,proofDigest,legacyDigest:rooted.legacyDigest,observedAt};
    const evidence=await diaryEvidence(proven);
    return {ok:true,pair:{tmdb:seen.tmdb,lid,kind:'page_check',proofDigest,sourceCode:lid,title:seen.title,year:seen.year},evidence,calls};
@@ -399,7 +407,7 @@ function liftDiaryStop(out){
 // envelope refusal; a non-verified check surfaces as `source_unavailable` with the check's reason (and a transport
 // stop lifted to `stop:true` with its `until`) and nothing written. Systemic failures (the marker, the fence, the
 // database) THROW, as in S2.
-export async function admitDiaryUnified(env,{lid,slug,transport,tools,cooldown,now,policy,coverageEpoch,recordRefusal,fenceOldWriter,envelope,pendingPair,pendingEvidence,source:envelopeSource}={}){
+export async function admitDiaryUnified(env,{lid,slug,transport,tools,cooldown,now,policy,coverageEpoch,recordRefusal,fenceOldWriter,envelope,pendingPair,pendingEvidence,source:envelopeSource,intendedTmdb}={}){
  let fenced=false;
  try{fenced=typeof fenceOldWriter==='function'&&await fenceOldWriter()===true;}catch{fenced=false;}
  const source={lid:typeof lid==='string'?lid:null,slug:typeof slug==='string'?slug:null};
@@ -418,11 +426,16 @@ export async function admitDiaryUnified(env,{lid,slug,transport,tools,cooldown,n
    if(pair.lid!==lid||pair.sourceCode!==lid)return refusedEnvelope('pending_pair_mismatch');
    if(kept.evidence.row.route!==DIARY_ADMISSION_ROUTE)return refusedEnvelope('pending_pair_mismatch');
    if(await evidenceFault(pair,kept.evidence))return refusedEnvelope('pending_pair_mismatch');
+   if(intendedTmdb!==undefined&&String(intendedTmdb)!==pair.tmdb)return refusedEnvelope('pending_pair_mismatch');
    const out=await admitUnified(env,{pair:kept.pair,evidence:kept.evidence,now,policy});
-   return {...liftDiaryStop(out),source};
+   return {...liftDiaryStop(out),source,...(kept.evidence?.row?.sourceRoot?{evidenceRoot:kept.evidence.row.sourceRoot}:{}),pair:kept.pair};
   }
-  const out=await admitUnified(env,{lid,acquire:createDiaryAcquire({lid,slug,transport,tools,cooldown,now,env,coverageEpoch,recordRefusal}),now,policy});
-  return {...liftDiaryStop(out),source};
+  let acquiredPair=null;
+  const acquire=async ctx=>{const got=await createDiaryAcquire({lid,slug,transport,tools,cooldown,now,env,coverageEpoch,recordRefusal,intendedTmdb})(ctx);if(got?.ok)acquiredPair=got.pair;return got;};
+  const out=await admitUnified(env,{lid,acquire,now,policy});
+  // committed outcomes carry the acquired pair and its root back (the wiring caller's link/handoff reads the
+  // actual owner/TMDB/title/year from them; S2's committed outcome itself carries only the owner id)
+  return {...liftDiaryStop(out),source,...(acquiredPair?{pair:acquiredPair,evidenceRoot:acquiredPair.proofDigest}:{})};
  }catch(error){
   // S2 already kept the acquired pair on the thrown error (`pendingPair`/`pendingEvidence`); carry the Diary
   // source reference with it so the caller can resubmit the exact envelope without re-deriving it.
