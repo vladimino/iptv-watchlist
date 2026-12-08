@@ -74,9 +74,12 @@ const realSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const OVERLOAD_RE=/overloaded|too many resources consumed/i;
 export const isOverloadError=error=>{
  // Writers wrap transport failures (e.g. failed('film_person_unavailable', cause)): unwrap the cause chain so an
- // overload rejection is still recognized as such, never masking a different underlying error.
+ // overload rejection is still recognized as such, never masking a different underlying error. On the write path
+ // the adapter presents the same D1 overload refusal as a `write_uncertain` D1Error carrying HTTP 429/5xx (the
+ // generic envelope above, no "overloaded" text): that presentation is the seed batch's explicit overload too.
  for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause){
   if(OVERLOAD_RE.test(String(current?.message??current??''))||current?.status===429||current?.status===503)return true;
+  if(current?.kind==='write_uncertain'&&[429,500,502,503,504].includes(current?.status))return true;
  }
  return false;
 };
