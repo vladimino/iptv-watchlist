@@ -347,7 +347,7 @@ async function seedFilm(env,id,externalIds=[]){return mutateFilm(env,{id,expecte
  for(const file of ['package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('film-admission'),file+' does not name it');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"));
  assert.ok(fs.readFileSync('migrations/README.md','utf8').includes(NEW),'migrations/README.md lists 0015');
- for(const file of ['src/canonical-repository.js','src/d1-enrichment.js','src/letterboxd-rated-candidates.js','src/enrichment-projection.js'])assert.ok(!/film_rated_admission|film_retention/.test(fs.readFileSync(file,'utf8')),file+' does not touch the admission tables');
+ for(const file of ['src/d1-enrichment.js','src/letterboxd-rated-candidates.js','src/enrichment-projection.js'])assert.ok(!/film_rated_admission|film_retention/.test(fs.readFileSync(file,'utf8')),file+' does not touch the admission tables');
  assert.ok(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8').includes(RATED_RECEIPT_KEY),'the receipt object is the existing verified-films.json');
 }
 

@@ -517,9 +517,9 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
 {
  const read=file=>fs.readFileSync(file,'utf8');
  const writers=fs.readdirSync('src').filter(name=>name.endsWith('.js')).filter(name=>/(INSERT INTO|DELETE FROM|UPDATE) watchlist_film\b/.test(read('src/'+name))).sort();
- assert.deepEqual(writers,['canonical-film-writers.js','canonical-mutations.js','canonical-repository.js'],'the only files of src that write watchlist_film: the Film writer (Sync projection + the guarded Producer path), the identity merge (moves membership with the Film) and the legacy repository');
- // the legacy repository has no caller in the Worker source (offline scripts only); nothing in src constructs it
- for(const name of fs.readdirSync('src').filter(n=>n.endsWith('.js')&&n!=='canonical-repository.js'))assert.equal(/createCanonicalRepository\(/.test(read('src/'+name)),false,name+' does not construct the legacy repository');
+ assert.deepEqual(writers,['canonical-film-writers.js','canonical-mutations.js'],'the only files of src that write watchlist_film: the Film writer (Sync projection + the guarded Producer path) and the identity merge (moves membership with the Film)');
+ // the retired legacy repository is gone (AIR-875); nothing in src constructs it
+ for(const name of fs.readdirSync('src').filter(n=>n.endsWith('.js')))assert.equal(/createCanonicalRepository\(/.test(read('src/'+name)),false,name+' does not construct the legacy repository');
  // inside the Film writer, the membership statements are in exactly two writers: writeFilmFacts (refused once the marker is sync) and setFilmMembership
  const w=read('src/canonical-film-writers.js');
  assert.equal((w.match(/INSERT INTO watchlist_film \(/g)||[]).length,2);assert.equal((w.match(/DELETE FROM watchlist_film/g)||[]).length,2);

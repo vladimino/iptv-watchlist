@@ -3,7 +3,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Boot from '../scripts/watchlist-bootstrap-production.mjs';
 import * as Op from '../scripts/watchlist-cutover-production.mjs';
 import * as PublishedEpg from '../src/published-epg.js';

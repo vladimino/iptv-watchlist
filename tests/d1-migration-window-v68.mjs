@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 import {buildV68Reference,driftedMigrationTexts,serialize} from '../scripts/d1-migration-window-reference.mjs';

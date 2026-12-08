@@ -11,7 +11,7 @@ import path from 'node:path';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop} from '../scripts/published-epg-production.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import {parseArgs,privatePath,writePrivate,readOnlyTransport,sanitize,run,describeError,controlled,UsageError,ControlledError,CAP_CEILINGS} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
 
 const HEX='a'.repeat(64);
