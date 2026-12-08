@@ -2,8 +2,9 @@
 // longer the output of the existing resolver, with NO new source observation (a historical applied source receipt, an owner-only change in owner_review_entry, a legacy row).
 // The MUTATION paths are DORMANT, like the other canonical writers: importing this module runs nothing and no Worker route, cron tick or Workflow calls them. The bundle reaches ONLY the READ-ONLY
 // `diagnoseLocalizationCohort` (AIR-683, `film_localization_diagnose`) and, for the one-off AIR-664 operation (`src/film-localization-repair.js`, `film_localization_repair`), the exact-intent
-// `readReconcileIntent`, `recoverLocalizationReconcile`, `resumeLocalizationReconcile` and `restoreLocalizationReconcile`; `applyLocalizationReconcile` (the replanning pass) is reached by nothing. They
-// reach the database only when an explicit caller invokes them under its own owner GO, and only after assertWritable (marker d1/open).
+// `readReconcileIntent`, `recoverLocalizationReconcile`, `resumeLocalizationReconcile` and `restoreLocalizationReconcile`; since AIR-877 the S4 backfill operator
+// (`src/film-search-backfill.js`, `film_search_backfill`) additionally reaches the replanning `applyLocalizationReconcile` pass, the parity report and the recovery/restore entries, behind its
+// confirmGo-and-pins gate. They reach the database only when an explicit caller invokes them under its own owner GO, and only after assertWritable (marker d1/open).
 // - Same resolver, same precedence: the output is projectionOf() of the projection writer (resolveLocalization unchanged: owner > reviewed > automatic, fixed source order, then the newer
 //   observation, then the source name; the strong() guard and its SQL WHERE). No new source row is written except the lossless legacy candidate the projection writer already preserves.
 // - Same two fences: the Film revision CAS and the owner-review token (marker generation, every consumed owner row, the redirect closure), re-proved INSIDE the batch.
@@ -29,7 +30,7 @@
 // legacy candidate) is repaired index-only where the authority resolution still determines the expected unit — the conflicting owner values are never indexed as a title and never elected.
 // `noop` then means projection AND index both match. Such intents are version 2 (the index pre/post-image joins the digest); version 1 intents keep their exact digest, request id and
 // paths, so AIR-663/AIR-664 artifacts stay resumable and restorable. `diagnoseFilmSearchParity` is the read-only, resumable, counted full-catalog comparison (`zeroDifferences` only on a
-// complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant: no route, cron, Workflow or MCP tool calls the new entries, and nothing here activates maintenance.
+// complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant in the Worker until the S4 operator is called under its own GO: no route, cron or Workflow calls the new entries, and nothing here activates maintenance.
 import {assertWritable,database,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
@@ -395,15 +396,17 @@ export function filmLocalizationReconcileOperation(){
 //   not_applied  no applied receipt and the Film is still at the planned revision with the intent's pre-image row: safe to resume the same intent;
 //   unknown      anything else (a post-write row without an applied receipt, a moved Film): never guessed, never written, for review.
 // PURE classification of an apply intent against its receipt and the Film (one snapshot): `applied` (the receipt is applied at exactly postRevision), `not_applied` (no applied receipt and the Film is still at
-// the planned revision with the pre-image row; `receiptState` and `nextAttemptAt` say whether a receipt of the intent is still NONTERMINAL (pending, unknown, needs_review): an attempt may then still be in flight,
-// so it is NOT a definite no effect), or `unknown`.
+// the planned revision with the pre-image row; `receiptState` and `nextAttemptAt` say whether a receipt of the intent is still NONTERMINAL (pending, failed, unknown — the canonical receipt states): an attempt may then still be in flight or backing off,
+// so it is NOT a definite no effect), or `unknown`. Every branch exposes the ACTUAL receipt state and attempt time
+// (AIR-877 review): a terminally `abandoned` receipt behind a moved image is distinguishable from a live one.
 function applyClass(intent,receipt,snapshot,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
+ const receiptState=receipt?.state??null,nextAttemptAt=receipt?.nextAttemptAt??null;
  const atIndex=intent.version===2?{indexIsPostImage:snapshot.revision===intent.postRevision&&sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{};
- if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision,...atIndex};
- if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),...atIndex,intent};
- if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage)&&(intent.version!==2||sameFilmSearchIndexImage(indexImage,intent.indexPreImage)))return {state:'not_applied',revision:snapshot.revision,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...atIndex};
- return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision,...atIndex};
+ if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==intent.digest))return {state:'unknown',reason:'receipt_mismatch',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
+ if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision)return {state:'applied',revision:snapshot.revision,receiptState,nextAttemptAt,rowIsPostImage:snapshot.revision===intent.postRevision&&sameImage(image,intent.postImage),...atIndex,intent};
+ if(receipt?.state!=='applied'&&snapshot.revision===intent.plannedRevision&&sameImage(image,intent.preImage)&&(intent.version!==2||sameFilmSearchIndexImage(indexImage,intent.indexPreImage)))return {state:'not_applied',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
+ return {state:'unknown',reason:receipt?.state==='applied'?'applied_revision_mismatch':'moved',revision:snapshot.revision,receiptState,nextAttemptAt,...atIndex};
 }
 // RECOVERY: settles a recorded intent against the actual applied receipt and the revision, including an unknown outcome (a lost reply). Read only. States:
 //   applied      the receipt of this request id is applied at exactly postRevision with the intent's digest: the intent is the pre-image token of an effect that exists;
@@ -452,7 +455,7 @@ async function commitIntent(env,port,intent,{clock,policy,approvedPins}){
   const outcome=await writeIntent(env,intent,{clock,policy,approvedPins});
   if(appliedOf(outcome,intent)){state='applied';ran=outcome.ran!==false;already=outcome.already===true||outcome.ran===false;}
   else{state='unknown';errorClass=outcome?.errorClass||outcome?.reason||outcome?.state||'unclassified';receiptState=outcome?.state??null;waiting=outcome?.ran===false;}
- }catch(error){errorClass=error?.code||'unclassified';state=REPLAN.has(errorClass)?'not_applied':'unknown';}
+ }catch(error){errorClass=budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified';state=REPLAN.has(errorClass)?'not_applied':'unknown';}
  let settleError=null;
  try{await port.settle(intent,{state,errorClass,receiptState,...(state==='applied'?{revision:intent.postRevision}:{})});}catch(error){settleError=error?.code||'localization_checkpoint_settle_failed';}
  return {state,errorClass,settleError,ran,already,waiting,receiptState};
@@ -724,14 +727,14 @@ export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,bu
  return finish();
 }
 
-// APPLY: one bounded pass. input: {runId, checkpoint:{record(intent), settle(intent,result)}, after?, limit?, writeCap?, now?, policy?}. The checkpoint is REQUIRED (fail closed before anything is read
-// for writing). For each examined Film: a noop, held or absent Film opens no receipt; a stale one becomes an immutable intent (the plan read once, at ONE stable `at`), `checkpoint.record(intent)`
+// APPLY: one bounded pass. input: {runId, checkpoint:{record(intent), settle(intent,result)}, after?, limit?, writeCap?, now?, policy?, approvedPins?}. The checkpoint is REQUIRED (fail closed before anything is read
+// for writing). `approvedPins` (AIR-877, the AIR-664 pin shape) is asserted inside every Film batch through the receipt reservation and the domain write, exactly as on the resume path; absent it keeps the exact prior behaviour. For each examined Film: a noop, held or absent Film opens no receipt; a stale one becomes an immutable intent (the plan read once, at ONE stable `at`), `checkpoint.record(intent)`
 // must resolve before the write is permitted (a throw stops the pass with nothing written for that Film), the write is ONE receipted, atomic, fenced batch under the intent's request id, and
 // `checkpoint.settle(intent, {state:'applied'|'not_applied'|'unknown', ...})` records the outcome. The pass stops writing at `writeCap`; a replan refusal (`localization_inputs_moved`,
 // `localization_owner_moved`, `film_person_revision_conflict`: definite not-applied) leaves the Film `moved` for the next run; any other error stops the pass.
 // EVERY exit returns what it did and never throws after the first Film is touched: {examined, cursor (the last Film FULLY settled, the resume point), written:[intent], uncertain:[intent], moved, held,
 // noop, absent, stopped, error?:{id,code}, failedId?}. A Film whose write may have committed is in `uncertain` with its intent (recover it with recoverLocalizationReconcile).
-export async function applyLocalizationReconcile(env,{runId,checkpoint,after,limit,writeCap,now,policy}={}){
+export async function applyLocalizationReconcile(env,{runId,checkpoint,after,limit,writeCap,now,policy,approvedPins}={}){
  if(typeof runId!=='string'||!runId.trim()||runId.length>200)throw failed('film_person_invalid');
  const port=portOf(checkpoint);
  const examineCap=clampCap(limit,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX),writes=clampCap(writeCap,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX);
@@ -755,16 +758,20 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
    if(outcome==='absent'){out.absent++;out.cursor=id;continue;}
    if(outcome==='noop'){out.noop++;out.cursor=id;continue;}
    intent=await intentOf({runId,at,revision,inputs,plan,index});
-  }catch(error){stop(id,error?.code||'unclassified');break;}
+  }catch(error){stop(id,budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified');break;}
   // Fail closed: nothing is written for this Film unless its intent is durably recorded. The Film was read, so it stays counted as examined.
   try{await port.record(intent);}catch(error){stop(id,CHECKPOINT_FAILED,{cause:error?.code||null});break;}
-  const result=await commitIntent(env,port,intent,{clock,policy});
+  const result=await commitIntent(env,port,intent,{clock,policy,approvedPins});
   if(result.state==='applied')out.written.push(intent);
   else if(result.state==='not_applied')out.moved.push({id,code:result.errorClass});
   else out.uncertain.push(intent);
   // A failed durable settlement is never completion: the pass stops and the Film is not passed over.
   if(result.settleError){stop(id,'localization_checkpoint_settle_failed',{cause:result.settleError});break;}
   if(result.state==='unknown'){stop(id,result.errorClass||'unclassified');break;}
+  // AIR-877 review: with operation pins supplied (the S4 page contract) a not-applied unit is NOT fully reconciled —
+  // the pass stops AT it (cursor stays at the last settled Film) instead of advancing past a moved unit. Without
+  // pins the legacy AIR-663 behaviour (report `moved`, advance) is exact.
+  if(approvedPins&&result.state==='not_applied'){stop(id,result.errorClass||'not_applied');break;}
   out.cursor=id;
  }
  return out;
@@ -814,9 +821,9 @@ export async function restoreIdentity({intent: given,runId}={}){
 function restoreClass(intent,receipt,snapshot,requestId,digest,indexImage=null){
  const image=imageOf(snapshot.dimensions.localization);
  const at={revision:snapshot.revision,rowIsPostImage:sameImage(image,intent.postImage),rowIsPreImage:sameImage(image,intent.preImage),...(intent.version===2?{indexIsPostImage:sameFilmSearchIndexImage(indexImage,intent.indexPostImage),indexIsPreImage:sameFilmSearchIndexImage(indexImage,intent.indexPreImage)}:{})};
- if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==digest))return {state:'unknown',reason:'receipt_mismatch',requestId,...at};
- if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision+1)return {state:'applied',requestId,receiptState:'applied',...at};
- if(receipt?.state==='applied')return {state:'unknown',reason:'applied_revision_mismatch',requestId,...at};
+ if(receipt&&(receipt.operation!==RECONCILE_OPERATION||receipt.origin!==RECONCILE_ORIGIN||receipt.target.kind!=='film'||receipt.target.id!==intent.id||receipt.contentDigest!==digest))return {state:'unknown',reason:'receipt_mismatch',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
+ if(receipt?.state==='applied'&&receipt.appliedRevision===intent.postRevision+1)return {state:'applied',requestId,receiptState:'applied',nextAttemptAt:receipt?.nextAttemptAt??null,...at};
+ if(receipt?.state==='applied')return {state:'unknown',reason:'applied_revision_mismatch',requestId,receiptState:receipt.state,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
  if(snapshot.revision===intent.postRevision&&at.rowIsPostImage&&(intent.version!==2||at.indexIsPostImage))return {state:'not_applied',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
  return {state:'moved',requestId,receiptState:receipt?.state??null,nextAttemptAt:receipt?.nextAttemptAt??null,...at};
 }
