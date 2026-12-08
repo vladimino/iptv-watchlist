@@ -15,7 +15,7 @@ import {
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
-import {drainOutcomes,readOutcomeSchema} from './canonical-producer-events.js';
+import {drainOutcomes,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
 
 const iso=ms=>new Date(ms).toISOString();
 // Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
@@ -396,18 +396,19 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   try{chain=await readChain(env,P);}catch(error){return {ran:false,reason:error?.code||'chain_unreadable'};}
   const passed=await epgRunForGeneration(env,{sourceGeneration:snapshotLabel(P,g)}).catch(()=>null);
   const rows=await listNonterminalChains(env).catch(()=>[]);
-  try{outcomes=await readOutcomeSchema(env);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
-  const active=outcomes==='active',known=outcomes==='active'||outcomes==='absent';
+  let outcomeDetail=null;
+  try{outcomeDetail=await readOutcomeSchemaDetail(env);outcomes=outcomeDetail.verdict;}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';}
+  const active=outcomeDetail?.verdict==='active',known=active||outcomeDetail?.verdict==='absent';
   for(const row of rows){
    if(row.programme_run_id===P)continue;
    // An in-flight chain's supersede must carry its outcome row; without a proven schema it waits for a tick that can write it.
    if(!known&&['pending','active','released'].includes(row.owner_state)){counts.skipped++;continue;}
-   try{await supersedeChain(env,{chain:row,at,outcome:active});counts.supersede++;}catch{counts.skipped++;}
+   try{await supersedeChain(env,{chain:row,at,outcome:active,provenance:outcomeDetail?.payload===true});counts.supersede++;}catch{counts.skipped++;}
   }
   // ADR 0208 decision 3: the reconcile held an eligible stop at the current revision; the row is fenced and written once.
   const held=async row=>{
    if(!active)return;
-   try{const out=await recordHeldOutcome(env,{chain:row,at});if(out.state==='recorded')counts.held=(counts.held||0)+1;}
+   try{const out=await recordHeldOutcome(env,{chain:row,at,provenance:outcomeDetail?.payload===true});if(out.state==='recorded')counts.held=(counts.held||0)+1;}
    catch(error){producerEventLog({event:'canonical_producer_held_failed',code:String(error?.code||'error').slice(0,60)});}
   };
   // ADR 0238 decision 9: one typed event per CONFIRMED durable restart transition (a `pending` answer), built from the row this tick read and the row the transition returned. No read, no write, never part of the tick.
@@ -851,9 +852,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // reconcile takes the chain over (the fenced recovery of any failed terminal batch). An inconsistent schema stops the chain on the record (fail_closed), without an outcome row.
  // ADR 0238 2.7: ONE first-cause recorder per work execution, shared with the driver (`params.cause`). The first failure of the execution is the first cause; a later failure (stop, readback, completion) is a bounded follow-up that names the original.
  const cause=createCauseRecorder({epoch,instance:producerInstanceId(P,epoch)});
- let outcomes;
- try{outcomes=await readOutcomeSchema(ienv);}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';diagnoseFailure(error,{phase:'schema',reason:outcomes,recorder:cause});}
- let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active',ledger:ledgerStateOf(chain)};
+ let outcomes,outcomeProvenance=false;
+ try{const detail=await readOutcomeSchemaDetail(ienv);outcomes=detail.verdict;outcomeProvenance=detail.payload===true;}catch(error){outcomes=error?.code||'producer_outcome_schema_unreadable';diagnoseFailure(error,{phase:'schema',reason:outcomes,recorder:cause});}
+ let fence={kind:'chain',programmeRunId:P,epoch,nonce,inputGeneration:Number(chain.input_generation),revision:chain.revision,outcomes:outcomes==='active',outcomeProvenance,ledger:ledgerStateOf(chain)};
  if(outcomes==='producer_outcome_schema_unreadable')return {state:'error',code:outcomes};
  if(outcomes!=='active'&&outcomes!=='absent'){
   return stopWithReadback({...ienv,producerFence:fence},'producer_outcome_schema_invalid');

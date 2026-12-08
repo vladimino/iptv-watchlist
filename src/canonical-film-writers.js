@@ -2,8 +2,7 @@
 // the identity overwrite (canonical_identity, original_title), film_metadata (set, merge, clear), film_sync_state (set, release), watchlist_film
 // membership (set, clear), the film_dimension lifecycle rows (identity, metadata) and the EFFECTIVE localization row, which is materialised in the same
 // batch as the automatic source write so the SQL of src/catalog-d1.js never sees a source with no effective value.
-// DORMANT, like src/canonical-mutations.js: not bundled, imported only by the producer adapters module, and writeFilmFacts reaches the database only after
-// assertWritable (marker d1/open). In every state but open (r2, prepared, held, legacy, unreadable) it refuses before any database statement but the marker read; the enrichment projector
+// Reached only after assertWritable (marker d1/open): in every state but open (r2, prepared, held, legacy, unreadable) it refuses before any database statement but the marker read; the enrichment projector
 // that used to write below open was removed in AIR-537 slice 3, so no writer exists there. Nothing here reads R2, scores a Film or writes identity ids, aliases, credits, a fingerprint or a prediction.
 // - planFilmFacts(snapshot,input) is PURE: it turns the stored rows of ONE Film and a caller's facts into statements and says what it skipped and why. The P6
 //   differential harness ran it (and the projector) on one fixture. (Historical: the same rows came out as the removed projector's writeFilm for the same inputs; where the
@@ -19,7 +18,8 @@ import {assertWritable,database,failed,many,one,readWriterGate} from './film-per
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {resolveLocalization} from './localization-sources.js';
-import {planMetadataClear,planMetadataProvenance,readProvenance} from './film-metadata-provenance.js';
+import {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts} from './film-metadata-provenance.js';
+import {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns} from './canonical-receipt-measure.js';
 
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
@@ -310,10 +310,17 @@ export function planFilmFacts(snapshot,input){
 
 // The fenced write of the film-side producer facts of ONE Film. Refuses before the database unless the marker is open. A call whose rows are all
 // stored already (a replay, or a settled unknown outcome) opens no batch. input: see planFilmFacts, plus expectedRevision.
+// ADR 0244 Part T node D3: `input.measureScope` {origin, operation, leaseId?} selects the measured variant BY ORIGIN AND OPERATION (never by the
+// presence of a receipt tail): the final plan's counts ride in the applied tail, the revision bump is the witness bump, and every classification
+// (measured zero included) carries the live mode/revision fence. Callers of the scoped operations pass it; everybody else keeps the legacy batch.
 export async function writeFilmFacts(env,input){
  const id=fenced.filmId(input?.id),expected=fenced.revisionOf(input.expectedRevision),at=fenced.text(input.at);
  fenced.text(input.requestId);
- const tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});
+ if(input.receiptMark!==undefined&&input.receiptMark!==null){
+  const mark=input.receiptMark;
+  const ok=typeof mark==='object'&&typeof mark.requestId==='string'&&mark.requestId&&Number.isInteger(mark.attempt)&&mark.attempt>=1&&typeof mark.now==='string'&&mark.now&&mark.target&&mark.target.kind==='film'&&mark.target.id===id;
+  if(!ok)throw failed('film_person_invalid');
+ }
  const gate=fenced.bindProducerFence(env,assertWritable(await readWriterGate(env)));
  // ADR 0203 (AIR-582): once the membership marker says `sync`, the Letterboxd Sync `membership` effect is the ONLY writer of `watchlist_film`. A facts input that still carries `watchlist` (set, clear or release) is refused
  // here, at the writer every Producer path goes through, so a stale plan or a receipt replay can never become a second writer. The marker is also re-asserted INSIDE the batch below while it is `producer`.
@@ -330,6 +337,23 @@ export async function writeFilmFacts(env,input){
  // included) with `film_person_precondition`. Without the option nothing changes: the upsert creates the Film, as the EPG Film producer relies on.
  if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');
  if(plan.noop)return {id,revision:snapshot.revision,written:false,reason:'unchanged',skipped:plan.skipped};
+ // ADR 0244 node D3, after the FINAL plan (decision 14: counts come from the plan that built this batch): the measured variant needs the
+ // measurement schema and a provenance control to fence against — read already with the snapshot (`measureGate` is non-null only on a 0063
+ // schema, readProvenance's own fallback); without either the batch below is the legacy one byte for byte, at zero extra queries.
+ const db=database(env);
+ const scope=input.measureScope&&isMeasuredScope(input.measureScope.origin,input.measureScope.operation)?input.measureScope:null;
+ const measured=!!(scope&&input.receiptMark&&snapshot.provenance&&snapshot.provenance.measureGate!==null&&snapshot.provenance.measureGate!==undefined);
+ let runKey=null,gen=null,tail;
+ if(measured){
+  // Attribution is separate from measurement (decision 20): EPG names the lineage its fence proves; C1 names its lease generation only on a schema
+  // that actually has the column. Anything unprovable stays measured and unattributed.
+  if(scope.origin==='epg')runKey=epgLineageOf(gate.producerFence);
+  else if(scope.origin==='catalog_enrichment'&&typeof scope.leaseId==='string'&&scope.leaseId&&await attemptGenCapability(db))gen={lease:scope.leaseId};
+  const prov=snapshot.provenance,mark=input.receiptMark;
+  const measurement=prov.mode==='off'?unmeasuredColumns({controlRevision:prov.revision,runKey,gen})
+   :measuredColumns({counts:plan.counts??emptyCounts(),mode:prov.mode,controlRevision:prov.revision,reason:plan.counts?null:(input.metadata===undefined?'no_metadata':null),runKey,gen});
+  tail=measuredTail({origin:scope.origin,operation:scope.operation,requestId:mark.requestId,attempt:mark.attempt,target:{kind:'film',id},now:mark.now,measurement});
+ }else tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});
  const entities=[{kind:'film',id,expected}];
  const statements=fenced.head(gate,entities);
  statements.push([fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id]]);
@@ -344,9 +368,12 @@ export async function writeFilmFacts(env,input){
   for(const guard of input.guards)statements.push([fenced.assertSql(guard.sql),guard.params]);
  }
  if(plan.control)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode=? AND revision=?)'),[plan.control.mode,plan.control.revision]]);
+ // Decision 15's fence covers EVERY active-mode classification, the measured zero vector of a call without metadata included (plan.control is set only for metadata batches).
+ if(measured&&!plan.control)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode=? AND revision=?)'),[snapshot.provenance.mode,snapshot.provenance.revision]]);
  for(const guard of plan.guards)statements.push([fenced.assertSql(guard.sql),guard.params]);
  statements.push(...plan.statements);
- statements.push([fenced.BUMP,['film',id,at]]);
+ // The mandatory witness bump of the scoped variant (decision 15): one function (`bumpFor`) owns the choice, so no scoped writer can fall back to the plain BUMP unnoticed.
+ statements.push(measured?bumpFor({origin:scope.origin,operation:scope.operation,requestId:input.receiptMark.requestId,kind:'film',id,at}):[fenced.BUMP,['film',id,at]]);
  // AIR-808 S3.2b: the derived search index unit, planned over the Film's names AFTER this write and the localization rows this write adds, in the same fenced batch and outside the project
  // statement cap (that cap bounds the writer's own statements). `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:plan.index.originalTitle},localization:plan.index.localization});
