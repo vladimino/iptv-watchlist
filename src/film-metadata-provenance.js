@@ -75,18 +75,12 @@ const ANCHOR_SQL_NO_RETIREMENT=`SELECT e.scheme,e.value,e.trusted,e.conflicting,
 export const OTHER_LANGUAGE_SCHEMA=53;
 const FIELD_COLUMNS='field,tier,source,origin,anchor_scheme,anchor_value,anchor_digest,agreement,language,language_basis,observed_at,checked_at,value_digest,write_key,written_revision,updated_at';
 export async function readProvenance(db,filmId){
- let control,measureGate=null,measureGateRevision=null;
- try{
-  control=await one(db,'SELECT mode,revision,measure_gate,measure_gate_revision FROM film_metadata_provenance_control WHERE id=1');
-  if(control){measureGate=control.measure_gate??null;measureGateRevision=control.measure_gate_revision==null?null:Number(control.measure_gate_revision);}
- }catch(error){
-  if(noTable(error))return null;
-  // ADR 0244 node D3: a pre-0063 schema has no gate columns. The legacy two-column read is the capability answer
-  // (`measureGate` stays null, so the writer keeps the legacy batch); the gate column rides this same read post-0063, so the measured writer adds no query.
-  if(!/no such column/i.test(String(error?.cause?.message||error?.message||error)))throw failed('film_person_unavailable',error);
-  try{control=await one(db,'SELECT mode,revision FROM film_metadata_provenance_control WHERE id=1');}
-  catch(fallbackError){if(noTable(fallbackError))return null;throw failed('film_person_unavailable',fallbackError);}
- }
+ let control;
+ try{control=await one(db,'SELECT * FROM film_metadata_provenance_control WHERE id=1');}
+ catch(error){if(noTable(error))return null;throw failed('film_person_unavailable',error);}
+ // ADR 0244 node D3: the gate columns ride this same read post-0063 (`measureGate` is null by absence on a pre-0063
+ // schema, so the measured writer keeps the legacy batch there at zero extra queries on every schema).
+ const measureGate=control?.measure_gate??null,measureGateRevision=control?.measure_gate_revision==null?null:Number(control.measure_gate_revision);
  // An absent control row while the table exists, or a mode outside the contract, fails the metadata write closed.
  if(!control||!['off','enforce','hold'].includes(control.mode)||!Number.isInteger(Number(control.revision)))throw failed('film_person_unavailable');
  const out={mode:control.mode,revision:Number(control.revision),measureGate,measureGateRevision,fields:{},anchors:null,disagreement:false,disagreementTable:false};
