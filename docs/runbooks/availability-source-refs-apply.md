@@ -1,14 +1,18 @@
 # Availability typed source references: schema apply plan (E2, AIR-850)
 
-**Status:** provisional exact operator package prepared ([AIR-850](https://trello.com/c/s1l6mDEw)). **Not admitted, not applied, no owner GO.**
+**Status:** provisional exact operator package prepared ([AIR-850](https://trello.com/c/s1l6mDEw));
+**not yet admitted, merged or applied.** Owner conditional L3 GO for this exact package:
+[2026-12-07](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7491334577),
+reconfirmed 2026-12-08 with the Discovery completion condition observed satisfied:
+[reconfirmation](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7511203587).
 The numbered file `migrations/0069_availability_source_refs.sql` (provisional number for predecessor
 v68; [AIR-846](https://trello.com/c/W8bNBEmt), E1a;
 [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)
 decisions 2, 9 and 12) carries the reviewed E1a guard and DDL verbatim; the staged copy has moved
 into it and no longer exists. This page is the exact package the schema delivery Controller admits
-(confirming or re-pinning the provisional number) and puts to the owner; until admission and the
-exact L3 GO nothing in it applies, activates a writer, changes a flag or a Task, or forces a
-producer run. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
+(confirming or re-pinning the provisional number); until admission, merge and verified post-merge
+delivery nothing in it applies, activates a writer, changes a flag or a Task, or forces a
+producer run. The executor applies once after verified delivery, with a fresh preflight. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
 after this apply, and AIR-849/E1c continues independently. The schema contract is
 [d1-schema.md](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-provisional-inert-not-applied).
 
