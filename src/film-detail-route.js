@@ -1,0 +1,120 @@
+// AIR-879 (ADR 0243 decisions 5, 7, 8 and 10, slice S6): the DARK canonical Film detail route contract. It is INERT: no Worker
+// route, browser script, Admin page or build asset imports it, no consumer emits the canonical permalink it builds, and the live
+// `/film/<id>` document and `/api/catalog/film/<tmdbId>` twin keep their exact current behaviour. Activation is a separately
+// approved wiring change that registers this contract and only then may consumers emit `/film/<film.id>` links (decision 8).
+//
+// Reuse, not a second authority: the typed grammar and the identity verdict are the existing typed identity read
+// (`parseTypedFilmId` / `resolveFilmIdentity`), and the display title is the existing canonical title responsibility
+// (`displayTitles`, the same `resolved()` read the dark search reader uses). This module adds only the route-shaped surface over
+// them, and it decides no identity of its own:
+//
+//  - SEGMENT. One raw path segment of `/film/<segment>`, still percent-encoded as it appears in a URL pathname. It is decoded ONCE
+//    (a malformed percent escape is invalid, never partially decoded) and then classified by the existing typed grammar: `tmdb_<n>`
+//    and `tmdb_tv:<n>` (colon literal or percent-encoded), a bare Letterboxd id, and `film:<id>` (colon literal or
+//    percent-encoded). Every spelling of one Film reaches the same typed input, so every spelling gets the same verdict. A segment
+//    with a literal slash is not a route segment at all. Nothing is inferred: a bare word is a Letterboxd id candidate exactly as
+//    the existing grammar treats it, a slug is never built or looked up here, and a pending admission or a Discovery observation
+//    is not a Film (the identity read answers only from the canonical Film tables, so such a row yields no verdict of `found`).
+//  - VERDICT. `found` and `redirected` carry the survivor `filmId`, the redirect `redirectedFrom` chain (empty for `found`), the
+//    canonical permalink built from that survivor id, and the typed display state. Every other verdict carries only the resolver's
+//    `reason` code: no film id, no permalink, no competing owners, and no display. A `title_conflict` display keeps the conflict
+//    candidates and chooses no lower tier; a `title_missing` display invents no title (whether the original title is shown as the
+//    explicitly labelled fallback is the display layer's choice, decision 2, not this verdict's). The verdict never instructs a
+//    redirect: legacy spellings keep working as addressed, and the canonical permalink is data for future producers, not a
+//    correction applied to the request. The query string (the `return` target included) never enters this layer: the caller
+//    extracts the segment from the pathname only, so the return flow is preserved byte for byte by construction.
+//  - STATUS (decision 5; the API column is the identity read's own table). HTML document: `found`/`redirected` 200, `absent` 404,
+//    `retired` 410, `conflict`/`unverified`/`cycle` 409, `invalid` 404 (a malformed id is outside every accepted grammar, as
+//    today; the 400 of the API twin is not a document status), `unavailable` 200 (the shell: nothing is proven absent).
+//    API twin: the same except `invalid` 400 and `unavailable` 503.
+//  - READ ONLY. The identity read and the title read are SELECTs; this module writes nothing, repairs nothing and calls nothing
+//    external. A failing identity read is the typed `unavailable` verdict; a failing title read leaves the identity verdict intact
+//    with a typed `unavailable` display, never a fabricated title.
+//
+// Exit: registration is the separately approved activation slice. It wires `filmDetailVerdict` behind the existing document/twin
+// dispatch, keeps every current consumer link unchanged until that deployed route passes the parity fixture of
+// `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
+import {parseTypedFilmId,resolveFilmIdentity} from './film-aggregate-resolver.js';
+import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
+
+export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
+// The raw segment bound: the longest accepted decoded grammar is the `film:` form (205 chars), whose fully percent-encoded
+// spelling is three times that; 1024 leaves headroom and still bounds the single decode before the grammar decides.
+const MAX_SEGMENT_LENGTH=1024;
+
+// Decision 5 status tables. The API table is the typed identity read's own `http` mapping; the HTML table differs only where the
+// ADR says a document differs from its API twin: `invalid` and `unavailable`.
+export const FILM_DETAIL_API_STATUS=Object.freeze({found:200,redirected:200,absent:404,retired:410,conflict:409,unverified:409,cycle:409,invalid:400,unavailable:503});
+export const FILM_DETAIL_HTML_STATUS=Object.freeze({found:200,redirected:200,absent:404,retired:410,conflict:409,unverified:409,cycle:409,invalid:404,unavailable:200});
+
+// The one raw segment of a `/film/<segment>` pathname, or null. The pathname only: a query string (the `return` target) is not
+// part of the route segment and is never read, dropped or rewritten here.
+export function filmDetailPathSegment(pathname){
+ if(typeof pathname!=='string')return null;
+ const match=/^\/film\/([^/]+)$/.exec(pathname);
+ return match?match[1]:null;
+}
+
+// Pure classification of one raw segment, before any read: decode once, then the existing typed grammar and nothing else.
+// -> {input, scheme, value} (the typed id the identity read accepts) or null for every malformed spelling: an empty or over-long
+// segment, a literal slash, a bad percent escape, or a decoded string outside the grammar (`tmdb_0`, `tmdb:12`, `film:`,
+// a title, a slug-shaped path). A double-encoded spelling decodes once to a literal `%` form, which the grammar then refuses
+// unless it is a `film:` value; it is never decoded twice into a different id.
+export function parseFilmDetailSegment(segment){
+ if(typeof segment!=='string'||!segment||segment.length>MAX_SEGMENT_LENGTH||segment.includes('/'))return null;
+ let decoded;
+ try{decoded=decodeURIComponent(segment);}catch{return null;}
+ try{const {scheme,value}=parseTypedFilmId(decoded);return {input:decoded,scheme,value};}
+ catch{return null;}
+}
+
+// The canonical permalink of a survivor id: `/film/` plus the percent-encoded `film:<id>`, so the emitted form is one URL segment
+// and parses back (via `parseFilmDetailSegment`) to exactly the same typed id. Anything that is not a `film:` typed id has no
+// canonical permalink here; the legacy spellings are producers' business until activation, and this slice emits nothing.
+export function canonicalFilmPermalink(filmId){
+ if(typeof filmId!=='string')return null;
+ let parsed;
+ try{parsed=parseTypedFilmId(filmId);}catch{return null;}
+ if(parsed.scheme!=='film')return null;
+ return '/film/'+encodeURIComponent(filmId);
+}
+
+// The display half of a found verdict, shaped exactly like the search item's title state (decision 2): the current canonical
+// title from the shared responsibility, `title_conflict` with its candidates and no chosen tier, or `title_missing` with no
+// invented value. A title read that cannot answer is a typed `unavailable` display; the identity verdict above it stands.
+async function detailDisplay(env,filmId,deps){
+ const reader=deps.displayTitles||(list=>canonicalDisplayTitles(env,list));
+ let answer;
+ try{answer=await reader([filmId]);}
+ catch(error){
+  const code=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:null;
+  return {state:'unavailable',title:null,reason:code||'title_unavailable'};
+ }
+ const titles=answer?.titles instanceof Map?answer.titles:new Map(Object.entries(answer?.titles||{}));
+ const entry=titles.get(filmId);
+ if(entry&&entry.tier==='owner_conflict')return {state:'title_conflict',title:null,conflict:{candidates:(entry.ownerConflict||[]).map(item=>({value:item.value}))}};
+ if(entry&&typeof entry.value==='string'&&entry.value)return {state:'resolved',title:{value:entry.value,tier:entry.tier,source:entry.source??null}};
+ return {state:'title_missing',title:null};
+}
+
+// The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
+// `deps.displayTitles` is the canonical title read (default the shared responsibility). The parse is pure and runs before any
+// read, so a malformed spelling is `invalid` even when no database answers. A verdict outside the ADR table (a broken injected
+// read) is refused as `unavailable`, never passed through as a success.
+export async function filmDetailVerdict(env,segment,deps={}){
+ const parsed=parseFilmDetailSegment(segment);
+ const base={contract:FILM_DETAIL_ROUTE_CONTRACT,requested:parsed?{scheme:parsed.scheme,value:parsed.value}:null};
+ if(!parsed)return {...base,verdict:'invalid',reason:'not_a_typed_id',apiStatus:FILM_DETAIL_API_STATUS.invalid,htmlStatus:FILM_DETAIL_HTML_STATUS.invalid};
+ const identity=deps.identity||(input=>resolveFilmIdentity(env,input));
+ let result;
+ try{result=await identity(parsed.input);}
+ catch{result={verdict:'unavailable',reason:'canonical_read_unavailable'};}
+ const verdict=result?.verdict;
+ if(!Object.hasOwn(FILM_DETAIL_API_STATUS,verdict)||(verdict==='found'||verdict==='redirected')&&typeof result.filmId!=='string')
+  return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ if(verdict!=='found'&&verdict!=='redirected')
+  return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
+ return {...base,verdict,reason:null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict],
+  filmId:result.filmId,redirectedFrom:Array.isArray(result.redirectedFrom)?[...result.redirectedFrom]:[],
+  permalink:canonicalFilmPermalink(result.filmId),display:await detailDisplay(env,result.filmId,deps)};
+}
