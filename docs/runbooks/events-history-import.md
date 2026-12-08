@@ -1,6 +1,6 @@
 # Events history import: pinned tool, passes, owner decisions and stop conditions
 
-Status: **prepared, not executed.** [AIR-793](https://trello.com/c/0otIw9S9) delivers the tool inert; nothing here was run against production. A production run needs its own owner-approved L3 plan ([AIR-794](https://trello.com/c/LJzpZTIT)), which names the exact commit of this tool. Authority for the design is [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 8 (H1 and H2); the contract of the tool is in [Events](../reference/domain/events.md#delivered-inert-events-history-import-tool-and-manifest-air-793-adr-0240-decision-8-h1-and-h2) and the schema in [D1 schema](../reference/data/d1-schema.md#events-history-import-manifest-staged-unnumbered-not-applied).
+Status: **prepared, not executed.** [AIR-793](https://trello.com/c/0otIw9S9) delivers the tool inert; its schema (0070) is applied — see the schema apply package below — but no import pass was run against production. A production run needs its own owner-approved L3 plan ([AIR-794](https://trello.com/c/LJzpZTIT)), which names the exact commit of this tool. Authority for the design is [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 8 (H1 and H2); the contract of the tool is in [Events](../reference/domain/events.md#delivered-inert-events-history-import-tool-and-manifest-air-793-adr-0240-decision-8-h1-and-h2) and the schema in [D1 schema](../reference/data/d1-schema.md#events-history-import-manifest-schema-v70-applied-8-dec-2026).
 
 ## Version pins
 
@@ -8,10 +8,40 @@ Status: **prepared, not executed.** [AIR-793](https://trello.com/c/0otIw9S9) del
 | --- | --- | --- |
 | Tool | `events-history-import/1` | `TOOL_VERSION` in `src/event-history-import.js`; `node scripts/events-history-map.mjs version` prints it |
 | Mapping | 1 | `MAPPING_VERSION`; recorded in every manifest row it applied |
-| Schema | `migrations/staged/event-history-import.sql` (staged, unnumbered) | takes the next free number and an exact predecessor guard only when the owner schedules the schema apply under the global D1 schema delivery gate (its own delivery record, Controller and apply card) |
+| Schema | `migrations/0070_event_history_import.sql` (numbered, applied 8 Dec 2026; predecessor v69) | exact guard/bump and pins in the schema apply package below; admission/apply under the global D1 schema delivery gate with its own owner GO |
 | Publisher | `src/event-record-store.js`, the shared archive admission (`archive` option) | the same statements and assertions as the live publisher, under the legacy fence |
 
 A pass records its `tool_version`; an open pass of another version is abandoned, never continued. The L3 plan must restate these pins and refuse to run if any differs.
+
+## Schema apply package (AIR-794, numbered 0070)
+
+Status: **applied 8 Dec 2026** ([evidence](../evidence/d1-migration/air-794-0070-apply-2026-12-08.md); independent Controller acceptance recorded on the card). The base Events schema (0059, 0062, 0066) was applied by [AIR-873](https://trello.com/c/ErCrobvC); 0069 ([AIR-850](https://trello.com/c/s1l6mDEw)) is applied (owner-confirmed, readback v69/chain verified 8 Dec 2026 09:40:46 UTC; its documentation delivery [#1360](https://github.com/vladimino/iptv-watchlist/pull/1360) has merged during this preparation (registry 0069 row updated there; this package appends 0070 after it, resolved keep-both), and the final independent v69 readback is re-taken at admission). The remaining carrier is the staged manifest above, now numbered **0070** with exact predecessor **v69**. This section is the exact L3 package; the production apply needs its own operation-specific owner GO naming these pins, after independent exact-head review and Controller admission re-verification of the number/predecessor (no competing numbered PR was open at preparation).
+
+- **Class: compatible additive.** Four new empty STRICT tables, four indexes and eight guards that sit on the new tables only; no existing row is rewritten except the `schema_contract` version bump (69 to 70), and nothing is activated. No global quiescence, no quiet proof, no flag-off attestation and no full export: no Worker writer or reader touches the new tables (the only writer is this offline tool under its own later L3 plan), so ordinary concurrent writes to pre-existing tables are not drift. The legacy removal-link disposition keeps its agreed pre-apply planning boundary (step 6 below, existing `legacyLinkDisposition` over imported facts); no index for it is added by this file and none is proven necessary before admission — actual import/dispositions remain [AIR-795](https://trello.com/c/zY7U82fO).
+- **Mechanical derivation.** Numbered form = predecessor guard (one `schema_contract` row at exactly v69) + the reviewed staged guard/DDL body **verbatim** (staged blob `16b4162deee9d73d6445abb95f40ded039e3acca`; the staged copy is removed) + the downgrade-trigger re-assertion + the version bump to 70. No DDL was changed.
+- **Operator.** The existing `scripts/d1-migration-window-production.mjs` gains `--window v69` (69 to 70) following the v68 pattern, scoped to the Events facts only (authority marker, new-table counts, journal/record samples) plus the full pinned-reference chain check (`scripts/d1-migration-window-v69-reference.json`, generated; the prior accepted AIR-873 `canonical_producer_chain` alternate carried unchanged, nothing broader). Earlier manifests are not rewritten. No new operator framework.
+
+| Pin | Value |
+| --- | --- |
+| File | `migrations/0070_event_history_import.sql` |
+| File SHA-256 | `b370b067653c1c5be15b7a5a59066850a8f6b10904e084d33ae69a405e3849fe` |
+| File blob | `b68370f0083dd19eaf559aedeb1521509fe9dcd2` |
+| Manifest SHA-256 (`--window v69`) | `0ecbcd029a20253777f27c601ac4553600b594830d36d9031aef17e4b985e6ab` |
+| Operator SHA-256 | `2469dc6ac00bcba9812b13af7413bd7a027622120ffbc4f3f997431bbaeea45c` |
+| Reference SHA-256 | `ce3f6539f11ffe67046af0af14e63061fb98e360bee654ad51af06f7ec15b3e0` |
+| Target | production D1 `iptv`, UUID `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` |
+
+```bash
+# read-only status (writes nothing):
+node scripts/d1-migration-window-production.mjs --target iptv --window v69 --status
+# the apply (only under the exact owner GO naming the pins above; one atomic batch, no retry):
+node scripts/d1-migration-window-production.mjs --target iptv --window v69 --apply --through 70 --start 69 --confirm apply --manifest-sha256 0ecbcd029a20253777f27c601ac4553600b594830d36d9031aef17e4b985e6ab --operator-sha256 2469dc6ac00bcba9812b13af7413bd7a027622120ffbc4f3f997431bbaeea45c
+```
+
+- **Prechecks (live, in the apply invocation).** Target identity; `schema_contract` at exactly v69 with the full definition chain verified against the pinned v69 reference (the one accepted AIR-873 alternate and nothing broader); none of the sixteen new objects present (partial presence refuses); the Events authority marker a single `r2`/0 row; a Time Travel bookmark (`before70`) before the batch, then a fresh reread immediately before sending. There is no quiet/flag proof to expire: the observation that justifies the send is the reread itself.
+- **Apply and bounded readback.** One atomic batch (retries: 0), then immediate readback: version 70 exactly once; chain definitions verified against the v70 reference; the four tables, four indexes and eight guards present; all four new tables empty; the authority row unchanged (`r2`/0); invariant samples (film/journal/record rows seeded or counted before) preserved as SQL guarantees them — pre-existing object definitions and rows are untouched by this file (only `schema_contract` changes), while unrelated live rows may legitimately move through ordinary writers and are **not** scanned and **not** required to be globally unchanged. (`PRAGMA foreign_key_check` is proven by the offline fixtures only; window v69 does not run it live and no global scan is introduced to satisfy the wording.) A lost/unknown transport outcome stops the operation as `write_uncertain`: take a fresh read-only `--status`, never retry the batch blindly; a proven statement rejection that leaves the exact before-state ends as not applied. Code rollback never reverts D1; recovery is forward-only.
+- **Exclusions.** This package imports nothing (the passes below remain the separate L3 plan steps 0-8 of [AIR-795](https://trello.com/c/zY7U82fO)), switches no authority (AIR-720), and changes no flag, Task or Access.
+- **Offline proof.** `tests/d1-migration-window-v69.mjs` (pins, generated-reference equality, read-only status, populated apply with preservation, refusals, atomic/lost/readback failures, concurrent-write tolerance), `tests/event-history-import-schema.mjs` (constraints/triggers on the numbered file over the v69 predecessor) and `tests/event-history-import-manifest-candidate.mjs` (populated predecessor fixture). Dated record: [AIR-794 numbered package proof](../evidence/events/air-794-0070-numbered-package-2026-12-08.md). Timings are order-of-magnitude only and gate nothing; live counts are observed at preflight.
 
 ## What the tool will and will not do
 
@@ -22,7 +52,7 @@ Delivered with this card: the library, the migration and the offline measurement
 ## Preconditions (all owner-gated)
 
 1. Accepted ADR 0240 and this tool merged with green exact-head CI (no further implementation GO is needed). The L3 plan, its holdpoints and its operator are approved by the owner ([AIR-794](https://trello.com/c/LJzpZTIT)); this page grants nothing.
-2. The staged schema numbered and applied by the migration window procedure of [deployment](deployment.md) under the global D1 schema delivery gate (a separate owner GO; a deploy never applies it) and verified: schema version, the four tables, the triggers and the indexes by name, all tables empty.
+2. The numbered schema (0070) applied by the migration window procedure of [deployment](deployment.md) under the global D1 schema delivery gate (a separate owner GO; a deploy never applies it) and verified: schema version, the four tables, the triggers and the indexes by name, all tables empty.
 3. The Events authority marker read live as `r2` with its integrity contract intact. Read the live state, never this page.
 4. The removal queue document read (read-only) for the legacy link disposition.
 

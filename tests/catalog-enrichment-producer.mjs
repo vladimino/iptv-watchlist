@@ -33,7 +33,7 @@ async function world({lid='abc',tmdb='603',control=true,scope='rated'}={}){
  const env={DB:d1Standin(file)};
  let generation=0;
  if(control){
-  assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','${scope==='discovery'?'discovery':'rated'}','',1,'pending','${T}');`).status,0);
+  assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','${scope==='discovery'?'discovery':'rated'}','',1,'pending','${T}');`).status,0);
   generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  }
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
@@ -766,11 +766,8 @@ for(const middle of ['off','hold']){
 }
 // AIR-811 review: the SAME mandatory regression in UNIVERSAL mode with NO membership and NO scope: the deferred upgrade signal is justified by the universal predicate, held while hold, and consumed after enforce
 {
- const staged=path.join(root,'universal-template.sqlite');
- fs.copyFileSync(template,staged);
- assert.equal(sqlite(staged,fs.readFileSync('migrations/staged/catalog-enrichment-universal.sql','utf8')).status,0);
  const file=path.join(root,'w-universal.sqlite');
- fs.copyFileSync(staged,file);
+ fs.copyFileSync(template,file); // the chain head carries the universal objects (0070); universal_enabled defaults off in it
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;`).status,0);
  assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');INSERT INTO film_external_id VALUES ('${FILM}','tmdb','603',1,0,NULL);INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','abc',1,0,NULL);`).status,0);

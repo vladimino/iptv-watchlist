@@ -101,7 +101,7 @@ Written values are valid canonical data under fill-only and add-only and are cor
 
 AIR-811 delivered the universal consumer, priority and catch-up control **inert**. Required order, each step a separate owner-gated operation that this change does not perform:
 
-1. Apply the staged migration `migrations/staged/catalog-enrichment-universal.sql` (unnumbered; it takes the next free number only when the owner schedules it). It rebuilds `enrichment_signal` in place with the `present` kind, adds `universal_enabled` (default off), creates the empty catch-up table and installs the Film-insert trigger. It must be applied **before** the flag is set so a Film created in between keeps its pending `present` signal.
+1. Apply the numbered universal migration `migrations/0071_catalog_enrichment_universal.sql` (provisional exact operator package prepared by AIR-813; admission and the exact owner L3 GO precede the numbered merge — see the [D5c apply runbook](catalog-enrichment-universal-apply.md)). It rebuilds `enrichment_signal` in place with the `present` kind (unioned with the 0065 Person kinds), adds `universal_enabled` (default off), creates the empty catch-up table and installs the Film-insert trigger. It must be applied **before** the flag is set so a Film created in between keeps its pending `present` signal.
 2. Open the catch-up pass (`openCatchup`, owner operation) and set `universal_enabled`, in that order of the ADR 0244 decision 9.
 3. Read the Monitor (`universal`, `catchup`) and close the pass only through the exit proof.
 

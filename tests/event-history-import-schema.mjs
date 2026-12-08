@@ -1,11 +1,15 @@
-// AIR-793 (ADR 0240 decision 8, H1): the STAGED, unnumbered Events history import manifest (migrations/staged/event-history-import.sql; no number, no schema_contract write, outside every chain
-// reader). Offline scratch sqlite only: refusals, an additive and inert apply on top of the real chain, the constraints and triggers of the four tables, and that the guards of 0059 and the authority marker of 0062 are untouched.
+// AIR-793 / AIR-794 (ADR 0240 decision 8, H1): the numbered Events history import manifest (migrations/0070_event_history_import.sql, predecessor v69; the AIR-793 staged carrier moved into it verbatim). Offline scratch sqlite only: refusals, an additive and inert apply on the real v69 predecessor chain, the constraints and triggers of the four tables, and that the guards of 0059 and the authority marker of 0062 are untouched.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const STAGED = fs.readFileSync('migrations/staged/event-history-import.sql', 'utf8');
+const NUMBERED = fs.readFileSync('migrations/0070_event_history_import.sql', 'utf8');
+// Pinned bytes of the numbered file (blob b68370f0083dd19eaf559aedeb1521509fe9dcd2 at package preparation; the DDL/guard body is the reviewed AIR-793 staged blob 16b4162d verbatim).
+const NUMBERED_SHA256 = 'b370b067653c1c5be15b7a5a59066850a8f6b10904e084d33ae69a405e3849fe';
+assert.equal(crypto.createHash('sha256').update(NUMBERED).digest('hex'), NUMBERED_SHA256, 'numbered bytes are the pinned package bytes');
+assert.equal(fs.existsSync('migrations/staged/event-history-import.sql'), false, 'the staged copy moved into the numbered migration');
 const run = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const fails = (file, text, message) => { const r = run(file, text); assert.notEqual(r.status, 0, message + ' must fail'); return String(r.stderr); };
@@ -17,12 +21,11 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 
 // ---- Refusals leave the database unchanged ---------------------------------------------------------------------------------
-const base = migrated();
+const base = migrated(69);
 const baseVersion = version(base);
-assert.equal(fs.readdirSync('migrations').some(name => /event_history_import|event-history-import/.test(name)), false, 'the staged file is not in the active chain');
-assert.equal(/^\d{4}_/.test('event-history-import.sql'), false, 'and carries no number');
-assert.deepEqual(names(base).filter(name => name.startsWith('event_import')), [], 'the full chain has none of its objects');
-const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, STAGED).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
+assert.equal(baseVersion, 69, 'scratch chain built to the v69 predecessor explicitly');
+assert.deepEqual(names(base).filter(name => name.startsWith('event_import')), [], 'the v69 predecessor has none of its objects');
+const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, NUMBERED).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
 refuse(copyOf(migrated(63)), 'an incomplete chain (63)');
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
@@ -41,8 +44,8 @@ const before = names(base);
 const full = copyOf(base);
 const existing = sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND (name LIKE 'event_record%' OR name LIKE 'event_ref%' OR name LIKE 'event_source%' OR name LIKE 'event_legacy_key%' OR name LIKE 'event_assert%' OR name LIKE 'event_authority%' OR name LIKE 'event_publication%') ORDER BY name");
 const authorityRow = sql(full, 'SELECT * FROM event_authority');
-exec(full, STAGED);
-assert.equal(version(full), baseVersion, 'the staged file writes no schema_contract row');
+exec(full, NUMBERED);
+assert.equal(version(full), 70, 'the numbered file bumps the version exactly once, 69 to 70');
 assert.deepEqual(names(full).filter(name => !before.includes(name)), [
   'event_import_disposition', 'event_import_disposition_no_delete', 'event_import_disposition_no_update', 'event_import_exception', 'event_import_exception_guard',
   'event_import_exception_no_delete', 'event_import_exception_open', 'event_import_manifest', 'event_import_manifest_by_event', 'event_import_manifest_by_pass',
@@ -53,6 +56,7 @@ assert.deepEqual(sql(full, "SELECT name, sql FROM sqlite_master WHERE name NOT L
 assert.deepEqual(sql(full, 'SELECT * FROM event_authority'), authorityRow, 'the authority marker is untouched');
 for (const table of ['event_import_pass', 'event_import_manifest', 'event_import_exception', 'event_import_disposition', 'event_record', 'event_ref', 'event_source', 'event_legacy_key']) assert.equal(count(full, table), 0, table + ' is empty');
 refuse(copyOf(full), 'second apply');
+refuse(copyOf(migrated()), 'full chain already at v70 (duplicate through the chain reader)');
 
 // ---- Constraints and triggers -----------------------------------------------------------------------------------------------
 const AT = '2026-12-06T10:00:00.000Z';
