@@ -212,6 +212,7 @@ const classes={
  'writeCheckpoint@src/catalog-poster-weekly.js':'the weekly poster checkpoint epg/catalog-poster-weekly.json (not a projector input), by compare-and-swap; the daily cron entry only',
  'deliver@src/catalog-poster-weekly.js':'immutable catalog_posters events under events/items/ (not a projector input) and the outbox mark; the daily cron entry only',
  'putTickEvent@src/catalog-enrichment-store.js':'immutable catalog_enrichment run events under events/items/ by a create-only put (not a projector input); reached only from the end-of-run and reconcile delivery of the Catalog Enrichment outbox, never from Discovery or publication (the name is shared by the call graph, the module is not)',
+ 'publishMirror@src/owner-review-d1.js':'owner-review compatibility mirror put after a D1 commit (not a projector input); reached only through the Person owner-decision path of the Catalog Enrichment drain (AIR-756), never from Discovery chunks or publication proper',
  'putEvent@src/letterboxd-sync.js':'immutable slot Events (ratings, watchlist) under events/items/ by a create-only put (not a projector input); reached only from the Letterboxd Sync delivery, never from Discovery or publication (the name is matched, the call graph is not)',
 };
 const reached=new Set([...writers(chunk),...writers(publication)]);

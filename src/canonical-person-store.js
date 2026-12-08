@@ -11,9 +11,9 @@
 // planned_revision + 1 = the revision after the bump. A batch that proves false rolls back whole; there is no partial write.
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS} from './canonical-person-key.js';
+import {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId} from './canonical-person-key.js';
 // AIR-755: the key forms, the native-key function, the schema probe, the claim SQL and the statement builder moved to the leaf src/canonical-person-key.js (the Worker bundle carries it); this module re-exports them unchanged.
-export {OBTAINED,PERSON_OBJECTS,PERSON_SCHEMA_VERSION,PERSON_STATEMENT_CAP,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,claimsOfList,holderSql,isNativeRow,keyParamsOf,keysOfPersonsSql,nativeIdsSql,nativeKeyOf,nativeSql,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
+export {resolvePersonId,OBTAINED,PERSON_OBJECTS,PERSON_SCHEMA_VERSION,PERSON_STATEMENT_CAP,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,claimsOfList,holderSql,isNativeRow,keyParamsOf,keysOfPersonsSql,nativeIdsSql,nativeKeyOf,nativeSql,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
 
 // The role-neutral, opaque, never-reused Person id of ADR 0236 decision 1. It is derived from the FIRST TRUSTED EXTERNAL IDENTITY or, with none, from the first source record, never from a name,
 // so a replay mints the same id. `person:h/` plus 24 hex characters of the SHA-256 of a typed input (96 bits).
@@ -106,20 +106,6 @@ export async function writeRecordEvidence(env,input){
   throw error;
  }
  return replay?{id:person,revision:expected,already:true}:{id:person,revision:expected+1,already:false};
-}
-
-// A retired Person id resolves through person_redirect to the Person that holds it now. Read only; bounded, so a cycle is reported, not followed forever.
-export async function resolvePersonId(env,id,{maxDepth=8}={}){
- let current=personId(id);
- const seen=new Set();
- for(let depth=0;depth<=maxDepth;depth++){
-  if(seen.has(current))return {id:current,cycle:true,redirected:depth>0};
-  seen.add(current);
-  const row=await one(database(env),'SELECT to_person_id FROM person_redirect WHERE from_id=?',[current]);
-  if(!row)return {id:current,cycle:false,redirected:depth>0};
-  current=row.to_person_id;
- }
- return {id:current,cycle:false,redirected:true,truncated:true};
 }
 
 // The records of one Person, their evidence and the claims they back: what the O1 validation and the S3 offline proof read.

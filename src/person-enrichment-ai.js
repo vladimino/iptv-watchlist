@@ -1,5 +1,5 @@
-// AIR-756 (ADR 0236 section 7). The Workers AI fallback for a Russian display name of a HISTORICAL Person with no sufficient owner/external name. DORMANT: nothing in the Worker imports this module and no `AI` binding is
-// declared. The model call is an INJECTED runner (`env.AI.run` inside a durable `step.do` in the Workflow); this module only builds the compact prompt, validates the answer item by item and accounts tokens and cost.
+// AIR-756 (ADR 0236 section 7). The Workers AI fallback for a Russian display name of a HISTORICAL Person with no sufficient owner/external name. DORMANT: the Person lane calls it only with the `person` scope on and a runner present, and
+// the scope row is absent in production. The model call is the native `env.AI.run` binding (`nativeRunner`) inside the drain's durable Workflow step; this module builds the compact prompt, validates the answer item by item and accounts tokens and cost.
 import {clean,hasCyrillic,causeDigest} from './person-enrichment-plan.js';
 
 export const PROMPT_VERSION='pn-ai-1';
@@ -10,6 +10,8 @@ export const PRICING=Object.freeze({
  '@cf/google/gemma-4-26b-a4b-it':{input:0.100,output:0.300,neuronsInput:9091,neuronsOutput:27273},
  '@cf/qwen/qwen3.8-27b':{input:0.450,output:3.200,neuronsInput:40909,neuronsOutput:290909},
 });
+// The native Workers AI runner, or null when the Worker has no `AI` binding. Building it calls nothing: the model is invoked only by `runBatch` for an eligible Person of an enabled scope.
+export const nativeRunner=env=>env&&env.AI&&typeof env.AI.run==='function'?(model,input)=>env.AI.run(model,input):null;
 export const DEFAULT_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const MAX_BATCH=20;
 

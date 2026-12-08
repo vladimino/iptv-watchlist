@@ -19,9 +19,9 @@
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
-import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-store.js';
+import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {decodeCursor,encodeCursor,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES} from './domain/canonical-person-read-model.js';
+import {decodeCursor,encodeCursor,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
 
 export const PERSON_RECORD_CAP = 200;
 export const PERSON_ALIAS_CAP = 400;
@@ -172,6 +172,31 @@ export async function readCanonicalPerson(env, id) {
     portrait: null,
     partial: {records: recordPage.truncated, externalIds: assertionPage.truncated || recordPage.truncated, aliases: firstAliases.more, formerIds: formerPage.truncated},
   };
+}
+
+// The facts Person Enrichment plans from (AIR-756), through the SAME gate, locate, name facts and key projection as the read model: {keys:{tmdb_person,wikidata}} (only keys this Person effectively holds; a key with no holder
+// or an ambiguous one is absent, never guessed), the original-alphabet name, the PERSISTED fact of the stored display (`effective`) and the Person revision. null = the Person is gone or was merged away.
+export async function readPersonForEnrichment(env, id) {
+  const requested = idOf(id);
+  await gate(env);
+  const db = database(env);
+  const located = await locate(db, env, requested);
+  if (!located.found || located.redirected) return null;
+  const [facts, original, assertions, revision] = await Promise.all([
+    nameFacts(db, located.id),
+    readOriginal(db, located.id),
+    many(db, 'SELECT e.record_id,e.scheme,e.value,e.trusted,e.conflicting,e.source,e.obtained,e.observed_at FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? AND e.scheme IN (\'tmdb_person\',\'wikidata\') ORDER BY r.record_id,e.scheme,e.value LIMIT ?', [located.id, PERSON_KEY_CAP]),
+    one(db, "SELECT revision FROM canonical_revision WHERE kind='person' AND id=?", [located.id]),
+  ]);
+  // `null` is a PROVEN absence: no record or assertion of this Person names any key of the scheme. A key that exists but is not effectively held (another Person or two hold it) stays missing, which is unknown, never absent.
+  const keys = {};
+  const projection = await externalIdProjection(db, located.id, located.recordIds, assertions);
+  for (const scheme of ['tmdb_person', 'wikidata']) {
+    const own = projection.filter(item => item.scheme === scheme);
+    const held = own.find(item => item.effective);
+    if (held) keys[scheme] = held.value; else if (!own.length) keys[scheme] = null;
+  }
+  return {keys, original, effective: topNameFact(facts), revision: Number(revision?.revision ?? 0)};
 }
 
 async function checkCursor(token, {kind, requested, role, located}) {

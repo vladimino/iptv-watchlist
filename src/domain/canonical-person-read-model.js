@@ -22,13 +22,18 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // owner decision wins across a merge, ADR 0236 decision 6), then record id, then value. A name is never derived from identity evidence.
 // `original` is the original-alphabet name used as search and identity evidence; it is returned beside a missing name and is not the preferred value.
 // `conflicts` keeps every other value of the SAME tier (never dropped, never promoted); `signal` is `owner_name_conflict` or `name_conflict` when there is one, the input of the later owner queue.
-export function preferredName(facts, original = null) {
+const acceptedFacts = facts => {
   const accepted = [];
   for (const fact of Array.isArray(facts) ? facts : []) {
     const candidate = candidateOfFact(fact);
     if (candidate && displayable(candidate)) accepted.push({candidate, fact});
   }
-  accepted.sort((a, b) => compareCandidates(a.candidate, b.candidate));
+  return accepted.sort((a, b) => compareCandidates(a.candidate, b.candidate));
+};
+// The PERSISTED fact behind the preferred display (the same selection as preferredName), or null; Person Enrichment reads it as the stored display it may or may not replace (AIR-756).
+export const topNameFact = facts => acceptedFacts(facts)[0]?.fact ?? null;
+export function preferredName(facts, original = null) {
+  const accepted = acceptedFacts(facts);
   const top = accepted[0];
   if (!top) return {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original, conflicts: [], signal: null};
   const seen = new Set([top.fact.value]);
