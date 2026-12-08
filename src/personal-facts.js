@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
+import {PersonalGuardError,documentGuardsCondition,validateGuardStatements} from './personal-guards.js';
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
 const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
@@ -114,12 +115,12 @@ function guardStatement({stage,marker,state,kind,filmId,floorMode}){
  const params=[stage,marker.generation,filmId,kind,...(state.fact?[Number(state.fact.rev)]:[]),filmId,kind,...(state.floor?[state.floor.observation_id]:[])];
  return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' AND '+factCondition+' AND '+floorCondition+' THEN 1 ELSE 0 END WHERE id=1',params];
 }
-// Extra guards are the carrier of the cross-stage guards that I5a ports (reservation, admission, sync epoch, executor fence). Internal code only, never request input; only the exact guard shape is accepted here.
-const EXTRA_GUARD=/^UPDATE personal_guard SET ok=CASE WHEN [\s\S]+ THEN 1 ELSE 0 END WHERE id=1$/;
+// Extra guards are the carrier of the cross-stage guards ported by AIR-840 (`src/personal-guards.js`: the reservation
+// effectGuard, the admission assertions, the sync epoch, the executor and producer fences, in their exact legacy shapes).
+// Internal code only, never request input; only those exact shapes are accepted here.
 function extraGuards(list){
- if(list===undefined||list===null)return [];
- if(!Array.isArray(list)||list.length>64)throw refuse('invalid_guard');
- return list.map(item=>{if(!Array.isArray(item)||typeof item[0]!=='string'||!EXTRA_GUARD.test(item[0])||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard');return [item[0],item[1]];});
+ try{return validateGuardStatements(list);}
+ catch(error){if(error instanceof PersonalGuardError)throw refuse('invalid_guard',error.detail);throw error;}
 }
 
 const HISTORY_SQL='INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) '
@@ -130,7 +131,7 @@ const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation
 
 function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
  const at=now();
- const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...guards];
+ const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
  const value=columnValue(kind,incoming.value);
  if(decision.factChanged){
   if(state.fact)statements.push(['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND rev=?',
@@ -146,16 +147,21 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 }
 
 // The shared loop: read, decide with the retained comparator, commit ONE guarded batch, and on a refused guard (a concurrent writer or a moved floor) decide again on the new effective state, at most
-// WRITE_ATTEMPTS times (today's five CAS attempts). A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
+// WRITE_ATTEMPTS times (today's five CAS attempts). The stage marker generation read first is PINNED for the whole loop: a
+// retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
+// authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
+// write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
 async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);
- let ambiguous=null;
+ let ambiguous=null,pinnedGeneration=null;
  for(let attempt=0;attempt<attempts;attempt++){
   const state=await readState(db,filmId,kind,stage);
   const marker=markerState(state.marker);
   if(!marker.open)throw refuse(marker.reason,marker.detail);
+  if(pinnedGeneration===null)pinnedGeneration=marker.generation;
+  else if(marker.generation!==pinnedGeneration)throw refuse('marker_generation_moved',String(pinnedGeneration)+'->'+String(marker.generation));
   const decision=plan(kind,observation,state,floorMode);
   if(!decision.write){
    const replay=ambiguous!==null&&(decision.outcome==='unchanged'||decision.outcome==='older');
@@ -227,13 +233,14 @@ export function planHistoryImport(filmId,entries){
   return {eventId:filmId+'|'+key+'|'+occurrence,filmId,kind:entry.kind,occurrence,recordedAt:entry.recordedAt,value:entry.value,observedAt:entry.observedAt,source:entry.source,sourceRef:entry.sourceRef??null,observationId:entry.observationId,previous};
  });
 }
-export async function importRatingHistory(env,{filmId,entries,stage='A'}){
+export async function importRatingHistory(env,{filmId,entries,stage='A',guards}){
  const rows=planHistoryImport(filmId,entries);
+ const extra=extraGuards(guards);
  const db=handle(env);
  const state=await readState(db,filmId,'rating',stage);
  const marker=markerState(state.marker);
  if(!marker.open)throw refuse(marker.reason,marker.detail);
- const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],
+ const statements=[['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',[stage,marker.generation]],...documentGuardsCondition(extra),...extra,
   ...rows.map(row=>['INSERT OR IGNORE INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
    [row.eventId,filmId,filmId,row.kind,row.occurrence,row.recordedAt,row.value,row.observedAt,row.source,row.sourceRef,row.observationId,row.previous?1:0,row.previous?row.previous.value:null,row.previous?.observedAt??null,row.previous?.source??null,row.previous?.observationId??null]])];
  try{await run(db,statements);}catch(error){
