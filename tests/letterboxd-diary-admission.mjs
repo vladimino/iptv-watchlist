@@ -45,8 +45,11 @@ const now=()=>new Date().toISOString();
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own, sleeps nowhere and starts no timer');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-diary-admission/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
  assert.deepEqual(importers,[],'no source file imports the dormant adapter');
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('letterboxd-diary-admission'),false,'not bundled');
- assert.equal(fs.readFileSync('scripts/bundle-scope.mjs','utf8').includes('letterboxd-diary-admission'),false,'not in any bundle scope');
+ // AIR-827 cutover (owner option A): the adapter IS bundled for the Diary route wiring (scoped registration in
+ // build.mjs, after its S2 dependencies); bundle-scope.mjs itself carries no module registry. It stays
+ // unreachable from every other route (the wiring branch is ratings_diary only).
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/letterboxd-diary-admission.js','LetterboxdDiaryAdmission'"),'bundled for the Diary wiring');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the S2 coordinator chain is bundled with it');
 }
 
 // ===== 2. the accepted Diary proof on the REAL markup =====
@@ -229,6 +232,16 @@ const transportFake=(over={})=>{const calls={follow:0,detail:0};return {calls,tr
  assert.deepEqual([unrecorded.outcome,unrecorded.refusalRecorded,unrecorded.refusalNotRecorded],['refused',false,'no_attempt_or_epoch']);
 }
 
+// ===== 5b. a composition that already recorded the actual responses is never re-recorded =====
+{
+ const cd=cooldownFake();
+ const fake=transportFake({movieDetail:()=>({...DETAIL,cooldownRecorded:true})});
+ const got=await createDiaryAcquire({lid:'1Vuo',slug:'toy-soldiers',tools,transport:fake.transport,cooldown:cd,now:()=>AT})({requestId:'r',attempt:1});
+ assert.equal(got.ok,true,JSON.stringify(got));
+ assert.deepEqual(cd.calls.filter(c=>c.scope==='tmdb'),[],'the already-recorded TMDB answer was not re-recorded synthetically');
+ assert.deepEqual(cd.peeks,['letterboxd','tmdb'],'both scopes still gated before their requests');
+}
+
 // ===== 6. integration on the real migration chain: the Diary adoption through S2 =====
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-diary-admission-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -258,6 +271,7 @@ const diaryAdopt=(f,over={})=>admitDiaryUnified(f.env,{lid:'1Vuo',slug:'toy-sold
  const f=fresh();
  const out=await diaryAdopt(f);
  assert.deepEqual([out.outcome,out.id,out.added,out.terminal],['admitted','film:tmdb:10750',['tmdb','letterboxd'],true],JSON.stringify(out));
+ assert.deepEqual([out.pair?.tmdb,out.pair?.lid,out.evidenceRoot===out.pair?.proofDigest,out.pair?.title,out.pair?.year],['10750','1Vuo',true,'Toy Soldiers',1991],'a committed outcome carries the acquired pair and its root for the wiring link/handoff');
  assert.deepEqual(claimRows(f),[
   {film_id:'film:tmdb:10750',scheme:'letterboxd',value:'1Vuo',trusted:1},
   {film_id:'film:tmdb:10750',scheme:'tmdb',value:'10750',trusted:1}]);
@@ -364,6 +378,25 @@ const diaryAdopt=(f,over={})=>admitDiaryUnified(f.env,{lid:'1Vuo',slug:'toy-sold
  assert.deepEqual([recovered.outcome,recovered.id],['admitted','film:tmdb:10750'],JSON.stringify(recovered));
  assert.deepEqual(retryFake.calls,{follow:0,detail:0},'thrown-envelope recovery made no source request');
  assert.deepEqual(claimRows(f).map(r=>[r.scheme,r.value]),[['letterboxd','1Vuo'],['tmdb','10750']]);
+}
+{
+ // the durable intended movie binds BEFORE any commit: a proof naming another movie is a charged
+ // source change with no Film, claims or evidence written; the intended movie itself admits normally
+ const f=fresh();
+ const changed=await diaryAdopt(f,{intendedTmdb:'999'});
+ assert.deepEqual([changed.outcome,changed.reason,changed.detail?.outcome,changed.detail?.charged],['source_unavailable','source_changed','source_changed',true],JSON.stringify(changed));
+ assert.deepEqual(filmRows(f),[],'a source change over the intent wrote no Film');
+ assert.deepEqual(claimRows(f),[]);
+ const f2=fresh();
+ const intended=await diaryAdopt(f2,{intendedTmdb:'10750'});
+ assert.deepEqual([intended.outcome,intended.id],['admitted','film:tmdb:10750'],JSON.stringify(intended));
+ // and an envelope retained for another movie is refused uncharged, with no request
+ const f3=fresh();seedFilm(f3.file,'film:tmdb:10750',[['tmdb','10750']]);seedFilm(f3.file,'film:other-1',[['letterboxd','1Vuo']]);
+ const split=await diaryAdopt(f3);
+ const fake=transportFake();
+ const refused=await admitDiaryUnified(f3.env,{lid:'1Vuo',slug:'toy-soldiers',transport:fake.transport,tools,cooldown:cooldownFake(),now,fenceOldWriter:async()=>true,pendingPair:split.pendingPair,pendingEvidence:split.pendingEvidence,source:split.source,intendedTmdb:'999'});
+ assert.deepEqual([refused.outcome,refused.reason,refused.retry],['refused','pending_pair_mismatch','not_now'],JSON.stringify(refused));
+ assert.deepEqual(fake.calls,{follow:0,detail:0});
 }
 {
  // envelope discipline: a mismatched, wrong-route or incomplete retained pair refuses without effects,
