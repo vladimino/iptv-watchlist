@@ -317,7 +317,7 @@ const LetterboxdRatedCandidates = (() => {
   // intent or source writes only while the current row still equals it; a row replaced meanwhile is `claim_changed`, never reviewed, charged or settled on the old observer's behalf.
   const ORIGINAL_KEYS = ['state', 'kind', 'intendedTmdb', 'filmPath', 'proofDigest', 'rating', 'observedAt', 'tmdb'];
   const sameOriginal = (row, original) => !!row && !!original && ORIGINAL_KEYS.every(name => (row[name] ?? null) === (original[name] ?? null));
-  async function markReview(env, key, code, reason, claim, extra, {guard = null} = {}) {
+  async function markReview(env, key, code, reason, claim, extra, {guard = null, statements = []} = {}) {
     const payload = reviewReasons(reason, extra);
     const saved = await casDoc(env, key, null, current => {
       const row = current.candidates[code];
@@ -326,7 +326,7 @@ const LetterboxdRatedCandidates = (() => {
       current.candidates[code] = {...row, state: 'needs_review', reason: payload.reason, reasons: payload.reasons, reasonKind: payload.reasonKind, intendedTmdb: null};
       current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};
       return current;
-    }, {extra: guard ? [guard.statement] : []});
+    }, {extra: [...(guard ? [guard.statement] : []), ...statements]});
     return {...payload, changed: saved.changed === true, refused: saved.refused === true};
   }
   // AIR-602 (review of PR #1018), at `d1`: an `admitting` row whose source cannot be reacquired NOW stays `admitting` (retried); each such answer costs one attempt and the sixth makes the row `needs_review`
@@ -395,10 +395,74 @@ const LetterboxdRatedCandidates = (() => {
     const bytes = new TextEncoder().encode(JSON.stringify(value));
     return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
   }
-  // AIR-602 / ADR 0207 decisions 2 and 3, at the marker mode `d1`: the admission of this verified code goes through the D1 coordinator (one key `admission:lid:<code>`, keep-first, the evidence row of THIS archive's
+  // AIR-828 / ADR 0241 slice S5c wiring (owner-accepted simplified delivery, 2026-12-08): at marker `d1` the
+  // rated-archive fresh admission goes through the unified coordinator adapter in ONE fenced batch (both
+  // verified claims, the keep-first admission row, this archive's page-check evidence and both receipts),
+  // instead of the older single-key writer. The candidate claim CAS, queue decision, rating write and
+  // verified CAS around it are unchanged. Terminal reviews are written only behind a guard that still holds
+  // at finalization; anything systemic or non-terminal keeps the row `admitting`.
+  async function prepareRatedUnified(env, {item, fetched, detailAnswer, observedAt}) {
+    if (typeof LetterboxdRatedArchiveUnified === 'undefined') return {prepared: null, envelope: null};
+    let seen;
+    try {seen = await LetterboxdRatedArchiveUnified.classifyRatedArchiveCheck(item, {fetched, detail: detailAnswer, observedAt}, {tools: letterboxdPageTools(), now: () => observedAt});} catch {return {prepared: null, envelope: null};}
+    if (!seen || seen.state !== 'verified') return {prepared: seen, envelope: null};
+    try {
+      const adopted = await LetterboxdRatedArchiveUnified.ratedLegacyRoot(env, seen) || seen.proofDigest;
+      const prepared = {...seen, proofDigest: adopted};
+      const plan = await LetterboxdRatedArchiveUnified.ratedArchiveEvidence(prepared);
+      return {prepared, envelope: {root: adopted, title: prepared.title, year: prepared.year, evidenceKey: plan.evidenceKey, legacyDigest: prepared.legacyDigest, observedAt}};
+    } catch {return {prepared: seen, envelope: null};}
+  }
+  const canonicalValue = v => Array.isArray(v) ? v.map(canonicalValue) : (v && typeof v === 'object' ? Object.keys(v).sort().reduce((acc, k) => {acc[k] = canonicalValue(v[k]); return acc;}, {}) : v);
+  const evidenceEqual = (a, b) => JSON.stringify(canonicalValue(a)) === JSON.stringify(canonicalValue(b));
+  const unifiedEnvelopeEqual = (a, b) => !!(a && b && a.root === b.root && a.evidenceKey === b.evidenceKey && a.title === b.title && a.year === b.year);
+  async function stampRatedUnifiedProof(env, key, code, tmdb, filmPath, envelope) {
+    if (!envelope) return false;
+    const saved = await casDoc(env, key, null, current => {
+      const row = current.candidates[code];
+      if (!sameClaim(row, tmdb, filmPath)) return null;
+      if (row.unifiedProof && !unifiedEnvelopeEqual(row.unifiedProof, envelope)) return null;
+      current.candidates[code] = {...row, unifiedProof: envelope};
+      return current;
+    });
+    return saved.changed === true;
+  }
+  // Read-first exact-check completion for a recovering row: the claim-time envelope on the row, the exact
+  // rated-archive evidence row it names, a present unified plan, and both receipts applied to that owner
+  // under the digest of this exact proof. Anything else is not completion of THIS check.
+  async function unifiedCompleteForRow(env, {sha, code, item}) {
+    const envelope = item.unifiedProof;
+    if (!envelope || !envelope.root || !envelope.evidenceKey || !item.intendedTmdb || typeof FilmAdmissionUnified === 'undefined' || typeof IdentityEvidence === 'undefined') return null;
+    let expectedPlan;
+    try {
+      expectedPlan = await IdentityEvidence.planIdentityEvidence({subject: {kind: 'letterboxd_lid', value: code}, relation: 'same_work', object: {kind: 'tmdb_movie', value: String(item.intendedTmdb)}, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check', sourceRoot: envelope.root, sourceRef: 'rated-archive-unified:' + String(sha).slice(0, 12) + ':legacy:' + (envelope.legacyDigest || ''), sourceScope: sha, observedAt: envelope.observedAt || '2026-01-01T00:00:00.000Z'});
+    } catch {return null;}
+    if (envelope.evidenceKey !== expectedPlan.evidenceKey) return null;
+    let recorded = false;
+    try {recorded = await IdentityEvidence.evidencePropositionRecorded(env, expectedPlan) === true;} catch {recorded = false;}
+    if (!recorded) return null;
+    let plan;
+    try {plan = await FilmAdmissionUnified.planUnifiedAdmission(env, {tmdb: String(item.intendedTmdb), lid: code});} catch {return null;}
+    if (!plan || plan.outcome !== 'present' || !plan.id) return null;
+    let evidence;
+    try {evidence = await IdentityEvidence.readEvidence(env, envelope.evidenceKey);} catch {return null;}
+    if (!evidence || evidence.evidence_key !== envelope.evidenceKey || evidence.film_id !== plan.id) return null;
+    const digest = await FilmAdmissionUnified.unifiedDigest({plan, proof: {tmdb: String(item.intendedTmdb), lid: code, kind: 'page_check', proofDigest: envelope.root, sourceCode: code, title: envelope.title, year: envelope.year}});
+    const db = FilmPersonAuthority.database(env);
+    if (!db) return null;
+    const rows = await FilmPersonAuthority.many(db, "SELECT operation_key,state,target_id,content_digest FROM canonical_write_receipt WHERE origin = ? AND operation_key IN (?, ?) AND state = 'applied' ORDER BY settled_at DESC, created_at DESC, request_id DESC", [CanonicalRatedAdmission.RATED_ADMISSION_ORIGIN, 'admission:lid:' + code, 'admission:tmdb:' + String(item.intendedTmdb)]);
+    for (const key of ['admission:lid:' + code, 'admission:tmdb:' + String(item.intendedTmdb)]) {
+      const latest = rows.find(row => row.operation_key === key);
+      if (!latest || latest.target_id !== plan.id || latest.content_digest !== digest) return null;
+    }
+    return {id: plan.id, envelope};
+  }
+  // AIR-828: ONLY for a recovering row still carrying kept legacy pendingEvidence (runbook step 3): the
+  // pre-wiring fresh path byte-identical in behavior, so that kept obligation is discharged/recorded by its
+  // own writer and never silently skipped by the unified branch. Ordinary candidates never reach this.
   // page check in the same batch), not the R2 entry. The typed outcome is mapped onto the legacy refusal vocabulary of this step: a settled pair is `ok`; another code on the Film is `duplicate_tmdb`; a code held by
   // another Film is `historical_alias_conflict` (both `needs_review`); everything non-terminal (an identity held or redirected, a live attempt, a failed or deferred attempt) keeps the row `admitting` and is retried.
-  async function admitRatedAtD1(env, film, code, sha, evidence, {intended = null, commonRoot = null} = {}) {
+  async function admitRatedLegacyKept(env, film, code, sha, evidence, {intended = null, commonRoot = null} = {}) {
     // AIR-675 / ADR 0217 decision 8b: the evidence root of a check this step really made (page and TMDB document in hand) is the ONE common normalized root; the legacy digest stays as route provenance (`sourceRef`) and the
     // receipt digest (`sha`) is unchanged. A call that made no check (a recovery from the durable intent) has no page and no document, so it keeps the legacy root and never fabricates a common one.
     const legacy = await digestHex({code, path: film.filmPath || null, tmdb: film.tmdb, title: film.title, year: film.year, source: 'letterboxd_rated_archive_page'});
@@ -418,7 +482,7 @@ const LetterboxdRatedCandidates = (() => {
         return review.refused ? {refused: true} : {reviewed: true, reason: review.reason, reasons: review.reasons, reasonKind: review.reasonKind, changed: review.changed};
       },
       now: () => new Date().toISOString()});
-    if (out.outcome === 'admitted' || out.outcome === 'present') return {ok: true};
+    if (out.outcome === 'admitted' || out.outcome === 'present') return {ok: true, filmId: out.id || null};
     // A typed refusal is terminal ONLY when it was finalized with its history assertion (`finalize`). One that surfaced from a reservation that lost a race left its receipt unresolved: it is non-terminal, the
     // row keeps its intent and the next step reconciles the key and replans (PR #1018 review).
     const finalized = out.finalized?.reviewed === true;
@@ -428,12 +492,122 @@ const LetterboxdRatedCandidates = (() => {
     if (out.outcome === 'deferred' && out.reason === 'evidence_unrecorded') return {ok: false, retry: true, reason: 'evidence_unrecorded', pendingEvidence: out.pendingEvidence};
     return {ok: false, retry: true, reason: out.outcome === 'held' || out.outcome === 'redirect' ? 'admission_held' : out.outcome === 'wait' ? 'in_flight' : 'deferred'};
   }
+  async function tmdbHistoryGuardNow(env, tmdb) {
+    const scope = {origin: CanonicalRatedAdmission.RATED_ADMISSION_ORIGIN, operationKey: 'admission:tmdb:' + tmdb};
+    const ran = await ReceiptOperationKey.runOperationKey(env, {...scope, now: () => new Date().toISOString(), policy: CanonicalReceipts.RETRY_POLICY}, {validate: async () => 'historical', decide: async () => ({kind: 'none', result: null})}).catch(() => null);
+    if (!ran || ran.status === 'wait') return null;
+    const history = await ReceiptOperationKey.readOperationHistory(env, scope).catch(() => null);
+    if (!history) return null;
+    return ReceiptOperationKey.historyGuard({origin: history.origin, operationKey: history.operationKey, fingerprint: history.fingerprint});
+  }
+  async function finalizeRatedTerminal(env, {key, code, reason, claim, guard, tmdb, lid, sha, envelope, conflict, coordinatorRefused, originalReason}) {
+    let holds = false;
+    try {holds = !!guard && typeof guard.holds === 'function' && await guard.holds() === true;} catch {holds = false;}
+    if (!holds) return {ok: false, retry: true, reason: 'deferred'};
+    const statements = [];
+    const assertIt = (cond, params) => statements.push([CanonicalMutations.fenced.assertSql(cond), params]);
+    const retry = {ok: false, retry: true, reason: 'deferred'};
+    const reasonSql = () => ClaimLedgerVeto.claimLedgerReasonSql();
+    if (conflict || coordinatorRefused) {
+      let plan;
+      try {
+        const evidenceArg = envelope ? await IdentityEvidence.planIdentityEvidence({subject: {kind: 'letterboxd_lid', value: code}, relation: 'same_work', object: {kind: 'tmdb_movie', value: tmdb}, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check', sourceRoot: envelope.root, sourceRef: 'rated-archive-unified:' + String(sha).slice(0, 12) + ':legacy:' + (envelope.legacyDigest || ''), sourceScope: sha, observedAt: envelope.observedAt || '2026-01-01T00:00:00.000Z'}) : undefined;
+        plan = await FilmAdmissionUnified.planUnifiedAdmission(env, {tmdb, lid: code, evidence: evidenceArg});
+      } catch {return retry;}
+      if (conflict && (!plan || plan.outcome !== 'conflict' || plan.reason !== originalReason)) return retry;
+      if (coordinatorRefused && (!plan || plan.outcome !== 'refused' || plan.reason !== originalReason)) return retry;
+      const tmdbGuard = await tmdbHistoryGuardNow(env, tmdb);
+      if (!tmdbGuard) return retry;
+      statements.push([CanonicalMutations.fenced.assertSql(tmdbGuard.sql), tmdbGuard.params]);
+      if (conflict) {
+        const expectedFor = scheme => scheme === 'tmdb' ? tmdb : lid;
+        switch (originalReason) {
+          case 'split_owners': {
+            let owners;
+            try {owners = await FilmAdmissionUnified.resolveOwners(env, {tmdb, lid: code});} catch {return retry;}
+            const t = owners?.schemes?.tmdb, l = owners?.schemes?.letterboxd;
+            if (!t?.resolved || !l?.resolved || t.resolved === l.resolved) return retry;
+            assertIt("EXISTS (SELECT 1 FROM film_external_id WHERE film_id = ? AND scheme = 'tmdb' AND value = ? AND trusted = 1 AND conflicting = 0)", [t.resolved, tmdb]);
+            assertIt("EXISTS (SELECT 1 FROM film_external_id WHERE film_id = ? AND scheme = 'letterboxd' AND value = ? AND trusted = 1 AND conflicting = 0)", [l.resolved, lid]);
+            for (const schemeInfo of [t, l]) {
+              for (const [from, to] of schemeInfo.chain || []) assertIt("EXISTS (SELECT 1 FROM film_redirect WHERE from_id = ? AND to_film_id = ?)", [from, to]);
+              assertIt("NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id = ?)", [schemeInfo.resolved]);
+            }
+            break;
+          }
+          case 'claim_held_untrusted_or_conflicting':
+            if (!plan.scheme) return retry;
+            assertIt("EXISTS (SELECT 1 FROM film_external_id WHERE scheme = ? AND value = ? AND NOT (trusted = 1 AND conflicting = 0))", [plan.scheme, expectedFor(plan.scheme)]);
+            break;
+          case 'tmdb_retired':
+            assertIt("EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id = ? AND r.kind = 'retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq = r.seq))", [tmdb]);
+            break;
+          case 'lid_only_present':
+            assertIt("EXISTS (SELECT 1 FROM film_lid_admission WHERE lid = ?)", [lid]);
+            break;
+          case 'canonical_identity_mismatch':
+            if (!plan.id) return retry;
+            assertIt("COALESCE((SELECT canonical_identity FROM film WHERE id = ?), 'tmdb:' || ?) <> 'tmdb:' || ?", [plan.id, tmdb, tmdb]);
+            break;
+          case 'redirect_survivor_missing':
+            if (!plan.id) return retry;
+            assertIt("(SELECT COUNT(*) FROM film WHERE id = ?) = 0", [plan.id]);
+            break;
+          case 'mint_id_occupied':
+            if (!plan.id) return retry;
+            assertIt("(SELECT COUNT(*) FROM film WHERE id = ?) = 1", [plan.id]);
+            break;
+          case 'ledger_refuted':
+            assertIt('(' + reasonSql() + ') = ?', [lid, tmdb, 'identity_evidence_refuted']);
+            break;
+          default:
+            return retry;
+        }
+      } else if (originalReason === 'evidence_ledger_absent' || originalReason === 'evidence_not_in_force') {
+        return retry;
+      } else {
+        if (!plan.detail) return retry;
+        assertIt('(' + reasonSql() + ') = ?', [lid, tmdb, plan.detail]);
+      }
+    }
+    const review = await markReview(env, key, code, reason, claim, undefined, {guard, statements});
+    if (review.refused || !review.changed) return {ok: false, retry: true, reason: 'deferred'};
+    return {ok: false, reason: review.reason, reviewed: true};
+  }
+  async function admitRatedUnified(env, {film, code, sha, intended, historicalTmdb, fetched, detailAnswer, observedAt, verified, envelope, guard, key}) {
+    let out;
+    try {
+      out = await LetterboxdRatedArchiveUnified.admitRatedArchiveUnified(env, {
+        item: {code, archiveSha256: sha, intendedTmdb: intended || null, historicalTmdb: historicalTmdb || null},
+        check: {fetched, detail: detailAnswer, observedAt, ...(verified ? {verified} : {})},
+        tools: letterboxdPageTools(), now: () => new Date().toISOString(),
+      }, {fenceOldWriter: async () => {
+        try {return LetterboxdAdmissionAuthority.admissionRoute(await LetterboxdAdmissionAuthority.readAdmissionAuthority(env)) === 'd1';} catch {return false;}
+      }});
+    } catch {return {ok: false, retry: true, reason: 'source_unavailable'};}
+    if (out.outcome === 'admitted' || out.outcome === 'attached' || out.outcome === 'present') return {ok: true, filmId: out.id || null};
+    if (out.outcome === 'source_unavailable') return {ok: false, retry: true, reason: 'source_unavailable'};
+    if (out.outcome === 'refused' && (out.retryClass === 'transport' || out.retryClass === 'gone' || out.reason === 'old_writer_not_fenced')) return {ok: false, retry: true, reason: out.reason || 'source_unavailable'};
+    if (out.outcome === 'refused' && out.reason === 'source_changed') return {ok: false, sourceChanged: true, reason: 'source_changed'};
+    if (out.outcome === 'conflict' || out.outcome === 'refused') {
+      const mapped = out.outcome === 'conflict'
+        ? (out.reason === 'code_on_other_film' ? 'historical_alias_conflict' : out.reason === 'other_code_on_film' ? 'duplicate_tmdb' : out.reason)
+        : out.reason;
+      return finalizeRatedTerminal(env, {key, code, reason: mapped, claim: {tmdb: String(film.tmdb), filmPath: film.filmPath || null}, guard, tmdb: String(film.tmdb), lid: code, sha, envelope, conflict: out.outcome === 'conflict', coordinatorRefused: out.outcome === 'refused' && ['not_proved', 'evidence_not_in_force', 'evidence_ledger_absent'].includes(out.reason), originalReason: out.reason});
+    }
+    return {ok: false, retry: true, reason: out.outcome === 'wait' ? 'in_flight' : out.outcome === 'redirect' ? 'admission_held' : 'deferred'};
+  }
+
   async function commitVerified(env, sha, code, item, tmdb, evidence, generatedAt, atD1 = false, recover = {}) {
     const key = CANDIDATES(sha);
     const film = LetterboxdRatedAdmission.admissionFilm({tmdb, sourceCode: code, archiveSha256: sha, title: evidence.title || item.name, year: (evidence.years && evidence.years[0]) || item.year});
     if (!film) return {pending: true, fetched: true, verified: false, code, state: 'needs_review', reason: 'invalid_identity', phase: 'identity'};
     film.filmPath = evidence.path || item.filmPath || null;
     let outcome = 'missing';
+    const unifiedPrep = atD1 && recover.fetched ? await prepareRatedUnified(env, {item: {...item, archiveSha256: sha, intendedTmdb: recover.intended || null}, code, sha, tmdb: String(tmdb), filmPath: film.filmPath, fetched: recover.fetched, detailAnswer: recover.detailAnswer, observedAt: recover.observedAt || null}) : null;
+    const unifiedEnvelope = unifiedPrep?.envelope || null;
+    const obligation = recover.keptLegacy ? (item.pendingEvidence || null) : null;
+    if (atD1 && unifiedPrep?.prepared?.state === 'verified' && !unifiedEnvelope) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity'};
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!row) {outcome = 'missing'; return null;}
@@ -449,20 +623,42 @@ const LetterboxdRatedCandidates = (() => {
         return null;
       }
       if (row.state !== 'pending') {outcome = 'claim_changed'; return null;}
-      current.candidates[code] = {...row, state: 'admitting', intendedTmdb: String(tmdb), filmPath: film.filmPath, enrichment: 'pending', reason: null, ...(atD1 ? {evidenceDue: true} : {})};
+      if (unifiedEnvelope && row.unifiedProof && !unifiedEnvelopeEqual(row.unifiedProof, unifiedEnvelope)) {outcome = 'claim_changed'; return null;}
+      current.candidates[code] = {...row, state: 'admitting', intendedTmdb: String(tmdb), filmPath: film.filmPath, enrichment: 'pending', reason: null, ...(atD1 ? {evidenceDue: true} : {}), ...(unifiedEnvelope ? {unifiedProof: unifiedEnvelope} : {})};
       current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};
       outcome = 'claimed';
       return current;
     });
     if (outcome === 'already') {
       // A fetchless replay of a row completed concurrently (`recover.settled`) made no check and records no page check, exactly as the normal branch below; at `d1` the R2 entry is never written.
+      let alreadyFilmId = null;
       if (atD1) {
-        if (!recover.settled) await admitRatedAtD1(env, film, code, sha, evidence, {commonRoot: recover.commonRoot || null});
+        if (!recover.settled) {
+          let recorded;
+          try {
+            recorded = recover.keptLegacy
+              ? await admitRatedLegacyKept(env, film, code, sha, evidence, {intended: recover.intended || null, commonRoot: recover.commonRoot || null})
+              : await admitRatedUnified(env, {film, code, sha, intended: recover.intended || null, historicalTmdb: item.historicalTmdb || null, fetched: recover.fetched, detailAnswer: recover.detailAnswer, observedAt: recover.observedAt || null, verified: unifiedPrep?.prepared?.state === 'verified' ? unifiedPrep.prepared : undefined, envelope: unifiedEnvelope, guard: recover.guard || null, key});
+          } catch (err) {
+            if (!recover.keptLegacy) throw err;
+            return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'evidence_unrecorded', phase: 'identity'};
+          }
+          if (!recorded.ok) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: recorded.reason || 'deferred', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
+          if (recover.keptLegacy && item.pendingEvidence) {
+            let kept = null;
+            try {kept = await IdentityEvidence.recordIdentityEvidenceKeyed(env, {evidence: item.pendingEvidence, filmId: recorded.filmId || recover.filmId, now: () => new Date().toISOString()}, {run: ReceiptOperationKey.runOperationKey});} catch {kept = null;}
+            if (!kept || (kept.state !== 'written' && kept.state !== 'present')) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'evidence_unrecorded', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
+          }
+          const rowBefore = (await readDoc(env, key)).value?.candidates?.[code] || null;
+          if (rowBefore?.state === 'verified' && rowBefore.tmdb === String(tmdb) && rowBefore.filmPath === film.filmPath) return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: rowBefore.filmId, phase: 'identity'};
+          if (!rowBefore || !evidenceEqual(rowBefore.pendingEvidence, item.pendingEvidence)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
+          alreadyFilmId = recorded.filmId || null;
+        }
       } else {
         const stored = await writeAdmission(env, film);
         if (stored.ok) await applyCanonicalRatedAdmission(env, 'rated:' + sha + ':' + code, film.filmId, stored.film);
       }
-      return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: film.filmId, phase: 'identity'};
+      return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: alreadyFilmId || recover.filmId || (atD1 ? undefined : film.filmId), phase: 'identity'};
     }
     // At `d1` a recovering row whose reacquired movie or page path differs from its intent is a CHANGED source (not a stale intent_conflict): needs_review `source_changed`, behind the history guard.
     if (atD1 && outcome === 'intent_conflict') return reviewBehindGuard(env, key, code, 'source_changed', recover.guard || null, item.kind === 'lid_only' ? {original: item} : undefined);
@@ -470,12 +666,25 @@ const LetterboxdRatedCandidates = (() => {
     const held = await readClaim(env, key, code, tmdb, film.filmPath);
     if (!held.ok) return refusedClaim(code, held.reason);
     let admitted;
+    if (atD1 && outcome === 'held' && unifiedEnvelope) {
+      const stamped = await stampRatedUnifiedProof(env, key, code, String(tmdb), film.filmPath, unifiedEnvelope);
+      if (!stamped) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
+    }
     // A row finished from its applied attempt (`recover.settled`) made no check: it records no evidence and needs no admission.
     if (atD1 && recover.settled) admitted = {ok: true};
-    else if (atD1) admitted = await admitRatedAtD1(env, film, code, sha, evidence, {intended: recover.intended || null, commonRoot: recover.commonRoot || null});
+    else if (atD1 && recover.keptLegacy) {
+      try {admitted = await admitRatedLegacyKept(env, film, code, sha, evidence, {intended: recover.intended || null, commonRoot: recover.commonRoot || null});}
+      catch {return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'evidence_unrecorded', phase: 'identity'};}
+    }
+    else if (atD1) admitted = await admitRatedUnified(env, {film, code, sha, intended: recover.intended || null, historicalTmdb: item.historicalTmdb || null, fetched: recover.fetched, detailAnswer: recover.detailAnswer, observedAt: recover.observedAt || null, verified: unifiedPrep?.prepared?.state === 'verified' ? unifiedPrep.prepared : undefined, envelope: unifiedEnvelope, guard: recover.guard || null, key});
     else {
       admitted = await writeAdmission(env, film);
       if (admitted.ok) await applyCanonicalRatedAdmission(env, 'rated:' + sha + ':' + code, film.filmId, admitted.film);
+    }
+    if (atD1 && recover.keptLegacy && admitted.ok && item.pendingEvidence) {
+      let kept = null;
+      try {kept = await IdentityEvidence.recordIdentityEvidenceKeyed(env, {evidence: item.pendingEvidence, filmId: admitted.filmId || recover.filmId, now: () => new Date().toISOString()}, {run: ReceiptOperationKey.runOperationKey});} catch {kept = null;}
+      if (!kept || (kept.state !== 'written' && kept.state !== 'present')) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'evidence_unrecorded', phase: 'identity'};
     }
     // A non-terminal answer of the coordinator keeps the row `admitting`: the same identity is repeated by a later step, nothing is marked for review.
     // The terminal review of this attempt was already committed with its own history assertion (`finalize`): report it, never write it twice.
@@ -483,7 +692,10 @@ const LetterboxdRatedCandidates = (() => {
     if (admitted.sourceChanged) return reviewBehindGuard(env, key, code, 'source_changed', recover.guard || null);
     if (admitted.retry) {
       // The pair is admitted but the evidence of THIS check is not proven recorded: the row stays `admitting` and keeps the evidence to record, so a retry records it without a fetch and only then finishes.
-      if (admitted.pendingEvidence) await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
+      if (admitted.pendingEvidence) {
+        // Never overwrite the row's pending obligation with a different one: a replaced/later obligation stays the row's until its own discharge.
+        await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; if (row.pendingEvidence && !evidenceEqual(row.pendingEvidence, admitted.pendingEvidence)) return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
+      }
       return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: admitted.reason, phase: 'identity'};
     }
     if (!admitted.ok) {
@@ -493,12 +705,20 @@ const LetterboxdRatedCandidates = (() => {
       if (still.ok) await markReview(env, key, code, admitted.reason, {tmdb, filmPath: film.filmPath});
       return {pending: true, fetched: true, verified: false, code, state: still.ok ? 'needs_review' : still.state || 'pending', reason: still.ok ? admitted.reason : still.reason, phase: 'identity'};
     }
+    const expectedProof = recover.unifiedProof || unifiedEnvelope;
+    if (expectedProof) {
+      let currentProof = null;
+      try {const docNow = await readDoc(env, key); currentProof = docNow.value?.candidates?.[code]?.unifiedProof || null;} catch {currentProof = null;}
+      if (!unifiedEnvelopeEqual(currentProof, expectedProof)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
+    }
     const beforeRating = await readClaim(env, key, code, tmdb, film.filmPath);
     if (!beforeRating.ok) return refusedClaim(code, beforeRating.reason);
     const rating = await writeRating(env, tmdb, item, generatedAt, sha);
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!sameClaim(row, tmdb, film.filmPath)) return null;
+      if (expectedProof && !unifiedEnvelopeEqual(row.unifiedProof, expectedProof)) return null;
+      if (obligation && !evidenceEqual(row.pendingEvidence, obligation)) return null;
       // At `d1` enrichment is retired from this step (ADR 0207 decision 6): the row is verified with nothing left to enrich in R2.
       current.candidates[code] = {...row, state: 'verified', tmdb: String(tmdb), filmPath: film.filmPath, enrichment: atD1 ? 'done' : (row.enrichment || 'pending'), intendedTmdb: null, reason: null, ...(atD1 ? {evidenceDue: false} : {})};
       current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};
@@ -506,8 +726,8 @@ const LetterboxdRatedCandidates = (() => {
     });
     const after = await readDoc(env, key);
     const row = after.value && after.value.candidates && after.value.candidates[code];
-    if (!row || row.state !== 'verified' || row.tmdb !== String(tmdb) || row.filmPath !== film.filmPath) return refusedClaim(code, 'claim_changed');
-    return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), rating: rating.outcomes, filmId: film.filmId, phase: 'identity'};
+    if (!row || row.state !== 'verified' || row.tmdb !== String(tmdb) || row.filmPath !== film.filmPath) return sameClaim(row, tmdb, film.filmPath) ? {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || (atD1 ? undefined : film.filmId), phase: 'identity'} : refusedClaim(code, 'claim_changed');
+    return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), rating: rating.outcomes, filmId: admitted.filmId || recover.filmId || (atD1 ? undefined : film.filmId), phase: 'identity'};
   }
 
   // AIR-673 / ADR 0217 decision 9 (delivery step 4), DORMANT: the rated archive candidate of a lid-only Film. The page proved (H1, `lidOnlyPageProof`, whose rules ship EMPTY: no page can pass until step 8) that the film has no TMDB
@@ -935,13 +1155,23 @@ const LetterboxdRatedCandidates = (() => {
     const originalClaim = lidOnlyRow ? {original: item} : undefined;
     // PR #1018 review: EVERY row that can reach a terminal decision at `d1` reconciles the key first (a pending row too), so each terminal write below carries the history assertion of the history it observed.
     if (atD1 && (recovering || item.state === 'pending')) {
+      // AIR-828/S5c: a recovering row with a claim-time envelope first tries the exact-check completion
+      // predicate (no fetch); kept legacy evidence is honored first, so the predicate is skipped entirely
+      // while `pendingEvidence` is present. A miss falls through to the unchanged legacy reconcile below.
+      if (recovering && !lidOnlyRow && item.intendedTmdb && !item.pendingEvidence && item.unifiedProof) {
+        const unifiedDone = await unifiedCompleteForRow(env, {sha, code, item}).catch(() => null);
+        if (unifiedDone) {
+          const committed = await commitVerified(env, sha, code, item, item.intendedTmdb, {title: item.name, years: Number.isInteger(item.year) ? [item.year] : [], path: item.filmPath}, doc.generatedAt, atD1, {settled: true, filmId: unifiedDone.id, unifiedProof: unifiedDone.envelope});
+          return withWrites(committed, committed.verified === true || committed.state === 'needs_review', committed.verified ? 'admission' : committed.state === 'needs_review' ? 'review' : 'none');
+        }
+      }
       // AIR-673: a recovering lid-only row reconciles the SAME common key through the `lid_only` kind (its intent carries no movie).
       const settled = await (lidOnlyRow
         ? LetterboxdAdmissionD1.admitVerifiedLidOnly(env, {lid: code, route: 'letterboxd_rated_archive', settleOnly: true, intent: {proofDigest: item.proofDigest}, now: () => new Date().toISOString()})
         : LetterboxdAdmissionD1.admitVerifiedFilm(env, {kind: 'lid', lid: code, intent: recovering ? {tmdb: item.intendedTmdb} : null, evidenceDue: recovering && item.evidenceDue === true, settleOnly: true, pendingEvidence: recovering ? item.pendingEvidence || null : null, now: () => new Date().toISOString()}))
         .catch(error => ({outcome: 'deferred', reason: error && error.code || 'admission_unavailable'}));
       if (recovering && settled.outcome === 'present' && settled.fromIntent) {
-        const committed = await commitVerified(env, sha, code, item, item.intendedTmdb, {title: item.name, years: Number.isInteger(item.year) ? [item.year] : [], path: item.filmPath}, doc.generatedAt, atD1, {settled: true});
+        const committed = await commitVerified(env, sha, code, item, item.intendedTmdb, {title: item.name, years: Number.isInteger(item.year) ? [item.year] : [], path: item.filmPath}, doc.generatedAt, atD1, {settled: true, filmId: settled.id || undefined});
         return withWrites(committed, committed.verified === true || committed.state === 'needs_review', committed.verified ? 'admission' : committed.state === 'needs_review' ? 'review' : 'none');
       }
       // AIR-673: an applied lid-only attempt of this row finishes it WITHOUT a fetch: the Film is admitted already; only the lid-keyed facts and the verified row remain (both idempotent).
@@ -1020,7 +1250,8 @@ const LetterboxdRatedCandidates = (() => {
     }
     // The common root of THIS check: the page's own landing, the movie id it named and the TMDB document that agreed (all in hand here). `null` when an input cannot make one.
     const common = typeof LetterboxdAttachRoot === 'undefined' || !detail.detail ? null : await LetterboxdAttachRoot.attachRoot({lid: code, slug: String(evidence.path || '').replace(/^\/film\/|\/$/g, ''), path: evidence.path, tmdb: String(decision.tmdbId), title: evidence.title || item.name, year: (evidence.years && evidence.years[0]) || item.year, finalUrl: String(page.landing?.href ?? page.landing), detail: detail.detail});
-    const committed = await commitVerified(env, sha, code, item, decision.tmdbId, evidence, doc.generatedAt, atD1, {guard: recoverGuard, intended: recovering ? String(item.intendedTmdb) : null, intendedPath: recovering ? item.filmPath : null, commonRoot: common ? common.root : null});
+    const checkedAt = new Date().toISOString();
+    const committed = await commitVerified(env, sha, code, item, decision.tmdbId, evidence, doc.generatedAt, atD1, {guard: recoverGuard, intended: recovering ? String(item.intendedTmdb) : null, intendedPath: recovering ? item.filmPath : null, keptLegacy: recovering && !!item.pendingEvidence, commonRoot: common ? common.root : null, fetched: {html: page.html, landing: page.landing, followCode: code}, detailAnswer: {detail: detail.detail}, observedAt: checkedAt});
     return withWrites(committed, committed.verified === true || committed.state === 'needs_review' || clearedStop, committed.verified ? 'admission' : committed.state === 'needs_review' ? 'review' : 'none');
   }
 
