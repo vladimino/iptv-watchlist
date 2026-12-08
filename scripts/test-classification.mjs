@@ -1456,6 +1456,9 @@ export const FILES={
  "film-availability.mjs": {
   "suite": "core"
  },
+ "film-detail-route.mjs": {
+  "suite": "core"
+ },
  "film-search-backfill.mjs": {
   "suite": "core"
  },
