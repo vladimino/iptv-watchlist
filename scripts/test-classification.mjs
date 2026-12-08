@@ -659,6 +659,12 @@ export const FILES={
  "personal-reassignment.mjs": {
   "suite": "core"
  },
+ "personal-diary.mjs": {
+  "suite": "core"
+ },
+ "personal-guards.mjs": {
+  "suite": "core"
+ },
  "personal-claim-planner.mjs": {
   "suite": "core"
  },
@@ -1424,6 +1430,9 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-unified.mjs": {
+  "suite": "core"
+ },
+ "watchlist-admission-unified.mjs": {
   "suite": "core"
  },
  "film-availability.mjs": {
