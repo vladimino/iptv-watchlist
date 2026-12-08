@@ -44,8 +44,12 @@ export function effectStatements({signal,guard,at,cohort}){
  const G=guard.sql,P=()=>[...guard.params],id=signal.subject;
  const out=[[`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) SELECT ?,'person','*','active','check_membership',?,?,? WHERE ${G}`,[id,cohort,at,at,...P()]]];
  for(const source of WORK_SOURCES)out.push([`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) SELECT ?,'name',?,'due','new_person',?,?,? WHERE ${G}`,[id,source,cohort,at,at,...P()]]);
+ // AIR-757 (ADR 0236 section 8): the portrait part is its own work rows on the same admission, one per source, independent of the name rows.
+ for(const source of WORK_SOURCES)out.push([`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) SELECT ?,'portrait',?,'due','new_person',?,?,? WHERE ${G}`,[id,source,cohort,at,at,...P()]]);
  if(signal.kind==='person_changed'){
   out.push([`UPDATE person_enrichment_state SET plan_epoch=plan_epoch+1,status='active',reason='check_membership',updated_at=? WHERE person_id=? AND part='person' AND ${G}`,[at,id,...P()]]);
+  // a Person admitted before the portrait part existed gains its rows here, guarded by the same statement guard, before the reopen below
+  for(const source of WORK_SOURCES)out.push([`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) SELECT ?,'portrait',?,'due','causal_rearm',?,?,? WHERE ${G}`,[id,source,cohort,at,at,...P()]]);
   // EVERY work row is reopened and its refresh epoch moves, including a row that is already due (an in-flight plan must fail its outcome) and a not_applicable row (a new key may now apply)
   out.push([`UPDATE person_enrichment_state SET cohort='new',refresh_epoch=refresh_epoch+1,status='due',reason='causal_rearm',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE person_id=? AND part<>'person' AND status IN ('due','complete','complete_with_gaps','deferred_repair','needs_attention','not_applicable') AND ${G}`,[at,at,id,...P()]]);
  }
@@ -180,5 +184,17 @@ export async function metrics(env){
  const backlog=rows.filter(row=>row.status==='due'||row.status==='deferred_repair').reduce((sum,row)=>sum+Number(row.n),0);
  const complete=rows.filter(row=>row.status==='complete'||row.status==='complete_with_gaps').reduce((sum,row)=>sum+Number(row.n),0);
  const total=rows.reduce((sum,row)=>sum+Number(row.n),0);
- return {rows:rows.map(row=>({cohort:row.cohort,part:row.part,source:row.source,status:row.status,count:Number(row.n),retries:Number(row.retries||0)})),backlog,complete,total,coverage:total?complete/total:0};
+ // AIR-757 (ADR 0236 section 8): portrait coverage at TWO labelled levels, never conflated. `portrait` is the EFFECTIVE coverage the ADR asks
+ // for: one class per Person that has any portrait source row - present if any row is present, else unusable if any row is unusable, else absent
+ // (classified through the rows' membership copy, no second store; Persons with no portrait row at all are not counted in any class). `sources` is
+ // the raw source-row count by status, kept separately because one Person legitimately holds several rows. `failing` counts backed-off portrait
+ // work rows. A schema without the portrait table (before the staged schema is applied) reads as all-zero, the proven inert state.
+ let portrait = {present: 0, absent: 0, unusable: 0, failing: 0};
+ let sources = {present: 0, absent: 0, unusable: 0};
+ try {
+  for (const row of await many(db(env), 'SELECT status,COUNT(*) n FROM person_portrait_source GROUP BY status', [])) sources[row.status] = Number(row.n);
+  for (const row of await many(db(env), `SELECT cls,COUNT(*) n FROM (SELECT person_id,CASE WHEN EXISTS (SELECT 1 FROM person_portrait_source p WHERE p.person_id=q.person_id AND p.status='present') THEN 'present' WHEN EXISTS (SELECT 1 FROM person_portrait_source p WHERE p.person_id=q.person_id AND p.status='unusable') THEN 'unusable' ELSE 'absent' END AS cls FROM (SELECT DISTINCT person_id FROM person_portrait_source) q) GROUP BY cls`, [])) portrait[row.cls] = Number(row.n);
+ } catch (error) { if (!absent(error)) throw error; }
+ portrait.failing = rows.filter(row => row.part === 'portrait' && (row.status === 'due' || row.status === 'deferred_repair') && Number(row.retries) > 0).reduce((sum, row) => sum + Number(row.n), 0);
+ return {rows: rows.map(row => ({cohort: row.cohort, part: row.part, source: row.source, status: row.status, count: Number(row.n), retries: Number(row.retries || 0)})), backlog, complete, total, coverage: total ? complete / total : 0, portrait, portraitSources: sources};
 }
