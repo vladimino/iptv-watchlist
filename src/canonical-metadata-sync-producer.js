@@ -170,7 +170,7 @@ export function factsKindOperation(operation,{replan,now=()=>new Date().toISOStr
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,now)});
+   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,now),measureScope:{origin:receipt.origin,operation}});
   },
   revalidate:async(env,receipt)=>{
    const found=await planned(receipt);
@@ -349,9 +349,9 @@ async function applyFacts(operation,env,{origin,event,input,replan,now,policy=RE
  const plan=planFilmFacts(snapshot,{...input,requestId});
  if(plan.noop)return {state:'noop',receipt:false,requestId};
  const spec=factsKindOperation(operation,{replan:replan||(async()=>input),now:clock});
- const outcome=await receiptedWrite(env,{requestId,operation,origin,target,expectedRevision:snapshot.revision,digest,now:clock,policy},{
+ const outcome=await receiptedWrite(env,{requestId,operation,origin,target,expectedRevision:snapshot.revision,digest,now:clock,policy,settle:true},{
   atomic:true,readback:spec.readback,revalidate:spec.revalidate,
-  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,clock)}),
+  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,clock),measureScope:{origin,operation}}),
  });
  return {...outcome,requestId};
 }

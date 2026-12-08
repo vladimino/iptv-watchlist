@@ -10,6 +10,7 @@
 //   superseded  an in-flight chain (pending, active, released) the hourly reconcile superseded               id ...-e<e>-superseded
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
 import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
+import {lineageProvenanceSql} from './canonical-receipt-measure.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -90,13 +91,19 @@ const SELECT_PART="SELECT ?,c.programme_run_id,c.input_generation,?,c.owner_epoc
 // A `passed` row also REQUIRES the passed run of that (P, g) (pass state `passed`, its applied claim equal to its source generation, a completion time): without
 // it the insert selects no row and the batch's `changes()=1` fails it. The LEFT JOIN with NULL counters is for stops, never a proof of a pass.
 const PASSED_RUN="r.pass_state='passed' AND r.applied_generation=r.source_generation AND r.completed_at IS NOT NULL";
-export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null,pubMode=null}){
+export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null,pubMode=null,provenanceLineage=null}){
  if(!id||!PRODUCER_EVENT_OUTCOMES.includes(outcome)||!isTime(at))throw outcomeError('film_person_invalid');
  const where=' WHERE c.programme_run_id=? AND c.owner_epoch=? AND c.owner_state=?'+(revision===null?'':' AND c.revision=?')+(outcome==='passed'?' AND '+PASSED_RUN:'')+(extra?' AND '+extra.sql:'');
- const columns=COLUMNS+(pubMode===2?',pub_mode':'');
- const select=pubMode===2?SELECT_PART.replace(' FROM canonical_producer_chain',' ,2 FROM canonical_producer_chain'):SELECT_PART;
+ // ADR 0244 decision 20 (AIR-727 review P1.1): with `provenanceLineage` the INSERT also stores the lineage's cumulative measured freeze, computed by
+ // SQL inside THIS batch over the receipts committed before it (never by caller timestamp) — see lineageProvenanceSql. Without it the statement is
+ // byte-for-byte the pre-D3 insert, and the row's payload stays NULL (unknown coverage, never a guess).
+ const provenance=provenanceLineage?lineageProvenanceSql(provenanceLineage):null;
+ const columns=COLUMNS+(provenance?',provenance_json':'')+(pubMode===2?',pub_mode':'');
+ let select=SELECT_PART;
+ if(provenance)select=select.replace(',?,? FROM canonical_producer_chain',',?,?, '+provenance.expr+' FROM canonical_producer_chain');
+ if(pubMode===2)select=select.replace(' FROM canonical_producer_chain',' ,2 FROM canonical_producer_chain');
  return ['INSERT INTO canonical_producer_outcome ('+columns+') '+select+where,
-  [id,outcome,outcome,at,outcome,outcome,outcome,recovery,priorState,at,at,programmeRunId,epoch,state,...(revision===null?[]:[revision]),...(extra?extra.params:[])]];
+  [id,outcome,outcome,at,outcome,outcome,outcome,recovery,priorState,at,at,...(provenance?provenance.binds:[]),programmeRunId,epoch,state,...(revision===null?[]:[revision]),...(extra?extra.params:[])]];
 }
 
 // ---- the schema probe ---------------------------------------------------------------------------------------------------------
@@ -108,6 +115,9 @@ export const OUTCOME_TRIGGERS=Object.freeze(['canonical_producer_outcome_insert_
  'canonical_producer_outcome_no_delete','canonical_producer_outcome_immutable','canonical_producer_outcome_delivery']);
 export const OUTCOME_COLUMNS=Object.freeze([...'id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,pass_no,unit_count,n_applied,n_noop,n_kept,n_failed,open_at_completion,run_created_at,stopped_by,recovery_class,recovery,prior_state,handoff_count,takeover_count,relaunch_count,reopen_count,rebase_count,recovery_attempts,state,attempts,next_attempt_at,delivered_at,created_at'.split(',')]);
 const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,"
+ +" (SELECT COUNT(*) FROM pragma_table_info('canonical_producer_outcome') WHERE name='provenance_json') AS payload,"
+ +" (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='canonical_producer_outcome_lineage' AND tbl_name='canonical_producer_outcome') AS lineage_index,"
+ +" (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='canonical_producer_outcome_provenance_immutable') AS provenance_triggers,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%') AS objects,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='canonical_producer_outcome') AS table_sql,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='canonical_producer_outcome_pending' AND tbl_name='canonical_producer_outcome') AS indexes,"
@@ -120,7 +130,23 @@ export function outcomeSchemaVerdict(row){
  if(version<OUTCOME_SCHEMA_VERSION)return objects===0?'absent':'invalid';
  const sql=typeof row.table_sql==='string'?row.table_sql:'';
  const whole=/\)\s*STRICT\s*$/i.test(sql)&&OUTCOME_COLUMNS.every(column=>new RegExp('(^|[\\s,(])'+column+'\\s+(TEXT|INTEGER)\\b').test(sql));
- return whole&&Number(row.indexes)===1&&Number(row.triggers)===OUTCOME_TRIGGERS.length&&objects===1+1+OUTCOME_TRIGGERS.length?'active':'invalid';
+ // ADR 0244 decision 20 (AIR-727 review P1.1): the staged payload variant adds exactly three objects — the nullable
+ // `provenance_json` column, its lineage index and its immutability trigger (objects 8 → 11, triggers 6 → 7). A partial
+ // payload shape (column without its index/trigger, or objects from nowhere else) is `invalid`, never silently `active`.
+ const payload=Number(row.payload)===1,lineageIndex=Number(row.lineage_index)===1,provenanceTrigger=Number(row.provenance_triggers)===1;
+ const legacyShape=!payload&&objects===1+1+OUTCOME_TRIGGERS.length&&Number(row.triggers)===OUTCOME_TRIGGERS.length&&!lineageIndex&&!provenanceTrigger;
+ const payloadShape=payload&&lineageIndex&&provenanceTrigger&&objects===1+2+OUTCOME_TRIGGERS.length+1&&Number(row.triggers)===OUTCOME_TRIGGERS.length;
+ return whole&&Number(row.indexes)===1&&(legacyShape||payloadShape)?'active':'invalid';
+}
+// Whether a PROVEN active outcome schema also carries the staged measured-freeze payload (AIR-727). Only meaningful
+// alongside an `active` verdict from the same probe row; on any other row it is false, never a guess.
+export function outcomePayloadPresent(row){return Number(row?.payload)===1;}
+export async function readOutcomeSchemaDetail(env){
+ let row;
+ try{row=await env.DB.prepare(PROBE_SQL).first();}catch{throw outcomeError('producer_outcome_schema_unreadable');}
+ const verdict=outcomeSchemaVerdict(row);
+ if(verdict==='invalid')throw outcomeError('producer_outcome_schema_invalid');
+ return {verdict,payload:verdict==='active'&&outcomePayloadPresent(row)};
 }
 export async function readOutcomeSchema(env){
  let row;

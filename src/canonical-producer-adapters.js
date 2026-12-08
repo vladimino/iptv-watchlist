@@ -109,7 +109,7 @@ export function filmFactsOperation({replan,now=()=>new Date().toISOString()}={})
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target}});
+   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target},measureScope:{origin:receipt.origin,operation:FILM_FACTS_OPERATION,leaseId:found.input.leaseId??null}});
   },
   // Called only when the revision moved since planning: proceed when the facts would still change something, superseded when they would not (or the Film was redirected); no re-plan: repair.
   revalidate:async(env,receipt)=>{
@@ -152,11 +152,11 @@ export async function applyFilmFacts(env,{origin,event,input,replan,now,policy=R
  const plan=await prePlanFilmFacts(env,{input,requestId});
  if(plan.noop)return {state:'noop',receipt:false,requestId,skipped:plan.skipped,...(plan.counts?{provenance:plan.counts}:{})}; // the pre-plan's per-field outcome counts (ADR 0214 decision 13): a refusal-only plan commits nothing and keeps no receipt, but its refusals are measured
  const spec=filmFactsOperation({replan:replan||(async()=>input),now:clock});
- const outcome=await receiptedWrite(env,{requestId,operation:FILM_FACTS_OPERATION,origin,target,expectedRevision:plan.expectedRevision,digest,now:clock,policy},{
+ const outcome=await receiptedWrite(env,{requestId,operation:FILM_FACTS_OPERATION,origin,target,expectedRevision:plan.expectedRevision,digest,now:clock,policy,settle:true},{
   atomic:true,
   readback:spec.readback,
   revalidate:spec.revalidate,
-  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}}),
+  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin,operation:FILM_FACTS_OPERATION,leaseId:input.leaseId??null}}),
  });
  return {...outcome,requestId};
 }
@@ -168,5 +168,5 @@ export async function reconcileOwnOrigin(env,{origin,operations,limit=INLINE_REC
  const route=await writerRoute(env);
  if(route.writer!=='canonical')return {skipped:true,reason:'film_person_route_not_open',origin,considered:0};
  const cap=Math.min(Math.max(Number(limit)||1,1),INLINE_RECONCILE_LIMIT,RECONCILE_LIMIT_MAX);
- return reconcileReceipts(env,{operations,origin,limit:cap,policy,...(now?{now}:{})});
+ return reconcileReceipts(env,{operations,origin,limit:cap,policy,settle:true,...(now?{now}:{})});
 }
