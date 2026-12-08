@@ -686,6 +686,9 @@ export const FILES={
  "personal-aggregate.mjs": {
   "suite": "core"
  },
+ "personal-consumers.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },
@@ -2025,6 +2028,9 @@ export const FILES={
   "suite": "core"
  },
  "person-name-review.mjs": {
+  "suite": "core"
+ },
+ "personal-consumers-client.mjs": {
   "suite": "core"
  },
  "personal-filters.mjs": {
