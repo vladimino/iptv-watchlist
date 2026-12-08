@@ -524,6 +524,9 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
+ "person-portrait.mjs": {
+  "suite": "core"
+ },
  "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },

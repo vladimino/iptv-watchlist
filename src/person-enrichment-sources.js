@@ -1,4 +1,5 @@
-// AIR-756 (ADR 0236 section 5). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
+// AIR-756 (ADR 0236 section 5) / AIR-757 (section 8). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
+// The portrait part (AIR-757) reuses the same identity proof: TMDB `profile_path` from the proven tmdb_person entity, then Wikidata P18 resolved through Wikimedia Commons with machine-readable license/attribution captured from the Commons API.
 // Inert while the `person` scope row is off: the drain's Person lane is its only caller. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
 import {clean,causeDigest} from './person-enrichment-plan.js';
 
@@ -84,4 +85,134 @@ export async function lookup({source,key,fetchImpl,coordinator=null,token='',tim
  if(parsed.status==='unverified'||!parsed.proof)return parsed;
  // the response-bound proof carries the digest of what was read, so a writer can prove the exact input
  return {...parsed,proof:{...parsed.proof,responseDigest:await causeDigest(body)}};
+}
+
+// ---- AIR-757 (ADR 0236 section 8): the portrait lookup, TMDB profile_path first, then Wikidata P18 through Commons ----
+// The same discipline as the name lookup: a response counts only when it proves the entity that was asked for (TMDB body.id equals the key; the Wikidata entity is keyed by the requested Q id and carries the
+// P18 claim). Terms verified against the providers' current official documentation at implementation: TMDB images are used under the TMDB API Terms of Use with TMDB attribution (the same terms as the Film
+// poster; the reference is built exactly like a Film poster URL and no image is copied), and Commons license/attribution are read from the machine-readable `imageinfo` `extmetadata` of the Commons API
+// (`LicenseShortName` is the reliable field; the aggregated `License` field is a MediaViewer guess and is not used).
+export const PORTRAIT_BASE='https://image.tmdb.org/t/p/w500';
+export const COMMONS_API='https://commons.wikimedia.org/w/api.php';
+export const TMDB_PORTRAIT_LICENSE='TMDB API Terms of Use';
+export const TMDB_PORTRAIT_LICENSE_URL='https://www.themoviedb.org/api-terms-of-use';
+export const TMDB_PORTRAIT_ATTRIBUTION='TMDB';
+const PROFILE_PATH=/^\/[A-Za-z0-9._-]+$/;
+const blankPortrait=reason=>({status:'unverified',reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:null});
+
+// Parse -> {status:'present'|'absent'|'unverified', reference, sourceFile, license, licenseUrl, attribution, proof}. A present answer needs a well-formed profile_path on the proven entity; an explicit
+// null profile_path is the source's "no image" (absent); a missing key or a malformed value is `unverified`, never an absence (the selectPoster discipline of the Film side).
+export function parseTmdbPortrait(body,expectedId){
+ const none=reason=>blankPortrait(reason);
+ if(!body||typeof body!=='object'||Array.isArray(body))return none('not_object');
+ if(!TMDB_ID.test(String(expectedId)))return none('bad_key');
+ if(String(body.id)!==String(expectedId))return none('id_mismatch');
+ const proof={source:'tmdb',key:String(expectedId),entityId:String(body.id),type:'portrait'};
+ if(!Object.prototype.hasOwnProperty.call(body,'profile_path'))return none('malformed_entity');
+ if(body.profile_path===null)return {status:'absent',reason:'no_profile_path',reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof};
+ if(typeof body.profile_path!=='string'||!PROFILE_PATH.test(body.profile_path))return none('malformed_profile_path');
+ return {status:'present',reason:null,reference:PORTRAIT_BASE+body.profile_path,sourceFile:body.profile_path,license:TMDB_PORTRAIT_LICENSE,licenseUrl:TMDB_PORTRAIT_LICENSE_URL,attribution:TMDB_PORTRAIT_ATTRIBUTION,proof};
+}
+
+// Parse -> {status:'candidate'|'absent'|'unverified', fileName, proof}. The first P18 claim is the candidate (Wikidata orders preferred statements first); a malformed first claim is `unverified`, never
+// skipped for a later one. No P18 claim on a proven entity is `absent`; a `missing` entity is `absent` with no entity proof, exactly as the name parser.
+export function parseWikidataP18(body,qid){
+ const none=reason=>({status:'unverified',reason,fileName:null,proof:null});
+ if(!QID.test(String(qid)))return none('bad_key');
+ const entity=body?.entities?.[qid];
+ if(!entity||typeof entity!=='object')return none('entity_missing');
+ if(entity.id!==undefined&&entity.id!==qid)return none('id_mismatch');
+ if(entity.missing!==undefined)return {status:'absent',reason:'entity_missing',fileName:null,proof:null};
+ if(!entity.claims||typeof entity.claims!=='object'||Array.isArray(entity.claims))return none('malformed_entity');
+ const proof={source:'wikidata',key:qid,entityId:qid,type:'portrait'};
+ const claims=entity.claims.P18;
+ if(claims===undefined)return {status:'absent',reason:'no_p18',fileName:null,proof};
+ if(!Array.isArray(claims))return none('malformed_claims');
+ if(!claims.length)return {status:'absent',reason:'no_p18',fileName:null,proof};
+ const value=claims[0]?.mainsnak?.datavalue?.value;
+ if(typeof value!=='string'||!value.trim()||value.length>300)return none('malformed_claims');
+ return {status:'candidate',reason:null,fileName:value.trim(),proof};
+}
+
+// The machine-readable Commons license verdict from the extmetadata `LicenseShortName` (Extension:CommonsMetadata): CC0 and public domain need no attribution; CC BY and CC BY-SA (any version) are
+// acceptable only with attribution captured; every other or unknown license (GFDL included) is unsupported here and the candidate is stored `unusable`, never displayed.
+export function commonsLicense(shortName){
+ const name=clean(typeof shortName==='string'?shortName:'');
+ if(/^CC0\b/i.test(name))return {acceptable:true,requiresAttribution:false,shortName:name||null};
+ if(/^public domain\b/i.test(name))return {acceptable:true,requiresAttribution:false,shortName:name||null};
+ if(/^CC BY-SA\b/i.test(name))return {acceptable:true,requiresAttribution:true,shortName:name};
+ if(/^CC BY\b/i.test(name))return {acceptable:true,requiresAttribution:true,shortName:name};
+ return {acceptable:false,requiresAttribution:false,shortName:name||null};
+}
+const plainText=value=>{const text=clean(String(value??'').replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#039;|&apos;/g,"'"));return text&&text.length<=500?text:null;};
+
+// Parse -> {status:'present'|'absent'|'unusable'|'unverified', reference, sourceFile, license, licenseUrl, attribution, reason}. `fileName` is the P18 value the caller asked for; the Commons page must be
+// that file (a redirect is followed by the API `redirects=1`, so the answered page title may differ, and the resolved title is carried in the proof by the caller). A `missing` page is the verified
+// absence of that file. An acceptable license without the attribution it requires is `unusable`, exactly like an unsupported license.
+export function parseCommonsImage(body,fileName){
+ const none=reason=>blankPortrait(reason);
+ const pages=body?.query?.pages;
+ if(!pages||typeof pages!=='object'||Array.isArray(pages))return none('malformed_response');
+ const list=Object.values(pages).filter(page=>page&&typeof page==='object');
+ if(list.length!==1)return none('malformed_response');
+ const page=list[0];
+ if(page.missing!==undefined)return {status:'absent',reason:'file_missing',reference:null,sourceFile:fileName??null,license:null,licenseUrl:null,attribution:null,proof:null};
+ const info=Array.isArray(page.imageinfo)?page.imageinfo[0]:null;
+ if(!info||typeof info!=='object'||typeof info.url!=='string'||!/^https:\/\//.test(info.url)||info.url.length>500)return none('malformed_response');
+ if(typeof info.mime==='string'&&!info.mime.startsWith('image/'))return none('not_an_image');
+ const meta=info.extmetadata&&typeof info.extmetadata==='object'?info.extmetadata:null;
+ const verdict=commonsLicense(meta?.LicenseShortName?.value);
+ const attribution=plainText(meta?.Attribution?.value)||plainText(meta?.Artist?.value);
+ const licenseUrl=typeof meta?.LicenseUrl?.value==='string'&&meta.LicenseUrl.value.length<=300?meta.LicenseUrl.value:null;
+ if(!verdict.acceptable)return {status:'unusable',reason:'license_unsupported',reference:null,sourceFile:fileName??null,license:verdict.shortName,licenseUrl,attribution,proof:null};
+ if(verdict.requiresAttribution&&!attribution)return {status:'unusable',reason:'license_attribution_missing',reference:null,sourceFile:fileName??null,license:verdict.shortName,licenseUrl,attribution:null,proof:null};
+ return {status:'present',reason:null,reference:info.url,sourceFile:fileName??null,license:verdict.shortName,licenseUrl,attribution,proof:null};
+}
+
+// One portrait request round with the same timeout/coordinator discipline as `lookup` (explicit `wikidata` scope for both Wikimedia hosts, the same scope the EntityData host already uses).
+async function portraitRequest({url,headers,fetchImpl,coordinator,scope,timeoutMs}){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),timeoutMs);
+ let response;
+ try{
+  response=await (coordinator?coordinator.fetch(fetchImpl,url,{headers,signal:controller.signal},{scope}):fetchImpl(url,{headers,signal:controller.signal}));
+ }catch(error){
+  if(error?.code==='upstream_cooldown')return {status:'cooldown',reason:'upstream_cooldown',until:error.until??null};
+  return {status:'failed',reason:'transport',detail:String(error?.name||'error')};
+ }finally{clearTimeout(timer);}
+ if(response.status===404)return {status:'absent_http',reason:'not_found'};
+ if(response.status===429||response.status>=500)return {status:'failed',reason:'http_'+response.status};
+ if(!response.ok)return {status:'failed',reason:'http_'+response.status};
+ try{return {status:'ok',body:await response.json()};}
+ catch{return {status:'failed',reason:'bad_json'};}
+}
+const portraitFailed=sent=>sent.status==='cooldown'?{...blankPortrait(sent.reason),status:'cooldown',reason:sent.reason,until:sent.until??null}:{...blankPortrait(sent.reason),status:'failed',reason:sent.reason};
+
+// The portrait of ONE proven key. TMDB: one round. Wikidata: the entity round (P18) and, only for a candidate, the Commons round; a failure of either round is that round's failure, never an absence,
+// and a cooldown at either round stops the unit as a wait. Every present/absent/unusable answer carries the response-bound proof of the round(s) that produced it.
+export async function lookupPortrait({source,key,fetchImpl,coordinator=null,token='',timeoutMs=TIMEOUT_MS[source]}){
+ if(source==='tmdb'){
+  if(!TMDB_ID.test(String(key)))return blankPortrait('bad_key');
+  const sent=await portraitRequest({url:TMDB_BASE+key,headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})},fetchImpl,coordinator,scope:'tmdb',timeoutMs});
+  if(sent.status!=='ok')return sent.status==='absent_http'?{status:'absent',reason:sent.reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:null}:portraitFailed(sent);
+  const parsed=parseTmdbPortrait(sent.body,key);
+  if(parsed.status==='unverified'||!parsed.proof)return parsed;
+  return {...parsed,proof:{...parsed.proof,responseDigest:await causeDigest(sent.body)}};
+ }
+ if(source==='wikidata'){
+  if(!QID.test(String(key)))return blankPortrait('bad_key');
+  const entity=await portraitRequest({url:WIKIDATA_BASE+key+'.json',headers:{accept:'application/json','user-agent':WIKIDATA_USER_AGENT},fetchImpl,coordinator,scope:'wikidata',timeoutMs:timeoutMs??TIMEOUT_MS.wikidata});
+  if(entity.status!=='ok')return entity.status==='absent_http'?{status:'absent',reason:entity.reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:null}:portraitFailed(entity);
+  const p18=parseWikidataP18(entity.body,key);
+  if(p18.status==='unverified')return blankPortrait(p18.reason);
+  if(p18.status==='absent')return {status:'absent',reason:p18.reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:p18.proof?{...p18.proof,responseDigest:await causeDigest(entity.body)}:null};
+  const proof={...p18.proof,fileName:p18.fileName,responseDigest:await causeDigest(entity.body)};
+  const commonsUrl=COMMONS_API+'?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmimetype&redirects=1&titles='+encodeURIComponent('File:'+p18.fileName);
+  const image=await portraitRequest({url:commonsUrl,headers:{accept:'application/json','user-agent':WIKIDATA_USER_AGENT},fetchImpl,coordinator,scope:'wikidata',timeoutMs:timeoutMs??TIMEOUT_MS.wikidata});
+  if(image.status!=='ok')return image.status==='absent_http'?{status:'absent',reason:image.reason,reference:null,sourceFile:p18.fileName,license:null,licenseUrl:null,attribution:null,proof}:{...portraitFailed(image),proof};
+  const parsed=parseCommonsImage(image.body,p18.fileName);
+  if(parsed.status==='unverified')return {...parsed,proof};
+  return {...parsed,proof:{...proof,commonsResponseDigest:await causeDigest(image.body)}};
+ }
+ return blankPortrait('bad_key');
 }
