@@ -1,11 +1,11 @@
 -- STAGED, UNNUMBERED, NOT IN THE ACTIVE CHAIN (global D1 schema delivery policy from 0068). Additive payload carrier for the
 -- measured EPG outcome freeze of ADR 0244 decision 20 (AIR-727 node D3, review P1.1): one nullable JSON column on the EXISTING
 -- immutable outcome row, computed by SQL inside the outcome's own batch (`lineageProvenanceSql` in
--- src/canonical-receipt-measure.js) — no freeze, observation or accumulator table. It follows a complete version 70 and refuses
+-- src/canonical-receipt-measure.js) — no freeze, observation or accumulator table. It follows a complete version 71 and refuses
 -- anything else before it creates an object: the first statement inserts a schema_contract row with id 0, which the id check
--- rejects, and so aborts the file. The provisional version becomes 71 and never goes down. This file reserves NO number: it enters the
+-- rejects, and so aborts the file. The provisional version becomes 72 and never goes down. This file reserves NO number: it enters the
 -- numbered chain only through the cross-stream schema delivery Controller, after every earlier migration is reconciled and the
--- exact apply is owner-approved; the guard below (predecessor 70, provisional version 71) is then re-pinned to the then-actual predecessor.
+-- exact apply is owner-approved; the guard below (predecessor 71, provisional version 72) is then re-pinned to the then-actual predecessor (AIR-727 preparation, 8 Dec 2026).
 -- INERT: not applied by any deploy. Until it is applied, outcome rows keep NULL payload = unknown coverage (never recomputed
 -- from caller timestamps), and the outcome schema probe proves the legacy shape.
 --
@@ -24,7 +24,7 @@ INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 70)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 71)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_producer_outcome' AND sql NOT LIKE '%provenance_json%')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'canonical_producer_outcome_lineage' OR name = 'canonical_producer_outcome_provenance_immutable')
@@ -43,6 +43,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 71,
-    note = 'Schema v71 (provisional staged): canonical_producer_outcome.provenance_json measured-freeze payload with its lineage index and immutability trigger; inert, no row written. Version 71 follows a complete version 70.'
-WHERE id = 1 AND version = 70;
+SET version = 72,
+    note = 'Schema v72 (provisional staged): canonical_producer_outcome.provenance_json measured-freeze payload with its lineage index and immutability trigger; inert, no row written. Version 72 follows a complete version 71.'
+WHERE id = 1 AND version = 71;
