@@ -1,6 +1,6 @@
 // AIR-811 (ADR 0244 node D5a): the universal Film enrichment lifecycle, OFFLINE and INERT. Synthetic fixtures only, on the real migration chain with the numbered universal migration
-// (migrations/0070_catalog-enrichment-universal.sql, AIR-813 D5c) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
-//  A  the universal objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the predecessor chain ends at v69 without them
+// (migrations/0071_catalog-enrichment-universal.sql, AIR-813 D5c) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
+//  A  the universal objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the predecessor chain ends at v70 without them
 //  B  the capability branches of `readUniversal` (absent, off, on, unavailable)
 //  C  the universal consumer: LID-only Film without a `tmdb` claim, no member row, flag off consumes nothing, paused control and a lost lease apply nothing, the flag cleared before commit applies nothing, the moot rule
 //  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
@@ -33,11 +33,11 @@ const one=(file,text)=>rows(file,text)[0];
 const refused=(file,text,pattern)=>{const r=run(file,text);assert.notEqual(r.status,0,'must be refused: '+text.slice(0,120));if(pattern)assert.match(String(r.stderr),pattern);};
 
 const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const UNIVERSAL_FILE='0070_catalog_enrichment_universal.sql';
+const UNIVERSAL_FILE='0071_catalog_enrichment_universal.sql';
 const NUMBERED=fs.readFileSync('migrations/'+UNIVERSAL_FILE,'utf8');
 // the early-prefix template (v59) cannot take the numbered guard, so it applies the migration's DDL statements only (guard excluded; the version tail no-ops there)
 const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statement+';').join('\n');
-const base=path.join(root,'base.sqlite');           // the predecessor chain to v69, no universal objects (the "before D5c" schema)
+const base=path.join(root,'base.sqlite');           // the predecessor chain to v70, no universal objects (the "before D5c" schema)
 sql(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const full=path.join(root,'full.sqlite');           // the predecessor chain plus the numbered universal migration (the "after D5c" schema)
 fs.copyFileSync(base,full);sql(full,NUMBERED);

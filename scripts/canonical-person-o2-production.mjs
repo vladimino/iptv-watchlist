@@ -25,11 +25,13 @@
 //                (seed_write_uncertain) unless it was an explicit D1 overload rejection: an atomic, idempotent
 //                seed batch (only) retries with bounded backoff. Every statement is idempotent, so a rerun resumes.
 //   --run        resumable passes: fresh consistent snapshot, causal delta against the saved baseline, otherwise the
-//                full recomputed plan; nextBatch units are executed through mergePersons/splitPerson with LIVE
-//                revisions. A writer precondition/revision refusal recomputes the plan; a second refusal of the same
-//                unit, or any other writer refusal, stops. Ends when the full plan is complete, then validates at a
-//                fresh watermark (claims parity, validation SQL, lossless facts vs the baseline facts). No authority
-//                mode changes, no Film pause, no flag/Task change — writers are fenced per command on their own.
+//                full recomputed plan; each plan's ready batches are drained in order (ready units are pairwise
+//                disjoint in Persons; every writer call re-reads live revisions and fences its neighbourhood)
+//                before the next snapshot. A writer precondition/revision refusal recomputes the plan; a second
+//                refusal of the same unit, or any other writer refusal, stops. Ends when the full plan is
+//                complete, then validates at a fresh watermark (claims parity, validation SQL, lossless facts vs
+//                the baseline facts). No authority mode changes, no Film pause, no flag/Task change — writers are
+//                fenced per command on their own.
 //   --validate   strictly read-only: the final-watermark validation of --run as a standalone readback.
 //
 // Rollback is the append-only ledger (person_merge/person_merge_member): a merge is undone by a splitPerson that
@@ -48,7 +50,7 @@ import {readOwnerPersonSnapshot} from '../src/canonical-person-owner.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
 import {mergePersons,splitPerson} from '../src/canonical-person-membership.js';
 import {fenced} from '../src/canonical-mutations.js';
-import {planReconciliation,planDelta,nextBatch,mergeInput,splitInput,validateReconciliation,deriveClaims,claimMapOf,RECONCILIATION_VERSION,RECONCILIATION_VALIDATION_SQL,RECONCILIATION_COUNT_SQL} from '../src/domain/canonical-person-reconciliation.js';
+import {planReconciliation,planDelta,nextBatch,cursorOf,mergeInput,splitInput,validateReconciliation,deriveClaims,claimMapOf,RECONCILIATION_VERSION,RECONCILIATION_VALIDATION_SQL,RECONCILIATION_COUNT_SQL} from '../src/domain/canonical-person-reconciliation.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/canonical-person-o2-production.mjs');
@@ -496,36 +498,51 @@ export async function runPasses(binding,{at,maxPasses=Infinity,baselinePlan=null
   if(!facts)facts=await readFacts(binding);
   const full=await planReconciliation(snap.input,{membership:snap.membership,watermark:snap.watermark,revisions:snap.revisions});
   if(!baseline&&onBaseline)await onBaseline(full,facts);
-  let batch=[],via='full';
+  // Drain EVERY ready batch of one immutable plan before re-snapshotting. Ready units of a plan are pairwise
+  // disjoint in Persons (one split unit per Person; a merge over a splitting Person is blocked_by_split, not
+  // ready; chained steps appear only in the next plan), and each writer call re-reads live revisions and fences
+  // its whole neighbourhood in its own batch — so applying the plan's remaining batches cannot interfere, and
+  // any concurrent change surfaces as a normal writer refusal leading to the recompute below. Measured live
+  // 08.12.2026 at roughly 24 minutes per 20-unit pass under per-batch re-snapshots (40 merges in 48 minutes):
+  // draining cuts snapshot re-reads from per-batch to per-drain.
+  let source=full,via='full';
   if(baseline&&baseline.snapshot!==snap.snapshot){
    const delta=await planDelta(baseline,snap.input,{membership:snap.membership,revisions:snap.revisions});
-   batch=nextBatch(delta);via='delta';
-   if(!batch.length){batch=nextBatch(full);via='full';}
-  }else batch=nextBatch(full);
-  if(!batch.length){
-   return {done:full.complete,complete:full.complete,passes:pass,applied,via,blockers:blockerSummary(full),snapshot:snap.snapshot,facts};
+   if(nextBatch(delta).length){source=delta;via='delta';}
   }
-  for(const unit of batch){
-   const personIds=unit.kind==='merge'?unit.personIds:[unit.personId];
-   const revs=await liveRevisions(binding,personIds);
-   ctx.track('unknown');
-   try{
-    const result=unit.kind==='merge'
-     ?await mergePersons({DB:binding},mergeInput(unit,{revisions:revs,at}))
-     :await splitPerson({DB:binding},splitInput(unit,{revision:revs[unit.personId],at}));
-    ctx.track('committed');
-    applied.push({unitId:unit.unitId,kind:unit.kind,already:result.already===true,via});
-    refusals.delete(unit.unitId);
-   }catch(error){
-    const code=error?.code??error?.reason??'error';
-    if(code==='film_person_precondition'||code==='film_person_revision_conflict'){
-     const seen=(refusals.get(unit.unitId)??0)+1;
-     refusals.set(unit.unitId,seen);
-     if(seen>=2)throw stop('writer_refused_repeatedly',{unitId:unit.unitId,code});
-     break;
+  let cursor=null,appliedThisCycle=0,recompute=false;
+  for(;;){
+   const batch=nextBatch(source,cursor);
+   if(!batch.length)break;
+   for(const unit of batch){
+    const personIds=unit.kind==='merge'?unit.personIds:[unit.personId];
+    const revs=await liveRevisions(binding,personIds);
+    ctx.track('unknown');
+    try{
+     const result=unit.kind==='merge'
+      ?await mergePersons({DB:binding},mergeInput(unit,{revisions:revs,at}))
+      :await splitPerson({DB:binding},splitInput(unit,{revision:revs[unit.personId],at}));
+     ctx.track('committed');
+     applied.push({unitId:unit.unitId,kind:unit.kind,already:result.already===true,via});
+     appliedThisCycle++;
+     refusals.delete(unit.unitId);
+    }catch(error){
+     const code=error?.code??error?.reason??'error';
+     if(code==='film_person_precondition'||code==='film_person_revision_conflict'){
+      const seen=(refusals.get(unit.unitId)??0)+1;
+      refusals.set(unit.unitId,seen);
+      if(seen>=2)throw stop('writer_refused_repeatedly',{unitId:unit.unitId,code});
+      recompute=true;
+      break;
+     }
+     throw stop('writer_refused',{unitId:unit.unitId,kind:unit.kind,code});
     }
-    throw stop('writer_refused',{unitId:unit.unitId,kind:unit.kind,code});
    }
+   if(recompute)break;
+   cursor=cursorOf(source,batch[batch.length-1]);
+  }
+  if(!appliedThisCycle&&!recompute){
+   return {done:full.complete,complete:full.complete,passes:pass,applied,via,blockers:blockerSummary(full),snapshot:snap.snapshot,facts};
   }
   baseline=full;
  }

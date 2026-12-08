@@ -1,13 +1,13 @@
--- Schema v70 (provisional): the universal Film enrichment lifecycle objects (ADR 0244 decisions 4, 8 and 9; the AIR-811 D5a schema carrier, prepared as the D5c apply package by AIR-813).
+-- Schema v71 (provisional): the universal Film enrichment lifecycle objects (ADR 0244 decisions 4, 8 and 9; the AIR-811 D5a schema carrier, prepared as the D5c apply package by AIR-813).
 -- PROVISIONAL NUMBER. This file is prepared in the exact operator package for the schema delivery Controller; it enters the active chain (merge) only after Controller admission coordination and the exact owner L3 GO recorded before merge (docs/runbooks/catalog-enrichment-universal-apply.md; the global D1 schema delivery gate from migration 0068). If the predecessor has moved when the number is admitted, the guard, bump and pins are recomputed and re-reviewed. A deploy does not apply it; applying it installs the objects below with `universal_enabled` OFF and an empty catch-up table, and enables no consumer: setting the flag and running the catch-up is the separate D6 operation (AIR-814).
 -- What it adds, in order: (1) `enrichment_signal` accepts the kind `present` — the table is rebuilt in place under the same name with the same columns, key and index, and the kind CHECK is the UNION of every kind the predecessor carries (the Film kinds of 0047/0049/0050, `person_admitted` and `person_changed` of 0065, plus `present`), so the Person inbox, its emitter triggers and every existing row survive unchanged; (2) `catalog_enrichment_control.universal_enabled` (0 | 1, default 0), whose flip is a control update and so bumps generation and revision under the 0047 trigger; (3) the one-row `catalog_enrichment_catchup` control, created EMPTY (an absent row reads as "no catch-up started"; the row is D6's); (4) `catalog_enrichment_film_present`, AFTER INSERT ON film, writing only the pending `present` inbox row in the Film-insert transaction; and the replacement `catalog_enrichment_scope_disabled` trigger, which holds a Film's rows only while the flag is off (ADR 0244 decision 4). Identifiers only; no LIKE or GLOB pattern. No existing row changes except the copied inbox rows.
--- It follows a complete version 69 and refuses anything else before it changes an object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 70 and never goes down.
+-- It follows a complete version 70 and refuses anything else before it changes an object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 71 and never goes down.
 
 INSERT INTO schema_contract (id, version, note)
 SELECT 0, 0, 'refused'
 WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 69)
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 70)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
   'film', 'person', 'enrichment_signal', 'catalog_enrichment_control', 'catalog_enrichment_scope',
@@ -97,6 +97,6 @@ BEGIN
 END;
 
 UPDATE schema_contract
-SET version = 70,
-    note = 'Schema v70: the universal Film enrichment lifecycle objects (ADR 0244 decisions 4, 8 and 9; AIR-813 D5c). The present kind, universal_enabled off by default, the empty catch-up control and the Film-insert carrier. Follows a complete version 69.'
-WHERE id = 1 AND version = 69;
+SET version = 71,
+    note = 'Schema v71: the universal Film enrichment lifecycle objects (ADR 0244 decisions 4, 8 and 9; AIR-813 D5c). The present kind, universal_enabled off by default, the empty catch-up control and the Film-insert carrier. Follows a complete version 70.'
+WHERE id = 1 AND version = 70;

@@ -557,6 +557,9 @@ export const FILES={
  "event-history-import-schema.mjs": {
   "suite": "core"
  },
+ "event-history-import-manifest-candidate.mjs": {
+  "suite": "core"
+ },
  "event-history-import.mjs": {
   "suite": "core"
  },
@@ -592,6 +595,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v69.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v70.mjs": {
   "suite": "core"
  },
  "event-record-reader.mjs": {
@@ -660,6 +666,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-reassignment.mjs": {
+  "suite": "core"
+ },
+ "personal-consumer-exits.mjs": {
   "suite": "core"
  },
  "personal-baseline.mjs": {

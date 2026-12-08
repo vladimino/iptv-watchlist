@@ -21,7 +21,7 @@ export const PART_SCOPES=Object.freeze(['c3a']);
 export const signalScopes=signal=>PART_SCOPES.includes(signal?.part)?[signal.part]:(SOURCE_SCOPES[signal?.source]||[]);
 // ---- the universal lifecycle (AIR-811, ADR 0244 decisions 4 and 9; node D5a, INERT) ----
 // One flag, `catalog_enrichment_control.universal_enabled`, makes the consumer read the scope-independent `present` signal and replace "some enabled membership of the Film exists" with the control predicate. The column
-// is created by the numbered universal migration (migrations/0070_catalog_enrichment_universal.sql, applied only by D5c); a schema without it is the PROVEN inert state: every function below then behaves exactly as before. The
+// is created by the numbered universal migration (migrations/0071_catalog_enrichment_universal.sql, applied only by D5c); a schema without it is the PROVEN inert state: every function below then behaves exactly as before. The
 // flag is read per pick and repeated INSIDE every effect and acknowledgement of a consumed signal, so clearing it (the rollback order of decision 9) stops consumption at the next statement.
 export const UNIVERSAL_SQL="EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND universal_enabled=1)";
 const MEMBER_SQL='EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=?)';

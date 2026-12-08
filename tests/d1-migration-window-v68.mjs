@@ -221,7 +221,7 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
 // the digests the GO names are printed verbatim in the runbook and cannot drift from the files
 {
  const runbook=fs.readFileSync('docs/runbooks/availability-source-refs-apply.md','utf8');
- // The operator digest is NOT asserted here: extending the shared operator for a later window (v69, AIR-813) changes it, and this runbook keeps the digest of the 0069 apply time (the historical record). The window-own pins (manifest, reference, file) must still name verbatim.
+ // The operator digest is NOT asserted here: extending the shared operator for a later window changes it, and this runbook keeps the digest of the 0069 apply time (the historical record). The window-own pins (manifest, reference, file) must still name verbatim.
  for(const value of [Op.v68ManifestSha256(),Op.v68ReferenceSha256(),Op.V68_MANIFEST[0].sha256,Op.V68_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
  assert.ok(runbook.includes('https://trello.com/c/s1l6mDEw'),'runbook links AIR-850');
 }

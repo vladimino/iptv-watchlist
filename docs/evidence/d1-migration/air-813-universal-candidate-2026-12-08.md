@@ -11,15 +11,20 @@ decisions 4, 8 and 9. Plan: [catalog-enrichment-universal-apply.md](../../runboo
 
 ## Predecessor basis and its limits
 
-The worked candidate reads 69 to 70. Migration 0069 was applied to production D1 `iptv` on
+The worked candidate reads 70 to 71. Migration 0069 was applied to production D1 `iptv` on
 8 Dec 2026 at about 09:40 UTC under its own exact owner L3 GO, with the committed state proven by
 a fresh status readback in the [0069 apply evidence](air-850-0069-apply-2026-12-08.md) (merged
-to `main` as PR #1360; the reconcile commit `e8812651` records the independent acceptance). The
-executor session could not re-read the live schema itself (above), so **admission must re-read
-the live predecessor** (runbook admission step 1): if it has moved past v69, guard, bump,
-reference and pins are recomputed and re-reviewed. The number 0070 is provisional, not reserved:
-no open PR or sibling candidate claimed it at preparation (checked 8 Dec 2026), and the
-Controller confirms or re-pins it at admission.
+to `main` as PR #1360; the reconcile commit `e8812651` records the independent acceptance). This
+candidate was first prepared as 0070 behind v69; while it was in review, AIR-794 merged its own
+numbered package as 0070 (Events history import, window `--window v69`), so on merge-refresh this
+package was renumbered behind it to 0071 (window `--window v70`, guard predecessor v70 in the
+repository chain) — the queue position itself remains the Controller's to confirm at admission.
+Migration 0070 was itself applied to production on 8 Dec 2026 at about 12:39 UTC (evidence merged
+as PR #1374), so the live predecessor at delivery is v70 by that readback.
+The executor session could not re-read the live schema itself (above), so **admission must re-read
+the live predecessor** (runbook admission step 1): if it has moved past v70 in the chain, guard,
+bump, reference and pins are recomputed and re-reviewed. The number 0071 is provisional, not
+reserved: the Controller confirms or re-pins it at admission.
 
 ## What was prepared
 
@@ -27,16 +32,16 @@ The staged AIR-811 carrier predated 0065: its rebuilt inbox CHECK listed only th
 `present`, so applying it over the actual predecessor would have dropped `person_admitted` and
 `person_changed` from the CHECK — every later Person emitter insert would fail, and any live
 Person inbox row would have refused the copy. The D5c derivation therefore unions the kinds. The
-staged file has moved into `migrations/0070_catalog_enrichment_universal.sql` (8,063 bytes;
-SHA-256 `0d815b38d2add7292ef9df885974212f7e3d6a3350b655be697a3fbd4e610d57`; Git blob
-`d35c58dbb683b11d01fb2401aaf5b7e13ac52820`): predecessor guard for v69, the carrier's 13 DDL
+staged file has moved into `migrations/0071_catalog_enrichment_universal.sql` (8,063 bytes;
+SHA-256 `44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1`; Git blob
+`6943ddea8d45f34855cfdfffd8fa2484ac7e36b4`): predecessor guard for v70, the carrier's 13 DDL
 statements verbatim (kind CHECK unioned as above), the downgrade-trigger re-assertion and the
-bump to 70 — 16 statements, the exact batch the operator sends. The existing window operator
-gains its sixth manifest (`--window v69`, base-version name) with the generated reference
-`scripts/d1-migration-window-v69-reference.json` (SHA-256
-`3f0f89b23a99b3680e4cd0d319b294a58c42fffb4aea98422ef6ee8b46e89b44`); no earlier manifest is
+bump to 71 — 16 statements, the exact batch the operator sends. The existing window operator
+gains its seventh manifest (`--window v70`, base-version name) with the generated reference
+`scripts/d1-migration-window-v70-reference.json` (SHA-256
+`58c83ac42f689db8ac8db021d9131502ff0d610b7a5f00d6ec18d1025b212dc4`); no earlier manifest is
 rewritten. Manifest digest
-`7c73cb16dbfc2a4d71e9b029a4d0ef38827d179ee3fd411e25b8774fa4057e9d`; operator digest at delivery
+`14528d2a6850ddc6dad0556f74c2a043e87ce5ee634d4bbbbd2a2415078eacbf`; operator digest at delivery
 is recorded in the runbook pin table and is asserted verbatim there by the window test.
 
 Preflight follows the owner decision A of 7 Dec 2026 (minimal serving check, no global
@@ -50,7 +55,7 @@ conflict does the apply stop and recheck after natural completion.
 ## Fixtures mapped to the card handoff
 
 - **Real predecessor chain, populated Film+Person:** scratch databases built from the active
-  chain to v69 explicitly (`migrated(69)`), seeded with two Films, one Person, activated rated
+  chain to v70 explicitly (`migrated(70)`), seeded with two Films, one Person, activated rated
   and person scopes, member/state/Person-state rows, an active control row and one inbox row of
   every kind the predecessor admits (Film kinds, both Person kinds; pending, consumed and staged
   states, with attempts/errors/retries set).
@@ -75,14 +80,14 @@ conflict does the apply stop and recheck after natural completion.
   flag is off; `readUniversal` reports `absent` on the populated predecessor and
   `present` (off, then on) after the apply.
 - **Operator window:** pins and reference-regeneration equality, argument validation (quiet and
-  serving proofs required for v69 only), read-only status (no lease id in any output), live-lease
+  serving proofs required for v70 only), read-only status (no lease id in any output), live-lease
   refusal by count, a `started` tick under an expired lease reported but not blocking (every
-  drain effect is lease-fenced), the drifted-alternate acceptance at v69/v70 and nowhere broader,
+  drain effect is lease-fenced), the drifted-alternate acceptance at v70/v71 and nowhere broader,
   atomic/lost/readback failure classifications, intervening inbox write refused before the send,
   unrelated authority writes never stopping the window, and the runbook pin table asserted
   verbatim.
 - **Consumer adaptations:** the staged consumers now read the numbered chain — the universal
-  suite builds its before-image from the predecessor chain (v69) and its early-prefix template
+  suite builds its before-image from the predecessor chain (v70) and its early-prefix template
   from the numbered DDL statements without the guard; workflow/producer templates are the chain
   head; legacy scoped assertions exclude the inert `present` carrier rows of seeded Films;
   positional control inserts became named-column inserts in the head-chain fixtures and the
@@ -100,7 +105,7 @@ observation, not a gate.
 ## Verification (focused, on the merged candidate tree)
 
 - `tests/catalog-enrichment-universal-apply-candidate.mjs` — ok (above).
-- `tests/d1-migration-window-v69.mjs` — ok.
+- `tests/d1-migration-window-v70.mjs` — ok.
 - `tests/catalog-enrichment-universal.mjs` — ok.
 - `tests/d1-migration-window-v68.mjs`, `tests/d1-migration-window-v67.mjs` — ok (unknown-window
   probes moved to `v99`; the v68 runbook keeps its apply-time operator digest and its test now

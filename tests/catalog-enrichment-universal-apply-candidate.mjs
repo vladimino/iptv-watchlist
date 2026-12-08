@@ -1,5 +1,5 @@
 // AIR-813 (ADR 0244 decisions 4, 8 and 9; D5c numbered package, provisional): the ACTUAL numbered
-// migration migrations/0070_catalog_enrichment_universal.sql (predecessor v69; provisional number
+// migration migrations/0071_catalog_enrichment_universal.sql (predecessor v70; provisional number
 // pending schema delivery Controller admission and the exact owner L3 GO; runbook
 // docs/runbooks/catalog-enrichment-universal-apply.md). The staged AIR-811 carrier has moved into
 // this numbered file: its 13 DDL statements are carried verbatim, with ONE predecessor adaptation
@@ -26,19 +26,19 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 
-const NUMBERED = fs.readFileSync('migrations/0070_catalog_enrichment_universal.sql', 'utf8');
+const NUMBERED = fs.readFileSync('migrations/0071_catalog_enrichment_universal.sql', 'utf8');
 // Pinned bytes of the provisional numbered file (8063 bytes at package preparation). A change here
 // invalidates the operator pins together; re-prove and re-pin.
-const NUMBERED_SHA256 = '0d815b38d2add7292ef9df885974212f7e3d6a3350b655be697a3fbd4e610d57';
+const NUMBERED_SHA256 = '44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1';
 assert.equal(crypto.createHash('sha256').update(NUMBERED).digest('hex'), NUMBERED_SHA256, 'numbered bytes are the pinned package bytes');
 assert.equal(fs.existsSync('migrations/staged/catalog-enrichment-universal.sql'), false, 'the staged carrier moved into the numbered migration');
-const PREDECESSOR = 69;
-const CANDIDATE_VERSION = 70;
+const PREDECESSOR = 70;
+const CANDIDATE_VERSION = 71;
 const candidateSql = () => NUMBERED;
 // The DDL is the reviewed AIR-811 carrier verbatim except the predecessor-mandated kind union.
 assert.match(NUMBERED, /kind IN \('admitted', 'anchor_changed', 'source_changed', 'protection_released', 'person_admitted', 'person_changed', 'present'\)/, 'the rebuilt inbox CHECK is the union of the 0065 Person kinds and present');
-assert.match(NUMBERED, /version = 69/, 'candidate predecessor is the actual v69 at package preparation');
-assert.match(NUMBERED, /SET version = 70/, 'candidate bumps exactly to v70');
+assert.match(NUMBERED, /version = 70/, 'candidate predecessor is the actual v70 at package preparation');
+assert.match(NUMBERED, /SET version = 71/, 'candidate bumps exactly to v71');
 
 const runText = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const execText = (file, text) => { const r = runText(file, text); if (r.status !== 0) throw new Error(String(r.stderr)); };
@@ -80,12 +80,12 @@ INSERT INTO enrichment_signal (${SIGNAL_COLUMNS}) VALUES
  ('person_changed','person:actor/mira','','',4,4,'consumed',NULL,'person_merge','${T}',0,NULL,NULL);`);
 
 const base = migrated(PREDECESSOR);
-assert.equal(version(base), PREDECESSOR, 'scratch chain built to the predecessor v69; the staged file is not in the active chain');
+assert.equal(version(base), PREDECESSOR, 'scratch chain built to the predecessor v70; the staged file is not in the active chain');
 
 // ---- A. Wrong predecessor, duplicate and taken shapes refuse atomically ----
-const v68 = migrated(68);
-assert.equal(version(v68), 68);
-refuseCandidate(copyOf(v68), 'wrong predecessor (v68)');
+const v69 = migrated(69);
+assert.equal(version(v69), 69);
+refuseCandidate(copyOf(v69), 'wrong predecessor (v69)');
 const noContract = copyOf(base); execText(noContract, 'DELETE FROM schema_contract;');
 refuseCandidate(noContract, 'missing contract row');
 const columnTaken = copyOf(base); execText(columnTaken, 'ALTER TABLE catalog_enrichment_control ADD COLUMN universal_enabled INTEGER NOT NULL DEFAULT 0;');

@@ -3,7 +3,7 @@
 **Status:** provisional exact operator package prepared ([AIR-813](https://trello.com/c/ZxwBAs6T));
 **not yet admitted, merged or applied.** No exact owner L3 GO for this apply is recorded yet; admission
 and that GO come before the numbered merge (below). The numbered file
-`migrations/0070_catalog_enrichment_universal.sql` (provisional number for predecessor v69;
+`migrations/0071_catalog_enrichment_universal.sql` (provisional number for predecessor v70;
 [AIR-811](https://trello.com/c/YO3xROQK) D5a carrier;
 [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md)
 decisions 4, 8 and 9) carries the reviewed D5a DDL statements; the staged copy has moved into it
@@ -13,14 +13,17 @@ delivery nothing in it applies, sets `universal_enabled`, creates the catch-up r
 or a Task, or forces a producer run. The executor applies once after verified delivery, with a
 fresh preflight. D6 (setting the flag and running the bounded catch-up, AIR-814) is a separate
 operation after this apply and is not part of this card. The schema contract is
-[d1-schema.md](../reference/data/d1-schema.md#universal-film-enrichment-objects-air-811-carrier-numbered-migration-0070-provisional-not-applied).
+[d1-schema.md](../reference/data/d1-schema.md#universal-film-enrichment-objects-air-811-carrier-numbered-migration-0071-provisional-not-applied).
 
 ## The numbered file, derived mechanically
 
-The provisional predecessor is v69 (migration 0069 applied 8 Dec 2026; see the dated
+The provisional predecessor is v70 in the repository chain (migration 0070, the Events history
+import package of AIR-794, merged to `main` after this candidate was first prepared as 0070 and
+renumbered behind it; live application state is re-read at admission — see the dated
 [evidence](../evidence/d1-migration/air-813-universal-candidate-2026-12-08.md) for the basis and
-its limits), so the worked package reads 69 to 70. **70 is provisional, not reserved**: at
-admission the Controller re-reads the live predecessor; if it is still v69 the number stands,
+its limits), so the worked package reads 70 to 71. **71 is provisional, not reserved**: at
+admission the Controller re-reads the live predecessor and the queue; if it is still v70 in the
+chain the number stands,
 otherwise guard, bump, reference and pins are recomputed and re-reviewed before merge. The
 derivation never changes a DDL byte of the carrier, with one predecessor adaptation the card
 mandates:
@@ -43,28 +46,28 @@ mandates:
    AND version = <predecessor>`, with a note naming AIR-813 and the predecessor it followed.
 
 `tests/catalog-enrichment-universal-apply-candidate.mjs` proves the actual numbered file on
-scratch SQLite over the real chain prefix to v69 with populated Film+Person fixtures, and
-`tests/d1-migration-window-v69.mjs` proves the operator window below. If the predecessor has moved
+scratch SQLite over the real chain prefix to v70 with populated Film+Person fixtures, and
+`tests/d1-migration-window-v70.mjs` proves the operator window below. If the predecessor has moved
 at admission, the same derivation is re-run with the assigned predecessor; the DDL part does not
 change beyond the same union rule applied to whatever kinds the then-actual predecessor carries.
 
 | Piece | Value at preparation |
 | --- | --- |
-| Numbered file (provisional) | `migrations/0070_catalog_enrichment_universal.sql`, 8,063 bytes, SHA-256 `0d815b38d2add7292ef9df885974212f7e3d6a3350b655be697a3fbd4e610d57`, Git blob `d35c58dbb683b11d01fb2401aaf5b7e13ac52820` (the operator sends its 16 extracted statements as one atomic batch). |
-| Candidate form | predecessor guard (69) + carrier DDL verbatim (13 statements, kind CHECK unioned with the 0065 Person kinds) + trigger re-assertion + bump to 70; 16 statements in one atomic batch |
+| Numbered file (provisional) | `migrations/0071_catalog_enrichment_universal.sql`, 8,063 bytes, SHA-256 `44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1`, Git blob `6943ddea8d45f34855cfdfffd8fa2484ac7e36b4` (the operator sends its 16 extracted statements as one atomic batch). |
+| Candidate form | predecessor guard (70) + carrier DDL verbatim (13 statements, kind CHECK unioned with the 0065 Person kinds) + trigger re-assertion + bump to 71; 16 statements in one atomic batch |
 | Number / predecessor at admission | confirmed or re-pinned by the schema delivery Controller at admission; never inferred from this page alone |
-| Operator / reference | the existing `scripts/d1-migration-window-production.mjs` with its sixth manifest selected by `--window v69` (base-version window name, pinned file + generated reference `scripts/d1-migration-window-v69-reference.json`, bookmark, fresh reread, atomic batch, readback, stop on unknown), following the v68 pattern scoped to the Catalog Enrichment facts. The v38–v54, v56, v58, v67 and v68 manifests are not rewritten. |
+| Operator / reference | the existing `scripts/d1-migration-window-production.mjs` with its seventh manifest selected by `--window v70` (base-version window name, pinned file + generated reference `scripts/d1-migration-window-v70-reference.json`, bookmark, fresh reread, atomic batch, readback, stop on unknown), following the v68 pattern scoped to the Catalog Enrichment facts. The v38–v54, v56, v58, v67, v68 and v69 manifests are not rewritten. |
 | Target | production D1 `iptv`; the UUID and serving Worker version are re-observed at preflight and must equal the GO (historical snapshots in dated evidence are not preflight evidence) |
 
 ## Admission steps (Controller, before any apply)
 
 1. Re-read live schema and the repository chain; confirm the actual predecessor and that no earlier
    unapplied numbered migration exists (the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)).
-2. Confirm the provisional number 0070 against the actual queue, or re-pin the whole package to the
+2. Confirm the provisional number 0071 against the actual queue, or re-pin the whole package to the
    assigned number/predecessor (regenerate the guard, bump, reference and pins; the DDL does not
    change beyond the union rule above). The staged carrier has already moved into the numbered
    file in this package.
-3. The operator window (`--window v69`), its generated reference and the candidate/operator tests
+3. The operator window (`--window v70`), its generated reference and the candidate/operator tests
    are prepared in this package; at admission, re-verify them against the confirmed
    predecessor/number, the registry
    ([migrations/README.md](../../migrations/README.md)) and the schema contract section.
@@ -79,11 +82,11 @@ change beyond the same union rule applied to whatever kinds the then-actual pred
    only; `universal_enabled` stays off, the catch-up table stays empty, and D6 remains separate.
 
 ```bash
-node scripts/d1-migration-window-production.mjs --target iptv --window v69 --status
+node scripts/d1-migration-window-production.mjs --target iptv --window v70 --status
 ```
 
 ```bash
-node scripts/d1-migration-window-production.mjs --target iptv --window v69 --apply --through 70 --start 69 --confirm apply --manifest-sha256 <64 hex> --operator-sha256 <64 hex> --quiet-until <UTC ...Z> --serving-until <UTC ...Z>
+node scripts/d1-migration-window-production.mjs --target iptv --window v70 --apply --through 71 --start 70 --confirm apply --manifest-sha256 <64 hex> --operator-sha256 <64 hex> --quiet-until <UTC ...Z> --serving-until <UTC ...Z>
 ```
 
 `--status` of this window is strictly read-only (a `SELECT` per fact, zero writes) and of every
@@ -149,7 +152,7 @@ manufacture a window.
 6. **Dormant boundary.** After the batch the readback must show `universal_enabled` off on the
    existing control row (or no control row), the catch-up table empty and every pre-existing inbox
    row preserved. No flag change is made by the operator or by the apply.
-7. **Recovery point.** One Time Travel bookmark (`before70`) is read before the final reread and
+7. **Recovery point.** One Time Travel bookmark (`before71`) is read before the final reread and
    reported with the result. A restore is a separate owner decision, never automatic.
 
 ## One atomic batch, then the bounded readback
@@ -193,10 +196,10 @@ produced by the numbering step and change with any later edit:
 
 | Pin | Value |
 | --- | --- |
-| Numbered file SHA-256 / Git blob | `0d815b38d2add7292ef9df885974212f7e3d6a3350b655be697a3fbd4e610d57` / `d35c58dbb683b11d01fb2401aaf5b7e13ac52820` |
-| `--manifest-sha256` (file pin and v69 reference) | `7c73cb16dbfc2a4d71e9b029a4d0ef38827d179ee3fd411e25b8774fa4057e9d` |
-| `--operator-sha256` (operator file) | `b5d5d3f5a9996bd99988b032b5999e76de07773a38d6e25e10f60cebb07a1a23` |
-| v69 reference file SHA-256 | `3f0f89b23a99b3680e4cd0d319b294a58c42fffb4aea98422ef6ee8b46e89b44` |
+| Numbered file SHA-256 / Git blob | `44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1` / `6943ddea8d45f34855cfdfffd8fa2484ac7e36b4` |
+| `--manifest-sha256` (file pin and v70 reference) | `14528d2a6850ddc6dad0556f74c2a043e87ce5ee634d4bbbbd2a2415078eacbf` |
+| `--operator-sha256` (operator file) | `3178b83a1964bc1996c8d57be3aac7f7bf7ee85bf4c868813068177a77765ea1` |
+| v70 reference file SHA-256 | `58c83ac42f689db8ac8db021d9131502ff0d610b7a5f00d6ec18d1025b212dc4` |
 
 The GO also names the `--quiet-until` instant and the attestation behind it, the
 `--serving-until` instant backed by the serving observation above, the target identity
@@ -217,7 +220,7 @@ part of this card.
 ## Offline proof
 
 `tests/catalog-enrichment-universal-apply-candidate.mjs`: the derivation carries the carrier DDL
-verbatim (the kind CHECK unioned with the 0065 Person kinds); wrong predecessor (v68), missing
+verbatim (the kind CHECK unioned with the 0065 Person kinds); wrong predecessor (v69), missing
 contract, taken column/table/trigger names, missing Person-state table or scope-disabled trigger,
 second apply and a mid-file failure all refuse with the logical snapshot (`.dump`) unchanged; a
 populated apply over Film and Person fixtures preserves every inbox row (all kinds, three states),
@@ -225,7 +228,7 @@ scope/member/state/Person-state rows and the control row, changes exactly the th
 object definitions and adds exactly the four expected objects; after it, a Film insert emits
 `present`, Person inserts emit through the rebuilt inbox, a Film emitter re-arms, and the
 replaced scope-disabled trigger follows the flag; the measured rebuild cost at 20,000 inbox rows
-is logged. The exact operator package is proven by `tests/d1-migration-window-v69.mjs` (pins and
+is logged. The exact operator package is proven by `tests/d1-migration-window-v70.mjs` (pins and
 reference regeneration equality, read-only status, populated apply with the drifted alternate,
 refusal classifications, atomic/lost/readback failures, quiet and serving expiry, intervening and
 unrelated writes); the consumer semantics themselves stay proven by

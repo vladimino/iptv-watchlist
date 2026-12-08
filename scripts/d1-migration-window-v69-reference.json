@@ -3515,9 +3515,7 @@
    "7ae563e59dfbd51f"
   ]
  },
- "transient": [
-  "enrichment_signal_copy"
- ],
+ "transient": [],
  "acceptedAlternates": {
   "canonical_producer_chain": {
    "type": "table",
@@ -3530,40 +3528,85 @@
  "steps": {
   "70": {
    "set": {
-    "catalog_enrichment_catchup": [
+    "event_import_disposition": [
      "table",
-     "catalog_enrichment_catchup",
-     "d5462d71aadcfc86"
+     "event_import_disposition",
+     "6c60c42b543d5146"
     ],
-    "catalog_enrichment_catchup_no_delete": [
+    "event_import_disposition_no_delete": [
      "trigger",
-     "catalog_enrichment_catchup",
-     "ccfbb208d5b0859a"
+     "event_import_disposition",
+     "4e5346b65aabd06b"
     ],
-    "catalog_enrichment_catchup_transition": [
+    "event_import_disposition_no_update": [
      "trigger",
-     "catalog_enrichment_catchup",
-     "52850409b3455a94"
+     "event_import_disposition",
+     "9600e5f293d24be9"
     ],
-    "catalog_enrichment_control": [
+    "event_import_exception": [
      "table",
-     "catalog_enrichment_control",
-     "29fd6bad523a0198"
+     "event_import_exception",
+     "8841d1ea4672245e"
     ],
-    "catalog_enrichment_film_present": [
+    "event_import_exception_guard": [
      "trigger",
-     "film",
-     "12ccf9078966fa2e"
+     "event_import_exception",
+     "94a4d76e0d995503"
     ],
-    "catalog_enrichment_scope_disabled": [
+    "event_import_exception_no_delete": [
      "trigger",
-     "catalog_enrichment_scope",
-     "815672c6098fc7e6"
+     "event_import_exception",
+     "8bbfdc9fb0e9ac38"
     ],
-    "enrichment_signal": [
+    "event_import_exception_open": [
+     "index",
+     "event_import_exception",
+     "c134630bf4278431"
+    ],
+    "event_import_manifest": [
      "table",
-     "enrichment_signal",
-     "c59ccbc5dcd9e26f"
+     "event_import_manifest",
+     "4a112d409f4bfc94"
+    ],
+    "event_import_manifest_by_event": [
+     "index",
+     "event_import_manifest",
+     "a115208398caa397"
+    ],
+    "event_import_manifest_by_pass": [
+     "index",
+     "event_import_manifest",
+     "087ffcad2406fce0"
+    ],
+    "event_import_manifest_guard": [
+     "trigger",
+     "event_import_manifest",
+     "5efabe7d5ac8596b"
+    ],
+    "event_import_manifest_no_delete": [
+     "trigger",
+     "event_import_manifest",
+     "8af5708fa7b11f6c"
+    ],
+    "event_import_manifest_open": [
+     "index",
+     "event_import_manifest",
+     "abeb267e2eed4569"
+    ],
+    "event_import_pass": [
+     "table",
+     "event_import_pass",
+     "0927bfca64342b62"
+    ],
+    "event_import_pass_guard": [
+     "trigger",
+     "event_import_pass",
+     "349a97a0a345fdbe"
+    ],
+    "event_import_pass_no_delete": [
+     "trigger",
+     "event_import_pass",
+     "2fbac4e178b16dda"
     ]
    },
    "del": []
