@@ -1429,6 +1429,10 @@ export const FILES={
  "film-search.mjs": {
   "suite": "core"
  },
+ "film-search-measure.mjs": {
+  "suite": "core",
+  "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
+ },
  "film-search-reader.mjs": {
   "suite": "core"
  },
@@ -1784,6 +1788,9 @@ export const FILES={
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "letterboxd-diary-identity.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-diary-admission.mjs": {
   "suite": "core"
  },
  "prediction-skipped-event.mjs": {
