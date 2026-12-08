@@ -1,8 +1,10 @@
 # Universal Film enrichment objects: schema apply plan (D5c, AIR-813)
 
-**Status:** provisional exact operator package prepared ([AIR-813](https://trello.com/c/ZxwBAs6T));
-**not yet admitted, merged or applied.** No exact owner L3 GO for this apply is recorded yet; admission
-and that GO come before the numbered merge (below). The numbered file
+**Status:** **applied on 8 Dec 2026** ([AIR-813](https://trello.com/c/ZxwBAs6T);
+[evidence](../evidence/d1-migration/air-813-0071-apply-2026-12-08.md)); this page is the plan the
+operation followed, kept as the reference of the window. Exact owner L3 GO for this package:
+[2026-12-08](https://github.com/vladimino/iptv-watchlist/pull/1372#issuecomment-7518798561),
+admitted and delivered per the handoff linked there. The numbered file
 `migrations/0071_catalog_enrichment_universal.sql` (provisional number for predecessor v70;
 [AIR-811](https://trello.com/c/YO3xROQK) D5a carrier;
 [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md)
@@ -13,7 +15,7 @@ delivery nothing in it applies, sets `universal_enabled`, creates the catch-up r
 or a Task, or forces a producer run. The executor applies once after verified delivery, with a
 fresh preflight. D6 (setting the flag and running the bounded catch-up, AIR-814) is a separate
 operation after this apply and is not part of this card. The schema contract is
-[d1-schema.md](../reference/data/d1-schema.md#universal-film-enrichment-objects-air-811-carrier-numbered-migration-0071-provisional-not-applied).
+[d1-schema.md](../reference/data/d1-schema.md#universal-film-enrichment-objects-air-811-carrier-numbered-migration-0071-applied-2026-12-08-inert).
 
 ## The numbered file, derived mechanically
 
