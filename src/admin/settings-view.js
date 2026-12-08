@@ -82,6 +82,41 @@ function catalogSettingsScopesHtml(read){
  if(!read.scopes.length)return '<p class="muted">Областей нет: производитель ничего не обрабатывает.</p>';
  return '<ul class="settings-scopes">'+read.scopes.map(scope=>`<li><strong>${catalogSettingsEscape(scope.scope)}</strong>: ${scope.activated?(scope.enabled?'включена':'выключена'):'не активирована'}, отсечка ${catalogSettingsEscape(catalogSettingsDate(scope.cutoffAt))}, начальная загрузка: ${catalogSettingsEscape(scope.bootstrapState??'нет')}</li>`).join('')+'</ul>';
 }
+// The receipt-derived measurement lifetime (AIR-727, ADR 0244 node D3): measured counts are exact committed effects; settled, unmeasured and
+// unknown (old code / gate off) are separate buckets beside them, never folded into the measured number and never shown as zero.
+function catalogSettingsReceiptsHtml(read){
+ if(!catalogSettingsKnown(read))return CATALOG_SETTINGS_UNKNOWN;
+ const receipts=read.provenance?.receipts;
+ if(!receipts||receipts.unavailable)return '<p class="muted">Замеры квитанций недоступны: чтение не удалось.</p>';
+ if(receipts.available===false)return receipts.reason==='unavailable'
+  ?'<p class="muted">Замеры квитанций недоступны: чтение не удалось.</p>'
+  :'<p class="muted">Схема измерения ещё не применена: покрытие квитанций неизвестно.</p>';
+ const parts=[];
+ const gate=receipts.gate;
+ parts.push(gate?`<p>Замер: ворота «${catalogSettingsEscape(gate.gate)}» (ревизия ${catalogSettingsEscape(gate.gateRevision)}), режим метаданных: ${catalogSettingsEscape(gate.mode)} (ревизия ${catalogSettingsEscape(gate.revision)}).</p>`:'<p class="muted">Состояние ворот измерения не прочитано.</p>');
+ const origins=Array.isArray(receipts.origins)?receipts.origins:null;
+ const refusalsOf=counts=>counts?.refusals?Object.values(counts.refusals).reduce((sum,value)=>sum+(Number(value)||0),0):null;
+ if(origins===null)parts.push('<p class="muted">Неизвестно: итоги по источникам не прочитаны.</p>');
+ else if(!origins.length)parts.push('<p class="muted">Измеренных квитанций пока нет.</p>');
+ else parts.push('<ul class="settings-scopes">'+origins.map(row=>{
+  const counters=row.counts?`, счётчики измеренных: fills ${catalogSettingsEscape(row.counts.fills)}, replacements ${catalogSettingsEscape(row.counts.replacements)}, agreed ${catalogSettingsEscape(row.counts.agreed)}, отказы ${catalogSettingsEscape(refusalsOf(row.counts))}`:'';
+  return `<li><strong>${catalogSettingsEscape(row.origin)}</strong>: измерено ${catalogSettingsEscape(row.measured)} (с атрибуцией ${catalogSettingsEscape(row.attributed)}, без атрибуции ${catalogSettingsEscape(row.unattributed)}), урегулировано ${catalogSettingsEscape(row.settled)}, без замера при выключенном режиме ${catalogSettingsEscape(row.unmeasured)}, неизвестно (старый код) ${catalogSettingsEscape(row.unknown)}${counters}</li>`;
+ }).join('')+'</ul>');
+ if(Array.isArray(receipts.epg)&&receipts.epg.length)parts.push('<ul class="settings-scopes">'+receipts.epg.map(row=>{
+  const frozen=row.frozen?`заморожено квитанций ${catalogSettingsEscape(row.frozen.receipts)} (измерено ${catalogSettingsEscape(row.frozen.measured)})`:'замороженные итоги неизвестны (нет сохранённой заморозки)';
+  const residual=row.residual?`, остаток ${catalogSettingsEscape(row.residual.receipts)}`:'';
+  return `<li><strong>EPG ${catalogSettingsEscape(row.lineage)}</strong>: ${frozen}${residual}</li>`;
+ }).join('')+'</ul>');
+ const episode=receipts.c1Episode;
+ if(episode){
+  const frozen=episode.frozen?`заморожено измерено ${catalogSettingsEscape(episode.frozen.measured)}`:null;
+  const line=frozen
+   ?`эпизод [${catalogSettingsEscape(episode.lowerGen)}, ${catalogSettingsEscape(episode.closedThrough)}]: ${frozen}, сейчас измерено ${catalogSettingsEscape(episode.live?.measured)}${episode.residual?`, остаток ${catalogSettingsEscape(episode.residual.receipts)}`:''} (сумма только по атрибутированным квитанциям эпизода)`
+   :'последний закрытый эпизод без сохранённой заморозки';
+  parts.push(`<p>${catalogSettingsEscape(line)}</p>`);
+ }
+ return parts.join('');
+}
 function catalogSettingsCooldownsHtml(read,nowMs){
  if(!catalogSettingsKnown(read)||!Array.isArray(read.cooldowns))return CATALOG_SETTINGS_UNKNOWN;
  const active=read.cooldowns.filter(item=>!Number.isFinite(nowMs)||item.untilAt>nowMs);

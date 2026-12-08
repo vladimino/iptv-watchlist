@@ -42,7 +42,7 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {fenced} from './canonical-mutations.js';
 import {canonicalJson,digestOf} from './canonical-digest.js';
 export {canonicalJson,digestOf};
-import {isMeasuredScope,settledMeasure} from './canonical-receipt-measure.js';
+import {isMeasuredScope,measureSchemaPresent,settledMeasure} from './canonical-receipt-measure.js';
 
 export const RECEIPT_MIN_VERSION=19;
 export const RECEIPT_STATES=Object.freeze(['pending','applied','failed','unknown','abandoned']);
@@ -643,7 +643,10 @@ export async function receiptedWrite(env,input,hooks){
   const observed=(await hooks.readback(env,row.target,row))??null;
   const declared=abandonOf(observed);
   const action=declared?{action:'abandon',reason:declared}:reconcilePlan({receipts:[row],observed:{[row.requestId]:observed},marker:gate,now,policy}).actions[0];
-  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy,settle:input.settle===true});
+  // ADR 0244 node D3: the scoped exact settle is taken only on a schema that actually carries the measurement columns, probed lazily on this
+  // existing-request branch (the hot new-request path pays no probe); on a pre-0063 schema the settle stays the single pre-D1 transition.
+  const settleOn=input.settle===true&&await measureSchemaPresent(database(env));
+  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy,settle:settleOn});
   if(!outcome.retry)return {ran:false,...outcome};
   attempt=row.attempts+1;currentRevision=outcome.retry.currentRevision;
  }
@@ -663,6 +666,8 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
  const at=clock();
  // AIR-599: a reconcile pass running through the Letterboxd Sync's fenced env settles receipts only under the running Sync epoch.
  const gate=fenced.bindLetterboxdFence(env,await readAuthority(env));
+ // Node D3 capability gate, as in `receiptedWrite`: without the measurement schema a requested settle is the legacy single transition.
+ const settleOn=settle===true&&await measureSchemaPresent(database(env));
  const due=await listReceipts(env,{dueBefore:at,limit,origin});
  const result={marker:gate.state,origin,considered:due.length,applied:[],replayed:[],abandoned:[],needsReview:[],waiting:[],failed:[]};
  if(gate.state!=='open'){result.waiting=due.map(row=>({requestId:row.requestId,reason:'marker_not_open'}));return result;}
@@ -693,7 +698,7 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
   const row=byId.get(action.requestId);
   const operation=operations.get(row.operation);
   try{
-   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy,settle:settle===true});
+   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy,settle:settleOn});
    if(outcome.retry){
     const run=ctx=>operation.replay(env,row,ctx);
     const finished=await finishAttempt(env,{gate,row,attempt:row.attempts+1,run,clock,policy,atomic:operation.atomic,currentRevision:outcome.retry.currentRevision});
