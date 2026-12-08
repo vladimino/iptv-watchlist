@@ -21,8 +21,9 @@
 // each bounded body — redirects included — is recorded once via `coordinator.after` before any follow decision, and a signal response on any hop is returned at once
 // and never followed regardless of whether recording persisted. Every gate refusal is ONE typed stop shape `{kind:'failure', stop:true, until, reason, retry}` that the
 // adapter's classification carries intact, so no reconciliation ever follows a stop. Per operation (one readState or one resolveOrImport, candidate follow included) at
-// most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time; each hop's timeout is the smaller of its per-hop limit and the
-// time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
+// most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time, enforced as ONE deadline over every await of the operation (gates, guard,
+// send, body read, after, recognizer): a late completion never sends and an exhausted deadline is a typed stop (no reconciliation, sent-import handoff kept by the adapter); a
+// truncated or unreadable non-signal body is a typed nonterminal failure, never a verified answer. Each hop's timeout is the smaller of its per-hop limit and the time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
 //
 // readState IS READ-ONLY and NEVER touches `/tmdb/<id>` (any request to that path, a HEAD included, can import server-side before it redirects). In order:
 //   1. a landing the caller already knows (`knownLanding({tmdb})`, injected; in a Worker composition an indexed D1 read of the trusted claim/slug the TMDB owner already
@@ -76,7 +77,8 @@ export function searchFilmPaths(html){
 
 const hasNextPage=html=>/<a\b[^>]*class="[^"]*\bnext\b[^"]*"/i.test(String(html||''));
 
-// A bounded body read that KEEPS the truncation fact: `truncated` is true exactly when the body exceeded the cap (stream or whole-text), so completeness is never inferred from a sliced prefix.
+// A bounded body read that KEEPS the truncation and readability facts: `truncated` is true exactly when the body exceeded the cap (stream or whole-text) and `unreadable` when the read
+// itself failed, so completeness is never inferred from a sliced prefix or an empty string. The caller turns either fact into a typed nonterminal failure (signals still classify).
 async function boundedText(response,maxBytes){
  try{
   const body=response?.body;
@@ -94,14 +96,14 @@ async function boundedText(response,maxBytes){
    const bytes=new Uint8Array(total);
    let offset=0;
    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-   return {text:new TextDecoder('utf-8',{fatal:false}).decode(bytes),truncated};
+   return {text:new TextDecoder('utf-8',{fatal:false}).decode(bytes),truncated,unreadable:false};
   }
   if(typeof response?.text==='function'){
    const full=String(await response.text());
-   return {text:full.slice(0,maxBytes),truncated:full.length>maxBytes};
+   return {text:full.slice(0,maxBytes),truncated:full.length>maxBytes,unreadable:false};
   }
- }catch{/* an unreadable body is an empty body: the status and headers still classify */}
- return {text:'',truncated:false};
+ }catch{/* the status and headers still classify; the body is reported unreadable, never complete */}
+ return {text:'',truncated:false,unreadable:true};
 }
 
 export function createReverseTransport(options={}){
@@ -118,10 +120,21 @@ export function createReverseTransport(options={}){
  const yieldToWatchlist=typeof options.yieldToWatchlist==='function'?options.yieldToWatchlist:null;
  const coordinator=plain(options.coordinator)&&typeof options.coordinator.fetch==='function'&&typeof options.coordinator.peek==='function'&&typeof options.coordinator.after==='function'?options.coordinator:null;
  const env=plain(options.env)&&options.env.DB&&typeof options.env.DB.prepare==='function'?options.env:null;
- // The guard path for a caller that owns the body (the coordinator's own contract): sends peek through the coordinator, this transport records each read body once via after.
- const guardedFetch=coordinator&&typeof coordinator.guard==='function'?coordinator.guard(fetchImpl):null;
 
- const newChain=()=>({sent:0,deadline:Date.now()+operationMs});
+ const newChain=()=>({sent:0,deadline:Date.now()+operationMs,expired:false});
+ // ONE operation deadline over EVERY await of an operation (known-landing lookup, priority probe, strict D1 reads, the guard's peek, the send, the body read, `after`, the recognizer):
+ // the work races the time left; once the deadline passes `chain.expired` is set, so a gate or guard completing late can never reach a send (the per-chain send wrapper refuses), and the
+ // abandoned work's result is ignored. The same body of work is never retried here.
+ const deadlineError=()=>Object.assign(new Error('operation deadline exceeded'),{code:'operation_deadline'});
+ async function bounded(chain,work){
+  const left=chain.deadline-Date.now();
+  if(!(left>0)){chain.expired=true;throw deadlineError();}
+  let timer;
+  const clock=new Promise((_,reject)=>{timer=setTimeout(()=>{chain.expired=true;reject(deadlineError());},left);});
+  try{return await Promise.race([Promise.resolve().then(work),clock]);}finally{clearTimeout(timer);}
+ }
+ const isDeadline=error=>error?.code==='operation_deadline';
+ const deadlineStop=()=>stopFailure('operation_deadline_exceeded',{cause:'timeout'});
  // The ONE typed stop shape at this boundary: a failure the adapter classification carries with stop/until/retry intact, so no reconciliation follows it.
  const stopFailure=(reason,{until=null,retry='transport',cause='network'}={})=>({kind:'failure',cause,stop:true,until,reason,retry});
 
@@ -147,54 +160,82 @@ export function createReverseTransport(options={}){
  }
 
  // Before one actual send: the priority probe (exactly false), the strict cooldown read, the shared physical-request budget and the operation deadline.
- // Any refusal is a typed stop and sends nothing.
+ // Any refusal is a typed stop and sends nothing; the whole gate is bounded by the operation deadline.
  async function gate(chain){
-  if(yieldToWatchlist){
-   let due;
-   try{due=await yieldToWatchlist();}catch{return stopFailure('yield_to_watchlist',{retry:'not_now'});}
-   if(due!==false)return stopFailure('yield_to_watchlist',{retry:'not_now'});
-  }
-  const cooldownStop=await strictCooldownStop();
-  if(cooldownStop)return cooldownStop;
-  if(chain.sent>=maxRequests)return stopFailure('operation_budget_exhausted');
-  const remaining=chain.deadline-Date.now();
-  if(!(remaining>0))return stopFailure('operation_deadline_exceeded',{cause:'timeout'});
-  return {remaining};
+  try{
+   return await bounded(chain,async()=>{
+    if(yieldToWatchlist){
+     let due;
+     try{due=await yieldToWatchlist();}catch{return stopFailure('yield_to_watchlist',{retry:'not_now'});}
+     if(due!==false)return stopFailure('yield_to_watchlist',{retry:'not_now'});
+    }
+    const cooldownStop=await strictCooldownStop();
+    if(cooldownStop)return cooldownStop;
+    if(chain.sent>=maxRequests)return stopFailure('operation_budget_exhausted');
+    const remaining=chain.deadline-Date.now();
+    if(!(remaining>0))return deadlineStop();
+    return {remaining};
+   });
+  }catch(error){return isDeadline(error)?deadlineStop():stopFailure('cooldown_unreadable');}
  }
 
- // One manual-redirect chain under an operation allowlist. Returns {answer, truncated}; the answer is in the adapter's contract shape, `truncated` is transport-internal.
+ // The per-operation send path. Every send is wrapped so that, once the operation deadline has passed, a late gate/guard completion can never reach the network.
+ function sender(chain){
+  const send=(url,init)=>{
+   if(chain.expired)throw deadlineError();
+   return fetchImpl(url,init);
+  };
+  const guarded=coordinator&&typeof coordinator.guard==='function'?coordinator.guard(send):null;
+  return (url,init)=>guarded?guarded(url,init):coordinator?coordinator.fetch(send,url,init,{scope:'letterboxd'}):send(url,init);
+ }
+
+ // One manual-redirect chain under an operation allowlist. Returns the answer in the adapter's contract shape.
+ // Body facts are never lost: a non-signal response whose body was truncated at the cap or could not be read, and a response that completes after the operation deadline, is a typed
+ // failure and is never classified verified and never followed; a challenge/403/429 signal is returned as the response it is (status and headers classify even when the body is not
+ // readable) and is never followed. A stop after the deadline is a typed stop: no reconciliation follows it, and the adapter keeps the sent-import handoff it already holds.
  async function fetchChain(startUrl,{perHopMs,chain,allow}){
+  const send=sender(chain);
   let url=startUrl,initial=true;
   for(;;){
    const target=urlOf(url);
-   if(!target||!allow(target,initial))return {answer:failure('network'),truncated:false};
+   if(!target||!allow(target,initial))return failure('network');
    const gateResult=await gate(chain);
-   if(gateResult.kind)return {answer:gateResult,truncated:false};
+   if(gateResult.kind)return gateResult;
    chain.sent++;
    let response;
    try{
     const init={redirect:'manual',headers:{Accept:'text/html'},signal:AbortSignal.timeout(Math.min(perHopMs,gateResult.remaining))};
-    response=guardedFetch?await guardedFetch(target.toString(),init):coordinator?await coordinator.fetch(fetchImpl,target.toString(),init,{scope:'letterboxd'}):await fetchImpl(target.toString(),init);
+    response=await bounded(chain,()=>send(target.toString(),init));
    }catch(error){
+    if(isDeadline(error)||Date.now()>=chain.deadline)return deadlineStop();
     // a coordinator skip at the send (the cooldown became active since the strict read) is a typed stop with its until; a thrown timeout stays a plain failure the adapter reconciles
-    if(error?.code==='upstream_cooldown')return {answer:stopFailure('upstream_cooldown',{until:error.until??null}),truncated:false};
-    return {answer:failure(error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':'network'),truncated:false};
+    if(error?.code==='upstream_cooldown')return stopFailure('upstream_cooldown',{until:error.until??null});
+    return failure(error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':'network');
    }
    const status=response?.status;
-   if(!Number.isInteger(status))return {answer:failure('network'),truncated:false};
-   // the body is read (bounded) for EVERY response, redirects included, and recorded once through the coordinator before any follow decision:
-   // a signal on any hop is returned at once and never followed, regardless of whether recording it persisted.
-   const {text,truncated}=await boundedText(response,maxBytes);
-   if(coordinator){try{await coordinator.after('letterboxd',{status,headers:response.headers,html:text});}catch{/* coordination never fails a read */}}
+   if(!Number.isInteger(status))return failure('network');
+   // the body is read (bounded by the operation deadline and the byte cap) for EVERY response, redirects included, and recorded once through the coordinator before any follow decision:
+   // a signal on any hop is returned at once and never followed, regardless of whether recording it persisted or the body could be read.
+   let body;
+   try{body=await bounded(chain,()=>boundedText(response,maxBytes));}
+   catch(error){
+    try{const cancelled=response?.body?.cancel?.();if(cancelled&&typeof cancelled.catch==='function')cancelled.catch(()=>{});}catch{/* the abandoned body is discarded */}
+    body={text:'',truncated:false,unreadable:true,deadline:isDeadline(error)};
+   }
+   const {text,truncated,unreadable}=body;
+   if(coordinator){try{await bounded(chain,()=>coordinator.after('letterboxd',{status,headers:response.headers,html:text}));}catch{/* coordination never fails a read; a stalled or failed record does not change the answer below */}}
    const answer={kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};
-   if(isChallenge(status,response.headers,text)||status===403||status===429)return {answer,truncated};
+   if(isChallenge(status,response.headers,text)||status===403||status===429)return answer;
+   if(body.deadline||Date.now()>=chain.deadline)return deadlineStop();
+   if(unreadable)return {kind:'failure',cause:'network',reason:'body_unreadable'};
+   if(truncated)return {kind:'failure',cause:'network',reason:'body_truncated'};
    if(status>=300&&status<400){
     const next=allowedHop(response.headers?.get?.('location'),target);
-    if(!next)return {answer:failure('network'),truncated:false};
+    if(!next)return failure('network');
     url=next.toString();initial=false;
     continue;
    }
-   return {answer,truncated};
+   return answer;
   }
  }
 
@@ -206,25 +247,24 @@ export function createReverseTransport(options={}){
   const chain=newChain();
   if(knownLanding){
    let known;
-   try{known=await knownLanding({tmdb});}catch{return failure('network');}
+   try{known=await bounded(chain,()=>knownLanding({tmdb}));}catch(error){return isDeadline(error)?deadlineStop():failure('network');}
    if(known!==null&&known!==undefined){
     if(!plain(known))return failure('network');
     if(typeof known.lid==='string'){
      if(!LID.test(known.lid))return failure('network');
      const lid=known.lid;
-     return (await fetchChain('https://boxd.it/'+lid,{perHopMs:pageMs,chain,allow:(target,initial)=>initial?(target.origin==='https://boxd.it'&&target.pathname==='/'+lid&&!target.search):isFilmUrl(target)})).answer;
+     return fetchChain('https://boxd.it/'+lid,{perHopMs:pageMs,chain,allow:(target,initial)=>initial?(target.origin==='https://boxd.it'&&target.pathname==='/'+lid&&!target.search):isFilmUrl(target)});
     }
     if(typeof known.path==='string'){
      const landing=urlOf('https://letterboxd.com'+known.path);
      if(!landing||!isFilmUrl(landing))return failure('network');
-     return (await fetchChain(landing.toString(),{perHopMs:pageMs,chain,allow:filmOnly})).answer;
+     return fetchChain(landing.toString(),{perHopMs:pageMs,chain,allow:filmOnly});
     }
     return failure('network');
    }
   }
   const searchUrl='https://letterboxd.com/search/'+encodeURIComponent('tmdb:'+tmdb)+'/';
-  const found=await fetchChain(searchUrl,{perHopMs:pageMs,chain,allow:(target,initial)=>initial?isExactSearchUrl(target,tmdb):isFilmUrl(target)});
-  const search=found.answer;
+  const search=await fetchChain(searchUrl,{perHopMs:pageMs,chain,allow:(target,initial)=>initial?isExactSearchUrl(target,tmdb):isFilmUrl(target)});
   if(search.kind!=='response'||search.status!==200)return search;
   // a challenge page behind a 200 is a blocked answer, never a zero-candidate search page
   if(isChallenge(search.status,search.headers,search.html))return search;
@@ -232,14 +272,15 @@ export function createReverseTransport(options={}){
   if(!finalUrl)return failure('network');
   if(isFilmUrl(finalUrl))return search;
   if(!isExactSearchUrl(finalUrl,tmdb))return search;
-  if(found.truncated||!/<\/html\s*>\s*$/i.test(search.html))return search;
+  // truncation and unreadability never reach this point: fetchChain turned them into typed failures
+  if(!/<\/html\s*>\s*$/i.test(search.html))return search;
   const paths=searchFilmPaths(search.html);
   if(paths.length>1||hasNextPage(search.html))return search;
-  if(paths.length===1)return (await fetchChain('https://letterboxd.com'+paths[0],{perHopMs:pageMs,chain,allow:filmOnly})).answer;
+  if(paths.length===1)return fetchChain('https://letterboxd.com'+paths[0],{perHopMs:pageMs,chain,allow:filmOnly});
   // zero candidates is permission to import ONLY behind an affirmative, composition-supplied recognition of this exact page; without one the import stays unreachable
   if(recognizeZeroResult){
    let recognized=false;
-   try{recognized=await recognizeZeroResult({tmdb,html:search.html,finalUrl:search.finalUrl});}catch{recognized=false;}
+   try{recognized=await bounded(chain,()=>recognizeZeroResult({tmdb,html:search.html,finalUrl:search.finalUrl}));}catch(error){if(isDeadline(error))return deadlineStop();recognized=false;}
    if(recognized===true)return {kind:'not_imported'};
   }
   return search;
@@ -249,7 +290,7 @@ export function createReverseTransport(options={}){
   const tmdb=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
   if(!importEnabled||typeof tmdb!=='string'||!TMDB.test(tmdb))return failure('network');
   const chain=newChain();
-  return (await fetchChain('https://letterboxd.com/tmdb/'+tmdb,{perHopMs:importMs,chain,allow:(target,initial)=>initial?isExactImportUrl(target,tmdb):isFilmUrl(target)})).answer;
+  return fetchChain('https://letterboxd.com/tmdb/'+tmdb,{perHopMs:importMs,chain,allow:(target,initial)=>initial?isExactImportUrl(target,tmdb):isFilmUrl(target)});
  }
 
  return Object.freeze({authorized:enabled,scope:'letterboxd',readState,resolveOrImport});

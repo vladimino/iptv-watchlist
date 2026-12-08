@@ -354,7 +354,8 @@ for(const [name,html] of [
  const {fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([])+'<!--'+'x'.repeat(500)+'-->')]]);
  let recognized=0;
  const transport=createReverseTransport({authorized:true,fetchImpl,maxBytes:64,recognizeZeroResult:async()=>{recognized++;return true;}});
- assert.equal((await transport.readState({tmdb:TMDB_ID})).kind,'response','truncation is tracked and blocks not_imported');
+ const truncatedAnswer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([truncatedAnswer.kind,truncatedAnswer.reason,truncatedAnswer.stop],['failure','body_truncated',undefined],'truncation is tracked and blocks not_imported (typed nonterminal failure)');
  assert.equal(recognized,0);
 }
 {
@@ -498,6 +499,119 @@ for(const mode of ['off','observe']){
  const answer=await transport.resolveOrImport({tmdb:TMDB_ID});
  assert.deepEqual([answer.stop,answer.reason],[true,'operation_budget_exhausted']);
  assert.equal(calls.length,1);
+}
+
+// ===== 12. ONE operation deadline over every await; truncation and unreadable bodies are typed, never verified (review round 3, residual P1.2) =====
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const never=()=>new Promise(()=>{});
+const NOW='2026-12-08T00:00:00.000Z';
+const stalledBody=status=>({status,headers:headersOf({}),body:{getReader:()=>({read:never,cancel:async()=>{}})}});
+const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
+{
+ // a stalled priority probe or known-landing lookup cannot hang the operation; nothing is sent
+ for(const [name,over] of [['priority',{yieldToWatchlist:never}],['known landing',{knownLanding:never}]]){
+  const {calls,fetchImpl}=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+  const transport=createReverseTransport({authorized:true,fetchImpl,operationMs:60,knownLanding:async()=>({path:LANDING}),...over});
+  const started=Date.now();
+  assert.deepEqual(stopOf(await transport.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],name);
+  assert.ok(Date.now()-started<1500,name+': returns at the deadline, not at the stall');
+  assert.equal(calls.length,0,name);
+ }
+}
+{
+ // a gate that completes AFTER the deadline can never send (priority and the coordinator guard)
+ const late=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+ const lateProbe=createReverseTransport({authorized:true,fetchImpl:late.fetchImpl,operationMs:50,knownLanding:async()=>({path:LANDING}),yieldToWatchlist:async()=>{await sleep(150);return false;}});
+ assert.equal((await lateProbe.readState({tmdb:TMDB_ID})).reason,'operation_deadline_exceeded');
+ await sleep(250);
+ assert.equal(late.calls.length,0,'a late priority answer sends nothing');
+ const guarded=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+ const coordinator={peek:async()=>({mode:'enforce',skip:false}),after:async()=>null,fetch:async()=>{throw new Error('unused');},guard:send=>async(url,init)=>{await sleep(150);return send(url,init);}};
+ const lateGuard=createReverseTransport({authorized:true,fetchImpl:guarded.fetchImpl,coordinator,operationMs:50,knownLanding:async()=>({path:LANDING})});
+ assert.equal((await lateGuard.readState({tmdb:TMDB_ID})).reason,'operation_deadline_exceeded');
+ await sleep(250);
+ assert.equal(guarded.calls.length,0,'a stalled guard that resumes after the deadline never reaches the network');
+}
+{
+ // a stalled body read: a typed stop, or the header/status signal when there is one (a 429 stays a 429 even though its body never arrived)
+ const stall=router([['letterboxd.com'+LANDING,()=>stalledBody(200)]]);
+ const stalled=createReverseTransport({authorized:true,fetchImpl:stall.fetchImpl,operationMs:60,knownLanding:async()=>({path:LANDING})});
+ assert.deepEqual(stopOf(await stalled.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded']);
+ const limited=router([['letterboxd.com'+LANDING,()=>stalledBody(429)]]);
+ const signal=createReverseTransport({authorized:true,fetchImpl:limited.fetchImpl,operationMs:60,knownLanding:async()=>({path:LANDING})});
+ const answer=await signal.readState({tmdb:TMDB_ID});
+ assert.equal(answer.kind,'response','the status signal survives an unreadable body');
+ const verdict=await classifyReverseAnswer(answer,{tmdb:TMDB_ID,tools,now:NOW});
+ assert.deepEqual([verdict.state,verdict.reason,verdict.stop],['unresolved','rate_limited',true]);
+}
+{
+ // a stalled `after` (recording) and a response that completes past the deadline: typed stop for a plain page, the signal for a signal, never a verified landing
+ const coordinator=answerAfter=>({peek:async()=>({mode:'enforce',skip:false}),after:never,fetch:async()=>{throw new Error('unused');},guard:send=>send,_status:answerAfter});
+ const page=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+ const plainPage=createReverseTransport({authorized:true,fetchImpl:page.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
+ assert.deepEqual(stopOf(await plainPage.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],'after stalled past the deadline: no late verified answer');
+ const blocked=router([['letterboxd.com'+LANDING,()=>fakeResponse(429,'')]]);
+ const signal=createReverseTransport({authorized:true,fetchImpl:blocked.fetchImpl,coordinator:coordinator(429),operationMs:60,knownLanding:async()=>({path:LANDING})});
+ assert.equal((await signal.readState({tmdb:TMDB_ID})).status,429,'a 429 is returned even when recording stalls');
+ const slow=router([['letterboxd.com'+LANDING,async()=>{await sleep(80);return fakeResponse(200,REAL);}]]);
+ const lateBody=createReverseTransport({authorized:true,fetchImpl:slow.fetchImpl,operationMs:40,knownLanding:async()=>({path:LANDING})});
+ assert.equal((await lateBody.readState({tmdb:TMDB_ID})).reason,'operation_deadline_exceeded','a response arriving after the deadline is a typed stop');
+}
+{
+ // the import chain through the REAL adapter: a stalled import is a typed deadline stop, NO reconciliation read follows, the one /tmdb/ request is the only import
+ const {calls,fetchImpl}=router([
+  ['/search/',()=>fakeResponse(200,searchHtml([]))],
+  ['/tmdb/'+TMDB_ID,never],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
+ ]);
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true,operationMs:80});
+ const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
+ assert.deepEqual([out.ok,out.reason,out.stop],[false,'operation_deadline_exceeded',true]);
+ assert.equal(importCalls(calls).length,1,'the import was sent exactly once');
+ assert.equal(calls.filter(c=>c.url.includes('/search/')).length,1,'no reconciliation read after the deadline stop');
+ assert.equal(calls.some(c=>c.url.includes('letterboxd.com'+LANDING)),false);
+ assert.equal(out.importSent,true,'the sent-import handoff is preserved for the caller');
+ assert.deepEqual([out.priorImport.sent,out.priorImport.streak],[true,1]);
+}
+{
+ // a capped prefix that looks complete (`</html>` at the cap) is a typed failure for a landing read, the import answer and a stream body; it never verifies
+ const complete='<html></html>';
+ const prefix=complete+'z'.repeat(400);
+ const streamOf=(text,chunk=7)=>{
+  const bytes=new TextEncoder().encode(text);
+  let at=0;
+  return {status:200,headers:headersOf({}),body:{getReader:()=>({read:async()=>{if(at>=bytes.length)return {done:true};const value=bytes.subarray(at,at+chunk);at+=chunk;return {done:false,value};},cancel:async()=>{}})}};
+ };
+ for(const [name,make] of [['text body',()=>fakeResponse(200,prefix)],['stream body',()=>streamOf(prefix)]]){
+  const landing=createReverseTransport({authorized:true,fetchImpl:router([['letterboxd.com'+LANDING,make]]).fetchImpl,maxBytes:complete.length,knownLanding:async()=>({path:LANDING})});
+  const read=await landing.readState({tmdb:TMDB_ID});
+  assert.deepEqual([read.kind,read.reason,read.stop],['failure','body_truncated',undefined],name+': landing read');
+  const imported=createReverseTransport({authorized:true,allowImport:true,fetchImpl:router([['/tmdb/'+TMDB_ID,make]]).fetchImpl,maxBytes:complete.length});
+  const answer=await imported.resolveOrImport({tmdb:TMDB_ID});
+  assert.deepEqual([answer.kind,answer.reason],['failure','body_truncated'],name+': import answer');
+  const verdict=await classifyReverseAnswer(answer,{tmdb:TMDB_ID,tools,now:NOW});
+  assert.notEqual(verdict.state,'verified',name);
+ }
+}
+{
+ // a redirect whose body could not be read is not followed as if it were a complete unchallenged response; a signal status keeps classifying
+ const unreadable={status:302,headers:headersOf({location:'https://letterboxd.com'+LANDING}),text:async()=>{throw new Error('body failed');}};
+ const {calls,fetchImpl}=router([
+  ['boxd.it/1Vuo',()=>unreadable],
+  ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
+ ]);
+ const transport=createReverseTransport({authorized:true,fetchImpl,knownLanding:async()=>({lid:'1Vuo'})});
+ const answer=await transport.readState({tmdb:TMDB_ID});
+ assert.deepEqual([answer.kind,answer.reason,answer.stop],['failure','body_unreadable',undefined]);
+ assert.deepEqual(calls.map(c=>c.url),['https://boxd.it/1Vuo'],'the landing behind an unreadable redirect is never requested');
+ const streamFailing={status:302,headers:headersOf({location:'https://letterboxd.com'+LANDING}),body:{getReader:()=>({read:async()=>{throw new Error('stream failed');},cancel:async()=>{}})}};
+ const second=createReverseTransport({authorized:true,fetchImpl:router([['boxd.it/1Vuo',()=>streamFailing]]).fetchImpl,knownLanding:async()=>({lid:'1Vuo'})});
+ assert.equal((await second.readState({tmdb:TMDB_ID})).reason,'body_unreadable');
+ const forbidden={status:403,headers:headersOf({}),text:async()=>{throw new Error('body failed');}};
+ const third=createReverseTransport({authorized:true,fetchImpl:router([['letterboxd.com'+LANDING,()=>forbidden]]).fetchImpl,knownLanding:async()=>({path:LANDING})});
+ const signal=await third.readState({tmdb:TMDB_ID});
+ assert.equal(signal.status,403,'the 403 survives an unreadable body');
+ assert.equal((await classifyReverseAnswer(signal,{tmdb:TMDB_ID,tools,now:NOW})).reason,'forbidden');
 }
 
 console.log('letterboxd-reverse-transport: ok');
