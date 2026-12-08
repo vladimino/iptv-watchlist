@@ -88,11 +88,12 @@ export async function readPersonalConsumerTerms(env,items){
   if(error instanceof PersonalFactsError)return {state:'unavailable',reason:'personal_unavailable'};
   throw error;
  }
- // A marker that moved under the routing read (or a partially applied schema) answers every film unavailable with an
- // authority reason: that is the whole batch unavailable, not a per-film term — the caller fails closed as it does today
- // when the ratings domain is held.
- if(readable.length&&readable.every(id=>{const read=reads.get(id);return read?.coverage.state==='unavailable'&&AUTHORITY_REASONS.has(read.coverage.reason);}))
-  return {state:'unavailable',reason:reads.get(readable[0]).coverage.reason};
+ // A marker that moved under the routing read (or a partially applied schema) answers the affected chunk unavailable with
+ // an authority reason: ANY such failure refuses the whole batch, not only when every chunk fails — with more than one
+ // chunk, a hold landing between chunks must not return the earlier chunk's candidates under `ok`. Ordinary per-Film
+ // partial/conflict results stay independent terms.
+ const failed=readable.map(id=>reads.get(id)).find(read=>read?.coverage.state==='unavailable'&&AUTHORITY_REASONS.has(read.coverage.reason));
+ if(failed)return {state:'unavailable',reason:failed.coverage.reason};
  const keysOf=new Map(addressed.map(item=>[item.key,Array.isArray(item.sourceKeys)?item.sourceKeys:[]]));
  const listedByKey=new Map(),listedUnknown=new Set();
  const flat=[];
@@ -168,14 +169,21 @@ export function applyFilmPagePersonal(page,read){
  return {...page,...personalFieldsOf(read),actualRating:read.rating.state==='known'?read.rating.value:null};
 }
 export function personalViewEntry(read){return personalFieldsOf(read);}
-// Attach the typed entry to every enrichment-view entry by its addressed key. `readsByKey` maps the entry id to that film's
-// typed read; an entry without one is identity-unresolved and gets the unavailable typed entry — never a legacy null pair
-// that a consumer could mistake for a proved "not rated". Input entries are not mutated.
+// Attach the typed entry to every enrichment-view entry by its addressed key, deriving the legacy compat shadows from the
+// typed read in the same step: `actualRating` is the known value or null, `watched` the known value or null (unknown is
+// null, the view's existing unknown spelling). A stale legacy `actualRating`/`watched` beside a contradicted or
+// unavailable typed read never survives the attach — the threshold, score badges and Film Page presentation that still
+// read those fields see only the typed authority's shadow. `readsByKey` maps the entry id to that film's typed read; an
+// entry without one is identity-unresolved and gets the unavailable typed entry (and null shadows). Input entries are
+// not mutated.
 export function attachPersonalToEntries(entries,readsByKey){
  const out={};
  for(const [id,entry] of Object.entries(entries||{})){
   const read=readsByKey?.get?.(id)??readsByKey?.[id]??null;
-  out[id]={...entry,personal:read?personalViewEntry(read):personalViewEntry(unavailableRead(null,'identity_unresolved'))};
+  const basis=read??unavailableRead(null,'identity_unresolved');
+  out[id]={...entry,personal:personalViewEntry(basis),
+   actualRating:basis.rating.state==='known'?basis.rating.value:null,
+   watched:basis.watched.state==='known'?basis.watched.value:null};
  }
  return out;
 }

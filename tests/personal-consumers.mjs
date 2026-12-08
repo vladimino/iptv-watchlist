@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {world,before,obs,clock,sql,rows,one,claimSql,markerSql,STAMP} from './personal-facts-support.mjs';
+import {d1Standin} from './d1-standin.mjs';
 import {writeObservation,recordSourceObservation,settleSourceObservation,readFilm} from '../src/personal-facts.js';
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms,consumerBucket,consumerConsumed,findsPersonalExclusions,readFindsPersonalExclusions,personalFieldsOf,applyFilmPagePersonal,personalViewEntry,attachPersonalToEntries,footerPersonalCounts,readFooterPersonalCounts,diagnosticsRatingDisposition,stageAuthority} from '../src/personal-consumers.js';
 
@@ -195,6 +196,34 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.deepEqual(diagnosticsRatingDisposition(none).disposition,'unrated');
  assert.deepEqual(diagnosticsRatingDisposition(empty).disposition,'unrated','proved absence under complete coverage is the unrated cohort');
  assert.deepEqual(diagnosticsRatingDisposition(pend),{disposition:'unknown',ratingState:'unknown',coverageState:'partial'});
+}
+
+// ---- B2  review P1.1/P1.2: a hold between chunks refuses the batch; attach derives the shadows ----
+{
+ const films=Array.from({length:505},(_,i)=>'film:f'+i);
+ const w=world({films});
+ let batches=0;
+ const hooked={DB:d1Standin(w.file,{onBatch:async()=>{
+  if(++batches===2)sql(w.file,"UPDATE personal_stage SET state='held',generation=2 WHERE stage='A';");
+ }})};
+ const items=films.map((filmId,i)=>item('k'+i,filmId,[]));
+ const refused=await readPersonalConsumerTerms(hooked,items);
+ assert.deepEqual([refused.state,refused.reason],['unavailable','stage_not_open'],'a hold after the first 500-Film chunk refuses the whole batch — the earlier chunk is never returned ok');
+ const control=world({films});
+ const ok=await readPersonalConsumerTerms(control.env,items);
+ assert.equal(ok.state,'ok','the same batch answers ok while the marker stands');
+ assert.equal(ok.terms.size,505);
+ // stale legacy fields beside a typed read never survive the attach (complete-empty, known, unresolved)
+ const emptyRead=await readFilm(control.env,'film:f0');
+ const stale={a:{actualRating:4,watched:true,prediction:{predictedRating:4.4}},b:{actualRating:5,watched:false}};
+ const attachedEmpty=attachPersonalToEntries(stale,new Map([['a',emptyRead]]));
+ assert.deepEqual([attachedEmpty.a.actualRating,attachedEmpty.a.watched],[null,null],'complete-empty kills the stale legacy shadows');
+ assert.deepEqual([attachedEmpty.b.actualRating,attachedEmpty.b.watched],[null,null],'an unresolved entry gets null shadows, not its stale legacy values');
+ assert.equal(attachedEmpty.a.prediction.predictedRating,4.4,'non-Personal fields are untouched');
+ await write(control.env,'film:f0','rating',await R(3.5,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'1'}));
+ const ratedRead=await readFilm(control.env,'film:f0');
+ const attachedRated=attachPersonalToEntries({a:{actualRating:4,watched:true}},new Map([['a',ratedRead]]));
+ assert.deepEqual([attachedRated.a.actualRating,attachedRated.a.watched],[3.5,null],'known rating shadow derives from the typed read; unknown watched is null');
 }
 
 // ---- D  dormancy ----

@@ -223,7 +223,7 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  run(`INSERT INTO projection_run (projection,lease_id,lease_until) VALUES ('catalog_enrichment','L1','2026-11-26T11:00:00.000Z');`);
  assert.equal(holds(P.leaseGuard('L1',T0)),true);assert.equal(holds(P.leaseGuard('L2',T0)),false,'another lease id');assert.equal(holds(P.leaseGuard('L1','2026-11-26T12:00:00.000Z')),false,'an expired lease');
  assert.equal(holds(P.controlGuard(1)),false,'no control row: not active');
- run(`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T0}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+ run(`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T0}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
  assert.equal(holds(P.controlGuard(1)),true);
  run("UPDATE catalog_enrichment_control SET state='paused',generation=2,revision=3;");
  assert.equal(holds(P.controlGuard(1)),false,'a pause fails every in-flight batch');
