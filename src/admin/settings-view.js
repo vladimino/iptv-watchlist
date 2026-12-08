@@ -82,6 +82,22 @@ function catalogSettingsScopesHtml(read){
  if(!read.scopes.length)return '<p class="muted">Областей нет: производитель ничего не обрабатывает.</p>';
  return '<ul class="settings-scopes">'+read.scopes.map(scope=>`<li><strong>${catalogSettingsEscape(scope.scope)}</strong>: ${scope.activated?(scope.enabled?'включена':'выключена'):'не активирована'}, отсечка ${catalogSettingsEscape(catalogSettingsDate(scope.cutoffAt))}, начальная загрузка: ${catalogSettingsEscape(scope.bootstrapState??'нет')}</li>`).join('')+'</ul>';
 }
+// The receipt-derived measurement lifetime (AIR-727, ADR 0244 node D3): measured counts are exact committed effects; settled, unmeasured and
+// unknown (old code / gate off) are separate buckets beside them, never folded into the measured number and never shown as zero.
+function catalogSettingsReceiptsHtml(read){
+ if(!catalogSettingsKnown(read))return CATALOG_SETTINGS_UNKNOWN;
+ const receipts=read.provenance?.receipts;
+ if(!receipts||receipts.unavailable)return '<p class="muted">Замеры квитанций недоступны: чтение не удалось.</p>';
+ if(receipts.available===false)return '<p class="muted">Схема измерения ещё не применена: покрытие квитанций неизвестно.</p>';
+ const parts=[];
+ const gate=receipts.gate;
+ parts.push(gate?`<p>Замер: ворота «${catalogSettingsEscape(gate.gate)}» (ревизия ${catalogSettingsEscape(gate.gateRevision)}), режим метаданных: ${catalogSettingsEscape(gate.mode)} (ревизия ${catalogSettingsEscape(gate.revision)}).</p>`:'<p class="muted">Состояние ворот измерения не прочитано.</p>');
+ const origins=Array.isArray(receipts.origins)?receipts.origins:null;
+ if(origins===null)parts.push('<p class="muted">Неизвестно: итоги по источникам не прочитаны.</p>');
+ else if(!origins.length)parts.push('<p class="muted">Измеренных квитанций пока нет.</p>');
+ else parts.push('<ul class="settings-scopes">'+origins.map(row=>`<li><strong>${catalogSettingsEscape(row.origin)}</strong>: измерено ${catalogSettingsEscape(row.measured)} (с атрибуцией ${catalogSettingsEscape(row.attributed)}, без атрибуции ${catalogSettingsEscape(row.unattributed)}), урегулировано ${catalogSettingsEscape(row.settled)}, без замера при выключенном режиме ${catalogSettingsEscape(row.unmeasured)}, неизвестно (старый код) ${catalogSettingsEscape(row.unknown)}</li>`).join('')+'</ul>');
+ return parts.join('');
+}
 function catalogSettingsCooldownsHtml(read,nowMs){
  if(!catalogSettingsKnown(read)||!Array.isArray(read.cooldowns))return CATALOG_SETTINGS_UNKNOWN;
  const active=read.cooldowns.filter(item=>!Number.isFinite(nowMs)||item.untilAt>nowMs);
