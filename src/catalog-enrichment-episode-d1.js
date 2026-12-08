@@ -7,6 +7,7 @@
 import {database,many,one} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
 import {readEventAuthority,eventRoute} from './event-authority.js';
+import {episodeProvenance} from './canonical-receipt-measure.js';
 
 export const EPISODE_EVENT_TYPE='catalog_enrichment';
 export const EPISODE_DELIVERY_MAX=8;
@@ -112,8 +113,10 @@ export function freeze(ticks,lower,upper){
 
 // ---- seal: one guarded batch ----
 // Closes the open episode at the generation read from the DB NOW, which the caller obtains at its idle recheck or at a confirmed stopped control. Guards inside the batch: `attempt_gen` is still that generation, no lease is live,
-// and (with `requireStopped`) the control is not active. A taken generation with no persisted observation is UNKNOWN, not empty: the episode still closes, with unknown totals. Provenance stays NULL: the one measured C1 freeze is
-// delivered together with AIR-769, and a receipt count is not measured provenance.
+// and (with `requireStopped`) the control is not active. A taken generation with no persisted observation is UNKNOWN, not empty: the episode still closes, with unknown totals. Provenance is the one measured C1 freeze of
+// ADR 0244 decision 20 / ADR 0247 decision 8: the direct disjoint SUM over the receipts' `measure_gen` in [lower_gen, closed_through], stored once in this same batch — NULL when the interval holds no measured
+// receipt at all (pre-measurement schema or code), never a false zero. Its stored scope is that gen-attributed subset only (`coverage:'attributed_subset'`, `complete:false` always): receipts measured without a
+// generation are invisible to the interval sum, so subset cleanliness never proves complete episode coverage; the live residual reader exposes the rest.
 // -> {sealed:true,lowerGen,closedThrough} | {sealed:false,reason}. Reasons: absent | no_open | not_ready (no generation taken inside the interval) | lease_live | moved (a guard failed or the readback differs) | unavailable.
 const STOPPED_GUARD="NOT EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active')";
 export async function sealEpisode(env,{now,reason='quiescence',stopping=false,requireStopped=false,observedGen=undefined}={}){
@@ -135,10 +138,15 @@ export async function sealEpisode(env,{now,reason='quiescence',stopping=false,re
   if(leaseLive(run,now))return {sealed:false,reason:'lease_live'};
   const ticks=await many(handle,'SELECT attempt_gen,state,counts_json FROM catalog_enrichment_tick WHERE attempt_gen BETWEEN ? AND ?',[open.lower_gen,gen]);
   const frozen=freeze(ticks,open.lower_gen,gen);
+  let provenanceJson=null;
+  try{
+   const prov=await episodeProvenance(handle,{lower:open.lower_gen,upper:gen});
+   if(prov.available&&(prov.measured>0||prov.settled>0||prov.unmeasured>0||prov.unknown>0))provenanceJson=JSON.stringify({complete:false,coverage:'attributed_subset',receipts:prov.receipts,measured:prov.measured,attributed:prov.attributed,unattributed:prov.unattributed,settled:prov.settled,unmeasured:prov.unmeasured,unknown:prov.unknown,counts:prov.measured>0?prov.counts:null});
+  }catch{provenanceJson=null;}
   const guard="EXISTS (SELECT 1 FROM projection_run WHERE projection=? AND attempt_gen=? AND (lease_id IS NULL OR lease_until IS NULL OR lease_until<=?))"+(requireStopped?" AND "+STOPPED_GUARD:"");
   const guardBinds=[PROJECTION,gen,now];
-  const statements=[handle.prepare(`UPDATE catalog_enrichment_episode SET closed_through=?,closed_at=?,close_reason=?,units=?,film_steps=?,errors=?,failed_statements=?,by_source_json=?,provenance_json=NULL,first_warning_gen=COALESCE(first_warning_gen,?),first_error_gen=COALESCE(first_error_gen,?) WHERE lower_gen=? AND closed_through IS NULL AND ${guard}`)
-   .bind(gen,now,reason,frozen.units,frozen.film_steps,frozen.errors,frozen.failed_statements,frozen.by_source_json,frozen.first_warning??null,frozen.first_error??null,open.lower_gen,...guardBinds)];
+  const statements=[handle.prepare(`UPDATE catalog_enrichment_episode SET closed_through=?,closed_at=?,close_reason=?,units=?,film_steps=?,errors=?,failed_statements=?,by_source_json=?,provenance_json=?,first_warning_gen=COALESCE(first_warning_gen,?),first_error_gen=COALESCE(first_error_gen,?) WHERE lower_gen=? AND closed_through IS NULL AND ${guard}`)
+   .bind(gen,now,reason,frozen.units,frozen.film_steps,frozen.errors,frozen.failed_statements,frozen.by_source_json,provenanceJson,frozen.first_warning??null,frozen.first_error??null,open.lower_gen,...guardBinds)];
   if(!stopping)statements.push(handle.prepare(`INSERT INTO catalog_enrichment_episode (lower_gen) SELECT ? WHERE EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE lower_gen=? AND closed_through=?) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_episode WHERE closed_through IS NULL) AND ${guard}`).bind(gen+1,open.lower_gen,gen,...guardBinds));
   try{await handle.batch(statements);}catch{/* a lost reply: the readback below decides */}
   const after=await one(handle,'SELECT closed_through FROM catalog_enrichment_episode WHERE lower_gen=?',[open.lower_gen]);
@@ -195,7 +203,7 @@ export function transitionEventInput(row,kind,tick){
 export function finalEventInput(row){
  return {id:episodeEventId(row.lower_gen,'final'),type:EPISODE_EVENT_TYPE,occurredAt:row.closed_at,
   details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
-   stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:null},refs:[],sources:[]};
+   stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:stopOf(row.provenance_json)},refs:[],sources:[]};
 }
 // The owed predicate, the same text as the partial index of the staged episode schema: a proven zero-work interval owes no final (its row stays as history).
 const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";
