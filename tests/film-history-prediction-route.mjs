@@ -109,11 +109,11 @@ const worldOf=({aliases=true}={})=>{
  }
  return file;
 };
-const historyOf=async(file,{predictionRead=factory,options={},limit=100,cursor,tweak,id='tmdb_5'}={})=>{
+const historyOf=async(file,{predictionRead=factory,options={},limit=100,cursor,tweak,id='tmdb_5',budgetLimit}={})=>{
  const DB=d1Standin(file,options);const env={DB,BUCKET:noBucket};
  const sources=createFilmHistorySources(env,{predictionRead});
  const wrapped=tweak?tweak(sources):sources;
- const out=await readFilmHistory(env,id,{limit,cursor,sources:wrapped});
+ const out=await readFilmHistory(env,id,{limit,cursor,sources:wrapped,...(budgetLimit?{budgetLimit}:{})});
  return {...out,calls:DB.calls};
 };
 const predictionEvents=out=>out.body.history.events.filter(e=>e.type==='prediction');
@@ -190,7 +190,7 @@ const sqlSeen=[];
  assert.equal(old.provenance.lineageDetailOmitted,true);assert.ok(old.provenance.lineageDetailBytes>2000);
  const rf=readback.tokens.find(item=>item.source==='filmPredictions');
  assert.equal(rf.status,'recorded');
- assert.ok(readback.bytes>0&&readback.scanned===2,'the recheck charges the rows and bytes it read: '+JSON.stringify([readback.bytes,readback.scanned]));
+ assert.ok(readback.bytes>0&&readback.scanned>=2,'the recheck charges the lineage and generation rows and bytes it read: '+JSON.stringify([readback.bytes,readback.scanned]));
  // the cumulative ceiling refuses instead of admitting silently
  const tight=await historyOf(file,{tweak:sources=>({...sources,async predictionByFilm(args,ctx){return sources.predictionByFilm(args,{...ctx,limits:{maxBytes:50,maxScanned:5000}});}})});
  assert.notEqual(tight.body.history.status,'present');assert.ok(['history_source_over_cap'].includes(tight.body.history.reason),JSON.stringify(tight.body.history));
@@ -249,7 +249,7 @@ const sqlSeen=[];
  assert.deepEqual([bad.body.history.status,bad.body.history.reason],['unavailable','prediction_unavailable'],JSON.stringify(bad.body.history));
  assert.ok(!bad.body.history.events,'no legacy fallback, no mixed answer');
  let reads=0;
- const moving=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:'m'+(reads++>=6?'2':'1')})});
+ const moving=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:'m'+(reads++>=3?'2':'1')})});
  const moved=await historyOf(file,{predictionRead:moving});
  assert.deepEqual([moved.body.history.status,moved.body.history.reason],['unavailable','generation_moved'],JSON.stringify(moved.body.history));
  // film_id chosen, the token changes before the first keyed read
@@ -272,5 +272,58 @@ const sqlSeen=[];
  const before=fs.readFileSync(file);
  await historyOf(file);
  assert.ok(before.equals(fs.readFileSync(file)),'a read writes nothing');
+}
+// 8. Second-review residuals: occurrence provenance, Personal failure separation, zero old-authority statements, real counted-budget refusals.
+{
+ routeNow={route:'film_id',token:'m1'};
+ // P1.1a: the same content under a distinct occurrence is stated as such; an invalidated occurrence is visible; the movement of an occurrence is a moved read.
+ const file=worldOf();relational(file,'film:tmdb:5',{replaced:[[3,1]]});
+ const a=await historyOf(file);
+ const cur=predictionEvents(a).find(e=>e.position==='current').provenance;
+ assert.equal(cur.boundGeneration.state,'present');assert.equal(cur.currentGeneration.state,'present');
+ assert.equal(cur.currentGeneration.sameOccurrenceAsBound,false);assert.equal(cur.currentGeneration.sameContentAsBound,true);
+ assert.equal(cur.currentGeneration.invalidatedAt,null);
+ sqlite(file,"UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-11-30T00:00:00.000Z' WHERE generation_event_id='gen2-film:tmdb:5'");
+ const inv=await historyOf(file);
+ assert.equal(predictionEvents(inv).find(e=>e.position==='current').provenance.currentGeneration.invalidatedAt,'2026-11-30T00:00:00.000Z');
+ const mover=worldOf();relational(mover,'film:tmdb:5');
+ const mv=await historyOf(mover,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{sqlite(mover,"UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-11-30T00:00:00.000Z' WHERE generation_event_id='gen2-film:tmdb:5'");return sources.recheck(list,ctx);}})});
+ assert.notEqual(mv.body.history.status,'present',JSON.stringify(mv.body.history));
+ assert.ok(!(mv.body.history.events||[]).some(e=>e.type==='prediction'&&e.position==='current'&&e.provenance?.currentGeneration?.invalidatedAt===null),'a moved occurrence is never served as the earlier fact');
+ // P1.2a: a failing Personal document is a Personal failure; the Predictions survive and say so.
+ const broken=worldOf();relational(broken,'film:tmdb:5',{replaced:[[3,1]]});
+ const pb=await historyOf(broken,{tweak:sources=>({...sources,async legacyLog(){throw new Error('legacy log document unreadable');}})});
+ assert.equal(pb.http,200,JSON.stringify(pb.body));
+ assert.equal(pb.body.history.current.prediction.status,'present',JSON.stringify(pb.body.history));
+ assert.equal(pb.body.history.personal.status,'unavailable',JSON.stringify(pb.body.history.personal));
+ assert.ok(predictionEvents(pb).length>=2,'the prediction events survive a Personal failure');
+ assert.notEqual(pb.body.history.status,'present');
+ // P1.3a: no old-authority statement and no object store read on the film_id route, and a failing old authority is irrelevant.
+ const boom={head:async()=>{throw new Error('bucket touched');},get:async()=>{throw new Error('bucket touched');},list:async()=>{throw new Error('bucket touched');}};
+ const seen=[];
+ const clean=worldOf();relational(clean,'film:tmdb:5',{replaced:[[3,1]]});
+ const DB=d1Standin(clean,{onQuery:async text=>{seen.push(text);}});
+ const env={DB,BUCKET:boom};
+ const out=await readFilmHistory(env,'tmdb_5',{limit:100,sources:createFilmHistorySources(env,{predictionRead:factory})});
+ assert.equal(out.body.history.current.prediction.status,'present',JSON.stringify(out.body.history));
+ assert.ok(!seen.some(text=>/prediction_queue|prediction_document|predictions\//.test(text)),'no old prediction authority statement: '+seen.filter(text=>/prediction/.test(text)&&!/film_prediction_/.test(text)).join(' | '));
+ // P1.4a: the request statement budget refuses typed at every stage (initial route, pointer/lineage, recheck) and never throws or serves a partial prediction.
+ const counted=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>db.prepare("SELECT 'film_id' AS route, 'g'||mode AS token FROM prediction_domain_authority WHERE id=1").first()});
+ const world=worldOf();relational(world,'film:tmdb:5',{replaced:[[3,1]]});
+ const full=await historyOf(world,{predictionRead:counted});
+ const used=full.calls.queries+full.calls.statements;
+ assert.ok(used<=40,'a normal film fits the 40 statement budget: '+used);
+ const reasons=new Set();
+ for(let limit=1;limit<=used+2;limit++){
+  const r=await historyOf(world,{predictionRead:counted,budgetLimit:limit});
+  if(r.http===503){assert.equal(r.body.identity.reason,'budget_exceeded','limit '+limit+' '+JSON.stringify(r.body).slice(0,300));reasons.add('identity:budget_exceeded');continue;}
+  assert.equal(r.http,200,'limit '+limit+' '+JSON.stringify(r.body).slice(0,300));
+  const h=r.body.history;
+  if(h?.status==='unavailable'){assert.equal(typeof h.reason,'string');reasons.add(h.reason);assert.ok(!h.events,'no partial answer at limit '+limit);}
+  assert.ok(r.calls.queries+r.calls.statements<=Math.max(limit,used+2),'accounting holds at limit '+limit);
+ }
+ assert.ok(reasons.has('budget_exceeded')&&reasons.has('identity:budget_exceeded'),'a counted refusal is typed budget_exceeded: '+[...reasons]);
+ // Statement accounting: the same normal read at the full budget serves the Film and stays within it.
+ assert.ok(['present','partial'].includes(full.body.history.status),JSON.stringify(full.body.history));
 }
 console.log('film-history-prediction-route: ok');

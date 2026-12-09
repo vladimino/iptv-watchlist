@@ -173,7 +173,7 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   for(const {record,position} of rows){
    const base=legacy.predictionHistoryEvent(record,position,0);
    const event=add({...base,provenance:{versionId:record.versionId,contentSha256:record.contentSha256??null,boundGenerationId:record.boundGenerationId??null,
-    currentGenerationId:record.currentGenerationId??null,lineageReason:record.lineageReason??null,
+    currentGenerationId:record.currentGenerationId??null,boundGeneration:record.boundGeneration??null,currentGeneration:record.currentGeneration??null,lineageReason:record.lineageReason??null,
     ...(record.lineageDetail!==undefined?{lineageDetail:record.lineageDetail}:{}),...(record.lineageDetailOmitted?{lineageDetailOmitted:true,lineageDetailBytes:record.lineageDetailBytes}:{})}},
     filmId,'prediction|version|'+record.versionId,[filmId]);
    records.set(event.identity,{record,storageId:filmId,position});
@@ -247,12 +247,12 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   const bundle=filmBundle.bundle;
   if(filmBundle.status==='missing')return {status:'absent',values:[]};
   if(!isObject(bundle))return {status:'unknown',reason:'prediction_source_'+filmBundle.status,values:[]};
-  if(bundle.state==='conflict')return {status:'conflict',reason:bundle.conflict??'conflict',values:[]};
+  if(bundle.state==='conflict')return {status:'conflict',reason:bundle.conflict??'conflict',currentGeneration:bundle.currentGeneration??null,values:[]};
   if(bundle.state==='absent'||!bundle.current)return {status:'absent',values:[]};
   const record=bundle.current;
   return {status:'present',values:[{filmId:filmBundle.filmId,value:Object.fromEntries(PREDICTION_VALUE_FIELDS.map(name=>[name,legacy.historyValue(record,name)])),
    provenance:{versionId:record.versionId,generatedAt:legacy.historyTime(record.generatedAt),contentSha256:record.contentSha256??null,runId:legacy.historyValue(record,'runId'),
-    tasteProfileVersion:legacy.historyValue(record,'tasteProfileVersion'),tasteProfileHash:legacy.historyValue(record,'tasteProfileHash'),boundGenerationId:record.boundGenerationId??null,currentGenerationId:record.currentGenerationId??null},
+    tasteProfileVersion:legacy.historyValue(record,'tasteProfileVersion'),tasteProfileHash:legacy.historyValue(record,'tasteProfileHash'),boundGenerationId:record.boundGenerationId??null,currentGenerationId:record.currentGenerationId??null,boundGeneration:record.boundGeneration??null,currentGeneration:record.currentGeneration??null},
    matchesCurrentProfile:null}]};
  };
  const current={prediction:filmBundle?relationalCurrent():field(predictions,p=>p.value,proof.predictions),rating:field(ratings,r=>r.value,proof.ratings)};
@@ -479,8 +479,7 @@ async function readRelationalHistory(env,resolution,budget,sources,page,set,rout
  }
 }
 async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route){
- const coverage=ratings?ratings.coverage:{status:'incomplete',reason:personalProblem,token:'personal_unavailable:'+personalProblem};
- const complete=coverage.status==='complete';
+ let coverage=ratings?ratings.coverage:{status:'incomplete',reason:personalProblem,token:'personal_unavailable:'+personalProblem};
  const list=[{source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token}];
  const take=async(source,key,args)=>{
   const limits=HISTORY_SOURCE_LIMITS[source];
@@ -491,21 +490,35 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  const prediction=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});
  const predictionsProved=prediction.status!=='unreadable'&&prediction.status!=='invalid';
  let reached={facts:[],proven:true},legacyLog={value:null},diaryHistory={status:'missing',value:null},diaryState={status:'missing',value:null};
+ // A Personal source that cannot be read (a failed or over-cap document, the ratings authority moving during the read) withdraws only the Personal part, typed; the independently proven Predictions stay.
+ // A budget refusal is shared by the whole request: it stays a typed budget error.
+ let personalFailure=null;
  if(ratings){
-  reached=factsFromEvidence(set.seeds,ratings.evidence);
-  legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
-  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
-  diaryState=await take('diaryState','state',{});
+  const marks=list.length;
+  try{
+   reached=factsFromEvidence(set.seeds,ratings.evidence);
+   legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
+   diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+   diaryState=await take('diaryState','state',{});
+  }catch(error){
+   if(reasonOf(error)==='budget_exceeded')throw error;
+   personalFailure=reasonOf(error);
+   list.length=marks;
+   reached={facts:[],proven:true};legacyLog={value:null};diaryHistory={status:'missing',value:null};diaryState={status:'missing',value:null};
+  }
  }
+ const personalOn=!!ratings&&!personalFailure;
+ if(personalFailure)coverage={status:'incomplete',reason:personalFailure,token:'personal_unavailable:'+personalFailure};
+ const complete=coverage.status==='complete';
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null};
  const build=withPersonal=>buildAliasHistory({lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
   diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,candidateLids:withPersonal?candidateLids:[],
   proof:{predictions:predictionsProved,ratings:withPersonal&&reached.proven}});
- let built=build(!!ratings);
- if(ratings&&diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
+ let built=build(personalOn);
+ if(personalOn&&diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
  const state=diaryState.value,diaryComplete=!!ratings&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
- if(ratings&&!diaryComplete)built.notes.push('diary_coverage_partial');
+ if(personalOn&&!diaryComplete)built.notes.push('diary_coverage_partial');
  built.notes.push('profile_match_unknown');
  built.notes.sort();
  const tokens={
@@ -526,11 +539,15 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  const held=relationalReadback(expected,readback,HISTORY_SOURCE_LIMITS.recheck);
  const ratingsHeld=await fence();
  if(!held.predictions)return unavailableHistory('generation_moved');
- let personal=ratings?{status:'read'}:{status:'unavailable',reason:personalProblem};
- if(ratings&&(!held.personal||!ratingsHeld)){
+ let personal=personalOn?{status:'read'}:{status:'unavailable',reason:personalFailure||personalProblem};
+ if(personalOn&&(!held.personal||!ratingsHeld)){
+  // The Personal facts are withdrawn at the final fence: the event set changes, so a cursor bound to the pre-withdrawal order is never reissued or accepted.
+  if(page.cursor)return {history:{status:'changed',reason:'source_changed'}};
   personal={status:'unavailable',reason:'generation_moved'};
   built=build(false);
   built.notes.push('profile_match_unknown');built.notes.sort();
+  tokens.coverage=digestOf({status:'incomplete',reason:'generation_moved',token:'personal_unavailable:generation_moved'});
+  tokens.sources=digestOf(list.filter(item=>!personalItem(item)).map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1));
  }
  const personalReadable=personal.status==='read';
  const slice=built.events.slice(page.offset,page.offset+page.limit);

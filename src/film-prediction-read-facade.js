@@ -22,12 +22,14 @@ const text=value=>typeof value==='string'&&value.length>0;
 const unknown=(reason,detail)=>({state:'unknown',reason,...(detail?{detail:String(detail).slice(0,160)}:{})});
 const allUnknown=(ids,reason,detail)=>Object.fromEntries(ids.map(id=>[id,unknown(reason,detail)]));
 
+// A budget refusal of a counted route or branch read is a request-level fact: it propagates (typed by the caller), never a per-Film unknown or a route problem.
+const budgetRefusal=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
 async function readRouteSafely(readRoute){
  try{
   const value=await readRoute();
   if(!value||(value.route!==ROUTES.legacy&&value.route!==ROUTES.filmId)||!text(String(value.token??'')))return {problem:'route_invalid'};
   return {route:value.route,token:String(value.token)};
- }catch(error){return {problem:'route_unreadable',detail:error?.message||error};}
+ }catch(error){if(budgetRefusal(error))throw error;return {problem:'route_unreadable',detail:error?.message||error};}
 }
 
 export function createPredictionReadFacade({repository=null,legacy=null,readRoute=DORMANT_ROUTE}={}){
@@ -41,7 +43,7 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   if(typeof branch!=='function')return {route:first.route,token:first.token,films:allUnknown(ids,first.route+'_branch_unavailable')};
   let films;
   try{films=await branch();}
-  catch(error){return {route:first.route,token:first.token,films:allUnknown(ids,'read_failed',error?.message||error)};}
+  catch(error){if(budgetRefusal(error))throw error;return {route:first.route,token:first.token,films:allUnknown(ids,'read_failed',error?.message||error)};}
   const second=await readRouteSafely(readRoute);
   if(second.problem||second.route!==first.route||second.token!==first.token)return {route:first.route,token:first.token,films:allUnknown(ids,'route_moved')};
   return {route:first.route,token:first.token,films:shape?shape(films):films};
@@ -106,5 +108,34 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,lineage:result.films[id]};
  }
 
- return {current,film,retry,lineage,lineageFacts,route:()=>readRouteSafely(readRoute)};
+ // The generation facts of named occurrences of one Film (history provenance), same route discipline.
+ async function generationFacts(filmId,eventIds,options={}){
+  const [id]=idsOf([filmId]);
+  const result=await routed([id],{
+   [ROUTES.legacy]:legacy&&typeof legacy.generationFacts==='function'?async()=>({[id]:await legacy.generationFacts(id,eventIds,options)}):null,
+   [ROUTES.filmId]:repository&&typeof repository.readGenerationFacts==='function'?async()=>({[id]:await repository.readGenerationFacts(id,eventIds,options)}):null,
+  });
+  return {route:result.route,token:result.token,generations:result.films[id]};
+ }
+
+ // One route fence around the dependent reads of a history bundle: pointer outcome, bounded lineage facts and the named generation facts. `idsOf(outcome,rows)` names the occurrences.
+ async function historyBundle(filmId,{tokensOnly=false,detailMaxBytes,generationIds}={}){
+  const [id]=idsOf([filmId]);
+  const result=await routed([id],{
+   [ROUTES.legacy]:null,
+   [ROUTES.filmId]:repository&&typeof repository.readCurrent==='function'&&typeof repository.readLineageFacts==='function'&&typeof repository.readGenerationFacts==='function'?async()=>{
+    const now=await repository.readCurrent([id]);
+    const outcome=now?.[id];
+    const state=outcome?.state;
+    if(state!=='absent'&&state!=='present'&&state!=='conflict')return {[id]:{outcome}};
+    const lineage=await repository.readLineageFacts(id,{tokensOnly,detailMaxBytes});
+    const ids=Array.isArray(lineage?.rows)?generationIds(outcome,lineage.rows):[];
+    const generations=ids.length?await repository.readGenerationFacts(id,ids,{tokensOnly}):[];
+    return {[id]:{outcome,lineage,generations}};
+   }:null,
+  });
+  return {route:result.route,token:result.token,bundle:result.films[id]};
+ }
+
+ return {current,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
 }

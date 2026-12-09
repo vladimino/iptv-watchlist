@@ -68,10 +68,14 @@ export const READ_STATEMENTS=Object.freeze({
  basisOfGeneration:'SELECT * FROM film_prediction_basis WHERE film_id=? AND generation_event_id=?',
  lineage:'SELECT version_id,replaced_at,reason,detail_json FROM film_prediction_lineage WHERE film_id=? ORDER BY replaced_at DESC,version_id DESC LIMIT ?',
  lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage WHERE film_id=?',
+ // Generation FACTS of the occurrences a history names (the exact bound one of each version and the independent current one): provenance columns, `produced_fields_json` only up to a bound, never the legacy record or the evidence bodies.
+ generationFacts:'SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ // The recheck of those occurrences: identity and the one mutable attribute (the one-way invalidation).
+ generationTokens:'SELECT generation_event_id,fingerprint_hash,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
  // The history read of the window (P17a): the version FACTS of each replaced version, never the payload body, and `detail_json` only up to a byte bound (its length is always reported).
  lineageFacts:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(l.detail_json AS BLOB))<=? THEN l.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
  // The recheck of that window: only what identifies and fences it.
- lineageTokens:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256 FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
+ lineageTokens:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -184,6 +188,8 @@ function versionIdentityProblem(version,payload){
 
 export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[runId,filmId,inputDigest,String(discriminator)].join('|');
 
+// A counted database's budget refusal is a request-level fact, never a per-Film `unknown`: reads rethrow it so the caller types it.
+export const isBudgetError=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
 const rowsOf=result=>result?.results??[];
 const same=(a,b)=>canonicalJson(a)===canonicalJson(b);
 
@@ -215,7 +221,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      else if(!pointer.has(id))result[id]={state:'absent'};
      else result[id]=outcomeOf(pointer.get(id));
     }
-   }catch(error){for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+   }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
   }
   return result;
  }
@@ -241,7 +247,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    out.retry=(await readRetry([filmId]))[filmId];
    out.reconciliation=await readReconciliation(filmId);
    return out;
-  }catch(error){return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
  }
 
  async function readVersion(filmId,versionId){
@@ -254,7 +260,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const payload=JSON.parse(row.payload_json);
    if(versionIdOf(payload)!==row.version_id)return {state:'unknown',reason:'version_identity_mismatch'};
    return {state:'present',filmId,versionId,row,payload,assessment:assessment?JSON.parse(assessment.assessment_json):null,basis:basisMap(basis)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
  async function readGeneration(filmId,eventId){
   try{
@@ -263,7 +269,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const [content,basis]=await Promise.all([one(READ_STATEMENTS.content,[filmId,row.fingerprint_hash]),many(READ_STATEMENTS.basisOfGeneration,[filmId,eventId])]);
    if(contentRowProblem(content))return {state:'unknown',reason:'content_integrity'};
    return {state:'present',filmId,eventId,row,invalidated:row.invalidated_at!==null,content,basis:basisMap(basis)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
  async function readGenerationsByContent(filmId,fingerprintHash){return many(READ_STATEMENTS.generationsByContent,[filmId,fingerprintHash]);}
  // The history a reader returns is the existing retention window (80 newest); `total` counts every evidence row, which is never deleted.
@@ -276,12 +282,17 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit]],[READ_STATEMENTS.lineageCount,[filmId]]]);
   return {window:limit,total:count[0]?.n??0,rows};
  }
+ async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000}={}){
+  const ids=[...new Set((eventIds||[]).filter(id=>typeof id==='string'&&id))];
+  if(!ids.length)return [];
+  return many(tokensOnly?READ_STATEMENTS.generationTokens:READ_STATEMENTS.generationFacts,tokensOnly?[filmId,JSON.stringify(ids)]:[producedFieldsMaxBytes,filmId,JSON.stringify(ids)]);
+ }
  async function readRetry(filmIds){
   const out=Object.create(null);
   for(const id of filmIds)out[id]={state:'absent'};
   for(const chunk of chunksOf([...new Set(filmIds)])){
    try{for(const row of await many(READ_STATEMENTS.retry,[JSON.stringify(chunk)]))out[row.film_id]={state:'present',row};}
-   catch(error){for(const id of chunk)out[id]={state:'unknown',reason:'read_failed'};}
+   catch(error){if(isBudgetError(error))throw error;for(const id of chunk)out[id]={state:'unknown',reason:'read_failed'};}
   }
   return out;
  }
@@ -663,7 +674,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const body=chunks.map(chunk=>chunk.chunk_text).join('');
    if(chunks.length!==header.chunk_count||chunks.some((chunk,index)=>chunk.ordinal!==index)||bytesOf(body)!==header.total_bytes||sha256Hex(body)!==header.content_sha256)return {state:'unknown',reason:'profile_integrity'};
    return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:JSON.parse(header.lineage_json)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
 
  function ownerRefusal(read,expected){
@@ -673,7 +684,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 
