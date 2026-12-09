@@ -579,8 +579,10 @@ async function readWorkflowState(env){
  const object=await env.BUCKET.get(DISCOVERY_WORKFLOW_STATE_KEY);
  return {record:object?await object.json():null,etag:object?(object.etag||undefined):null};
 }
-async function writeWorkflowState(env,record,etag){
- if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag);if(routed.handled)return routed.saved===true;}
+async function writeWorkflowState(env,record,etag,options){
+ // ADR 0251: a pinned write is D1-only; an unhandled route is a lost write, never a fall back to the R2 object.
+ if(options?.recoveryPins&&typeof DiscoveryAuthority==='undefined')return false;
+ if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag,options);if(routed.handled)return routed.saved===true;if(options?.recoveryPins)return false;}
  const saved=await env.BUCKET.put(DISCOVERY_WORKFLOW_STATE_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});
  return saved!==null;
 }
@@ -592,8 +594,8 @@ const WINDOW_WAKE_FALLBACK_MS=10000,WINDOW_WAKE_CAP_MS=330000,WINDOW_RETRY_LIMIT
 // 60 s poll, which never lifts the pause), no stall or recovery budget, no instance. Its reason is `epg_priority`, never `projector_window`.
 const isWindowBusy=reason=>reason==='projector_window'||reason==='epg_priority';
 const priorityWindow=error=>{const at=Date.parse(error?.priority?.nextCatchUpAt);return {expiresAt:Number.isFinite(at)?at:Date.now()+60000,state:'epg_priority',ownerKind:error?.priority?.ownerKind??'none',owedDayKey:error?.priority?.owedDayKey??null};};
-async function writeWorkflowStateSoft(env,record,etag){
- try{return {saved:await writeWorkflowState(env,record,etag),windowBusy:false,priorityBusy:false,window:null};}
+async function writeWorkflowStateSoft(env,record,etag,options){
+ try{return {saved:await writeWorkflowState(env,record,etag,options),windowBusy:false,priorityBusy:false,window:null};}
  catch(error){
   if(error?.code==='discovery_window')return {saved:false,windowBusy:true,priorityBusy:false,window:error.window||{expiresAt:null,state:null}};
   if(error?.code==='discovery_epg_priority')return {saved:false,windowBusy:false,priorityBusy:true,window:priorityWindow(error)};
@@ -786,13 +788,13 @@ function chunkUsefulProgress(outcome){
 async function runWorkflowChunk(env,meter,options={}){
  const before=await readContinuation(env);
  try{
-  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true}:{})});
+  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true,...(options.owner?{recoveryOwner:options.owner}:{})}:{})});
   const saved=outcome?.diagnostic?.saved?.owned===true;
   const busy=outcome?.stage==='busy'||outcome?.discovery?.reason==='busy';
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
   const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
   let continuation=null;try{continuation=(await readContinuation(env)).record;}catch{continuation=null;}
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict,continuation};
+  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved&&!busy,refusal:verdict,continuation};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
@@ -964,13 +966,16 @@ async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
  const continuation=(await readContinuation(env)).record;
  if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted')||!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
- try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'held'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
  if(verdict?.permit!=='eligible')return null;
+ const pins=verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ // The external vetoes are re-read immediately before the pinned write (ADR 0251 decision 1.7); a veto leaves the hold exactly as stored.
+ if(pins&&await recoveryLateVeto(env,continuation))return null;
  const dueAt=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
  const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt,quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:dueAt,updatedAt:new Date().toISOString()};
- const written=await writeWorkflowStateSoft(env,next,state.etag);
+ const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1192,15 +1197,19 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(status!=='complete')return null;
  if(current.recovery?.checkpoint&&!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
- try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'reconcile'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ let pins=verdict?.permit==='eligible'&&verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+ // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
+ if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const armedUntil=Date.parse(current.recovery?.dueAt||'');
  const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
  // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and
  // the record is settled stopped, with no second charge and no earlier admission.
  if(armed){
   const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1212,7 +1221,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   if(!current.recovery){
    const failure={...workflowFailure(null,'interrupted',Date.now()),checkpoint:checkpointIdentity(continuation)};
    const next={...current,phase:'stopped',reason:'interrupted',recovery:failure,waitingUntil:failure.dueAt,updatedAt:new Date().toISOString()};
-   const written=await writeWorkflowStateSoft(env,next,state.etag);
+   const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
    if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1220,7 +1229,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   }
   const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1635,7 +1644,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       if(recovery?.reason==='interrupted'&&Number.isFinite(due)&&due>Date.now())return {exit:'interrupted'};
       const current=(await readContinuation(env)).record;
       let verdict;
-      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
@@ -1650,7 +1659,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
        if(successorBlock(recovery))return {saved:true,exit:successorBlock(recovery)};
        const current=(await readContinuation(env)).record;
        let verdict;
-       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
        catch{verdict={permit:'refused',reason:'authority_unavailable'};}
        if(verdict.permit==='eligible')return {saved:true,run:true};
        const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
@@ -1701,7 +1710,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
      if(noted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
      if(noted.kind==='deferred')return deferredExit('interrupted_note',noted.cause);
     }
-    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
+    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted,owner:{instanceId:ownId,series}});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(recoverInterrupted&&outcome.refused){
      const persisted=await persist('interrupted-refusal',async()=>{

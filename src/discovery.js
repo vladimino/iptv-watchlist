@@ -1856,8 +1856,9 @@ async function readContinuation(env){
  if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.readContinuation(env);if(routed.handled)return {record:routed.record,etag:routed.etag};}
  const object=await env.BUCKET.get(CONTINUATION_KEY);return {record:object?await object.json():null,etag:object?(object.etag||undefined):null};
 }
-async function replaceContinuation(env,record,etag){
- if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeContinuation(env,record,etag);if(routed.handled)return routed.saved===true;}
+async function replaceContinuation(env,record,etag,options){
+ if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeContinuation(env,record,etag,options);if(routed.handled)return routed.saved===true;if(options?.recoveryPins)return false;}
+ else if(options?.recoveryPins)return false;
  const saved=await env.BUCKET.put(CONTINUATION_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});return saved!==null;
 }
 // Writes the hop's checkpoint only while the record still names that hop. The result says whether the
@@ -1967,14 +1968,17 @@ function generationHandoff(record,health,published,report){
 // separate owner confirm (`recovery: 'interrupted'`). It reads the stored facts and returns a verdict. It does
 // not write, take a lease, or treat `force` as permission. A missing or contradictory checkpoint is
 // `owner_investigation`: the caller must not guess.
-function interruptedCheckpointProof(record,status,diagnostics){
+function interruptedCheckpointProof(record,status,diagnostics,priorGeneration){
  if(!status||typeof status!=='object'||Array.isArray(status))return {ok:false,cause:'status_missing'};
  if(typeof status.hopId!=='string'||!status.hopId)return {ok:false,cause:'status_unattributed'};
- if(typeof status.programmeRunId==='string'&&status.programmeRunId&&status.programmeRunId!==record.programmeRunId)return {ok:false,cause:'status_generation'};
+ const priorShape=typeof status.programmeRunId==='string'&&!!status.programmeRunId&&status.programmeRunId!==record.programmeRunId;
+ // ADR 0251: a status of an earlier published generation is evaluated ONLY by the dedicated evidence of the recovery-proof snapshot, supplied
+ // by the caller that has an admission context. Without it the legacy refusal stands, unchanged.
+ if(priorShape){if(!priorGeneration)return {ok:false,cause:'status_generation'};if(!priorGeneration.ok)return {ok:false,cause:priorGeneration.cause};}
  const sameHop=status.hopId===record.hopId,finished=typeof status.finishedAt==='string'&&!!status.finishedAt;
  if(!sameHop&&!finished)return {ok:false,cause:'status_other_hop'};
  if(sameHop&&finished)return {ok:false,cause:'status_finished'};
- if(!sameHop){
+ if(!sameHop&&!priorShape){
   // ADR 0250: the prior-settled shape needs POSITIVE attribution, not the absence of a
   // contradiction. The status must name this record's generation, its finish must be a real timestamp
   // no later than the interrupted record's own time, and its start (when present) must not follow its
@@ -2002,10 +2006,83 @@ function interruptedCheckpointProof(record,status,diagnostics){
  // interruptions one below the limit, so a further death stops the series again instead of resuming
  // itself, and four deaths quarantine it. An UNFINISHED status of another hop stays refused: that
  // hop may have died after its status write with its own commit sequence in flight.
+ if(priorShape)return {ok:true,proof:'prior_generation_settled',pins:priorGeneration.pins};
  if(!sameHop)return {ok:true,proof:'prior_settled'};
  return {ok:true,proof:status.checkpoint==='cheap_pass'?'cheap_pass':'partial'};
 }
-function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,sourceRunId,record,lease,status,diagnostics,authority}){
+// ADR 0251: the evidence predicate of `prior_generation_settled`, a pure function of ONE recovery-proof snapshot (decision 2) and the
+// admission context (decision 3). `C` is the interrupted record's generation, `P` the generation the stored status names. A missing, malformed,
+// unattributed or contradictory fact refuses with its own cause; nothing here reads R2 or any earlier separate read of the same record.
+// `admission`: {kind, now, owner?:{instanceId,series}, leaseId?}, kind one of held | reconcile | gate | advance_pre | advance_post | report.
+const PRIOR_GENERATION_TRANSIENT=new Map([['lease_live','lease_live'],['lease_lost','lease_live'],['continuation_changed','backoff'],['workflow_state','backoff'],['not_owner','backoff'],['backoff','backoff'],['status_generation','backoff'],['generation_mismatch','backoff']]);
+const PRIOR_GENERATION_KINDS=new Set(['held','reconcile','gate','advance_pre','advance_post','report']);
+function priorGenerationEvidence(snapshot,record,admission){
+ const refuse=cause=>({ok:false,cause});
+ if(!admission||!PRIOR_GENERATION_KINDS.has(admission.kind))return refuse('status_generation');
+ if(!snapshot||snapshot.handled!==true)return refuse('status_generation');
+ if(Array.isArray(snapshot.unreadable)&&snapshot.unreadable.length)return refuse('snapshot_unreadable');
+ const now=Number.isFinite(admission.now)?admission.now:Date.now(),C=record?.programmeRunId,authority=snapshot.authority,pointer=snapshot.pointer;
+ if(typeof C!=='string'||!C)return refuse('generation_mismatch');
+ if(!authority||authority.transfer!=='idle'&&authority.transfer!=='committed')return refuse('authority_unavailable');
+ if(!pointer||pointer.mode!=='d1'||pointer.cutover!=='open'||pointer.programmeRunId!==C||authority.publishedProgrammeRunId!==C||authority.programmeRunId!==C)return refuse('generation_mismatch');
+ const status=snapshot.status,checkpoint=snapshot.checkpoint,continuation=snapshot.continuation,workflow=snapshot.workflow;
+ if(!status?.record||typeof status.record!=='object'||!checkpoint?.record||typeof checkpoint.record!=='object')return refuse('status_missing');
+ const P=status.programmeRunId;
+ if(typeof P!=='string'||!P||P===C)return refuse('status_generation');
+ if(status.record.programmeRunId!==P||checkpoint.programmeRunId!==P||checkpoint.record.programmeRunId!==P||typeof status.record.hopId!=='string'||!status.record.hopId||checkpoint.hopId!==status.record.hopId||checkpoint.record.hopId!==status.record.hopId||typeof snapshot.statusText!=='string'||snapshot.statusText!==checkpoint.text)return refuse('status_checkpoint_disagree');
+ const prior=snapshot.prior,current=snapshot.current;
+ if(!current||current.programmeRunId!==C||current.phase!=='published')return refuse('current_unpublished');
+ if(!prior||prior.programmeRunId!==P||prior.phase!=='published')return refuse('status_generation_unpublished');
+ const at=value=>typeof value==='string'?Date.parse(value):NaN;
+ const priorPublished=at(prior.publishedAt),priorCreated=at(prior.createdAt),currentPublished=at(current.publishedAt),currentCreated=at(current.createdAt);
+ if(![priorPublished,priorCreated,currentPublished,currentCreated].every(Number.isFinite))return refuse('publication_unparseable');
+ if(!(priorPublished<currentPublished&&priorCreated<currentCreated))return refuse('publication_order');
+ if(currentCreated<currentPublished)return refuse('publication_contradictory');
+ const finishedAt=at(status.record.finishedAt),startedAt=status.record.startedAt==null?null:at(status.record.startedAt);
+ if(!Number.isFinite(finishedAt)||startedAt!==null&&(!Number.isFinite(startedAt)||startedAt>finishedAt))return refuse('status_malformed');
+ if(status.record.hopId===record.hopId)return refuse('status_finished');
+ if(finishedAt>Math.min(currentPublished,currentCreated))return refuse('status_after_publication');
+ const recordAt=at(record.at);
+ if(!Number.isFinite(recordAt)||recordAt<currentCreated)return refuse('record_before_publication');
+ // The continuation is read in the same snapshot; the caller's earlier read must describe the same hop.
+ const stored=continuation?.record;
+ if(!stored||stored.stage!=='paused'||stored.reason!=='interrupted'||stored.programmeRunId!==C||continuation.programmeRunId!==C)return refuse('continuation_changed');
+ // The hop identity of the dying record must be a real, nonempty value in BOTH reads, and its interruption identity well formed; two missing values are not equal.
+ if(typeof stored.hopId!=='string'||!stored.hopId||typeof record.hopId!=='string'||!record.hopId)return refuse('continuation_malformed');
+ if(!Number.isFinite(Date.parse(stored.at||''))||!(stored.interruptions===undefined||Number.isInteger(stored.interruptions)&&stored.interruptions>=0))return refuse('continuation_malformed');
+ if(stored.hopId!==record.hopId||stored.at!==record.at||(stored.interruptions??null)!==(record.interruptions??null))return refuse('continuation_changed');
+ if(!workflow?.record||workflow.record.programmeRunId!==C||workflow.programmeRunId!==C||workflow.record.instanceId!==workflow.instanceId||(workflow.record.series??null)!==workflow.series)return refuse('workflow_mismatch');
+ const recovery=workflow.record.recovery,hold=!!recovery?.hold,quarantined=!!recovery?.quarantined,lease=snapshot.lease,kind=admission.kind;
+ // A missing or malformed lease singleton is never read as a free lease. The report-only kind reports the EVIDENCE and applies no admission condition.
+ if(kind!=='report'&&snapshot.leaseValid!==true)return refuse('lease_malformed');
+ const live=lease&&lease.expiresAt>now;
+ const noted=recovery?.checkpoint,matchesNote=!!noted&&noted.hopId===stored.hopId&&(Number.isInteger(noted.interruptions)?noted.interruptions:0)===(stored.interruptions??0)&&noted.at===stored.at;
+ if(kind!=='report'&&quarantined)return refuse('quarantined');
+ if(kind==='held'){
+  if(workflow.record.phase!=='stopped'||workflow.record.reason!=='interrupted'||!hold)return refuse('workflow_state');
+  // The held checkpoint identity is validated against the snapshot's own continuation.
+  if(!matchesNote)return refuse('continuation_changed');
+ }
+ else if(kind==='reconcile'||kind==='report'){
+  if(kind==='reconcile'&&hold)return refuse('workflow_state');
+  if(kind==='reconcile'&&noted&&!matchesNote)return refuse('continuation_changed');
+ }
+ else{
+  const owner=admission.owner;
+  if(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series))return refuse('owner_required');
+  if(workflow.record.instanceId!==owner.instanceId||(workflow.record.series??0)!==owner.series)return refuse('not_owner');
+  const phase=workflow.record.phase;
+  if(!(phase==='starting'||phase==='running'||phase==='waiting'&&workflow.record.reason==='busy'))return refuse('workflow_state');
+  if(hold)return refuse('workflow_state');
+  const due=at(recovery?.dueAt);
+  if(Number.isFinite(due)&&due>now)return refuse('backoff');
+ }
+ if(kind==='advance_post'){if(!lease||lease.id!==admission.leaseId||!(lease.expiresAt>now))return refuse('lease_lost');}
+ else if(kind!=='report'&&live)return refuse('lease_live');
+ const pins={generation:authority.generation,pointer:{programmeRunId:pointer.programmeRunId,generation:pointer.generation},workflowRevision:workflow.revision,continuationRevision:continuation.revision,...(kind==='advance_post'?{leaseId:admission.leaseId}:{noLiveLease:true}),...(kind==='gate'||kind==='advance_pre'||kind==='advance_post'?{owner:{instanceId:admission.owner.instanceId,series:admission.owner.series}}:{})};
+ return {ok:true,pins,status:status.record,continuation:stored,identity:{statusRun:P,statusHop:status.record.hopId,hopId:stored.hopId,at:stored.at,interruptions:stored.interruptions??null,continuationRevision:continuation.revision,pointerGeneration:pointer.generation,owner:admission.owner?{...admission.owner}:null}};
+}
+function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,sourceRunId,record,lease,status,diagnostics,authority,priorGeneration}){
  const refused=(reason,cause=null)=>({permit:'refused',reason,cause:cause||reason,budget:null,proof:null});
  if(!record||typeof record!=='object'||Array.isArray(record))return refused('owner_investigation','record_malformed');
  if(record.stage!=='paused'||record.reason!=='interrupted')return refused('not_interrupted');
@@ -2025,16 +2102,35 @@ function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,s
  }
  const future=value=>{const at=Date.parse(value||'');return Number.isFinite(at)&&at>now;};
  if(future(record.retryAt)||future(record.nextCatchUpAt))return refused('backoff');
- const proof=interruptedCheckpointProof(record,status,diagnostics);
+ const proof=interruptedCheckpointProof(record,status,diagnostics,priorGeneration);
  if(!proof.ok)return refused('owner_investigation',proof.cause);
  if(future(status?.retryAt))return refused('backoff');
- return {permit:'eligible',reason:'eligible',cause:null,budget:record.remainingChunks,proof:proof.proof};
+ return {permit:'eligible',reason:'eligible',cause:null,budget:record.remainingChunks,proof:proof.proof,...(proof.pins?{pins:proof.pins}:{})};
+}
+// ADR 0251 decision 1.7: the external facts the dedicated D1 batch does not protect (sync stage, the programme report's run, the source ledger's run,
+// the published generation and the best-effort diagnostics ring) are re-read as late as possible, immediately before each pinned write, and never reused
+// from an earlier read. They are only vetoes (a positively observed claim on the hop's checkpoint, a moved run, an unfinished sync, an unreadable or
+// malformed ring); their absence is never positive proof. Returns null, or {cause, transient}. `transient` drift maps to the existing retry vocabulary.
+async function recoveryLateVeto(env,record){
+ const C=record?.programmeRunId;
+ let sync,programme,diagnostics,generation,source;
+ try{
+  [sync,programme,diagnostics,generation]=await Promise.all([loadJSON(env,'sync.json'),loadJSON(env,'programme.json'),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,EPG_GENERATION_KEY)]);
+  source=await loadJSON(env,'epg/discovery-latest.json',{item:()=>null});
+ }catch{return {cause:'authority_unavailable',transient:true};}
+ if(sync?.stage!=='complete')return {cause:'epg_not_complete',transient:true};
+ const published=generation?.phase==='published'?generation.programmeRunId||null:null;
+ if(typeof C!=='string'||!C||published!==C||programme?.runId!==C||source?.programmeRunId!==C)return {cause:'generation_mismatch',transient:false};
+ const recent=diagnostics&&typeof diagnostics==='object'&&!Array.isArray(diagnostics)&&Array.isArray(diagnostics.recent)?diagnostics.recent:null;
+ if(diagnostics!=null&&recent==null)return {cause:'diagnostics_malformed',transient:false};
+ if((recent||[]).some(item=>item?.checkpoint?.hopId===record.hopId&&(item?.interruption?.committed===true||item?.phase==='checkpointed'&&item?.checkpoint?.owned===true)))return {cause:'checkpoint_claimed',transient:false};
+ return null;
 }
 // The recovery verdict reads the live generation's ledger itself, with the unpinned `env`, and never reuses the pinned
 // read a status caller made: the two can differ (a generation published between them, or a D1-published generation
 // beside an R2 ledger), and that difference is the `generation_mismatch` refusal. AIR-344 only changed how: the ledger is
 // streamed and its items are dropped as they are read, so just its wrapper (the run id) is kept.
-async function interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId}){
+async function interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId,admission}){
  let authority;
  if(typeof DiscoveryAuthority==='undefined')authority={mode:'r2',ready:false,held:false,cutover:null,transfer:'idle'};
  else{try{authority=await DiscoveryAuthority.readAuthority(env);}catch{authority={unavailable:true};}}
@@ -2048,7 +2144,33 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
   catch{authority={unavailable:true};}
  }
  else{try{sync=await loadJSON(env,'sync.json');}catch{sync=null;}}
- return assessInterruptedRecovery({now,epgStage:sync?.stage??null,publishedRunId:published,programmeRunId,sourceRunId:source?.programmeRunId??null,record:current,lease,status,diagnostics,authority});
+ const input={now,epgStage:sync?.stage??null,publishedRunId:published,programmeRunId,sourceRunId:source?.programmeRunId??null,record:current,lease,status,diagnostics,authority};
+ let verdict=assessInterruptedRecovery(input);
+ // Report-only (ADR 0251 decision 3): a live or malformed lease is a runtime admission blocker, not evidence. The read-only report separates the two: it
+ // re-evaluates the legacy proof without the lease row so the dedicated evidence is reached, and keeps the original verdict for every other input.
+ if(admission?.kind==='report'&&verdict.permit==='refused'&&(verdict.cause==='lease_live'||verdict.cause==='lease_malformed')){
+  const unleased=assessInterruptedRecovery({...input,lease:null});
+  if(unleased.permit==='refused'&&unleased.cause==='status_generation')verdict=unleased;
+ }
+ // ADR 0251: only after the legacy proof refused with `status_generation`, and only where the caller names an admission point, the dedicated
+ // coherent snapshot is read and the dedicated evidence evaluated. R2-only authority and every other caller keep the refusal.
+ if(!(verdict.permit==='refused'&&verdict.cause==='status_generation'&&admission&&authority?.mode==='d1'&&typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.readRecoveryProofSnapshot==='function'))return verdict;
+ let snapshot;
+ try{snapshot=await DiscoveryAuthority.readRecoveryProofSnapshot(env);}catch{return {permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable',budget:null,proof:null};}
+ const evidence=priorGenerationEvidence(snapshot,current,{...admission,now});
+ // A changed or contended admission fact (a live or lost lease, a moved continuation, a workflow not in an admissible state, a not-yet-due backoff) is a
+ // retryable refusal in the existing vocabulary, never a permanent evidence hold (ADR 0251 decision 4). Evidence causes stay `owner_investigation`.
+ if(!evidence.ok){
+  const transient=PRIOR_GENERATION_TRANSIENT.get(evidence.cause);
+  // The legacy pre-read saw a foreign status of a settled generation; a coherent snapshot that now names the current generation (or a moved pointer)
+  // is drift between two reads, not a stable evidence rejection: it is flagged so a writer never persists it as a hold.
+  const drift=evidence.cause==='status_generation'||evidence.cause==='generation_mismatch';
+  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null,...(drift?{drift:true}:{})};
+ }
+ // The post-lease admission holds the lease itself, so the lease row is judged from the snapshot (exactly the acquired lease), not by the pre-lease check.
+ const verdictOn=assessInterruptedRecovery({...input,record:evidence.continuation,status:evidence.status,lease:admission.kind==='advance_post'||admission.kind==='report'?null:lease,priorGeneration:evidence});
+ if(verdictOn.permit==='eligible'&&admission.kind==='report')return {permit:'refused',reason:'report_only',cause:'would_be_eligible',budget:verdictOn.budget,proof:verdictOn.proof};
+ return verdictOn.permit==='eligible'?{...verdictOn,identity:evidence.identity}:verdictOn;
 }
 // `body.trace`, when a caller passes an object, is filled with the branch taken and every intermediate
 // outcome (AIR-151). The same object is returned as `diagnostic`. It changes no decision.
@@ -2074,9 +2196,11 @@ async function advanceDiscovery(env,body={}){
  const published=generation?.phase==='published'?generation.programmeRunId||null:null;
  let health=continuationHealth(current,lease,last,now,published);
  trace.health=healthSummary(health);
- let recoveryBudget=null;
+ let recoveryBudget=null,recoveryVerdict=null;
  if(body.recoverInterrupted){
-  const verdict=await interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId:report?.runId??null});
+  const admission=body.chunks===0?{kind:'report'}:body.recoveryOwner?{kind:'advance_pre',owner:body.recoveryOwner}:undefined;
+  const verdict=await interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId:report?.runId??null,admission});
+  recoveryVerdict=verdict;
   trace.interruptedRecovery=verdict;
   const stopped=discoveryContract(current,{nextAction:'stop',reason:current?.reason??'interrupted'});
   if(body.chunks===0){trace.branch='recovery_report';return {stage:current?.stage||'idle',checked:0,remaining:null,discovery:stopped,recovery:verdict,diagnostic:trace};}
@@ -2158,6 +2282,26 @@ async function advanceDiscovery(env,body={}){
  // it meanwhile. A changed record is not ours to continue from, so the lease is released and we wait.
  const fresh=await readContinuation(env);
  if(fresh.etag!==stored.etag){await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';trace.saved={...continuationSummary(fresh.record),owned:false,write:'other_hop'};return busyOutcome(fresh.record,trace,await busyUntil());}
+ // ADR 0251 decision 4: for the prior-generation proof the evidence is read again in ONE snapshot after the lease is held, must name the same
+ // intended identities, and the opening write below carries its pins (exact lease, pointer run and generation, owner, generation). A difference is a
+ // retryable conflict: the lease is released, no attempt is spent and no hold is installed.
+ let openPins=null;
+ if(recoveryBudget!=null&&recoveryVerdict?.proof==='prior_generation_settled'){
+  // The conflict is a diagnostic reason, never a refusal verdict: `trace.interruptedRecovery` keeps the evaluated verdict, so the Workflow takes its busy loop and installs no hold.
+  const conflict=async cause=>{await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';trace.recoveryConflict={cause};trace.saved={...continuationSummary(fresh.record),owned:false,write:'other_hop'};return busyOutcome(fresh.record,trace,await busyUntil());};
+  let again;
+  try{
+   // Everything the verdict uses is read afresh after the lease: the published generation and the programme run included, not the values read before acquisition.
+   const [generationNow,reportNow]=await Promise.all([loadJSON(env,EPG_GENERATION_KEY),loadJSON(env,'programme.json')]);
+   again=await interruptedRecoveryFacts(env,{now:Date.now(),current:fresh.record,lease:null,published:generationNow?.phase==='published'?generationNow.programmeRunId||null:null,programmeRunId:reportNow?.runId??null,admission:{kind:'advance_post',owner:body.recoveryOwner,leaseId:acquired.id}});
+  }
+  catch{again={permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable'};}
+  const same=again.permit==='eligible'&&again.proof==='prior_generation_settled'&&JSON.stringify(again.identity)===JSON.stringify(recoveryVerdict.identity);
+  if(!same)return conflict(again.permit==='eligible'?'identity_changed':again.cause||again.reason);
+  const veto=await recoveryLateVeto(env,fresh.record);
+  if(veto)return conflict(veto.cause);
+  openPins=again.pins;
+ }
  const hopId=acquired.id,budget=decision.run?decision.budget:DISCOVERY_CHUNK_BUDGET;
  trace.branch='chunk';trace.hopId=hopId;trace.budget=budget;
  // The running record names the generation the chunk will pin to, so a later orphan check can match it.
@@ -2167,7 +2311,17 @@ async function advanceDiscovery(env,body={}){
  // stops the series again instead of becoming an automatic resume.
  const interruptions=recoveryBudget!=null?DISCOVERY_INTERRUPTION_LIMIT-1:trace.recovery?.action==='resumed'?trace.recovery.interruptions:0;
  const recoveryPermit=recoveryBudget!=null?{kind:'interrupted',at:new Date().toISOString(),fromHopId:diagnosticId(current?.hopId)}:null;
- const opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag);
+ let opened;
+ try{opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag,openPins?{recoveryPins:openPins}:undefined);}
+ catch(error){
+  // ADR 0251: the pinned opening owns the lease it just took. A typed window or EPG-priority refusal is the existing busy wait with that deadline, and any other error
+  // releases the lease before it propagates; none of them charges an attempt or installs a hold. Legacy proofs keep their current propagation.
+  if(!openPins)throw error;
+  try{await releaseDiscoveryLease(env,acquired);}catch{}
+  if(error?.code==='discovery_window'){trace.branch='projector_window';const at=Number(error.window?.expiresAt);return busyOutcome(current,trace,Number.isFinite(at)&&at>0?new Date(at).toISOString():await busyUntil());}
+  if(error?.code==='discovery_epg_priority'){trace.branch='epg_priority';return busyOutcome(current,trace,error.priority?.nextCatchUpAt??await busyUntil());}
+  throw error;
+ }
  if(!opened){await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';const after=(await readContinuation(env)).record;trace.saved={...continuationSummary(after),owned:false,write:'other_hop'};return busyOutcome(after,trace,await busyUntil());}
  // The hop's checkpoint is the first durable write after its hop-marked status: the chunk calls `checkpoint`
  // right after saving that status, before the score preview, the lease release and the
@@ -2562,7 +2716,7 @@ async function discoveryPipelineStatus(env){
  const continuationHealthReport=healthSummary(continuationHealth(continuation,lease,last,Date.now(),pinned.epgPin?.programmeRunId||null));
  let interruptedRecovery=null;
  if(continuation?.reason==='interrupted'){
-  try{interruptedRecovery=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease,published:pinned.epgPin?.programmeRunId||null,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+  try{interruptedRecovery=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease,published:pinned.epgPin?.programmeRunId||null,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'report'}});}
   catch{interruptedRecovery={permit:'refused',reason:'owner_investigation',cause:'unreadable',budget:null,proof:null};}
  }
  const pipeline={schemaVersion:2,programmeRunId:source?.programmeRunId||null,updatedAt:source?.updatedAt||null,candidates:counts.ledgerTotal,rawCandidates:counts.ledgerTotal,latestRawCandidates:source?.rawCandidates??null,latestFilteredNonMovies:source?.filteredNonMovies??null,filteredNonMovies:counts.rejectedNonfilm,checked:Object.values(statuses).reduce((a,b)=>a+b,0),pending:counts.currentUnresolved,unresolved:counts.currentUnresolved,ready:counts.readyNow,...counts,confirmedFilms:confirmed.size,verifiedFilms:Object.keys(catalog||{}).length,hot:queue?.hotCount??0,cold:queue?.coldCount??0,queuedForPrediction:queue?.pendingCount??0,hotQueuedForPrediction:queue?.priorityCount??0,predicted:queue?.hotPredicted??0,coldWithoutPrediction:queue?.coldWithoutPrediction??0,nextHotPredictions:(persistedQueue?.pending||[]).slice(0,persistedQueue?.priorityCount||0).slice(0,5).map(id=>{const f=catalogFilmById(catalog,id);return {filmId:id,title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null};}),statuses,scoringPreview:scorePreviewSummary(scorePreview,pinned.epgPin?.programmeRunId||source?.programmeRunId||null),lastBatch:last||null,continuation:continuation||null,continuationHealth:continuationHealthReport,continuationDiagnostics:continuationDiagnostics||null};

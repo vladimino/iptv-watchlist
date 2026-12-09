@@ -29,7 +29,7 @@ const world=async({scope=true}={})=>{
  return file;
 };
 const prime=async file=>{const env=envOf(file);for(const signal of await Store.runnableSignals(env,{now:AT}))await Store.consumeSignal(env,{signal,generation:7,leaseId:LEASE,now:AT});return env;};
-const next=async(env,source)=>(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source);
+const next=async(env,source)=>(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source&&w.part==='name');
 const state=(file,source,part='name')=>sql(file,`SELECT status,reason,failures FROM person_enrichment_state WHERE person_id='${PID}' AND part='${part}' AND source='${source}'`)[0];
 const respond=body=>async()=>({status:200,ok:true,json:async()=>body});
 const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:['Брюс Уиллис (AKA)'],external_ids:{wikidata_id:'Q2680'}};

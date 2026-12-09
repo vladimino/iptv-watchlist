@@ -175,7 +175,7 @@ const walk = async (env, input) => {
   const bare = await Reader.readCanonicalPerson(env, TA);
   assert.equal(bare.found, true);
   assert.deepEqual(plain(bare.name), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original: 'Clint Eastwood', conflicts: [], signal: null});
-  assert.equal(bare.portrait, null, 'a portrait is absent before card S6, never fabricated');
+  assert.deepEqual(bare.portrait, {reference: null, source: null, license: null, attribution: null, licenseUrl: null, status: 'absent', recordId: null}, 'no portrait row is the proven absent portrait (AIR-757), never fabricated');
   assert.deepEqual(plain(bare.roles), ['actor']);
   assert.deepEqual(plain(bare.aliases).map(item => [item.value, item.preferred]), [['Clint Eastwood', false]]);
   // before the merge the actor and the director record of TMDB 190 sit in two Persons (legacy shadow): the key has no unique holder, so NEITHER presents it as effective
