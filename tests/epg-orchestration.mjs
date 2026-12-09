@@ -1656,7 +1656,7 @@ for(const stage of ['epg','seal']){
  };
  const ctxAt=(now,extra={})=>({runKey:day,series:0,epoch:1,id:'epg_20261107_0',now:()=>now,clock:()=>now,random:()=>0.5,...extra});
  const kill=async(h,now)=>{// a step takes the lease and never ends it
-  const taken=await h.epg.acquireStep(h.env,{kind:'executor',modeRevision:1,now});assert.ok(taken.step);return taken.step.holder;
+  const taken=await h.epg.acquireStep(h.env,{kind:'executor',modeRevision:1,now,bind:{runKey:day,series:0}});assert.ok(taken.step);return taken.step.holder;
  };
  {// counted once, the run of the day is resumed, not replaced, and a replayed action does not count it again
   const h=setup();
@@ -1689,6 +1689,62 @@ for(const stage of ['epg','seal']){
   await h.epg.endStep(h.env,live.step);
   h.state.now=()=>due+3*MIN;await h.epg.act(h.env,ctxAt(due+3*MIN));
   const c=await control(h);assert.equal(c.budget.total,0,'a healthy step spends no budget');assert.equal(c.interrupted??null,null);
+ }
+ // Review of AIR-917 (P1.1-P1.3): attribution, atomic reconciliation and resume identity that survives recovery transitions.
+ const plant=(h,over={})=>h.db.sql("INSERT OR REPLACE INTO epg_orchestration_document (key,body,revision,updated_at) VALUES ('lease','"+JSON.stringify({schemaVersion:1,holder:'dead-'+(over.holder||'a'),kind:'executor',modeRevision:1,acquiredAt:at(due+MIN),expiresAt:at(due+6*MIN),released:false,runKey:day,series:0,...over})+"',1,'x')");
+ const stale=h=>{h.state.sync={runId:'stuck',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due),cursor:0,remaining:0};};
+ {// a dead lease of another day, another series, an older mode or a legacy lease without binding is never charged to this control
+  for(const over of [{runKey:'2026-11-06'},{series:3},{modeRevision:0},{runKey:undefined,series:undefined}]){
+   const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h,over);
+   h.state.now=()=>due+30*MIN;await h.epg.act(h.env,ctxAt(due+30*MIN));
+   const c=await control(h);assert.equal(c.budget.total,0,'not charged: '+JSON.stringify(over));assert.equal(c.interrupted??null,null);
+  }
+ }
+ {// a step that committed its control record and only failed to release its lease is not an interruption
+  const h=setup();await h.epg.ensure(h.env,{now:due});h.state.sync={runId:'ok',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due+MIN),cursor:0,remaining:0};
+  h.state.now=()=>due+2*MIN;await h.epg.act(h.env,ctxAt(due+2*MIN));
+  const lease=(await h.epg.readLease(h.env)).record;assert.equal(lease.released,true);
+  h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...lease,released:false,expiresAt:at(due+3*MIN)})+"', revision=revision+1 WHERE key='lease'");
+  const c0=await control(h);assert.equal(c0.lastStep.holder,lease.holder);
+  await h.epg.act(h.env,ctxAt(due+30*MIN,{series:c0.series}));
+  const c=await control(h);assert.equal(c.budget.total,0,'a committed step with a lost release is not charged');
+ }
+ {// an unreadable lease fails closed, then the same evidence is counted exactly once
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  const real=h.env.DB;let failed=false;
+  const flaky={...h.env,DB:{prepare:sql=>{const st=real.prepare(sql);return {...st,bind:(...a)=>{const b=st.bind(...a);if(!failed&&a[0]==='lease'&&/^SELECT body/.test(sql)){failed=true;return {first:async()=>{throw new Error('d1 down');}};}return b;}};}}};
+  const first=await h.epg.act(flaky,ctxAt(due+30*MIN));assert.equal(first.reason,'d1_unavailable');
+  assert.equal((await control(h)).budget.total,0,'nothing charged on an unreadable lease');
+  await h.epg.act(h.env,ctxAt(due+30*MIN));assert.equal((await control(h)).budget.total,1);
+ }
+ {// the lease is replaced between the observation and the accounting write: the charge is refused and nothing is erased
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  const real=h.env.DB;let bumped=false;
+  const racy={...h.env,DB:{prepare:sql=>{
+   if(!bumped&&/^UPDATE/.test(sql)&&sql.includes('lease')){bumped=true;real.prepare("UPDATE epg_orchestration_document SET revision=revision+1 WHERE key='lease'").bind().run();}
+   return real.prepare(sql);}}};
+  const refused=await h.epg.act(racy,ctxAt(due+30*MIN));
+  assert.equal(refused.reason,'write_conflict');assert.equal((await control(h)).budget.total,0);
+  assert.equal((await h.epg.readLease(h.env)).record.holder,'dead-a','the unresolved evidence stays in place');
+ }
+ {// resume identity survives a later failure label and a stale updatedAt
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);assert.equal(c.resume.runId,'stuck');
+  h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,failure:{class:'transient',code:'step_failed'}})+"', revision=revision+1 WHERE key='control'");
+  const at2=Date.parse(c.cooldownUntil)+1000;h.state.now=()=>at2;
+  await h.epg.act(h.env,ctxAt(at2));
+  assert.ok(h.state.calls.length>=1,'the step ran');
+  assert.ok(h.state.calls.every(call=>call.pathname!=='/api/sync/start'),'the run is resumed although the failure label changed');
+  assert.equal(h.state.sync.runId,'stuck');
+ }
+ {// a terminal instance of the same series after a counted interruption is not charged twice
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);assert.equal(c.budget.total,1);
+  h.wf.instances.set('epg_20261107_0','errored');
+  await h.epg.ensure(h.env,{now:Date.parse(c.cooldownUntil)+20*MIN});
+  const after=await control(h);assert.equal(after.budget.total,1,'one fault, one charge');assert.equal(after.interrupted.holder,c.interrupted.holder,'the receipt survives');
  }
  {// repeated interruptions are bounded: the fifth consecutive one quarantines the run visibly, and nothing further runs
   const h=setup();

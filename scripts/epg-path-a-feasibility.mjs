@@ -233,7 +233,8 @@ async function child({dir,departures,returns}){
  // replaced here, in the harness; `src/` is untouched). A label is the last marker seen, so a peak belongs to the span that FOLLOWS that marker. Sampling is every 10 ms, so a
  // synchronous JSON.parse / stringify peak shorter than that can be missed: the numbers are a lower bound of the proxy, not Cloudflare isolate accounting.
  let label='before_stage';const phasePeaks={};
- const sample=()=>{const m=process.memoryUsage();for(const name of Object.keys(peak))peak[name]=Math.max(peak[name],m[name]);
+ let peakTotal=0,samples=0;// AIR-917: the largest SIMULTANEOUS heapUsed+external of one sample (a sum of separately sampled maxima would overstate it)
+ const sample=()=>{const m=process.memoryUsage();samples++;peakTotal=Math.max(peakTotal,m.heapUsed+m.external);for(const name of Object.keys(peak))peak[name]=Math.max(peak[name],m[name]);
   const entry=phasePeaks[label]||(phasePeaks[label]={heapUsed:0,external:0,arrayBuffers:0,total:0});entry.heapUsed=Math.max(entry.heapUsed,m.heapUsed);entry.external=Math.max(entry.external,m.external);entry.arrayBuffers=Math.max(entry.arrayBuffers,m.arrayBuffers);entry.total=Math.max(entry.total,m.heapUsed+m.external);};
  context.console={log:line=>{try{const event=JSON.parse(line);const name=event.phase||event.boundary;if(name&&event.edge){sample();label=name+':'+event.edge;}}catch{}}};
  const timer=setInterval(sample,10);
@@ -253,7 +254,7 @@ async function child({dir,departures,returns}){
  await state.bucket.put('sync.json',JSON.stringify({runId:id,stage:'epg',startedAt:at,updatedAt:at}));
  const runDoc={runId:id,stage:'epg',startedAt:at,watchlist:[],events:[]};
  sqliteSync(['-bail',state.file],{input:'UPDATE discovery_lease SET expires_at=1 WHERE id=1;',encoding:'utf8'});
- const env=envOf(state),scanSize=scan.length,started=Date.now();phase('seal_start');label='stage_start';const loadPeak={...peak};for(const name of Object.keys(peak))peak[name]=0;
+ const env=envOf(state),scanSize=scan.length,started=Date.now();phase('seal_start');label='stage_start';const loadPeak={...peak};for(const name of Object.keys(peak))peak[name]=0;peakTotal=0;samples=0;
  await stage(env,runDoc,{holder:{discovery:scan},meta:{programmeRunId:id,updatedAt:at},pending:{'programme.json':{runId:id,updatedAt:at},'discovered-films.json':{}},nextWatchlist:{updatedAt:at,films:[]},uncertain:[],publication:{programmeRunId:base.programmeRunId,phase:'published',fence:base.fence}});
  const stageMs=Date.now()-started;phase('seal_done');
  clearInterval(timer);sample();
@@ -261,7 +262,7 @@ async function child({dir,departures,returns}){
  const mib=n=>Math.round(n/MIB*10)/10;
  console.log(JSON.stringify({sealed:true,scanItems:scanSize,departures:departed,returns:returned,activeBefore:base.activeItems,stageMs,r2:{puts:state.bucket.puts.length,gets:state.bucket.gets.length,bytesWritten:state.bucket.bytesWritten,bytesRead:state.bucket.bytesRead},
   memoryMiB:{idle:{heapUsed:mib(idle.heapUsed),rss:mib(idle.rss)},retainedScan:{heapUsed:mib(scanLoaded.heapUsed),external:mib(scanLoaded.external),rss:mib(scanLoaded.rss)},
-   loadPeak:{heapUsed:mib(loadPeak.heapUsed),rss:mib(loadPeak.rss)},sealPeak:{heapUsed:mib(peak.heapUsed),external:mib(peak.external),arrayBuffers:mib(peak.arrayBuffers),total:mib(peak.heapUsed+peak.external),rss:mib(peak.rss)},phasePeakMiB:Object.fromEntries(Object.entries(phasePeaks).filter(([name])=>name!=='before_stage').map(([name,e])=>[name,{heapUsed:mib(e.heapUsed),external:mib(e.external),arrayBuffers:mib(e.arrayBuffers),total:mib(e.total)}])),heapSizeLimit:mib(v8.getHeapStatistics().heap_size_limit)},keyOf:typeof keyOf}));
+   loadPeak:{heapUsed:mib(loadPeak.heapUsed),rss:mib(loadPeak.rss)},sealPeak:{heapUsed:mib(peak.heapUsed),external:mib(peak.external),arrayBuffers:mib(peak.arrayBuffers),total:mib(peakTotal),sumOfMaxima:mib(peak.heapUsed+peak.external),samples,rss:mib(peak.rss)},phasePeakMiB:Object.fromEntries(Object.entries(phasePeaks).filter(([name])=>name!=='before_stage').map(([name,e])=>[name,{heapUsed:mib(e.heapUsed),external:mib(e.external),arrayBuffers:mib(e.arrayBuffers),total:mib(e.total)}])),heapSizeLimit:mib(v8.getHeapStatistics().heap_size_limit)},keyOf:typeof keyOf}));
 }
 const active0=(rest,flag)=>Number(flag('--active',42156));
 // The published active ledger (the scan a dataset would hold) as NDJSON, and a pool of archive-only payloads for returns, written by the unconstrained builder so the measured process

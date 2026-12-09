@@ -14,25 +14,28 @@ The root cause of the baseline memory shift between 7 and 8 December remains INC
 
 Offline harness: `scripts/epg-path-a-feasibility.mjs measure ... --repeat N` runs the real, unchanged `stageSealedGeneration` against a synthetic fixture of production proportions (14k active items, about 99 MB archive, 1973 departures, 200 returns) in a vm context with a 128 MB heap limit, sampling `process.memoryUsage()` at each phase boundary. Node heap plus external is a proxy, not Cloudflare's accounting.
 
-| Peak heap+external, MB (min/median/max) | Before | After |
+Paired run on one stand (same fixture, 5 repeats each, `exact` 5/5, failed 0, OOM 0; before = `origin/main`, after = this branch). "Total" is the largest SIMULTANEOUS heap+external of one 10 ms sample (a sum of separately sampled maxima is also printed as `sumOfMaxima`; the per-run report carries the sample count).
+
+| Peak MB (min/median/max) | Before | After |
 | --- | --- | --- |
-| Whole stage, 1973 departures | 134.1 / 137.8 / 149.8 | 118.3 / 120.9 / 125.9 |
-| Heap | 83.2 / 86.1 / 90.8 | 80.3 / 82.6 / 84.2 |
-| External | 48.8 / 52.2 / 59 | 37.1 / 39 / 41.6 |
+| Total, simultaneous heap+external | 143.0 / 146.6 / 152.1 | 120.4 / 123.4 / 125.8 |
+| Heap | 89.1 / 89.4 / 90.8 | 83.4 / 83.9 / 84.3 |
+| External | 53.6 / 57.5 / 61.3 | 39.4 / 40.8 / 41.6 |
 
-Median peak -12.3%, worst case -16%. R2 puts (70), gets (81) and bytes read and written are identical; stage wall time is not worse (2896 → 2751 ms median).
+Median total -15.8%. R2 puts (70), gets (81) and bytes read and written are identical; stage wall time 2606 → 2679 ms median (+2.8%, within the run-to-run spread). Scope: the harness calls `stageSealedGeneration` directly, not `epgSync`, so it measures the single-encode change only; the release of the mirrors, scan result and catalog before `seal_stage` happens in `epgSync` and is proven separately (below) but not quantified as memory.
 
-Changes: (1) `writeLedgerSegment` serialises each archive segment once (it encoded it three times) and hashes the bytes; (2) `epgSync` drops the mirrors, the scan result and the unused catalog before `seal_stage` (they were dead but held through the heaviest span), proven by a WeakRef and forced-GC test (`tests/epg-seal-retention.mjs`) that fails on the previous code.
+Changes: (1) `writeLedgerSegment` serialises each archive segment once (it encoded it three times) and hashes the bytes; (2) `epgSync` drops the mirrors, the scan result and the unused catalog before `seal_stage` (they were dead but held through the heaviest span), proven by a WeakRef and forced-GC test (`tests/epg-seal-retention.mjs`) that fails on the previous code. That test is retention evidence, not a memory measurement.
 
-Measured and rejected: archive concurrency 1 instead of 2 gives +0.5% peak and +8% wall time. The remaining peak is dominated by the plan state held at `stage_start` (about 84 MB heap); the 25-30% target is not reached by this change and needs a plan-state reduction (streaming the departure records), which is not done here.
+Measured and rejected: archive concurrency 1 instead of 2 gives +0.5% peak and +8% wall time. The remaining peak is dominated by the plan state held at `stage_start` (about 84 MB heap); the 25-30% engineering target is not reached by this slice and needs a measured plan-retention reduction (streaming or chunking the departure records), which is not done here. B is not declared complete.
 
 ## Part A: interrupted step accounting and run identity
 
-- `act` reads the step lease before taking it. A lease that is expired, not released and of kind `executor` is a confirmed interrupted attempt. It is counted under the failure budget exactly once as `step_interrupted` (transient, cause unknown), keyed by the dead lease's holder id kept in `control.interrupted`; the dead lease stays until the count is committed, so a replay or a lost control write counts it once.
-- The action sleeps for the cooldown instead of retrying in place; the fifth consecutive (or twelfth total) interruption quarantines the run as `budget_exhausted` and nothing further runs.
-- While the last failure is `step_interrupted`, `drive` resumes the same run of the Madrid day whatever its `updatedAt` age. Day, run identity, checkpoint, receipt and ownership fences are unchanged; a busy answer, a live step and a normal continuation are not failures.
+- The executor step lease records the run key and series it was taken for. `act` reads the lease (unreadable: fail closed, nothing runs) before taking it. A lease that is expired, not released, of kind `executor` and bound to THIS control (same mode revision, Madrid day and series) is a confirmed interrupted attempt. A lease of another day, another series, an older mode, or a legacy lease with no binding is never charged here; a step whose control commit names its holder (`lastStep.holder`) only failed to release and is not charged; the instance of a terminal series is charged by `ensure`, which skips a second charge when that series' interruption was already counted.
+- The count is `step_interrupted` (transient, cause unknown), keyed by the dead holder id in `control.interrupted` (carried through a same-day successor), and written by one compare-and-set that also requires the lease row to still be at the observed revision, so a release, a replacement or a replay is never charged twice or after the evidence moved; the dead lease stays in place until the count commits.
+- The action sleeps for the cooldown; the fifth consecutive (or twelfth total) interruption quarantines the run as `budget_exhausted` and nothing further runs.
+- `control.resume` records the run of the Madrid day (read from `sync.json` when the interruption is counted). `drive` resumes that run whatever its `updatedAt` age and whatever failure label a later step left, until a new run is started or the run completes. Day, run identity, checkpoint, receipt and ownership fences are unchanged; a busy answer, a live step and a normal continuation are not failures.
 - Telemetry: the sanitized `epg_step_interrupted` event (ids, times, counts, last checkpoint phase, `cause: unknown`).
-- Tests: `tests/epg-orchestration.mjs` block 8 (counted once, replay does not double count, resumed without `/api/sync/start`, healthy and live steps spend nothing, bounded exhaustion).
+- Tests: `tests/epg-orchestration.mjs` block 8 (counted once, replay, previous day / other series / stale mode / legacy lease not charged, committed step with a lost release, unreadable lease then one count, lease replaced before the write, resume across a changed label, terminal instance not double charged, bounded exhaustion).
 
 An in-flight Workflow instance is not resumed by a deploy; the new accounting applies from the first action of the deployed version.
 
