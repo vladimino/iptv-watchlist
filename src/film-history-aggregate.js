@@ -453,6 +453,8 @@ const personalItem=item=>item.source!=='filmPredictions'&&item.source!=='predict
 function relationalReadback(expected,readback,limits){
  if(!isObject(readback)||!Array.isArray(readback.tokens)||!nonNegative(readback.bytes)||!nonNegative(readback.scanned))throw new SourceFailure('history_source_unavailable','recheck');
  if(readback.bytes>limits.maxBytes||readback.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','recheck');
+ // A readback cut short by its allowance (fewer tokens than consumed) or a token refused as over_cap where the first read was served is a refusal, never a moved or equal read.
+ if(readback.tokens.length!==expected.length||readback.tokens.some((item,k)=>item?.status==='over_cap'&&expected[k]?.status!=='over_cap'))throw new SourceFailure('history_source_over_cap','recheck');
  const flat=list=>list.map(item=>JSON.stringify([item?.source,item?.key,item?.status,item?.token])).sort();
  const same=pick=>JSON.stringify(flat(expected.filter(pick)))===JSON.stringify(flat(readback.tokens.filter(pick)));
  return {predictions:same(item=>!personalItem(item)),personal:same(personalItem)};
@@ -542,15 +544,20 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  }
  // E1: the readback of every token, then the shared ratings fence. A moved Predictions part (route or source) is `generation_moved` for the history; a moved Personal part only withdraws the Personal facts.
  const expected=plain(list);
- // The Personal part is read back on its own: a failing Personal recheck withdraws only that part. A shared budget refusal stays typed.
+ // ONE readback allowance for the whole recheck: the Predictions portion is read first with the full allowance and the Personal part gets only what is left of it (never a second full ceiling).
+ // A failing Personal readback withdraws only that part; a shared budget refusal stays typed.
+ const expectedPredictions=expected.filter(item=>!personalItem(item));
+ const predictionReadback=await sources.recheck(expectedPredictions,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
+ const predictionsHeld=relationalReadback(expectedPredictions,predictionReadback,HISTORY_SOURCE_LIMITS.recheck).predictions;
  let personalHeld=true,personalWithdrawnBy=null;
  const expectedPersonal=expected.filter(personalItem);
  if(personalOn&&expectedPersonal.length){
-  try{personalHeld=relationalReadback(expectedPersonal,await sources.recheck(expectedPersonal,{budget,limits:HISTORY_SOURCE_LIMITS.recheck}),HISTORY_SOURCE_LIMITS.recheck).personal;}
-  catch(error){if(reasonOf(error)==='budget_exceeded')throw error;personalHeld=false;personalWithdrawnBy=reasonOf(error);}
+  const left={maxBytes:HISTORY_SOURCE_LIMITS.recheck.maxBytes-predictionReadback.bytes,maxScanned:HISTORY_SOURCE_LIMITS.recheck.maxScanned-predictionReadback.scanned};
+  try{
+   if(left.maxBytes<1||left.maxScanned<1)throw new SourceFailure('history_source_over_cap','recheck');
+   personalHeld=relationalReadback(expectedPersonal,await sources.recheck(expectedPersonal,{budget,limits:left}),left).personal;
+  }catch(error){if(reasonOf(error)==='budget_exceeded')throw error;personalHeld=false;personalWithdrawnBy=reasonOf(error);}
  }
- const expectedPredictions=expected.filter(item=>!personalItem(item));
- const predictionsHeld=relationalReadback(expectedPredictions,await sources.recheck(expectedPredictions,{budget,limits:HISTORY_SOURCE_LIMITS.recheck}),HISTORY_SOURCE_LIMITS.recheck).predictions;
  const ratingsHeld=await fence();
  if(!predictionsHeld)return unavailableHistory('generation_moved');
  let personal=personalOn?{status:'read'}:{status:'unavailable',reason:personalFailure||personalProblem};

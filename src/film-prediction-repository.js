@@ -54,6 +54,14 @@ export class FilmPredictionError extends Error{constructor(code,detail){super(co
 const refuse=(refusal,detail)=>({ok:false,refusal,detail:detail??null});
 
 // ---- the addressed read statements (exported: the query-plan tests explain exactly these) -------------------------------------------------------------------------------------------
+// The octets one projected row costs, computed inside the statement: the UTF-8 octets of every text column plus 8 per numeric column (an absent text column costs 0). Every history statement
+// below is bounded in the SAME statement: the rows are numbered by a running total of those octets and only the rows whose running total fits the allowance (the last parameter) are returned,
+// so a row beyond the allowance is never materialized. `total_rows` is the number of rows the statement matched before the allowance, so a cut is told apart from a smaller result.
+const octetsSql=(texts,numbers)=>'('+texts.map(c=>`COALESCE(LENGTH(CAST(${c} AS BLOB)),0)`).concat(numbers.length?[String(8*numbers.length)]:[]).join('+')+')';
+const guardedRows=(order,inner,texts,numbers)=>`SELECT g.* FROM (SELECT s.*,SUM(s.rb) OVER (ORDER BY ${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run,COUNT(*) OVER () AS total_rows FROM (SELECT r.*,${octetsSql(texts,numbers)} AS rb FROM (${inner}) r) s) g WHERE g.run<=? ORDER BY g.run`;
+const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?';
+const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
+const GENERATION_ORDER='s.generation_event_id';
 export const READ_STATEMENTS=Object.freeze({
  films:'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',
  redirects:'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',
@@ -71,13 +79,15 @@ export const READ_STATEMENTS=Object.freeze({
  // The history-only count: examined entries are bounded by the window + 1 ("more evidence than the window"), never the whole lineage.
  lineageCountBounded:'SELECT l.version_id FROM film_prediction_lineage l WHERE l.film_id=? LIMIT ?',
  // Generation FACTS of the occurrences a history names (the exact bound one of each version and the independent current one): provenance columns, `produced_fields_json` only up to a bound, never the legacy record or the evidence bodies.
- generationFacts:'SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ generationFacts:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.prompt_version_source','r.origin','r.run_id','r.produced','r.produced_fields_json','r.generated_at','r.invalidated_at'],['r.schema_version','r.prompt_version','r.produced_fields_bytes']),
  // The recheck of those occurrences: identity and the one mutable attribute (the one-way invalidation).
- generationTokens:'SELECT generation_event_id,fingerprint_hash,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ // How many of the named occurrences exist (at most the named ids): tells a cut by the allowance from a smaller answer when the allowance leaves no row at all.
+ generationCount:'SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ generationTokens:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.invalidated_at'],[]),
  // The history read of the window (P17a): the version FACTS of each replaced version, never the payload body, and `detail_json` only up to a byte bound (its length is always reported).
- lineageFacts:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(l.detail_json AS BLOB))<=? THEN l.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
+ lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
  // The recheck of that window: only what identifies and fences it.
- lineageTokens:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
+ lineageTokens:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.payload_sha256','r.bound_fingerprint_generation_id'],['r.detail_bytes']),
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -280,15 +290,24 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return {window:limit,total:total?.n??0,rows};
  }
  // One batch (rows + evidence count). `tokensOnly` selects the identity projection of the recheck.
- async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false}={}){
-  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]]]);
-  const total=count.length;
-  return {window:limit,total,more:total>limit,rows};
+ // The history read of the retention window, bounded in the statement by the byte allowance `maxBytes` (rows, the bounded probe included). Returns the rows that fit, the probe (`total` entries, at most window + 1),
+ // the octets actually materialized and `truncated` when the allowance cut the window short (the caller answers `over_cap`, never a shorter history).
+ const PROBE_ENTRY_OCTETS=64;
+ const octetsOf=rows=>rows.reduce((sum,row)=>sum+(Number(row.rb)||0),0);
+ const plain=rows=>rows.map(({rb,run,total_rows,...rest})=>rest);
+ async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false,maxBytes=2**31}={}){
+  const reserve=(limit+1)*PROBE_ENTRY_OCTETS,allowance=Math.max(0,maxBytes-reserve);
+  const [rows,probe]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit,allowance]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit,allowance]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]]]);
+  const total=probe.length,matched=rows.length?Number(rows[0].total_rows):Math.min(limit,total);
+  const probeOctets=probe.reduce((sum,row)=>sum+Buffer.byteLength(String(row.version_id),'utf8'),0);
+  return {window:limit,total,more:total>limit,rows:plain(rows),bytes:octetsOf(rows)+probeOctets,truncated:rows.length<Math.min(limit,Math.max(total,matched))};
  }
- async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000}={}){
+ async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000,maxBytes=2**31}={}){
   const ids=[...new Set((eventIds||[]).filter(id=>typeof id==='string'&&id))];
-  if(!ids.length)return [];
-  return many(tokensOnly?READ_STATEMENTS.generationTokens:READ_STATEMENTS.generationFacts,tokensOnly?[filmId,JSON.stringify(ids)]:[producedFieldsMaxBytes,filmId,JSON.stringify(ids)]);
+  if(!ids.length)return {rows:[],bytes:0,truncated:false};
+  const json=JSON.stringify(ids);
+  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.generationTokens,[filmId,json,Math.max(0,maxBytes)]]:[READ_STATEMENTS.generationFacts,[producedFieldsMaxBytes,filmId,json,Math.max(0,maxBytes)]],[READ_STATEMENTS.generationCount,[filmId,json]]]);
+  return {rows:plain(rows),bytes:octetsOf(rows),truncated:rows.length<Number(count[0]?.n??0)};
  }
  async function readRetry(filmIds){
   const out=Object.create(null);

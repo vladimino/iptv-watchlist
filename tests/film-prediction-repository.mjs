@@ -670,13 +670,15 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
 // ---- 12. bounded, indexed reads: query plans and statement counts independent of the catalog -----------------------------------------------------------------------------------------------------------
 {
  const sample={films:['["film:1"]'],redirects:['["film:1"]'],pointers:['["film:1"]'],version:['film:1',H('v')],generation:['film:1','g'],generationReplay:['film:1','r','d',0],generationsByContent:['film:1',H('f')],content:['film:1',H('f')],assessment:['film:1',H('v')],basisOfVersion:['film:1',H('v')],basisOfGeneration:['film:1','g'],
-  lineage:['film:1',80],lineageFacts:[2000,'film:1',80],lineageTokens:['film:1',80],lineageCountBounded:['film:1',81],generationFacts:[1000,'film:1','["g"]'],generationTokens:['film:1','["g"]'],lineageCount:['film:1'],retry:['["film:1"]'],reconciliation:['film:1','','','',100],reconciliationExact:['film:1','k','r'],profileHeader:[1],profileChunks:[1]};
+  lineage:['film:1',80],lineageFacts:[2000,'film:1',80,100000],lineageTokens:['film:1',80,100000],lineageCountBounded:['film:1',81],generationFacts:[1000,'film:1','["g"]',100000],generationTokens:['film:1','["g"]',100000],generationCount:['film:1','["g"]'],lineageCount:['film:1'],retry:['["film:1"]'],reconciliation:['film:1','','','',100],reconciliationExact:['film:1','k','r'],profileHeader:[1],profileChunks:[1]};
  assert.deepEqual(Object.keys(sample).sort(),Object.keys(R.READ_STATEMENTS).sort(),'every read statement has plan evidence');
  await P0.withMigratedDb(async db=>{
   for(const [name,params] of Object.entries(sample)){
    let text=R.READ_STATEMENTS[name],i=0;text=text.replace(/\?/g,()=>q(params[i++]));
    const plan=P0.queryPlan(db,text);
-   const scans=plan.details.filter(d=>/^SCAN /.test(d)&&!/json_each/.test(d));
+   // A scan of a materialized bounded subquery (the window of at most 80 rows, or the named ids) is not a table scan: the table access inside it is asserted indexed below.
+   const coroutines=new Set(plan.details.map(d=>/^CO-ROUTINE (\S+)/.exec(d)?.[1]).filter(Boolean));
+   const scans=plan.details.filter(d=>/^SCAN /.test(d)&&!/json_each|\(subquery-\d+\)/.test(d)&&!coroutines.has(d.slice(5).trim().split(' ')[0]));
    assert.deepEqual(scans,[],name+' scans a real table: '+plan.details.join(' / '));
    assert.ok(plan.indexed,name+' is indexed: '+plan.details.join(' / '));
   }

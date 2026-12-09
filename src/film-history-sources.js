@@ -126,13 +126,14 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  // Two keyed reads: the pointer with its version outcome, then ONE joined read of the lineage window (version columns and the typed reason; `detail_json` only up to a byte bound, the
  // payload body never). Nothing here reads R2 or the whole catalog. The token binds the route token, the pointer outcome and every window row, so the recheck (identity projection only) fences all of it.
  const DETAIL_MAX=2000;
- // The worst case of the bounded projections, checked BEFORE the first read (a cap is refused, never read past): the window (80 versions, mirrors the repository window, asserted by a test),
- // the bound generation of each version plus the two named ones, one pointer row and the bounded lineage probe (window + 1 index entries). Per-row bytes include the 2000-byte detail / 1000-byte produced-fields ceilings.
+ // Pre-admission, before the first read. Entries are bounded by the window (80 versions, mirrors the repository window, asserted by a test): the pointer, the window, the bounded probe (window + 1) and
+ // the generation rows (one per version plus the two named). Bytes cannot be bounded by a constant (migration 0064 bounds ids in CHARACTERS, up to 4 octets each), so the rows are bounded in their own statements
+ // by the allowance that is left (every read below is passed it); here only the one row that cannot be cut is reserved: the pointer row (schema-proven below POINTER_OCTETS_MAX, asserted by a test with the widest
+ // legal row) plus the probe entries (64 octets each). An allowance that cannot even hold those is refused with nothing read.
  const WINDOW_ROWS=80;
- const WORST={
-  full:{scanned:1+WINDOW_ROWS+(WINDOW_ROWS+1)+(WINDOW_ROWS+2),bytes:2000+WINDOW_ROWS*(1500+DETAIL_MAX)+(WINDOW_ROWS+2)*(1500+1000)},
-  tokens:{scanned:1+WINDOW_ROWS+(WINDOW_ROWS+1)+(WINDOW_ROWS+2),bytes:2000+WINDOW_ROWS*400+(WINDOW_ROWS+2)*250},
- };
+ const POINTER_OCTETS_MAX=8192;
+ const WORST_SCANNED=1+WINDOW_ROWS+(WINDOW_ROWS+1)+(WINDOW_ROWS+2);
+ const MIN_ALLOWANCE=POINTER_OCTETS_MAX+(WINDOW_ROWS+1)*64+1;
  const facadeOf=budget=>predictionRead(dbOf(budget));
  const lineageToken=row=>[row.version_id,row.replaced_at,row.reason,Number(row.detail_bytes)||0,row.payload_sha256,row.bound_fingerprint_generation_id??null];
  const detailOf=row=>{
@@ -152,26 +153,27 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  };
  async function filmBundle(budget,filmId,limits,{tokensOnly=false}={}){
   const facade=facadeOf(budget);
-  const worst=tokensOnly?WORST.tokens:WORST.full;
-  if(worst.scanned>limits.maxScanned||worst.bytes>limits.maxBytes)return {status:'over_cap',token:'over:filmPredictions:'+filmId,bytes:0,scanned:0};
+  if(WORST_SCANNED>limits.maxScanned||MIN_ALLOWANCE>limits.maxBytes)return {status:'over_cap',token:'over:filmPredictions:'+filmId,bytes:0,scanned:0};
   // One route fence around the pointer, the bounded lineage facts and the named generation facts (3 reads, 2 route reads).
-  const read=await facade.historyBundle(filmId,{tokensOnly,detailMaxBytes:DETAIL_MAX,
+  const read=await facade.historyBundle(filmId,{tokensOnly,detailMaxBytes:DETAIL_MAX,maxBytes:limits.maxBytes,window:WINDOW_ROWS,
    generationIds:(outcome,rows)=>[...new Set([outcome.state==='present'?outcome.boundGenerationId:null,outcome.currentGenerationId,...rows.map(row=>row.bound_fingerprint_generation_id)].filter(id=>typeof id==='string'&&id))]});
   if(read.route!=='film_id')return unreadable('unreadable:prediction:'+(read.route===null?'route':'branch'));
   const now={token:read.token};
   const outcome=read.bundle?.outcome;
   const state=outcome?.state;
   if(state!=='absent'&&state!=='present'&&state!=='conflict')return unreadable('unreadable:prediction:'+String(outcome?.reason||state||'unknown'));
+  // The allowance cut a read short: refused as over_cap with what was actually materialized, never a shorter history.
+  if(read.bundle.over)return {status:'over_cap',token:'over:filmPredictions:'+filmId,bytes:read.bundle.bytes,scanned:read.bundle.scanned};
   if(!Array.isArray(read.bundle?.lineage?.rows))return unreadable('unreadable:prediction:lineage');
   if(!Array.isArray(read.bundle?.generations))return unreadable('unreadable:prediction:generation');
   const rows=read.bundle.lineage.rows,total=read.bundle.lineage.total??0;
   const genRows=read.bundle.generations;
   const token=sha256Hex(JSON.stringify({route:now.token,filmId,pointer:outcome,lineage:rows.map(lineageToken),total,
    generations:genRows.map(g=>[g.generation_event_id,g.fingerprint_hash,g.invalidated_at??null]).sort((a,b)=>a[0]<b[0]?-1:1)}));
-  // Work and bytes are those of the projections actually read, the same measure for the first read, an absent result and the recheck: the pointer lookup (one entry, whatever its state),
-  // the window rows, the bounded lineage probe (`total` entries, at most window + 1) and the generation rows.
-  const scanned=1+rows.length+total+genRows.length;
-  const measured=utf8(JSON.stringify([outcome,rows,total,genRows]));
+  // Work and bytes are those of the projections actually materialized, the same measure for the first read, an absent result and the recheck: the pointer row, the window rows with the bounded probe
+  // entries and the generation rows (octets of every text column, 8 per numeric column), as counted by the statements themselves.
+  const scanned=read.bundle.scanned;
+  const measured=read.bundle.bytes;
   // A pointer that is absent with no lineage evidence is a proven absence; with lineage rows the history is still recorded: a missing current never means an empty history.
   if(state==='absent'&&!rows.length&&!total)return {status:'missing',token,bytes:measured,scanned};
   if(scanned>limits.maxScanned||measured>limits.maxBytes)return {status:'over_cap',token,bytes:measured,scanned};
@@ -323,9 +325,10 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   },
   async predictionByFilm({filmId},{budget,limits}){return paid(async()=>{
    if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
-   const out=await filmBundle(budget,filmId,limits);
-   // the bytes actually read are charged to the request; a bundle that does not fit the cumulative ceiling is refused, never admitted silently
-   if((out.status==='recorded'||out.status==='over_cap')&&!admit(out.bytes))return {status:'over_cap',token:out.token,bytes:out.bytes,scanned:out.scanned};
+   // The cumulative request ceiling is part of the allowance BEFORE the read: what is left of it bounds every statement, and a remainder that cannot hold the pointer row is refused with nothing read.
+   const out=await filmBundle(budget,filmId,{maxBytes:Math.min(limits.maxBytes,Math.max(0,ceiling-acceptedBytes)),maxScanned:limits.maxScanned});
+   // Whatever was materialized is charged to the request, an absent answer included.
+   if(integer(out.bytes)&&out.bytes>0&&!admit(out.bytes))return {status:'over_cap',token:out.token,bytes:out.bytes,scanned:out.scanned};
    return out;
   });},
   async predictionBundle({storageId},{budget,limits}){return paid(async()=>{

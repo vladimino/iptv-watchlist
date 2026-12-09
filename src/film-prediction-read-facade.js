@@ -118,8 +118,11 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,generations:result.films[id]};
  }
 
- // One route fence around the dependent reads of a history bundle: pointer outcome, bounded lineage facts and the named generation facts. `idsOf(outcome,rows)` names the occurrences.
- async function historyBundle(filmId,{tokensOnly=false,detailMaxBytes,generationIds}={}){
+ // One route fence around the dependent reads of a history bundle: pointer outcome, bounded lineage facts and the named generation facts, under ONE byte allowance (`maxBytes`).
+ // Every read is bounded in its own statement by what is left of the allowance, so nothing beyond it is materialized; a cut is reported as `over` (the caller answers over_cap, never a shorter history).
+ // `bytes` / `scanned` are the octets and entries actually materialized: the pointer row, the lineage rows with the bounded probe entries, the generation rows.
+ const octets=value=>value==null?0:typeof value==='string'?Buffer.byteLength(value,'utf8'):typeof value==='object'?Object.values(value).reduce((sum,item)=>sum+octets(item),0):8;
+ async function historyBundle(filmId,{tokensOnly=false,detailMaxBytes,generationIds,maxBytes=Infinity,window=80}={}){
   const [id]=idsOf([filmId]);
   const result=await routed([id],{
    [ROUTES.legacy]:null,
@@ -127,11 +130,23 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
     const now=await repository.readCurrent([id]);
     const outcome=now?.[id];
     const state=outcome?.state;
-    if(state!=='absent'&&state!=='present'&&state!=='conflict')return {[id]:{outcome}};
-    const lineage=await repository.readLineageFacts(id,{tokensOnly,detailMaxBytes});
-    const ids=Array.isArray(lineage?.rows)?generationIds(outcome,lineage.rows):[];
-    const generations=ids.length?await repository.readGenerationFacts(id,ids,{tokensOnly}):[];
-    return {[id]:{outcome,lineage,generations}};
+    let bytes=octets(outcome),scanned=1;
+    if(state!=='absent'&&state!=='present'&&state!=='conflict')return {[id]:{outcome,bytes,scanned}};
+    const out=extra=>({[id]:{outcome,bytes,scanned,over:true,...extra}});
+    let remaining=maxBytes-bytes;
+    if(remaining<=(window+1)*64)return out();
+    const lineage=await repository.readLineageFacts(id,{limit:window,tokensOnly,detailMaxBytes,maxBytes:remaining});
+    bytes+=lineage.bytes;scanned+=lineage.rows.length+lineage.total;remaining=maxBytes-bytes;
+    if(lineage.truncated)return out({lineage});
+    const ids=generationIds(outcome,lineage.rows);
+    let generations=[];
+    if(ids.length){
+     if(remaining<=0)return out({lineage});
+     const gens=await repository.readGenerationFacts(id,ids,{tokensOnly,maxBytes:remaining});
+     bytes+=gens.bytes;scanned+=gens.rows.length;generations=gens.rows;
+     if(gens.truncated)return out({lineage,generations});
+    }
+    return {[id]:{outcome,lineage,generations,bytes,scanned}};
    }:null,
   });
   return {route:result.route,token:result.token,bundle:result.films[id]};

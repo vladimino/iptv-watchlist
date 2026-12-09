@@ -79,20 +79,22 @@ const noBucket={head:async()=>null,get:async()=>null};
 const T=q(AT);
 // A relational prediction written straight into the 0064 tables with a CONSISTENT payload (digest and version identity hold). `replaced` are lineage versions:
 // [rating, day, {confidence, runId, detail, bigPayload}]. `pointer:false` leaves no pointer row (lineage evidence only).
-function relational(file,filmId,{rating=4,replaced=[],conflict=false,pointer=true,day=28}={}){
+function relational(file,filmId,{rating=4,replaced=[],conflict=false,pointer=true,day=28,currentGen=null,currentRun=null}={}){
  const F=q(filmId),hash=H('a'),G=q('gen-'+filmId),G2=q('gen2-'+filmId);
  const payloadOf=(r,d,extra={})=>({filmId,predictedRating:r,probability4Plus:0.6,confidence:extra.confidence||'medium',generatedAt:'2026-09-'+String(d).padStart(2,'0')+'T10:00:00.000Z',fingerprintHash:hash,fingerprintSchemaVersion:1,...(extra.bigPayload?{blob:'x'.repeat(extra.bigPayload)}:{})});
  const version=(payload,extra={})=>{const text=JSON.stringify(payload),id=versionIdOf(payload);
-  return {id,sql:`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${F},'${id}',${payload.predictedRating},0.6,${q(payload.confidence)},3,'${H('d')}',2,${q(extra.runId||'run-x')},${q(payload.generatedAt)},${G},'${hash}',1,${q(text)},'${sha256(text)}',${T});`};};
+  return {id,sql:`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${F},'${id}',${payload.predictedRating},0.6,${q(payload.confidence)},3,'${H('d')}',2,${q(extra.runId||'run-x')},${q(payload.generatedAt)},${extra.gen?q(extra.gen):extra.current?q(currentGen||'gen-'+filmId):G},'${hash}',1,${q(text)},'${sha256(text)}',${T});`};};
  let sql=`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${F},'${hash}','{}','${sha256('{}')}',${T});`
   +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,created_at) VALUES (${F},${G},'${hash}',1,1,'legacy_import','unknown',${T});`
   +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,created_at) VALUES (${F},${G2},'${hash}',1,1,'legacy_import','unknown',${T});`;
  const old=replaced.map(([r,d,extra={}])=>{const v=version(payloadOf(r,d,extra),extra);
+  if(extra.gen)sql+=`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,produced,produced_fields_json,generated_at,created_at) VALUES (${F},${q(extra.gen)},'${hash}',1,1,'submit',${q(extra.genRun||'run-g')},'digest','partial',${q(JSON.stringify(Array.from({length:100},(_,k)=>'field'+k)))},${T},${T});`;
   sql+=v.sql+`INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (${F},'${v.id}','2026-09-${String(d+1).padStart(2,'0')}T10:00:00.000Z','${extra.reason||'superseded'}',${extra.detail?q(JSON.stringify({note:extra.detail})):'NULL'});`;return v.id;});
- const cur=version(payloadOf(rating,day),{runId:'run-cur'});
+ if(currentGen)sql+=`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,produced,produced_fields_json,generated_at,created_at) VALUES (${F},${q(currentGen)},'${hash}',1,1,'submit',${q(currentRun||'run-c')},'digest','partial',${q(JSON.stringify(Array.from({length:100},(_,k)=>'field'+k)))},${T},${T});`;
+ const cur=version(payloadOf(rating,day),{runId:currentRun||'run-cur',current:true});
  sql+=cur.sql;
- if(pointer)sql+=conflict?`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (${F},'conflict',NULL,${G2},'incomparable_holders',${T});`
-  :`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${F},'present','${cur.id}',${G2},${T});`;
+ if(pointer)sql+=conflict?`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (${F},'conflict',NULL,${currentGen?q(currentGen):G2},'incomparable_holders',${T});`
+  :`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${F},'present','${cur.id}',${currentGen?q(currentGen):G2},${T});`;
  sqlite(file,sql);
  return {current:cur.id,old};
 }
@@ -182,7 +184,7 @@ const sqlSeen=[];
  const file=worldOf();
  relational(file,'film:tmdb:5',{replaced:[[3,1,{bigPayload:300000,detail:'Q'.repeat(5000)}]]});
  const seen=[];let readback=null;
- const out=await historyOf(file,{options:{onQuery:async text=>{seen.push(text);}},tweak:sources=>({...sources,recheck:async(list,ctx)=>{readback=await sources.recheck(list,ctx);return readback;}})});
+ const out=await historyOf(file,{options:{onQuery:async text=>{seen.push(text);}},tweak:sources=>({...sources,recheck:async(list,ctx)=>{const r=await sources.recheck(list,ctx);if(list.some(item=>item.source==='filmPredictions'))readback=r;return r;}})});
  assert.equal(out.http,200,JSON.stringify(out.body));
  assert.ok(!seen.some(text=>/payload_json/.test(text)),'the payload body is never selected');
  assert.ok(!JSON.stringify(out.body).includes('xxxxxxxx')&&!JSON.stringify(out.body).includes('QQQQQ'),'neither the payload nor the oversized detail is returned');
@@ -393,7 +395,7 @@ const sqlSeen=[];
   let read=null,again=null,refusedRecheck=null;
   const out=await historyOf(file,{tweak:sources=>({...sources,
    async predictionByFilm(args,ctx){read=await sources.predictionByFilm(args,ctx);return read;},
-   recheck:async(list,ctx)=>{again=await sources.recheck(list,ctx);if(list.some(item=>item.source==='filmPredictions'))refusedRecheck=await sources.recheck(list,{...ctx,limits:{maxBytes:10,maxScanned:5}});return again;}})});
+   recheck:async(list,ctx)=>{const r=await sources.recheck(list,ctx);if(list.some(item=>item.source==='filmPredictions')){again=r;refusedRecheck=await sources.recheck(list,{...ctx,limits:{maxBytes:10,maxScanned:5}});}return r;}})});
   return {out,read,again,refusedRecheck};
  };
  const absent=worldOf();
@@ -444,5 +446,75 @@ if(process.env.FILM_HISTORY_QA_DUMP){
  await chain('partial-personal-withdrawn',withdrawn,{tweak:sources=>({...sources,async legacyLog(){throw new Error('legacy log unreadable');}})});
  const none=worldOf();await chain('absent',none);
  routeNow={route:'film_id',token:'m1'};
+}
+// 11. Fourth-review residuals (P1.4c): bounds that hold for the legal widest rows, no materialization beyond the allowance, one recheck allowance.
+{
+ routeNow={route:'film_id',token:'m1'};
+ const WIDE='\u{20000}'.repeat(300);       // 300 characters (the 0064 bound), 4 octets each
+ const CJK='\u6f22'.repeat(300);           // 300 characters, 3 octets each
+ const longId=i=>String(i).padStart(3,'0')+CJK.slice(3);
+ const longRun=i=>('\u6f22'.repeat(97)+String(i).padStart(3,'0'));
+ const escaped='"\\\u0001\n\t/'.repeat(100);
+ const versions=Array.from({length:80},(_,i)=>[1+(i%5),1+(i%27),{gen:longId(i),genRun:longRun(i),runId:longRun(i),detail:escaped.slice(0,1500),reason:'superseded'}]);
+ const wideFile=worldOf();relational(wideFile,'film:tmdb:5',{replaced:versions,currentGen:WIDE,currentRun:'\u{20000}'.repeat(100)});
+ const dbOf=(file,options={})=>d1Standin(file,options);
+ // the pointer row, widest legal (300-character 4-octet ids, 100-character 4-octet run): below the reserved constant
+ {
+  const db=dbOf(wideFile);
+  const facade=createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>routeNow});
+  const only=worldOf();relational(only,'film:tmdb:5',{currentGen:WIDE,currentRun:'\u{20000}'.repeat(100)});
+  const b=await createPredictionReadFacade({repository:createFilmPredictionRepository(dbOf(only)),readRoute:async()=>routeNow}).historyBundle('film:tmdb:5',{tokensOnly:true,generationIds:()=>[],maxBytes:1000000});
+  assert.equal(b.bundle.outcome.state,'present');
+  assert.ok(b.bundle.bytes>2000&&b.bundle.bytes<8192,'the widest legal pointer row stays under the reserved allowance: '+b.bundle.bytes);
+  void facade;
+ }
+ // no materialization beyond the allowance: the statements themselves cut the rows
+ {
+  const rowStats={read:0,written:0};
+  const repo=createFilmPredictionRepository(dbOf(wideFile,{rowStats}));
+  const full=await repo.readLineageFacts('film:tmdb:5',{tokensOnly:true,maxBytes:10000000});
+  assert.equal(full.truncated,false);assert.equal(full.rows.length,80);
+  const allowance=30000;
+  rowStats.read=0;
+  const cut=await repo.readLineageFacts('film:tmdb:5',{tokensOnly:true,maxBytes:allowance});
+  assert.equal(cut.truncated,true,'an allowance below the window is reported as a cut');
+  assert.ok(cut.rows.length<80&&cut.bytes<=allowance,'rows and probe stay inside the allowance: '+JSON.stringify([cut.rows.length,cut.bytes]));
+  assert.ok(rowStats.read<=cut.rows.length+81+1,'the database returned no row beyond the allowance: '+rowStats.read+' rows for '+cut.rows.length);
+  const ids=full.rows.map(row=>row.bound_fingerprint_generation_id);
+  const genFull=await repo.readGenerationFacts('film:tmdb:5',ids,{tokensOnly:true,maxBytes:10000000});
+  assert.equal(genFull.truncated,false);assert.equal(genFull.rows.length,80);
+  rowStats.read=0;
+  const genCut=await repo.readGenerationFacts('film:tmdb:5',ids,{tokensOnly:true,maxBytes:20000});
+  assert.equal(genCut.truncated,true);assert.ok(genCut.rows.length<80&&genCut.bytes<=20000,JSON.stringify([genCut.rows.length,genCut.bytes]));
+  assert.ok(rowStats.read<=genCut.rows.length+1,'generation rows beyond the allowance were not returned: '+rowStats.read);
+  const none=await repo.readGenerationFacts('film:tmdb:5',ids,{tokensOnly:true,maxBytes:0});
+  assert.equal(none.rows.length,0);assert.equal(none.truncated,true,'an allowance that leaves no row is a cut, not an empty answer');
+ }
+ // the first read of this legal long-id window is served; the recheck of it does not fit its 100 KB ceiling and is refused typed, never read past
+ const first=await historyOf(wideFile,{id:'film:tmdb:5'});
+ assert.deepEqual([first.body.history.status,first.body.history.reason],['unavailable','history_source_over_cap'],JSON.stringify(first.body.history).slice(0,300));
+ // cumulative request ceiling: pre-refused with ZERO statements once the remainder cannot hold the pointer row
+ const sized=worldOf();relational(sized,'film:tmdb:5',{replaced:Array.from({length:60},(_,i)=>[1+(i%5),1+(i%27),{detail:'Q'.repeat(1900)}])});
+ let statements=0;const results=[];
+ await historyOf(sized,{budgetLimit:100000,options:{onQuery:async()=>{statements++;},onBatch:async list=>{statements+=list.length;}},tweak:sources=>({...sources,async predictionByFilm(args,ctx){
+  let r;
+  for(let i=0;i<600;i++){const before=statements;r=await sources.predictionByFilm(args,ctx);results.push({status:r.status,delta:statements-before,bytes:r.bytes});if(r.status==='over_cap'&&results.filter(x=>x.status==='over_cap'&&x.delta===0).length>=2)break;}
+  return r;}})});
+ const refusedWithoutReads=results.filter(x=>x.status==='over_cap'&&x.delta===0);
+ assert.ok(refusedWithoutReads.length>=1,'a remainder that cannot hold the pointer row is refused with zero extra bundle reads: '+JSON.stringify(results.slice(-4)));
+ assert.ok(results.some(x=>x.status==='over_cap'&&x.delta>0&&x.bytes>0),'the first refusal was a cut inside the statements and its materialized bytes were charged');
+ // ONE recheck allowance: the Personal portion gets what the Predictions portion left, never a second full ceiling
+ const shared=worldOf();relational(shared,'film:tmdb:5',{replaced:[[3,1],[2,2]]});
+ const calls=[];
+ const ok=await historyOf(shared,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{const r=await sources.recheck(list,ctx);calls.push({predictions:list.some(item=>item.source==='filmPredictions'),limits:ctx.limits,bytes:r.bytes,scanned:r.scanned});return r;}})});
+ assert.equal(ok.http,200);
+ assert.equal(calls.length,2);assert.equal(calls[0].predictions,true,'the Predictions portion is read first');
+ assert.equal(calls[1].limits.maxBytes,100000-calls[0].bytes);assert.equal(calls[1].limits.maxScanned,256-calls[0].scanned);
+ assert.ok(calls[0].bytes+calls[1].bytes<=100000&&calls[0].scanned+calls[1].scanned<=256,'one allowance in total');
+ // an exhausted allowance withdraws the Personal part typed and keeps the Predictions
+ const spent=await historyOf(shared,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{const r=await sources.recheck(list,ctx);return list.some(item=>item.source==='filmPredictions')?{...r,bytes:100000,scanned:r.scanned}:r;}})});
+ assert.equal(spent.http,200,JSON.stringify(spent.body).slice(0,300));
+ assert.equal(spent.body.history.personal.status,'unavailable');assert.equal(spent.body.history.personal.reason,'history_source_over_cap');
+ assert.equal(spent.body.history.current.prediction.status,'present');
 }
 console.log('film-history-prediction-route: ok');

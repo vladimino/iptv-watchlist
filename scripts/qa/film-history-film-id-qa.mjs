@@ -61,23 +61,35 @@ for(const [width,height] of [[1280,900],[390,844]]){
    await page.waitForSelector('[data-history-action="open"]',{timeout:15000});
    await page.click('[data-history-action="open"]');
    await page.waitForSelector('#film-screen-history .history-action[data-history-action="close"], #film-screen-history [role="alert"]',{timeout:15000});
-   const text=await page.innerText('#film-screen-history');
-   const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth+1);
-   const hasPrediction=/Прогноз\s*\d/.test(text);
-   const expected=pages.flatMap(entry=>entry.body?.history?.events||[]).filter(event=>event.type==='prediction').length;
-   const shown=(await page.$$('#film-screen-history .history-item, #film-screen-history li')).length;
-   console.log('  '+label+': pages requested '+historyRequests.length+', prediction events in API '+expected+', list items '+shown+', error: '+(await page.$('#film-screen-history [role="alert"]')?'yes':'no'));
+   const events=pages.flatMap(entry=>entry.body?.history?.events||[]);
+   const apiPredictions=events.filter(event=>event.type==='prediction').length;
+   const last=pages[pages.length-1].body.history;
+   const read=await page.evaluate(()=>{
+    const root=document.querySelector('#film-screen-history');
+    const items=[...root.querySelectorAll('ol.history-list > li')].map(li=>li.textContent.replace(/\s+/g,' ').trim());
+    const summary=Object.fromEntries([...root.querySelectorAll('dl.history-summary > div')].map(div=>[div.querySelector('dt').textContent.trim().toUpperCase(),div.querySelector('dd').textContent.replace(/\s+/g,' ').trim()]));
+    const warn=[...root.querySelectorAll('p.history-warn')].map(p=>p.innerText.replace(/\s+/g,' ').trim());
+    return {items,summary,warn,alert:!!root.querySelector('[role="alert"]'),overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
+   });
+   // An event item opens with its type label (upper-cased by the page's CSS only, the text is 'Прогноз').
+   const renderedPredictions=read.items.filter(text=>/^Прогноз/i.test(text)).length;
+   const label=scenario+' @'+width;
+   if(process.env.QA_VERBOSE)console.log('  items: '+JSON.stringify(read.items.slice(0,4)));
+   console.log('  '+label+' renders: summary '+JSON.stringify(read.summary)+'; warnings '+JSON.stringify(read.warn)+'; items '+read.items.length+' (predictions '+renderedPredictions+')');
    check(errors.length===0,label+': no page errors',errors.join(' | '));
-   check(!overflow,label+': no horizontal overflow');
-   if(scenario==='present-paginated'){check(historyRequests.length>=3,label+': the UI followed every page cursor',String(historyRequests.length));check(hasPrediction,label+': predictions rendered');}
-   if(scenario==='conflict')check(/конфликт|Ограничения данных|Прогноз/.test(text),label+': conflict state rendered',text.slice(0,120).replace(/\n/g,' '));
-   if(scenario==='partial-no-alias'||scenario==='partial-personal-withdrawn')check(/Ограничения данных|не показан|частично|недоступ/i.test(text)||hasPrediction,label+': partial state rendered with predictions',text.slice(0,160).replace(/\n/g,' '));
-   if(scenario==='absent')check(text.length>0,label+': absent state rendered',text.slice(0,120).replace(/\n/g,' '));
-   if(width===390&&scenario==='present-paginated'){
-    const button=await page.$('[data-history-action="more"], [data-history-action="expand"], [data-history-action="show-more"]');
-    check(true,label+': more-control '+(button?'present':'not present (all events visible or paged by the UI)'));
-   }
-  }catch(error){check(false,label+': harness step',String(error).split('\n')[0]);}
+   check(!read.overflow,label+': no horizontal overflow');
+   check(!read.alert,label+': no error alert');
+   check(JSON.stringify(historyRequests)===JSON.stringify(pages.map(entry=>entry.cursor)),label+': exact cursor sequence',JSON.stringify(historyRequests));
+   check(renderedPredictions===apiPredictions,label+': every Prediction event of the API is rendered once',renderedPredictions+' of '+apiPredictions);
+   check(read.items.length===events.length,label+': every API event is rendered once',read.items.length+' of '+events.length);
+   const partialExpected=last.status!=='present';
+   check(read.warn.some(text=>text.startsWith('История неполная'))===partialExpected,label+': the partial indication matches the API status ('+last.status+')',JSON.stringify(read.warn));
+   if(scenario==='present-paginated')check(historyRequests.length===pages.length&&pages.length>=3,label+': the UI followed '+pages.length+' pages');
+   if(scenario==='conflict')check(/конфликт/.test(read.summary['ПРОГНОЗ']||''),label+': the Predictions conflict is stated in the summary',read.summary['ПРОГНОЗ']);
+   if(scenario==='absent'){check(read.summary['ПРОГНОЗ']==='не сохранён',label+': the absent Prediction is stated in the summary',read.summary['ПРОГНОЗ']);check(renderedPredictions===0,label+': no Prediction item');}
+   if(scenario==='partial-no-alias')check(renderedPredictions>0&&read.warn.some(text=>text.includes('Нет подтверждённого алиаса')),label+': Predictions shown with the partial indication and the alias reason as the UI words it',JSON.stringify(read.warn));
+   if(scenario==='partial-personal-withdrawn')check(renderedPredictions>0&&read.warn.some(text=>text.startsWith('История неполная')),label+': Predictions shown with the partial indication',JSON.stringify(read.warn));
+  }catch(error){check(false,scenario+' @'+width+': harness step',String(error).split('\n')[0]);}
   await context.close();
  }
 }
