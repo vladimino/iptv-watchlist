@@ -661,6 +661,9 @@ export const FILES={
  "worker-events-route.mjs": {
   "suite": "core"
  },
+ "events-c2-rehearsal.mjs": {
+  "suite": "core"
+ },
  "started-events-d1.mjs": {
   "suite": "core"
  },
