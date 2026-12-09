@@ -20,14 +20,14 @@ Reading: the status and checkpoint singletons still name the previous generation
 
 `published_epg_generation` keeps one row per published generation (36 rows at capture). For the two generations involved:
 
-| Run | `phase` | `published_at` (scan clock) | `created_at` (commit stamp) |
+| Run | `phase` | `published_at` (scan clock) | `created_at` (stamp) |
 | --- | --- | --- | --- |
 | `bc11a1c5…` (previous) | published | 2026-12-07T16:00:57.006Z | 2026-12-07T16:02:39.249Z |
 | `11bfd05f…` (current) | published | 2026-12-08T16:17:05.170Z | 2026-12-08T16:18:41.480Z |
 
-Provenance of `created_at`, from the code at `831afdb`: the only `INSERT INTO published_epg_generation` in `src/` is `commitPublish` ([`src/published-epg.js`](../../../src/published-epg.js), line 506), which writes `created_at` as the commit `stamp` in the same fenced batch as the pointer move. The only `UPDATE` of the table in `src/` sets `payload_sha256` (replace commit, line 536); `phase`, `published_at` and `created_at` are not rewritten. `published_at` is the scan clock and precedes the real publication.
+Provenance of `created_at`, from the code at `831afdb`: the only `INSERT INTO published_epg_generation` in `src/` is `commitPublish` ([`src/published-epg.js`](../../../src/published-epg.js), line 506), which writes `created_at` as the commit `stamp` in the same fenced batch as the pointer move. That is a property of the code, not of a stored row: a row does not prove which writer produced it, so no row's `created_at` is treated as a native commit time. The only `UPDATE` of the table in `src/` sets `payload_sha256` (replace commit, line 536); `phase`, `published_at` and `created_at` are not rewritten. `published_at` is the scan clock and precedes the real publication.
 
-Distribution of `created_at − published_at` over all 36 rows: 35 rows lie between 1.2 and 133.9 minutes (the current run 1.6, the previous 1.7); the earliest row (`71820185…`, 2 November) is 857 minutes. It is the only row that does not look like a plain `commitPublish` stamp. Every row has `created_at` not earlier than `published_at`, both 24-character timestamps. Whether the earliest row was written by an import or backfill is not established from these reads; ADR 0251 therefore never uses `created_at` as a loosening bound.
+Distribution of `created_at − published_at` over all 36 rows: 35 rows lie between 1.2 and 133.9 minutes (the current run 1.6, the previous 1.7); the earliest row (`71820185…`, 2 November) is 857 minutes. It is the only row that does not look like a plain `commitPublish` stamp. Every row has `created_at` not earlier than `published_at`, both 24-character timestamps. Whether the earliest row was written by an import or backfill is not established from these reads; ADR 0251 therefore treats every `created_at` as unproven, uses the earlier of the two stamps as its bound (a later or imported `created_at` can only tighten it), and refuses a row whose stamps contradict each other.
 
 Gap between the previous status and the current generation: the previous generation's last status finished 13 h 5 min before the current `published_at`.
 
@@ -47,6 +47,6 @@ An earlier note on AIR-881 quoted the 25.3 MB full-payload figure as the preflig
 
 ## What these reads do not establish
 
-- Which operation and limit ended the two first chunks (`select`, `catalog` or `hydrate`, or a binding, response, SQL-size or runtime limit). The diagnostics delivered in [PR #1387](https://github.com/vladimino/iptv-watchlist/pull/1387) (`op`, `opUsage`, `phaseUsage`, `requests`, `d1Queries`) are expected to name it at the next death.
+- Which operation and limit ended the two first chunks (`select`, `catalog` or `hydrate`, or a binding, response, SQL-size or runtime limit). The diagnostics delivered in [PR #1387](https://github.com/vladimino/iptv-watchlist/pull/1387) (`op`, `opUsage`, `phaseUsage`, `requests`, `d1Queries`) may narrow it at the next death; a named operation does not by itself establish the root cause.
 - Whether the earliest publication row came from an import.
 - That the dying hop wrote nothing before it died: the recovery contract does not rely on it ([ADR 0250](../../adr/0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) decision 2).
