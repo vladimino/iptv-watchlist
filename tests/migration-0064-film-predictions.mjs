@@ -32,8 +32,9 @@ const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_gene
 // ---- No runtime reader or writer: the schema is inert whether or not the tables exist --------------------------------------------------------------------------
 {
   const walk = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
-  const hits = [...walk('src'), ...walk('scripts')].filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(fs.readFileSync(f, 'utf8')));
-  assert.deepEqual(hits, [], 'no runtime source or script references the new tables (P2 delivers the dormant repository)');
+  const hits = [...walk('src'), ...walk('scripts')]
+    .filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => f !== path.join('src', 'film-prediction-repository.js')).filter(f => /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(fs.readFileSync(f, 'utf8')));
+  assert.deepEqual(hits, [], 'no runtime source or script references the new tables (the dormant P2 repository is the single allowed exception; tests/film-prediction-repository.mjs proves nothing imports it)');
 }
 
 // ---- Refusals and an additive, inert apply -------------------------------------------------------------------------------------------------------------------
