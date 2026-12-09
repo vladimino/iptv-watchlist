@@ -39,13 +39,19 @@ function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={
 }
 const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
 
-// 0b. AIR-826: a deferral stamps the step's own clock as the retry time. That is later than the `now` the settlement compared with, but nothing changed: it is NOT movement (no fictitious durable progress).
+// 0b. AIR-826: a deferral stamps the CHECK's own clock (`next = now` at its entry) as the retry time. With a clock that really advances (the check itself took 90 s, more than any fixed window), that stamp is later than the caller's
+// earlier `now` but never later than the settlement clock: nothing changed, so it is NOT movement. A genuinely future short retry (30 s past the stamp) still is.
 {
- const {db}=open(),env={DB:db};
- await publish(env,[film(0)],'s1b','2026-11-21T09:40:00.000Z');
- const id=identity({entries:{f0:{reason:'deferred',class:'not_now',attempts:0,nextAttemptAt:new Date(NOW+2500).toISOString()}}});
- const out=await step(env,id);
- assert.equal(out.counts.moved,0,'a retry time that is only the step clock is not movement');
+ for (const [future, expected] of [[0, 0], [30000, 1]]) {
+  const {db}=open(),env={DB:db};
+  await publish(env,[film(0)],'s1b'+future,'2026-11-21T09:40:00.000Z');
+  let t=NOW;
+  const base=identity({});
+  const id={...base,resolve:async(e,items,opts)=>{t+=90000;const stamp=opts.clock();const retryAt=new Date(stamp+future).toISOString();
+   return {labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:true,class:'not_now',reason:'deferred',retryAt,attempts:0,streak:0,terminal:false}]))};}};
+  const out=await admissionStep({repository:WatchlistD1,identity:id,epochGuard})({env,epoch:1,now:()=>t,deadline:NOW+600000},{limit:3,now:NOW});
+  assert.equal(out.counts.moved,expected,future?'a genuinely future retry is movement':'a retry that is only the check clock stamp is not movement, even after a >60 s check');
+ }
 }
 // 0. AIR-697: `moved` counts CONFIRMED settlements only. A check that was attempted, or a not-now answer, leaves the same rows due and adds nothing (the Workflow's continuation relies on it as proof of progress).
 {

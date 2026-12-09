@@ -59,6 +59,8 @@ const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE 
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
+// AIR-826: bounded, identifier-free diagnostic text: quoted values, runs of digits are masked, and nothing past 160 characters is kept. The original exception is rethrown untouched.
+const diagnosticText=value=>String(value).replace(/'[^']*'|"[^"]*"/g,"'?'").replace(/\d{3,}/g,'#').slice(0,160);
 const mintId=tmdb=>'film:tmdb:'+tmdb;
 export const keyOfScheme=(scheme,value)=>scheme==='lid'?admissionOperationKey({lid:value}):'admission:tmdb:'+value;
 
@@ -396,7 +398,7 @@ async function admitPair(env,input,state){
   let committed;
   try{committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority});}
   catch(error){
-   try{console.log(JSON.stringify({event:'film_admission_commit_failed',code:error?.code??null,temporary:error?.temporary===true,cause:String(error?.cause?.message??error?.message??error).slice(0,300)}));}catch{}
+   try{console.log(JSON.stringify({event:'film_admission_commit_failed',code:error?.code??null,temporary:error?.temporary===true,cause:diagnosticText(error?.cause?.message??error?.message??error)}));}catch{}
    throw error;
   }
   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx1.requestId,ctx2.requestId]});

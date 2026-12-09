@@ -8,8 +8,6 @@
 // AIR-673 / ADR 0217 decision 9: the typed `resolvedBy` of a Watchlist id admitted as a lid-only Film.
 export const LID_ONLY_RESOLVED_BY = 'identity:lid_only';
 export const STEP_LIMIT = 3;
-// AIR-826: a retry time within this distance of the step's clock is the step's own stamp, not a backoff.
-const NEAR_NOW_MS = 60000;
 // AIR-599: the age at which a pending row is reported (run record, Monitor). It is not a terminal rule any more.
 export const AGE_REPORT_MS = 14 * 24 * 3600000;
 const SLUG = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]{1,200})\/$/;
@@ -76,6 +74,9 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     // Every settle carries the row's token as read with the due list (AIR-599, review of PR #1009): a row an owner requeued or dismissed since cannot be overwritten by the outcome of a check that started before.
     // AIR-602 (review of PR #1018): a terminal or charged outcome of the check was written against an operation history; its settlement here carries that history's guard IN the ledger batch, so an attempt that
     // reserved or applied under the key between the check's own write and this settlement refuses it (the row keeps its token and is read again).
+    // AIR-826: the settlement's OWN clock, read after the identity check and the link reads. The check stamps its clock as the retry of a deferral (`next = now` at its entry), which is later than the caller's `now` read before
+    // the check but never later than this. A retry that is not strictly after it is already due: no backoff, and never movement.
+    const settledAt = ctx.now();
     const settle = (row, fields, historyGuard = null) => repository.settleAdmission(ctx.env, {lid: row.lid, now, ...fields, expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards: historyGuard ? [...guards, historyGuard] : guards});
     let resolved = 0, terminal = 0;
     for (const row of due.rows) {
@@ -125,13 +126,11 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const exhausted = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
       if (exhausted) counts.atCap++;
       const reason = String(outcome.reason || 'unresolved');
-      const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;
+      const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
       const result = await settle(row, exhausted ? {state: 'terminal', attempts, reason} : {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
-      // AIR-826: a retry time that is merely the step's own clock is NOT movement. The deferral record stamps the step's `now` as the next retry, and that is later than the `now` this settlement compared with, so an unchanged
-      // deferred row looked like durable progress and the Workflow kept continuing without a commit. A real backoff lies clearly beyond the step's own clock drift; a charged attempt (a raised count) is movement as before.
-      const backedOff = retryAt !== null && Date.parse(retryAt) > now + NEAR_NOW_MS;
-      if (result.ok && !result.already && (backedOff || attempts > row.attempts)) counts.moved++;
+      // AIR-826: movement is a charged attempt or a genuine future retry (strictly after the settlement clock, above); a retry that is only the check's own clock stamp was normalized to null and moves nothing.
+      if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
       if (result.ok && exhausted && !result.already) terminal++;
       else if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }
