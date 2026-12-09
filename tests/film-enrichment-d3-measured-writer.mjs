@@ -8,6 +8,7 @@
 // stability, the C1 episode seal freeze with late receipts, lifetime buckets (unknown is not zero) and the Admin view,
 // plus EXPLAIN cost evidence for the three report reads.
 import assert from 'node:assert/strict';
+import {createGateReuse} from '../src/film-person-authority.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -64,8 +65,10 @@ function world(source=template){
  assert.equal(sqlite(file,BASELINE).status,0);
  return file;
 }
-const envOf=(file,options)=>({DB:d1Standin(file,options)});
-const run=file=>({DB:d1Standin(file)});
+// AIR-916: GATE_REUSE=1 runs the whole suite with the drain's operation scope on every env (see film-enrichment-d3-measured-writer-scoped.mjs).
+const scope=()=>process.env.GATE_REUSE==='1'?{gateReuse:createGateReuse()}:{};
+const envOf=(file,options)=>({DB:d1Standin(file,options),...scope()});
+const run=file=>({DB:d1Standin(file),...scope()});
 const setMode=(file,mode)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='"+mode+"',revision=revision+1 WHERE id=1").status,0);
 const setGate=(file,gate)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET measure_gate='"+gate+"',measure_gate_revision=measure_gate_revision+1,revision=revision+1 WHERE id=1").status,0);
 const control=file=>rows(file,'SELECT mode,revision,measure_gate AS gate,measure_gate_revision AS gateRevision FROM film_metadata_provenance_control WHERE id=1')[0];

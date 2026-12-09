@@ -39,10 +39,14 @@ function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,h
 // The explicit local stand-in (FILM_PERSON_DB_OPTIONAL set to standin, never set in the deployed configuration) answers `legacy` (R2 allowed) only for a domain that is not
 // installed at all: no binding, no schema_contract, or a contract below 13 with none of the tables.
 export async function readAuthority(env){return readState(env,{servedOnly:true});}
+// AIR-916: the MINIMUM-CAPABILITY read of the routing boundary and the fenced writers (`readRouteGate`, `readWriterGate` only). It may serve the monotonic table inventory and the proof `version >= FILM_PERSON_MIN_VERSION` from the operation scope; the
+// marker, fence and baseline rows are still read fresh. Because a reused fact proves a lower bound and not the current schema version, a gate answered from it carries `version:null` and `versionLowerBound`. The exact public `readAuthority` above,
+// the reports and every pin comparison (Search backfill and Localization repair `readPins`) never take this path and always read the live version.
+async function readCapabilityGate(env){return readState(env,{servedOnly:true,reuse:true});}
 // The marker as it is, for the one operation that must move it (`transitionAuthority`) and for operator reports: it still refuses everything that is not
 // a well-formed marker, but it does not refuse a well-formed r2 or prepared one.
 export async function readMarker(env){return readState(env,{servedOnly:false});}
-async function readState(env,{servedOnly}){
+async function readState(env,{servedOnly,reuse=false}){
  const standin=env?.FILM_PERSON_DB_OPTIONAL==='standin';
  const db=database(env);
  if(!db){
@@ -51,7 +55,8 @@ async function readState(env,{servedOnly}){
  }
  // AIR-916: the table inventory and the contract version only move FORWARD (a migration is never undone). Inside an operation-scoped `env.gateReuse` a POSITIVE answer is reused for the scope's bounded time and the
  // two reads are skipped; the marker, fence and baseline rows below are ALWAYS read fresh, at routing too.
- let numeric=servedOnly?peekSchemaFact(env,'film_person_schema'):undefined;
+ let numeric=reuse?peekSchemaFact(env,'film_person_schema'):undefined;
+ const reused=numeric!==undefined;
  if(numeric===undefined){
   // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
   let names;
@@ -75,7 +80,7 @@ async function readState(env,{servedOnly}){
   }
   if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
   // AIR-916: a POSITIVE answer (all four tables, a version at or above the minimum) is kept inside an operation-scoped `env.gateReuse`; absent, partial, unknown or failing answers keep nothing.
-  if(servedOnly)rememberSchemaFact(env,'film_person_schema',numeric);
+  if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
  }
  let row,fence,baseline;
  try{
@@ -92,7 +97,7 @@ async function readState(env,{servedOnly}){
  if(!ok||!fence||Number(fence.ok)<1||!baseline||!['empty','loading','verified'].includes(baseline.state))throw failed('film_person_unavailable');
  const state=row.mode==='r2'?'r2':row.mode==='prepared'?'prepared':row.cutover==='held'?'held':'open';
  if(servedOnly&&(state==='r2'||state==='prepared'))throw failed('film_person_unavailable');
- return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:numeric,baseline:baseline.state};
+ return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:reused?null:numeric,...(reused?{versionLowerBound:numeric}:{}),baseline:baseline.state};
 }
 
 // AIR-688: a TIME-BOUNDED, OPERATION-SCOPED reuse of the writer gate. A drain (or any other long operation) that creates a scope with `createGateReuse()` and carries it as `env.gateReuse` lets the fenced writers
@@ -111,7 +116,7 @@ export async function readWriterGate(env){
  if(!scope)return readAuthority(env);
  if(scope.gate&&scope.now()-scope.at<scope.ttlMs){scope.stats.hits++;return {...scope.gate};}
  scope.gate=null;scope.stats.misses++;
- const gate=await readAuthority(env);
+ const gate=await readCapabilityGate(env);
  if(gate.state==='open'){scope.gate={...gate};scope.at=scope.now();}
  return {...gate};
 }
@@ -120,7 +125,7 @@ export async function readWriterGate(env){
 export async function readRouteGate(env){
  const scope=env?.gateReuse;
  if(scope)scope.gate=null;
- const gate=await readAuthority(env);
+ const gate=await readCapabilityGate(env);
  if(scope&&gate.state==='open'){scope.gate={...gate};scope.at=scope.now();}
  return gate;
 }

@@ -37,6 +37,8 @@ function world(reuse,source=template){
 const T='2026-11-27T10:00:00.000Z';
 const film=(n,expected=0)=>({id:'film:tmdb:'+n,expectedRevision:expected,at:T,film:{contractVersion:1,originalTitle:'K'+n,externalIds:[{scheme:'tmdb',value:String(n),trusted:true}],aliases:[]}});
 const filmCount=file=>rows(file,'SELECT COUNT(*) AS n FROM film')[0].n;
+// A binding wrapper: `first(sql,params,real)` and `all(sql,params,real)` may answer a statement (return a value, or a thrown error) or return undefined to let the real statement run.
+const intercept=(inner,hooks)=>({prepare:sql=>({bind:(...params)=>{const real=inner.prepare(sql).bind(...params);return {text:real.text,async first(){const v=hooks.first?await hooks.first(sql,params,real):undefined;return v!==undefined?v:real.first();},async all(){const v=hooks.all?await hooks.all(sql,params,real):undefined;return v!==undefined?v:real.all();},run:()=>real.run()};}}),batch:(...args)=>inner.batch(...args)});
 const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(sql);
 
 // 1. Without a scope every call reads the gate afresh (the behaviour before AIR-688).
@@ -176,54 +178,130 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  assert.ok(b.counter.statements-before>=3);
 }
 
-// 11. AIR-916: the ROUTING read keeps the marker, fence and baseline fresh but skips the monotonic table inventory and contract version after one positive answer.
+// 11. AIR-916: the ROUTING and writer reads (the minimum-capability path) keep the marker, fence and baseline fresh but skip the monotonic table inventory and contract version after one positive answer. They never claim an exact version.
 {
- const scope=createGateReuse({ttlMs:60000,now:()=>1000});
+ let clock=1000;
+ const scope=createGateReuse({ttlMs:60000,now:()=>clock});
  const w=world(scope);
  const base=w.counter.statements;
- await readRouteGate(w.env);const first=w.counter.statements-base;
- await readRouteGate(w.env);const second=w.counter.statements-base-first;
- assert.equal(first,3,'the first routing read is inventory + version + marker');
- assert.equal(second,1,'the next routing read is the marker alone');
- // a marker moved to held after the snapshot is seen at the very next routing read (no write path involved)
+ const first=await readRouteGate(w.env);
+ const firstCost=w.counter.statements-base;
+ assert.equal(firstCost,3,'the first routing read is inventory + version + marker');
+ assert.ok(Number.isFinite(first.version),'a fresh read reports the exact version');
+ const second=await readRouteGate(w.env);
+ assert.equal(w.counter.statements-base-firstCost,1,'the next routing read is the marker alone');
+ assert.equal(second.version,null,'a gate answered from the reused fact does not claim an exact version');
+ assert.equal(second.versionLowerBound,first.version,'it reports the proven lower bound instead');
+ // the EXACT public read is never served from the scope: the contract advancing inside the TTL is seen by it at once (Search backfill and Localization repair pin their moved-state detection on it)
+ const before=w.counter.statements;
+ const pinned=await readAuthority(w.env);
+ assert.equal(w.counter.statements-before,3,'the exact read costs the full three statements even in a warm scope');
+ assert.equal(pinned.version,first.version);
+ sqlite(w.file,'UPDATE schema_contract SET version=version+1 WHERE id=1');
+ const advanced=await readAuthority(w.env);
+ assert.equal(advanced.version,first.version+1,'a warm scope never hides a schema version that moved inside the TTL from the exact pin');
+ // a marker moved to held after the snapshot is seen at the very next routing read (a no-write route has no in-transaction assertion to catch it)
  sqlite(w.file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
  const moved=await readRouteGate(w.env);
  assert.equal(moved.state,'held','routing never serves a stale marker');
  assert.equal(scope.gate,null,'a non-open routing answer keeps no gate snapshot');
- // dropping the scope forgets the schema fact too
- dropGateReuse(w.env);
- const before=w.counter.statements;
- await readAuthority(w.env);
- assert.equal(w.counter.statements-before,3,'after a drop the inventory is read again');
+ // the TTL bounds the fact and a drop forgets it
+ sqlite(w.file,"UPDATE film_person_authority SET cutover='open',generation=4 WHERE id=1");
+ await readRouteGate(w.env);
+ let mark=w.counter.statements;
+ await readRouteGate(w.env);
+ assert.equal(w.counter.statements-mark,1);
+ clock+=60000;mark=w.counter.statements;
+ await readRouteGate(w.env);
+ assert.equal(w.counter.statements-mark,3,'after the TTL the inventory and version are read again');
+ dropGateReuse(w.env);mark=w.counter.statements;
+ await readRouteGate(w.env);
+ assert.equal(w.counter.statements-mark,3,'after a drop the inventory and version are read again');
  // without a scope nothing is reused
  const plain=world(null);
  const p0=plain.counter.statements;await readAuthority(plain.env);await readAuthority(plain.env);
  assert.equal(plain.counter.statements-p0,6,'no scope: every call reads all three');
 }
 
-// 12. AIR-916: a non-positive schema answer is never kept (partial install, version below the minimum).
+// 12. AIR-916: a low contract version is not kept, and the exact read fails closed on it.
 {
  const scope=createGateReuse({ttlMs:60000,now:()=>1000});
  const w=world(scope);
- const inner=w.env.DB;
- const old={...w.env,DB:{get:(sql,params)=>/FROM schema_contract/.test(sql)?Promise.resolve({version:12}):inner.get(sql,params),all:(sql,params)=>inner.all(sql,params)}};
- await assert.rejects(()=>readAuthority(old),error=>error.code==='film_person_unavailable');
+ const old={...w.env,DB:intercept(w.env.DB,{first:sql=>/FROM schema_contract/.test(sql)?{version:12}:undefined})};
+ await assert.rejects(()=>readRouteGate(old),error=>error.code==='film_person_unavailable');
  assert.equal(scope.facts.has('film_person_schema'),false,'a version below the minimum is not kept');
+ await assert.rejects(()=>readAuthority(old),error=>error.code==='film_person_unavailable');
 }
 
-// 13. AIR-916: the Person object inventory is kept only when COMPLETE, and its authority row stays fresh.
+// 13. AIR-916: the Person probe. Only the COMPLETE object inventory (10 tables, 9 indexes and 45 triggers: 64 objects, exact (type, name) pairs) is an independently proven monotonic fact and may be kept; the ready/invalid/absent/unreadable VERDICT, the
+// authority mode and generation, the schema version and the fence are read fresh on every call, and a failed or negative answer keeps nothing.
 {
- const scope=createGateReuse({ttlMs:60000,now:()=>1000});
- const w=world(scope);
- const first=await readPersonSchema(w.env);
- assert.ok(['ready','absent','invalid'].includes(first.verdict));
- if(first.verdict==='ready'){
+ const mk=(hooks,ttlMs=60000)=>{
+  let clock=1000;
+  const scope=createGateReuse({ttlMs,now:()=>clock});
+  const w=world(scope);
+  const wrapped={...w.env,DB:intercept(w.env.DB,hooks)};
+  return {w,scope,wrapped,tick:ms=>{clock+=ms;}};
+ };
+ const inventory=sql=>/FROM sqlite_master WHERE name IN/.test(sql);
+ const authorityRow=sql=>/canonical_person_authority WHERE id=1\) AS mode/.test(sql);
+ // 13a. the real chain is READY, the first call reads the inventory and the live row, the second only the live row
+ {
+  const {w,scope}=mk({});
+  const first=await readPersonSchema(w.env);
+  assert.equal(first.verdict,'ready','the fully migrated fixture must be ready (the optimisation is exercised)');
+  assert.equal(scope.facts.get('person_objects').value,true);
   const before=w.counter.statements;
   const again=await readPersonSchema(w.env);
   assert.equal(again.verdict,'ready');
-  assert.equal(w.counter.statements-before,1,'the inventory is reused, the authority row is read fresh');
- }else assert.equal(scope.facts.has('person_objects'),false,'an incomplete inventory is not kept');
+  assert.equal(w.counter.statements-before,1,'the inventory is reused, the authority row, version and fence are read fresh');
+ }
+ // 13b. absent (none of the objects), partial (a trigger missing) and unreadable answers keep nothing and are read again
+ for(const [name,rowsOf,expected] of [['absent',()=>[],'absent'],['partial',found=>found.filter(row=>row.name!==found.find(item=>item.type==='trigger').name),'invalid']]){
+  const {w,scope,wrapped}=mk({all:async(sql,params,real)=>{if(!inventory(sql))return undefined;const found=(await real.all()).results;return {results:rowsOf(found)};}});
+  assert.equal((await readPersonSchema(wrapped)).verdict,expected,name);
+  assert.equal(scope.facts.has('person_objects'),false,name+': nothing is kept');
+ }
+ {
+  const {w,scope,wrapped}=mk({all:async sql=>{if(inventory(sql))throw new Error('network connection lost');return undefined;}});
+  assert.equal((await readPersonSchema(wrapped)).verdict,'unreadable');
+  assert.equal(scope.facts.has('person_objects'),false,'a failed read keeps nothing');
+ }
+ // 13c. warmed: a moved authority mode/generation, a low version and a missing fence are seen at once; the verdict itself is never kept
+ {
+  let row=null;
+  const {w,scope,wrapped}=mk({first:async sql=>authorityRow(sql)&&row?row:undefined});
+  const warm=await readPersonSchema(wrapped);
+  assert.equal(warm.verdict,'ready');
+  const live=await inner0(w);
+  row={...live,generation:Number(live.generation)+5,mode:'d1'};
+  const moved=await readPersonSchema(wrapped);
+  assert.equal(moved.verdict,'ready');assert.equal(moved.generation,Number(live.generation)+5,'a moved Person marker generation is seen at once');
+  row={...live,version:12};
+  assert.equal((await readPersonSchema(wrapped)).verdict,'invalid','a low version is invalid even when the inventory is warm');
+  row={...live,fence:null};
+  assert.equal((await readPersonSchema(wrapped)).verdict,'invalid','a missing fence is invalid even when the inventory is warm');
+  row=null;
+  assert.equal((await readPersonSchema(wrapped)).verdict,'ready','the invalid verdicts were not kept');
+  assert.equal(scope.facts.size,1,'only the inventory fact exists');
+ }
+ // 13d. the inventory is bounded by the TTL and forgotten by a drop
+ {
+  const {w,scope,tick}=mk({},50);
+  await readPersonSchema(w.env);
+  let mark=w.counter.statements;
+  await readPersonSchema(w.env);
+  assert.equal(w.counter.statements-mark,1);
+  tick(50);mark=w.counter.statements;
+  await readPersonSchema(w.env);
+  assert.equal(w.counter.statements-mark,2,'after the TTL the inventory is read again');
+  dropGateReuse(w.env);mark=w.counter.statements;
+  await readPersonSchema(w.env);
+  assert.equal(w.counter.statements-mark,2,'after a drop the inventory is read again');
+  assert.equal(scope.stats.drops>=1,true);
+ }
 }
+async function inner0(w){return w.env.DB.prepare('SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT ok FROM canonical_person_cas WHERE id=1) AS fence').first();}
 
 // 14. AIR-916: the Person plan reads the revision, the stored row and the role-collision probe in ONE statement and keeps the same answers (absent, create, role collision).
 {
@@ -238,6 +316,15 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  assert.equal(w.counter.statements-before,1,'a create plan with no trusted id costs one read');
  sqlite(w.file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:director/9','director/1',1,'"+T+"')");
  await assert.rejects(()=>planPersonMutation(w.env,input()),error=>error.code==='person_role_collision');
+}
+
+// 15. AIR-916: the consumers that pin state on the exact schema version keep calling the exact `readAuthority` (never the scoped capability path), and pass an operation scope that is warm when they read.
+for(const file of ['src/film-localization-repair.js','src/film-search-backfill.js']){
+ const text=fs.readFileSync(file,'utf8');
+ const body=/async function readPins\(env\)\{([\s\S]*?)\n\}/.exec(text)?.[1]||'';
+ assert.match(body,/await readAuthority\(env\)/,file+': readPins reads the exact authority');
+ assert.doesNotMatch(body,/readRouteGate|readWriterGate/,file+': readPins never uses the scoped capability path');
+ assert.match(text,/gateReuse:createGateReuse\(\)/,file+': its operation runs inside a gate scope');
 }
 
 void gateReads;
