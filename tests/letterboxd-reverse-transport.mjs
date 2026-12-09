@@ -551,6 +551,16 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  const page=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
  const plainPage=createReverseTransport({authorized:true,fetchImpl:page.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
  assert.deepEqual(stopOf(await plainPage.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],'after stalled past the deadline: no late verified answer');
+ {
+  // the deadline TIMER decides, not the wall clock alone: with a wall clock that lags the timer (a timer may fire marginally early) a stalled record that lost the race is still a typed stop, never a late plain answer
+  const realNow=Date.now,start=realNow();
+  Date.now=()=>start+(realNow()-start)/8;
+  try{
+   const lagging=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+   const lagged=createReverseTransport({authorized:true,fetchImpl:lagging.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
+   assert.deepEqual(stopOf(await lagged.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],'a stalled record that lost the race to the timer is a typed stop even when the wall clock has not caught up');
+  }finally{Date.now=realNow;}
+ }
  const blocked=router([['letterboxd.com'+LANDING,()=>fakeResponse(429,'')]]);
  const signal=createReverseTransport({authorized:true,fetchImpl:blocked.fetchImpl,coordinator:coordinator(429),operationMs:60,knownLanding:async()=>({path:LANDING})});
  assert.equal((await signal.readState({tmdb:TMDB_ID})).status,429,'a 429 is returned even when recording stalls');
