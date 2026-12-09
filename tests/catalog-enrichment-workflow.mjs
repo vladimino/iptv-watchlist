@@ -242,83 +242,139 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
 // ---- AIR-729 D4: the runtime version witness of the executing instance (CF_VERSION_METADATA) in the existing run record ----
 {
  const V1='aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa',V2='bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+ const ONE='ce-00000001';
  // the kick (a causal writer's call) creates the run record and the instance id; the instance body then names itself in it
- const seed=async w=>{await W.kick(w.env,{clock});assert.equal(record(w.file).instance,'ce-00000001');return w;};
+ const seed=async w=>{await W.kick(w.env,{clock});assert.equal(record(w.file).instance,ONE);return w;};
  const withVersion=(w,id)=>({...w.env,CF_VERSION_METADATA:id===undefined?undefined:{id}});
- // 1. the instance records the version it executes under, before its writing step, with its own instance and round; the rest of the record is intact
+ const runRow=file=>rows(file,"SELECT summary_json AS j FROM projection_run WHERE projection='catalog_enrichment_run'")[0].j;
+ const setRecord=(file,json)=>sqlite(file,"UPDATE projection_run SET summary_json='"+json+"' WHERE projection='catalog_enrichment_run'");
+ const running=file=>sqlite(file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.phase','running') WHERE projection='catalog_enrichment_run'");
+ // 1. the witness is durable BEFORE the first effect of the writing step: asserted at the first upstream call and at the first write statement of the step, not after the callback
  {
-  const w=await seed(world({films:2}));const up=upstream();
-  const seenAtStep=[];
-  const step=mockStep({after:async name=>{seenAtStep.push([name,record(w.file).witness?.versionId??null]);}});
-  const out=await W.run(withVersion(w,V1),{instance:'ce-00000001'},step,deps(up));
+  const w=await seed(world({films:2}));
+  const seen=[];
+  const up=upstream();
+  const spy=async(url,init)=>{if(!seen.length||seen[seen.length-1][0]!=='fetch')seen.push(['fetch',record(w.file).witness?.versionId??null]);return up(url,init);};
+  const writes=[];
+  const env={...withVersion(w,V1),DB:d1Standin(w.file,{onQuery:text=>{if(/^(INSERT|UPDATE|DELETE)/i.test(String(text).trim())&&!/projection_run/.test(text)&&!writes.length)writes.push(record(w.file).witness?.versionId??null);}})};
+  const out=await W.run(env,{instance:ONE},mockStep(),deps(spy));
   assert.equal(out.stop,'idle');
-  assert.equal(seenAtStep[0][1],V1,'the witness is durable by the time the first writing step has run, i.e. it was written before it');
+  assert.equal(seen[0][1],V1,'recorded before the first upstream request of the step');
+  assert.equal(writes[0],V1,'recorded before the first domain write statement of the step');
   const r=record(w.file);
-  assert.deepEqual([r.witness.versionId,r.witness.instance,r.witness.round],[V1,'ce-00000001',0]);
-  assert.equal(r.phase,'retired');assert.equal(r.instance,'ce-00000001');assert.equal(r.seq,1,'phase, instance and seq keep their ordinary values (settle keeps the witness of the same instance)');
+  assert.deepEqual([r.witness.versionId,r.witness.instance,r.witness.round],[V1,ONE,0]);
+  assert.equal(r.phase,'retired');assert.equal(r.instance,ONE);assert.equal(r.seq,1,'phase, instance and seq keep their ordinary values (settle keeps the witness of the same instance)');
   assert.equal(metaCount(w.file),2,'the ordinary work is unaffected');
  }
- // 2. a resumed instance that now runs on another Worker version replaces the witness (re-read every round); an unchanged version writes nothing more
+ // 2. a REAL park and resume: the instance parks twice (the yield hold), resumes on another Worker version, and the witness follows the executing code; an unchanged version adds no write; the other fields of the record survive
  {
-  const w=await seed(world({films:2}));const up=upstream();
-  await W.run(withVersion(w,V1),{instance:'ce-00000001'},mockStep(),deps(up));
-  assert.equal(record(w.file).witness.versionId,V1);
-  sqlite(w.file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.phase','running') WHERE projection='catalog_enrichment_run'");
-  await W.run(withVersion(w,V2),{instance:'ce-00000001'},mockStep(),deps(up));
-  assert.equal(record(w.file).witness.versionId,V2,'the later version replaces the earlier one');
-  // an unchanged version adds no write: a second pass at V2 leaves the stored witness (its round and time) exactly as it was
+  const w=await seed(world({films:2}));
+  const env=withVersion(w,V1);
+  let holds=0;
+  const until=Date.parse(T)+600000;
+  const versions=[V1,V2,V2];let waits=0;
+  const stepP=mockStep({wait:async()=>{waits++;env.CF_VERSION_METADATA={id:versions[Math.min(waits,versions.length-1)]};return {};}});
+  const upP=upstream();
+  const sampled=[];
+  const spy=async(url,init)=>{sampled.push(record(w.file).witness?.versionId??null);return upP(url,init);};
+  const out=await W.run(env,{instance:ONE},stepP,deps(spy,{shouldYield:async()=>holds++<2?{until}:null}));
+  assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
+  assert.ok(waits>=2,'it really parked and resumed');
+  assert.equal(sampled[0],V1,'the first writing step ran under V1');
+  assert.equal(sampled[sampled.length-1],V2,'a step after the resume recorded V2 before it wrote');
+  assert.equal(record(w.file).witness.versionId,V2);
+ }
+ // 2b. an unchanged version is not rewritten: a second pass at the same version leaves the stored witness (round and time) exactly as it was
+ {
+  const w=await seed(world({films:1}));const up=upstream();
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
   const stored=record(w.file).witness;
-  sqlite(w.file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.phase','running') WHERE projection='catalog_enrichment_run'");
-  await W.run(withVersion(w,V2),{instance:'ce-00000001'},mockStep(),deps(up));
+  running(w.file);
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
   assert.deepEqual(record(w.file).witness,stored,'an unchanged version is not rewritten');
  }
  // 3. missing or malformed metadata never keeps the previous version: it becomes an explicit unknown; with no previous witness nothing is written
  {
   for(const bad of [undefined,'','not a version!',123]){
    const w=await seed(world({films:1}));const up=upstream();
-   await W.run(withVersion(w,V1),{instance:'ce-00000001'},mockStep(),deps(up));
-   sqlite(w.file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.phase','running') WHERE projection='catalog_enrichment_run'");
+   await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
+   running(w.file);
    const env={...w.env,CF_VERSION_METADATA:bad===undefined?undefined:{id:bad}};
-   await W.run(env,{instance:'ce-00000001'},mockStep(),deps(up));
+   await W.run(env,{instance:ONE},mockStep(),deps(up));
    assert.equal(record(w.file).witness.versionId,null,'unknown, not the stale '+V1+' for '+JSON.stringify(bad));
   }
-  const fresh=await seed(world({films:1}));await W.run(fresh.env,{instance:'ce-00000001'},mockStep(),deps(upstream()));
+  const fresh=await seed(world({films:1}));await W.run(fresh.env,{instance:ONE},mockStep(),deps(upstream()));
   assert.equal(record(fresh.file).witness,undefined,'no metadata and no previous witness: the record is the ordinary one');
+  assert.equal(metaCount(fresh.file),1,'a genuinely absent metadata does not stop the ordinary drain');
  }
- // 4. a stale owner (the record names another instance) cannot write or overwrite a witness, and a new instance never inherits one
+ // 4. a witness that cannot be CONFIRMED while an older one stands never lets the step write. Persistent contention (every record update is lost) with a valid V1 witness stored and the version now V2, or the metadata now absent. A positive control with the same setup and a healthy database does drain.
  {
-  const w=await seed(world({films:1}));const up=upstream();
-  await W.run(withVersion(w,V1),{instance:'ce-00000001'},mockStep(),deps(up));
-  sqlite(w.file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.instance','ce-00000002','$.phase','running') WHERE projection='catalog_enrichment_run'");
-  const before=rows(w.file,"SELECT summary_json AS j FROM projection_run WHERE projection='catalog_enrichment_run'")[0].j;
-  await W.run(withVersion(w,V2),{instance:'ce-00000001'},mockStep(),deps(up));
-  assert.equal(rows(w.file,"SELECT summary_json AS j FROM projection_run WHERE projection='catalog_enrichment_run'")[0].j,before,'the newer owner record is untouched by the stale instance');
+  const stored=JSON.stringify({phase:'running',instance:ONE,seq:1,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:ONE,round:0,at:'2026-11-26T09:00:00.000Z'}});
+  for(const now of [V2,undefined]){
+   const ok=await seed(world({films:2}));setRecord(ok.file,stored);
+   const upOk=upstream();
+   await W.run(withVersion(ok,now),{instance:ONE},mockStep(),deps(upOk));
+   assert.ok(upOk.calls.length>0&&metaCount(ok.file)===2,'control: with a healthy database the step runs');
+   assert.equal(record(ok.file).witness.versionId,now===undefined?null:now,'control: and the witness was replaced first');
+   const w=await seed(world({films:2}));setRecord(w.file,stored);
+   const up=upstream();
+   let blocked=true;
+   const lossy={...w.env,CF_VERSION_METADATA:now===undefined?undefined:{id:now},DB:d1Standin(w.file,{rewrite:text=>blocked&&/^UPDATE projection_run SET summary_json=\?/.test(text)?text.replace('WHERE projection=?','WHERE projection=? AND 1=0'):text})};
+   const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+   await W.run(lossy,{instance:ONE},mockStep(),deps(up,{budget:small}));
+   blocked=false;
+   assert.equal(up.calls.length,0,'no upstream request: the writing step did not run while the witness was unconfirmed');
+   assert.equal(metaCount(w.file),0,'no film effect either');
+   assert.equal(record(w.file).witness.versionId,V1,'the stored witness is untouched, and the step that did not run under '+String(now)+' is not credited with it');
+  }
+ }
+ // 5. a competing owner: the record names another instance. The older instance is not credited with a witness (nothing is written for it), it still drains as before because the lease is acquired independently, and the other instance's record and witness are never overwritten
+ {
+  const w=await seed(world({films:2}));
+  const newer=JSON.stringify({phase:'running',instance:'ce-00000002',seq:2,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:'ce-00000002',round:0,at:'2026-11-26T09:00:00.000Z'}});
+  setRecord(w.file,newer);
+  const up2=upstream();
+  await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
+  assert.ok(up2.calls.length>0&&metaCount(w.file)===2,'the ordinary drain is preserved for a non-owner');
+  const r=record(w.file);
+  assert.deepEqual([r.instance,r.witness.instance,r.witness.versionId],['ce-00000002','ce-00000002',V1],'the newer owner record and its witness are untouched by the stale instance');
   // kick and handover create records without a witness
   const k=world({films:1});
   await W.kick(k.env,{clock});
   assert.equal(record(k.file).witness,undefined,'the kick (a caller, not the executing instance) stamps nothing');
   const h=await seed(world({films:6}));const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
-  const first=await W.run(withVersion(h,V1),{instance:'ce-00000001'},mockStep(),deps(upstream(),{budget:small}));
+  const first=await W.run(withVersion(h,V1),{instance:ONE},mockStep(),deps(upstream(),{budget:small}));
   assert.equal(first.stop,'handover');
   assert.equal(record(h.file).instance,first.successor);assert.equal(record(h.file).witness,undefined,'a handover does not inherit the predecessor witness');
  }
- // 5. a malformed stored witness reads as unknown; an old record without one stays readable and keeps its fields
+ // 6. the other fields of the record survive the witness path: phase, seq, wakeAt, successor and the occurrence cursor
+ {
+  const w=await seed(world({films:1}));
+  setRecord(w.file,JSON.stringify({phase:'running',instance:ONE,seq:7,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:'cursor-x'}).replace(/'/g,"''"));
+  const up=upstream();let seenAtFirstRequest=null;
+  const spy=async(url,init)=>{if(seenAtFirstRequest===null)seenAtFirstRequest=record(w.file);return up(url,init);};
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(spy));
+  assert.equal(seenAtFirstRequest.witness.versionId,V1);
+  assert.deepEqual([seenAtFirstRequest.phase,seenAtFirstRequest.seq,seenAtFirstRequest.occAfter,seenAtFirstRequest.instance,seenAtFirstRequest.successor],['running',7,'cursor-x',ONE,null],'the witness write keeps the cursor and every other field');
+ }
+ // 7. a malformed stored witness reads as unknown; an old record without one stays readable and keeps its fields
  {
   const w=world({films:0});
   sqlite(w.file,"INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{\"phase\":\"running\",\"instance\":\"ce-00000003\",\"seq\":3,\"witness\":{\"versionId\":\"bad id\",\"instance\":\"ce-00000003\",\"round\":0,\"at\":\"x\"}}')");
   assert.equal((await W.readRunRecord(w.env)).record.witness,undefined);
-  sqlite(w.file,"UPDATE projection_run SET summary_json='{\"phase\":\"parked\",\"instance\":\"ce-00000003\",\"seq\":3,\"wakeAt\":null,\"successor\":null,\"at\":\"t\"}' WHERE projection='catalog_enrichment_run'");
+  setRecord(w.file,'{"phase":"parked","instance":"ce-00000003","seq":3,"wakeAt":null,"successor":null,"at":"t"}');
   const old=(await W.readRunRecord(w.env)).record;
   assert.deepEqual([old.phase,old.instance,old.seq,old.witness],['parked','ce-00000003',3,undefined]);
  }
- // 6. a cached (replayed) step callback does not run again, so it cannot carry a witness: the witness is read in the instance body, outside any step result
+ // 8. a cached (replayed) step callback never runs, so it can never assert that a past writer ran on the current version: nothing is recorded and nothing is written
  {
   const w=await seed(world({films:0}));const up=upstream();
   const cached=[];
-  const step={do:async(name,fn)=>{cached.push(name);return {stop:'idle',wakeAt:null,counts:{statements:0},occurrenceAfter:null};},waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
-  await W.run(withVersion(w,V2),{instance:'ce-00000001'},step,deps(up));
-  assert.equal(record(w.file).witness.versionId,V2,'every step result is cached (the callback never ran) and the witness is still the version of the executing body');
-  assert.equal(up.calls.length,0,'no callback ran');assert.deepEqual(cached,['drain-0']);
+  const step={do:async(name)=>{cached.push(name);return {stop:'idle',wakeAt:null,counts:{statements:0},occurrenceAfter:null};},waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
+  await W.run(withVersion(w,V2),{instance:ONE},step,deps(up));
+  assert.deepEqual(cached,['drain-0']);
+  assert.equal(record(w.file).witness,undefined,'the callback did not run: no witness for the current body');
+  assert.equal(up.calls.length,0);
  }
 }
 
