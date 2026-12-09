@@ -147,8 +147,8 @@ export function parseWikidataP18(body,qid){
 const CC_VERSIONS=new Set(['1.0','2.0','2.5','3.0','4.0']);
 // The EXPLICIT allowlist of published ported identities (jurisdiction code -> the BY / BY-SA versions Creative Commons published for it), never a product of "ported versions" x "known codes": a port
 // exists for specific generations only (Germany: 2.0 and 3.0, not 2.5). It is a deliberately conservative supported subset; any (version, jurisdiction) pair not listed stays `unusable`.
-// Unverified against the live CC port registry at implementation time (wiki.creativecommons.org was unreachable from the build session): a reviewer checks it against https://wiki.creativecommons.org/wiki/CC_Ports_by_Jurisdiction.
-const CC_PORTS=new Map([['de',['2.0','3.0']],['fr',['2.0','3.0']],['nl',['2.0','2.5','3.0']],['es',['2.0','2.5','3.0']],['it',['2.0','2.5','3.0']],['uk',['2.0','2.5','3.0']],['au',['2.0','2.5','3.0']],['at',['2.0','3.0']],['pl',['2.5','3.0']],['us',['3.0']]]);
+// The listed pairs were checked by independent review against the official CC port registry (https://wiki.creativecommons.org/wiki/CC_Ports_by_Jurisdiction) and legal tools list (https://creativecommons.org/licenses/list.en). `uk` is England & Wales, which has only 2.0; Scotland 2.5 is a different jurisdiction with a different URI and is not listed.
+const CC_PORTS=new Map([['de',['2.0','3.0']],['fr',['2.0','3.0']],['nl',['2.0','2.5','3.0']],['es',['2.0','2.5','3.0']],['it',['2.0','2.5','3.0']],['uk',['2.0']],['au',['2.0','2.5','3.0']],['at',['2.0','3.0']],['pl',['2.5','3.0']],['us',['3.0']]]);
 export function commonsLicense(shortName){
  const name=clean(typeof shortName==='string'?shortName:'');
  if(/^CC0 1\.0(?: Universal \(CC0 1\.0\) Public Domain Dedication)?$/.test(name))return {acceptable:true,requiresAttribution:false,requiresLink:false,family:'cc0',shortName:name};
