@@ -53,7 +53,7 @@ Delivered access (no schema, no memo, no persisted state): every category above 
 
 **Remaining gap (real, measured, not postponed to activation).** The Cold categories (not watched, unknown, watched) are ordered by `(tier, has_prediction, earliest start, discoveredAt desc, film.id)`, a key that spans four domains (Personal, Predictions, Availability, admission), so no existing single index delivers that order and each Cold page scans the admitted set and sorts it with a temporary B-tree. A migration-only Cold group is read to its end for the same reason: the migration class is a residual verdict (ADR 0035), so absence of a non-migration Film behind it can only be proved by reading the group (measured: a group of 400 at N = 1 or 5 examines 400 Films; memory stays at N). Alternatives evaluated offline: (1) category drivers, geometric pages and bounded retention are delivered above; (2) a bounded one-pass selection does not remove the scan, and the residual rejection needs more rows than any fixed LIMIT, so it only repeats the page; (3) the ADR 0035 compatibility as a SQL-exact fact would make the migration class and the rejection SQL-visible and end both the residual calls and the group read, but needs a registry-derived fact per Film; (4) an index-order Cold traversal needs one ordered fact per Film that combines the four domains. Neither (3) nor (4) is created here and no memo or projection is approved by default: each would need a separate decision with its source of truth, invalidation, write cost and the alternatives above. `measured` reports statements, rows returned, pages, examined, rejected, held and retained counts per traversal. Not delivered: the runner and submit on the new contract (P6), the concrete providers, the comparator (P4), the baseline (P10), the cutover (P11); the P0 memo-invalidation scenarios stay not delivered because no memo is created.
 
-### Round 3: the Cold traversal option `traversal: 'single_pass'` (opt-in, decision pending)
+### Round 3: the Cold traversal option `traversal: 'single_pass'` (offline research evidence, not for production use, decision pending)
 
 `createSelectionPlanner(db, {traversal})` accepts `'keyset'` (default, unchanged) or `'single_pass'`. Hot, Watchlist and recovery always use their own small driver relation. Only the Cold segment differs:
 the admitted set is read once in `film_id` ranges (one bound statement and one fact statement per range of `max(pageCeiling, pageSize)` admitted Films), every ready candidate is classified, and only the best `size`
@@ -63,7 +63,7 @@ Memory is bounded by `2 x size + 1` entries plus one range; there is no memo, pr
 
 | Cold workload (VM steps, SQLite proxy) | keyset | single_pass |
 | --- | --- | --- |
-| 6,000 rejected Films, then 20 ready (beyond `pageCeiling` 2,000) | 40,860,778 (10 fact statements, 6,020 rows classified) | 6,305,311 (7 fact statements, 20 rows classified) |
+| 6,000 rejected Films, then 20 ready (beyond `pageCeiling` 2,000) | 40,860,778 (10 fact statements, 6,020 rows classified) | 6,305,311 (7 fact statements, 4 ranges of up to 2,000 rows, 6,020 rows classified and 6,020 residual rows, 20 replayed; peak live top-N buffer 20) |
 | manifest filled by the first Cold candidates, 8,000 Films | 4,491,014 (4 statements) | 5,352,706 (13 statements) |
 
 Trade-off, stated plainly: `single_pass` removes the repeated scan of the admitted set for a long rejected prefix or a long migration-only group (cost is one scan whatever the prefix) and decodes only retained rows,
@@ -73,3 +73,10 @@ SQLite into an index-order walk (an experiment on a `(discovered_ms DESC, film_i
 which is a schema/owning-domain decision and is NOT delivered here. Decision for the Controller/owner: keep `keyset` as default; adopt `single_pass` for Cold only if long rejected prefixes occur in practice;
 or commission the owning-domain index design above (invalidation: the indexes are maintained by their owning writers, no Predictions-owned copy). Not adopted silently.
 
+
+Correction (round 3 review): `single_pass` classifies EVERY ready Cold row (the residual verdict runs on all of them); only the replay examines 20. `retainedIdentities` counts claimed identities, not the top-N buffers; the live buffer is `peakLive` (at most `2 x size + 1`) beside one range (`rangeRows`).
+Counters now reported: `classified`, `residualRows`, `ranges`, `rangeRows`, `peakLive`, with `pages` as bound plus fact statements.
+
+Divergence from the ADR early-stop contract, asserted in the test (block 22): `single_pass` reads every Cold range before yielding one candidate. Where `keyset` fills a manifest of 5 from the first page of a 2,600-Film Cold catalog inside a 6-statement allowance,
+`single_pass` ends `resource_limited` with no Cold selection; a late range read failure or a late verdict failure after sufficient better candidates existed ends `unknown` on `single_pass` and `filled` on `keyset`. P0 parity is therefore NOT a proof of equal behaviour under arbitrary constraints.
+It stays research evidence until the owner decides; a flat per-class plan over owner-maintained ordered facts (known start stream, admission discovered/id stream, keyed anti-joins, no global computed ORDER BY or window) is the open investigation and is not yet measured.

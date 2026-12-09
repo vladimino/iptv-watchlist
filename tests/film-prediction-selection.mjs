@@ -548,7 +548,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
   assert.equal(out.outcome,'exhausted');assert.deepEqual(out.ids,want,mode+': the oracle manifest after a 6,000-Film rejected prefix');
   const selects=w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t));
   const full=w.calls.texts.filter(t=>/^\s*WITH /.test(t)).length;
-  result[mode]={statements:out.measured.statements,cteStatements:full,vmSteps:steps(w.file,selects),examined:out.measured.ordinary.examined,peakHeld:out.measured.ordinary.peakHeld,retainedIdentities:out.measured.ordinary.retainedIdentities};
+  result[mode]={statements:out.measured.statements,cteStatements:full,vmSteps:steps(w.file,selects),examined:out.measured.ordinary.examined,classified:out.measured.ordinary.classified??out.measured.ordinary.examined,residualRows:out.measured.ordinary.residualRows,ranges:out.measured.ordinary.ranges,rangeRows:out.measured.ordinary.rangeRows,peakLive:out.measured.ordinary.peakLive,peakHeld:out.measured.ordinary.peakHeld,retainedIdentities:out.measured.ordinary.retainedIdentities};
  }
  console.log('Cold rejected prefix 6,000 + 20 ready (pageCeiling 2000):',JSON.stringify(result));
  assert.ok(result.single_pass.vmSteps<result.keyset.vmSteps,'single_pass reads the admitted set once: fewer VM steps than the keyset pages of a prefix beyond the ceiling');
@@ -563,6 +563,37 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
   early[mode]={statements:out.measured.statements,vmSteps:steps(w.file,w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t)))};
  }
  console.log('Cold-filled manifest at 8,000 Films, keyset vs single_pass:',JSON.stringify(early));
+}
+
+// 22. Round 3 residual: single_pass is NOT equivalent under arbitrary constraints. It reads every Cold range before yielding one candidate, so a manifest that keyset fills from its first page can end
+// resource_limited (a statement allowance) or unknown (a late range or verdict failure) with ZERO Cold selections. This divergence is asserted, not hidden.
+{
+ const rows=Array.from({length:2600},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
+ const want=P0.compose(rows,5,P0.CTX).ids;
+ const k=world(rows,P0.CTX,{planner:{pageSize:100,traversal:'keyset'}});
+ const ko=shape(k,await k.planner.select({size:5,context:k.context,budget:{statements:6}}));
+ assert.equal(ko.outcome,'filled');assert.deepEqual(ko.ids,want,'keyset fills inside a 6-statement allowance');
+ const sp=world(rows,P0.CTX,{planner:{pageSize:100,traversal:'single_pass'}});
+ const so=shape(sp,await sp.planner.select({size:5,context:sp.context,budget:{statements:6}}));
+ assert.equal(so.outcome,'resource_limited');assert.equal(so.ids.length,0,'single_pass: the same allowance ends resource_limited with no Cold selection');
+ // a late range read failure (the second range of an admitted set above 2,000 Films) after better candidates were available
+ for(const mode of ['keyset','single_pass']){
+  let ranges=0;
+  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
+  const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY film_id/.test(text)&&++ranges===2)throw new Error('late range failed');}}),{providers:PROVIDERS,traversal:mode,pageSize:100,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
+  const out=shape(w,await failing.select({size:5,context:w.context}));
+  console.log('late range failure,',mode+':',out.outcome,out.ids.length);
+  if(mode==='keyset')assert.equal(out.outcome,'filled');else assert.equal(out.outcome,'unknown');
+ }
+ // a late verdict failure on a Film that ranks after the manifest is filled
+ for(const mode of ['keyset','single_pass']){
+  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
+  const late=fid('c02500');
+  const planner=S.createSelectionPlanner(w.db,{providers:PROVIDERS,traversal:mode,pageSize:100,verdictOf:async facts=>{if(facts.some(f=>f.filmId===late))throw new Error('late verdict failed');return new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]));}});
+  const out=shape(w,await planner.select({size:5,context:w.context}));
+  console.log('late verdict failure,',mode+':',out.outcome,out.ids.length);
+  if(mode==='keyset')assert.equal(out.outcome,'filled');else assert.notEqual(out.outcome,'filled');
+ }
 }
 
 fs.rmSync(dir,{recursive:true,force:true});

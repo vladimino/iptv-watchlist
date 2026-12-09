@@ -51,8 +51,8 @@ Offline only (SQLite CLI D1 stand-in, VM steps as the proxy, no production probe
 | Measurement | keyset | single_pass |
 | --- | --- | --- |
 | Cold, 6,000 rejected then 20 ready, pageCeiling 2,000: VM steps | 40,860,778 | 6,305,311 |
-| fact statements / rows classified | 10 / 6,020 | 7 / 20 |
-| retained identities | 20 | 20 (bound 2 x size + 1) |
+| fact statements / rows classified (residual rows) | 10 / 6,020 | 7 (4 ranges, up to 2,000 rows) / 6,020 (6,020); 20 replayed |
+| retained claimed identities / peak live top-N buffer | 20 / - | 20 / 20 (bound 2 x size + 1, plus one range) |
 | Cold-filled manifest, 8,000 Films: VM steps | 4,491,014 | 5,352,706 |
 
 Index-order walk experiment (not delivered): a `(discovered_ms DESC, film_id)` index changed the scan to an index walk but the CTE chain still ended in a TEMP B-TREE (about 580k steps at 3,000 Films), so no early stop.
@@ -70,3 +70,9 @@ Each removal makes the test fail: the backoff readiness term, the exhaustion rea
 - The residual verdict `verdictOf` is injected; its production implementation over the ADR 0035 registry belongs to the runner wiring (P6).
 - Ordering by `film.id` is binary; the P0 oracle's `localeCompare` agrees on every fixture id (lower case, digits, colon and underscore).
 - The runner, submit, comparator, baseline, cutover and every retirement stay with their nodes (P6, P4, P10, P11, P12, P13). AIR-748 and PR #1222 stay held; no production operation was made.
+
+## Round 3 review follow-up (corrections and divergence)
+
+The earlier "20 rows classified" for `single_pass` was wrong: 6,020 rows were classified, 20 replayed. Counters now measure classified rows, residual rows, ranges, range size and the peak live buffer. `single_pass` is offline research evidence, not an ADR-compliant delivery:
+it loses early stop and fault behaviour (statement allowance and late range or verdict failure end `resource_limited` or `unknown` where `keyset` fills; test block 22). The earlier one-pass dismissal in this file is superseded by this measurement.
+Still open within AIR-885: the flat per-class plan over owner-maintained ordered facts (known-start and admission-discovered streams), its owner-index and writer/invalidation cost, and the recovery-driver and >pageCeiling migration-only-group plans.

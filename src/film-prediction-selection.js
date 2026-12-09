@@ -229,14 +229,17 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    const last=bound.length?bound[0].film_id:null;
    const {text,binds}=factsCte(active,'all',{after:after===-Infinity?'':after,upper:last===null?'\uffff':last});
    const rows=uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND tier>=2 ORDER BY film_id`,binds));
-   counters.pages++;
+   counters.pages++;counters.ranges=(counters.ranges||0)+1;counters.rangeRows=Math.max(counters.rangeRows||0,rows.length);
+   counters.residualRows=(counters.residualRows||0)+rows.filter(needsVerdict).length;
    const verdicts=await verdictsOf(rows,active);
    for(const row of rows){
+    counters.classified=(counters.classified||0)+1;
     const c=classifyRow(row,verdicts.get(row.film_id));
     const item={row,c};
-    if(c.unknown){if(!firstUnknown||cmpKey(item,firstUnknown)<0)firstUnknown=item;continue;}
+    if(c.unknown){if(!firstUnknown||cmpKey(item,firstUnknown)<0)firstUnknown=item;counters.peakLive=Math.max(counters.peakLive||0,nonMigration.length+migration.length+1);continue;}
     if(c.work===null){counters.rejected++;continue;}
     keep(c.migration?migration:nonMigration,item);
+    counters.peakLive=Math.max(counters.peakLive||0,nonMigration.length+migration.length+(firstUnknown?1:0));
    }
    if(last===null)break;
    after=last;
