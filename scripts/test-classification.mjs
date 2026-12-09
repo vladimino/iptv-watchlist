@@ -898,6 +898,9 @@ export const FILES={
  "film-enrichment-d1-measurement.mjs": {
   "suite": "core"
  },
+ "film-enrichment-d3-measured-writer-scoped.mjs": {
+  "suite": "core"
+ },
  "film-enrichment-d3-measured-writer.mjs": {
   "suite": "core"
  },
@@ -1408,6 +1411,10 @@ export const FILES={
  },
  "epg-workflow-rollover.mjs": {
   "suite": "core"
+ },
+ "epg-seal-retention.mjs": {
+  "suite": "core",
+  "note": "AIR-917: a WeakRef and forced-GC proof that dead mirrors, scan result and catalog are released before seal_stage."
  },
  "epg-path-a-feasibility.mjs": {
   "suite": "core",
