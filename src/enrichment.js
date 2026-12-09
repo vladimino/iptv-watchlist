@@ -663,6 +663,9 @@ function attachLegacyRef(queue,id,ref){
 }
 async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}={}){
  const at=new Date(now).toISOString(),summary={listed:0,linked:0,more:false,done:false,skipped:true,advanced:false,scanning:false};
+ // AIR-720 (ADR 0240 decision 10): this scan lists `events/items/` and exists only for the legacy journal. After the switch the R2 journal is never read at runtime, so it does nothing; open candidates must have
+ // their disposition in the C2 plan BEFORE the switch (docs/runbooks/events-c2-path-matrix.md), not be scanned from R2 afterwards.
+ if(await eventsRouteOf(env)!=='legacy')return summary;
  const stored=await loadJSON(env,REMOVAL_LOOKUP_KEY);
  if(!removalQueueV2(stored))return summary;
  const open=legacyLinkCandidates(stored),scan=stored.legacyLink&&Array.isArray(stored.legacyLink.ids)?stored.legacyLink:null;
@@ -739,13 +742,33 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
  const work=[];
  for(const [id,entry] of Object.entries(queue.films)){
   if(ids&&!ids.includes(id)||entry.state!=='rated'||confirmedHalfStar(entry.rating)==null)continue;
-  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null});
+  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null,sourceRunId:ref.sourceRunId||null});
  }
  work.sort((a,b)=>a.checkedAt<b.checkedAt?-1:a.checkedAt>b.checkedAt?1:a.id<b.id?-1:a.id>b.id?1:a.eventKey<b.eventKey?-1:a.eventKey>b.eventKey?1:0);
  summary.left=Math.max(0,work.length-limit);
  // AIR-393: the references this call is about to settle are handed to the caller first, so a kill after a settlement can still be recovered from a stored intent.
  if(onPlan&&work.length)await onPlan(work.slice(0,limit).map(item=>({id:item.id,eventKey:item.eventKey,rating:item.rating})));
+ // AIR-720: the route of this settlement pass from the single marker. `d1` resolves each reference through the delivered D1 form (alias or deterministic key -> canonical Event -> one checked revision); an
+ // unreadable marker settles nothing (every reference keeps its state and is visited by the next ratings step); `legacy` is the unchanged R2 pass below.
+ const route=work.length?await eventsRouteOf(env):'legacy';
+ if(route==='unavailable')return summary;
  for(const item of work.slice(0,limit)){
+  if(route==='d1'&&typeof EventReferenceD1!=='undefined'){
+   let issue=null;
+   try{
+    const settled=await EventReferenceD1.settleRemovalRefD1(env,{eventKey:item.eventKey,filmId:item.id,rating:item.rating,observedAt:item.observedAt,sourceRunId:item.sourceRunId});
+    issue=settled.issue||null;
+    if(!issue&&settled.outcome&&settled.outcome!=='kept'&&settled.outcome!=='replayed')summary.written++;
+   }catch(error){if(error?.code==='event_authority_unavailable'||error?.code==='event_authority_legacy')return summary;issue='event_missing';}
+   await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{
+    const ref=removalQueueV2(q)?(q.films[item.id]?.refs||[]).find(value=>value.eventKey===item.eventKey):null;
+    if(!ref||ref.resolved===true)return null;
+    ref.checkedAt=at;if(issue)ref.issue=issue;else{ref.resolved=true;delete ref.issue;}
+    return q;
+   });
+   if(!issue)summary.resolved++;else if(issue==='event_missing')summary.waiting++;else summary.mismatched++;
+   continue;
+  }
   let event=await loadJSON(env,item.eventKey),issue=null;
   const expected=removalExpectedIdentity(item.eventKey);
   if(!event)issue='event_missing';
