@@ -8,5 +8,6 @@
 - [Relational Predictions repository](film-prediction-repository.md) — the dormant read and guarded-write contract over the 0064 tables keyed by `film.id` (ADR 0245 node P2, AIR-882): typed outcomes, owner and pointer guards, immutability and replay semantics, bounds. No live caller.
 - [ADR-0001](../../adr/0001-d1-schema-v1.md): why this schema is versioned and frozen.
 - [Staged generation import](d1-schema.md#staged-generation-import-schema-v2) — schema v2 (`migrations/0002_generation_stage.sql`) and the executor's staged path for [ADR-0021](../../adr/0021-staged-atomic-generation-import.md); not applied to any database.
+- [Computed selection planner](film-prediction-selection.md) — the dormant SELECT-only planner of ADR 0245 node P5 (AIR-885): SQL-exact readiness, one keyset traversal, Hot/Watchlist/Not watched/Watched ranking, recovery and migration composition, typed endings, provider relations of the other domains. No live caller.
 
 No migration, binding or production access is authorized by this reference.

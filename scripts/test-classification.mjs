@@ -1665,6 +1665,9 @@ export const FILES={
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
+ "film-prediction-selection.mjs": {
+  "suite": "core"
+ },
  "film-retention.mjs": {
   "suite": "core"
  },
