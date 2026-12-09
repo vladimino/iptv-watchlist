@@ -44,6 +44,20 @@ Five mutants of the new logic (unknown treated as refresh, no per-Film uniquenes
 
 Four further mutants (the claim of discarded rows, geometric growth removed, the Hot driver replaced by the admitted set, the fingerprint-prompt axis folded into the prediction prompt) are killed by blocks 16 to 19.
 
+## Independent review round 3 (P1.4b: Cold scan beyond the page ceiling), compared offline
+
+Offline only (SQLite CLI D1 stand-in, VM steps as the proxy, no production probe). Option `traversal: 'single_pass'` added beside the default `keyset`; P0 parity 61/61 under both, including typed unknown, resource_limited and recovery.
+
+| Measurement | keyset | single_pass |
+| --- | --- | --- |
+| Cold, 6,000 rejected then 20 ready, pageCeiling 2,000: VM steps | 40,860,778 | 6,305,311 |
+| fact statements / rows classified | 10 / 6,020 | 7 / 20 |
+| retained identities | 20 | 20 (bound 2 x size + 1) |
+| Cold-filled manifest, 8,000 Films: VM steps | 4,491,014 | 5,352,706 |
+
+Index-order walk experiment (not delivered): a `(discovered_ms DESC, film_id)` index changed the scan to an index walk but the CTE chain still ended in a TEMP B-TREE (about 580k steps at 3,000 Films), so no early stop.
+The decision-ready design (per-class flat statements over owning-domain ordered relations with a bounded merge, its invalidation and write cost) is in the reference. The ADR early-stop requirement for Cold is therefore NOT claimed as met; this round gives a bounded, measured alternative and records the decision needed.
+
 ## Mutation checks (run by hand)
 
 Each removal makes the test fail: the backoff readiness term, the exhaustion readiness term, the proven-false ranking, the recovery anti-join of the ordinary traversal, the F1 hold of migration Films, the migration share, the basis term of the necessary predicate (a false negative), and the `resource_limited` ending reported as `unknown`. One variant survives and is an **equivalent mutant**: dropping the `ordinaryCounters.frontierEmpty` test before the work-conserving fill changes nothing, because a traversal that stopped early is already routed to its typed ending before that branch; the extra branch that follows it is unreachable defensive code.

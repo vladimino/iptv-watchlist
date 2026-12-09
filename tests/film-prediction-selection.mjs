@@ -107,6 +107,7 @@ function load(file,rows,ctx){
 }
 // the active tuple has independent axes (ADR 0035): the P0 context has one schema and one prompt version, so the fixture states them on every axis; the stored profile_version of every fixture version is 1
 const contextOf=ctx=>({now:ctx.now,profileHash:hx(ctx.profileHash),profileVersion:1,fingerprintSchemaVersion:ctx.schemaVersion,fingerprintPromptVersion:ctx.promptVersion,predictionPromptVersion:ctx.promptVersion});
+let TRAVERSAL='keyset';   // the traversal option under test (the P0 harness is run once per traversal)
 function world(rows,ctx=P0.CTX,{providers=PROVIDERS,planner={}}={}){
  const file=copy();
  load(file,rows,ctx);
@@ -114,7 +115,7 @@ function world(rows,ctx=P0.CTX,{providers=PROVIDERS,planner={}}={}){
  const calls={writes:0,reads:0,texts:[]};
  const db=d1Standin(file,{onQuery:async text=>{calls.texts.push(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)/i.test(text))calls.writes++;else calls.reads++;}});
  const verdictOf=async facts=>new Map(facts.map(f=>[f.filmId,verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]));
- const planner_=S.createSelectionPlanner(db,{providers,verdictOf,retryBudget:ctx.retryBudget,...planner});
+ const planner_=S.createSelectionPlanner(db,{providers,verdictOf,retryBudget:ctx.retryBudget,traversal:TRAVERSAL,...planner});
  return {file,db,calls,verdicts,planner:planner_,context:contextOf(ctx),file_:file};
 }
 const unmap=list=>list.map(back);
@@ -128,7 +129,7 @@ const adapter={
   // The typed non-exhausted endings are produced by REAL conditions, not by a flag: a statement allowance of the platform (resource_limited) or a failing read (unknown).
   if(ctx.traversal==='resource_limited')return shape(w,await w.planner.select({size,context:w.context,budget:{statements:1}}));
   if(ctx.traversal==='unknown'){
-   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
+   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,traversal:TRAVERSAL,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
    return shape(w,await failing.select({size,context:w.context}));
   }
   return shape(w,await w.planner.select({size,context:w.context}));
@@ -198,6 +199,12 @@ assert.deepEqual(failures.map(r=>r.id+': '+(r.problems||r.missing||[]).join(' | 
 const queryPlanCase=await P0.runCases(adapter,{only:c=>c.id==='meta:query_plans'});
 assert.equal(queryPlanCase.summary.pass,1,JSON.stringify(queryPlanCase.results));
 console.log('P0 selection cases on the real planner:',report.summary.pass,'pass');
+// 20. Round 3: the bounded single pass (option `traversal: 'single_pass'`) gives the same manifests on the same oracle, including the typed unknown / resource_limited endings and recovery composition.
+TRAVERSAL='single_pass';
+const reportSingle=await P0.runCases(adapter,{only});
+assert.deepEqual(reportSingle.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.problems||r.missing||[]).join(' | ')),[],'every selection case of the P0 harness passes under single_pass');
+console.log('P0 selection cases under traversal single_pass:',reportSingle.summary.pass,'pass');
+TRAVERSAL='keyset';
 
 // ---- focused proofs on the real schema --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 const R=(id,spec)=>P0.row(id,spec);
@@ -526,6 +533,36 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  const plans=await adapter.queryPlans();
  for(const id of ['hot_candidates','ready_work_by_category'])console.log('plan',id+':',plans.find(p=>p.id===id).lines.filter(l=>/SCAN|SEARCH a |SEARCH fx_|TEMP B-TREE/.test(l)).join(' | '));
  assert.equal(plans.find(p=>p.id==='hot_candidates').lines.some(l=>/SCAN (a|fx_admission)\b/.test(l)),false,'the Hot statement does not scan the admitted set');
+}
+
+// 21. Round 3 (P1.4b): a Cold prefix far beyond `pageCeiling` (6,000 rejected Films before 20 ready ones), keyset against single_pass, with actual VM steps and the retained memory. Same manifest from both; the cost model is stated, not hidden.
+{
+ const steps=(file,texts)=>{let total=0;for(const text of texts){const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);total+=Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]);}return total;};
+ const rejectedPrefix=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
+ const ready=Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}));
+ const rows=[...rejectedPrefix,...ready],want=P0.compose(rows,100,P0.CTX).ids;
+ const result={};
+ for(const mode of ['keyset','single_pass']){
+  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
+  const out=shape(w,await w.planner.select({size:100,context:w.context}));
+  assert.equal(out.outcome,'exhausted');assert.deepEqual(out.ids,want,mode+': the oracle manifest after a 6,000-Film rejected prefix');
+  const selects=w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t));
+  const full=w.calls.texts.filter(t=>/^\s*WITH /.test(t)).length;
+  result[mode]={statements:out.measured.statements,cteStatements:full,vmSteps:steps(w.file,selects),examined:out.measured.ordinary.examined,peakHeld:out.measured.ordinary.peakHeld,retainedIdentities:out.measured.ordinary.retainedIdentities};
+ }
+ console.log('Cold rejected prefix 6,000 + 20 ready (pageCeiling 2000):',JSON.stringify(result));
+ assert.ok(result.single_pass.vmSteps<result.keyset.vmSteps,'single_pass reads the admitted set once: fewer VM steps than the keyset pages of a prefix beyond the ceiling');
+ assert.ok(result.single_pass.retainedIdentities<=2*100+1);
+ // the price of giving up the early stop: a Cold-filled manifest (the first candidates fill it) at 8,000 Films
+ const filled=Array.from({length:8000},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
+ const early={};
+ for(const mode of ['keyset','single_pass']){
+  const w=world(filled,P0.CTX,{planner:{pageSize:100,traversal:mode}});
+  const out=shape(w,await w.planner.select({size:100,context:w.context}));
+  assert.equal(out.outcome,'filled');assert.deepEqual(out.ids,P0.compose(filled,100,P0.CTX).ids,mode);
+  early[mode]={statements:out.measured.statements,vmSteps:steps(w.file,w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t)))};
+ }
+ console.log('Cold-filled manifest at 8,000 Films, keyset vs single_pass:',JSON.stringify(early));
 }
 
 fs.rmSync(dir,{recursive:true,force:true});
