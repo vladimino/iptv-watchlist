@@ -111,6 +111,8 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:1,maxPages:3}}),/limits_required/);
  assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:10,maxPages:0}}),/limits_required/);
  assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxWriteStatements:0}}),/limits_invalid/);
+ for(const n of [1,2])assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxWriteStatements:n}}),/limits_invalid.*at least 3/,'an allowance below the mandatory ack batch is impossible and refused at binding');
+ assert.equal(SB.operationBinding({...ok,limits:{...limits,maxWriteStatements:SB.ACK_BATCH_STATEMENTS}}).limits.maxWriteStatements,3);
  assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxStatements:5}}),/limits_invalid.*maxWriteStatements/,'the old name is refused, not silently ignored');
  assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,coverageSteps:0}}),/limits_invalid/);
  assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,surprise:1}}),/limits_invalid.*unknown/);
@@ -509,6 +511,18 @@ const hookDb=(w,{onJournalQuery=null,onEmptyJournal=null,filterJournal=null}={})
  const co=await SB.consumeJournal({db:hookDb(cs,{onEmptyJournal:async()=>{await commit(cs,{commitId:'arrived',events:[ptr('film:m3',1)]});}}),ledger:sqlLedger(cs),apply:scratchApply(),operation:csop,baselineReceipt:rc(csop)});
  assert.equal(co.report.coverageSteps,co.report.appliedBatches+1,'one coverage step per applied batch and the bounded closing steps');
  assert.equal(co.report.appliedBatches>0,true);
+}
+{ // the minimum write allowance (3) is enough for the initial acknowledgement and a coverage-only batch; an ordinary apply over the budget is still refused; an impossible one never reaches the ledger
+ const w=await world();await seed(w,1);
+ const op=await opOf(w,{limits:{pageLimit:50,maxPages:5,maxWriteStatements:3}});
+ let commits=0;const inner=sqlLedger(w);
+ const counting={read:()=>inner.read(),async commit(s,a,p){commits++;assert.ok(s.length<=3,'every batch fits the allowance');return inner.commit(s,a,p);}};
+ const over=await SB.consumeJournal({db:w.db,ledger:counting,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+ assert.equal(over.status,'resource_limited');assert.equal(over.report.limited.limit,'maxWriteStatements');assert.equal(commits,2,'only the initial acknowledgement and the closing coverage-only batch (3 statements each) were written');assert.equal(scratch(w).length,0);
+ const e=await world();const eop=await opOf(e,{limits:{pageLimit:50,maxPages:5,maxWriteStatements:3}});
+ const empty=await SB.consumeJournal({db:hookDb(e,{onEmptyJournal:async()=>{await commit(e,{commitId:'arrived',events:[ptr('film:m3',1)]});}}),ledger:{...sqlLedger(e),async commit(st,ak,pv){assert.ok(st.length<=3);return sqlLedger(e).commit(st,ak,pv);}},apply:scratchApply(),operation:eop,baselineReceipt:rc(eop)});
+ assert.equal(empty.status,'journal_moved','the initial and the coverage-only batches both fit an allowance of exactly 3');
+  assert.throws(()=>SB.operationBinding({token:op.token,manifestDigest:H,counts:COUNTS,limits:{pageLimit:50,maxPages:5,maxWriteStatements:2}}),/limits_invalid/);
 }
 { // closing exactness: a fence and reopen, or another writer of the ack, between the last read and the close is not certified; the valid prefix stays
  const w=await world();await seed(w,2);

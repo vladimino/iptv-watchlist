@@ -80,6 +80,8 @@ export const deltaSince=(token,control)=>({main:control.counters.main-token.coun
 // Limits: `pageLimit` (rows per physical journal read) and `maxPages` (PHYSICAL journal read pages of one pass: the holdpoint scope; a legal group larger than a page needs a budget that covers it, the pass never splits it)
 // are required. Optional: `maxGroupRows` and `maxGroupBytes` (a group beyond them is refused WHILE it is being read, never split or truncated), `maxWriteStatements` (the apply + ack statements of ONE write batch only:
 // reads, coverage steps and the apply planning are accounted separately in the report) and `coverageSteps` (coverage reads at the close; the effective value is bound into the digest, default 4).
+// Every acknowledgement batch (initial, apply + ack, coverage-only) carries exactly these statements (exact-control guard, compare-and-swap, write): a structural minimum of any write allowance, not a product cap.
+export const ACK_BATCH_STATEMENTS=3;
 const COUNT_KEYS=['films','inventoried','recorded','unaccounted','fenced','unavailable'];
 const LIMIT_KEYS=['pageLimit','maxPages','maxGroupRows','maxGroupBytes','maxWriteStatements','coverageSteps'];
 export const DEFAULT_COVERAGE_STEPS=4;
@@ -96,6 +98,7 @@ function normalizeLimits(limits){
  if(limits.maxStatements!==undefined)throw failed('limits_invalid','maxStatements is now maxWriteStatements: it bounds one apply+ack write batch only');
  for(const k of Object.keys(limits))if(!LIMIT_KEYS.includes(k))throw failed('limits_invalid','unknown limit '+k);
  for(const k of ['maxGroupRows','maxGroupBytes','maxWriteStatements','coverageSteps'])if(limits[k]!==undefined&&!posInt(limits[k]))throw failed('limits_invalid',k);
+ if(limits.maxWriteStatements!==undefined&&limits.maxWriteStatements<ACK_BATCH_STATEMENTS)throw failed('limits_invalid','maxWriteStatements must be at least '+ACK_BATCH_STATEMENTS+': the mandatory guard, compare-and-swap and write of one acknowledgement batch (the initial and the coverage-only batches carry no apply statement)');
  return {...limits,coverageSteps:limits.coverageSteps??DEFAULT_COVERAGE_STEPS};
 }
 export function operationBinding({token,manifestDigest,counts,limits}){
