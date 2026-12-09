@@ -22,7 +22,7 @@
 // and never followed regardless of whether recording persisted. Every gate refusal is ONE typed stop shape `{kind:'failure', stop:true, until, reason, retry}` that the
 // adapter's classification carries intact, so no reconciliation ever follows a stop. Per operation (one readState or one resolveOrImport, candidate follow included) at
 // most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time, enforced as ONE deadline over every await of the operation (gates, guard,
-// send, body read, after, recognizer): a late completion never sends and an exhausted deadline is a typed stop (no reconciliation, sent-import handoff kept by the adapter); a
+// send, body read, after, recognizer): the deadline is the actual time left, re-read after every await and at the send boundary (never only a timer flag), a late completion never sends and an exhausted deadline is a typed stop (no reconciliation, sent-import handoff kept by the adapter); a
 // truncated or unreadable non-signal body is a typed nonterminal failure, never a verified answer. Each hop's timeout is the smaller of its per-hop limit and the time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
 //
 // readState IS READ-ONLY and NEVER touches `/tmdb/<id>` (any request to that path, a HEAD included, can import server-side before it redirects). In order:
@@ -126,12 +126,17 @@ export function createReverseTransport(options={}){
  // the work races the time left; once the deadline passes `chain.expired` is set, so a gate or guard completing late can never reach a send (the per-chain send wrapper refuses), and the
  // abandoned work's result is ignored. The same body of work is never retried here.
  const deadlineError=()=>Object.assign(new Error('operation deadline exceeded'),{code:'operation_deadline'});
- async function bounded(chain,work){
+ async function bounded(chain,work,{late=false}={}){
   const left=chain.deadline-Date.now();
   if(!(left>0)){chain.expired=true;throw deadlineError();}
   let timer;
   const clock=new Promise((_,reject)=>{timer=setTimeout(()=>{chain.expired=true;reject(deadlineError());},left);});
-  try{return await Promise.race([Promise.resolve().then(work),clock]);}finally{clearTimeout(timer);}
+  try{
+   const result=await Promise.race([Promise.resolve().then(work),clock]);
+   // the timer is only a wake-up: a delayed callback is no wall-clock guarantee, so the actual time left is re-read after every successful await (a late guard or recognizer result can win the race)
+   if(!late&&!(chain.deadline-Date.now()>0)){chain.expired=true;throw deadlineError();}
+   return result;
+  }finally{clearTimeout(timer);}
  }
  const isDeadline=error=>error?.code==='operation_deadline';
  const deadlineStop=()=>stopFailure('operation_deadline_exceeded',{cause:'timeout'});
@@ -182,11 +187,22 @@ export function createReverseTransport(options={}){
  // The per-operation send path. Every send is wrapped so that, once the operation deadline has passed, a late gate/guard completion can never reach the network.
  function sender(chain){
   const send=(url,init)=>{
-   if(chain.expired)throw deadlineError();
+   if(chain.expired||!(chain.deadline-Date.now()>0)){chain.expired=true;throw deadlineError();}
    return fetchImpl(url,init);
   };
   const guarded=coordinator&&typeof coordinator.guard==='function'?coordinator.guard(send):null;
   return (url,init)=>guarded?guarded(url,init):coordinator?coordinator.fetch(send,url,init,{scope:'letterboxd'}):send(url,init);
+ }
+
+ // Records a KNOWN signal through the existing coordinator `after`: always INVOKED once, even when the operation budget is spent, then waited for at most the time left. A stalled or failed
+ // write never changes the stop (the caller returns the signal regardless).
+ async function recordSignal(chain,status,headers,html){
+  if(!coordinator)return;
+  const recording=Promise.resolve().then(()=>coordinator.after('letterboxd',{status,headers,html})).catch(()=>{/* coordination never fails a read */});
+  const left=chain.deadline-Date.now();
+  if(!(left>0))return;
+  let timer;
+  try{await Promise.race([recording,new Promise(resolve=>{timer=setTimeout(resolve,left);})]);}finally{clearTimeout(timer);}
  }
 
  // One manual-redirect chain under an operation allowlist. Returns the answer in the adapter's contract shape.
@@ -205,7 +221,7 @@ export function createReverseTransport(options={}){
    let response;
    try{
     const init={redirect:'manual',headers:{Accept:'text/html'},signal:AbortSignal.timeout(Math.min(perHopMs,gateResult.remaining))};
-    response=await bounded(chain,()=>send(target.toString(),init));
+    response=await bounded(chain,()=>send(target.toString(),init),{late:true});
    }catch(error){
     if(isDeadline(error)||Date.now()>=chain.deadline)return deadlineStop();
     // a coordinator skip at the send (the cooldown became active since the strict read) is a typed stop with its until; a thrown timeout stays a plain failure the adapter reconciles
@@ -214,8 +230,15 @@ export function createReverseTransport(options={}){
    }
    const status=response?.status;
    if(!Number.isInteger(status))return failure('network');
-   // the body is read (bounded by the operation deadline and the byte cap) for EVERY response, redirects included, and recorded once through the coordinator before any follow decision:
-   // a signal on any hop is returned at once and never followed, regardless of whether recording it persisted or the body could be read.
+   // a KNOWN status/header signal (403, 429, a header challenge) is recorded promptly, BEFORE any body wait: the existing coordinator `after` is always invoked once (its write is bounded by
+   // the time left, a stalled or failed write never changes the stop) and the signal is returned at once and never followed. Its body is not awaited: status and headers already classify.
+   if(isChallenge(status,response.headers,'')||status===403||status===429){
+    await recordSignal(chain,status,response.headers,'');
+    try{const cancelled=response?.body?.cancel?.();if(cancelled&&typeof cancelled.catch==='function')cancelled.catch(()=>{});}catch{/* the unread body is discarded */}
+    return {kind:'response',status,headers:response.headers,html:'',finalUrl:target.toString()};
+   }
+   // every other response: the body is read (bounded by the operation deadline and the byte cap), recorded once through the coordinator before any follow decision (a body-only
+   // challenge is still caught here), and a body-only challenge is returned at once and never followed, regardless of whether recording it persisted.
    let body;
    try{body=await bounded(chain,()=>boundedText(response,maxBytes));}
    catch(error){
@@ -223,9 +246,9 @@ export function createReverseTransport(options={}){
     body={text:'',truncated:false,unreadable:true,deadline:isDeadline(error)};
    }
    const {text,truncated,unreadable}=body;
+   if(isChallenge(status,response.headers,text)){await recordSignal(chain,status,response.headers,text);return {kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};}
    if(coordinator){try{await bounded(chain,()=>coordinator.after('letterboxd',{status,headers:response.headers,html:text}));}catch{/* coordination never fails a read; a stalled or failed record does not change the answer below */}}
    const answer={kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};
-   if(isChallenge(status,response.headers,text)||status===403||status===429)return answer;
    if(body.deadline||Date.now()>=chain.deadline)return deadlineStop();
    if(unreadable)return {kind:'failure',cause:'network',reason:'body_unreadable'};
    if(truncated)return {kind:'failure',cause:'network',reason:'body_truncated'};

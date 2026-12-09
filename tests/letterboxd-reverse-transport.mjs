@@ -612,4 +612,46 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  assert.equal((await classifyReverseAnswer(signal,{tmdb:TMDB_ID,tools,now:NOW})).reason,'forbidden');
 }
 
+// ===== 13. review round 4: a known signal is recorded before any body wait; the deadline is the actual time left, not a timer flag =====
+{
+ // a known status/header signal with a stalled body: the shared coordinator `after` IS invoked (once, with the signal) and the signal is returned; a failing or stalled write never changes it
+ for(const [name,after] of [['recorded',async()=>null],['write fails',async()=>{throw new Error('write failed');}],['write stalls',never]]){
+  const recorded=[];
+  const coordinator={peek:async()=>({mode:'enforce',skip:false}),fetch:async()=>{throw new Error('unused');},guard:send=>send,after:async(scope,answer)=>{recorded.push([scope,answer.status]);return after();}};
+  const {calls,fetchImpl}=router([['letterboxd.com'+LANDING,()=>stalledBody(429)]]);
+  const transport=createReverseTransport({authorized:true,fetchImpl,coordinator,operationMs:60,knownLanding:async()=>({path:LANDING})});
+  const answer=await transport.readState({tmdb:TMDB_ID});
+  assert.deepEqual([answer.kind,answer.status],['response',429],name);
+  assert.deepEqual(recorded,[['letterboxd',429]],name+': the coordinator was actually invoked exactly once');
+  assert.equal(calls.length,1,name+': the signal is never followed');
+  assert.deepEqual(await classifyReverseAnswer(answer,{tmdb:TMDB_ID,tools,now:NOW}).then(v=>[v.reason,v.stop]),['rate_limited',true],name);
+ }
+ // a body-only challenge on a 200 is still recorded (the adapter-level and transport-level recordings together stay single per response)
+ const recorded=[];
+ const coordinator={peek:async()=>({mode:'enforce',skip:false}),fetch:async()=>{throw new Error('unused');},guard:send=>send,after:async(scope,answer)=>{recorded.push(answer.status);return null;}};
+ const challenge=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,'<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>')]]);
+ const transport=createReverseTransport({authorized:true,fetchImpl:challenge.fetchImpl,coordinator,knownLanding:async()=>({path:LANDING})});
+ assert.equal((await transport.readState({tmdb:TMDB_ID})).kind,'response');
+ assert.deepEqual(recorded,[200],'the body-only challenge is recorded once');
+}
+{
+ // the deadline does not depend on timer scheduling: a result that wins the race while the event loop was blocked past the deadline (the timer callback has not run) is still refused
+ const block=ms=>{const end=Date.now()+ms;while(Date.now()<end){/* a synchronous stall: no timer callback can run */}};
+ const landing=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+ const lateProbe=createReverseTransport({authorized:true,fetchImpl:landing.fetchImpl,operationMs:25,knownLanding:async()=>({path:LANDING}),yieldToWatchlist:async()=>{block(60);return false;}});
+ assert.deepEqual(stopOf(await lateProbe.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded']);
+ assert.equal(landing.calls.length,0,'a priority answer that wins the race late sends nothing');
+ const guarded=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+ const coordinator={peek:async()=>({mode:'enforce',skip:false}),after:async()=>null,fetch:async()=>{throw new Error('unused');},guard:send=>async(url,init)=>{block(60);return send(url,init);}};
+ const lateGuard=createReverseTransport({authorized:true,fetchImpl:guarded.fetchImpl,coordinator,operationMs:25,knownLanding:async()=>({path:LANDING})});
+ assert.equal((await lateGuard.readState({tmdb:TMDB_ID})).reason,'operation_deadline_exceeded');
+ assert.equal(guarded.calls.length,0,'the send boundary re-reads the actual time and refuses');
+ const search=router([['/search/',()=>fakeResponse(200,searchHtml([]))]]);
+ let recognized=0;
+ const lateRecognizer=createReverseTransport({authorized:true,fetchImpl:search.fetchImpl,operationMs:60,recognizeZeroResult:async()=>{block(90);recognized++;return true;}});
+ const answer=await lateRecognizer.readState({tmdb:TMDB_ID});
+ assert.equal(recognized,1);
+ assert.deepEqual(stopOf(answer),['failure',true,'operation_deadline_exceeded'],'a recognizer result past the deadline is never not_imported');
+}
+
 console.log('letterboxd-reverse-transport: ok');
