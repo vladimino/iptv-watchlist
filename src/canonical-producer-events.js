@@ -11,6 +11,8 @@
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
 import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
 import {lineageProvenanceSql} from './canonical-receipt-measure.js';
+import {publishEvent} from './event-record-store.js';
+import {readEventAuthority,eventRoute,guardLegacyEventWrite} from './event-authority.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -195,26 +197,71 @@ export function outcomeEvent(row){
 // At most OUTCOME_DRAIN_MAX due pending rows a tick, oldest retry first (indexed). Each is put create-only under the key of its frozen id and `at` (a put that finds
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
-async function putEvent(env,event){
- if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
+// `guard` (AIR-785) is the fresh authority precheck of the legacy route. It runs immediately before EVERY effect attempt (each R2 put try, the `pub:2` payload commit and its index write), outside the
+// retry `catch`, so a refusal is never swallowed as a failed delivery and a switch that lands between two tries stops the second one: it propagates as `{guardRefusal}` to the drain, which leaves the row untouched.
+// It is not atomic with R2 (the quiescence proof of the switch is); the awaited reads inside `commitPublishedPayload` (legacy publication) are not guarded and stay covered by that proof.
+const refused=error=>Object.assign(new Error('event_authority_guard'),{guardRefusal:error});
+async function checked(guard){try{await guard();}catch(error){throw refused(error);}}
+async function putEvent(env,event,guard=async()=>{}){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;await checked(guard);try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
+  await checked(guard);
   try{
    await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
   }catch{continue;}
-  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){await checked(guard);try{await indexPublishedEvent(env,event);}catch{continue;}}
   return true;
  }
  return false;
 }
+// AIR-785 / ADR 0240 decision 5 (class (b)): the D1 form of the delivery. Used ONLY when the Events authority proves `d1`; on `r2` (or no marker) the legacy R2 put above is unchanged. The Event is the same frozen
+// `outcomeEvent` of the immutable columns; `pub` is the retired legacy transport marker and is not part of it. The Event insert and the marker flip are ONE D1 batch (the publisher's witness): the flip is the exact
+// compare-and-swap of the legacy path (`state='pending'` at the `attempts` the row was read with) and must change exactly one row, or change none only while the marker already reads `delivered` (a replay by another
+// tick or after a lost reply). A zero-row flip over a still pending, moved or missing marker aborts the whole batch, Event included: visibility and `delivered_at` can never disagree, and a wrong witness is never success.
+export const producerEventInput=event=>{
+ const {id,type,at,pub,...details}=event;
+ void pub;
+ return {id,type,occurredAt:at,details,refs:[],sources:[]};
+};
+const OUTCOME_DELIVERED="SELECT state='delivered' FROM canonical_producer_outcome WHERE id=?";
+// Everything is inside ONE `try` per row (prepare and bind included), so a refusal of any kind is that row's failure and backoff, never the end of the drain. Whether a row is delivered is decided ONLY by the
+// shared publisher's own verification: an ambiguous result (a lost reply, a contended or unread commit) is settled by ONE exact replay of the same Event under the same checked witness (a definitive refusal, such as a foreign body under the id, fails the replay the same way and is never read as delivered), which re-verifies the
+// complete Event and its admission digest and accepts a zero-row flip only against a `delivered` marker. A bare marker read is never success: a peer's marker over a missing or different Event stays a failure.
+async function publishOutcomeD1(env,row,event,now){
+ try{
+  const input=producerEventInput(event);
+  const witness=()=>[{statement:env.DB.prepare("UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?").bind(now,row.id,row.attempts),settled:{sql:OUTCOME_DELIVERED,binds:[row.id]}}];
+  try{await publishEvent(env,input,{witness:witness()});return true;}
+  catch{
+   await publishEvent(env,input,{witness:witness()});
+   return true;
+  }
+ }catch{return false;}
+}
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
- if(typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
+ const hasBucket=typeof env?.BUCKET?.put==='function';
+ let route;
+ try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:hasBucket?'authority_unavailable':'bucket_unavailable'};}
+ if(route==='legacy'&&!hasBucket)return {...stats,skipped:'bucket_unavailable'};
  const now=iso(nowMs),cap=Math.max(1,Math.min(OUTCOME_DRAIN_MAX,Number(limit)||OUTCOME_DRAIN_MAX));
  const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,at,id LIMIT ?").bind(now,cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
   const event=outcomeEvent(row);
-  const ok=event?await putEvent(env,event):false;
+  let ok=false;
+  if(route==='d1'){
+   ok=event?await publishOutcomeD1(env,row,event,now):false;
+   if(ok){stats.delivered++;continue;}
+  }else if(event){
+   // The legacy effect is an R2 put: a FRESH precheck before EVERY attempt (see putEvent), so a switch that landed during this pass stops it before the next write.
+   // A refused guard is not a failed delivery: the pass ends, the row stays pending and untouched.
+   try{ok=await putEvent(env,event,()=>guardLegacyEventWrite(env));}
+   catch(error){
+    if(!error?.guardRefusal)throw error;
+    stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':'authority_d1'};
+   }
+  }
   const update=ok
    ?["UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=? RETURNING id",[now,row.id,row.attempts]]
    :["UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=? WHERE id=? AND state='pending' AND attempts=? RETURNING id",[iso(nowMs+OUTCOME_RETRY_MS),row.id,row.attempts]];
