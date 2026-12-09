@@ -272,6 +272,9 @@ export const FILES={
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-wiring.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },

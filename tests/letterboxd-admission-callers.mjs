@@ -82,6 +82,9 @@ vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedR
 vm.runInContext(scopedImports('src/domain/letterboxd-lid-only-proof.js','LetterboxdLidOnlyProof','const {TMDB_STATES,pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),ctx);
 for(const file of ['src/letterboxd-facts.js','src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\nconst {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),ctx);
+vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;'),ctx);
+vm.runInContext(scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {admissionOperationKey}=LetterboxdAdmissionD1;\nconst {hasLidAdmissionTable,placeIndex}=CanonicalFilmAdmission;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape}=IdentityEvidence;\nconst {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision}=ClaimLedgerVeto;'),ctx);
+vm.runInContext(scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\nconst {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\nconst {tmdbCheckState}=LetterboxdRatedAdmission;\nconst {attachRoot}=LetterboxdAttachRoot;\nconst {admitUnified}=FilmAdmissionUnified;\n'),ctx);
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);
 const Facts=vm.runInContext('LetterboxdFacts',ctx),Identity=vm.runInContext('LetterboxdDiaryIdentity',ctx),D1=vm.runInContext('LetterboxdAdmissionD1',ctx),Candidates=vm.runInContext('LetterboxdRatedCandidates',ctx);
@@ -191,10 +194,11 @@ const file=fresh('d1'),env=world(file);
  assert.equal(out.verified,true,JSON.stringify(out));
  assert.equal(r2.has(ADMISSIONS),false,'no R2 admissions object at d1');assert.equal(puts.includes(ADMISSIONS),false);
  const row=admissionRows(file).find(item=>item.source_code==='rt1');
- assert.deepEqual([row.film_id,row.tmdb,row.archive_sha256,row.receipt_key],['film:tmdb:900010','900010',SHA,'d1'],'keep-first row: the archive digest is the first admitting archive');
- assert.deepEqual(receipts(file).filter(item=>item.operation_key==='admission:lid:rt1').map(item=>item.state),['applied'],'one keyed receipt under the single key (the rated step and the Diary share it)');
  const ev=evidence(file).find(item=>item.subject_value==='rt1');
- assert.deepEqual([ev.route,ev.method,ev.object_value],['letterboxd_rated_archive','page_check','900010'],'the evidence row names the archive route');
+ assert.deepEqual([row.film_id,row.tmdb,row.archive_sha256,row.receipt_key],['film:tmdb:900010','900010',ev.source_root,'d1'],'keep-first row under the unified contract: archive_sha256 carries the proof root, the archive digest is the evidence scope below');
+ assert.deepEqual(receipts(file).filter(item=>['admission:lid:rt1','admission:tmdb:900010'].includes(item.operation_key)).map(item=>[item.state,item.operation_key]).sort(),[['applied','admission:lid:rt1'],['applied','admission:tmdb:900010']],'both ordered receipts applied by the one fenced batch');
+ assert.deepEqual(rows(file,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id='film:tmdb:900010' ORDER BY scheme").map(item=>[item.scheme,item.value,item.trusted,item.conflicting]),[['letterboxd','rt1',1,0],['tmdb','900010',1,0]],'both verified claims committed together');
+ assert.deepEqual([rows(file,"SELECT subject_kind FROM film_identity_evidence WHERE subject_value='rt1'")[0].subject_kind,ev.route,ev.method,ev.object_value],['letterboxd_lid','letterboxd_rated_archive','page_check','900010'],'the evidence row names the archive route on the lid subject');
  assert.equal(rows(file,"SELECT source_scope FROM film_identity_evidence WHERE subject_value='rt1'")[0].source_scope,SHA,'and the archive scope: a second archive is its own evidence');
  assert.deepEqual([rowOf('rt1').state,rowOf('rt1').enrichment],['verified','done'],'verified with nothing left to enrich: W5 and W6 no longer write the R2 entry');
  // a verified row still waiting for enrichment (verified at r2) is settled without a page request and without an R2 write
@@ -300,7 +304,7 @@ const file=fresh('d1'),env=world(file);
  assert.notEqual(lost2d.state,'needs_review','a conflict from a reservation that lost a race is not terminal: its receipt is unresolved');
  assert.ok(['admitting','pending'].includes(rowOf('rc2d').state),JSON.stringify(rowOf('rc2d')));
  const settled2d=await step();
- assert.deepEqual([settled2d.state,settled2d.reason],['needs_review','historical_alias_conflict'],'the next step reconciles and finalizes the conflict under the history assertion: '+JSON.stringify(settled2d));
+ assert.equal(settled2d.state,'admitting','admission-row conflicts defer in the step (no sufficient CAS proof there): '+JSON.stringify(settled2d)); assert.equal(rowOf('rc2d').state,'admitting'); assert.equal(rowOf('rc2d').intendedTmdb,'900171','intent/proof retained for re-evaluation: '+JSON.stringify(rowOf('rc2d')));
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_rated_admission WHERE source_code='rc2d'")[0].n,1,'only the rival admission exists');
 
  // (3) an APPLIED attempt that matches the intent (a lost response): the row finishes WITHOUT a fetch and without fresh evidence
@@ -335,7 +339,8 @@ const file=fresh('d1'),env=world(file);
  const realDb3=env.DB;
  // the process dies at the first canonical call AFTER the claim (the step now reconciles the key BEFORE the claim, which must work): the obligation is durable by then
  const dyingEnv={...env,DB:{prepare:sql=>{if(/canonical_write_receipt/.test(sql)&&getDocD1(file,KEY).candidates.rc3c?.state==='admitting')throw new Error('D1_ERROR: process died');return realDb3.prepare(sql);},batch:statements=>realDb3.batch(statements)}};
- await assert.rejects(()=>step(dyingEnv),error=>/film_person_unavailable|process died/.test(String(error?.message||error)),'the step dies at the first canonical call after the claim');
+ const died=await step(dyingEnv);
+ assert.deepEqual([died.state,died.reason],['admitting','source_unavailable'],'the step defers at the first canonical call after the claim without terminalizing the row: '+JSON.stringify(died));
  assert.equal(rowOf('rc3c').state,'admitting');assert.equal(rowOf('rc3c').evidenceDue,true,'the obligation was durable before the first effect');
  calls.length=0;
  const restarted3=await step();
@@ -362,7 +367,7 @@ const file=fresh('d1'),env=world(file);
  const ev5=rows(file,"SELECT route,source_scope FROM film_identity_evidence WHERE subject_value='rc5'");
  assert.deepEqual(ev5.map(item=>[item.route,item.source_scope]),[['letterboxd_rated_archive',SHA]],'the genuine second check is one row with this archive as its scope');
 
- // (6) an evidence write that FAILS keeps the row admitting with the evidence to record; the retry records it without a fetch and finishes
+ // (6) an evidence write that FAILS rolls back the whole unified attach batch: the row stays admitting, no kept legacy evidence is manufactured, and the retry refetches and re-attaches
  reset();
  const p6=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc6',receipt:{tmdb:'900076',archiveSha256:'a'.repeat(64),title:'Fixture RH',year:2007},now:()=>new Date(NOW).toISOString()});
  assert.equal(p6.outcome,'admitted');
@@ -370,13 +375,14 @@ const file=fresh('d1'),env=world(file);
  const realDb=env.DB;let failing=true;
  const lossy={...env,DB:{prepare:sql=>realDb.prepare(sql),batch:async statements=>{if(failing&&statements.some(item=>/INSERT INTO film_identity_evidence/.test(item.text||'')))throw new Error('D1_ERROR: evidence batch lost');return realDb.batch(statements);}}};
  const lostEvidence=await step(lossy);
- assert.deepEqual([lostEvidence.verified,lostEvidence.state,lostEvidence.reason],[false,'admitting','evidence_unrecorded'],JSON.stringify(lostEvidence));
- assert.ok(rowOf('rc6').pendingEvidence,'the evidence to record is kept');
+ assert.deepEqual([lostEvidence.verified,lostEvidence.state,lostEvidence.reason],[false,'admitting','source_unavailable'],JSON.stringify(lostEvidence));
+ assert.ok(!rowOf('rc6').pendingEvidence,'unified planned evidence is never persisted as legacy kept evidence');
  failing=false;calls.length=0;
  const healed=await step();
  assert.equal(healed.verified,true,JSON.stringify(healed));
- assert.equal(boxdCalls(),0,'recorded from the kept evidence without a fetch');
+ assert.ok(boxdCalls()>0,'the rolled-back attach is retried from a real check, not settled from kept evidence');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_identity_evidence WHERE subject_value='rc6'")[0].n,1,'the evidence of the genuine check is not lost');
+ assert.deepEqual(rows(file,"SELECT scheme,value FROM film_external_id WHERE film_id='film:tmdb:900076' ORDER BY scheme").map(item=>[item.scheme,item.value]),[['letterboxd','rc6'],['tmdb','900076']],'the retried attach committed the lid claim with its evidence');
 
  // (7) the terminal review of a changed source is written only while the history is the one the reconcile observed: another attempt appears under the key first -> the row stays admitting
  reset();
@@ -1490,7 +1496,7 @@ const file=fresh('d1'),env=world(file);
  assert.deepEqual([diary.source_root,watchlist.source_root,archive.source_root],[expected,expected,expected],'the SAME common root from the three real callers on one page');
  // route provenance: the legacy digest rides on the row (never part of the key); the archive keeps its own legacy encoding
  assert.equal(diary.source_ref,'diary:'+LID+':legacy:'+legacyDiary);assert.equal(watchlist.source_ref,'diary:'+LID+':legacy:'+legacyDiary);
- assert.match(archive.source_ref,/^archive-step:[0-9a-f]{12}:legacy:[0-9a-f]{64}$/);assert.notEqual(archive.source_ref.split(':legacy:')[1],expected,'the archive legacy digest is another encoding, kept as provenance only');
+ assert.match(archive.source_ref,/^rated-archive-unified:[0-9a-f]{12}:legacy:[0-9a-f]{64}$/);assert.notEqual(archive.source_ref.split(':legacy:')[1],expected,'the archive legacy digest is another encoding, kept as provenance only');
  // the admission receipt keeps the route's own digest: replay compatibility is untouched
  const archiveRow=rows(diaryDb,"SELECT archive_sha256 FROM film_rated_admission WHERE source_code='"+LID+"'")[0];
  assert.equal(archiveRow.archive_sha256,legacyDiary,'the Diary admission digest is still its legacy page-check digest');
