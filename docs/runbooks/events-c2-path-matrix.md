@@ -42,11 +42,37 @@ Non-batch-v2 Prediction runs still call `writeEvent` directly (`src/enrichment.j
 | `GET /api/events` (`eventPage`) | merged reader (R2 plus 0057 index), archive rows hidden | `src/event-record-reader.js` only (`readEventFeed`, `readEventsAfter`); an unreadable marker or store answers the route's explicit 503; no legacy fallback |
 | `POST /api/events/bootstrap` | legacy | to be retired with the switch |
 
+## Existing control and drain per writer path (read from code)
+
+The marker guard passes while the marker is `r2`; it refuses only after the switch. It does **not** quiesce anything inside the window, so each path needs its own control.
+
+| # | Path | Existing control | Does not stop | In-flight bound | Drain |
+| --- | --- | --- | --- | --- | --- |
+| 1 | EPG run + flush, owner/MCP `epg_sync_*` | `epg_orchestration` `switchMode close` (blocks `ensureWorkflow`, `admit`, external gate) | `writeEvent` for `watchlist` has no step guard; `mode=external` still admits MCP/HTTP | step lease 5 min, sleeps up to 1 h | `flushEpgEvent`/`flushWatchlistEvent` at stage `complete` and `persistEvents`; drain BEFORE close |
+| 2 | Letterboxd Sync slot close + `deliverEvents` | `letterboxd_sync_mode` close, `canary:none` hold, fence SQL on slot writes | Workflow `deliver` step has no epoch check | up to about 7 h (`nextDue - 5 min`) | `deliverEvents` (4 rows per call), from `ensure` and the Workflow |
+| 3 | Letterboxd Ratings `reconcileEvent` | runs only inside a Sync slot (path 2 controls) | `pendingEvents` carrier (max 60, 24 h retry) delivered only by a later slot start | slot bound | none standalone; needs one more slot or an L3 disposition |
+| 4 | Canonical Producer outcome | cron drain only after marker `open` and published EPG ready | no narrow off switch; `PRODUCER_DELIVERY_HOLD` is a code constant | `work` step 600 s, 5 retries | `drainOutcomes` (<= 8 rows per tick), hourly cron only |
+| 5 | Prediction batch v2 outbox | runner lease 12 min, start claim 180 s, aux marker `closed` answers 503 | an external Task is the real admitter; `closed` also blocks the drain | not provable in repo | `auxDeliverPending` inside an authorized start, `auxFlushRow` from `prediction_complete`; drain BEFORE close |
+| 6 | Taste profile | none | owner PUT only; same-version re-PUT retries the Event | one HTTP request | re-PUT of the current version |
+| 7 | Catalog Enrichment tick + episode | `catalog_enrichment_control` | `reconcile` delivers owed ticks BEFORE the not-active return | step <= 2500 statements | `deliverTicks` via `deliverOwed` |
+| 8 | Poster weekly | none (cron `24 3 * * *` only) | always delivers owed outbox first | <= 5 batches x 10 | `deliver`, via `run` only |
+| 9 | Discovery outbox, `report_failed`, fault ledgers | admission gate `held`/cutover held | hourly `:00` close writes a report or notice regardless of admission | `STEP_CAP` 160, wall time not provable | `deliverDiscoveryOutbox`, `deliverDiscoveryReportFaults`, `deliverPendingDiscoveryReports` |
+| 10 | started/unstarted | `started_authority.writes='held'` answers 503 | a request already past the re-check; held also refuses `lastEvent` replay | one HTTP request | per-film same-state re-POST; drain BEFORE hold |
+| 11 | removal mutations | reachable only via Ratings removal phase (Sync slot) or owner `/api/enrichment/ratings/backfill` | backfill route has no gate; scan has no durable witness | slot or one request | none; do not run in the window |
+
+### Unlisted R2-journal writers
+
+- `POST /api/events/bootstrap` (`bootstrapEvents`): one-shot baseline writer with no quiescence control; retire with the switch.
+- Non-batch-v2 Prediction `writeEvent` calls (`src/enrichment.js` progress, completion paths): retired v5 path (ADR 0167), fail closed after the switch.
+- `scripts/` sweep: no script writes R2 events in production (import writes D1 only; others read or are local fixtures).
+
+### Gaps that need an L3 minimal temporary change or disposition
+
+Discovery hourly report/notice (no off switch); Taste profile and Poster weekly (no control; the cron is removable only by a deploy edit); Catalog Enrichment tick delivery (continues while paused); Letterboxd Sync Workflow `deliver` step (unfenced by epoch); Ratings `pendingEvents` carrier (no standalone drain); in-flight lifetime for cron, `waitUntil`, HTTP and Workflow step wall time is not provable from the repo. These feed the C2 runbook as explicit holdpoints, not as assumptions.
+
 ## What is still unproven (named, not assumed)
 
-1. Per-path **existing control and drain** (enable flag, admission control, pinned Workflow lifetime, owner/direct request refusal): not yet read from code for each row; the L3 plan needs this column filled from the code, not from this draft.
-2. Real producer-builder byte, row and parameter bounds per family against current D1 limits; ADR 0240 decision 7 exceptional sealed staging only where an admitted payload provably exceeds them.
-3. The offline end-to-end C2 rehearsal and its negative cases (ADR 0240 decision 8 proof obligations).
-4. Whether any module still reads or writes `events/items/` outside the rows above (a full `grep` sweep is done for `src/` only, not for `scripts/`).
+1. Real producer-builder byte, row and parameter bounds per family against current D1 limits; ADR 0240 decision 7 exceptional sealed staging only where an admitted payload provably exceeds them.
+2. The offline end-to-end C2 rehearsal and its negative cases (ADR 0240 decision 8 proof obligations).
 
 Next: wire one family at a time (call site -> `eventRoute` dispatch -> adapter), each inert while the marker is `r2`, each with a test that drives the real call site, not only the adapter.
