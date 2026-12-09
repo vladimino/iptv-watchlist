@@ -1,11 +1,11 @@
 # ADR 0251: An interrupted series of a new generation is recoverable when the stored status is the settled status of an earlier published generation, proved from one coherent D1 snapshot
 
-**Status:** Proposed  
-**Original decision date:** Direction approved 2026-12-09 (Product Owner, D1 = A, D2 = A, recorded by the Delivery Controller). The final ADR-specific decision is pending; this record is not Accepted.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-09 (option A; D1 = A, D2 = A)
 **Recorded at:** 2026-12-09, design pinned to `main` `831afdb`, revised after the independent design review of the same day  
-**Approval source:** Direction only, not the final decision: [Product Owner decisions D1 = A and D2 = A on AIR-881](https://trello.com/c/blyeiGNq#comment-6b190ce917bce2f53df9ae57). The ADR-specific decision, with the selected option and date, is recorded here when the owner gives it.  
+**Approval source:** [Final Product Owner decision recorded by the Delivery Controller, option A, 2026-12-09](https://github.com/vladimino/iptv-watchlist/pull/1390#issuecomment-7548241436), after [independent round-3 PASS](https://github.com/vladimino/iptv-watchlist/pull/1390#pullrequestreview-6256759049) on HEAD `20dc8b26`. Direction: [D1 = A, D2 = A on AIR-881](https://trello.com/c/blyeiGNq#comment-6b190ce917bce2f53df9ae57).  
 **Related work:** [AIR-881](https://trello.com/c/blyeiGNq); diagnostics delivered in [PR #1387](https://github.com/vladimino/iptv-watchlist/pull/1387); [AIR-880](https://trello.com/c/F525Ultr) and [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md)  
-**Supersedes:** None as a whole. On Acceptance it amends decision 1 of [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) ("`prior_settled` applies only to the same generation") and the proof shape of [ADR 0088](0088-guarded-interrupted-discovery-recovery.md) decision 3, by adding one proof shape. [ADR 0235](0235-workflow-resumes-an-interrupted-discovery-series.md) and the rest of ADR 0250 are unchanged.  
+**Supersedes:** None as a whole. Amends decision 1 of [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) ("`prior_settled` applies only to the same generation") and the proof shape of [ADR 0088](0088-guarded-interrupted-discovery-recovery.md) decision 3, by adding one proof shape. [ADR 0235](0235-workflow-resumes-an-interrupted-discovery-series.md) and the rest of ADR 0250 are unchanged.  
 **Superseded by:** None
 
 ## Context
@@ -103,5 +103,5 @@ Code-only: no schema, marker, flag, scheduled-task or data migration; the gate r
 
 ## Follow-ups
 
-- Implementation and its cards are registered only after the final ADR decision. On Acceptance, ADR 0250 and ADR 0088 get their cross-reference to this record and the registry is updated in the delivery of the implementation.
+- The final decision authorizes implementation under AIR-881 without a separate Implementation GO. The implementation delivery must update the affected runtime reference contracts and diagrams as applicable, with the ordinary review and delivery checks. ADR 0250 and ADR 0088 carry amendment links to this record.
 - [AIR-881](https://trello.com/c/blyeiGNq) stays open for the primary RCA and for a separate, proven bottleneck fix that does not change this recovery contract.
