@@ -482,7 +482,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
    return {status:200,body:{ok:settleError===null,mode,...brief,state:'applied',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
   }
   const disposition=effectiveDisposition(apply,clock());
-  // Terminal dispositions owe no attempt (checkpoint-only settlements, available while dark): a terminally
+  // Terminal dispositions owe no attempt (checkpoint-only settlements): a terminally
   // abandoned receipt, and a moved intent that never reserved a receipt, are definite no effect — settled here
   // without opening or replaying anything, under the same ONE disposition status/recover use.
   if(disposition==='not_applied'){
@@ -539,9 +539,9 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   const settleError=entry.state==='restored'?null:await settleRestored();
   return {status:200,body:{ok:settleError===null,mode,...brief,state:'restored',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
  }
- // A NEW restore effect needs the present schema, exactly as apply_page does. Only the idempotent replay above (the receipt already shows the restore applied, so nothing is re-proven or re-written: a
- // read of the stored receipt and checkpoint) stays available with the schema absent; every recovery that needs the index image proven (a restore not yet applied, a lost-reply re-check that must re-establish the image) is refused
- // here with `film_search_backfill_index_schema_absent` when the schema cannot prove it.
+ // `restore` proves the recovery state first (`proveRecoveryNow` reads the index image of a version 2 intent), so with the 0060 tables missing it refuses typed BEFORE the receipt is classified and before the effect gate:
+ // an already-restored receipt is NOT replayed without the tables here. Only `resume_intent` has an image-independent short circuit (the checkpoint already records the intent `restored`). A NEW restore effect then needs the
+ // present schema, exactly as apply_page does.
  try{await assertEffectGate(meteredEnv);}catch(error){return gateErrorReply(error,mode,meter);}
  if(inFlightOf(restore,clock()))return {status:409,body:{ok:false,mode,reason:'restore_in_flight',writes:null,...brief,pins:publicPins(pins),...meter()}};
  const eligible=apply.state==='applied'&&apply.revision===intent.postRevision&&apply.rowIsPostImage===true&&apply.indexIsPostImage===true&&restore.state==='not_applied';
