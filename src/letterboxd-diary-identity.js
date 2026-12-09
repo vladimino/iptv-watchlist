@@ -209,9 +209,19 @@ const LetterboxdDiaryIdentity=(()=>{
     return {kind:'response',status:200,headers:{get:()=>null},detail:fetched.detail,cooldownRecorded:true};
    },
   }:null;
+  const watchlistTransport=diaryCoordinator&&typeof WatchlistAdmissionUnified!=='undefined'&&typeof letterboxdPageTools==='function'?{
+   follow:async({lid})=>{
+    if(!checked.has(lid)){checked.add(lid);counts.checked++;fetched++;}
+    const fetchedPage=await LetterboxdRatedCandidates.follow(budgeted(fetchImpl,remaining),lid);
+    if(!plainObj(fetchedPage))return {stop:'network_error',network:true};
+    if(typeof fetchedPage.html==='string'&&fetchedPage.landing)return {...fetchedPage,followCode:lid};
+    return fetchedPage;
+   },
+   movieDetail:async({tmdb})=>LetterboxdRatedCandidates.movieDetail(env,tmdb,budgeted(fetchImpl,remaining)),
+  }:null;
   const ISO_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
-  const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
-  const notNowAll=reason=>{for(const item of page)outcomes.set(item.lid,{checked:false,class:'not_now',reason,retryAt:null,attempts:null,streak:null,terminal:false});};
+  const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),sourceQueuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:null,firstSeenSnapshotId:typeof item.firstSeenSnapshotId==='string'?item.firstSeenSnapshotId:null,firstSeenVersion:Number.isInteger(item.firstSeenVersion)?item.firstSeenVersion:null,seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
+  const notNowAll=reason=>{for(const item of page)outcomes.set(item.lid,{checked:false,class:'not_now',reason,retryAt:null,attempts:null,streak:null,terminal:false,envelopePending:true});};
   // AIR-602 / ADR 0207 decision 1: the admission marker is read FRESH before anything else. Under `closed` (and while it cannot be read) every id of this step is not-now and NOTHING is written: no source request,
   // no reservation, no entry, no backlog record (the reasons are not-now: no attempt, the place is kept, no ageing). `r2`, and an absent marker (the migration is not applied), run the code below unchanged.
   let admissionAtD1=false;
@@ -288,6 +298,7 @@ const LetterboxdDiaryIdentity=(()=>{
   // An id this step could not reach is kept for the next ordinary step (due now, attempts unchanged), never dropped. A new id gets its entry (and its place in the queue).
   // An entry this step reserved and then did not use is released at once (the same entry without its reservation), so a deferral never blocks the id for the reservation's lifetime.
   const release=item=>{const cur=stored.films[item.lid];if(mine.has(item.lid)&&cur&&!set[item.lid]){const {reservation:_released,...rest}=cur;set[item.lid]=rest;}};
+  const committedIds=new Set(),attemptedIds=new Set(),unknownIds=new Set();
   const defer=(item,prior)=>{release(item);counts.deferred++;if(!prior&&(item.slug||item.fromBacklog))set[item.lid]={reason:'deferred',class:'not_now',slug:item.slug||null,attempts:item.seed||0,streak:0,queuedAt:item.queuedAt||iso(now),lastAttemptAt:null,nextAttemptAt:iso(now)};};
   // An id without an entry takes a place in the document before anything is checked for it; when there is none left it waits in the backlog, recoverable and counted.
   const place=item=>{
@@ -344,8 +355,11 @@ const LetterboxdDiaryIdentity=(()=>{
   const take=async(item,prior)=>{
    const taken=await reserve(item,prior);
    if(taken==='ok')return true;
-   if(taken==='conflict'){counts.entryChanged=(counts.entryChanged||0)+1;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'entry_changed',retryAt:null,attempts:null,streak:null,terminal:false});}
-   else if(taken==='refused'){counts.capRefused++;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'diary_cap',retryAt:null,attempts:item.seed||0,streak:0,terminal:false});}
+   // A refused/contended/failed reservation proves nothing about the durable entry (a competitor may have installed a
+   // tag after this step's read): the id is UNKNOWN for the obligation accounting, never inferred absent from the old snapshot.
+   unknownIds.add(item.lid);
+   if(taken==='conflict'){counts.entryChanged=(counts.entryChanged||0)+1;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'entry_changed',retryAt:null,attempts:null,streak:null,terminal:false,envelopePending:true});}
+   else if(taken==='refused'){counts.capRefused++;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'diary_cap',retryAt:null,attempts:item.seed||0,streak:0,terminal:false,envelopePending:true});}
    else counts.deferred++;
    return false;
   };
@@ -502,8 +516,148 @@ const LetterboxdDiaryIdentity=(()=>{
     }
    }
   };
+  const resolveAtD1Watchlist=async(item,prior)=>{
+   const lid=item.lid,intended=intentOf(prior),slug=item.slug||prior?.slug||null;
+   const tagged=plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1?prior.admissionEnvelope:null;
+   // the item's own occurrence fields, compared verbatim against a retained envelope's source: a missing
+   // or changed occurrence is a mismatch the adapter refuses, never masked by the stored source. Callers
+   // that did not offer the current occurrence/token never reach this branch (the loop defers them).
+   // `queuedAt` here is the SOURCE occurrence time the caller offered (`sourceQueuedAt`), never the
+   // mutable scheduling queue position the shared norm defaults/backlog-overwrites below.
+   const source={lid:typeof lid==='string'?lid:null,slug:typeof slug==='string'?slug:null,firstSeenSnapshotId:item.firstSeenSnapshotId??null,firstSeenVersion:item.firstSeenVersion??null,queuedAt:item.sourceQueuedAt??null};
+   if(tagged&&tagged.route!=='watchlist_admission'){
+    // Another route's retained envelope: deferred UNCHANGED here — this shared due document is also serviced by
+    // the Diary caller, which must never lose it to a Watchlist fresh check or a recording over it.
+    record(item,'deferred',{admissionEnvelope:tagged});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    return;
+   }
+   const envU=late()?null:guarded(lid);
+   if(source.firstSeenSnapshotId==null||source.firstSeenVersion==null||source.queuedAt==null||!Array.isArray(item.guard)){
+    // The current ledger occurrence or row guard/token is unavailable on this offer (fresh AND replay): defer
+    // UNCHANGED before any admission effect — an exact tagged proof stays retained, never replayed beside a
+    // missing token and never masked with the stored source. An explicitly CHANGED occurrence still reaches
+    // the adapter and mismatches there.
+    if(tagged)record(item,'deferred',{admissionEnvelope:tagged});else defer(item,prior);
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,...(tagged?{envelopePending:true}:{})});
+    return;
+   }
+   if(!envU){defer(item,prior);return;}
+   // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
+   const persistEnvelope=(pair,evidence,src)=>record(item,'deferred',{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
+   const linkSettled=async(tmdb,src)=>{
+    if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
+    const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
+    if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src?.pair?.proofDigest||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src?.pair?.title??null,year:src?.pair?.year??null,tmdb});return;}
+    record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
+   };
+   const watchlistCheck=async()=>{
+    if(stopped||fetched>=STEP_LIMIT||STEP_BUDGET_MS>remaining())return {fetched:{stop:'deferred'}};
+    const fetchedPage=await watchlistTransport.follow({lid});
+    if(!plainObj(fetchedPage)||typeof fetchedPage.html!=='string'||!fetchedPage.landing)return {fetched:fetchedPage};
+    let tmdb=null;
+    try{const evidence=LetterboxdIdentity.pageEvidence(fetchedPage.html,fetchedPage.landing instanceof URL?fetchedPage.landing:new URL(String(fetchedPage.landing)),letterboxdPageTools());tmdb=evidence?.tmdbIds?.length===1?String(evidence.tmdbIds[0]):null;}catch{tmdb=null;}
+    if(!tmdb)return {fetched:fetchedPage};
+    const detail=await watchlistTransport.movieDetail({tmdb});
+    return {fetched:fetchedPage,detail,observedAt:iso(clock())};
+   };
+   let out;
+   try{
+    if(tagged){
+     // retained-pair recovery: resubmitted through S2's pair-known entry before any source request
+     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug,queuedAt:item.sourceQueuedAt??null},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,envelope:tagged,...(intended?{intendedTmdb:intended}:{})});
+    }else{
+     if(stopped||WRITE_RESERVE_MS>remaining()){defer(item,prior);return;}
+     out=await WatchlistAdmissionUnified.admitWatchlistItem(envU,{...item,slug,queuedAt:item.sourceQueuedAt??null},{fenceOldWriter:async()=>true,tools:letterboxdPageTools(),check:watchlistCheck,...(intended?{intendedTmdb:intended}:{})});
+    }
+   }catch(error){
+    if(error&&error.pendingPair)persistEnvelope(error.pendingPair,error.pendingEvidence,error.source);
+    else record(item,error?.code==='admission_identity_held'||error?.reason?'admission_held':ADMISSION_NOT_NOW[error?.code]||'deferred',{...(tagged?{admissionEnvelope:tagged}:{})});
+    // a systemic failure (moved/closed marker, lost fence, unavailable database) stops NEW source checks in
+    // this step, exactly as a transport stop does — it is not a per-item outcome to charge and move past
+    if(SYSTEMIC_CODES.has(String(error?.code)))stopped=true;
+    return;
+   }
+   if(out.stop||out.detail?.stop||out.settlement?.stop)stopped=true;
+   switch(out.outcome){
+    case 'admitted':case 'attached':case 'present':{
+     // the actual verified TMDB: the committed pair, the retained proof, or the CURRENT canonical owner read
+     // back through the bridge — never the durable intent or the Personal links index as proof (a
+     // present-from-D1 outcome may carry only the owner id, for a pair this step never checked)
+     let tmdb=String(out.tmdb||out.pair?.tmdb||out.pendingPair?.tmdb||'');
+     if(!TMDB.test(tmdb)){
+      const bridge=await CanonicalCatalogReader.catalogFilmIdentityBridge(env,lid).catch(()=>null);
+      if(bridge?.state==='ok'&&bridge.tmdb&&(!out.id||!bridge.filmId||bridge.filmId===out.id))tmdb=String(bridge.tmdb);
+     }
+     if(!TMDB.test(tmdb)){record(item,'deferred',{...(tagged?{admissionEnvelope:tagged}:{})});return;}
+     if(intended!==null&&tmdb!==intended){record(item,'source_changed');return;}
+     // the durable verified intent is persisted before the first non-atomic effect of this path (the link);
+     // the admission itself is S2's one atomic batch, so no intent window precedes it
+     await linkSettled(tmdb,out);return;
+    }
+    case 'conflict':{
+     // A conflict is a mutable canonical decision, never a success and never a stale charge: the catalog
+     // bridge reads claims only (no admission row, eligible evidence, ledger veto or retirement), so it can
+     // neither prove success nor bound this decision (a veto or an opposing claim can move while a trusted
+     // LID claim remains). Defer UNCHARGED with the exact retained envelope (when S2 acquired one); the next
+     // ledger-offered step re-decides through S2 itself (zero fetches on resubmit). No charge is manufactured
+     // by re-entering S2 or by a bridge-read guard, and a pure definite source refusal is the only adapter
+     // refusal charged in this switch.
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+     else record(item,'deferred');
+     return;
+    }
+    case 'wait':{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+     else defer(item,prior);
+     outcomes.set(lid,{checked:checked.has(lid),class:'not_now',reason:'in_flight',retryAt:out.dueAt??null,attempts:Number(stored.films[lid]?.attempts)||0,streak:Number(stored.films[lid]?.streak)||0,terminal:false,...(out.pendingPair||tagged?{envelopePending:true}:{})});return;
+    }
+    case 'source_unavailable':{
+     const detail=plainObj(out.detail)?out.detail:{};
+     if(out.reason==='deferred'){defer(item,prior);return;}
+     if(detail.outcome==='source_changed'){record(item,'source_changed');return;}
+     if(detail.outcome==='refused'){record(item,detail.reason||'policy_refused');return;}
+     // the adapter's typed retry class is consumed as-is: transport/not_now operational answers are never
+     // reclassified as charged definite outcomes by this writer, and a transport answer (including the
+     // adapter's caught `check_failed`) ends the pass — no later item is checked
+     if(detail.retry==='transport')stopped=true;
+     if(out.pendingPair){persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);return;}
+     const forceClass=detail.retry==='transport'?'transport':detail.retry==='not_now'?'not_now':null;
+     record(item,detail.reason||out.reason||'check_failed',{until:detail.until??out.until??null,...(forceClass?{forceClass}:{}),...(forceClass&&tagged?{admissionEnvelope:tagged}:{})});return;
+    }
+    case 'refused':{
+     // an invalid retained envelope is discarded as an explicit stale-proof decision (uncharged, cleared);
+     // a mutable ledger refusal (not_proved / evidence_not_in_force / evidence_ledger_absent) defers
+     // UNCHARGED with the exact envelope retained when one exists — with or without a new pair, the tagged
+     // proof is never dropped by a no-pair refusal; a pure definite source refusal charges once as before
+     if(out.reason==='pending_pair_mismatch'||out.reason==='pending_pair_incomplete'){record(item,'deferred');return;}
+     if(['not_proved','evidence_not_in_force','evidence_ledger_absent'].includes(out.reason)){
+      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+      else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+      else record(item,'deferred');
+      return;
+     }
+     record(item,'admission_failed');return;
+    }
+    case 'held':case 'redirect':{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+     else record(item,'admission_held');
+     return;
+    }
+    default:{
+     if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+     else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+     else record(item,'deferred');
+     return;
+    }
+   }
+  };
   const resolveAtD1=async(item,prior)=>{
    const lid=item.lid,intended=intentOf(prior),lidIntent=lidIntentOf(prior);
+   if(route==='watchlist_admission'&&watchlistTransport&&!lidIntent&&!prior?.pendingEvidence){await resolveAtD1Watchlist(item,prior);return;}
    if(route==='ratings_diary'&&diaryTransport&&!lidIntent&&!prior?.pendingEvidence){await resolveAtD1Unified(item,prior);return;}
    // A Diary-owned tagged envelope is deferred UNCHANGED here: this shared due document is also serviced by the
    // Watchlist caller, which must never route the retained pair into a legacy fresh acquisition or drop it by
@@ -611,14 +765,25 @@ const LetterboxdDiaryIdentity=(()=>{
    // The film slug of the same Diary row is kept on the shared entry: a caller that has none (a pruned first-seen snapshot) never turns it into `slug_missing`.
    if(!item.slug&&typeof prior?.slug==='string'&&SLUG.test(prior.slug))item.slug=prior.slug;
    // Another step holds this id's check reservation: it is neither checked nor written by this one (an expired reservation, left by a crashed step, is free).
-   if(reservedActive(prior)&&!mine.has(lid)){counts.deferred++;outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:prior.reservation.until,attempts:attempts,streak:Number(prior.streak)||0,terminal:false});continue;}
+   if(reservedActive(prior)&&!mine.has(lid)){counts.deferred++;outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:prior.reservation.until,attempts:attempts,streak:Number(prior.streak)||0,terminal:false,envelopePending:true});unknownIds.add(lid);continue;}
    // A Diary-owned tagged envelope is owed S2 proof, not a Personal link: an existing link (possibly inferred)
    // settles nothing here. The owning Diary caller replays it through S2 below; any other caller defers it
    // unchanged (no legacy fresh acquisition, no drop by recording over it).
-   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!=='ratings_diary'){
+   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!==(prior.admissionEnvelope.route||'ratings_diary')){
     record(item,'deferred',{admissionEnvelope:prior.admissionEnvelope});
-    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,envelopePending:true});
     continue;
+   }
+   // ALL internally created Watchlist items (due/backlog, not on the caller's page) defer unchanged:
+   // the due ledger offer is the only intake authority — no fresh admission and no tagged replay runs
+   // beside the current ledger token, whatever the stored entry holds. A caller-offered item carrying
+   // the current occurrence/token is the offer by definition.
+   if(route==='watchlist_admission'&&item.onPage===false){defer(item,prior);continue;}
+   // An OWNED Watchlist tagged obligation is consumed ahead of every already-linked/link-repair/backoff
+   // shortcut: those paths can clear or record over the entry without the retained proof being resubmitted.
+   if(route==='watchlist_admission'&&admissionAtD1&&plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&prior.admissionEnvelope.route==='watchlist_admission'){
+    if(!(await take(item,stored.films[lid]||null)))continue;
+    await resolveAtD1(item,prior);continue;
    }
    // Already linked: nothing to check. A pending entry on a linked id is a bridge that failed after the alias and the record link were committed (review of PR #720):
    // the committed projection is repaired (no outbound request, no admission, no new fact) and the entry is cleared only when that succeeded.
@@ -677,9 +842,9 @@ const LetterboxdDiaryIdentity=(()=>{
    // document is also serviced by the Watchlist step, which must never route the retained pair into a legacy
    // fresh acquisition or drop it by recording over it (the Diary caller consumes it on its own next step;
    // the linked-repair path above already settled the case where completion is actually proven).
-   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!=='ratings_diary'){
+   if(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route!==(prior.admissionEnvelope.route||'ratings_diary')){
     record(item,'deferred',{admissionEnvelope:prior.admissionEnvelope});
-    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
+    outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false,envelopePending:true});
     continue;
    }
    // 1. An existing trusted D1 bridge is consumed, never re-proved or re-registered.
@@ -698,7 +863,7 @@ const LetterboxdDiaryIdentity=(()=>{
      record(item,'link_conflict');continue;
     }catch{defer(item,prior);continue;}
    }
-   if(bridge&&(bridge.state==='conflict'||bridge.state==='retired')&&!(route==='ratings_diary'&&plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){record(item,'bridge_'+bridge.state);continue;}
+   if(bridge&&(bridge.state==='conflict'||bridge.state==='retired')&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1&&route===(prior.admissionEnvelope.route||'ratings_diary'))){record(item,'bridge_'+bridge.state);continue;}
    // 2. A bounded source check, only for an id that is due and only while the lease leaves room.
    if(!item.slug){record(item,'slug_missing');continue;}
    if(stopped||fetched>=STEP_LIMIT||remaining()<STEP_BUDGET_MS){defer(item,prior);continue;}
@@ -735,7 +900,7 @@ const LetterboxdDiaryIdentity=(()=>{
   }
   let persisted=true,refused=[],conflicted=[];
   // A real check that reached the source and got an answer (gone, definite or settled; not a transport stop) is the Monitor's proof of progress.
-  const answered=[...checked].some(lid=>settled.has(lid)||(set[lid]&&['gone','definite'].includes(classify(set[lid].reason))));
+  const answered=[...checked].some(lid=>settled.has(lid)||(set[lid]&&['gone','definite'].includes(storedClass(set[lid])||classify(set[lid].reason))));
   // The backlog ids that now have an entry (this step's, or one that already existed) leave it in the same write, bound to the record this step read.
   for(const item of wanted)if(Object.hasOwn(baseB,item.lid)&&!backlogAdd[item.lid]&&(set[item.lid]||settled.has(item.lid)||stored.films[item.lid]))backlogRemove.push(item.lid);
   {
@@ -748,23 +913,26 @@ const LetterboxdDiaryIdentity=(()=>{
    // AIR-673: the current-ownership assertion of every lid-only success rides in the SAME D1 batch as its entry write (a competing claim, a moved proof row or a missing own receipt refuses the write).
    for(const [lid,owned] of [...lidOwned]){try{ownerStatements.set(lid,await LetterboxdAdmissionD1.lidOnlySettlementGuard({lid,...owned}));}catch{ownershipLost.add(lid);}}
    const idsOf=[...new Set([...Object.keys(set),...clearNow,...removeNow,...Object.keys(backlogAdd)])];
+   for(const lid of idsOf)attemptedIds.add(lid);
    const pick=(map,lids)=>Object.fromEntries(lids.filter(lid=>Object.hasOwn(map,lid)).map(lid=>[lid,map[lid]]));
    const writeFor=lids=>{
     const inSet=pick(set,lids),inAdd=pick(backlogAdd,lids),inRemove=removeNow.filter(lid=>lids.includes(lid)),inClear=clearNow.filter(lid=>lids.includes(lid));
     return LetterboxdFacts.updateDiaryIdentity(env,{set:inSet,clear:inClear,backlogAdd:inAdd,backlogRemove:inRemove,backlogOnRefuse:pick(hints,lids),expect:expectOf([...Object.keys(inSet),...inClear,...inRemove,...Object.keys(inAdd)]),expectBacklog:Object.fromEntries([...Object.keys(inAdd),...inRemove].map(lid=>[lid,baseB[lid]??null])),extra:[...guardsOf(lids),...lids.filter(lid=>ownerStatements.has(lid)&&!ownershipLost.has(lid)).map(lid=>ownerStatements.get(lid))],...(answered?{checkedAt:iso(now)}:{})});
    };
-   const absorb=out=>{
+   const absorb=(out,lids)=>{
+    // a per-id write that returned (not refused/conflicted) is a CONFIRMED commit of that id's staged set/clear
+    for(const lid of lids)if(!(Array.isArray(out?.refused)&&out.refused.includes(lid))&&!(Array.isArray(out?.conflicts)&&out.conflicts.includes(lid)))committedIds.add(lid);
     for(const lid of Array.isArray(out?.refused)?out.refused:[])refused.push(lid);
     for(const lid of Array.isArray(out?.conflicts)?out.conflicts:[])conflicted.push(lid);
     counts.backlogFull+=Array.isArray(out?.full)?out.full.length:0;
    };
    try{
-    absorb(await writeFor(idsOf));
+    absorb(await writeFor(idsOf),idsOf);
    }catch(error){
     if(error&&error.code==='write_contention'&&idsOf.length>1){
      // Isolate: each id on its own (the first batch wrote nothing).
      for(const lid of idsOf){
-      try{absorb(await writeFor([lid]));}
+      try{absorb(await writeFor([lid]),[lid]);}
       catch(inner){if(inner&&inner.code==='write_contention')conflicted.push(lid);else{persisted=false;counts.persistFailed=1;break;}}
      }
     }else{
@@ -829,6 +997,22 @@ const LetterboxdDiaryIdentity=(()=>{
     const afterStep=lid=>clear.includes(lid)?null:set[lid]?JSON.stringify(set[lid]):base.get(lid)??null;
     if(Object.keys(claimSet).length||claimClear.length){try{await LetterboxdFacts.updateDiaryIdentity(env,{set:claimSet,clear:claimClear,expect:Object.fromEntries([...Object.keys(claimSet),...claimClear].map(lid=>[lid,afterStep(lid)]))});}catch{counts.persistFailed=1;}}
    }
+  }
+  // Positive obligation accounting: EVERY outcome this step returns states explicitly whether a tagged
+  // retained proof is still owed, derived from the final effective entry (this step's write, else the
+  // stored entry; a cleared/settled entry proves absence). Early exits (active reservation, entry
+  // changed, persist failed) are swept here too, so no caller ever infers "no obligation" from a
+  // missing boolean.
+  for(const item of wanted){
+   const o=outcomes.get(item.lid);if(!plainObj(o))continue;
+   // Absence is positively established only from a CONFIRMED durable state: the id's own write returned
+   // (committed set/clear), or no write was attempted for it and this step's authoritative read of the entry
+   // carried no envelope. A refused/failed/contended/unconfirmed write — or a lost final CAS where a competitor
+   // may have installed a tag since the read — is UNKNOWN, reported as owed (never false).
+   const unconfirmed=unknownIds.has(item.lid)||(attemptedIds.has(item.lid)&&!committedIds.has(item.lid));
+   const eff=clear.includes(item.lid)?null:(set[item.lid]||stored.films[item.lid]||null);
+   const owed=unconfirmed||!!(plainObj(eff?.admissionEnvelope)&&eff.admissionEnvelope.v===1);
+   if(owed)o.envelopePending=true;else if(o.envelopePending!==true)o.envelopePending=false;
   }
   return {labels,counts,outcomes};
  }
