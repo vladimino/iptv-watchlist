@@ -12,7 +12,7 @@
 //   3. ONE monotonic schema_contract bump `number - 1` -> `number`.
 // No carrier statement is rewritten: the accepted DDL, foreign keys, CHECKs, indexes, triggers and the two required initial rows
 // (`personal_guard` id 1, `personal_removal_control` id 1) are those of the staged files. `personal_stage` stays EMPTY (stages A/B/C unopened)
-// and `watchlist_listing_capability` stays EMPTY: its single row is inserted by the separate fenced capture step of the same drained operation.
+// and `watchlist_listing_capability` stays EMPTY: its single row is inserted by the operator's capability INSERT in the SAME atomic batch.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

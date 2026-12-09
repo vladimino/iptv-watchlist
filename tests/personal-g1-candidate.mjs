@@ -22,10 +22,19 @@ const sha=text=>createHash('sha256').update(text).digest('hex');
 
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const head=Number(names.at(-1).slice(0,4));
-// The candidate is built against the ACTUAL predecessor: the registry head of this checkout. If another migration lands first, this test fails
-// loudly and the candidate must be re-derived (guard, bump, pins, reference) against the new predecessor, as the START handoff requires.
-assert.equal(head,72,'the candidate was derived for predecessor 72; re-derive guard/bump/pins against the actual head before admission');
-assert.equal(TENTATIVE,head+1);
+// The fixture is built from the chain 0001..0072 only, so later unrelated numbered migrations never invalidate it. The head is NOT pinned: 0072 must be in the chain; when the
+// owner-assigned numbered file is in the tree, its bytes must equal the pinned ones (below).
+assert.ok(head>=72&&names.some(name=>name.startsWith('0072_')),'the 0072 predecessor is in the active chain');
+const admittedName=names.find(name=>name.startsWith('0073_'));
+if(!fs.existsSync(G1_CARRIERS[0].file)){
+ // After admission the staged carriers are retired: the numbered file is the only source and must equal the pins.
+ assert.ok(admittedName,'carriers retired but no admitted numbered file');
+ const bytes=fs.readFileSync('migrations/'+admittedName);
+ const Op=await import('../scripts/personal-g1-window-production.mjs');
+ assert.equal(sha(bytes),Op.G1_ITEM.sha256);assert.equal(admittedName,Op.G1_ITEM.file.split('/').pop());
+ console.log('personal g1 candidate: ok (admitted tree)');
+ process.exit(0);
+}
 const chainSql=upTo=>names.filter(name=>Number(name.slice(0,4))<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const base72=path.join(root,'base72.sqlite');sqlite(base72,chainSql(72));
 const base71=path.join(root,'base71.sqlite');sqlite(base71,chainSql(71));
@@ -135,7 +144,7 @@ let measured=null;
  // no Personal authority marker of any kind exists
  assert.deepEqual(rows(made.file,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'personal%authority%'"),[]);
  // the old (pre-I7) publisher still works against the schema-present/no-marker database ONLY until the capture: that is exactly why the schema and
- // the capture belong to one drained operation. It is observed here, not assumed; the drain is what stops it in production.
+ // the capture belong to ONE atomic batch. The intermediate state is observed here, not assumed.
  console.log('G1 fixture apply: '+measured.ms.toFixed(1)+' ms on scratch SQLite (a fixture timing, NOT a production measurement); 68 statements, 64 named objects, '+objectsAfter.length+' definitions after');
 }
 

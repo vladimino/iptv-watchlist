@@ -319,6 +319,13 @@ export function buildV71Reference(root=ROOT){
 // AIR-900: the reference of the Personal G1 window v72 -> v73. The numbered file does NOT exist in the tree (no number is reserved): the candidate is GENERATED from the three staged carriers by
 // scripts/personal-g1-candidate.mjs for the TENTATIVE number 73 and applied on top of the real chain 0001..0072 of `root`. At admission the owner-assigned number replaces 73 and this reference is regenerated.
 export const G1_TENTATIVE_NUMBER=73;
+// After admission the numbered file is in the tree and is the only source (the staged carriers are retired); before it, the candidate is generated from the carriers.
+function g1Text(root,number){
+ const prefix=String(number).padStart(4,'0')+'_';
+ const admitted=fs.readdirSync(path.join(root,'migrations')).filter(name=>name.startsWith(prefix)&&name.endsWith('.sql'));
+ if(admitted.length>1)throw new Error('ambiguous admitted file for '+number);
+ return admitted.length?fs.readFileSync(path.join(root,'migrations',admitted[0]),'utf8'):buildG1Candidate({number,root}).text;
+}
 export function buildV72Reference(root=ROOT,{number=G1_TENTATIVE_NUMBER}={}){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air900-reference-'));
  try{
@@ -330,7 +337,7 @@ export function buildV72Reference(root=ROOT,{number=G1_TENTATIVE_NUMBER}={}){
   let previous=null;
   const data={format:1,window:'v72',baseVersion:base,endVersion:number,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:base,toVersion:number,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over every later file, none of which touches the table (the G1 candidate does not either); no other object or hash is accepted'}},steps:{}};
-  const files=[...names.map(name=>({version:Number(name.slice(0,4)),text:fs.readFileSync(path.join(root,'migrations',name),'utf8')})),{version:number,text:buildG1Candidate({number,root}).text}];
+  const files=[...names.map(name=>({version:Number(name.slice(0,4)),text:fs.readFileSync(path.join(root,'migrations',name),'utf8')})),{version:number,text:g1Text(root,number)}];
   for(const {version,text} of files){
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(text).map(sql=>sql+';').join('\n')+'\n');
    if(version<base)continue;

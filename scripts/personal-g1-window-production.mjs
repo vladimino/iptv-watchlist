@@ -1,22 +1,23 @@
 #!/usr/bin/env node
-// AIR-900 (ADR 0246 G1): the owner-only operator of the Personal + Watchlist listing evidence schema apply and the Watchlist listing capture, as ONE drained
-// operation (ADR 0246 sections 6.4 and 7.1). DORMANT, PREPARED OFFLINE: this file is not run by the Worker, a deploy, a Task or a flag, and merging it authorizes
-// nothing. `--apply` needs its own exact owner L3 GO naming the manifest digest, the operator digest, the number the owner assigns, the pointer pin and the
-// Watchlist generation. Default is read-only `--status`.
+// AIR-900 (ADR 0246 G1): the owner-only operator of the Personal + Watchlist listing evidence schema apply AND the Watchlist listing capture, as ONE atomic D1 batch
+// (ADR 0246 sections 6.4 and 7.1). DORMANT, PREPARED OFFLINE: this file is not run by the Worker, a deploy, a Task or a flag, and merging it authorizes nothing.
+// `--apply` needs its own exact owner L3 GO naming the manifest digest, the operator digest, the number the owner assigns, the pointer pin and the Watchlist generation.
+// Default is read-only `--status`.
 //
-// It composes, and does not modify, the existing window operator (scripts/d1-migration-window-production.mjs): the same pinned-file, statement-shape,
-// reference-schema, strict-read, Time Travel bookmark and no-retry contracts, with its OWN manifest, reference and digest, so no earlier window's pins move.
-// Differences from the compatible-additive windows, and why:
-//   * The candidate is GENERATED (scripts/personal-g1-candidate.mjs) from the three accepted staged carriers for the TENTATIVE number below, because no number is
-//     reserved and the file is not in the active chain; at admission the owner-assigned number replaces it, the bytes are committed as the numbered file and the
-//     pins and the reference are regenerated. The operator refuses any bytes that differ from the manifest pins.
-//   * The drain is PROVEN, not assumed: `apply` refuses unless the Watchlist authority marker is `d1` with writes `held` at the pinned generation (the existing
-//     hold fence of src/watchlist-cutover.js: every publication batch carries a guard `mode='d1' AND writes='open' AND generation=?`, so none can commit) and the
-//     pointer is at the pinned version. Placing and lifting the hold are separate owner-gated steps of the runbook, outside this operator.
-//   * TWO confirmed batches, never one transaction: (1) the schema batch (guard, 64 objects, two initial rows, one version bump), read back in full; (2) the
-//     capture, the existing fenced `activateListingCapture` (pointer CAS, exact catalogue, no marker before), read back. A lost reply, a mismatch or a partial result
-//     STOPS: the hold is preserved, nothing is retried, replayed or hand-repaired; the state is reconciled read-only first.
-//   * No seed, no catch-up, no seal, no Personal stage row or marker, no flag, Task or Access change, no R2 write.
+// It composes, and does not modify, the existing window operator (scripts/d1-migration-window-production.mjs): the same pinned-file, statement-shape, reference-schema,
+// strict-read, Time Travel bookmark and no-retry contracts, with its OWN manifest, reference and digest, so no earlier window's pins move. What differs, and why:
+//   * PRODUCTION CONSUMES THE ADMITTED FILE ONLY. `apply` reads `migrations/<G1_ITEM.file>` from the tree, verifies its SHA-256 and git blob against the pins and sends exactly
+//     those statements. There is no generator and no staged carrier on the production path: before admission (no numbered file) `apply` refuses `not_admitted` with zero
+//     writes; `--status` still reports. The tentative number and its pins are replaced by the owner-assigned ones at admission (runbook section 11).
+//   * ONE ATOMIC BATCH, NO HOLD. The batch is: a guard that aborts the whole batch unless the Watchlist authority marker is `d1`/`open` at the pinned generation and the pointer
+//     is at the pinned version; the admitted file's statements verbatim (predecessor guard, 64 objects, two initial rows, the version bump); and the capability INSERT in mode
+//     `capture`, `generation` 0, `captured_through` = the pinned pointer version. Schema and capture commit together or not at all, so the "schema installed, capability empty"
+//     state (where every publication refuses `unavailable`) cannot arise, and no Watchlist hold, 503 or new authority transition is involved. An old-code publication that
+//     commits before the batch moves the pointer and aborts it (clean refusal); one after it leaves `captured_through` behind, which ADR 0246 7.1 step 4 (catch-up, AIR-901) is
+//     defined to close. The old-writer DRAIN of ADR 0246 6.4 belongs to the G3 flip, not to G1.
+//   * A lost reply, a mismatch or an unreadable readback STOPS: nothing is retried, replayed or hand-repaired; the state is reconciled read-only first. Only two states are in
+//     protocol: v72 untouched, or v73 with a valid capability. Anything else is reported, never "repaired" by this operator.
+//   * No seed, no catch-up, no seal, no Personal stage row or marker, no flag, Task or Access change, no R2 write, no Watchlist hold.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,11 +25,10 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites,normalize,STATEMENT_BYTES} from './published-epg-production.mjs';
 import {stepStatements,objectFingerprint,ownedName,PREFLIGHT_MAX_MS,V58_ALTERNATE} from './d1-migration-window-production.mjs';
-import {buildG1Candidate} from './personal-g1-candidate.mjs';
-import {activateListingCapture} from '../src/watchlist-listing-evidence.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 const sha256=value=>createHash('sha256').update(value).digest('hex');
+const gitBlob=bytes=>createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 const num=value=>value===null||value===undefined?null:Number(value);
 const stable=value=>JSON.stringify(value,(key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(name=>[name,item[name]])):item);
 
@@ -38,13 +38,15 @@ export const operatorSha256=()=>sha256(fs.readFileSync(OPERATOR_PATH));
 export const G1_NUMBER=73;
 export const G1_BASE=72;
 export const G1_REFERENCE_FILE='scripts/d1-migration-window-v72-reference.json';
-const candidateFor=(root=ROOT)=>buildG1Candidate({number:G1_NUMBER,root});
-// The pins of the generated bytes (SHA-256 and git blob), recorded here so that a change of any carrier, of the generator or of the number is refused.
+// The pins of the ADMITTED numbered file (SHA-256 and git blob). At admission the owner-assigned number replaces the tentative one and these pins are regenerated.
 export const G1_ITEM={version:G1_NUMBER,from:G1_BASE,to:G1_NUMBER,file:'migrations/0073_personal_facts_g1_candidate.sql',
  blob:'5623962054a8bdd3bd1f2904417e404a4b5b7dca',sha256:'a65350a9811c03cf03a3d167f8c721dc5ba54fc594e7b41b74ae352d1bef298a',scope:'AIR-900 G1'};
 export const referenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,G1_REFERENCE_FILE));
 export const referenceSha256=(root=ROOT)=>sha256(referenceBytes(root));
-export const manifestText=(root=ROOT)=>G1_ITEM.version+' '+G1_ITEM.file+' '+G1_ITEM.sha256+' '+G1_ITEM.blob+'\nv72-reference '+referenceSha256(root)+'\n';
+// The code the capability row semantics depend on is pinned too: a changed dependency changes the manifest digest, so the approved digest no longer matches and `apply` refuses with zero writes.
+export const DEPENDENCIES=['src/watchlist-listing-evidence.js','src/watchlist-d1.js'];
+export const dependencyPins=(root=ROOT)=>DEPENDENCIES.map(file=>file+' '+sha256(fs.readFileSync(path.join(root,file))));
+export const manifestText=(root=ROOT)=>G1_ITEM.version+' '+G1_ITEM.file+' '+G1_ITEM.sha256+' '+G1_ITEM.blob+'\nv72-reference '+referenceSha256(root)+'\n'+dependencyPins(root).map(line=>'dep '+line+'\n').join('');
 export const manifestSha256=(root=ROOT)=>sha256(manifestText(root));
 
 const cache=new Map();
@@ -66,6 +68,32 @@ export function loadReference(root=ROOT){
  cache.set(key,loaded);
  return loaded;
 }
+// The 64 object names the version adds, from the pinned reference (the same definitions the admitted file creates).
+export function g1Objects(root=ROOT){
+ const data=JSON.parse(referenceBytes(root).toString('utf8'));
+ return Object.keys(data.steps[String(G1_NUMBER)].set).filter(name=>!Object.hasOwn(data.base,name)).sort();
+}
+// The ONLY source of the bytes sent in production: the numbered file in the tree, verified against the pins. Missing is `not_admitted`; other bytes are `file_not_pinned`.
+export function admittedFile(root=ROOT){
+ let bytes;
+ try{bytes=fs.readFileSync(path.join(root,G1_ITEM.file));}catch{throw new OperatorStop('not_admitted',3,{file:G1_ITEM.file,applied:[]});}
+ const found={sha256:sha256(bytes),blob:gitBlob(bytes)};
+ if(found.sha256!==G1_ITEM.sha256||found.blob!==G1_ITEM.blob)throw new OperatorStop('file_not_pinned',3,{file:G1_ITEM.file,applied:[]});
+ return {bytes,...found};
+}
+// The atomic batch around the admitted statements: the guard FIRST (the whole batch aborts through the id-0 CHECK, the pattern of the predecessor guard) and the capability
+// INSERT LAST. Values are validated integers and an ISO stamp; nothing else is interpolated.
+const GUARD_PREFIX="INSERT INTO schema_contract (id, version, note) SELECT 0, 0, 'refused' WHERE NOT (";
+export function guardSql({pointerVersion,watchlistGeneration}){
+ if(!Number.isInteger(pointerVersion)||pointerVersion<0||!Number.isInteger(watchlistGeneration)||watchlistGeneration<0)throw new OperatorStop('usage',2);
+ return GUARD_PREFIX+"EXISTS (SELECT 1 FROM watchlist_authority WHERE id = 1 AND mode = 'd1' AND writes = 'open' AND generation = "+watchlistGeneration+") AND EXISTS (SELECT 1 FROM watchlist_current WHERE id = 1 AND version = "+pointerVersion+"))";
+}
+export function captureSql({pointerVersion,now}){
+ const stamp=new Date(now).toISOString();
+ if(!Number.isInteger(pointerVersion)||pointerVersion<0||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(stamp))throw new OperatorStop('usage',2);
+ return "INSERT INTO watchlist_listing_capability (id, mode, generation, captured_through, updated_at) VALUES (1, 'capture', 0, "+pointerVersion+", '"+stamp+"')";
+}
+export const batchSql=(bytes,{pointerVersion,watchlistGeneration,now})=>[guardSql({pointerVersion,watchlistGeneration}),...stepStatements(G1_ITEM,bytes),captureSql({pointerVersion,now})];
 // The accepted owner decision A (6 Dec 2026) for `canonical_producer_chain` is carried unchanged; nothing else is ever accepted.
 export function chainReport(state,{root=ROOT,alternateDecision=true}={}){
  const version=state.schemaVersion;
@@ -104,10 +132,10 @@ const WATCHLIST_COUNTED=['watchlist_snapshot','watchlist_member','watchlist_chan
 // The facts of the window: what the drained Watchlist stream must keep (pointer row, retained-row counts, the hold marker) and what must be absent/empty before
 // and exactly present/empty after (the 64 objects, the stage marker, the capability, the evidence). Counts, digests and codes only.
 export async function windowFacts(binding,state,{root=ROOT}={}){
- const candidate=candidateFor(root);
+ const objectNames=g1Objects(root);
  const tables=new Set(state.tables);
- const facts={objectsPresent:null,marker:null,pointer:null,watchlistCounts:null,markersDigest:null,stageRows:null,capabilityRows:null,evidenceRows:null,guardRows:null,removalControlRows:null,personalRowsOutsideControls:null};
- facts.objectsPresent=(await oneOf(binding,'SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('+q(candidate.objects)+')','n')).n;
+ const facts={objectsPresent:null,marker:null,pointer:null,watchlistCounts:null,markersDigest:null,stageRows:null,capabilityRows:null,capability:null,evidenceRows:null,guardRows:null,removalControlRows:null,personalRowsOutsideControls:null};
+ facts.objectsPresent=(await oneOf(binding,'SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('+q(objectNames)+')','n')).n;
  if(tables.has('watchlist_authority')){
   const marker=await rowsOf(binding,'SELECT mode, generation, writes FROM watchlist_authority');
   facts.marker=marker.length===1?{mode:String(marker[0].mode),generation:num(marker[0].generation),writes:String(marker[0].writes)}:null;
@@ -126,11 +154,12 @@ export async function windowFacts(binding,state,{root=ROOT}={}){
  const after=name=>tables.has(name);
  facts.stageRows=after('personal_stage')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_stage','n')).n:null;
  facts.capabilityRows=after('watchlist_listing_capability')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM watchlist_listing_capability','n')).n:null;
+ if(facts.capabilityRows===1)facts.capability=(await rowsOf(binding,'SELECT mode, generation, captured_through FROM watchlist_listing_capability'))[0];
  facts.evidenceRows=after('watchlist_listing_evidence')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM watchlist_listing_evidence','n')).n:null;
  facts.guardRows=after('personal_guard')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_guard','n')).n:null;
  facts.removalControlRows=after('personal_removal_control')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_removal_control','n')).n:null;
- if(facts.objectsPresent===candidate.objects.length){
-  const others=state.tables.filter(name=>(name.startsWith('personal_')||name.startsWith('watchlist_listing_'))&&!['personal_guard','personal_removal_control','watchlist_listing_capability'].includes(name));
+ if(facts.objectsPresent===objectNames.length){
+  const others=state.tables.filter(name=>(name.startsWith('personal_')||name.startsWith('watchlist_listing_'))&&!['personal_guard','personal_removal_control','watchlist_listing_capability','watchlist_listing_evidence'].includes(name));
   let total=0;for(const name of others)total+=(await oneOf(binding,'SELECT COUNT(*) AS n FROM '+name,'n')).n;
   facts.personalRowsOutsideControls=total;
  }
@@ -155,17 +184,18 @@ export async function read(binding,{root=ROOT}={}){
  state.chain=chainReport(state,{root});
  return state;
 }
-// What the drained operation must leave exactly as it is: the hold marker, the pointer row, the retained Watchlist counts and every authority marker.
+// What the operation compares before the batch (reads around the bookmark) and what a clean statement rejection reports as drift: the marker, the pointer row, the retained Watchlist counts and every authority marker.
 const imageOf=state=>({marker:state.windowFacts.marker,pointer:state.windowFacts.pointer,watchlistCounts:state.windowFacts.watchlistCounts,markersDigest:state.windowFacts.markersDigest});
 const preservedProblems=(before,after)=>{
  const problems=[];
  for(const key of ['marker','pointer','watchlistCounts','markersDigest'])if(stable(before[key])!==stable(after[key]))problems.push(key);
  return problems;
 };
-// Before the schema batch: nothing of the candidate exists. After the schema batch and before the capture: all 64 objects, the two initial rows, no other row, no
-// stage row, an EMPTY capability. After the capture: the same with exactly one capability row (checked by `captureProblems`).
-export function inertProblems(state,{phase}){
- const facts=state.windowFacts,problems=[],objects=candidateFor().objects.length;
+// Before the batch: nothing of the candidate exists. After it: all 64 objects, the two initial rows, no other row, no stage row, no evidence and exactly one valid capability
+// (`capture`, generation 0, captured_through = the pinned pointer version; checked by the caller). The batch is atomic, so a state with the objects and an EMPTY capability is
+// out of protocol (reported as `schema_without_capture`, never produced by this operator).
+export function inertProblems(state,{phase,root=ROOT}){
+ const facts=state.windowFacts,problems=[],objects=g1Objects(root).length;
  if(!facts)return ['facts_unreadable'];
  if(phase==='before'){
   if(facts.objectsPresent!==0)problems.push('objects:present_early');
@@ -177,9 +207,10 @@ export function inertProblems(state,{phase}){
  if(facts.removalControlRows!==1)problems.push('personal_removal_control:rows');
  if(facts.personalRowsOutsideControls!==0)problems.push('personal:rows');
  if(facts.evidenceRows!==0)problems.push('evidence:not_empty');
- if(phase==='schema'&&facts.capabilityRows!==0)problems.push('capability:not_empty');
  return problems;
 }
+// A completed capture: one row, a known mode, integer generation and captured_through. AIR-901 later moves these legitimately (catch-up, seal), so the operator does not pin their values at rest.
+export const capabilityValid=facts=>facts?.capabilityRows===1&&facts.capability&&['capture','sealed'].includes(facts.capability.mode)&&Number.isInteger(num(facts.capability.generation))&&Number.isInteger(num(facts.capability.captured_through));
 export function decide(state,{through,start=null,apply=false,pointerVersion=null,watchlistGeneration=null}={}){
  if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
  const version=state.schemaVersion;
@@ -187,44 +218,51 @@ export function decide(state,{through,start=null,apply=false,pointerVersion=null
  if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
  if(through!==G1_NUMBER)return {decision:'target_invalid'};
  if(apply&&start!==version)return {decision:'start_mismatch'};
- if(version===through)return {decision:'already_at_target'};
  const facts=state.windowFacts;
+ if(version===through){
+  // At the target the schema alone is not completion: the capability must be a valid completed capture. Schema-only or a malformed capability is out of protocol and never
+  // adopted as success; the operator offers no repair path for it (runbook section 7).
+  if(!facts)return {decision:'state_unreadable'};
+  if(facts.capabilityRows===0)return {decision:'schema_without_capture'};
+  if(!capabilityValid(facts))return {decision:'capability_invalid'};
+  return {decision:'already_at_target'};
+ }
  if(!facts||facts.marker===null||facts.pointer===null)return {decision:'state_unreadable'};
  const inert=inertProblems(state,{phase:'before'});
  if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(',')};
- // The drain proof: the Watchlist hold fence at the pinned generation, and the pointer at the pinned version.
- if(facts.marker.mode!=='d1')return {decision:'drain_not_held',detail:'marker_mode:'+facts.marker.mode};
- if(facts.marker.writes!=='held')return {decision:'drain_not_held',detail:'writes:'+facts.marker.writes};
+ // The guard the batch carries, judged now as well: the Watchlist authority is d1 and open at the pinned generation, and the pointer is at the pinned version.
+ if(facts.marker.mode!=='d1')return {decision:'authority_not_d1',detail:'marker_mode:'+facts.marker.mode};
+ if(facts.marker.writes!=='open')return {decision:'authority_held',detail:'writes:'+facts.marker.writes};
  if(apply&&facts.marker.generation!==watchlistGeneration)return {decision:'authority_moved'};
  if(apply&&facts.pointer.version!==pointerVersion)return {decision:'pointer_moved'};
  return {decision:'apply'};
 }
 const view=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v72',chain:state.chain,facts:state.windowFacts,beforeImage:state.windowFacts?imageOf(state):null}:null;
 
-export async function execute(command,{binding,captureBinding=binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
+export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
  ctx.window='v72';
  ctx.applied=ctx.applied||[];
  const startedMs=clock();
  let current=await read(binding,{root});
- const candidate=candidateFor(root);
  const digest=manifestSha256(root),opDigest=operatorSha256();
- const pinned=candidate.sha256===G1_ITEM.sha256&&candidate.blob===G1_ITEM.blob;
  if(command==='status'){
-  return {operation:'status',window:'v72',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:referenceSha256(root),candidatePinned:pinned,
-   candidate:{number:G1_NUMBER,tentative:true,sha256:candidate.sha256,gitBlob:candidate.blob,objects:candidate.objects.length,statements:stepStatements(G1_ITEM,candidate.bytes).length},
+  let admitted=null;
+  try{const file=admittedFile(root);admitted={sha256:file.sha256,gitBlob:file.blob,statements:stepStatements(G1_ITEM,file.bytes).length};}catch{admitted=null;}
+  return {operation:'status',window:'v72',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:referenceSha256(root),dependencies:dependencyPins(root),
+   admitted:Boolean(admitted),candidate:{number:G1_NUMBER,tentative:true,file:G1_ITEM.file,pinnedSha256:G1_ITEM.sha256,pinnedGitBlob:G1_ITEM.blob,objects:g1Objects(root).length,...(admitted?{statements:admitted.statements}:{})},
    at:new Date(clock()).toISOString(),...view(current),
    plan:{[G1_NUMBER]:{...decide(current,{through:G1_NUMBER})}},
-   unobservable:['Workflow instances and the Letterboxd Sync mode document (checked by the hold runbook step, not by this operator)','Scheduled Tasks','deployed Worker version and traffic routing','D1 account and UUID, checked by the transport'],
-   externalValidity:'The drain is the Watchlist hold marker read here (d1/held at the pinned generation); the operator cannot place or lift it. No quiet proof, no flag attestation: only the Watchlist stream is drained, every other stream writes naturally and is not compared except the authority markers.'};
+   unobservable:['Workflow instances and the Letterboxd Sync mode document','Scheduled Tasks','deployed Worker version, traffic routing and the rollout floor (old-code instances)','D1 account and UUID, checked by the transport'],
+   externalValidity:'No hold and no drain: the batch is guarded by the Watchlist authority (d1/open at the pinned generation) and the pointer version, so a publication that commits first aborts it cleanly. Natural activity of every other stream is not compared except the authority markers.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
- if(!pinned)throw new OperatorStop('file_not_pinned',3);
+ // Production sends only the admitted numbered file: absent is `not_admitted`, other bytes are `file_not_pinned`; both before any write.
+ const candidate=admittedFile(root);
  const {through,start,pointerVersion,watchlistGeneration}=params;
  const verdict=decide(current,{through,start,apply:true,pointerVersion,watchlistGeneration});
  if(verdict.decision==='already_at_target')return {operation:'apply',window:'v72',writes:false,writeState:'none',through,applied:[],after:view(current)};
  if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:view(current)});
- const statements=stepStatements(G1_ITEM,candidate.bytes).map(sql=>binding.prepare(sql).bind());
  const boundaryMs=clock();
  if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
  // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, judged on a clock taken after both.
@@ -239,60 +277,45 @@ export async function execute(command,{binding,captureBinding=binding,ctx={track
  if(preservedProblems(imageOf(current),imageOf(fresh)).length)throw new OperatorStop('intervening_write',3,{applied:[],state:view(fresh),beforeImage:imageOf(current)});
  current=fresh;
  ctx.beforeImage=imageOf(current);
- ctx.submitted={version:G1_NUMBER,step:'schema'};
+ const sql=batchSql(candidate.bytes,{pointerVersion,watchlistGeneration,now:sendMs});
+ const statements=sql.map(text=>binding.prepare(text).bind());
+ ctx.submitted={version:G1_NUMBER,step:'schema+capture'};
  ctx.track('unknown');
- // ---- batch 1: the schema ----
+ // ---- the ONE atomic batch: guard, the admitted statements, the capability ----
  try{await binding.batch(statements);}
  catch(error){
   if(error instanceof OperatorStop){ctx.track('none');throw error;}
   let after=null;try{after=await read(binding,{root});}catch{after=null;}
-  // Only a PROVEN statement rejection whose readback equals the before-state may end as "not applied". Everything else is unknown; nothing is retried or restored.
-  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===G1_BASE&&after.chain.verified&&preservedProblems(ctx.beforeImage,imageOf(after)).length===0&&inertProblems(after,{phase:'before'}).length===0;
+  // Only a PROVEN statement rejection whose readback equals the before-state may end as "not applied" (a guard that no longer held lands here too). Everything else is unknown;
+  // nothing is retried or restored.
+  // The batch is atomic: a statement rejection (the guard included) rolled the whole of it back. What another actor changed meanwhile (the marker, the pointer) is REPORTED as `drift`, not mistaken for our write.
+  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===G1_BASE&&after.chain.verified&&inertProblems(after,{phase:'before',root}).length===0;
   ctx.track(clean?'none':'unknown');
-  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{step:'schema',fileOutcome:clean?'not_applied':'unknown',applied:[],state:view(after),beforeImage:ctx.beforeImage});
+  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{step:'schema+capture',fileOutcome:clean?'not_applied':'unknown',applied:[],...(clean?{drift:preservedProblems(ctx.beforeImage,imageOf(after))}:{}),state:view(after),beforeImage:ctx.beforeImage});
  }
- let afterSchema;
- try{afterSchema=await read(binding,{root});}
- catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema',fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
- const schemaProblems=[];
- if(afterSchema.schemaVersion!==G1_NUMBER||afterSchema.contract.length!==1)schemaProblems.push('schema_version');
- if(!afterSchema.chain.verified)schemaProblems.push('chain');
- schemaProblems.push(...preservedProblems(ctx.beforeImage,imageOf(afterSchema)));
- schemaProblems.push(...inertProblems(afterSchema,{phase:'schema'}).map(name=>'inert:'+name));
- if(schemaProblems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema',fileOutcome:'unknown',reason:'readback_mismatch',problems:schemaProblems,applied:[],state:view(afterSchema)});}
+ let after;
+ try{after=await read(binding,{root});}
+ catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema+capture',fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
+ // Nothing is drained, so natural activity may legitimately run between the commit and this readback: the pointer may have moved on and a publication of the new code may have
+ // written evidence. What must hold regardless: the schema at the target, the chain, the authority markers untouched (no hold placed or lifted by anyone), the pinned pointer not
+ // moved BACKWARDS, and a valid capture whose captured_through is at least the pin. While the pointer is still exactly the pinned one the strict checks apply: no evidence, capture at the pin.
+ const problems=[];
+ if(after.schemaVersion!==G1_NUMBER||after.contract.length!==1)problems.push('schema_version');
+ if(!after.chain.verified)problems.push('chain');
+ const before=ctx.beforeImage,facts=after.windowFacts;
+ if(stable(before.marker)!==stable(facts.marker))problems.push('marker');
+ if(before.markersDigest!==facts.markersDigest)problems.push('markersDigest');
+ const quiet=stable(before.pointer)===stable(facts.pointer);
+ if(!facts.pointer||facts.pointer.version<pointerVersion)problems.push('pointer_regressed');
+ problems.push(...inertProblems(after,{phase:'capture',root}).filter(name=>quiet||name!=='evidence:not_empty').map(name=>'inert:'+name));
+ const cap=facts.capability;
+ if(facts.capabilityRows!==1||!cap||cap.mode!=='capture'||num(cap.generation)!==0||(quiet?num(cap.captured_through)!==pointerVersion:!(num(cap.captured_through)>=pointerVersion)))problems.push('capability:value');
+ if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema+capture',fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:view(after)});}
  ctx.track('committed');
- ctx.applied.push({version:G1_NUMBER,step:'schema',sha256:candidate.sha256,at:new Date(clock()).toISOString()});
- // ---- batch 2: the listing capture, the existing fenced helper (pointer CAS, exact catalogue, no marker before). The schema is committed: from here a failure is a
- // STOP with the hold preserved, never a replay of the schema and never a hand repair. ----
- ctx.submitted={version:G1_NUMBER,step:'capture'};
- ctx.track('unknown');
- let captured;
- try{captured=await activateListingCapture(captureBinding,{expectedPointerVersion:pointerVersion,now:clock()});}
- catch{captured=null;}
- let afterCapture=null;
- try{afterCapture=await read(binding,{root});}catch{afterCapture=null;}
- const capability=afterCapture?await rowsOf(binding,'SELECT mode, generation, captured_through FROM watchlist_listing_capability').catch(()=>null):null;
- const captureProblems=[];
- if(!captured||captured.ok!==true)captureProblems.push('capture:'+(captured?captured.reason:'no_reply'));
- if(!afterCapture)captureProblems.push('readback_unreadable');
- else{
-  if(afterCapture.schemaVersion!==G1_NUMBER||!afterCapture.chain.verified)captureProblems.push('schema');
-  captureProblems.push(...preservedProblems(ctx.beforeImage,imageOf(afterCapture)).map(name=>'preserved:'+name));
-  const rest=inertProblems(afterCapture,{phase:'capture'});captureProblems.push(...rest.map(name=>'inert:'+name));
-  if(afterCapture.windowFacts.capabilityRows!==1)captureProblems.push('capability:rows');
-  if(!capability||capability.length!==1||capability[0].mode!=='capture'||num(capability[0].generation)!==0||num(capability[0].captured_through)!==pointerVersion)captureProblems.push('capability:value');
- }
- if(captureProblems.length){
-  // A refused capture (stale pointer, marker present, catalogue mismatch) wrote nothing and may be reconciled; anything unreadable is unknown. Either way: stop.
-  const refusedClean=captured&&captured.ok===false&&Boolean(afterCapture)&&afterCapture.windowFacts.capabilityRows===0;
-  ctx.track(refusedClean?'committed':'unknown');
-  throw new OperatorStop('capture_uncertain',3,{step:'capture',schemaOutcome:'committed',captureOutcome:refusedClean?'refused_nothing_written':'unknown',problems:captureProblems,holdPreserved:true,applied:[...ctx.applied],state:view(afterCapture)});
- }
- ctx.track('committed');
- ctx.applied.push({version:G1_NUMBER,step:'capture',capturedThrough:pointerVersion,at:new Date(clock()).toISOString()});
+ ctx.applied.push({version:G1_NUMBER,step:'schema+capture',sha256:candidate.sha256,capturedThrough:pointerVersion,at:new Date(clock()).toISOString()});
  ctx.submitted=null;
- return {operation:'apply',window:'v72',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...ctx.applied],holdLifted:false,
-  nextStep:'lift the Watchlist hold through its own owner-gated runbook step after the independent readback',after:view(afterCapture),capability:capability[0]};
+ return {operation:'apply',window:'v72',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...ctx.applied],
+  nextStep:'independent readback by the Controller; AIR-901 (seed, catch-up, seal) is separate and not authorized here',after:view(after),capability:cap};
 }
 
 const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--pointer-version':'pointerVersion','--watchlist-generation':'watchlistGeneration'};
@@ -322,7 +345,7 @@ export function parseArgs(argv){
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
  return {command,params:{through:Number(parsed.through),start:Number(parsed.start),pointerVersion:Number(parsed.pointerVersion),watchlistGeneration:Number(parsed.watchlistGeneration),manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256}};
 }
-// Reads go through the strict binding (a response without a result array is an error); statements are sent exactly as written. The capture, which binds parameters, takes the shared binding.
+// Reads go through the strict binding (a response without a result array is an error); statements are sent exactly as written, with no bound parameters.
 const strictBinding=(binding,adapter)=>({...binding,prepare:sql=>({bind:(...params)=>{
  if(params.length)throw new OperatorStop('usage',2,{reason:'window_binds_no_parameters'});
  if(Buffer.byteLength(sql,'utf8')>STATEMENT_BYTES)throw new OperatorStop('batch_too_large',3);
@@ -330,12 +353,12 @@ const strictBinding=(binding,adapter)=>({...binding,prepare:sql=>({bind:(...para
 }})});
 export async function runPersonalG1Window({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,deps=null,clock=Date.now,root=ROOT}={}){
  const ctx={writeState:'none',applied:[],submitted:null,bookmark:null,window:null,beforeImage:null,bookmarks:{},track(state){ctx.writeState=state;}};
- let binding=null,captureBinding=null,readBookmarkAfter=null;
+ let binding=null,readBookmarkAfter=null;
  try{
   const parsed=parseArgs(argv);
   if(parsed.report)return {exit:0,result:parsed.report};
   if(deps){
-   ({binding}=deps);captureBinding=deps.captureBinding||binding;
+   ({binding}=deps);
    if(parsed.command==='apply'&&deps.bookmark){ctx.bookmark=await deps.bookmark();readBookmarkAfter=deps.bookmark;ctx.readBookmark=deps.bookmark;}
   }else{
    const target=productionTarget(env);
@@ -343,11 +366,10 @@ export async function runPersonalG1Window({argv=process.argv,env=process.env,fet
    const adapter=trackProductionWrites(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl,retries:0}),{writeState:'none'});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
-   captureBinding=createPublishedBinding(adapter);
-   binding=strictBinding(captureBinding,adapter);
+   binding=strictBinding(createPublishedBinding(adapter),adapter);
    if(parsed.command==='apply'){ctx.bookmark=await readBookmark(target,fetchImpl);readBookmarkAfter=()=>readBookmark(target,fetchImpl);ctx.readBookmark=readBookmarkAfter;}
   }
-  const result=await execute(parsed.command,{binding,captureBinding,ctx,params:parsed.params,clock,root});
+  const result=await execute(parsed.command,{binding,ctx,params:parsed.params,clock,root});
   let after=null;
   if(parsed.command==='apply'&&readBookmarkAfter)try{after=await readBookmarkAfter();}catch{after=null;}
   return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{}),...(after?{bookmarkAfter:after}:{})}};
@@ -360,7 +382,7 @@ export async function runPersonalG1Window({argv=process.argv,env=process.env,fet
   if(any){try{postState=view(await read(binding,{root}));}catch{postState={readable:false};}}
   const details={...(stop.details||{})};delete details.applied;
   return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='none'?false:applied.length?true:null,
-   ...(any?{retry:false,partial:applied.length>0&&stop.reason!=='usage',applied,holdPreserved:true,...(ctx.submitted?{failedStep:ctx.submitted,failedStepOutcome:ctx.writeState==='unknown'?'unknown':'not_applied'}:{}),...(postState?{postState}:{}),...(ctx.beforeImage?{beforeImage:ctx.beforeImage}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{})}:{}),
+   ...(any?{retry:false,partial:applied.length>0&&stop.reason!=='usage',applied,...(ctx.submitted?{failedStep:ctx.submitted,failedStepOutcome:ctx.writeState==='unknown'?'unknown':'not_applied'}:{}),...(postState?{postState}:{}),...(ctx.beforeImage?{beforeImage:ctx.beforeImage}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{})}:{}),
    ...(Object.keys(details).length?{details}:{})}};
  }
 }
