@@ -714,4 +714,84 @@ for(const mode of ['r2','closed']){
  }
 }
 
+// ===== 12. AIR-826: bounded stage diagnostics over closed vocabularies =====
+// The log lines are checked on the REAL paths: the production-shaped 100/99 history (the history cap), a fault injected inside the reserved callback that the receipt layer converts into `unknown`/`failed`, and an
+// adversarial input. Every field is a member of a closed set, a boolean, null or a bounded integer; no id, slug or bound value reaches a line; the outcomes and the retained envelope are unchanged.
+{
+ const capture=async work=>{
+  const lines=[],real=console.log;
+  console.log=line=>{lines.push(String(line));};
+  let out,error=null;
+  try{out=await work();}catch(caught){error=caught;}finally{console.log=real;}
+  return {out,error,lines,parsed:lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(Boolean)};
+ };
+ // history rows go through the same triggers as production: a receipt is inserted `pending` under the live marker generation, then moved by an allowed transition
+ const seedHistory=(file,key,{abandoned,unknown=0})=>{
+  const list=[];
+  for(let i=0;i<abandoned+unknown;i++){
+   const last=i>=abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
+   list.push("INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('"+id+"','film_admission','"+UNIFIED_ADMISSION_ORIGIN+"','film','film:tmdb:603','"+sha('d')+"',0,(SELECT generation FROM film_person_authority WHERE id=1),'pending',1,'"+at+"','"+at+"','"+at+"','"+key+"')");
+   list.push(last
+    ?"UPDATE canonical_write_receipt SET state='unknown',error_class='film_person_unavailable',next_attempt_at='2026-12-09T10:41:32.766Z',updated_at='"+at+"' WHERE request_id='"+id+"'"
+    :"UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,updated_at='"+at+"',settled_at='"+at+"' WHERE request_id='"+id+"'");
+  }
+  sqlite(file,list.join(';\n'));
+ };
+ const [lidKey,tmdbKey]=admissionKeysOf({lid:'Ab1',tmdb:'603'});
+ const closed=/^[a-z0-9_]{1,40}$/;
+ // 1. the production-shaped history on the FIRST key (lid): exhausted, nothing written, the envelope retained, the role and scheme named, no key value
+ {
+  const f=fresh();
+  seedHistory(f.file,lidKey,{abandoned:99,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.error,null,String(run.error?.stack));
+  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  assert.ok(run.out.pendingPair&&run.out.pendingEvidence,'the exact retained envelope is handed back');
+  // the only movement is the real reconciliation of the stale `unknown` receipt (superseded, append-only); no new receipt, no Film, no claim
+  assert.deepEqual([films(f.file),claims(f.file),receipts(f.file).length],[[],[],100],'no new receipt, no Film, no claim');
+  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.deepEqual([line.outcome,line.stage,line.role,line.scheme,line.envelopeKept],['history_exhausted','reserve_first','first','lid',true],run.lines.join('\n'));
+  assert.ok(!run.lines.join('\n').match(/Ab1|603|admission:/),'no key, id or bound value in any line');
+ }
+ // 2. exhausted on the SECOND key (tmdb) only: the outer reservation was taken and released; the second key is named
+ {
+  const f=fresh();
+  seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.deepEqual([line.stage,line.role,line.scheme],['reserve_second','second','tmdb'],run.lines.join('\n'));
+  assert.deepEqual(films(f.file),[],'nothing minted');
+ }
+ // 3. a fault inside the reserved callback (the commit batch dies): the receipt layer converts it to `unknown`; the LAST stage survives the conversion and the cause is a closed class
+ {
+  let armed=true;
+  const f=fresh('d1',{onBatch:async statements=>{if(armed&&commitStatement(statements)){armed=false;throw new Error('D1_ERROR: Network connection lost (6rz4 unquoted)');}}});
+  const before=snapshot(f.file);
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  // the real receipt path marks the reserved receipt `unknown` and rethrows: the exception carries the retained proof, and the receipt was converted before the outer catch saw anything
+  assert.equal(run.error?.code,'film_person_unavailable',String(run.error?.stack));
+  assert.ok(run.error.pendingPair&&run.error.pendingEvidence,'the retained proof survives');
+  assert.deepEqual(films(f.file),[],'no Film written');
+  assert.ok(receipts(f.file).some(item=>item.state==='unknown'&&item.error_class==='film_person_unavailable'),JSON.stringify(receipts(f.file)));
+  const commit=run.parsed.find(item=>item.event==='film_admission_commit_failed');
+  assert.deepEqual([commit.code,commit.causeClass],['film_person_unavailable','connection'],run.lines.join('\n'));
+  const failedLine=run.parsed.find(item=>item.event==='film_admission_stage_failed');
+  assert.deepEqual([failedLine.stage,failedLine.code,failedLine.temporary],['commit','film_person_unavailable',true],run.lines.join('\n'));
+  assert.ok(!run.lines.join('\n').match(/6rz4|Ab1|603/),'no unquoted identifier from the exception text reaches a line');
+  assert.notEqual(snapshot(f.file),before,'only the receipts moved');
+ }
+ // 4. an unknown code and reason fall to `other`; flags are boolean; adversarial unquoted identifiers never pass
+ {
+  const f=fresh();
+  const run=await capture(()=>go(f.env,{pair:{...pairOf(),lid:'adversarial-slug-UUID-1234'},now}));
+  const text=run.lines.join('\n');
+  assert.ok(!/adversarial|UUID|1234/i.test(text),text);
+  for(const line of run.parsed)for(const [key,value] of Object.entries(line)){
+   if(key==='event'||value===null||typeof value==='boolean'||typeof value==='number')continue;
+   assert.match(String(value),closed,key+'='+value);
+  }
+ }
+}
+
 console.log('film-admission-unified: ok');

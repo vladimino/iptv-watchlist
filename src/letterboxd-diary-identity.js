@@ -971,13 +971,15 @@ const LetterboxdDiaryIdentity=(()=>{
   for(const [lid,statement] of fences){const outcome=outcomes.get(lid);if(outcome)outcome.historyGuard=statement;}
   // AIR-673: the Watchlist ledger settles its row with the same ownership assertion in ITS batch.
   for(const [lid,statement] of ownerStatements){const outcome=outcomes.get(lid);if(outcome&&outcome.class==='settled')outcome.ownerGuard=statement;}
-  // AIR-826: what the Watchlist route decided for every id that did NOT settle, as fixed-vocabulary words (a reason is masked to [a-z0-9_:-], never an id or a bound value). Bounded to five lines a step; no outcome changes.
+  // AIR-826: what the Watchlist route decided for every id that did NOT settle, as members of CLOSED vocabularies only (anything outside them is `other`; flags are boolean or null, the attempt count a bounded integer).
+  // No id, slug, proof, token or free text can reach the line. Bounded to five lines a step; best effort, no outcome changes.
   if(route==='watchlist_admission'){
    let shown=0;
+   const known=new Set([...TRANSPORT_REASONS,...NOT_NOW_REASONS,...GONE_REASONS,...SETTLED_REASONS,'unresolved','source_changed','link_conflict','link_failed','evidence_unrecorded','needs_owner_review']);
    for(const [,outcome] of outcomes){
     if(outcome.class==='settled')continue;
     if(shown++>=5)break;
-    try{console.log(JSON.stringify({event:'watchlist_identity_outcome',class:String(outcome.class).slice(0,16),reason:String(outcome.reason??'').replace(/[^a-z0-9_:-]/gi,'?').slice(0,48)||null,checked:outcome.checked===true,envelopePending:outcome.envelopePending===undefined?null:outcome.envelopePending,attempts:Number.isInteger(outcome.attempts)?outcome.attempts:null,retry:outcome.retryAt?'set':null}));}catch{}
+    try{console.log(JSON.stringify({event:'watchlist_identity_outcome',class:['transport','not_now','gone','definite','intent'].includes(outcome.class)?outcome.class:'other',reason:known.has(outcome.reason)?outcome.reason:'other',checked:outcome.checked===true,envelopePending:typeof outcome.envelopePending==='boolean'?outcome.envelopePending:null,attempts:Number.isInteger(outcome.attempts)?Math.min(Math.max(outcome.attempts,0),1000):null,retry:!!outcome.retryAt}));}catch{}
    }
   }
   // ADR 0184: the canonical Letterboxd claim of the ids whose Ratings link is now durable (after the facts and the settled pending document). Never throws, never delays the rating or the Event.
