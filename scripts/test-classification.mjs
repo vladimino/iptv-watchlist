@@ -1480,6 +1480,16 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-film-titles.mjs": {
+  "suite": "core"
+ },
+ "event-film-titles-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
+ },
+ "event-film-titles-ui.mjs": {
+  "suite": "core"
+ },
  "event-reference-d1.mjs": {
   "suite": "core"
  },
