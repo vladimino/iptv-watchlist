@@ -26,7 +26,7 @@ The first version drove the S7 reader once per holder over production REST (abou
 | Witness selection | Deterministic, per class, smallest multi-page shapes first, missing shapes listed |
 | Other | no witnesses means no pass; loss/regression reported; one bounded overload retry on a live grounding read; pin/tree/dirty-tree/state refusals; new report file never overwritten; dormancy |
 
-Measured offline: replaying the real reader costs about 5.5 ms and 27 statements per holder on a 3,000-person scratch replica (about five minutes projected for 56,000 holders).
+Measured offline (actual end-to-end, not a projection): the real reader replayed over ALL 56,000 holders of a synthetic seeded scratch replica took 431.8 s (7.7 ms and 27 statements per holder), while the full test suite ran concurrently on the same machine. The synthetic world has one record per Person and no large collections, so real data shapes may differ; the live run reports its own measured replay time.
 
 ## Not proven and open for the live run
 
