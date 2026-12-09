@@ -9,6 +9,7 @@ import * as PD from '../src/prediction-d1.js';
 import * as MC from '../src/prediction-migration-control.js';
 import {BASIS_COLUMNS,BASIS_VERSION} from '../src/prediction-model-input.js';
 import {sha256Hex} from '../src/sha256-sync.js';
+import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql,seedStage} from './prediction-d1-flow-lib.mjs';
 import * as P0 from './prediction-p0/index.mjs';
@@ -29,13 +30,19 @@ function world({films=6,options={}}={}){
  sql(file,"INSERT INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{\"runId\":\"run1\",\"epoch\":1,\"submitGate\":{\"token\":\"tok\"}}')");
  const db=d1Standin(file,options);
  const repo=R.createFilmPredictionRepository(db,{now:clock});
- const fence=()=>[MC.writerGuardStatement(),PD.leaseGuardStatement({runId:'run1',epoch:1,token:'tok'})];
+ const fence=()=>({control:{},lease:{runId:'run1',epoch:1,token:'tok'}});
  return {file,db,repo,fence};
 }
 const basisOf=label=>({basis_version:BASIS_VERSION,year_state:'present',year_digest:H(label+':year'),year_digest_source:'field_row',runtime_state:'present',runtime_digest:H(label+':runtime'),runtime_digest_source:'field_row',synopsis_state:'present',synopsis_digest:H(label+':synopsis'),synopsis_digest_source:'value',
  genres_state:'missing',genres_digest:null,genres_digest_source:null,original_title_state:'present',original_title:'Original '+label,credits_state:'present',credits_signature:'director:p1|actor:p2',credits_people_version:1});
-const genOf=(run,{content='c1',discriminator=0,inputDigest='d1',generatedAt=T,schemaVersion=1,promptVersion=1,produced='generated'}={})=>({runId:run,inputDigest,discriminator,fingerprintHash:H('fp:'+content),contentSha256:H('body:'+content),featuresJson:JSON.stringify({content}),schemaVersion,promptVersion,produced,producedFields:produced==='partial'?['mood']:undefined,generatedAt});
-const verOf=(label,extra={})=>({versionId:H('version:'+label),predictedRating:3.5,probability4Plus:0.45,confidence:'medium',profileVersion:1,profileHash:H('profile'),predictionPromptVersion:1,runId:'run-'+label,generatedAt:T,payloadJson:JSON.stringify({predictedRating:3.5,label}),...extra});
+// canonical fixtures: the hash, the content digest and the version id are the real canonical identities of the bodies, never labels
+const FP=content=>R.fingerprintIdentityOf({content,kind:'fixture'});
+const genOf=(run,{content='c1',discriminator=0,inputDigest='d1',generatedAt=T,schemaVersion=1,promptVersion=1,produced='generated',evidence}={})=>({runId:run,inputDigest,discriminator,...FP(content),schemaVersion,promptVersion,produced,producedFields:produced==='partial'?['mood']:undefined,generatedAt,evidence});
+// `payload` adds fields to the canonical payload; every other key overrides an outcome column (and then disagrees with the payload on purpose)
+const payloadOf=(label,payload={})=>({predictedRating:3.5,probability4Plus:0.45,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:H('profile'),predictionPromptVersion:1,runId:'run-'+label,generatedAt:T,label,...payload});
+const verOf=(label,{payload:extra={},...columns}={})=>{const payload=payloadOf(label,extra);return {versionId:R.versionIdOf(payload),predictedRating:3.5,probability4Plus:0.45,confidence:'medium',profileVersion:1,profileHash:H('profile'),predictionPromptVersion:1,runId:'run-'+label,generatedAt:T,payloadJson:canonicalJson(payload),...columns};};
+const VID=label=>R.versionIdOf(payloadOf(label));
+const auxD1=file=>{sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");};
 const expectCurrent=async(w,film)=>R.expectedFromOutcome((await w.repo.readCurrent([film]))[film]);
 async function commitFirst(w,film,label='v1',{run='r1',content='c1',extra={},generationBasis=basisOf('g:'+content)}={}){
  return w.repo.commitVersion({filmId:film,expected:{state:'absent'},version:verOf(label,extra),generation:genOf(run,{content}),basis:basisOf('v:'+label),generationBasis,fence:w.fence()});
@@ -70,16 +77,16 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  const result=await commitFirst(w,'film:1','v1',{});
  assert.equal(result.ok,true,JSON.stringify(result));assert.equal(result.outcome,'committed');
  const current=(await w.repo.readCurrent(['film:1']))['film:1'];
- assert.equal(current.state,'present');assert.equal(current.versionId,H('version:v1'));
+ assert.equal(current.state,'present');assert.equal(current.versionId,VID('v1'));
  assert.equal(current.boundGenerationId,result.generationEventId);assert.equal(current.currentGenerationId,result.generationEventId);
  const film=await w.repo.readFilm('film:1');
- assert.equal(film.version.payload.label,'v1');assert.equal(film.boundGeneration.row.fingerprint_hash,H('fp:c1'));assert.equal(film.boundGeneration.content.features_json,'{"content":"c1"}');
+ assert.equal(film.version.payload.label,'v1');assert.equal(film.boundGeneration.row.fingerprint_hash,FP('c1').fingerprintHash);assert.equal(film.boundGeneration.content.features_json,FP('c1').featuresJson);assert.equal(film.boundGeneration.content.content_sha256,sha256Hex(FP('c1').featuresJson));
  assert.equal(film.basis.version.generated_with.year_digest,H('v:v1:year'));assert.equal(film.basis.version.observed_baseline,null);
  assert.equal(film.basis.boundGeneration.generated_with.year_digest,H('g:c1:year'),'the generation has its own basis, independent of the version');
  assert.equal(film.lineage.total,0);assert.equal(film.retry.state,'absent');
  assert.equal(count(w.file,'film_prediction_fingerprint'),1);assert.equal(count(w.file,'film_prediction_basis'),2);
  assert.equal((await w.repo.readVersion('film:1',H('version:none'))).state,'absent');
- assert.equal((await w.repo.readVersion('film:2',H('version:v1'))).state,'absent','a version is read by its own Film only');
+ assert.equal((await w.repo.readVersion('film:2',VID('v1'))).state,'absent','a version is read by its own Film only');
  assert.equal((await w.repo.readGeneration('film:2',result.generationEventId)).state,'absent');
  assert.equal(R.generationEventIdOf({runId:'r1',filmId:'film:1',inputDigest:'d1',discriminator:0}),result.generationEventId);
  // the default clock and the legacy view stay untouched: nothing of the legacy authority moved
@@ -99,11 +106,11 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  assert.equal(snapshot(w.file),before);
  // a new version with an assessment and new content: pointer moves, the old version is lineage `superseded`
  const second=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generation:genOf('r2',{content:'c2',inputDigest:'d2'}),basis:basisOf('v:v2'),generationBasis:basisOf('g:c2'),assessment:{note:'ok'},fence:w.fence()});
- assert.equal(second.ok,true,JSON.stringify(second));assert.equal(second.replacedVersionId,H('version:v1'));
+ assert.equal(second.ok,true,JSON.stringify(second));assert.equal(second.replacedVersionId,VID('v1'));
  const film=await w.repo.readFilm('film:1');
- assert.equal(film.current.versionId,H('version:v2'));assert.deepEqual(film.assessment,{note:'ok'});
- assert.deepEqual(film.lineage.rows.map(row=>[row.version_id,row.reason]),[[H('version:v1'),'superseded']]);
- assert.equal((await w.repo.readVersion('film:1',H('version:v1'))).state,'present','the replaced version is kept as evidence');
+ assert.equal(film.current.versionId,VID('v2'));assert.deepEqual(film.assessment,{note:'ok'});
+ assert.deepEqual(film.lineage.rows.map(row=>[row.version_id,row.reason]),[[VID('v1'),'superseded']]);
+ assert.equal((await w.repo.readVersion('film:1',VID('v1'))).state,'present','the replaced version is kept as evidence');
  assert.equal(count(w.file,'film_prediction_version'),2);assert.equal(count(w.file,'film_prediction_fingerprint'),2);
  // a stored version is never made current again by a plain commit
  refused(await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:w.fence()}),'version_exists_not_current');
@@ -117,11 +124,11 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  assert.equal(second.ok,true,JSON.stringify(second));assert.notEqual(second.generationEventId,first.generationEventId);
  assert.equal(count(w.file,'film_prediction_fingerprint'),1,'content is deduplicated');assert.equal(count(w.file,'film_prediction_fingerprint_generation'),2,'occurrences are not');
  let current=(await w.repo.readCurrent(['film:1']))['film:1'];
- assert.equal(current.versionId,H('version:v1'),'identical content leaves the prediction current');
+ assert.equal(current.versionId,VID('v1'),'identical content leaves the prediction current');
  assert.equal(current.boundGenerationId,first.generationEventId,'the version keeps its EXACT original binding');
  assert.equal(current.currentGenerationId,second.generationEventId,'the current usable generation moved independently');
  assert.equal(count(w.file,'film_prediction_lineage'),0);
- assert.deepEqual((await w.repo.readGenerationsByContent('film:1',H('fp:c1'))).map(row=>row.generation_event_id),[first.generationEventId,second.generationEventId].sort((a,b)=>sql(w.file,"SELECT generated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='"+a+"'")[0].generated_at<sql(w.file,"SELECT generated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='"+b+"'")[0].generated_at?-1:1));
+ assert.deepEqual((await w.repo.readGenerationsByContent('film:1',FP('c1').fingerprintHash)).map(row=>row.generation_event_id),[first.generationEventId,second.generationEventId].sort((a,b)=>sql(w.file,"SELECT generated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='"+a+"'")[0].generated_at<sql(w.file,"SELECT generated_at FROM film_prediction_fingerprint_generation WHERE generation_event_id='"+b+"'")[0].generated_at?-1:1));
  // a new prediction bound to the OLD generation (a prediction-only refresh) does not drag the independent pointer back
  const refresh=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:w.fence()});
  assert.equal(refresh.ok,true,JSON.stringify(refresh));
@@ -166,7 +173,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  // 6c. the pointer moves between the caller's read and the commit: once before the repository's own pre-read, once AFTER it (only the pointer guard of the batch can refuse the second)
  let armed=false;
  const w=world({options:{onBatch:async statements=>{if(armed&&statements.some(item=>/INSERT INTO film_prediction_version/.test(item.text))){armed=false;
-  sql(w.file,"INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,discriminator,produced,generated_at,created_at) VALUES ('film:1','moved','"+H('fp:c1')+"',1,1,'submit','rx','dx',0,'generated','"+T+"','"+T+"')");
+  sql(w.file,"INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,discriminator,produced,generated_at,created_at) VALUES ('film:1','moved','"+FP('c1').fingerprintHash+"',1,1,'submit','rx','dx',0,'generated','"+T+"','"+T+"')");
   sql(w.file,"UPDATE film_prediction_pointer SET current_fingerprint_generation_id='moved' WHERE film_id='film:1'");}}}});
  await commitFirst(w,'film:1','v1',{});
  const stale=await expectCurrent(w,'film:1');
@@ -180,7 +187,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  before=snapshot(w.file);armed=true;
  refused(await w.repo.commitVersion({filmId:'film:1',expected:fresh,version:verOf('v4'),generation:genOf('r4',{content:'c4',inputDigest:'d4'}),basis:basisOf('v:v4'),generationBasis:basisOf('g:c4'),fence:w.fence()}),'pointer_moved');
  assert.equal(armed,false,'the pointer moved between read and commit');
- assert.equal(count(w.file,'film_prediction_version',"version_id='"+H('version:v4')+"'"),0);
+ assert.equal(count(w.file,'film_prediction_version',"version_id='"+VID('v4')+"'"),0);
  assert.equal(count(w.file,'film_prediction_fingerprint_generation'),3,'only the competing writer\'s generation exists');
 }
 {
@@ -211,12 +218,42 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  assert.equal(snapshot(w.file),before);
  await w.db.batch(MC.reopenStatements(1).map(([s,p])=>w.db.prepare(s).bind(...p)));
  assert.equal((await commitFirst(w,'film:1','v1',{})).ok,true,'reopened');
- // a write without a fence, or with a statement that is not a compare-and-set, is refused before anything is sent
- for(const fence of [undefined,[],[['DELETE FROM film',[]]],[['UPDATE film SET id=id',[]]]]){
+ // the fence is BUILT by the repository from a structured input: an omitted required guard, a statement list of any shape and malformed parts are refused before anything is sent
+ auxD1(w.file);
+ const open=()=>({control:{},lease:{runId:'run1',epoch:1,token:'tok'}});
+ const refusedFence=async(label,fence,refusal,detail)=>{
+  const before=snapshot(w.file);
   const result=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence});
-  assert.equal(result.ok,false);assert.match(result.refusal,/^fence/);
- }
+  assert.equal(result.ok,false,label);assert.equal(result.refusal,refusal,label+' '+JSON.stringify(result));if(detail)assert.equal(result.detail,detail,label);
+  assert.equal(snapshot(w.file),before,label+': nothing written');
+ };
+ await refusedFence('no fence',undefined,'fence_required','fence');
+ await refusedFence('empty list',[],'fence_required','fence');
+ await refusedFence('a statement list is no fence',[MC.writerGuardStatement(),PD.leaseGuardStatement({runId:'run1',epoch:1,token:'tok'})],'fence_required','fence');
+ await refusedFence('arbitrary SQL is no fence',[['DELETE FROM film',[]]],'fence_required','fence');
+ await refusedFence('lease only: the migration control guard is omitted',{lease:open().lease},'fence_required','control');
+ await refusedFence('control only: the lease/epoch/gate guard is omitted from a run-bound write',{control:{}},'fence_required','lease');
+ await refusedFence('lease without a gate token',{control:{},lease:{runId:'run1',epoch:1}},'invalid_input','fence_lease');
+ await refusedFence('lease with a non-integer epoch',{control:{},lease:{runId:'run1',epoch:'1',token:'tok'}},'invalid_input','fence_lease');
+ await refusedFence('control with a non-boolean activation bit',{control:{journalActive:'yes'},lease:open().lease},'invalid_input','fence_control');
+ await refusedFence('authority without a generation',{...open(),authority:{}},'invalid_input','fence_authority');
  assert.equal(count(w.file,'film_prediction_version','film_id=\'film:2\''),0);
+ // the same omission is refused by every other writer; a lease-free control fence is allowed where no run owns the write
+ refused(await w.repo.saveRetry({filmId:'film:1',attempts:1,failedAt:T,kind:'v',fence:{control:{}}}),'fence_required');
+ refused(await w.repo.clearRetry({filmId:'film:1',fence:undefined}),'fence_required');
+ refused(await w.repo.markConflict({filmId:'film:1',expected:{state:'absent'},reason:'x',fence:{lease:open().lease}}),'fence_required');
+ refused(await w.repo.invalidateGeneration({filmId:'film:1',eventId:'x',fence:[]}),'fence_required');
+ refused(await w.repo.saveProfile({version:3,profileHash:H('p3'),body:'{"p":1}',fence:{}}),'fence_required');
+ assert.equal((await w.repo.saveProfile({version:3,profileHash:H('p3'),body:'{"p":1}',fence:{control:{}}})).ok,true,'a profile write is not run-bound');
+ // a stale activation bit: the writer observed the journal inactive, the control row says it is active (or the reverse); the existing guard refuses
+ const bit=await w.repo.saveProfile({version:4,profileHash:H('p4'),body:'{"p":2}',fence:{control:{journalActive:true}}});
+ refused(bit,'fence_lost');assert.equal(count(w.file,'prediction_profile_record','version=4'),0);
+ // a stale authority generation: the existing auxiliary marker guard refuses and nothing is written
+ const authorityBefore=snapshot(w.file);
+ const stale=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:{...open(),authority:{generation:999}}});
+ refused(stale,'fence_lost');assert.equal(snapshot(w.file),authorityBefore,'a stale authority generation commits nothing');
+ const live=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g;
+ assert.equal((await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:{...open(),authority:{generation:live}}})).ok,true,'the current authority generation commits');
 }
 
 // ---- 7. conflicting replay, collisions, integrity, wrong Film, no mutation on refusal -------------------------------------------------------------------------------------------------------------------
@@ -229,8 +266,15 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
   ['same submit identity, different content',{version:verOf('v9'),generation:genOf('r1',{content:'other'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:other')},'idempotency_collision'],
   ['same submit identity, different generatedAt',{version:verOf('v9'),generation:genOf('r1',{generatedAt:'2026-12-12T10:00:00.000Z'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'idempotency_collision'],
   ['same submit identity, different generation basis',{version:verOf('v9'),generation:genOf('r1'),basis:basisOf('v:v9'),generationBasis:basisOf('g:different')},'idempotency_collision'],
-  ['same content hash, different body',{version:verOf('v9'),generation:{...genOf('r9',{inputDigest:'d9'}),featuresJson:'{"content":"tampered"}'},basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'idempotency_collision'],
-  ['same version id, different payload',{version:{...verOf('v1'),payloadJson:JSON.stringify({predictedRating:4,label:'v1'})},generation:genOf('r1'),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1')},'idempotency_collision'],
+  ['same submit identity, different evidence',{version:verOf('v9'),generation:genOf('r1',{evidence:{changed:true}}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'idempotency_collision'],
+  ['same content hash, different body',{version:verOf('v9'),generation:{...genOf('r9',{inputDigest:'d9'}),featuresJson:'{"content":"tampered"}'},basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
+  ['a hash that names another body',{version:verOf('v9'),generation:{...genOf('r9',{inputDigest:'d9',content:'c9'}),fingerprintHash:FP('c1').fingerprintHash},basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
+  ['a hash that is not the canonical hash of a body that carries no hash of its own',{version:verOf('v9'),generation:(()=>{const text=canonicalJson({content:'c9',kind:'fixture'});return {...genOf('r9',{inputDigest:'d9',content:'c9'}),featuresJson:text,contentSha256:sha256Hex(text),fingerprintHash:FP('c1').fingerprintHash};})(),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
+  ['a content digest that is not the stored bytes',{version:verOf('v9'),generation:{...genOf('r9',{inputDigest:'d9',content:'c9'}),contentSha256:H('lie')},basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
+  ['same version id, different payload',{version:{...verOf('v1'),payloadJson:canonicalJson(payloadOf('v1',{predictedRating:4}))},generation:genOf('r1'),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1')},'version_identity_mismatch'],
+  ['a version id that is not the hash of its payload',{version:{...verOf('v9'),versionId:H('invented')},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'version_identity_mismatch'],
+  ['outcome columns that disagree with the canonical payload',{version:{...verOf('v9'),predictedRating:4},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
+  ['a profile column that disagrees with the canonical payload',{version:{...verOf('v9'),profileHash:H('other-profile')},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
   ['payload digest does not match its payload',{version:{...verOf('v9'),payloadSha256:H('lie')},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'payload_digest_mismatch'],
   ['generation of another Film',{version:verOf('v9'),generationRef:'r1|film:2|d1|0',basis:basisOf('v:v9')},'binding_mismatch'],
   ['unknown generation',{version:verOf('v9'),generationRef:'nope',basis:basisOf('v:v9')},'binding_mismatch'],
@@ -262,37 +306,155 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  }
  assert.equal(snapshot(w.file),snap2,'invalid input writes nothing');
  // bounds are typed refusals, never truncations
- const big=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v9',{payloadJson:JSON.stringify({pad:'x'.repeat(120*1024)})}),generation:genOf('r9',{inputDigest:'d9',content:'c9'}),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence()});
+ const big=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v9',{payload:{pad:'x'.repeat(120*1024)}}),generation:genOf('r9',{inputDigest:'d9',content:'c9'}),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence()});
  refused(big,'payload_too_large');assert.equal(big.detail,'statement_bytes');
  assert.equal(snapshot(w.file),snap2);
 }
 
-// ---- 8. rollback after a partially executed batch; staged-row deletion is composite ---------------------------------------------------------------------------------------------------------------------
+// ---- 8. rollback after a partially executed batch; staged-row deletion is bound to the committed item by the existing digest-fenced stage-drop contract -------------------------------------------------
 {
  const w=world();
- sql(w.file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(w.file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
- seedStage({file:w.file},[{filmId:'film:1',prediction:{predictedRating:3.5}}]);
- assert.equal(count(w.file,'prediction_batch_stage'),1);
- const digest=sql(w.file,"SELECT item_digest d FROM prediction_batch_stage WHERE film_id='film:1'")[0].d;
- // a failing LAST statement rolls back version, pointer, bases and the retry delete that ran before it
+ auxD1(w.file);
+ seedStage({file:w.file},[{filmId:'film:1',prediction:{predictedRating:3.5}},{filmId:'film:2',prediction:{predictedRating:4}},{filmId:'film:3',prediction:{predictedRating:2}}]);
+ const digestOf=film=>sql(w.file,"SELECT item_digest d FROM prediction_batch_stage WHERE film_id='"+film+"'")[0].d;
+ const d1=digestOf('film:1'),d2=digestOf('film:2');
+ const stageRows=()=>JSON.stringify(sql(w.file,'SELECT film_id,item_digest,held_by_run_id FROM prediction_batch_stage ORDER BY film_id'));
+ const head=()=>JSON.stringify(sql(w.file,'SELECT item_count,total_bytes,revision FROM prediction_batch_stage_head WHERE id=1'));
+ assert.equal(count(w.file,'prediction_batch_stage'),3);
+ const stageOf=(digest,extra={})=>({authority:{generation:2},itemDigest:digest,...extra});
+ const commitWith=(film,stage,extra={})=>w.repo.commitVersion({filmId:film,expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence(),stage,...extra});
  await w.repo.saveRetry({filmId:'film:1',attempts:2,failedAt:T,kind:'validation',fence:w.fence()});
- const before=snapshot(w.file);
- refused(await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence(),drain:[['DELETE FROM prediction_batch_stage WHERE no_such_column=?',['x']]]}),'unavailable');
- assert.equal(snapshot(w.file),before,'the partial batch left no row, the retry row and the stage row survive');
- // a refusal removes nothing from the stage; a stale owner never deletes its row
- sql(w.file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:1','film:2','"+T+"')");
- refused(await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence(),drain:[['DELETE FROM prediction_batch_stage WHERE film_id=? AND item_digest=?',['film:1',digest]]]}),'stale_owner');
- assert.equal(count(w.file,'prediction_batch_stage'),1);
- sql(w.file,"DELETE FROM film_redirect WHERE from_id='film:1'");
- // only a staged-row delete may travel with the commit
- for(const drain of [[['DELETE FROM film',[]]],'x',[['UPDATE prediction_batch_stage SET position=1',[]]]]){
-  const result=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence(),drain});
-  assert.equal(result.ok,false);assert.equal(result.refusal,'invalid_input');
+ const before=snapshot(w.file),headBefore=head();
+ // a stage statement that fails LAST (a stale auxiliary authority generation) rolls back the version, content, generation, bases, pointer and the retry delete that ran before it
+ refused(await commitWith('film:1',stageOf(d1,{authority:{generation:1}})),'fence_lost');
+ assert.equal(snapshot(w.file),before,'the partial batch left no row: the retry row and every staged row survive');assert.equal(head(),headBefore);
+ // the staged item must be exactly the committed item: a changed digest, another Film's item, a wrong holder and a missing stage each refuse the WHOLE composed mutation
+ for(const [name,stage] of [['a changed digest',stageOf(H('changed'))],['another Film\'s staged item',stageOf(d2)],['a wrong holding run',stageOf(d1,{heldByRunId:'other-run'})]]){
+  refused(await commitWith('film:1',stage),'stage_changed');
+  assert.equal(snapshot(w.file),before,name+': nothing committed, the retry row and every staged item intact');assert.equal(head(),headBefore,name+': the stage head is untouched');
  }
- // the commit removes exactly its own row and the retry state in the same batch
- const ok=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence(),drain:[['DELETE FROM prediction_batch_stage WHERE film_id=? AND item_digest=?',['film:1',digest]]]});
+ refused(await commitWith('film:1',stageOf(d1,{filmId:'film:2'})),'invalid_input');
+ for(const bad of ['x',{itemDigest:d1},{authority:{generation:2}},{authority:{generation:'2'},itemDigest:d1},{authority:{generation:2},itemDigest:d1,heldByRunId:7},[['DELETE FROM film',[]]]])refused(await commitWith('film:1',bad),'invalid_input');
+ assert.equal(snapshot(w.file),before,'invalid stage input writes nothing');
+ // the stage that is missing when the batch runs (removed after the pre-read) refuses the commit, and a stale owner never deletes its row
+ sql(w.file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:1','film:9','"+T+"')");
+ sql(w.file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:9',1,'Survivor','"+T+"')");
+ refused(await commitWith('film:1',stageOf(d1)),'stale_owner');
+ assert.equal(snapshot(w.file),before,'a stale owner deletes nothing');
+ sql(w.file,"DELETE FROM film_redirect WHERE from_id='film:1'");
+ // the commit removes exactly its own row, the unrelated staged items remain, and the retry state goes in the same batch
+ const ok=await commitWith('film:1',stageOf(d1));
  assert.equal(ok.ok,true,JSON.stringify(ok));
- assert.equal(count(w.file,'prediction_batch_stage'),0);assert.equal(count(w.file,'film_prediction_retry'),0);assert.equal(count(w.file,'film_prediction_pointer'),1);
+ assert.equal(stageRows(),JSON.stringify([{film_id:'film:2',item_digest:d2,held_by_run_id:null},{film_id:'film:3',item_digest:digestOf('film:3'),held_by_run_id:null}]),'only the committed Film\'s item was drained');
+ assert.equal(sql(w.file,'SELECT item_count n FROM prediction_batch_stage_head WHERE id=1')[0].n,2,'the stage head was recomputed in the same batch');
+ assert.equal(count(w.file,'film_prediction_retry'),0);assert.equal(count(w.file,'film_prediction_pointer'),1);
+ // the staged item is gone: the same drain on another commit is a typed refusal, a version without a stage is still supported
+ refused(await commitWith('film:3',stageOf(d1)),'stage_changed');
+ assert.equal((await commitWith('film:4',null,{expected:{state:'absent'}})).ok,true,'a standalone write that legitimately has no drain stays supported');
+ // the generation write composes the same stage contract: another Film's item is never its drain, its own item is
+ refused(await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('r2',{inputDigest:'d2'}),basis:basisOf('g:2'),fence:w.fence(),stage:stageOf(d2)}),'stage_changed');
+ assert.equal(count(w.file,'prediction_batch_stage',"film_id='film:2'"),1);
+ const d3=digestOf('film:3');
+ const gen=await w.repo.recordGeneration({filmId:'film:3',expected:{state:'absent'},generation:genOf('r3',{inputDigest:'d3'}),basis:basisOf('g:3'),fence:w.fence(),stage:stageOf(d3)});
+ assert.equal(gen.ok,true,JSON.stringify(gen));assert.equal(count(w.file,'prediction_batch_stage',"film_id='film:3'"),0);assert.equal(count(w.file,'prediction_batch_stage',"film_id='film:2'"),1);
+}
+
+// ---- 8b. review findings of the exact-head review: validity at commit time, conflict observation, evidence replay, identity on read -----------------------------------------------------------------------
+{
+ // P1.1 a generation the write relies on stops being usable BETWEEN the pre-read and the batch: the bound reference, the retained independent generation, and a new occurrence of an invalidated identity
+ const racing=async(label,build)=>{
+  let target=null;
+  const w=world({options:{onBatch:async statements=>{if(target&&statements.some(item=>/INSERT INTO film_prediction_version/.test(item.text))){const hit=target;target=null;sql(w.file,"UPDATE film_prediction_fingerprint_generation SET invalidated_at='"+T+"' WHERE generation_event_id='"+hit+"'");}}}});
+  const first=await commitFirst(w,'film:1','v1',{});
+  const second=await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('r2',{inputDigest:'d2',generatedAt:'2026-12-10T10:00:00.000Z'}),basis:basisOf('g:2'),fence:w.fence()});
+  assert.equal(second.ok,true);
+  const before=JSON.stringify([sql(w.file,'SELECT * FROM film_prediction_version ORDER BY version_id'),sql(w.file,'SELECT * FROM film_prediction_pointer'),sql(w.file,'SELECT * FROM film_prediction_lineage')]);
+  const result=await build(w,{first:first.generationEventId,second:second.generationEventId},id=>{target=id;});
+  assert.equal(target,null,label+': the hook fired between the pre-read and the batch');
+  refused(result,'binding_mismatch');assert.equal(result.detail,'generation_invalidated',label);
+  assert.equal(JSON.stringify([sql(w.file,'SELECT * FROM film_prediction_version ORDER BY version_id'),sql(w.file,'SELECT * FROM film_prediction_pointer'),sql(w.file,'SELECT * FROM film_prediction_lineage')]),before,label+': no version, pointer move or lineage row');
+ };
+ await racing('the bound reference',async(w,g,arm)=>{arm(g.first);return w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generationRef:g.first,basis:basisOf('v:v2'),fence:w.fence()});});
+ await racing('the retained independent generation',async(w,g,arm)=>{arm(g.second);return w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generationRef:g.first,basis:basisOf('v:v2'),fence:w.fence()});});
+ await racing('an existing occurrence named by its submit identity',async(w,g,arm)=>{arm(g.first);return w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generation:genOf('r1'),basis:basisOf('v:v2'),generationBasis:basisOf('g:c1'),fence:w.fence()});});
+ {
+  // already invalid at pre-read: a NEW version never binds to the occurrence by either path, while the exact replay of the stored version stays historical evidence
+  const w=world();
+  const first=await commitFirst(w,'film:1','v1',{});
+  assert.equal((await w.repo.invalidateGeneration({filmId:'film:1',eventId:first.generationEventId,fence:w.fence()})).ok,true);
+  const before=snapshot(w.file);
+  refused(await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generation:genOf('r1'),basis:basisOf('v:v2'),generationBasis:basisOf('g:c1'),fence:w.fence()}),'binding_mismatch');
+  refused(await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:w.fence()}),'binding_mismatch');
+  assert.equal(snapshot(w.file),before);
+  const replay=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v1'),generation:genOf('r1'),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:w.fence()});
+  assert.equal(replay.outcome,'replay','the stored version bound to the now invalidated occurrence is historical evidence, not a new write');assert.equal(snapshot(w.file),before);
+ }
+
+ // P1.2 a conflict pointer carries its reason AND its independent current generation: a competing generation write between read and commit is not overwritten
+ {
+  let moveTo=null;
+  const w=world({options:{onBatch:async statements=>{if(moveTo&&statements.some(item=>/INSERT INTO film_prediction_version/.test(item.text))){const id=moveTo;moveTo=null;sql(w.file,"UPDATE film_prediction_pointer SET current_fingerprint_generation_id='"+id+"' WHERE film_id='film:1'");}}}});
+  const first=await commitFirst(w,'film:1','v1',{});
+  const second=await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('r2',{inputDigest:'d2',generatedAt:'2026-12-10T10:00:00.000Z'}),basis:basisOf('g:2'),fence:w.fence()});
+  assert.equal((await w.repo.markConflict({filmId:'film:1',expected:await expectCurrent(w,'film:1'),reason:'material_disagreement',fence:w.fence()})).ok,true);
+  const observed=await expectCurrent(w,'film:1');
+  assert.deepEqual(observed,{state:'conflict',reason:'material_disagreement',currentGenerationId:second.generationEventId},'the whole conflict observation is carried');
+  // a competing writer records a newer generation on the conflict pointer (the pointer stays conflict)
+  const third=await w.repo.recordGeneration({filmId:'film:1',expected:observed,generation:genOf('r3',{inputDigest:'d3',discriminator:1,generatedAt:'2026-12-11T10:00:00.000Z'}),basis:basisOf('g:3'),fence:w.fence()});
+  assert.equal(third.ok,true,JSON.stringify(third));
+  const moved=(await w.repo.readCurrent(['film:1']))['film:1'];
+  assert.equal(moved.state,'conflict');assert.equal(moved.currentGenerationId,third.generationEventId);
+  const before=snapshot(w.file);
+  refused(await w.repo.commitVersion({filmId:'film:1',expected:observed,version:verOf('v2'),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:w.fence()}),'pointer_moved');
+  refused(await w.repo.recordGeneration({filmId:'film:1',expected:observed,generation:genOf('r4',{inputDigest:'d4',generatedAt:'2026-12-12T10:00:00.000Z'}),basis:basisOf('g:4'),fence:w.fence()}),'pointer_moved');
+  assert.equal(snapshot(w.file),before,'the newer generation observation is not overwritten');
+  assert.equal((await w.repo.readCurrent(['film:1']))['film:1'].currentGenerationId,third.generationEventId);
+  // the same race AFTER the repository's own pre-read: only the compare-and-set of the batch can see it
+  const fresh=await expectCurrent(w,'film:1');
+  moveTo=second.generationEventId;
+  refused(await w.repo.commitVersion({filmId:'film:1',expected:fresh,version:verOf('v2'),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:w.fence()}),'pointer_moved');
+  assert.equal(moveTo,null);assert.equal(count(w.file,'film_prediction_version',"version_id='"+VID('v2')+"'"),0);
+  // conflict recovery applies the independent generation rule: a prediction-only recovery on the old generation keeps the pointer's own usable generation
+  sql(w.file,"UPDATE film_prediction_pointer SET current_fingerprint_generation_id='"+third.generationEventId+"' WHERE film_id='film:1'");
+  const recovered=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:w.fence()});
+  assert.equal(recovered.ok,true,JSON.stringify(recovered));
+  const after=(await w.repo.readCurrent(['film:1']))['film:1'];
+  assert.equal(after.state,'present');assert.equal(after.boundGenerationId,first.generationEventId,'the version keeps its exact binding');assert.equal(after.currentGenerationId,third.generationEventId,'the conflict pointer\'s independent usable generation is kept');
+ }
+
+ // P1.6 an occurrence replay compares ALL immutable caller-supplied fields: changed evidence is a collision, key order is not
+ {
+  const w=world();
+  const first=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1'),generation:genOf('r1',{evidence:{a:1,b:{c:2,d:[1,2]}}}),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:w.fence()});
+  assert.equal(first.ok,true,JSON.stringify(first));
+  const stored=sql(w.file,"SELECT evidence_json e FROM film_prediction_fingerprint_generation")[0].e;
+  assert.equal(stored,canonicalJson({a:1,b:{c:2,d:[1,2]}}),'the evidence is stored canonically');
+  const before=snapshot(w.file);
+  const again=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v1'),generation:genOf('r1',{evidence:{b:{d:[1,2],c:2},a:1}}),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:w.fence()});
+  assert.equal(again.outcome,'replay','the same evidence in another key order is the same occurrence');
+  for(const evidence of [{a:2,b:{c:2,d:[1,2]}},{a:1},undefined,{a:1,b:{c:2,d:[2,1]}}]){
+   refused(await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v1'),generation:genOf('r1',{evidence}),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:w.fence()}),'idempotency_collision');
+   refused(await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('r1',{evidence}),basis:basisOf('g:c1'),fence:w.fence()}),'idempotency_collision');
+  }
+  assert.equal(snapshot(w.file),before,'the stored occurrence is never rewritten');
+  assert.equal((await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('r1',{evidence:{a:1,b:{c:2,d:[1,2]}}}),basis:basisOf('g:c1'),fence:w.fence()})).outcome,'replay');
+ }
+
+ // P1.4 stored identities are verified on every read: a damaged content row or a version whose id is not its payload's hash is `unknown`, never served
+ {
+  const w=world();
+  const first=await commitFirst(w,'film:1','v1',{});
+  assert.equal((await w.repo.readGeneration('film:1',first.generationEventId)).state,'present');
+  for(const row of sql(w.file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('film_prediction_fingerprint','film_prediction_version')"))sql(w.file,'DROP TRIGGER '+row.name);
+  const other=canonicalJson({different:true});
+  sql(w.file,"UPDATE film_prediction_version SET payload_json='"+other+"',payload_sha256='"+sha256Hex(other)+"' WHERE film_id='film:1'");
+  const version=await w.repo.readVersion('film:1',VID('v1'));
+  assert.equal(version.state,'unknown');assert.equal(version.reason,'version_identity_mismatch');
+  assert.equal((await w.repo.readFilm('film:1')).current.state,'unknown','a pointer that names an unverifiable version is unknown, never served');
+  sql(w.file,"UPDATE film_prediction_fingerprint SET features_json='{\"content\":\"tampered\"}'");
+  const generation=await w.repo.readGeneration('film:1',first.generationEventId);
+  assert.equal(generation.state,'unknown');assert.equal(generation.reason,'content_integrity');
+ }
 }
 
 // ---- 9. retry, conflict, lineage and reconciliation evidence ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -313,11 +475,11 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  const conflict=(await w.repo.readCurrent(['film:1']))['film:1'];
  assert.equal(conflict.state,'conflict');assert.equal(conflict.reason,'material_disagreement');assert.equal(conflict.currentGenerationId,first.generationEventId);
  assert.equal((await w.repo.readFilm('film:1')).lineage.rows[0].reason,'conflict_evidence');
- refused(await w.repo.markConflict({filmId:'film:1',expected:{state:'conflict'},reason:'x',fence:w.fence()}),'invalid_input');
+ refused(await w.repo.markConflict({filmId:'film:1',expected:await expectCurrent(w,'film:1'),reason:'x',fence:w.fence()}),'invalid_input');
  // a success under the same Film clears the marker and records the resolution as the new current
- const clear=await w.repo.commitVersion({filmId:'film:1',expected:{state:'conflict'},version:verOf('v2'),generation:genOf('r2',{content:'c2',inputDigest:'d2'}),basis:basisOf('v:v2'),generationBasis:basisOf('g:c2'),fence:w.fence()});
+ const clear=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2'),generation:genOf('r2',{content:'c2',inputDigest:'d2'}),basis:basisOf('v:v2'),generationBasis:basisOf('g:c2'),fence:w.fence()});
  assert.equal(clear.ok,true,JSON.stringify(clear));assert.equal(clear.replacedVersionId,null);
- const cleared=(await w.repo.readCurrent(['film:1']))['film:1'];assert.equal(cleared.state,'present');assert.equal(cleared.versionId,H('version:v2'));
+ const cleared=(await w.repo.readCurrent(['film:1']))['film:1'];assert.equal(cleared.state,'present');assert.equal(cleared.versionId,VID('v2'));
  assert.equal(count(w.file,'film_prediction_lineage'),1,'the conflict evidence stays; no extra lineage row for the cleared marker');
  // a conflict on a Film with no pointer at all
  const none=await w.repo.markConflict({filmId:'film:3',expected:{state:'absent'},reason:'unresolvable',fence:w.fence()});
@@ -325,12 +487,12 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  // lineage append: not the current version, replay or collision
  await commitFirst(w,'film:4','a',{});await w.repo.commitVersion({filmId:'film:4',expected:await expectCurrent(w,'film:4'),version:verOf('b'),generation:genOf('r2',{content:'c2',inputDigest:'d2'}),basis:basisOf('v:b'),generationBasis:basisOf('g:c2'),fence:w.fence()});
  const exp4=await expectCurrent(w,'film:4');
- refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:H('version:b'),reason:'superseded',fence:w.fence()}),'invalid_input');
+ refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('b'),reason:'superseded',fence:w.fence()}),'invalid_input');
  refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:H('version:zzz'),reason:'superseded',fence:w.fence()}),'binding_mismatch');
- assert.equal((await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:H('version:a'),reason:'superseded',fence:w.fence()})).outcome,'replay','already lineage from the commit');
- refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:H('version:a'),reason:'unproven',fence:w.fence()}),'idempotency_collision');
+ assert.equal((await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a'),reason:'superseded',fence:w.fence()})).outcome,'replay','already lineage from the commit');
+ refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a'),reason:'unproven',fence:w.fence()}),'idempotency_collision');
  // reconciliation rows: append-only, exact replay, collision, paging
- const row=(i,extra={})=>({historicalKey:'tmdb_'+i,versionRef:'ref'+i,kind:'prediction',contentHash:H('c'+i),sourceObjectKey:'enrichment/x/'+i+'.json',classification:'lineage',reason:'stale_vs_compatible',versionId:H('version:a'),comparatorVersion:1,explanation:{step:2,i},...extra});
+ const row=(i,extra={})=>({historicalKey:'tmdb_'+i,versionRef:'ref'+i,kind:'prediction',contentHash:H('c'+i),sourceObjectKey:'enrichment/x/'+i+'.json',classification:'lineage',reason:'stale_vs_compatible',versionId:VID('a'),comparatorVersion:1,explanation:{step:2,i},...extra});
  const rows=[1,2,3].map(i=>row(i));
  const rec=await w.repo.recordReconciliation({filmId:'film:4',expected:exp4,rows,fence:w.fence()});
  assert.equal(rec.ok,true,JSON.stringify(rec));assert.equal(rec.rows,3);
@@ -351,10 +513,12 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
 // ---- 10. retention: the reader returns the 80-row window, nothing is deleted -----------------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();
- const header='INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (\'film:1\',\''+H('fp')+'\',\'{}\',\''+H('b')+'\',\''+T+'\');INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,discriminator,produced,generated_at,created_at) VALUES (\'film:1\',\'g\',\''+H('fp')+'\',1,1,\'submit\',\'r\',\'d\',0,\'generated\',\''+T+'\',\''+T+'\');';
- const versions=Array.from({length:86},(_,i)=>`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES ('film:1','${H('hv'+i)}',3.5,0.4,'low',1,'${H('p')}',1,'g','${H('fp')}',1,'{}','${sha256Hex('{}')}','${T}');`).join('');
- const lineage=Array.from({length:85},(_,i)=>`INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason) VALUES ('film:1','${H('hv'+i)}','2026-12-${String(1+Math.floor(i/10)).padStart(2,'0')}T0${i%10}:00:00.000Z','superseded');`).join('');
- sql(w.file,header+versions+lineage+`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES ('film:1','present','${H('hv85')}','g','${T}');`);
+ // a stored history built row by row, with the canonical identities the repository verifies on read
+ const content=FP('retention'),vid=i=>R.versionIdOf({i}),body=i=>canonicalJson({i});
+ const header=`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES ('film:1','${content.fingerprintHash}','${content.featuresJson}','${content.contentSha256}','${T}');INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,discriminator,produced,generated_at,created_at) VALUES ('film:1','g','${content.fingerprintHash}',1,1,'submit','r','d',0,'generated','${T}','${T}');`;
+ const versions=Array.from({length:86},(_,i)=>`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES ('film:1','${vid(i)}',3.5,0.4,'low',1,'${H('p')}',1,'g','${content.fingerprintHash}',1,'${body(i)}','${sha256Hex(body(i))}','${T}');`).join('');
+ const lineage=Array.from({length:85},(_,i)=>`INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason) VALUES ('film:1','${vid(i)}','2026-12-${String(1+Math.floor(i/10)).padStart(2,'0')}T0${i%10}:00:00.000Z','superseded');`).join('');
+ sql(w.file,header+versions+lineage+`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES ('film:1','present','${vid(85)}','g','${T}');`);
  const film=await w.repo.readFilm('film:1');
  assert.equal(film.lineage.total,85);assert.equal(film.lineage.rows.length,80,'the window is the existing retention value');
  assert.ok(film.lineage.rows.every((r,i,a)=>i===0||a[i-1].replaced_at>=r.replaced_at),'newest first');
@@ -463,7 +627,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
     if(step.op==='submit'){
      const a=step.args,disc=a.discriminator?Number(String(a.discriminator).replace(/\D/g,''))-1:0;
      const basisLabel=a.basis??'basis-1';label.set(H('b:'+basisLabel+':year'),basisLabel);
-     const input={runId:a.runId,inputDigest:a.inputDigest,discriminator:disc,fingerprintHash:H('content:'+a.content),contentSha256:H('body:'+a.content),featuresJson:JSON.stringify({c:a.content}),schemaVersion:a.schema??1,promptVersion:a.prompt??1,produced:'generated',generatedAt:a.generatedAt};
+     const input={runId:a.runId,inputDigest:a.inputDigest,discriminator:disc,...R.fingerprintIdentityOf({c:a.content}),schemaVersion:a.schema??1,promptVersion:a.prompt??1,produced:'generated',generatedAt:a.generatedAt};
      const expected=await expectCurrent(w,film);
      const res=expected.state==='absent'&&!order.length?await w.repo.commitVersion({filmId:film,expected,version:verOf('under-test',{profileHash:H('profile')}),generation:input,basis:basisOf('b:'+basisLabel),generationBasis:basisOf('b:'+basisLabel),fence:w.fence()}):await w.repo.recordGeneration({filmId:film,expected,generation:input,basis:basisOf('b:'+basisLabel),fence:w.fence()});
      assert.equal(res.ok,true,JSON.stringify(res));
@@ -505,7 +669,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
     const survivor=await commitFirst(w,'film:2','vs',{run:'rs'});
     sql(w.file,"DELETE FROM film_redirect WHERE from_id='film:1'");
     const restored=(await w.repo.readCurrent(['film:1']))['film:1'];
-    return {pointerFollowsSurvivor:merged.state==='redirected'&&merged.to==='film:2'&&survivor.ok===true,versionsPreserved:count(w.file,'film_prediction_version')===versions+1&&count(w.file,"film_prediction_version","film_id='film:1'")===1,splitRestores:restored.state==='present'&&restored.versionId===H('version:v1')};
+    return {pointerFollowsSurvivor:merged.state==='redirected'&&merged.to==='film:2'&&survivor.ok===true,versionsPreserved:count(w.file,'film_prediction_version')===versions+1&&count(w.file,"film_prediction_version","film_id='film:1'")===1,splitRestores:restored.state==='present'&&restored.versionId===VID('v1')};
    }
    if(id==='epoch_change'){
     sql(w.file,"UPDATE prediction_lease SET document_json='{\"runId\":\"run1\",\"epoch\":2,\"submitGate\":{\"token\":\"tok\"}}' WHERE name='runner'");
@@ -516,7 +680,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
     const stale=w.fence();
     sql(w.file,"UPDATE prediction_lease SET document_json='{\"runId\":\"runB\",\"epoch\":2,\"submitGate\":{\"token\":\"tokB\"}}' WHERE name='runner'");
     const loser=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('A'),generation:genOf('A'),basis:basisOf('A'),generationBasis:basisOf('A'),fence:stale});
-    const winner=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('B'),generation:genOf('B'),basis:basisOf('B'),generationBasis:basisOf('B'),fence:[MC.writerGuardStatement(),PD.leaseGuardStatement({runId:'runB',epoch:2,token:'tokB'})]});
+    const winner=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('B'),generation:genOf('B'),basis:basisOf('B'),generationBasis:basisOf('B'),fence:{control:{},lease:{runId:'runB',epoch:2,token:'tokB'}}});
     return {winner:winner.ok?'A':'none',loser:loser.ok?'won':'refused',duplicateWork:count(w.file,'film_prediction_version','film_id=\'film:1\'')+count(w.file,'film_prediction_version','film_id=\'film:2\'')-1,missedWork:winner.ok?0:1};
    }
    if(id==='per_film_isolation'){
