@@ -68,6 +68,8 @@ export const READ_STATEMENTS=Object.freeze({
  basisOfGeneration:'SELECT * FROM film_prediction_basis WHERE film_id=? AND generation_event_id=?',
  lineage:'SELECT version_id,replaced_at,reason,detail_json FROM film_prediction_lineage WHERE film_id=? ORDER BY replaced_at DESC,version_id DESC LIMIT ?',
  lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage WHERE film_id=?',
+ // The history-only count: examined entries are bounded by the window + 1 ("more evidence than the window"), never the whole lineage.
+ lineageCountBounded:'SELECT l.version_id FROM film_prediction_lineage l WHERE l.film_id=? LIMIT ?',
  // Generation FACTS of the occurrences a history names (the exact bound one of each version and the independent current one): provenance columns, `produced_fields_json` only up to a bound, never the legacy record or the evidence bodies.
  generationFacts:'SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
  // The recheck of those occurrences: identity and the one mutable attribute (the one-way invalidation).
@@ -279,8 +281,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
  // One batch (rows + evidence count). `tokensOnly` selects the identity projection of the recheck.
  async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false}={}){
-  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit]],[READ_STATEMENTS.lineageCount,[filmId]]]);
-  return {window:limit,total:count[0]?.n??0,rows};
+  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]]]);
+  const total=count.length;
+  return {window:limit,total,more:total>limit,rows};
  }
  async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000}={}){
   const ids=[...new Set((eventIds||[]).filter(id=>typeof id==='string'&&id))];

@@ -126,6 +126,13 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  // Two keyed reads: the pointer with its version outcome, then ONE joined read of the lineage window (version columns and the typed reason; `detail_json` only up to a byte bound, the
  // payload body never). Nothing here reads R2 or the whole catalog. The token binds the route token, the pointer outcome and every window row, so the recheck (identity projection only) fences all of it.
  const DETAIL_MAX=2000;
+ // The worst case of the bounded projections, checked BEFORE the first read (a cap is refused, never read past): the window (80 versions, mirrors the repository window, asserted by a test),
+ // the bound generation of each version plus the two named ones, one pointer row and the bounded lineage probe (window + 1 index entries). Per-row bytes include the 2000-byte detail / 1000-byte produced-fields ceilings.
+ const WINDOW_ROWS=80;
+ const WORST={
+  full:{scanned:1+WINDOW_ROWS+(WINDOW_ROWS+1)+(WINDOW_ROWS+2),bytes:2000+WINDOW_ROWS*(1500+DETAIL_MAX)+(WINDOW_ROWS+2)*(1500+1000)},
+  tokens:{scanned:1+WINDOW_ROWS+(WINDOW_ROWS+1)+(WINDOW_ROWS+2),bytes:2000+WINDOW_ROWS*400+(WINDOW_ROWS+2)*250},
+ };
  const facadeOf=budget=>predictionRead(dbOf(budget));
  const lineageToken=row=>[row.version_id,row.replaced_at,row.reason,Number(row.detail_bytes)||0,row.payload_sha256,row.bound_fingerprint_generation_id??null];
  const detailOf=row=>{
@@ -145,6 +152,8 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  };
  async function filmBundle(budget,filmId,limits,{tokensOnly=false}={}){
   const facade=facadeOf(budget);
+  const worst=tokensOnly?WORST.tokens:WORST.full;
+  if(worst.scanned>limits.maxScanned||worst.bytes>limits.maxBytes)return {status:'over_cap',token:'over:filmPredictions:'+filmId,bytes:0,scanned:0};
   // One route fence around the pointer, the bounded lineage facts and the named generation facts (3 reads, 2 route reads).
   const read=await facade.historyBundle(filmId,{tokensOnly,detailMaxBytes:DETAIL_MAX,
    generationIds:(outcome,rows)=>[...new Set([outcome.state==='present'?outcome.boundGenerationId:null,outcome.currentGenerationId,...rows.map(row=>row.bound_fingerprint_generation_id)].filter(id=>typeof id==='string'&&id))]});
@@ -159,11 +168,12 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   const genRows=read.bundle.generations;
   const token=sha256Hex(JSON.stringify({route:now.token,filmId,pointer:outcome,lineage:rows.map(lineageToken),total,
    generations:genRows.map(g=>[g.generation_event_id,g.fingerprint_hash,g.invalidated_at??null]).sort((a,b)=>a[0]<b[0]?-1:1)}));
+  // Work and bytes are those of the projections actually read, the same measure for the first read, an absent result and the recheck: the pointer lookup (one entry, whatever its state),
+  // the window rows, the bounded lineage probe (`total` entries, at most window + 1) and the generation rows.
+  const scanned=1+rows.length+total+genRows.length;
+  const measured=utf8(JSON.stringify([outcome,rows,total,genRows]));
   // A pointer that is absent with no lineage evidence is a proven absence; with lineage rows the history is still recorded: a missing current never means an empty history.
-  if(state==='absent'&&!rows.length&&!total)return {status:'missing',token,bytes:0,scanned:0,value:null};
-  // Work and bytes are those of the projections actually read (pointer outcome, window rows, generation rows), the same measure for the first read and for the recheck.
-  const scanned=rows.length+(state==='present'?1:0)+genRows.length;
-  const measured=utf8(JSON.stringify([outcome,rows,genRows]));
+  if(state==='absent'&&!rows.length&&!total)return {status:'missing',token,bytes:measured,scanned};
   if(scanned>limits.maxScanned||measured>limits.maxBytes)return {status:'over_cap',token,bytes:measured,scanned};
   if(tokensOnly)return {status:'recorded',token,bytes:measured,scanned};
   const map=new Map(genRows.map(g=>[g.generation_event_id,g]));

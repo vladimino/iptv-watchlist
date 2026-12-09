@@ -461,7 +461,7 @@ async function readRelationalHistory(env,resolution,budget,sources,page,set,rout
  if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
  let ratings=null,personalProblem=null;
  if(!set.storageIds.length){
-  if(page.cursor)return {history:{status:'changed',reason:'alias_set_changed'}};
+  // The empty alias set is part of the cursor's alias digest: a stable Predictions-only history pages on, an alias change is refused by the same comparison as for any other set.
   personalProblem='no_authorized_alias';
  }else{
   const read=await readRatings(countedDatabase(database(env),budget),budget,resolution,set);
@@ -469,16 +469,23 @@ async function readRelationalHistory(env,resolution,budget,sources,page,set,rout
   if(read.state==='open')ratings=read;else personalProblem=read.reason;
  }
  let consumed=false;
- const fence=async()=>{consumed=true;return ratings?ratings.after():true;};
+ // The final ratings statement can fail like any Personal read: a non-budget failure is a withdrawn Personal part (`fenceFailure`), a shared budget refusal stays a typed budget error.
+ const fenceState={failure:null};
+ const fence=async()=>{
+  consumed=true;
+  if(!ratings)return true;
+  try{return await ratings.after();}
+  catch(error){if(reasonOf(error)==='budget_exceeded')throw error;fenceState.failure=reasonOf(error);return false;}
+ };
  try{
-  return await readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route);
+  return await readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,fenceState);
  }catch(error){
   return unavailableHistory(reasonOf(error),{source:error?.source??null});
  }finally{
   if(ratings&&!consumed){try{await ratings.after();}catch{/* the reservation is spent; nothing more to do */}}
  }
 }
-async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route){
+async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,fenceState){
  let coverage=ratings?ratings.coverage:{status:'incomplete',reason:personalProblem,token:'personal_unavailable:'+personalProblem};
  const list=[{source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token}];
  const take=async(source,key,args)=>{
@@ -509,7 +516,7 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  }
  const personalOn=!!ratings&&!personalFailure;
  if(personalFailure)coverage={status:'incomplete',reason:personalFailure,token:'personal_unavailable:'+personalFailure};
- const complete=coverage.status==='complete';
+ let complete=coverage.status==='complete';
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null};
  const build=withPersonal=>buildAliasHistory({lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
@@ -535,19 +542,32 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  }
  // E1: the readback of every token, then the shared ratings fence. A moved Predictions part (route or source) is `generation_moved` for the history; a moved Personal part only withdraws the Personal facts.
  const expected=plain(list);
- const readback=await sources.recheck(expected,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
- const held=relationalReadback(expected,readback,HISTORY_SOURCE_LIMITS.recheck);
+ // The Personal part is read back on its own: a failing Personal recheck withdraws only that part. A shared budget refusal stays typed.
+ let personalHeld=true,personalWithdrawnBy=null;
+ const expectedPersonal=expected.filter(personalItem);
+ if(personalOn&&expectedPersonal.length){
+  try{personalHeld=relationalReadback(expectedPersonal,await sources.recheck(expectedPersonal,{budget,limits:HISTORY_SOURCE_LIMITS.recheck}),HISTORY_SOURCE_LIMITS.recheck).personal;}
+  catch(error){if(reasonOf(error)==='budget_exceeded')throw error;personalHeld=false;personalWithdrawnBy=reasonOf(error);}
+ }
+ const expectedPredictions=expected.filter(item=>!personalItem(item));
+ const predictionsHeld=relationalReadback(expectedPredictions,await sources.recheck(expectedPredictions,{budget,limits:HISTORY_SOURCE_LIMITS.recheck}),HISTORY_SOURCE_LIMITS.recheck).predictions;
  const ratingsHeld=await fence();
- if(!held.predictions)return unavailableHistory('generation_moved');
+ if(!predictionsHeld)return unavailableHistory('generation_moved');
  let personal=personalOn?{status:'read'}:{status:'unavailable',reason:personalFailure||personalProblem};
- if(personalOn&&(!held.personal||!ratingsHeld)){
+ let listShown=list;
+ if(personalOn&&(!personalHeld||!ratingsHeld)){
   // The Personal facts are withdrawn at the final fence: the event set changes, so a cursor bound to the pre-withdrawal order is never reissued or accepted.
   if(page.cursor)return {history:{status:'changed',reason:'source_changed'}};
-  personal={status:'unavailable',reason:'generation_moved'};
+  const why=personalWithdrawnBy||fenceState.failure||'generation_moved';
+  personal={status:'unavailable',reason:why};
   built=build(false);
   built.notes.push('profile_match_unknown');built.notes.sort();
-  tokens.coverage=digestOf({status:'incomplete',reason:'generation_moved',token:'personal_unavailable:generation_moved'});
-  tokens.sources=digestOf(list.filter(item=>!personalItem(item)).map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1));
+  // The public coverage, the token and the source claims all state the same withdrawn Personal part.
+  coverage={status:'incomplete',reason:why,token:'personal_unavailable:'+why};
+  complete=false;
+  listShown=list.filter(item=>!personalItem(item));
+  tokens.coverage=digestOf({status:'incomplete',reason:why,token:coverage.token});
+  tokens.sources=digestOf(listShown.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1));
  }
  const personalReadable=personal.status==='read';
  const slice=built.events.slice(page.offset,page.offset+page.limit);
@@ -560,7 +580,7 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
   aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
   coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
   tokens,
-  sources:Object.fromEntries(['filmPredictions','legacyLog','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  sources:Object.fromEntries(['filmPredictions','legacyLog','diaryHistory','diaryState'].map(name=>[name,listShown.filter(item=>item.source===name).map(item=>item.status).sort()])),
   route:{route:route.route,token:route.token},
   current:built.current,partial:status!=='present',notes:built.notes,events:slice,
   page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
