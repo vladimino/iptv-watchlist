@@ -188,9 +188,11 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.equal(calls.slice(beforeWatch).some(url => url.includes('W4dd') || url.includes('fixture-w4dd-2004')), false, 'the Watchlist caller made no source request for the Diary envelope');
   assert.equal(JSON.stringify((await pendingOf(f.env, 'W4dd'))?.admissionEnvelope), envelopeBefore, 'the tagged envelope is intact after the Watchlist call');
   const before = calls.length;
+  const w4ddHitsBefore = hits('boxd.it/W4dd') + hits('900204');
   const second = await Identity.resolve(f.env, [{lid: 'W4dd', slug: 'fixture-w4dd-2004'}], opts(NOW + 61 * 60000));
-  assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
-  assert.equal(calls.length, before, 'envelope recovery made no source request');
+  assert.equal(second.counts.verified, 2, 'W4dd envelope recovery plus the internal due item the Watchlist caller deferred unoffered (AIR-826 intake authority), admitted on the Diary route in this step: ' + JSON.stringify(second.counts));
+  assert.equal(hits('boxd.it/W4dd') + hits('900204'), w4ddHitsBefore, 'envelope recovery made no source request for W4dd');
+  void before;
   assert.ok(claimRows(f).some(r => r.scheme === 'letterboxd' && r.value === 'W4dd') && claimRows(f).some(r => r.scheme === 'tmdb' && r.value === '900204'), 'envelope recovery committed both claims for W4dd');
   const settledPend = await pendingOf(f.env, 'W4dd');
   assert.ok(!settledPend?.admissionEnvelope, 'the settled entry carries no stale envelope');
@@ -247,17 +249,18 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.deepEqual(viewRow(f.env.DB, 'tmdb_900206'), {watched: 1, actual_rating: 3});
 }
 
-// ===== 7. the shared Watchlist caller keeps the old writer (no letterboxd trusted claim from this branch) =====
+// ===== 7. the shared Watchlist caller runs its own unified branch (AIR-826, preserved through this merge) =====
 {
   resetNet();
   const f = fresh();
   await Facts.applyDiaryEvidence(f.env, [{lid: 'W7gg', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:7'}]);
   add('W7gg', 'fixture-w7gg-2007', '900207', 'Fixture W7gg', 2007);
-  const out = await Identity.resolve(f.env, [{lid: 'W7gg', slug: 'fixture-w7gg-2007'}], opts(NOW, {route: 'watchlist_admission'}));
+  const out = await Identity.resolve(f.env, [{lid: 'W7gg', slug: 'fixture-w7gg-2007', firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: '2026-12-07T09:00:00.000Z', guard: ['INSERT INTO watchlist_cas (id, ok) SELECT 1, (SELECT 1)=1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok', []]}], opts(NOW, {route: 'watchlist_admission'}));
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
   const claims = claimRows(f).map(r => [r.scheme, r.value, r.trusted]);
-  assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900207' && t === 1), 'old writer committed the TMDB claim: ' + JSON.stringify(claims));
-  assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation on the watchlist route — the old writer ran');
+  assert.ok(claims.some(([s, v, t]) => s === 'tmdb' && v === '900207' && t === 1), 'the Watchlist branch committed the TMDB claim: ' + JSON.stringify(claims));
+  assert.ok(claims.some(([s, v, t]) => s === 'letterboxd' && v === 'W7gg' && t === 1), 'and the trusted Letterboxd claim at admission (the Watchlist unified writer, preserved through this merge)');
+  assert.equal(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'").length, 1, 'the Watchlist route used its own S2 admission (one tmdb-key receipt), not the Diary branch');
 }
 
 // ===== 8. the step budget gates the adapter before any request =====

@@ -1,7 +1,15 @@
 // AIR-553 / ADR 0194 (Accepted): the batch_v2 auxiliary prediction state in D1: the held stage, the run sources, the persisted manifest and the event outbox.
 // AIR-591 (retirement): this is the ONLY store of these families. The Worker serves them while the marker `prediction_aux_authority` reads `d1` and refuses with a typed error in every other state (`requireAuxD1`); there is no R2 fallback.
-// This module imports nothing (it is scoped into the Worker bundle like prediction-d1.js) and never touches R2 itself: the Events journal and the deferred-start
+// This module imports only the P18 journal statement builders (the Worker bundle scope supplies them; offline it is a
+// plain ES import) and never touches R2 itself: the Events journal and the deferred-start
 // receipts stay R2 objects owned by their existing writers.
+// AIR-864 (ADR 0245 decision 16, P18 S2): every content-writing batch below also carries the inert change-journal
+// producer — closure guard FIRST, commit head BEFORE the mutation, events LAST, one atomic batch. The aux generation
+// moves by the bump statement ONLY while `journal_active=1` (a conditional `+journal_active`), so the aux stream's
+// coverage is exact from ENABLE on and serving is unchanged while inactive. Statements composed into a main-stream
+// batch instead (planSource/outboxAdmission/stageSettleStatements via COMMIT_EXTRA) journal their events in that
+// main group; see the writer inventory in docs/reference/data/prediction-migration-control-contract.md.
+import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
 export const AUX_CONTRACT=34;
 export const AUX_LIMITS={stageItems:10,stageBytes:56*1024,statementBytes:100*1024,bindLimit:100,pieceChars:40000,skippedCap:256,compactMs:14*86400000,compactLimit:20,drainLimit:20,quarantineAfter:8,stageAttempts:5};
 const SCOPE=Symbol.for('iptv.requestScope');
@@ -32,6 +40,7 @@ function rethrow(error){
  if(error?.code&&String(error.code).startsWith('prediction_aux_'))throw error;
  if(error?.name==='OperatorStop'||error?.kind==='write_uncertain'||error?.kind==='batch_too_large')throw error;
  const message=String(error?.message||error);
+ if(/prediction_change_append_only/.test(message))throw failed('prediction_aux_cas',error);
  if(/CHECK constraint failed: ok|UNIQUE constraint failed|CHECK constraint failed: active_pending/i.test(message))throw failed('prediction_aux_cas',error);
  if(/prediction_aux_immutable|prediction_aux_outbox/i.test(message))throw failed('prediction_aux_conflict',error);
  throw failed('prediction_aux_unavailable',error);
@@ -77,7 +86,7 @@ export function splitPieces(text,target=AUX_LIMITS.pieceChars){
 }
 
 // ---- Authority (ADR 0194 decision 1). Four outcomes; an unavailable or incomplete authority is never read as r2. ----
-function idle(proof,version){return {mode:'r2',proof,installed:false,generation:0,version:version??null,ready:false};}
+function idle(proof,version){return {mode:'r2',proof,installed:false,generation:0,version:version??null,ready:false,journalActive:false};}
 export async function readAuxAuthority(db,env,hint={}){
  const required=env?.PREDICTION_DB_REQUIRED==='on';
  const scope=db?.[SCOPE];
@@ -99,19 +108,22 @@ export async function readAuxAuthority(db,env,hint={}){
   if(version==null){if(required)throw failed('prediction_aux_unavailable');result=idle('not_installed',null);}
   else if(Number(version)<AUX_CONTRACT)result=idle('not_installed',Number(version));
   else{
-   let names,row;
-   try{
-    if(typeof db.batch==='function'&&binding(db)){
-     const out=await db.batch([db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+")").bind(),db.prepare('SELECT mode, generation FROM prediction_aux_authority WHERE id=1').bind()]);
-     names=(out[0].results||[]).map(item=>item.name);row=out[1]?.results?.[0]??null;
-    }
-    else{
+   let names,row,journalActive=false,batchOk=false;
+   if(typeof db.batch==='function'&&binding(db)){
+    try{
+     const out=await db.batch([db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+")").bind(),db.prepare('SELECT mode, generation, (SELECT journal_active FROM prediction_migration_control WHERE id=1) AS journalActive FROM prediction_aux_authority WHERE id=1').bind()]);
+     names=(out[0].results||[]).map(item=>item.name);row=out[1]?.results?.[0]??null;journalActive=Number(row?.journalActive??0)===1;batchOk=true;
+    }catch{/* fall through to the stepwise reading (a pre-0068 schema has no control table for the batch to read) */}
+   }
+   if(!batchOk){
+    try{
      names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+")")).map(item=>item.name);
      row=names.includes('prediction_aux_authority')?await one(db,'SELECT mode, generation FROM prediction_aux_authority WHERE id=1'):null;
-    }
-   }catch(error){throw failed('prediction_aux_unavailable',error);}
+     if(row)try{journalActive=Number((await one(db,'SELECT journal_active FROM prediction_migration_control WHERE id=1'))?.journal_active??0)===1;}catch{journalActive=false;}
+    }catch(error){throw failed('prediction_aux_unavailable',error);}
+   }
    if(names.length!==TABLES.length||!row||(row.mode!=='r2'&&row.mode!=='closed'&&row.mode!=='d1'))throw failed('prediction_aux_unavailable');
-   result={mode:row.mode,proof:row.mode==='d1'?'d1':row.mode==='closed'?'closed':'explicit_r2',installed:true,generation:Number(row.generation),version:Number(version),ready:row.mode==='d1'};
+   result={mode:row.mode,proof:row.mode==='d1'?'d1':row.mode==='closed'?'closed':'explicit_r2',installed:true,generation:Number(row.generation),version:Number(version),ready:row.mode==='d1',journalActive};
   }
  }
  if(scope)scope.aux=result;
@@ -161,6 +173,21 @@ export function guardsFor(authority,guard,options={}){
  else throw failed('prediction_aux_guard',undefined,'no_fence');
  return list;
 }
+// AIR-864 (P18 S2 producer, aux stream): the head of one journal group plus the conditional generation bump. Usage in
+// every writer below: [writerGuardStatement(), ...head, ...guardsFor(...), bump, ...mutations, ...eventStatements(...)]
+// — the marker guard still asserts the pre-bump generation, the bump then moves it by `journal_active` (0 while
+// inactive: no serving change, and the subquery's NULL on an absent S1 schema fails the batch closed).
+const AUX_JOURNAL_BUMP="UPDATE prediction_aux_authority SET generation=generation+(SELECT journal_active FROM prediction_migration_control WHERE id=1) WHERE id=1 AND mode='d1' AND generation=?";
+function journalGroup(authority,writer,events,now=Date.now){
+ // Review P1.4: while inactive, emit only the closure guard — no head (hence no payload hashing), no bump, no events.
+ // The guard pins the observed activation bit (review residual P1.4): a batch prepared inactive whose ENABLE lands
+ // before it executes fails the CAS here and the caller's retry re-reads authority and journals properly.
+ if(authority.journalActive!==true)return {commitId:null,generation:authority.generation,head:[writerGuardStatement(false)],bump:[]};
+ const generation=authority.generation+1,commitId='p18:aux:'+generation;
+ return {commitId,generation,head:[writerGuardStatement(true),commitHeadStatement({commitId,stream:'aux',generation,writer,committedAt:new Date(now()).toISOString(),events})],bump:[[AUX_JOURNAL_BUMP,[authority.generation]]]};
+}
+const journalTail=(commitId,events)=>commitId?eventStatements({commitId,events}):[];
+const journaledOf=authority=>authority.journalActive===true;
 // An outbox write names its fence: the writer lease it holds, or the target row's own state. No default.
 const outboxFence=(options)=>options.fence||(options.writer?'writer':null);
 
@@ -186,7 +213,30 @@ export async function readStage(db){
 export async function dropStageRows(db,authority,rows,{guard=null,writer=null,now=Date.now}={}){
  const list=(rows||[]).filter(row=>row&&typeof row.filmId==='string'&&typeof row.itemDigest==='string'&&row.itemDigest);
  if(!list.length)return 0;
- await runBatch(db,[...guardsFor(authority,guard,{fence:'run',writer}),...list.map(row=>['DELETE FROM prediction_batch_stage WHERE film_id=? AND item_digest=? AND held_by_run_id IS ?',[row.filmId,row.itemDigest,row.heldByRunId??null]]),...stageHeadRecompute(now)]);
+ // Review P1.1: only rows actually present with the exact (film, digest, holder) triple may be journalled as drained;
+ // a stale observed row deletes nothing and claims nothing. While active a postcondition fence per journalled row
+ // refuses the batch if the triple reappeared/was replaced between the read and the delete, so the event never
+ // asserts a deletion this batch did not make. Inactive: no read, no fence, original statements only.
+ const journaled=journaledOf(authority);
+ let matched=[];
+ if(journaled){
+  const stage=await readStage(db).catch(error=>{rethrow(error);throw error;});
+  const triple=row=>[row.filmId,String(row.itemDigest||''),row.heldByRunId??row.origin?.runId??''].join('\u0000');
+  const observed=new Set(stage.items.map(triple));
+  matched=list.filter(row=>observed.has(triple(row)));
+ }
+ const events=matched.map(row=>({family:'stage',kind:'removed',evidence:{filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.heldByRunId??null,drained:true}}));
+ const group=journalGroup(authority,'prediction-aux-d1:dropStageRows',events,now);
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...group.bump];
+ // Review residual P1.1a: a matched row's delete is followed immediately by its changes() fence, so the drain event
+ // is claimed only when this batch's DELETE actually removed that exact triple.
+ for(const row of list){
+  statements.push(['DELETE FROM prediction_batch_stage WHERE film_id=? AND item_digest=? AND held_by_run_id IS ?',[row.filmId,row.itemDigest,row.heldByRunId??null]]);
+  if(journaled&&matched.includes(row))statements.push(['UPDATE prediction_aux_cas SET ok=changes() WHERE id=1',[]]);
+  else if(journaled)statements.push(['UPDATE prediction_aux_cas SET ok=(changes()=0) WHERE id=1',[]]);
+ }
+ statements.push(...stageHeadRecompute(now),...journalTail(group.commitId,events));
+ await runBatch(db,statements);
  return list.length;
 }
 const stageHeadRecompute=(now)=>[['UPDATE prediction_batch_stage_head SET item_count=(SELECT count(*) FROM prediction_batch_stage), total_bytes=(SELECT CASE WHEN count(*)=0 THEN 0 ELSE 2+sum(body_bytes)+count(*)-1 END FROM prediction_batch_stage), revision=revision+1, updated_at=? WHERE id=1',[new Date(now()).toISOString()]]];
@@ -205,7 +255,13 @@ export async function mergeStage(db,authority,apply,{measure,guard=null,writer=n
   const byId=new Map(current.items.map((item,index)=>[item.filmId,{item,position:current.positions[index]}]));
   const ids=new Set(items.map(item=>item.filmId));
   const stamp=new Date(now()).toISOString();
-  const statements=[...guardsFor(authority,guard,{fence:'run',writer}),['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_batch_stage_head WHERE id=1 AND revision=?) WHERE id=1',[current.revision]]];
+  // AIR-864: the stage occurrence of every held row this merge adds, changes or removes (the diff of the two item sets).
+  const stageEvent=(item,drained,kind)=>({family:'stage',kind,evidence:{filmId:item.filmId,itemDigest:String(item.itemDigest||''),heldByRunId:item.origin?.runId??null,drained}});
+  const events=[];
+  for(const item of items){const held=byId.get(item.filmId);if(!held)events.push(stageEvent(item,false,'added'));else if(JSON.stringify(held.item)!==JSON.stringify(item))events.push(stageEvent(item,false,'changed'));}
+  for(const [filmId,held] of byId)if(!ids.has(filmId))events.push(stageEvent(held.item,true,'removed'));
+  const group=journalGroup(authority,'prediction-aux-d1:mergeStage',events,now);
+  const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...group.bump,['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_batch_stage_head WHERE id=1 AND revision=?) WHERE id=1',[current.revision]]];
   for(const [filmId] of byId)if(!ids.has(filmId))statements.push(['DELETE FROM prediction_batch_stage WHERE film_id=?',[filmId]]);
   let position=current.positions.length?Math.max(...current.positions)+1:0;
   items.forEach((item,index)=>{
@@ -214,6 +270,7 @@ export async function mergeStage(db,authority,apply,{measure,guard=null,writer=n
    else if(JSON.stringify(held.item)!==text)statements.push(['UPDATE prediction_batch_stage SET item_digest=?, held_by_run_id=?, body_bytes=?, item_json=? WHERE film_id=?',[String(item.itemDigest||''),item.origin?.runId??null,sizes[index],text,item.filmId]]);
   });
   statements.push(['UPDATE prediction_batch_stage_head SET item_count=?, total_bytes=?, revision=revision+1, updated_at=? WHERE id=1',[items.length,total,stamp]]);
+  statements.push(...journalTail(group.commitId,events));
   try{await runBatch(db,statements);return {items,updatedAt:next.updatedAt||stamp};}
   catch(error){if(error.code==='prediction_aux_cas'&&attempt<AUX_LIMITS.stageAttempts-1)continue;if(error.code==='prediction_aux_cas')throw new Error('Stored JSON changed during write');throw error;}
  }
@@ -222,10 +279,19 @@ export async function mergeStage(db,authority,apply,{measure,guard=null,writer=n
 
 // The statements that settle ONE staged row inside another batch (the drain: the film's prediction commit): the conditional delete (film, digest) and the head recomputed from the rows themselves,
 // so the count and the aggregate bytes stay exact whatever else changed. A row whose digest differs (a newer hold) stays.
-export function stageSettleStatements(authority,filmId,itemDigest,heldByRunId=null,now=Date.now){
+export function stageSettleStatements(authority,filmId,itemDigest,heldByRunId=null,now=Date.now,{expectDelete=false,expectNoDelete=false}={}){
+ // Review residuals P1.1a/P1.4: the caller binds its observation to the main activation choice. Observed present
+ // (`expectDelete`): a changes()=1 fence immediately after the DELETE refuses the composing batch if the delete
+ // matched nothing (the hold was replaced meanwhile), so the drain's journal event can never claim a settle this
+ // batch did not make; the caller's retry re-reads the stage. Observed absent while journaling
+ // (`expectNoDelete`): a changes()=0 fence refuses the batch if a matching row appeared and was deleted here, so
+ // an unobserved removal can never commit unjournalled either; the retry then observes it present and settles
+ // with its event. Neither flag (inactive composition): the statements are exactly the original ones and the
+ // miss stays a benign no-op.
  return [
   markerGuard(authority),
   ['DELETE FROM prediction_batch_stage WHERE film_id=? AND item_digest=? AND held_by_run_id IS ?',[String(filmId),String(itemDigest),heldByRunId??null]],
+  ...(expectDelete?[['UPDATE prediction_aux_cas SET ok=changes() WHERE id=1',[]]]:expectNoDelete?[['UPDATE prediction_aux_cas SET ok=(changes()=0) WHERE id=1',[]]]:[]),
   ...stageHeadRecompute(now),
  ];
 }
@@ -299,12 +365,15 @@ async function writeSourceAt(db,authority,runId,source,current,{guard,writer,now
  if(current)for(const [filmId,entry] of Object.entries(current.value))if(filmId in source&&await sha256(source[filmId])!==await sha256(entry))throw failed('prediction_aux_conflict',undefined,'source_conflict');
  if(current)for(const filmId of Object.keys(current.value))if(!(filmId in source))throw failed('prediction_aux_conflict',undefined,'source_conflict');
  const text=JSON.stringify(source),pieces=splitPieces(text),revision=(current?.revision||0)+1,stamp=new Date(now()).toISOString();
- const statements=[...guardsFor(authority,guard,{fence:'run',writer}),current?['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_run_source_head WHERE run_id=? AND current_revision=?) WHERE id=1',[runId,current.revision]]:['UPDATE prediction_aux_cas SET ok=(SELECT count(*)=0 FROM prediction_run_source_head WHERE run_id=?) WHERE id=1',[runId]]];
+ const events=[{family:'source_revision',kind:'added',evidence:{runId,revision,ref:'d1:prediction_run_source_revision/'+runId+'/'+revision,contentSha256:hash}}];
+ const group=journalGroup(authority,'prediction-aux-d1:writeSource',events,now);
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...group.bump,current?['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_run_source_head WHERE run_id=? AND current_revision=?) WHERE id=1',[runId,current.revision]]:['UPDATE prediction_aux_cas SET ok=(SELECT count(*)=0 FROM prediction_run_source_head WHERE run_id=?) WHERE id=1',[runId]]];
  statements.push(['INSERT INTO prediction_run_source_revision (run_id, revision, source_hash, bytes, piece_count, created_at) VALUES (?,?,?,?,?,?)',[runId,revision,hash,encoder.encode(text).length,pieces.length,stamp]]);
  pieces.forEach((piece,index)=>statements.push(['INSERT INTO prediction_run_source_piece (run_id, revision, piece_no, text) VALUES (?,?,?,?)',[runId,revision,index,piece]]));
  if(current)statements.push(['UPDATE prediction_run_source_head SET current_revision=?, source_hash=? WHERE run_id=? AND current_revision=?',[revision,hash,runId,current.revision]]);
  else statements.push(['INSERT INTO prediction_run_source_head (run_id, current_revision, source_hash) VALUES (?,?,?)',[runId,revision,hash]]);
  statements.push(...extra);
+ statements.push(...journalTail(group.commitId,events));
  await runBatch(db,statements);
  return {revision,hash,written:true};
 }
@@ -337,9 +406,11 @@ export async function existingManifestDigest(db,runId){return (await one(db,'SEL
 export async function writeManifest(db,authority,runId,answer,{guard=null,writer=null,now=Date.now,extra=[],prep=false}={}){
  const record=await buildManifestRecord(runId,answer);
  const guards=()=>guardsFor(authority,guard,{fence:'run',run:true,writer,prep});
+ const events=[{family:'manifest',kind:'added',evidence:{runId,ref:'d1:prediction_run_manifest/'+runId,contentSha256:record.payloadDigest}}];
+ const group=journalGroup(authority,'prediction-aux-d1:writeManifest',events,now);
  // Insert first: the primary key refuses a second manifest of the run, so the common case costs one batch; only a refusal reads the stored digest to tell a replay (same bytes: a no-op, the
  // extra statements still commit under the guards) from a conflict (other bytes: never an overwrite).
- try{await runBatch(db,[...guards(),...manifestStatements(record,new Date(now()).toISOString()),...extra]);return {written:true,payloadDigest:record.payloadDigest};}
+ try{await runBatch(db,[...group.head,...guards(),...group.bump,...manifestStatements(record,new Date(now()).toISOString()),...extra,...journalTail(group.commitId,events)]);return {written:true,payloadDigest:record.payloadDigest};}
  catch(error){
   if(error.code!=='prediction_aux_cas')throw error;
   const present=await existingManifestDigest(db,runId);
@@ -348,7 +419,7 @@ export async function writeManifest(db,authority,runId,answer,{guard=null,writer
   // A replay is accepted only when the STORED BYTES (every piece against its digest, then the whole payload against its digest) are the same response: metadata alone proves nothing.
   const stored=await readManifest(db,runId);
   if(!stored||await sha256(JSON.stringify(stored))!==record.payloadDigest)throw failed('prediction_aux_corrupt',undefined,'manifest_replay');
-  if(extra.length)await runBatch(db,[...guards(),...extra]);
+  if(extra.length){const replayGroup=journalGroup(authority,'prediction-aux-d1:writeManifestReplay',[],now);await runBatch(db,[...replayGroup.head,...guards(),...replayGroup.bump,...extra,...journalTail(replayGroup.commitId,[])]);}
   return {written:false,payloadDigest:record.payloadDigest};
  }
 }
@@ -427,11 +498,23 @@ export async function readOutboxRow(db,eventKey){return parseOutboxRow(await one
 // that one insert (the counter CHECK); the refusal is counted, bounded, and the caller keeps its original answer.
 export async function admitOutbox(db,authority,{kind,identity,event,journalKey,runId=null,guard=null,writer=null,fence=null,now=Date.now}){
  const eventKey=outboxKey(kind,identity);
- // No read first: `ON CONFLICT DO NOTHING` on the identity inserts nothing (and fires no counter trigger) for an existing record, so a replay, also at capacity, costs the same one batch.
  const stamp=new Date(now()).toISOString();
  const at=typeof event?.at==='string'&&/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(event.at)&&event.at.length===24?event.at:stamp;
  const text=JSON.stringify(event),digest=await sha256(event);
- const statements=[...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),['INSERT INTO prediction_event_outbox (event_key, kind, event_id, at, journal_key, run_id, state, attempts, since, last_attempt_at, settled_at, payload_digest, payload_compacted, event_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING',[eventKey,kind,String(event.id),at,journalKey,runId,'pending',0,stamp,null,null,digest,0,text]]];
+ // Review P1.1: journal only an admission this batch actually inserts, with the full committed row as evidence (the
+ // `d1:` reference was mutable and compaction destroys the payload it pointed at). While active, a pre-read finds the
+ // replay — also after compaction, where identity and digest survive — so no event is claimed for the preserved first
+ // row; when the row is absent, the postcondition fence below (same batch, after the insert) refuses the batch if a
+ // concurrent admission with another payload won the race, while an identical-payload race journals identical
+ // evidence. While inactive there is no read and no journal statement at all (the original one-batch insert).
+ const journaled=journaledOf(authority);
+ const existing=journaled?await readOutboxRow(db,eventKey).catch(error=>{rethrow(error);throw error;}):null;
+ const predictedInsert=journaled&&!existing;
+ const events=predictedInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey,state:'pending',row:{eventKey,kind,eventId:String(event.id),at,journalKey,runId,state:'pending',attempts:0,since:stamp,lastAttemptAt:null,settledAt:null,payloadDigest:digest,compacted:false,event}}}]:[];
+ const group=journalGroup(authority,'prediction-aux-d1:admitOutbox',events,now);
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),...group.bump,['INSERT INTO prediction_event_outbox (event_key, kind, event_id, at, journal_key, run_id, state, attempts, since, last_attempt_at, settled_at, payload_digest, payload_compacted, event_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING',[eventKey,kind,String(event.id),at,journalKey,runId,'pending',0,stamp,null,null,digest,0,text]]];
+ if(predictedInsert)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND since=? AND state=\'pending\' AND payload_compacted=0 AND journal_key IS ?) WHERE id=1',[eventKey,digest,stamp,journalKey??null]]);
+ statements.push(...journalTail(group.commitId,events));
  try{await runBatch(db,statements);}
  catch(error){
   if(error.code==='prediction_aux_cas'&&kind==='skipped'&&await countsAsCapRefusal(db,eventKey)){await noteCapRefusal(db,authority,stamp);return {admitted:false,refused:'cap',row:null};}
@@ -446,13 +529,20 @@ async function countsAsCapRefusal(db,eventKey){
  return Number(counter?.n)>=AUX_LIMITS.skippedCap&&!await one(db,'SELECT 1 AS present FROM prediction_event_outbox WHERE event_key=?',[eventKey]);
 }
 async function noteCapRefusal(db,authority,stamp){
- try{await runBatch(db,[markerGuard(authority),['UPDATE prediction_event_outbox_diag SET cap_refusals=cap_refusals+1, last_refusal_at=? WHERE id=1',[stamp]]]);}catch{/* best effort: a refusal count never changes an answer */}
+ try{const group=journalGroup(authority,'prediction-aux-d1:noteCapRefusal',[],()=>Date.parse(stamp)||Date.now());await runBatch(db,[...group.head,markerGuard(authority),...group.bump,['UPDATE prediction_event_outbox_diag SET cap_refusals=cap_refusals+1, last_refusal_at=? WHERE id=1',[stamp]],...journalTail(group.commitId,[])]);}catch{/* best effort: a refusal count never changes an answer */}
 }
 // The statements that register a terminal Event, for composition into the run's own transition (one batch: the run is never terminal without its durable outbox identity). Insert-or-nothing on the identity.
-export async function outboxAdmission(authority,{kind,identity,event,journalKey,runId=null,writer=null,now=Date.now}){
+export async function outboxAdmission(authority,{kind,identity,event,journalKey,runId=null,writer=null,now=Date.now},{expectInsert=false}={}){
  const eventKey=outboxKey(kind,identity),stamp=new Date(now()).toISOString();
  const at=typeof event?.at==='string'&&/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(event.at)&&event.at.length===24?event.at:stamp;
- return {eventKey,statements:[...guardsFor(authority,null,{fence:writer?'writer':'target',writer}),['INSERT INTO prediction_event_outbox (event_key, kind, event_id, at, journal_key, run_id, state, attempts, since, last_attempt_at, settled_at, payload_digest, payload_compacted, event_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING',[eventKey,kind,String(event.id),at,journalKey,runId,'pending',0,stamp,null,null,await sha256(event),0,JSON.stringify(event)]]]};
+ const digest=await sha256(event);
+ // Review residual P1.1b: with `expectInsert` (the caller observed the identity absent while journaling) the
+ // postcondition after the insert-or-nothing refuses the composing batch unless the stored row is exactly the row
+ // this admission describes (digest, since stamp, pending, uncompacted, journal key) — a preserved row with the
+ // same payload but an earlier admission, a settled row or a compacted row can never be claimed as this batch's
+ // new pending row. Without it — observed replay, or inactive composition — the statements are exactly the
+ // original ones and the preserved row stays the documented no-op (no event is supplied for it by the caller).
+ return {eventKey,digest,at,stamp,expectInsert,statements:[...guardsFor(authority,null,{fence:writer?'writer':'target',writer}),['INSERT INTO prediction_event_outbox (event_key, kind, event_id, at, journal_key, run_id, state, attempts, since, last_attempt_at, settled_at, payload_digest, payload_compacted, event_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING',[eventKey,kind,String(event.id),at,journalKey,runId,'pending',0,stamp,null,null,digest,0,JSON.stringify(event)]],...(expectInsert?[['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND since=? AND state=\'pending\' AND payload_compacted=0 AND journal_key IS ?) WHERE id=1',[eventKey,digest,stamp,journalKey??null]]]:[])]};
 }
 // The target run must not have been recovered by a successor in the meantime: a compare-and-swap on the run's OWN row, in the same batch as its terminal write.
 export const runNotSupersededGuard=runId=>["UPDATE prediction_aux_cas SET ok=(SELECT count(*)=0 FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL) WHERE id=1",[String(runId)]];
@@ -463,12 +553,49 @@ export async function settleOutbox(db,authority,eventKey,state,{guard=null,write
  // A supersession is decided against the TARGET run's own state in the same snapshot (it carries `recoveredByRunId`), never against an earlier unfenced read.
  const target=state==='superseded'?" AND EXISTS (SELECT 1 FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL)":'';
  if(state==='superseded'&&!supersededRun)throw failed('prediction_aux_conflict',undefined,'supersession_needs_target');
- await runBatch(db,[...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),["UPDATE prediction_event_outbox SET state=?, settled_at=?, last_attempt_at=COALESCE(last_attempt_at,?) WHERE event_key=? AND state IN ('pending','quarantined')"+target,[state,stamp,stamp,eventKey,...(target?[supersededRun]:[])]]]);
+ // AIR-864: the row as read (and, for a supersession, the target run's recovery mark as read) decides whether the
+ // journal claims this settle; the batch's own UPDATE carries the same conditions, and a settle that does not apply
+ // (already settled, or nobody recovered the target) stays the documented no-op — with no event. Review P1.1: a
+ // main-stream mutation between that read and this batch (the run row is not under the aux generation) must not let
+ // the event lie, so while active the batch ends with a postcondition fence on the predicted outcome — settling
+ // asserts the stamped transition, not-settling asserts the row is byte-for-byte the state that was read; a flip
+ // aborts the batch (`prediction_aux_cas`) and the caller's retry re-reads and settles honestly. While inactive no
+ // pre-reads or fences are added at all.
+ const journaled=journaledOf(authority);
+ let before=null,settling=false;
+ if(journaled){
+  before=await readOutboxRow(db,eventKey).catch(error=>{rethrow(error);throw error;});
+  settling=!!before&&(before.state==='pending'||before.state==='quarantined');
+  if(settling&&state==='superseded'){
+   const recovered=await one(db,"SELECT count(*) AS n FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL",[supersededRun]).catch(error=>{rethrow(error);throw error;});
+   settling=Number(recovered?.n||0)>0;
+  }
+ }
+ const events=settling?[{family:'outbox_event',kind:'changed',evidence:{eventKey,state,row:{...before,state,settledAt:stamp,lastAttemptAt:before.lastAttemptAt||stamp}}}]:[];
+ const group=journalGroup(authority,'prediction-aux-d1:settleOutbox',events,now);
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),...group.bump,["UPDATE prediction_event_outbox SET state=?, settled_at=?, last_attempt_at=COALESCE(last_attempt_at,?) WHERE event_key=? AND state IN ('pending','quarantined')"+target,[state,stamp,stamp,eventKey,...(target?[supersededRun]:[])]]];
+ if(journaled&&settling)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at=?) WHERE id=1',[eventKey,state,stamp]]);
+ else if(journaled&&before)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at IS ?) WHERE id=1',[eventKey,before.state,before.settledAt]]);
+ else if(journaled)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=0) FROM prediction_event_outbox WHERE event_key=?) WHERE id=1',[eventKey]]);
+ statements.push(...journalTail(group.commitId,events));
+ await runBatch(db,statements);
 }
 // A failed delivery: attempts + 1 on a pending row (target compare-and-swap on the attempts read), quarantine at the 8th.
 export async function failOutbox(db,authority,row,{guard=null,writer=null,fence=null,now=Date.now}={}){
  const attempts=row.attempts+1,stamp=new Date(now()).toISOString(),state=attempts>=AUX_LIMITS.quarantineAfter?'quarantined':'pending';
- await runBatch(db,[...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),["UPDATE prediction_event_outbox SET attempts=?, state=?, last_attempt_at=? WHERE event_key=? AND state='pending' AND attempts=?",[attempts,state,stamp,row.eventKey,row.attempts]]]);
+ // AIR-864: the event is emitted only when the row still matches the compare-and-swap this batch makes (a stale
+ // attempts read is the documented no-op: the UPDATE matches nothing and nothing is journaled). Review P1.1: the
+ // postcondition also pins last_attempt_at to this call's stamp, so a concurrent winner with the same attempts
+ // outcome cannot let this call journal its own stamp over the winner's row. Inactive: no read, no event, no fence.
+ const journaled=journaledOf(authority);
+ const current=journaled?await readOutboxRow(db,row.eventKey).catch(error=>{rethrow(error);throw error;}):null;
+ const applies=journaled&&!!current&&current.state==='pending'&&current.attempts===row.attempts;
+ const events=applies?[{family:'outbox_event',kind:'changed',evidence:{eventKey:row.eventKey,state,row:{...current,attempts,state,lastAttemptAt:stamp}}}]:[];
+ const group=journalGroup(authority,'prediction-aux-d1:failOutbox',events,now);
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),...group.bump,["UPDATE prediction_event_outbox SET attempts=?, state=?, last_attempt_at=? WHERE event_key=? AND state='pending' AND attempts=?",[attempts,state,stamp,row.eventKey,row.attempts]]];
+ if(applies)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND attempts=? AND state=? AND last_attempt_at=?) WHERE id=1',[row.eventKey,attempts,state,stamp]]);
+ statements.push(...journalTail(group.commitId,events));
+ await runBatch(db,statements);
  return state;
 }
 // The drain order: the records of the latest run first, then pending oldest-first by (since, key); quarantined rows never take a slot. Bounded by an index, never a listing of history.
@@ -499,6 +626,12 @@ export async function compactSettled(db,authority,{now=Date.now,limit=AUX_LIMITS
  const cutoff=new Date(now()-AUX_LIMITS.compactMs).toISOString();
  const rows=keys?keys.slice(0,limit).map(eventKey=>({eventKey})):await many(db,"SELECT event_key AS eventKey FROM prediction_event_outbox WHERE payload_compacted=0 AND settled_at IS NOT NULL AND settled_at<? ORDER BY settled_at, event_key LIMIT ?",[cutoff,limit]);
  if(!rows.length)return 0;
- await runBatch(db,[markerGuard(authority),...rows.map(row=>["UPDATE prediction_event_outbox SET payload_compacted=1, event_json=NULL WHERE event_key=? AND state IN ('delivered','superseded') AND payload_compacted=0",[row.eventKey]])]);
+ // AIR-864: compaction changes the stored row (payload nulled), so the journal carries the compacted row per record.
+ // While inactive the full-row reads are skipped entirely (review P1.4).
+ const full=[];
+ if(journaledOf(authority))for(const {eventKey} of rows){const row=await readOutboxRow(db,eventKey).catch(error=>{rethrow(error);throw error;});if(row&&(row.state==='delivered'||row.state==='superseded')&&!row.compacted)full.push(row);}
+ const events=full.map(row=>({family:'outbox_event',kind:'changed',evidence:{eventKey:row.eventKey,state:row.state,row:{...row,compacted:true,event:null}}}));
+ const group=journalGroup(authority,'prediction-aux-d1:compactSettled',events,now);
+ await runBatch(db,[...group.head,markerGuard(authority),...group.bump,...rows.map(row=>["UPDATE prediction_event_outbox SET payload_compacted=1, event_json=NULL WHERE event_key=? AND state IN ('delivered','superseded') AND payload_compacted=0",[row.eventKey]]),...journalTail(group.commitId,events)]);
  return rows.length;
 }

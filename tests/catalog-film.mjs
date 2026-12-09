@@ -10,7 +10,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {webcrypto,createHash} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import {d1Standin} from './d1-standin.mjs';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as PublishedEpgModule from '../src/published-epg.js';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -82,7 +82,7 @@ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSi
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
-vm.runInContext(scoped('src/prediction-d1.js','PredictionD1'),ctx);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),ctx);
+vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),ctx);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),ctx);
 for(const file of ['src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js',process.env.CATALOG_WORKER_FILE||'src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 installViewIndexFixture(ctx);
 const worker=ctx.worker,constant=name=>vm.runInContext(name,ctx);

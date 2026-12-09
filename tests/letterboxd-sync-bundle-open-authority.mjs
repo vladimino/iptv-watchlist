@@ -14,7 +14,12 @@ import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 
-const T = s => Date.parse(s);
+// Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
+// (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
+// expired, and a non-day shift would move slots across their 6-hour buckets).
+const ANCHOR = Date.parse('2026-11-28T14:30:00Z');
+const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() - ANCHOR) / 86400000) * 86400000;
+const T = s => Date.parse(s) + SHIFT;
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
 const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxBuffer: 1 << 26});
@@ -105,7 +110,7 @@ assert.deepEqual(ledger(), [{lid: 'WnpI', state: 'resolved', attempts: 0}], 'res
 assert.equal(filmCount(), 1, 'exactly one Film is created');
 assert.deepEqual(rows("SELECT id,canonical_identity FROM film"), [{id: 'film:tmdb:1515392', canonical_identity: 'tmdb:1515392'}]);
 assert.deepEqual(rows("SELECT scheme,value,trusted,conflicting FROM film_external_id ORDER BY scheme"), [{scheme: 'letterboxd', value: 'WnpI', trusted: 1, conflicting: 0}, {scheme: 'tmdb', value: '1515392', trusted: 1, conflicting: 0}], 'a proof-gated trusted pair, never a title or year match');
-assert.deepEqual(JSON.parse(JSON.stringify(receipts())), [{operation: 'film_admission', state: 'applied', n: 1}, {operation: 'film_external_ids', state: 'applied', n: 1}, {operation: 'film_retention', state: 'applied', n: 1}], 'one applied receipt per operation');
+assert.deepEqual(JSON.parse(JSON.stringify(receipts())), [{operation: 'film_admission', state: 'abandoned', n: 1}, {operation: 'film_admission', state: 'applied', n: 2}, {operation: 'film_retention', state: 'applied', n: 1}], 'the unified admission applies its two key receipts (lid + tmdb) under film_admission; the first attempt is abandoned by the coordinator retry');
 const evidence = rows("SELECT subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method FROM film_identity_evidence");
 assert.deepEqual(evidence, [{subject_kind: 'letterboxd_lid', subject_value: 'WnpI', relation: 'same_work', object_kind: 'tmdb_movie', object_value: '1515392', polarity: 'asserts', route: 'watchlist_admission', method: 'page_check'}], 'the page-check evidence of the proof is recorded');
 assert.deepEqual(rows("SELECT film_id FROM watchlist_film"), [{film_id: 'film:tmdb:1515392'}], 'the Film is a Watchlist member (membership sync)');
@@ -128,7 +133,7 @@ assert.deepEqual(ledger().map(r => r.state), ['resolved', 'resolved', 'resolved'
 assert.equal(filmCount(), 6, 'each new id has exactly one Film');
 assert.equal(sourceFetches() - fetchesBeforeFive, 15, 'three source requests per new id, nothing re-fetched');
 assert.equal(rows("SELECT COUNT(*) AS n FROM watchlist_film")[0].n, 6, 'all six Films are Watchlist members');
-assert.equal(rows("SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_admission' AND state='applied'")[0].n, 6);
+assert.equal(rows("SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_admission' AND state='applied'")[0].n, 12, 'two applied admission receipts per unified admission (lid + tmdb keys)');
 
 // A. Outbreak/Hope-type: the Film ALREADY exists (an existing trusted TMDB identity, created by another route), and the Watchlist gets a NEW Letterboxd id that the TMDB page proves to be the same movie. The new id is linked
 // to that very Film (proof-gated), no second Film is created and the Film keeps its identity and revision history.
@@ -214,7 +219,7 @@ assert.equal(enrichmentSlot.result.reason, 'complete');
 assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='N1'"), [{lid: 'N1', state: 'resolved'}], 'the new id is identified in its slot');
 // The verified admission record and the shared receipt of the common operation key `admission:lid:<lid>`.
 assert.deepEqual(rows("SELECT film_id,tmdb,source_code FROM film_rated_admission WHERE source_code='N1'"), [{film_id: 'film:tmdb:8001', tmdb: '8001', source_code: 'N1'}], 'the verified admission record names the new Film');
-assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'one applied receipt under the common operation key');
+assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'abandoned'}, {operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'the common lid operation key ends applied (the first unified attempt is abandoned by the coordinator retry)');
 // The real runnable selector returns exactly the new subject and Film, and nothing else.
 assert.deepEqual((await runnable()).map(({kind, subject, source, cause, filmId}) => ({kind, subject, source, cause, filmId})), [{kind: 'admitted', subject: 'tmdb:8001', source: 'rated', cause: 'film_rated_admission', filmId: 'film:tmdb:8001'}], 'the selector returns the new Film only');
 // The causal wake: exactly one instance was requested, and the run record names that very instance.
