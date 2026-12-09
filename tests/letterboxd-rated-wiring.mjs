@@ -530,3 +530,57 @@ console.log('letterboxd-rated-wiring: ok');
   assert.equal(row.state, 'admitting');
   assert.equal(row.pendingEvidence?.sourceRoot, rootB, 'B was neither dropped nor discharged by this attempt');
 }
+
+// ===== 20. retry branch: a TYPED evidence_unrecorded outcome carrying fresh evidence B never overwrites the kept original A =====
+{
+  const file = fresh(), env = world(file);
+  const rootA = '7'.repeat(64), rootB = '8'.repeat(64);
+  const keptA = {subject: {kind: 'letterboxd_short_code', value: 'wr20'}, relation: 'same_work', object: {kind: 'tmdb_movie', value: '910020'}, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check', sourceRoot: rootA, sourceRef: 'archive-step:' + SHA.slice(0, 12), sourceScope: SHA, observedAt: STAMP};
+  const freshB = {...keptA, sourceRoot: rootB, sourceRef: 'archive-step-fresh:' + SHA.slice(0, 12)};
+  const doc = candidateDoc('wr20', 'Wired Twenty', 2020);
+  doc.candidates.wr20 = {...doc.candidates.wr20, state: 'admitting', intendedTmdb: '910020', filmPath: '/film/wired-twenty-2020/', enrichment: 'pending', evidenceDue: true, pendingEvidence: keptA};
+  setDocD1(file, KEY, doc);
+  add('wr20', 'wired-twenty-2020', '910020', 'Wired Twenty', 2020);
+  const realAdmit = D1.admitVerifiedFilm;
+  let typed = false;
+  D1.admitVerifiedFilm = async (envArg, input) => {
+    const out = await realAdmit(envArg, input);
+    if (!typed && input && input.evidence && input.lid === 'wr20' && !input.settleOnly) {typed = true; return {outcome: 'deferred', reason: 'evidence_unrecorded', admitted: true, id: out.id, pendingEvidence: freshB};}
+    return out;
+  };
+  let first;
+  try {first = await Candidates.identityStep(env, {sha: SHA, fetchImpl});} finally {D1.admitVerifiedFilm = realAdmit;}
+  assert.equal(typed, true, 'the typed evidence_unrecorded outcome was returned by the fresh legacy admission');
+  assert.notEqual(first.verified, true, JSON.stringify(first));
+  const row = getDocD1(file, KEY).candidates.wr20;
+  assert.equal(row.state, 'admitting');
+  assert.equal(row.pendingEvidence?.sourceRoot, rootA, 'the original kept obligation A survives unchanged: ' + JSON.stringify(row.pendingEvidence));
+}
+
+// ===== 21. already decision, then a NON-matching readback (same pending evidence, row no longer verified on this pair/path): honest deferral, no verified claim =====
+{
+  const file = fresh(), env = world(file);
+  const SLUGID = 'film:slug-wired21';
+  sqlite(file, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('" + SLUGID + "',1,'tmdb:910021','Wired TwentyOne','" + STAMP + "');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('" + SLUGID + "','tmdb','910021',1,0,'{}');INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('" + SLUGID + "','910021','wr21','" + 'a'.repeat(64) + "','Wired TwentyOne',2021,'d1','tmdb_910021','" + STAMP + "','seed-21','" + STAMP + "');INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('legacy-seed-21','film_admission','rated_admission_retention','film','" + SLUGID + "','" + 'a'.repeat(64) + "',0,2,'pending',1,'" + STAMP + "','" + STAMP + "','" + STAMP + "','admission:lid:wr21');UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='" + STAMP + "' WHERE request_id='legacy-seed-21'");
+  const doc = candidateDoc('wr21', 'Wired TwentyOne', 2021);
+  doc.candidates.wr21 = {...doc.candidates.wr21, state: 'admitting', intendedTmdb: '910021', filmPath: '/film/wired-twentyone-2021/', enrichment: 'pending', evidenceDue: false};
+  setDocD1(file, KEY, doc);
+  add('wr21', 'wired-twentyone-2021', '910021', 'Wired TwentyOne', 2021);
+  const realDb = env.DB;
+  let stage = 0, selects = 0;
+  const setRow = patch => {const nowDoc = getDocD1(file, KEY); nowDoc.candidates.wr21 = {...nowDoc.candidates.wr21, ...patch}; setDocD1(file, KEY, nowDoc);};
+  const racing = {...env, DB: {prepare: sql => {
+    if (stage === 0 && /film_rated_admission/.test(sql)) {stage = 1; setRow({state: 'verified', tmdb: '910021', intendedTmdb: null});}
+    else if (stage === 1 && /ratings_document/.test(sql) && /SELECT/i.test(sql)) {
+      selects++;
+      if (selects === 5) // the 5th document read is the post-decision readback of the already branch
+       {stage = 2; setRow({state: 'admitting', tmdb: null, intendedTmdb: '910021'});}
+    }
+    return realDb.prepare(sql);
+  }, batch: statements => realDb.batch(statements)}};
+  calls.length = 0;
+  const out = await Candidates.identityStep(racing, {sha: SHA, fetchImpl});
+  assert.equal(stage, 2, 'the readback saw a row that is no longer verified on this pair/path');
+  assert.notEqual(out.verified, true, JSON.stringify(out));
+  assert.equal(out.rating, undefined);
+}

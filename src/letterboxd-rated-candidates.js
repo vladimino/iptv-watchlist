@@ -650,10 +650,13 @@ const LetterboxdRatedCandidates = (() => {
             try {kept = await IdentityEvidence.recordIdentityEvidenceKeyed(env, {evidence: item.pendingEvidence, filmId: recorded.filmId || recover.filmId, now: () => new Date().toISOString()}, {run: ReceiptOperationKey.runOperationKey});} catch {kept = null;}
             if (!kept || (kept.state !== 'written' && kept.state !== 'present')) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'evidence_unrecorded', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
           }
-          const rowBefore = (await readDoc(env, key)).value?.candidates?.[code] || null;
-          if (rowBefore?.state === 'verified' && rowBefore.tmdb === String(tmdb) && rowBefore.filmPath === film.filmPath) return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
-          if (!rowBefore || !evidenceEqual(rowBefore.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
           alreadyFilmId = recorded.filmId || null;
+        }
+        // Honest current-row readback for BOTH sub-branches (admitted here, or fetchless settled): success only while the row is still verified on exactly this pair and path; every other readback is non-terminal.
+        const rowNow = (await readDoc(env, key)).value?.candidates?.[code] || null;
+        if (!(rowNow?.state === 'verified' && rowNow.tmdb === String(tmdb) && rowNow.filmPath === film.filmPath)) {
+          if (rowNow && rowNow.state !== 'admitting') return refusedClaim(code, rowNow.state === 'removed' ? 'removed' : rowNow.state === 'needs_review' ? 'needs_review' : 'claim_changed');
+          return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: alreadyFilmId || recover.filmId || undefined, phase: 'identity'};
         }
       } else {
         const stored = await writeAdmission(env, film);
@@ -695,7 +698,7 @@ const LetterboxdRatedCandidates = (() => {
       // The pair is admitted but the evidence of THIS check is not proven recorded: the row stays `admitting` and keeps the evidence to record, so a retry records it without a fetch and only then finishes.
       if (admitted.pendingEvidence) {
         // Never overwrite the row's pending obligation with a different one: a replaced/later obligation stays the row's until its own discharge.
-        await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; if (!sameClaim(row, tmdb, film.filmPath) || !evidenceEqual(row.pendingEvidence || null, expectedPending)) return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
+        await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; if (!sameClaim(row, tmdb, film.filmPath) || !evidenceEqual(row.pendingEvidence || null, expectedPending)) return null; if (expectedPending && !evidenceEqual(admitted.pendingEvidence, expectedPending)) return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
       }
       return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: admitted.reason, phase: 'identity'};
     }
