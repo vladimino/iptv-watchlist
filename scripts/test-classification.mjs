@@ -269,6 +269,15 @@ export const FILES={
  "letterboxd-reverse-transport.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-verification.mjs": {
+  "suite": "core"
+ },
+ "admin-reverse-verification-route.mjs": {
+  "suite": "core"
+ },
+ "admin-reverse-verification-real-composition.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
@@ -698,6 +707,13 @@ export const FILES={
  },
  "personal-reassignment.mjs": {
   "suite": "core"
+ },
+ "personal-control.mjs": {
+  "suite": "core"
+ },
+ "personal-control-support.mjs": {
+  "suite": "support",
+  "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
  },
  "personal-consumer-exits.mjs": {
   "suite": "core"
