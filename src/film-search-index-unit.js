@@ -1,6 +1,6 @@
 // AIR-808 S3.2b (ADR 0243 decision 3): the fenced index unit of ONE canonical Film write, planned for the writer that is about to commit.
 //
-// WRITER-FREE and INERT while the maintenance gate is closed or the index tables are absent: the caller passes its own fence builder (`assertSql`, canonical-mutations' `fenced.assertSql`), so this module imports no
+// WRITER-FREE and INERT while the index tables are absent: the caller passes its own fence builder (`assertSql`, canonical-mutations' `fenced.assertSql`), so this module imports no
 // writer and can be scoped in front of the canonical writers in the Worker bundle. It composes only existing pieces: the schema state and the unit planner of the seam
 // (src/film-search-index-writer.js), the owner-review evidence read and its batch predicates (src/film-owner-evidence.js, the one implementation the projection also uses) and the
 // existing canonical title resolution (src/localization-resolution.js, policy `fixed_order/v1`).
@@ -17,7 +17,7 @@
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many,readAuthority} from './film-person-authority.js';
-import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,planFilmIndexUnitsPacked,readFilmNameInputs} from './film-search-index-writer.js';
+import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,planFilmIndexUnitsPacked,readFilmNameInputs} from './film-search-index-writer.js';
 import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-resolution.js';
 import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
@@ -57,8 +57,6 @@ export function displayTitleOf(id,rows,token){
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
 export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
- // The dark compatibility gate (film-search-index-writer.js): closed means the exact legacy writer path, whatever the schema state, before anything is read.
- if(!filmSearchIndexMaintenanceActive())return null;
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let state;
@@ -104,7 +102,7 @@ export function mergedSourceRows(to,fromSources,toSources){
  return [...rows.values()];
 }
 
-// The merge unit of ONE merge of `from` into `to`, planned for mergeFilms before it commits. Returns null while the maintenance gate is closed or the index tables are absent (the batch is then exactly the old one); a partial schema
+// The merge unit of ONE merge of `from` into `to`, planned for mergeFilms before it commits. Returns null while the index tables are absent (the batch is then exactly the old one); a partial schema
 // fails closed (`film_search_index_schema_inconsistent`); the owner domain must be provably D1-authoritative (`localization_owner_unavailable`).
 //   proof     owner evidence of BOTH Films (the survivor's closure and the source's closure, each unbounded and proved set-wise) plus the marker generation: placed BEFORE the first mutation, so a closure that
 //             moved, a re-linked owner row or an owner commit between plan and commit refuses the whole batch before anything is written;
@@ -116,8 +114,6 @@ export function mergedSourceRows(to,fromSources,toSources){
 // `localizationRow` is the raw film_dimension row of the source that the merge moves to the survivor (or null when the survivor keeps its own): the caller's reconcile decision, not re-derived here.
 export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
- // AIR-808 dark gate (ADR 0243): closed means the exact legacy merge, whatever the schema state: no schema probe, no owner read, no merged-name statement.
- if(!filmSearchIndexMaintenanceActive())return null;
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let state;
@@ -167,7 +163,7 @@ export async function mergeIndexRefusal(error,index){
 //    revision CAS of every Film writer) and the redirect closure of every consumed link (counts into the links and the edges themselves, in provider-safe chunks). The owner marker generation CAS of the
 //    commit proves that the owner rows read here are the ones replaced; a concurrent owner, Film or merge write moves one of these facts and the whole batch is refused.
 // Input: {assertSql, rows: the post-write owner rows [{kind, sourceKey, payload, link, state}], generation: the NEW marker generation}.
-// Returns null while the maintenance gate is closed (before any read) or the index tables are absent; else {proofs, units, films}. Throws typed `failed` codes of the planner.
+// Returns null while the index tables are absent; else {proofs, units, films}. Throws typed `failed` codes of the planner.
 const ownerChunks=(list,size)=>{const out=[];for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));return out;};
 const ownerMarks=list=>list.map(()=>'?').join(',');
 const OWNER_FILM_ROWS_SQL="SELECT source_key,identity_link,payload_json FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND source_key>? ORDER BY source_key LIMIT "+EVIDENCE_READ_PAGE;
@@ -245,8 +241,6 @@ export function classificationProofs(rows,assertSql){
 
 export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
- // The dark compatibility gate: closed means the exact legacy owner commit, before anything is read.
- if(!filmSearchIndexMaintenanceActive())return null;
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let state;
