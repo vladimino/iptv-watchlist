@@ -662,6 +662,9 @@ export const FILES={
  "catalog-enrichment-universal.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-universal-production.mjs": {
+  "suite": "core"
+ },
  "personal-facts-support.mjs": {
   "suite": "support",
   "note": "AIR-836 shared fixtures of the Personal relational facts tests"
