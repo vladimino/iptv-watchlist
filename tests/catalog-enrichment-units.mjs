@@ -146,6 +146,16 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
  const replay=await U.runUnit(env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
  assert.ok(['settled','noop'].includes(replay.state),'a replay settles from the applied receipt above the former cap: '+replay.state);
  assert.equal(receipts(file,KEY).length,101,'a replay writes no receipt');
+ // caller level: the applied receipt of the unit's own digest is found by authority, not by position. 150 NEWER receipts of other digests on the same key never hide it, and the replay writes nothing.
+ {const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});assert.equal(first.state,'applied');
+  const filler=i=>old(i).replace(/'old-/g,"'new-").replace(/'film_facts'/,"'film_facts'");
+  const rows=Array.from({length:150},(_,i)=>filler(1000+i)).join('');
+  const r=sqlite(w.file,rows);assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const before=receipts(w.file,KEY).length;
+  const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the old applied receipt still settles: '+again.state);
+  assert.equal(receipts(w.file,KEY).length,before,'nothing written for a settled unit behind 150 newer receipts');}
  // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
