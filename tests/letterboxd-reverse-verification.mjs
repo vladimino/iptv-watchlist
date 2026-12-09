@@ -19,7 +19,9 @@ const NOW=Date.parse('2026-12-09T10:00:00.000Z');
 assert.equal(V.REVERSE_VERIFICATION_GRANT,null,'no grant exists at delivery');
 assert.deepEqual(V.REVERSE_PHASE1_IDS,['27205','603','128876']);
 assert.equal(V.REVERSE_SPACING_MS,60000);
-assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','evaluateAuthorization','readPhase0Pins','runPhase1','withinDeadline'].sort());
+assert.equal(V.REVERSE_TOTAL_MS,360000,'the default budget is two spacings, three 60 s operations and a 60 s margin: the documented 360 s');
+for(const file of ['docs/reference/api/admin.md','docs/runbooks/letterboxd-reverse-resolve.md'])assert.ok(fs.readFileSync(file,'utf8').includes('360 s'),file+' documents the implemented budget');
+assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','evaluateAuthorization','readPhase0Pins','runPhase1','strictRatingsPipeline','withinDeadline'].sort());
 const source=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
 assert.equal(/\bfetch\s*\(|setInterval|INSERT|UPDATE|DELETE|REPLACE/.test(source),false,'the composition makes no request of its own, starts no repeating timer and writes nothing itself (the only timer is the one deadline race)');
 
@@ -122,6 +124,23 @@ assert.equal(decide({pinsRead:await withPins({watchlist:{mode:'d1',generation:2,
 for(const pipeline of ['blocked','running','isolated']){
  const read=await V.readPhase0Pins({DB:fakeDb({syncMode:CLOUD})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:async()=>({pipeline})});
  assert.equal(decide({pinsRead:read}).reason,'ratings_not_idle',pipeline);
+}
+assert.equal(decide({pinsRead:await withPins({watchlist:{mode:'epg',generation:2,writes:'open'}})}).reason,'watchlist_owner_mismatch','with the Sync on cloudflare the D1 owner must hold the Watchlist marker');
+// the strict Ratings run/lease predicate over the authoritative status: unknown or malformed is never idle
+{
+ const ok={storage:{supported:true,authority:'open'}};
+ const term=over=>({...ok,run:{schemaVersion:1,state:'finished',lease:{live:false,expiresAt:null},stale:null,...over}});
+ assert.equal(V.strictRatingsPipeline({...ok,run:null}),'idle','a valid absent run');
+ assert.equal(V.strictRatingsPipeline(term({})),'idle');
+ for(const state of ['error','unknown'])assert.equal(V.strictRatingsPipeline(term({state})),'idle',state);
+ assert.equal(V.strictRatingsPipeline({storage:{supported:false,authority:'open'},run:null}),'blocked');
+ assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'held'},run:null}),'blocked');
+ assert.equal(V.strictRatingsPipeline(term({state:'running'})),'running');
+ assert.equal(V.strictRatingsPipeline(term({lease:{live:true,expiresAt:'2026-12-09T10:00:00.000Z'}})),'running','a contradictory live lease on a terminal record is running, not idle');
+ assert.equal(V.strictRatingsPipeline(term({isolation:{reason:'x'}})),'isolated');
+ for(const [name,status] of [['no status',null],['no storage',{run:null}],['malformed storage',{storage:{supported:'yes',authority:'open'},run:null}],['undefined run',{...ok}],['run not an object',{...ok,run:'finished'}],
+  ['no lease',term({lease:undefined})],['lease live not boolean',term({lease:{live:'no',expiresAt:null}})],['unknown state',term({state:'weird'})],['no schema version',term({schemaVersion:undefined})],
+  ['stale marker',term({stale:'abandoned'})],['bad lease expiry',term({lease:{live:false,expiresAt:5}})]])assert.throws(()=>V.strictRatingsPipeline(status),name);
 }
 // withinDeadline: a late-resolving dependency is expired, an expired deadline never starts the work
 {
@@ -299,6 +318,22 @@ const searchOf=id=>'/search/tmdb%3A'+id+'/';
  assert.equal((await control(()=>response(429,''))).zeroResult,'unavailable','a signal answer is a typed stop with no page observation');
  const skipped=await V.runPhase1(compose(world([[searchOf('27205'),()=>response(429,'')]])));
  assert.deepEqual([skipped.control.zeroResult,skipped.control.reason],['unavailable','control_not_attempted'],'a control that never ran says so');
+}
+
+{
+ // a failed classification is never a successful control capture, even for an exact, complete, zero-candidate page; nonempty incomplete markup is never a zero result either
+ const exactZero=()=>response(200,searchHtml([]));
+ let current=null;
+ const routes=answer=>world([[searchOf('27205'),()=>{current='27205';return response(200,searchHtml(['/film/toy-soldiers/']));}],[searchOf('603'),()=>{current='603';return response(200,searchHtml(['/film/toy-soldiers/']));}],[searchOf('128876'),answer],['/film/toy-soldiers/',()=>response(200,pageFor(current))]]);
+ const base=await V.runPhase1(compose(routes(exactZero)));
+ assert.equal(base.control.zeroResult,'complete_zero_result','the control case is a real complete zero page');
+ // the classification fails only for the control: its clock read (an argument of the classification call) is invalid once the control search was served
+ let controlServed=false;
+ const failingControl=routes(()=>{controlServed=true;return exactZero();});
+ const control=(await V.runPhase1({...compose(failingControl),now:()=>controlServed?Number.NaN:NOW})).control;
+ assert.deepEqual([control.zeroResult,control.reason,control.why],['not_observed','classification_failed','classification_failed'],'a classifier that fails is never a successful capture');
+ const incomplete=(await V.runPhase1(compose(routes(()=>response(200,'<html><body><p>no results')))));
+ assert.equal(incomplete.control.zeroResult,'not_observed','a nonempty page without its closing markup is incomplete, not a zero result');
 }
 
 console.log('letterboxd-reverse-verification: ok');

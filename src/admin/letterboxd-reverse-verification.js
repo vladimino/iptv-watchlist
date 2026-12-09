@@ -10,7 +10,7 @@
 const LRV_BODY_LIMIT=1024;
 const LRV_PIN=/^P0\.[0-9a-f]{32}$/;
 // refusals that are a state of the world (the owner can read them and retry later) versus a malformed request
-const LRV_REFUSAL_STATUS={no_grant:409,grant_invalid:409,grant_expired:409,phase_not_authorized:409,ids_not_authorized:409,pins_unreadable:503,cooldown_not_enforced:409,upstream_cooldown:409,yield_to_watchlist:409,pin_mismatch:409,composition_incomplete:503,composition_deadline_exceeded:503,sync_not_cloudflare:409,watchlist_writes_held:409,ratings_not_idle:409,sync_busy:409,sync_quarantined:409,intent_mechanism_absent:409,already_claimed:409,intent_unavailable:503};
+const LRV_REFUSAL_STATUS={no_grant:409,grant_invalid:409,grant_expired:409,phase_not_authorized:409,ids_not_authorized:409,pins_unreadable:503,cooldown_not_enforced:409,upstream_cooldown:409,yield_to_watchlist:409,pin_mismatch:409,composition_incomplete:503,composition_deadline_exceeded:503,sync_not_cloudflare:409,watchlist_writes_held:409,watchlist_owner_mismatch:409,ratings_not_idle:409,sync_busy:409,sync_quarantined:409,intent_mechanism_absent:409,already_claimed:409,intent_unavailable:503};
 async function lrvBody(request){
  const length=request.headers.get('Content-Length');
  if(length!==null&&(!/^\d{1,9}$/.test(length)||Number(length)>LRV_BODY_LIMIT))return {error:'body_too_large'};
@@ -71,7 +71,7 @@ async function adminReverseVerificationRoute(request,env,url,seam={}){
  const {action,phase,ids,pinDigest}=parsed.value;
  const grant=Object.hasOwn(seam,'grant')?seam.grant:V.REVERSE_VERIFICATION_GRANT;
  const readAdmission=typeof seam.readAdmission==='function'?seam.readAdmission:typeof LetterboxdAdmissionAuthority!=='undefined'?async()=>{const authority=await LetterboxdAdmissionAuthority.readAdmissionAuthority(env);return {state:authority.state??authority.mode??null,generation:authority.generation??null};}:null;
- const readRatings=typeof seam.readRatings==='function'?seam.readRatings:typeof LetterboxdRatings!=='undefined'?async()=>{const status=await LetterboxdRatings.status(env);return {pipeline:status.pipeline};}:null;
+ const readRatings=typeof seam.readRatings==='function'?seam.readRatings:typeof LetterboxdRatings!=='undefined'?async()=>{const status=await LetterboxdRatings.status(env);return {pipeline:V.strictRatingsPipeline(status)};}:null;
  const pinReaders={readAdmission,readRatings};
  const request1={phase,ids,pinDigest};
  if(action==='preview'){

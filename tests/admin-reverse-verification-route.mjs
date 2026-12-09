@@ -179,6 +179,7 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:i
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{schema:null}});
  await refused({...run,pinDigest:live.digest},'sync_not_cloudflare',{set:{syncMode:null}});
  await refused({...run,pinDigest:live.digest},'watchlist_writes_held',{set:{watchlist:{mode:'d1',generation:2,writes:'held'}}});
+ await refused({...run,pinDigest:live.digest},'watchlist_owner_mismatch',{set:{watchlist:{mode:'epg',generation:2,writes:'open'}}});
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{watchlist:null}});
  for(const pipeline of ['blocked','running','isolated']){ratingsPipeline=pipeline;await refused({...run,pinDigest:live.digest},'ratings_not_idle');ratingsPipeline='idle';}
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{seam:{readRatings:async()=>{throw new Error('x');}}});

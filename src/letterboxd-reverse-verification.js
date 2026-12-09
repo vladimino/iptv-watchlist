@@ -91,6 +91,21 @@ export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,no
  return {ok:true,unreadable:[],pins,digest:'P0.'+(await sha256Hex(JSON.stringify(pins))).slice(0,32)};
 }
 
+// The Ratings pipeline as a STRICT run/lease predicate over the authoritative read-only status (`LetterboxdRatings.status`). `idle` only for a supported open storage and either no run record at all or a valid TERMINAL
+// run (finished, error or unknown) with no isolation, no live lease and no stale marker. A running record or a live lease is `running`, an isolated run `isolated`, unsupported storage `blocked`; a malformed record or
+// lease THROWS (the pin read treats it as unreadable), it is never idle. Pure: the status object is the only input.
+export function strictRatingsPipeline(status){
+ if(!plain(status)||!plain(status.storage)||typeof status.storage.supported!=='boolean')throw new Error('ratings status malformed');
+ if(status.storage.supported!==true||status.storage.authority!=='open')return 'blocked';
+ const run=status.run;
+ if(run===null)return 'idle';
+ if(!plain(run)||!plain(run.lease)||typeof run.lease.live!=='boolean'||typeof run.state!=='string')throw new Error('ratings run malformed');
+ if(run.isolation)return 'isolated';
+ if(run.state==='running'||run.lease.live===true)return 'running';
+ if(!['finished','error','unknown'].includes(run.state)||!Number.isInteger(run.schemaVersion)||run.lease.expiresAt!==null&&typeof run.lease.expiresAt!=='string'||run.stale!==null&&run.stale!==undefined)throw new Error('ratings run malformed');
+ return 'idle';
+}
+
 // The decision, pure. Order: grant first (nothing else is read for an absent grant), then scope, then the live pins. Every refusal is typed and precedes any request.
 export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,pinsRead=null,now=Date.now()}={}){
  if(grant===null||grant===undefined)return denial('no_grant');
@@ -108,6 +123,8 @@ export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,
  // an `external` or `switching` executor leaves no run record for the Watchlist writer to observe: not provable idle, so it refuses (unknown is not idle)
  if(pins.syncMode!=='cloudflare')return denial('sync_not_cloudflare');
  if(pins.watchlistAuthority?.writes!=='open')return denial('watchlist_writes_held');
+ // with the Letterboxd Sync on `cloudflare` the Watchlist writer is the D1 owner; an `epg` marker means the legacy writer still owns it, so the two writer-ownership records disagree
+ if(pins.watchlistAuthority?.mode!=='d1')return denial('watchlist_owner_mismatch');
  if(pins.ratingsPipeline!=='idle')return denial('ratings_not_idle');
  if(typeof request.pinDigest!=='string'||request.pinDigest!==pinsRead.digest||grant.pinDigest!==pinsRead.digest)return denial('pin_mismatch');
  return {ok:true};
@@ -214,16 +231,20 @@ export async function runPhase1(deps={}){
   let answer;
   try{answer=await within(()=>transport.readState({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
   if(answer===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
-  let verdict;
+  let verdict,classified=true;
   try{verdict=await within(()=>classifyReverseAnswer(answer,{tmdb,tools,now:iso(clock())}));}
-  catch{verdict={state:'unresolved',reason:'classification_failed'};}
+  catch{verdict={state:'unresolved',reason:'classification_failed'};classified=false;}
+  // an unknown or malformed classification is never a successful capture
+  if(verdict!==STOP&&!(plain(verdict)&&typeof verdict.state==='string'))classified=false;
+  // when the transport's own operation deadline was CAPPED by what was left of the composition budget, its expiry IS the composition deadline (the two timers race at the same instant): one typed stop either way
+  if(verdict!==STOP&&left<REVERSE_TRANSPORT_OPERATION_MS&&plain(verdict)&&verdict.reason==='operation_deadline_exceeded')verdict=STOP;
   if(verdict===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'classified',state:'unresolved'});continue;}
   const observation=observe(answer,tmdb);
   const entry={tmdb,outcome:'classified',state:verdict.state,reason:verdict.reason??null,stop:verdict.stop===true,requests:delta(opStart),observation};
   // the verified relation facts and the proof digest, sanitized (no response text)
   if(verdict.state==='verified')entry.evidence={lid:verdict.lid,slug:verdict.slug,path:verdict.path,title:verdict.title,year:verdict.year,proofDigest:verdict.proofDigest,observedAt:verdict.observedAt};
   outcomes.push(entry);
-  if(isControl)control={tmdb,zeroResult:zeroResultOf(observation,verdict),capture:observation.capture,why:observation.why,state:verdict.state,reason:verdict.reason??null,observation};
+  if(isControl)control={tmdb,zeroResult:classified?zeroResultOf(observation,verdict):'not_observed',capture:observation.capture,why:classified?observation.why:'classification_failed',state:verdict.state,reason:verdict.reason??null,observation};
   // stop conditions of the runbook: a transport stop, or an unverified positive (the control id is expected to be unresolved: it only captures the zero-result shape read-only)
   if(verdict.stop===true||(!isControl&&verdict.state!=='verified'))stopped={tmdb,reason:verdict.reason??verdict.state};
  }
