@@ -29,6 +29,8 @@ const guardSql=ctx=>{
  // ADR 0214 decisions 11 and 12 (AIR-633): the provenance mode and revision the core plan was read under. A core completion carries it, so a plan made under one policy never settles after the control moved (a stale policy keeps the part due and
  // replanned); schema absent has no control row and is unchanged.
  if(ctx.provenanceGuard){sql+=` AND ${ctx.provenanceGuard.sql}`;params.push(...ctx.provenanceGuard.params);}
+ // AIR-814: the credit-namespace premise of a local settlement (which namespaces the Film's credits are in), re-checked at COMMIT
+ if(ctx.creditsGuard){sql+=` AND ${ctx.creditsGuard.sql}`;params.push(...ctx.creditsGuard.params);}
  return {sql,params};
 };
 const sha=value=>Plan.digestOf(value);
@@ -204,7 +206,35 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(clearMarker){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});writeWait.filmRow=filmRow;}
  const rowOf=(part,source,slot=0)=>byKey.get([part,source,slot].join('|'));
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
- const dueRows=[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
+ let dueRows=[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
+ // AIR-814 (ADR 0211 decision 2, the credits rule): the credit choice is LOCAL (the Film's own credits and its applicable sources), so it is made BEFORE any fetch. A Film with credits in both namespaces, or in one namespace
+ // whose source is not applicable, writes no credits: its actionable `credits` rows are settled here by that accepted outcome and leave the fetch and resume work, so the Film is neither fetched for credits it can never write nor
+ // revisited by every pass. Only the due credits rows of THIS step (an addressed step restricted to other parts has none) change; completed, held and needs_attention rows are never rewritten; no row is created.
+ const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable);
+ let gapSettled=0;
+ {
+  const actionable=dueRows.filter(row=>row.part==='credits');
+  const spaces=new Set(context.credits.map(item=>Plan.namespaceOf(item.person_id)).filter(Boolean));
+  if(actionable.length&&!choice.source&&spaces.size>=1){
+   const both=spaces.size>1;
+   const [outcomeStatus,outcomeReason]=both?['complete_with_gaps',choice.gap]:['not_applicable','credits_namespace_not_applicable'];
+   // the premise at COMMIT: both namespaces present, or only the one that was read
+   const present=namespace=>`EXISTS (SELECT 1 FROM film_person_credit q WHERE q.film_id=? AND ${namespace==='tmdb'?"(q.person_id GLOB 'person:tmdb_actor/*' OR q.person_id GLOB 'person:tmdb_director/*')":"(q.person_id GLOB 'person:actor/*' OR q.person_id GLOB 'person:director/*')"})`;
+   const only=[...spaces][0];
+   const premise=both?{sql:`${present('letterboxd')} AND ${present('tmdb')}`,params:[filmId,filmId]}:{sql:`${present(only)} AND NOT ${present(only==='tmdb'?'letterboxd':'tmdb')}`,params:[filmId,filmId]};
+   const settleCtx={...ctx,creditsGuard:premise};
+   for(const row of actionable)await putRow(env,settleCtx,{...row,status:outcomeStatus,reason:outcomeReason,gaps:both?[choice.gap]:row.gaps,failures:0,transportStreak:0,pendingSince:null,retryAt:null},{expectEpoch:row.refreshEpoch});
+   // what the guarded writes actually did is read back: a moved premise, epoch or fence changed nothing, and the Film is simply planned again from what is stored now
+   const after=new Map((await readRows(env,filmId)).map(row=>[key(row),row]));
+   const settled=actionable.filter(row=>after.get(key(row))?.status===outcomeStatus&&after.get(key(row))?.reason===outcomeReason);
+   for(const row of actionable)if(after.has(key(row)))byKey.set(key(row),after.get(key(row)));
+   if(settled.length<actionable.length)return {state:'replan',reason:'credits_moved'};
+   gapSettled=settled.length;
+   dueRows=dueRows.filter(row=>!settled.includes(row));
+   report.gaps.push(both?choice.gap:'credits_namespace_not_applicable');
+  }
+ }
+ report.gapSettled=gapSettled;
  // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
  // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
  // it is replaced by a fresh fetch. Only the due rows of a published plan are resumed from D1.
@@ -220,7 +250,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const plans=Object.fromEntries(Plan.SOURCES.map(source=>[source,publishedPlan(source)]));
  const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
  const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)).map(row=>row.source))];
- if(!toFetch.length&&!resumeRows.length)return {state:'idle'};
+ if(!toFetch.length&&!resumeRows.length)return {state:'idle',gapSettled};
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
  report.fetched=[...toFetch];
@@ -424,11 +454,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  {const source=['letterboxd','tmdb'].find(name=>answers[name]?.status==='ok'&&answers[name].credits?.status==='unreadable');
   const row=source&&rowOf('credits',source);
   if(row&&['due','deferred_repair'].includes(row.status))await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_credits',responseDigest:await sha({source,reason:'unreadable_credits'})},now),reason:'unreadable_credits'},{expectEpoch:row.refreshEpoch});}
- const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable);
  // the credit source is fixed by the first plan and never reopened for another source: the other applicable sources have no credits to give
  if(choice.source)for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source!==choice.source&&['due','deferred_repair'].includes(item.status)))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
- if(creditsDue&&choice.gap){report.gaps.push(choice.gap);await putRow(env,ctx,{...rowOf('credits',choice.source||'letterboxd')||{filmId,part:'credits',source:'letterboxd',slot:0,dueSince:now,cohort:'live',planEpoch:0,refreshEpoch:0},status:'complete_with_gaps',reason:choice.gap,gaps:[choice.gap]});}
- else if(creditsDue&&choice.source){
+ if(creditsDue&&choice.source){
   // The expected set comes from a FRESH complete response, or - when persisted chunk rows already hold it - from D1 alone (a resume makes no upstream request).
   const fresh=answers[choice.source]?.status==='ok'&&answers[choice.source].credits.status==='ok'?answers[choice.source].credits.items:null;
   const persisted=plans[choice.source]?resumeRows.filter(row=>row.source===choice.source).sort((a,b)=>a.slot-b.slot):[];
