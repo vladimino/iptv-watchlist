@@ -1157,7 +1157,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  let run=await checkedRun(env,id)||{runId:id,mode:'queued',trigger:fallback.trigger==='scheduled'?'scheduled':'manual',createdAt:new Date().toISOString(),selectedIds:[],results:{},failures:{}};
  if(fallback.protocol===BATCH_PROTOCOL&&run.protocol!==BATCH_PROTOCOL)run.protocol=BATCH_PROTOCOL;
  if(run.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
- const settled=await settleRunRetries(env,run,'stop_retries'),existing=auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),run);let record=existing;
+ const settled=await settleRunRetries(env,run,'stop_retries'),stopRow=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),existing=auxStopRecord(stopRow,run);let record=existing,stopJournaled=false;
  if(!record){let queue=null;try{queue=await loadJSON(env,predictionQueueKey);}catch{}const summary=runSummary(run),at=run.event?.at||run.completedAt||new Date().toISOString();
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
  let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
@@ -1167,12 +1167,18 @@ async function recordRunStop(env,id,reason,fallback={}){
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
  // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null})};
+ // Review residual P1.1b: the admission branch is chosen from the identity row already read above for this stop
+ // (no new read on the inactive path) bound to the MAIN activation choice (the composing writer's own guard
+ // observation): observed absent while journaling →
+ // expectInsert (exact-row postcondition + added event); observed present (replay, incl. settled/compacted) or
+ // inactive → the original statements with no event, the preserved row staying the documented no-op.
+ stopJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+ record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null},{expectInsert:stopJournaled&&!stopRow})};
  }
  run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
  if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
  {
-  try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],statements:record.admission?.statements||[]}},runKey(id),run);}
+  try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],journalActive:record.admission?stopJournaled:undefined,statements:record.admission?.statements||[],journal:record.admission?.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:record.admission.eventKey,state:'pending',row:{eventKey:record.admission.eventKey,kind:'stop',eventId:String(record.event.id),at:record.admission.at,journalKey:auxJournalKey(admitAuxEvent(env,record.event)),runId:id,state:'pending',attempts:0,since:record.admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:record.admission.digest,compacted:false,event:admitAuxEvent(env,record.event)}}}]:[]}},runKey(id),run);}
   catch(error){
    // The CAS refused: a successor recovered this run meanwhile. The decision is made against the run's own row now, not against the earlier read.
    if(error?.code==='prediction_aux_cas'||error?.code==='prediction_domain_cas'){const fresh=await checkedRun(env,id);if(fresh?.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:fresh.recoveredByRunId,mustComplete:false};}}
@@ -3514,7 +3520,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     const sourcePlan=await PredictionAux.planSource(auxDb(env),auxSource,run.runId,sources,{create:true});
     run.sourceRevision=sourcePlan.revision;run.sourceHash=sourcePlan.hash;
     const fenced=PredictionAux.guardsFor(auxSource,{runId:run.runId,epoch:lease.epoch,token:claimed?token:null},{fence:'run'});
-    await boundedStage(wenv,'run_save',()=>atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements]}},run))));
+    await boundedStage(wenv,'run_save',()=>atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements],journal:[{family:'source_revision',kind:'added',evidence:{runId:run.runId,revision:sourcePlan.revision,ref:'d1:prediction_run_source_revision/'+run.runId+'/'+sourcePlan.revision,contentSha256:sourcePlan.hash}}]}},run))));
     await atStage('runner_started',()=>fence(()=>runnerStarted(wenv,run,queue,null)));
     let drained={committed:[],dropped:[]};
     if(!await held())return superseded();
@@ -4071,7 +4077,7 @@ async function drainBatchStage(env,run,gate,profile,held=null){
   const plan=await PredictionAux.planSource(auxDb(env),a,run.runId,source);
   if(!plan.written)return;
   run.sourceRevision=plan.revision;run.sourceHash=plan.hash;
-  ctx.guarded[COMMIT_EXTRA_KEY]={runId:run.runId,statements:[...PredictionAux.guardsFor(a,{runId:run.runId,epoch:gate.epoch,token:gate.token},{fence:'run'}),...plan.statements]};
+  ctx.guarded[COMMIT_EXTRA_KEY]={runId:run.runId,statements:[...PredictionAux.guardsFor(a,{runId:run.runId,epoch:gate.epoch,token:gate.token},{fence:'run'}),...plan.statements],journal:[{family:'source_revision',kind:'added',evidence:{runId:run.runId,revision:plan.revision,ref:'d1:prediction_run_source_revision/'+run.runId+'/'+plan.revision,contentSha256:plan.hash}}]};
   try{await saveRun();}finally{delete ctx.guarded[COMMIT_EXTRA_KEY];}
  };
  for(const row of rows){
@@ -4091,7 +4097,17 @@ async function drainBatchStage(env,run,gate,profile,held=null){
   const item=heldItemBody(row);
   // ADR 0194 decision 2: with the stage in D1 the staged row's deletion commits in the same batch as the film's prediction (extra statements of that batch), never as a separate later step.
   const settleAux=row.itemDigest?await auxAuthority(env):null;
-  ctx.guarded[COMMIT_EXTRA_KEY]=settleAux?{filmId:id,statements:PredictionAux.stageSettleStatements(settleAux,id,row.itemDigest,row.origin?.runId??null)}:undefined;
+  // Review residuals P1.1a/P1.4: the observation (and its failure) is bound to the MAIN activation choice the
+  // composing writer will itself observe — aux marker guards do not move with ENABLE. While journaling, a stage
+  // read failure propagates fail-closed (never silently observed-absent); observed absent adds the changes()=0
+  // fence so a matching deletion can never commit unjournalled. While inactive there is no read at all and the
+  // statements are exactly the original ones.
+  let settleObserved=false,settleJournaled=false;
+  if(settleAux){
+   settleJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+   if(settleJournaled){const stage=await PredictionAux.readStage(auxDb(env));settleObserved=stage.observed.some(o=>o.filmId===id&&o.itemDigest===row.itemDigest&&(o.heldByRunId??null)===(row.origin?.runId??null));}
+  }
+  ctx.guarded[COMMIT_EXTRA_KEY]=settleAux?{filmId:id,journalActive:settleJournaled,statements:PredictionAux.stageSettleStatements(settleAux,id,row.itemDigest,row.origin?.runId??null,Date.now,{expectDelete:settleObserved,expectNoDelete:settleJournaled&&!settleObserved}),journal:settleObserved?[{family:'stage',kind:'removed',evidence:{filmId:id,itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null,drained:true}}]:[]}:undefined;
   let outcome;try{outcome=await batchSubmitItem(env,ctx,item);}finally{delete ctx.guarded[COMMIT_EXTRA_KEY];}
   if(outcome.stop||DRAIN_KEEP_ON_STAGE.has(outcome.result?.status)){
    run.selectedIds=run.selectedIds.filter(filmId=>filmId!==id);
@@ -4315,8 +4331,13 @@ async function enrichmentComplete(env,body,requestId){
   // ADR 0194 decision 6: with the outbox in D1 the run's completion and its terminal Event's outbox row are ONE batch; an admission failure fails the completion (the caller repeats it) instead of being swallowed.
   const aux=isBatchV2Run(run)?await auxAuthority(env):null;
   if(aux){
-   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
-   await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements}},run);
+   // Review residual P1.1b: same observed-branch choice as the stop path — identity read only while journaling
+   // (bound to the MAIN activation choice); a preserved row (incl. settled/compacted) composes the original no-op
+   // statements with no event, an absent identity composes the exact-row postcondition with the added event.
+   const stopJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+   const stopExisting=stopJournaled?await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',run.runId)):null;
+   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null},{expectInsert:stopJournaled&&!stopExisting});
+   await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,journalActive:stopJournaled,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements,journal:admission.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:admission.eventKey,state:'pending',row:{eventKey:admission.eventKey,kind:'stop',eventId:String(event.id),at:admission.at,journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,state:'pending',attempts:0,since:admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:admission.digest,compacted:false,event:admitAuxEvent(env,event)}}}]:[]}},run);
    await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),admission.eventKey));
   }else{await savePredictionRun(env,run);if(isBatchV2Run(run))await parkAndFlushRunEvent(env,event,run.runId);else await writeEvent(env,event);}
  });

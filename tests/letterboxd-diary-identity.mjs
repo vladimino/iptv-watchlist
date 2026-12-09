@@ -460,7 +460,7 @@ reset(); await seed('New1', 3); add('New1', 'fixture-new-2000', '900204', 'Fixtu
   putDoc(films);}
 const callsCap = net.calls.length;
 out = await Identity.resolve(env, items(['New1', 'fixture-new-2000']), opts());
-assert.equal(net.calls.length, callsCap, 'no check for an id without a place'); assert.equal(out.counts.capRefused, 1); assert.deepEqual({...out.outcomes.get('New1')}, {checked: false, class: 'not_now', reason: 'diary_cap', retryAt: null, attempts: 0, streak: 0, terminal: false});
+assert.equal(net.calls.length, callsCap, 'no check for an id without a place'); assert.equal(out.counts.capRefused, 1); assert.deepEqual({...out.outcomes.get('New1')}, {checked: false, class: 'not_now', reason: 'diary_cap', retryAt: null, attempts: 0, streak: 0, terminal: false, envelopePending: false});
 assert.equal(Object.keys(pending()).length, 200, 'nothing evicted'); assert.deepEqual(Object.keys(backlogOf()), ['New1']); assert.equal(backlogOf().New1.slug, 'fixture-new-2000');
 // the write path refuses too: an added id above the cap is returned in `refused`, no existing entry is dropped
 const refusedWrite = await Facts.updateDiaryIdentity(env, {set: {Zzz1: {reason: 'deferred', slug: 'z', attempts: 0, lastAttemptAt: null, nextAttemptAt: new Date(NOW).toISOString()}}});
