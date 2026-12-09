@@ -141,12 +141,23 @@ export async function readStatus(env,{markers={},monitorOn=true,nowMs=Date.now()
 }
 
 // Delivers owed events oldest first, then marks them delivered in one compare-and-swap. A failed put stops the loop (order is kept) and leaves the entry owed.
-async function deliver(env,checkpoint,etag,nowMs){
+async function deliver(env,checkpoint,etag,nowMs,events=null){
  const owed=undelivered(checkpoint);
  if(!owed.length)return {checkpoint,etag,delivered:0,failed:false};
+ // AIR-720 (ADR 0240 decision 5): the delivery takes the route of the ONE Events authority marker. `events.deliver` is the delivered D1 adapter (src/catalog-poster-events-d1.js, passed by the Worker so this
+ // module does not import it): on `d1` it publishes through the shared publisher and acknowledges with the same compare-and-swap; an unreadable marker or a refusal leaves every entry owed (never a legacy
+ // default). On `legacy` the unchanged R2 puts below run behind `events.guard`, a FRESH marker precheck before each put.
+ if(events&&typeof events.deliver==='function'){
+  const routed=await events.deliver(env,{read:{status:'ok',checkpoint,etag},nowMs});
+  if(routed.route==='d1'){
+   if(!routed.ok)return {checkpoint,etag,delivered:0,failed:true};
+   return {checkpoint:routed.checkpoint,etag:routed.etag,delivered:routed.acknowledged,failed:routed.failed,...(routed.markLost?{markLost:true}:{})};
+  }
+ }
  const done=new Set();let failed=false;
  for(const entry of owed){
   try{
+   if(events&&typeof events.guard==='function')await events.guard(env);
    const event={id:entry.id,at:entry.at,...entry.payload,...(Number(entry.pub)===2?{pub:2}:{})};
    if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')throw new Error('event_publication_unavailable');await commitPublishedPayload(env,event);done.add(entry.id);continue;}
    await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'}});
@@ -176,14 +187,14 @@ function fold(summary,payload){
 }
 
 // One firing. Never throws: every failure is a typed result and a log line.
-export async function run(env,{now=Date.now()}={}){
+export async function run(env,{now=Date.now(),events=null}={}){
  const log=result=>{try{console.log(JSON.stringify({event:'catalog_poster_weekly',...result}));}catch{}return result;};
  let read=await readCheckpoint(env);
  if(read.status==='invalid'||read.status==='unreadable')return log({state:'failed',reason:'checkpoint_'+read.status});
  let checkpoint=read.checkpoint,etag=read.etag;
  // 1. Owed events first, before any rotation of the week and without TMDB.
  let delivery={delivered:0,failed:false};
- if(checkpoint){delivery=await deliver(env,checkpoint,etag,now);checkpoint=delivery.checkpoint;etag=delivery.etag;}
+ if(checkpoint){delivery=await deliver(env,checkpoint,etag,now,events);checkpoint=delivery.checkpoint;etag=delivery.etag;}
  if(checkpoint&&undelivered(checkpoint).length>=OUTBOX_MAX)return log({state:'stalled',reason:'outbox_full',delivered:delivery.delivered});
  // 2. Idle: neither poster work nor delivery is pending.
  const action=plan(checkpoint,now);
@@ -233,6 +244,6 @@ export async function run(env,{now=Date.now()}={}){
  const saved=await writeCheckpoint(env,next,etag);
  if(!saved.ok)return log({state:'failed',reason:saved.reason,status,summary});
  // 5. Deliver what this firing owes, then mark it. A failure here leaves it owed; the next firing replays it without TMDB.
- const after=await deliver(env,next,saved.etag,now);
+ const after=await deliver(env,next,saved.etag,now,events);
  return log({state:status,week:sweepWeek,summary,delivered:after.delivered,deliveryFailed:after.failed,resumed});
 }
