@@ -971,6 +971,15 @@ const LetterboxdDiaryIdentity=(()=>{
   for(const [lid,statement] of fences){const outcome=outcomes.get(lid);if(outcome)outcome.historyGuard=statement;}
   // AIR-673: the Watchlist ledger settles its row with the same ownership assertion in ITS batch.
   for(const [lid,statement] of ownerStatements){const outcome=outcomes.get(lid);if(outcome&&outcome.class==='settled')outcome.ownerGuard=statement;}
+  // AIR-826: what the Watchlist route decided for every id that did NOT settle, as fixed-vocabulary words (a reason is masked to [a-z0-9_:-], never an id or a bound value). Bounded to five lines a step; no outcome changes.
+  if(route==='watchlist_admission'){
+   let shown=0;
+   for(const [,outcome] of outcomes){
+    if(outcome.class==='settled')continue;
+    if(shown++>=5)break;
+    try{console.log(JSON.stringify({event:'watchlist_identity_outcome',class:String(outcome.class).slice(0,16),reason:String(outcome.reason??'').replace(/[^a-z0-9_:-]/gi,'?').slice(0,48)||null,checked:outcome.checked===true,envelopePending:outcome.envelopePending===undefined?null:outcome.envelopePending,attempts:Number.isInteger(outcome.attempts)?outcome.attempts:null,retry:outcome.retryAt?'set':null}));}catch{}
+   }
+  }
   // ADR 0184: the canonical Letterboxd claim of the ids whose Ratings link is now durable (after the facts and the settled pending document). Never throws, never delays the rating or the Event.
   // INACTIVE (the module's activation constant is off): nothing is requested and nothing is stored. ACTIVE: an id whose claim is not proved (refused, unknown, deferred, failed, not attempted for budget or cap) keeps a bounded
   // `claim_pending` entry that later ordinary steps serve, also when the id has left Diary page 1; a proved claim clears it. Attempts are bounded like every source retry and the entry stays visible after the last one.

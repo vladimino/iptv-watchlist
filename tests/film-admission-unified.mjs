@@ -150,8 +150,14 @@ for(const mode of ['r2','closed']){
  // an unresolved ledger (restricts, no page check) is "not proved": never a mint, never an owner conflict
  const f=fresh();sqlite(f.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('3')+"','film:x','letterboxd_lid','Ab1','same_work','tmdb_movie','603','restricts','letterboxd_export_import','title_year_search','"+sha('4')+"','x','"+STAMP+"','live','req2','"+STAMP+"')");
  const before=snapshot(f.file);
- const out=await go(f.env,{pair:pairOf(),now});
+ const logged=[],realLog=console.log;
+ console.log=line=>{logged.push(String(line));};
+ let out;
+ try{out=await go(f.env,{pair:pairOf(),now});}finally{console.log=realLog;}
  assert.deepEqual([out.outcome,out.reason],['refused','not_proved'],JSON.stringify(out));
+ // AIR-826: a non-terminal answer logs ONE bounded line of fixed-vocabulary words, no id and no bound value
+ const stage=logged.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='film_admission_outcome');
+ assert.deepEqual(stage.map(line=>[line.outcome,line.reason,line.errorClass,line.envelopeKept]),[['refused','not_proved',null,true]],logged.join('\n'));
  unchanged(f,before,'not proved never mints');
  // the dormant lid-only Film
  const g=fresh();seedFilm(g.file,'film:lb:Ab1',[['letterboxd','Ab1']]);

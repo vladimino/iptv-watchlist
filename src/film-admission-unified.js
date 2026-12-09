@@ -61,6 +61,10 @@ const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString(
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
 // AIR-826: bounded, identifier-free diagnostic text: quoted values, runs of digits are masked, and nothing past 160 characters is kept. The original exception is rethrown untouched.
 const diagnosticText=value=>String(value).replace(/'[^']*'|"[^"]*"/g,"'?'").replace(/\d{3,}/g,'#').slice(0,160);
+// AIR-826: bounded stage diagnostics. A code is a fixed vocabulary word (anything else is masked), never an id or a raw binding; nothing here changes an outcome.
+const stageCode=value=>String(value??'').replace(/[^a-z0-9_:-]/gi,'?').slice(0,48)||null;
+const stageLog=(event,fields)=>{try{console.log(JSON.stringify({event,...fields}));}catch{}};
+const commitLogged=new WeakSet();
 const mintId=tmdb=>'film:tmdb:'+tmdb;
 export const keyOfScheme=(scheme,value)=>scheme==='lid'?admissionOperationKey({lid:value}):'admission:tmdb:'+value;
 
@@ -398,7 +402,8 @@ async function admitPair(env,input,state){
   let committed;
   try{committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority});}
   catch(error){
-   try{console.log(JSON.stringify({event:'film_admission_commit_failed',code:error?.code??null,temporary:error?.temporary===true,cause:diagnosticText(error?.cause?.message??error?.message??error)}));}catch{}
+   stageLog('film_admission_commit_failed',{code:error?.code??null,temporary:error?.temporary===true,cause:diagnosticText(error?.cause?.message??error?.message??error)});
+   if(error&&typeof error==='object')commitLogged.add(error);
    throw error;
   }
   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx1.requestId,ctx2.requestId]});
@@ -534,6 +539,7 @@ export async function admitUnified(env,input={}){
  const handoff=value=>{
   const kept=envelope();
   // nothing is owed after a commit or a COMPLETE relation (`present`): the envelope is handed back only when the work did not finish
+  if(value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present')stageLog('film_admission_outcome',{outcome:stageCode(value.outcome),reason:stageCode(value.reason),errorClass:stageCode(value.errorClass),envelopeKept:!!kept});
   return kept&&value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present'?{...value,pendingPair:kept.pair,pendingEvidence:kept.evidence}:value;
  };
  for(let round=0;round<ROUNDS;round++){
@@ -550,6 +556,8 @@ export async function admitUnified(env,input={}){
    if(error?.code==='admission_not_verified')return handoff(result('refused',{reason:error.reason??'not_verified'}));
    if(error?.code==='identity_collision')return handoff(result('conflict',{reason:'identity_collision'}));
    if(error?.code==='film_person_redirect')return handoff(result('redirect',{}));
+   // a failure BEFORE the commit (the initial or fresh plan, the reservation machinery) never reached the commit log above
+   if(!(error&&typeof error==='object'&&commitLogged.has(error)))stageLog('film_admission_stage_failed',{round,code:stageCode(error?.code),temporary:error?.temporary===true,cause:diagnosticText(error?.cause?.message??error?.message??error)});
    throw withPending(error,envelope());
   }
   // a Film or revision that moved between the plan and the reservation is re-read and re-planned in a NEW reservation
