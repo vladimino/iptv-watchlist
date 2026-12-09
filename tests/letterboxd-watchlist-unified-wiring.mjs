@@ -24,7 +24,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 execFileSync(process.execPath, ['build.mjs'], {stdio: 'ignore'});
 const bundle = fs.readFileSync('dist/server/index.js', 'utf8');
 const sandbox = {URL, URLSearchParams, Date, Map, Set, JSON, Object, Number, Promise, Intl, Response, Request, Headers,
-  console: {...console, log: () => {}}, crypto: webcrypto, atob, btoa, encodeURIComponent, decodeURIComponent,
+  console: {...console, log: line => { globalThis.__logCapture?.(line); }}, crypto: webcrypto, atob, btoa, encodeURIComponent, decodeURIComponent,
   TextEncoder, TextDecoder, Uint8Array, AbortSignal, structuredClone, setTimeout, clearTimeout, ASSETS: {},
   fetch: async () => {throw new Error('no network in the wiring test');}};
 const world = vm.createContext(sandbox);
@@ -727,6 +727,23 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   const replay = await Identity.resolve(f.env, [{lid: 'W21a', slug: 'fixture-w21a-2021', ...OCC}], opts(NOW + 3 * 3600000));
   assert.equal(calls.length, before, 'an unchanged occurrence replays the retained proof with no source request (no mismatch from the moved scheduling time)');
   assert.equal(replay.counts.verified, 1, JSON.stringify(replay.counts));
+}
+
+// 22. AIR-826: a Watchlist id that does not settle logs ONE bounded line of fixed-vocabulary words (class, reason, checked, envelopePending, attempts): never an id, a slug or a bound value.
+{
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W22a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:22'}]);
+  add('W22a', 'fixture-w22a-2022', '900241', 'Fixture W22a', 2022);
+  const noGuard = {...OCC}; delete noGuard.guard;
+  const lines = [];
+  globalThis.__logCapture = line => { lines.push(String(line)); };
+  try { await Identity.resolve(f.env, [{lid: 'W22a', slug: 'fixture-w22a-2022', ...noGuard}], opts()); } finally { globalThis.__logCapture = null; }
+  const diag = lines.map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(line => line?.event === 'watchlist_identity_outcome');
+  assert.equal(diag.length, 1, lines.join('\n'));
+  assert.equal(diag[0].class, 'not_now');
+  assert.match(diag[0].reason, /^[a-z0-9_:-]{1,48}$/);
+  assert.equal(diag[0].checked, false);
+  assert.ok(!lines.join('\n').match(/W22a|w22a|900241/), 'no id, slug or bound value in any logged line');
 }
 
 console.log('letterboxd-watchlist-unified-wiring: ok');

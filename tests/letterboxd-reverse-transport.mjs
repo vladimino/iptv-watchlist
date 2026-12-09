@@ -51,9 +51,12 @@ const assertRequestShape=calls=>{
 // ===== 1. dormant surface, closed identity, fail closed without composition =====
 {
  assert.deepEqual(Object.keys(TRANSPORT).sort(),['REVERSE_TRANSPORT_IMPORT_MS','REVERSE_TRANSPORT_MAX_BYTES','REVERSE_TRANSPORT_MAX_REQUESTS','REVERSE_TRANSPORT_OPERATION_MS','REVERSE_TRANSPORT_PAGE_MS','createReverseTransport','searchFilmPaths'].sort());
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('letterboxd-reverse-transport'),false,'not bundled');
+ // AIR-825 S4b composition: bundled only for the inactive Phase 1 verification, whose module is the ONLY importer and always composes allowImport:false without a recognizer.
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-reverse-transport/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant transport');
+ assert.deepEqual(importers.map(file=>String(file).replace(/\\/g,'/')),['letterboxd-reverse-verification.js'],'only the inactive Phase 1 verification module imports the transport');
+ const composed=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
+ assert.match(composed,/createReverseTransport\(\{authorized:true,allowImport:false,/,'always composed read-only');
+ assert.equal(/allowImport:true|recognizeZeroResult/.test(composed),false,'no import and no recognizer in the composition');
  for(const options of [{},{authorized:true},{fetchImpl:async()=>fakeResponse(200,REAL)}]){
   const transport=createReverseTransport(options);
   assert.equal(transport.authorized,false,'not composed without authorized:true and a fetch');
@@ -548,6 +551,16 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  const page=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
  const plainPage=createReverseTransport({authorized:true,fetchImpl:page.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
  assert.deepEqual(stopOf(await plainPage.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],'after stalled past the deadline: no late verified answer');
+ {
+  // the deadline TIMER decides, not the wall clock alone: with a wall clock that lags the timer (a timer may fire marginally early) a stalled record that lost the race is still a typed stop, never a late plain answer
+  const realNow=Date.now,start=realNow();
+  Date.now=()=>Math.floor(start+(realNow()-start)/8);
+  try{
+   const lagging=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
+   const lagged=createReverseTransport({authorized:true,fetchImpl:lagging.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
+   assert.deepEqual(stopOf(await lagged.readState({tmdb:TMDB_ID})),['failure',true,'operation_deadline_exceeded'],'a stalled record that lost the race to the timer is a typed stop even when the wall clock has not caught up');
+  }finally{Date.now=realNow;}
+ }
  const blocked=router([['letterboxd.com'+LANDING,()=>fakeResponse(429,'')]]);
  const signal=createReverseTransport({authorized:true,fetchImpl:blocked.fetchImpl,coordinator:coordinator(429),operationMs:60,knownLanding:async()=>({path:LANDING})});
  assert.equal((await signal.readState({tmdb:TMDB_ID})).status,429,'a 429 is returned even when recording stalls');
