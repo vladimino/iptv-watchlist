@@ -322,7 +322,6 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
    ...(until!==undefined?{until,...(typeof until==='string'?{retryAt:until}:Number.isFinite(until)?{retryAt:new Date(until).toISOString()}:{})}:{}),
    ...(detail?.outcome?{answerOutcome:detail.outcome}:{}),...(detail?.refusalRecorded!==undefined?{refusalRecorded:detail.refusalRecorded,refusalNotRecorded:detail.refusalNotRecorded??null,policy:detail.policy??null}:{})});
  }
- if(outcome.outcome==='history_exhausted')return pending('history_exhausted','definite');
  if(outcome.outcome==='unknown'||outcome.outcome==='failed')return pending(outcome.reason??outcome.outcome,'not_now');
  return pending(outcome.reason??'deferred','not_now');
 }

@@ -131,7 +131,7 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
  assert.equal(receipts(file,KEY).filter(r=>r.state==='applied').length,1);
 }
 
-// ---- the durable unit generation: a key at the history cap rolls, never stops for good ----
+// ---- ADR 0252: a key at its former history cap no longer rolls the generation; the unit simply continues on the same key ----
 {
  const {file,env}=world();seedFilm(file);
  const old=i=>`INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,applied_revision,marker_generation,state,attempts,next_attempt_at,error_class,created_at,updated_at,settled_at,operation_key) VALUES ('old-${i}','film_facts','catalog_enrichment','film','film:tmdb:1','${String(i).padStart(64,'0')}',0,NULL,2,'pending',1,'2099-01-01T00:00:00.000Z',NULL,'2026-11-01T00:00:00.${String(i).padStart(3,'0')}Z','${T}',NULL,'${KEY}');UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='${T}' WHERE request_id='old-${i}';`;
@@ -139,18 +139,15 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
  {const r=sqlite(file,insert);assert.equal(r.status,0,String(r.stderr).slice(0,300));}
  assert.deepEqual(await U.readGeneration(env,KEY),{generation:0,fingerprint:null});
  const result=await U.runUnit(env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
- assert.equal(result.state,'applied','the unit continues under the next generation');
- assert.equal(result.key,KEY+':g1');
- assert.equal((await U.readGeneration(env,KEY)).generation,1);
- assert.equal(receipts(file,KEY).length,100,'the old history is retained');
- assert.equal(receipts(file,KEY+':g1').length,1,'the new key starts with an empty history');
+ assert.equal(result.state,'applied','the unit continues past the former cap');
+ assert.equal(result.key,KEY,'on the same key: no generation is rolled');
+ assert.equal((await U.readGeneration(env,KEY)).generation,0,'the stored generation is untouched');
+ assert.equal(receipts(file,KEY).length,101,'the history grew above its former cap');
  const replay=await U.runUnit(env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
- assert.equal(replay.state,'settled','a replay reuses the recorded generation and never recomputes it');
- assert.equal((await U.readGeneration(env,KEY)).generation,1);
- // an unresolved receipt is reconciled first and the history never bypassed: the cap is reached with one pending receipt
+ assert.ok(['settled','noop'].includes(replay.state),'a replay settles from the applied receipt above the former cap: '+replay.state);
+ assert.equal(receipts(file,KEY).length,101,'a replay writes no receipt');
+ // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
- assert.equal(sqlite(other.file,insert.replace("'abandoned',1,NULL,'superseded_by_retry'","'abandoned',1,NULL,'superseded_by_retry'")).status,0);
- // the generation CAS: a lost race rolls nothing twice
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
  const second=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
  assert.equal(first,1);assert.equal(second,null,'a concurrent writer cannot roll the unit twice');

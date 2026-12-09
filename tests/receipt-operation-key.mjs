@@ -519,6 +519,87 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.equal(none.status,'clear');assert.deepEqual(none.historical,[]);
 }
 
+// ---- 14. ADR 0252 decision 3: every access path against the previous full walk (differential) ---------------------------------
+{
+ const FILM=n=>'film:tmdb:'+n;
+ const file=open(),env=envOf(file);
+ for(const n of [2,3,5,7])await mutateFilm(env,{id:FILM(n),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Movie '+n}});
+ const D1='1'.repeat(64),D2='2'.repeat(64);
+ // 60 applied receipts of one key: targets cycle over films 1..5, digests alternate; settled_at strictly increases
+ const script=[];
+ for(let i=0;i<60;i++){const id='diff-'+String(i).padStart(3,'0');const target=FILM(1+i%5);const digest=i%2?D2:D1;
+  script.push(receiptSql({id,key:KEY,target}).replace("'"+DIGEST+"'","'"+digest+"'")+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+iso(1000+i*1000)+"' WHERE request_id='"+id+"'");}
+ exec(file,script.join(';\n'));
+ // the previous protocol: validate EVERY applied receipt newest-first with its target followed through redirects
+ const oldWalk=async(wantFilm,digest)=>{
+  const applied=rows(file,"SELECT request_id,target_id,content_digest FROM canonical_write_receipt WHERE origin='"+ORIGIN+"' AND operation_key='"+KEY+"' AND state='applied' ORDER BY settled_at DESC,request_id");
+  for(const receipt of applied){const current=await K.currentTargetOf(env,{kind:'film',id:receipt.target_id});if(current.id===wantFilm&&(digest===undefined||receipt.content_digest===digest))return receipt.request_id;}
+  return null;
+ };
+ const newPath=async(wantFilm,digest)=>{
+  const out=await Raw.reconcileOperationKey(env,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>wantFilm===null?null:Raw.filmWitnessSpecs(env,wantFilm,digest===undefined?{}:{digest})});
+  return out.status==='settled'?out.receipt.requestId:null;
+ };
+ // all historical: the authority says nothing settles it; no applied row is read
+ assert.equal(await newPath(null),await oldWalk(FILM(99)),'all historical');
+ // settled at the tail (the newest receipt), a moving state, an old match only, and no match
+ for(const [film,digest] of [[FILM(5),undefined],[FILM(3),D1],[FILM(1),D2],[FILM(2),D1],[FILM(4),D2],[FILM(1),D1]]){
+  assert.equal(await newPath(film,digest),await oldWalk(film,digest),'film '+film+' digest '+String(digest).slice(0,1));
+ }
+ // identity corrections: Film 4 is merged into Film 2 and Film 1 into Film 7; the receipts on the merged ids witness the survivor, and the survivor's own receipts too
+ exec(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(4)+"','"+FILM(2)+"','"+T+"'),('"+FILM(1)+"','"+FILM(7)+"','"+T+"')");
+ for(const [film,digest] of [[FILM(2),undefined],[FILM(2),D2],[FILM(7),D1],[FILM(7),D2],[FILM(3),undefined]]){
+  assert.equal(await newPath(film,digest),await oldWalk(film,digest),'merged: film '+film+' digest '+String(digest).slice(0,1));
+ }
+ // a broken redirect of an IRRELEVANT receipt: the previous walk failed the whole key on it; the witness path does not touch it (decision 3, "Redirects")
+ exec(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(3)+"','"+FILM(5)+"','"+T+"'),('"+FILM(5)+"','"+FILM(3)+"','"+T+"')");
+ await assert.rejects(()=>oldWalk(FILM(7)),code('film_person_redirect'));
+ assert.ok(await newPath(FILM(7),D1),'the unrelated broken path no longer fails the key');
+ // a witness spec is bounded and typed
+ await assert.rejects(()=>Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:{targetIds:Array.from({length:65},(_,i)=>'x'+i)}}),code('film_person_invalid'));
+}
+
+// ---- 15. ADR 0252 decision 2: reads are bounded by the protocol, never by the total (100 / 1,000 / 10,000 receipts) --------------
+{
+ const sizes=[];
+ for(const size of [100,1000,10000]){
+  const file=open(),env=envOf(file);
+  const script=[];
+  for(let i=0;i<size-1;i++){const id='m-'+String(i).padStart(5,'0');script.push(receiptSql({id,key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='"+id+"'");}
+  script.push(receiptSql({id:'m-live',key:KEY}));
+  exec(file,script.join(';\n'));
+  const start=process.hrtime.bigint();
+  const history=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:{}});
+  const ms=Number(process.hrtime.bigint()-start)/1e6;
+  assert.deepEqual(history.fingerprint,{count:size,applied:0,abandoned:size-1});
+  assert.equal(history.receipts.length,1,'only the unresolved receipt is a row');assert.deepEqual(history.witnesses,[null]);
+  sizes.push(size+' receipts: '+history.receipts.length+' row(s) transferred, '+ms.toFixed(1)+' ms (SQLite stand-in)');
+ }
+ console.log('measurement (ADR 0252): '+sizes.join('; '));
+}
+
+// ---- 16. The callers are registered: every caller of the protocol states its access path (a `witness`); no filtered fingerprint; no cap ----------------
+{
+ const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):/\.js$/.test(entry.name)?[path.join(dir,entry.name)]:[]);
+ const sources=walk('src').filter(file=>file.replace(/\\/g,'/')!=='src/receipt-operation-key.js');
+ const callers=sources.filter(file=>/\b(runOperationKey|reconcileOperationKey)\(/.test(fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'')));
+ assert.ok(callers.length>=5,'the callers are found: '+callers.join(', '));
+ for(const file of callers){
+  const text=fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'');
+  assert.ok(/\bwitness\b/.test(text),file+' states its access path (witness) for the applied receipts of its key');
+  assert.ok(!/\bvalidate\s*:\s*(async\s*)?\(?\s*\)?\s*=>\s*'historical'/.test(text),file+' has no default always-historical walk');
+ }
+ const protocol=fs.readFileSync('src/receipt-operation-key.js','utf8').replace(/\/\/.*$/gm,'');
+ assert.ok(!/fingerprintOf\(\s*(plan|history)\.(receipts|applied|live|stale)/.test(protocol)&&!/fingerprintOf\([^)]*\.filter/.test(protocol),'no fingerprint over a filtered list');
+ for(const file of sources)assert.ok(!/fingerprintOf\(/.test(fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'')),file+' does not compute a fingerprint from a list');
+ // the old-bundle refusal (ADR 0252 decision 9): a history above the former cap read by the previous protocol (a LIMIT cap+1 read that refuses more than 100) is refused, which is why rollback is not harmless
+ const file=open();const script=[];
+ for(let i=0;i<101;i++){const id='old-'+i;script.push(receiptSql({id,key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='"+id+"'");}
+ exec(file,script.join(';\n'));
+ const oldRead=rows(file,"SELECT request_id FROM canonical_write_receipt WHERE origin='"+ORIGIN+"' AND operation_key='"+KEY+"' ORDER BY created_at,request_id LIMIT 101");
+ assert.equal(oldRead.length>100,true,'the previous bundle would see more than its cap and refuse the key (operation_key_history_oversized), while this change reads it: '+(await Raw.readOperationHistory(envOf(file),{origin:ORIGIN,operationKey:KEY})).fingerprint.count);
+}
+
 // ---- 11. Dormant: nothing calls the protocol, nothing bundles it, no network, timer or R2 -------------------------------------
 {
  const importers=[];

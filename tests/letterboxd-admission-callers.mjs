@@ -84,7 +84,7 @@ vm.runInContext(scopedImports('src/domain/letterboxd-lid-only-proof.js','Letterb
 for(const file of ['src/letterboxd-facts.js','src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\nconst {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),ctx);
 vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;'),ctx);
-vm.runInContext(scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {admissionOperationKey}=LetterboxdAdmissionD1;\nconst {hasLidAdmissionTable,placeIndex}=CanonicalFilmAdmission;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape}=IdentityEvidence;\nconst {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision}=ClaimLedgerVeto;'),ctx);
+vm.runInContext(scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {filmWitnessSpecs,ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {admissionOperationKey}=LetterboxdAdmissionD1;\nconst {hasLidAdmissionTable,placeIndex}=CanonicalFilmAdmission;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape}=IdentityEvidence;\nconst {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision}=ClaimLedgerVeto;'),ctx);
 vm.runInContext(scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\nconst {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\nconst {tmdbCheckState}=LetterboxdRatedAdmission;\nconst {attachRoot}=LetterboxdAttachRoot;\nconst {admitUnified}=FilmAdmissionUnified;\n'),ctx);
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);
@@ -248,7 +248,7 @@ const file=fresh('d1'),env=world(file);
  assert.deepEqual([changed.verified,changed.state,changed.reason],[false,'needs_review','source_changed'],JSON.stringify(changed));
  assert.equal(JSON.stringify([admissionRows(file),evidence(file)]),before,'nothing is admitted from a changed source');
 
- // (2) UNAVAILABLE source (404): the row stays admitting and is retried; the cap makes it needs_review. Nothing is admitted from the intent
+ // (2) UNAVAILABLE source (404): the row stays admitting and is retried; ADR 0252: the former cap of 6 ends nothing (no needs_review), the attempts keep counting. Nothing is admitted from the intent
  reset();
  seedRow(row('rc2','900072','/film/fixture-rc-72/','Fixture RD',2011));
  for(let n=1;n<=5;n++){
@@ -257,26 +257,30 @@ const file=fresh('d1'),env=world(file);
   assert.equal(rowOf('rc2').sourceAttempts,n);
  }
  const capped=await step();
- assert.deepEqual([capped.state,capped.reason],['needs_review','source_unavailable'],JSON.stringify(capped));
+ assert.deepEqual([capped.state,capped.reason],['admitting','source_unavailable'],JSON.stringify(capped));
+ assert.equal(rowOf('rc2').sourceAttempts,6,'the sixth attempt is counted');
+ for(let n=7;n<=9;n++){const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);}
  assert.equal(admissionRows(file).some(item=>item.source_code==='rc2'),false,'no admission from an intent whose source never answered');
 
  // PR #1018 review (P1-2): EVERY terminal rated decision at d1 is one batch with the history assertion of the history its reconcile observed. The competitor lands immediately before the terminal document batch.
  const moveBefore=(lid,fn)=>{let hit=0;return {count:()=>hit,env:{...env,DB:d1Standin(file,{onBatch:async list=>{
   if(!hit&&list.some(item=>/ratings_document/.test(item.text)&&item.text.includes(KEY)&&/needs_review/.test(item.text))&&list.some(item=>new RegExp('admission:lid:'+lid).test(item.text))){hit++;fn();}
  }})}};};
- // (2b) the SIXTH source answer (the cap) is terminal: a competing attempt before that batch refuses it whole; the row stays admitting with its intent
+ // (2b) ADR 0252: the SIXTH source answer is NOT terminal. It is a plain charge: the row stays admitting with its intent, nothing is reviewed, and no history assertion is needed.
  reset();
  seedRow(row('rc2b','900075','/film/fixture-rc-75/','Fixture RDB',2011,{sourceAttempts:5}));
- const cap=moveBefore('rc2b',()=>hasPending('rc2b','late-2b',false));
- const heldCap=await step(cap.env);
- assert.equal(cap.count(),1,'the competitor landed before the terminal batch');
- assert.deepEqual([heldCap.state,heldCap.reason],['admitting','in_flight'],JSON.stringify(heldCap));
- assert.deepEqual([rowOf('rc2b').state,rowOf('rc2b').intendedTmdb],['admitting','900075'],'not terminal on a moved history, and the intent is kept');
- assert.equal(rowOf('rc2b').sourceAttempts,5,'the charge and the disposition are one batch: a refused terminal outcome leaves NO stale charge');
- // control: the same row without the competitor reaches the cap and is terminal in that one write (counter and disposition together)
  const capped2b=await step();
- assert.deepEqual([capped2b.state,capped2b.reason],['needs_review','source_unavailable'],JSON.stringify(capped2b));
- assert.deepEqual([rowOf('rc2b').state,rowOf('rc2b').sourceAttempts,rowOf('rc2b').intendedTmdb],['needs_review',6,null]);
+ assert.deepEqual([capped2b.state,capped2b.reason],['admitting','source_unavailable'],JSON.stringify(capped2b));
+ assert.deepEqual([rowOf('rc2b').state,rowOf('rc2b').sourceAttempts,rowOf('rc2b').intendedTmdb],['admitting',6,'900075'],'counted, never terminal, the intent is kept');
+ // (2b-legacy) a `needs_review` written by the old source cap (source_unavailable, six attempts) is reopened lazily to pending and goes through the ordinary source reacquisition; an evidence review stays
+ reset();
+ seedRow(row('rc2c','900086','/film/fixture-rc-86/','Fixture RDC',2011,{state:'needs_review',reason:'source_unavailable',sourceAttempts:6,intendedTmdb:null}));add('rc2c','fixture-rc-86','900086','Fixture RDC',2011);
+ const reopened=await step();
+ assert.notEqual(rowOf('rc2c').state,'needs_review','the cap-written review is reopened and goes through the ordinary source reacquisition: '+JSON.stringify(reopened));
+ reset();
+ seedRow(row('rc2d','900087','/film/fixture-rc-87/','Fixture RDD',2011,{state:'needs_review',reason:'source_changed',sourceAttempts:6,intendedTmdb:null}));
+ await step();
+ assert.equal(rowOf('rc2d').state,'needs_review','an evidence review stays');
  // (2c) a PENDING row's terminal review (the page cannot be reviewed) reconciles first and is guarded the same way: the row stays pending
  reset();
  seedRow({...row('rc2c',null,null,'Fixture RDC',2011),state:'pending',intendedTmdb:null,filmPath:null});

@@ -2,6 +2,7 @@
 // The old rules charged transport stops as attempts (Diary) and ended ledger rows by age (`age_exceeded`). The stored state keeps only the LAST reason of each entry or row, so the report says which ones
 // MAY have been exhausted by transport; it does not claim to know. Nothing here resets anything: recovery is the owner `requeue`, in batches of at most 50 named ids, under an L2 contract.
 // Inputs: `diary` the Diary check document {films:{lid:{reason,attempts,...}}}; `ledger` rows {lid,state,attempts,lastReason,onWatchlist}; `maxAttempts` the cap (6).
+// ADR 0252: since the attempt cap, age and receipt exhaustion end nothing, recovery of these legacy items is AUTOMATIC (a fenced lazy reopening and the ordinary scheduled check); this report stays read-only visibility of the legacy bucket, and the owner `requeue` an owner tool.
 // Counts are always returned; ids only with `withIds` (ids are private: they go to the owner's L2 contract, never to public evidence).
 
 // The transport reasons of the OLD rules (letterboxd-diary-identity.js before AIR-599): `fetch_failed` then mixed a 404, a 5xx and a network error, and `oversized` was charged as transport.

@@ -31,7 +31,7 @@ const ledger=db=>Object.fromEntries(db.sql('SELECT lid,state,attempts,next_retry
 const CLASS={rate_limited:'transport',forbidden:'transport',challenge:'transport',timeout:'transport',upstream_5xx:'transport',network_error:'transport',deferred:'not_now',diary_cap:'not_now',not_found:'gone',owner_dismissed:'settled'};
 function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={}){
  const calls={resolve:[],links:0,routes:[]};
- return {calls,MAX_ATTEMPTS:max,
+ return {calls,MAX_ATTEMPTS:max,reviewDelayMs:attempts=>Math.min(48*3600000,12*3600000*2**Math.min(Math.max(attempts-1,0),4)),
   resolve:async(env,items,opts)=>{calls.resolve.push(items.map(i=>i.lid+':'+i.slug));calls.routes.push(opts.route);calls.items=items;if(throws)throw new Error('x');
    const outcomes=new Map();for(const item of items){const e=entries[item.lid];if(e)outcomes.set(item.lid,{checked:true,class:e.class||CLASS[e.reason]||'definite',reason:e.reason,retryAt:e.nextAttemptAt??null,attempts:e.attempts,streak:e.streak||0,terminal:e.attempts>=max,...(e.envelopePending!==undefined?{envelopePending:e.envelopePending}:{})});}
    return {labels:new Map(labels.map(l=>[l,{}])),counts,outcomes};},
@@ -144,22 +144,26 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:false}),['resolved','identity:603'],'positively proven absence resolves');
  assert.deepEqual(await run({class:'settled',reason:'verified',attempts:0,envelopePending:true}),['resolved','identity:603'],'an actually verified settlement stays distinct and resolves');
 }
-// 2d. (AIR-826 residual) Ambiguous completion never becomes terminal through a capped shared count; charged outcomes still do.
+// 2d. (AIR-826 residual) Ambiguous completion stays pending through a capped shared count; ADR 0252: a charged outcome past the former cap ends nothing either, it stays pending at the last tier.
 {
  const run=async(entry)=>{const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');const id=identity({entries:{f0:entry},links:{f0:'603'}});const out=await step(env,id);return [ledger(db).f0.state,out.terminal];};
  assert.deepEqual(await run({class:'settled',reason:'linked',attempts:3,envelopePending:true}),['pending',0],'rejected settled/linked + capped shared count stays pending');
  assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3,envelopePending:true}),['pending',0],'in-flight owed outcome with a capped count stays pending');
  assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3}),['pending',0],'in-flight unknown (no flag) with a capped count stays pending');
- assert.deepEqual(await run({class:'definite',reason:'review',attempts:3,envelopePending:true}),['terminal',1],'an actual charged definite outcome at the cap keeps normal terminal behavior');
+ assert.deepEqual(await run({class:'definite',reason:'review',attempts:3,envelopePending:true}),['pending',0],'ADR 0252: an actual charged definite outcome at the former cap ends nothing');
 }
-// 3. Terminal after the bounded attempts, and then never retried automatically.
+// 3. ADR 0252 decision 6: no attempt count ends a row. Past the former cap the row stays pending with its attempts and reason, backed off at the last tier (strictly after the settlement clock), and it is due again after that.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  const fail=a=>identity({entries:{f0:{reason:'tmdb_mismatch',attempts:a,nextAttemptAt:'2026-11-21T11:59:00.000Z'}},max:3});
  await step(env,fail(1));assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts],['pending',1]);
  await step(env,fail(2));assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts],['pending',2]);
- const out=await step(env,fail(3));assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.last_reason],['terminal',3,'tmdb_mismatch']);assert.equal(out.terminal,1);
- const id=identity();const again=await step(env,id);assert.equal(id.calls.resolve.length,0,'a terminal row is not due');assert.equal(again.resolved,0);
+ const out=await step(env,fail(3));assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.last_reason],['pending',3,'tmdb_mismatch']);assert.equal(out.terminal,0);
+ assert.ok(Date.parse(ledger(db).f0.next_retry_at)>NOW,'a positive future retry at the last tier: '+ledger(db).f0.next_retry_at);
+ const id=identity();const again=await step(env,id);assert.equal(id.calls.resolve.length,0,'not re-selected in the same slot');assert.equal(again.resolved,0);
+ const later=identity({entries:{f0:{reason:'tmdb_mismatch',attempts:4,nextAttemptAt:'2026-11-30T00:00:00.000Z'}},max:3});
+ await admissionStep({repository:WatchlistD1,identity:later,epochGuard})(ctx(env),{limit:3,now:NOW+72*3600000});
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts],['pending',4],'due again after the last tier, and counted');
 }
 // 4. A member without a usable film URL has no slug: charged once on the shared entry, backed off, eventually terminal.
 {
@@ -218,7 +222,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.equal(fs.readFileSync('src/letterboxd-sync-admission.js','utf8').includes("'age_exceeded'"),false,'age_exceeded is no longer a terminal reason');
 }
 // 7d. AIR-599: one shared check budget. The ledger COPIES the entry's count from the outcome (never adds to it): a stale entry is never charged again, a repeated settle (a restart between the check and
-// the settle) changes nothing, and the cap is applied to the shared count. A 404 is `gone` and counts; six of them make a visible terminal row.
+// the settle) changes nothing, and the count keeps counting. A 404 is `gone` and counts; the sixth makes the row visible at the cap and ends nothing (ADR 0252).
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  const stale=identity({entries:{f0:{reason:'tmdb_mismatch',attempts:2,nextAttemptAt:'2026-11-22T00:00:00.000Z',class:'definite'}}});
@@ -228,7 +232,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.equal(ledger(db).f0.attempts,2,'the same outcome copied twice charges nothing (restart between check and settle, stale entry)');
  const six=identity({entries:{f0:{reason:'not_found',attempts:6,nextAttemptAt:'2026-11-24T00:00:00.000Z'}},max:6});
  const out=await admissionStep({repository:WatchlistD1,identity:six,epochGuard})({...ctx(env),now:()=>later+48*3600000},{now:later+48*3600000});
- assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.last_reason],['terminal',6,'not_found'],'six real checks: terminal and visible');assert.equal(out.counts.atCap,1);assert.equal(out.counts.gone,1);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.last_reason],['pending',6,'not_found'],'ADR 0252: six real checks end nothing; the row stays pending and visible (atCap is a label)');assert.equal(out.counts.atCap,1);assert.equal(out.counts.gone,1);
 }
 // 7d2. AIR-599: the Watchlist caller at a full Diary document gets `diary_cap`: not now, no attempt, its row keeps its place (due again at the next run).
 {
@@ -244,6 +248,35 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  await step(env,identity({entries:{f0:{reason:'owner_dismissed',attempts:1,nextAttemptAt:null}}}));
  assert.deepEqual([ledger(db).f0.state,ledger(db).f0.last_reason],['terminal','owner_dismissed']);
+}
+// 7d4. ADR 0252 decision 10: a legacy terminal row of an id still on the Watchlist is reopened lazily and fenced; an owner dismissal, a row whose id left the list and a concurrent owner action are never reopened.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
+ const set=(lid,state,reason,attempts)=>db.prepare("UPDATE watchlist_admission_pending SET state=?, last_reason=?, attempts=?, next_retry_at=NULL WHERE lid=?").bind(state,reason,attempts,lid).run();
+ await set('f0','terminal','history_exhausted',6);await set('f1','terminal','owner_dismissed',6);await set('f2','terminal','age_exceeded',1);
+ const id=identity({});
+ const first=await step(env,id);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.attempts,ledger(db).f0.last_reason],['pending',6,'history_exhausted'],'the cap-written terminal row is reopened with its attempts and reason kept: '+JSON.stringify(first));
+ assert.equal(ledger(db).f1.state,'terminal','the owner dismissal stays whatever its attempts');
+ assert.equal(ledger(db).f1.last_reason,'owner_dismissed');
+ await step(env,identity({}));
+ assert.equal(ledger(db).f2.state,'pending','age-only below the cap, still on the list, is reopened (one per step)');
+ // a fenced write: the row changed after it was read (an owner dismissal lands between): it matches nothing
+ await set('f0','terminal','history_exhausted',6);
+ const real=WatchlistD1.reopenLegacyTerminal;
+ const raced=await real({DB:{...db,prepare:(...a)=>db.prepare(...a),batch:async list=>{await db.prepare("UPDATE watchlist_admission_pending SET last_reason='owner_dismissed', updated_at='2030-01-01T00:00:00.000Z' WHERE lid='f0'").run();return db.batch(list);}}},{now:NOW,limit:1},{guards:[epochGuard(1)]});
+ assert.equal(ledger(db).f0.state,'terminal','the owner decision stands');assert.equal(ledger(db).f0.last_reason,'owner_dismissed');
+ void raced;
+}
+// 7d5. ADR 0252 decision 10, fairness: a legacy backlog far above the step limit shares the slots with the healthy due rows and never starves them.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2),film(3),film(4),film(5)],'s1','2026-11-21T09:40:00.000Z');
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=9, next_retry_at=NULL WHERE lid IN ('f0','f1','f2','f3')").run();
+ const due=await WatchlistD1.dueAdmissions(env,{now:NOW,limit:3});
+ assert.equal(due.ok,true);
+ const lids=due.rows.map(row=>row.lid);
+ assert.equal(lids.length,3);assert.ok(lids.some(lid=>['f4','f5'].includes(lid)),'a healthy due row is not starved by the legacy backlog: '+lids);
+ assert.ok(lids.some(lid=>['f0','f1','f2','f3'].includes(lid)),'the legacy rows still get a slot: '+lids);
 }
 // 7e. Review (owner visibility): the inventory read filters IN SQL and pages by keyset, so a terminal row behind more than a thousand historical rows is reachable and a full walk loses and repeats nothing.
 {

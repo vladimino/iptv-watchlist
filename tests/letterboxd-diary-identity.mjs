@@ -160,10 +160,10 @@ out = await Identity.resolve(env, items(...['Bud1', 'Bud2', 'Bud3', 'Bud4', 'Bud
 assert.equal(out.counts.deferred, 2); assert.equal(net.calls.filter(url => url.startsWith('https://boxd.it/')).length, 3);
 reset(); for (const lid of ['Stp1', 'Stp2']) {await seed(lid, 3); site.set(lid, {status: 429});}
 out = await Identity.resolve(env, items(['Stp1', 'x'], ['Stp2', 'x']), opts()); assert.equal(net.calls.length, 1, 'a 429 stops further requests in the step'); assert.equal(out.counts.deferred, 1);
-// bounded recovery: attempts stop at MAX_ATTEMPTS.
+// ADR 0252 decision 6: the attempt cap ends nothing. A charged entry past the former cap is checked again at the last backoff tier, repeating; `needs_owner_review` is only a label.
 reset(); await seed('Cap1', 3); site.set('Cap1', {status: 404}); let at = NOW;
 for (let i = 0; i < Identity.MAX_ATTEMPTS + 3; i++) {await Identity.resolve(env, items(['Cap1', 'x']), opts({clock: () => at})); at += 3 * 24 * 3600000;}
-assert.equal(pending().Cap1.attempts, Identity.MAX_ATTEMPTS); assert.equal(net.calls.length, Identity.MAX_ATTEMPTS);
+assert.equal(pending().Cap1.attempts, Identity.MAX_ATTEMPTS + 3); assert.equal(net.calls.length, Identity.MAX_ATTEMPTS + 3, 'every due check runs past the former cap'); assert.equal(Identity.visibleClass(pending().Cap1), 'needs_owner_review', 'visibility label only');
 // an id with no fact record is not bridged (nothing to attach to).
 reset(); out = await Identity.resolve(env, items(['Nof1', 'x']), opts()); assert.equal(out.counts.skipped, 1); assert.equal(net.calls.length, 0);
 
@@ -314,9 +314,9 @@ await Identity.resolve(env, items(['Kil1', 'fixture-kil-2002']), opts()); fail.i
 assert.equal(pending().Kil1.reason, 'linking'); assert.equal(recordOf('Kil1').links.tmdb, null);
 out = await Identity.resolve(env, items(['Other4', 'other-4']), opts({clock: () => AFTER_RESERVATION}));
 assert.equal(out.counts.verified, 1); assert.equal(recordOf('Kil1').links.tmdb, '900133'); assert.equal(prjView('900133').watched, true); assert.equal(pending().Kil1, undefined);
-// an intent whose alias never commits stops being served as a repair once the source cap is reached.
+// an intent whose alias never commits stops being served as a repair past the former source cap: it is an ordinary source retry (ADR 0252: the cap ends nothing, so it is checked, not parked).
 reset(); fail.identity = null; await seed('Itr1', 3); await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Itr1: {reason: 'linking', slug: 'fixture-itr-2001', tmdb: '900134', attempts: 6, lastAttemptAt: '2026-11-17T10:00:00.000Z', nextAttemptAt: '2026-11-17T10:00:00.000Z'}}}));
-out = await Identity.resolve(env, items(['Other3', 'other-3']), opts()); assert.equal(pending().Itr1.reason, 'link_interrupted'); assert.equal(net.calls.filter(url => url.includes('Itr1')).length, 0);
+out = await Identity.resolve(env, items(['Other3', 'other-3']), opts()); assert.notEqual(pending().Itr1.reason, 'linking', 'no longer a repair'); assert.ok(pending().Itr1.attempts >= 6, 'its attempts are kept'); assert.equal(net.calls.filter(url => url.includes('Itr1')).length, 1, 'it is checked like any source retry');
 
 // 9. the pending retry spacing is monotone and bounded; transport backs off less than a review.
 assert.ok(Identity.delayMs('forbidden', 1) < Identity.delayMs('slug_mismatch', 1)); assert.ok(Identity.delayMs('forbidden', 9) <= 48 * 3600000);
@@ -397,10 +397,10 @@ await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts({clock: 
 assert.equal(claimCalls.length, 1, 'on page, once due: retried'); assert.equal(pending().vMEO.attempts, 2);
 await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {vMEO: {reason: 'claim_pending', slug: null, tmdb: '900001', attempts: 6, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
 claimCalls.length = 0; await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts({clock: () => NOW + 100 * 3600000}));
-assert.equal(claimCalls.length, 0, 'on page, at the attempt bound: never retried again'); assert.equal(pending().vMEO.attempts, 6);
-// bounded: after MAX_ATTEMPTS the entry stays visible and is no longer served
+assert.equal(claimCalls.length, 1, 'ADR 0252: past the former attempt bound it is retried again when due'); assert.equal(pending().vMEO.attempts, 7);
+// ADR 0252: past MAX_ATTEMPTS the entry stays visible and is still served when due (off page too)
 await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {vMEO: {reason: 'claim_pending', slug: null, tmdb: '900001', attempts: 6, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
-claimCalls.length = 0; await Identity.resolve(env, items(), opts({clock: () => NOW + 100 * 3600000})); assert.equal(claimCalls.length, 0); assert.equal(pending().vMEO.attempts, 6);
+claimCalls.length = 0; await Identity.resolve(env, items(), opts({clock: () => NOW + 100 * 3600000})); assert.equal(claimCalls.length, 1); assert.equal(pending().vMEO.attempts, 7);
 // a withdrawn Ratings link ends the claim state (nothing to claim)
 await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Gone1: {reason: 'claim_pending', slug: null, tmdb: '900077', attempts: 1, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
 await Identity.resolve(env, items(), opts({clock: () => NOW + 3600000})); assert.equal(pending().Gone1, undefined);
@@ -431,8 +431,8 @@ for (const [name, arrange, reason] of [['403', lid => site.set(lid, {status: 403
 assert.equal(Identity.transportDelayMs(6), 8 * 3600000, 'the transport backoff is capped at 8 h'); assert.equal(Identity.transportDelayMs(9), 8 * 3600000);
 reset(); await seed('Gon1', 3); site.set('Gon1', {status: 404}); let when = NOW;
 for (let i = 0; i < 8; i++) {out = await Identity.resolve(env, items(['Gon1', 'x']), opts({clock: () => when})); when += 3 * 24 * 3600000;}
-assert.deepEqual([pending().Gon1.reason, pending().Gon1.class, pending().Gon1.attempts], ['not_found', 'gone', 6], 'six 404s, then no more checks');
-assert.equal(net.calls.filter(url => url.includes('Gon1')).length, 6); assert.equal(out.outcomes.get('Gon1').terminal, true, 'terminal and visible, never dropped');
+assert.deepEqual([pending().Gon1.reason, pending().Gon1.class, pending().Gon1.attempts], ['not_found', 'gone', 8], 'ADR 0252: every due 404 is checked and counted, past the former cap too');
+assert.equal(net.calls.filter(url => url.includes('Gon1')).length, 8); assert.equal(out.outcomes.get('Gon1').terminal, false, 'ends nothing'); assert.equal(out.outcomes.get('Gon1').needsOwnerReview, true, 'visible, never dropped');
 assert.equal(Identity.visibleClass(pending().Gon1), 'needs_owner_review');
 // a real check after a transport streak resets the streak
 reset(); await seed('Rst1', 3); putDoc({Rst1: {reason: 'rate_limited', class: 'transport', slug: 'x', attempts: 2, streak: 4, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-17T10:00:00.000Z', nextAttemptAt: '2026-11-17T12:00:00.000Z'}}); site.set('Rst1', {status: 404});
@@ -507,7 +507,7 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  reset(); await seed('Rac1', 3); putDoc({Rac1: entryOf(5)}); let refusedA = null;
  await slowTo('Rac1', async () => {refusedA = await ownerAct('requeue', 'Rac1');});
  out = await Identity.resolve(env, [], opts());
- assert.deepEqual([refusedA.state, [...refusedA.ids]], ['check_in_flight', ['Rac1']], 'refused while the check is in flight'); assert.deepEqual([pending().Rac1.attempts, out.outcomes.get('Rac1').terminal], [6, true], 'the holder charged its one check');
+ assert.deepEqual([refusedA.state, [...refusedA.ids]], ['check_in_flight', ['Rac1']], 'refused while the check is in flight'); assert.deepEqual([pending().Rac1.attempts, out.outcomes.get('Rac1').needsOwnerReview], [6, true], 'the holder charged its one check');
  assert.equal((await ownerAct('requeue', 'Rac1')).state, 'applied'); assert.equal(pending().Rac1.attempts, 0, 'after the check the owner requeue applies');
  // (a2) a writer that does not honour reservations (a foreign write that lands mid-flight): the holder's write is bound to the entry it reserved, so it is not installed (entry_changed) and the foreign value stands.
  reset(); await seed('Rac6', 3); putDoc({Rac6: entryOf(5)});
@@ -556,7 +556,7 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  assert.equal(out.outcomes.get('Bud9').reason, 'diary_cap'); assert.equal(backlogOf().Bud9.attempts, 5, 'the backlog keeps the row budget');
  const {version} = await Facts.readDiaryIdentityVersioned(env); await Facts.ownerAction(env, {action: 'dismiss', lids: ['F000'], expectedVersion: version, by: 'o', why: 'w', at: 'a'});
  out = await Identity.resolve(env, items(['Other1', 'other-1']), opts({clock: () => NOW + 1000, route: 'ratings_diary'}));
- assert.equal(pending().Bud9.attempts, 6, 'the Diary caller materializes the entry with the row budget: one 404 reaches the cap, not 1'); assert.equal(out.outcomes.get('Bud9').terminal, true);
+ assert.equal(pending().Bud9.attempts, 6, 'the Diary caller materializes the entry with the row budget: one 404 reaches the cap, not 1'); assert.equal(out.outcomes.get('Bud9').needsOwnerReview, true);
  // an owner reset is intentional: requeue of the backlog id sets the budget to 0
  reset(); putDoc({}); const created = await Facts.ownerAction(env, {action: 'requeue', createMissing: true, lids: ['Bud8'], slugs: {}, expectedVersion: (await Facts.readDiaryIdentityVersioned(env)).version, by: 'o', why: 'w', at: 'a'}); assert.equal(backlogOf().Bud8.attempts, 0);
 }
@@ -565,14 +565,14 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  reset(); await seed('Bud7', 3); site.set('Bud7', {status: 404});
  putDoc({Bud7: {reason: 'not_found', class: 'gone', slug: 'b7', attempts: 1, streak: 0, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-10T00:00:00.000Z', nextAttemptAt: '2026-11-11T00:00:00.000Z'}});
  out = await Identity.resolve(env, [{lid: 'Bud7', slug: 'b7', attempts: 5}], opts({route: 'watchlist_admission'}));
- assert.deepEqual([pending().Bud7.attempts, out.outcomes.get('Bud7').terminal], [6, true], 'the row budget (5) and the new 404 make 6');
+ assert.deepEqual([pending().Bud7.attempts, out.outcomes.get('Bud7').needsOwnerReview], [6, true], 'the row budget (5) and the new 404 make 6');
 }
 // P4c: a non-source outcome (a missing slug) also starts from the row budget, not from the smaller entry count.
 {
  reset(); await seed('Bud6', 3);
  putDoc({Bud6: {reason: 'not_found', class: 'gone', slug: null, attempts: 1, streak: 0, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-10T00:00:00.000Z', nextAttemptAt: '2026-11-11T00:00:00.000Z'}});
  out = await Identity.resolve(env, [{lid: 'Bud6', slug: null, attempts: 5}], opts({route: 'watchlist_admission'}));
- assert.deepEqual([pending().Bud6.reason, pending().Bud6.attempts, out.outcomes.get('Bud6').terminal], ['slug_missing', 6, true]);
+ assert.deepEqual([pending().Bud6.reason, pending().Bud6.attempts, out.outcomes.get('Bud6').needsOwnerReview], ['slug_missing', 6, true]);
 }
 // P1: a caller without a slug (the first-seen snapshot is gone) is served by the slug the shared entry already holds, never `slug_missing`.
 {
@@ -582,19 +582,32 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  assert.equal(out.counts.verified, 1, 'the stored slug carried the check'); assert.equal(pending().Slp1, undefined);
 }
 
+// ---- ADR 0252 decision 10 (fairness): entries past the former cap share the oldest-first queue and the step limit with the healthy due entries; they never take every slot ----
+{
+ reset();
+ const wornLids = ['Wn1', 'Wn2', 'Wn3', 'Wn4', 'Wn5', 'Wn6', 'Wn7', 'Wn8'], healthyLids = ['Hl1', 'Hl2', 'Hl3', 'Hl4'], docEntries = {};
+ for (const lid of [...wornLids, ...healthyLids]) {await seed(lid, 3); site.set(lid, {status: 404});}
+ for (const lid of wornLids) docEntries[lid] = {reason: 'not_found', class: 'gone', slug: lid.toLowerCase() + '-slug', attempts: 7, streak: 0, queuedAt: '2026-10-01T00:00:00.000Z', lastAttemptAt: '2026-11-10T00:00:00.000Z', nextAttemptAt: '2026-11-11T00:00:00.000Z'};
+ for (const lid of healthyLids) docEntries[lid] = {reason: 'not_found', class: 'gone', slug: lid.toLowerCase() + '-slug', attempts: 1, streak: 0, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-10T00:00:00.000Z', nextAttemptAt: '2026-11-11T00:00:00.000Z'};
+ putDoc(docEntries);
+ out = await Identity.resolve(env, [], opts({clock: () => NOW}));
+ const touched = lid => net.calls.some(url => url.includes(lid));
+ assert.ok(healthyLids.some(touched), 'a healthy due entry is not starved by the older entries past the former cap');
+ assert.ok(wornLids.some(touched), 'the entries past the former cap still get a slot');
+}
 // ---- AIR-599 second review of PR #1009 ----
-// The cap applies to the EFFECTIVE count before any check: a row budget at the cap with no entry, and an entry below a legacy row/backlog budget at the cap, never reach the source and never write attempts above the cap.
+// ADR 0252 decision 6: the former cap ends nothing. A row budget past the former cap with no entry, an entry below a legacy row/backlog budget past it, and a backlog record past it are CHECKED when due, and the effective count keeps counting.
 {
  reset(); await seed('Cap7', 3); site.set('Cap7', {status: 404});
  out = await Identity.resolve(env, [{lid: 'Cap7', slug: 'cap7', attempts: 6, reason: 'not_found'}], opts({route: 'watchlist_admission'}));
- assert.equal(net.calls.length, 0, 'no source check for an id whose row budget is at the cap'); assert.deepEqual([pending().Cap7.attempts, pending().Cap7.reason, out.outcomes.get('Cap7').terminal, out.outcomes.get('Cap7').checked], [6, 'not_found', true, false], 'the count is held on the entry');
+ assert.equal(net.calls.length, 1, 'an id whose row budget is past the former cap is checked'); assert.deepEqual([pending().Cap7.attempts, pending().Cap7.reason, out.outcomes.get('Cap7').needsOwnerReview, out.outcomes.get('Cap7').checked], [7, 'not_found', true, true], 'the count keeps counting on the entry');
  reset(); await seed('Cap8', 3); site.set('Cap8', {status: 404});
  putDoc({Cap8: {reason: 'not_found', class: 'gone', slug: 'cap8', attempts: 3, streak: 0, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-10T00:00:00.000Z', nextAttemptAt: '2026-11-11T00:00:00.000Z'}});
  out = await Identity.resolve(env, [{lid: 'Cap8', slug: 'cap8', attempts: 6, reason: 'not_found'}], opts({route: 'watchlist_admission'}));
- assert.equal(net.calls.length, 0, 'an entry below a legacy row budget at the cap is not checked'); assert.deepEqual([pending().Cap8.attempts, out.outcomes.get('Cap8').terminal], [6, true], 'the entry is raised to the row budget, never to 7');
- // a backlog record at the cap (the budget travelled with it) is not checked either
+ assert.equal(net.calls.length, 1, 'an entry below a legacy row budget past the former cap is checked'); assert.deepEqual([pending().Cap8.attempts, out.outcomes.get('Cap8').needsOwnerReview], [7, true], 'the effective count (row budget 6) keeps counting');
+ // a backlog record past the former cap (the budget travelled with it) is checked too
  reset(); await seed('Cap9', 3); site.set('Cap9', {status: 404}); putDoc({}); await Facts.updateDiaryIdentity(env, {backlogAdd: {Cap9: {slug: 'cap9', queuedAt: '2026-11-01T00:00:00.000Z', attempts: 6}}});
- out = await Identity.resolve(env, [], opts({route: 'ratings_diary'})); assert.equal(net.calls.length, 0); assert.ok(pending().Cap9.attempts <= 6, 'never above the cap: ' + JSON.stringify(pending().Cap9));
+ out = await Identity.resolve(env, [], opts({route: 'ratings_diary'})); assert.equal(net.calls.length, 1); assert.ok(pending().Cap9.attempts >= 6, 'kept counting: ' + JSON.stringify(pending().Cap9));
 }
 // The reservation enforces the cap authoritatively: a document that fills between the step's read and its reservation refuses the id (no check; the id waits in the backlog with its budget).
 {

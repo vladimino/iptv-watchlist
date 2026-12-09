@@ -31,6 +31,8 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
   return async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}) => {
     const guards = typeof epochGuard === 'function' && Number.isInteger(ctx?.epoch) ? [epochGuard(ctx.epoch)] : null;
     if (!guards) return {resolved: 0, pending: null, terminal: 0, error: 'epoch_guard_absent'};
+    // ADR 0252 decision 10: a legacy terminal row of an id still on the Watchlist is reopened lazily (one per step, fenced on its token and the Sync epoch) and then shares the selection fairly with the healthy due rows.
+    if (typeof repository.reopenLegacyTerminal === 'function') await repository.reopenLegacyTerminal(ctx.env, {now, limit: 1}, {guards}).catch(() => null);
     const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
     if (!due.ok) return {resolved: 0, pending: null, terminal: 0, error: 'ledger_unreadable'};
     const counts = emptyCounts();
@@ -117,22 +119,22 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;
       counts[cls === 'not_now' ? 'notNow' : cls] = (counts[cls === 'not_now' ? 'notNow' : cls] || 0) + 1;
-      // The shared count, copied (never added to). At the cap the row is terminal and visible; it waits for the owner.
-      // The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
+      // The shared count, copied (never added to). ADR 0252 decision 6: NO attempt count, age or receipt exhaustion ends a row. Past the former cap the attempts keep counting for visibility (`atCap` is the legacy label of the
+      // report, `needs_owner_review` of the entry), the row stays pending and is retried at the last backoff tier, repeating. The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or
+      // an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
       const attempts = Math.max(outcome.attempts, row.attempts);
-      // An in-flight outcome with an owed/unknown obligation is ambiguous completion too: it may carry a capped shared count
-      // but must never convert the still-pending row to terminal; only actual charged outcomes and owner dismissal do.
       const ambiguous = owedEnvelope && outcome.reason === 'in_flight';
-      const exhausted = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
-      if (exhausted) counts.atCap++;
+      const pastCap = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
+      if (pastCap) counts.atCap++;
       const reason = String(outcome.reason || 'unresolved');
-      const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
-      const result = await settle(row, exhausted ? {state: 'terminal', attempts, reason} : {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
+      let retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
+      // Positive future retry (the rule of PR #1399): a charged outcome past the cap without its own retry time gets the last tier, strictly after the settlement clock, so the row is not re-selected in the same slot.
+      if (retryAt === null && pastCap && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
       // AIR-826: movement is a charged attempt or a genuine future retry (strictly after the settlement clock, above); a retry that is only the check's own clock stamp was normalized to null and moves nothing.
       if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
-      if (result.ok && exhausted && !result.already) terminal++;
-      else if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
+      if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }
     return {resolved, pending: Math.max(0, (due.pending ?? 0) - resolved - terminal), terminal, counts};
   };

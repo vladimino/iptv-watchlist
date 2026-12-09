@@ -562,7 +562,14 @@ export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=nul
  const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,updatedAt:row.updated_at});
  const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, s.committed_at AS first_seen_at';
  try{
-  const rows=await many(db,"SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),cap]);
+  // ADR 0252 decision 10 (fairness is a property of the selection): rows that already carry more than the former attempt cap (a reopened legacy backlog) share the oldest-first queue and the per-step limit with the
+  // healthy due rows: they may take at most half of the slots while healthy due rows exist, and every slot a healthy row does not need.
+  const dueSql="SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) AND a.attempts";
+  const healthy=await many(db,dueSql+"<? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),LEGACY_ATTEMPTS,cap]);
+  const worn=await many(db,dueSql+">=? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),LEGACY_ATTEMPTS,cap]);
+  const reserved=Math.min(worn.length,Math.floor(cap/2));
+  const picked=healthy.slice(0,cap-reserved);
+  const rows=[...picked,...worn.slice(0,cap-picked.length)];
   const total=Number((await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'"))?.n);
   const version=Number((await one(db,'SELECT version FROM watchlist_current WHERE id=1'))?.version);
   let aged=[];
@@ -627,6 +634,39 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
   ...(expect?[[FENCE,[]]]:[])]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
+}
+// ADR 0252 decision 10: a legacy `terminal` row is reopened, lazily and boundedly, by ONE fenced write that moves it back to `pending` only while its observed state, attempts, reason and `updated_at` still match, the Sync epoch
+// fence of `ctx` holds and its id is still on the CURRENT Watchlist (class 1: a row whose id left the list is never reopened; membership is preserved, never recreated). Attempts, reason and the proof stay (the existing
+// settlement then runs unchanged). An owner decision (`owner_dismissed`) stays terminal whatever its attempts; every other terminal reason (the cap's `history_exhausted`, the charged `gone`/`definite` reasons,
+// `age_exceeded`, a reason this code does not know) is reopened, because since ADR 0252 nothing ends an item by attempts, age or receipt exhaustion: the normal check classifies it again and its typed outcome decides.
+// A concurrent owner dismissal, requeue or supersession changes the token, so the write matches nothing and the owner's decision stands. At most `limit` rows per call, oldest first (the existing queue order).
+// -> {ok:true,reopened:n,seen:n} | {ok:false,reason}
+// The attempt count above which a row is a legacy/worn row for the selection's fairness only (the former cap of 6; it ends nothing).
+const LEGACY_ATTEMPTS=6;
+export const LEGACY_OWNER_TERMINAL_REASONS=Object.freeze(['owner_dismissed']);
+export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ const size=Math.min(Math.max(Number.isInteger(limit)?limit:1,1),5);
+ const extra=callerGuards(ctx);
+ if(!extra)return {ok:false,reason:'shape'};
+ let gate;
+ try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
+ if(gate.state!=='d1')return {ok:false,reason:'closed'};
+ if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
+ const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=a.lid)";
+ let rows;
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+LEGACY_OWNER_TERMINAL_REASONS.map(()=>'?').join(',')+")) AND "+onList+" ORDER BY a.first_seen_version, a.lid LIMIT ?",[...LEGACY_OWNER_TERMINAL_REASONS,size]);}
+ catch{return {ok:false,reason:'unavailable'};}
+ let reopened=0;
+ for(const row of rows){
+  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
+   ["UPDATE watchlist_admission_pending SET state='pending', next_retry_at=NULL, resolved_by=NULL, updated_at=? WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ?",[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   [FENCE,[]]]);
+  if(outcome==='ok')reopened++;
+  else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,reopened,seen:rows.length};
 }
 // AIR-599: the film URLs the CURRENT Watchlist snapshot lists for some ids (read only): the authoritative same-lid evidence of the film slug when the first-seen snapshot is pruned. A pending id that left the list
 // is not returned (it is superseded by the removal effect). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}

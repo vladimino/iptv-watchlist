@@ -107,20 +107,16 @@ const HOUR=3600000,MINUTE=60000;
  assert.equal(s.attempts,1);
  const replay=await settleDiaryCheck(env,{lid:'lidB',checkId:'chg-b008',reason:'not_found',now});
  assert.deepEqual([replay.outcome,replay.replay,replay.attempts],[ 'already_settled',true,1]);
- // the cap: attempts 2..6 charge; the next charged answer writes and releases only (no seventh charge)
- for(const [id,attempts] of [['chg-b009',2],['chg-b010',3],['chg-b011',4],['chg-b012',5],['chg-b013',6]]){
+ // ADR 0252 decision 6: the former cap ends nothing. Attempts 2..6 charge, and so does every later charged answer: the entry is reserved and settled again, its count keeps counting, and `terminal` is never set.
+ for(const [id,attempts] of [['chg-b009',2],['chg-b010',3],['chg-b011',4],['chg-b012',5],['chg-b013',6],['chg-b014',7],['chg-b015',8]]){
   const out=await settle(id,'slug_mismatch');
-  assert.deepEqual([out.attempts,out.terminal],[attempts,attempts===6]);
+  assert.deepEqual([out.attempts,out.terminal],[attempts,false]);
  }
- const revAtCap=diaryRow(w.file,'lidB').rev,genAtCap=generation(w.file);
- assert.equal((await reserveDiaryCheck(env,{lid:'lidB',checkId:'chg-b014',now})).outcome,'at_cap','a capped entry is never admitted as fresh check work, so no reservation can strand');
- const capped=await settleDiaryCheck(env,{lid:'lidB',checkId:'chg-b014',reason:'slug_mismatch',now});
- assert.equal(capped.outcome,'entry_changed','no reservation was ever granted to settle against');
- assert.equal(diaryRow(w.file,'lidB').rev,revAtCap);
- assert.equal(diaryRow(w.file,'lidB').attempts,6);
+ assert.equal((await reserveDiaryCheck(env,{lid:'lidB',checkId:'chg-b016',now})).outcome,'reserved','an entry past the former cap is admitted as check work');
+ const past=await settleDiaryCheck(env,{lid:'lidB',checkId:'chg-b016',reason:'slug_mismatch',now});
+ assert.deepEqual([past.outcome,past.attempts,past.terminal],['settled',9,false]);
+ assert.equal(diaryRow(w.file,'lidB').attempts,9);
  assert.equal(diaryRow(w.file,'lidB').reservation_check_id,null);
- assert.ok(generation(w.file)>=genAtCap);
- assert.equal((await reserveDiaryCheck(env,{lid:'lidB',checkId:'chg-b013',now})).outcome,'at_cap','a capped entry is not admitted as fresh work');
  await reserveDiaryCheck(env,{lid:'lidS',checkId:'chg-s001',now});
  await settleDiaryCheck(env,{lid:'lidS',checkId:'chg-s001',reason:'verified',now});
  assert.equal((await reserveDiaryCheck(env,{lid:'lidS',checkId:'chg-s002',now})).outcome,'settled','a settled entry is owner work, not fresh check work');
@@ -176,13 +172,10 @@ const HOUR=3600000,MINUTE=60000;
  const seed2000=Array.from({length:2000},(_,i)=>`INSERT INTO personal_diary_backlog (lid,queued_at,attempts,rev,updated_at) VALUES ('blk${String(i).padStart(4,'0')}','${T0}',0,1,'${T0}');`).join('\n');
  sql(w6.file,seed2000);
  assert.deepEqual(await enqueueDiaryBacklog(w6.env,{lid:'lidFull',queuedAt:T0,now:clock()}),{outcome:'backlog_full',count:2000});
- // a capped backlog row never admits a fresh reserve; owner requeue reopens it in place
+ // ADR 0252 decision 6: a backlog row past the former cap is admitted as check work like any other (the cap ends nothing)
  const w7=world({films:[]}),now7=clock();
  assert.deepEqual(await enqueueDiaryBacklog(w7.env,{lid:'lidCapB',queuedAt:T0,attempts:6,now:now7}),{outcome:'queued'});
- assert.equal((await reserveDiaryCheck(w7.env,{lid:'lidCapB',checkId:'cap-b001',now:now7})).outcome,'at_cap');
- assert.deepEqual([backlogRow(w7.file,'lidCapB').attempts,diaryRow(w7.file,'lidCapB')],[6,undefined],'queue position and record preserved');
- assert.equal((await ownerDiaryAction(w7.env,{action:'requeue',lid:'lidCapB',expectedRev:backlogRow(w7.file,'lidCapB').rev,by:'owner',now:now7})).outcome,'applied');
- assert.equal((await reserveDiaryCheck(w7.env,{lid:'lidCapB',checkId:'cap-b002',now:now7})).outcome,'reserved');
+ assert.equal((await reserveDiaryCheck(w7.env,{lid:'lidCapB',checkId:'cap-b001',now:now7})).outcome,'reserved');
 }
 
 // ---- C  rated candidates, operation history, manifest pin, receipt budget ----
@@ -210,18 +203,12 @@ const HOUR=3600000,MINUTE=60000;
  }
  sql(w.file,receiptSql({requestId:'req-hist-code1-a',operationKey:'admission:lid:code1'}));
  const capRow=()=>candidateRow(w.file,'code1');
+ // ADR 0252 decision 6: the sixth (and every later) source answer is an ordinary charge: no terminal reason, history or manifest is required and nothing becomes `needs_review`
  let out=await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:capRow().rev,reason:'slug_mismatch',answerClass:'source',now});
- assert.deepEqual([out.outcome,out.reason,capRow().source_attempts],['refused','terminal_reason_required',5],'the cap answer without a terminal reason writes nothing');
- out=await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:capRow().rev,reason:'slug_mismatch',answerClass:'source',terminalReason:'page_mismatch',now});
- assert.deepEqual([out.outcome,out.reason,capRow().source_attempts],['refused','history_required',5]);
- out=await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:capRow().rev,reason:'slug_mismatch',answerClass:'source',terminalReason:'page_mismatch',history:histOf('code1'),now});
- assert.deepEqual([out.outcome,out.reason,capRow().source_attempts],['refused','manifest_incomplete',5],'no validated manifest, no cap charge');
+ assert.deepEqual([out.outcome,out.attempts,out.terminal,out.state],['charged',6,false,'admitting']);
+ out=await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:capRow().rev,reason:'slug_mismatch',answerClass:'source',now});
+ assert.deepEqual([out.outcome,out.attempts,out.terminal,out.state],['charged',7,false,'admitting']);
  await publishDocumentsManifest(env,{keys:[`letterboxd/imports/${SHA}/rated-candidates.json`],now});
- const sixth=await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:capRow().rev,reason:'slug_mismatch',answerClass:'source',terminalReason:'page_mismatch',history:histOf('code1'),manifestId:MANIFEST,now});
- assert.deepEqual([sixth.outcome,sixth.attempts,sixth.terminal,sixth.state],['charged',6,true,'needs_review']);
- const row6b=capRow();
- assert.deepEqual([row6b.source_attempts,row6b.state,row6b.reason],[6,'needs_review','page_mismatch']);
- assert.equal((await chargeRatedSourceAttempt(env,{archiveSha:SHA,code:'code1',expectedRev:row6b.rev,reason:'slug_mismatch',answerClass:'source',now})).outcome,'already_terminal');
  // terminal disposition: history and the validated manifest are required, never silently omitted
  sql(w.file,receiptSql({requestId:'req-hist-code2-a',operationKey:'admission:lid:code2'}));
  const row2=candidateRow(w.file,'code2');

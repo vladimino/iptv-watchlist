@@ -239,12 +239,19 @@ const LetterboxdDiaryIdentity=(()=>{
   for(const item of page)if(backlogIds[item.lid]){if(ISO_TIME.test(String(backlogIds[item.lid].queuedAt||''))&&String(backlogIds[item.lid].queuedAt)<item.queuedAt)item.queuedAt=backlogIds[item.lid].queuedAt;item.fromBacklog=true;item.seed=Math.max(item.seed||0,Number(backlogIds[item.lid].attempts)||0);}
   // A link intent (`linking`, or a `link_failed` bridge) is a local repair: it is served at once, before source retries, whatever its source-attempt count or slug.
   const repair=entry=>entry&&LINK_REASONS.has(entry.reason);
-  const claimDue=entry=>entry&&entry.reason===CLAIM_REASON&&TMDB.test(String(entry.tmdb||''))&&(Number(entry.attempts)||0)<MAX_ATTEMPTS&&Date.parse(entry.nextAttemptAt)<=now;
+  const claimDue=entry=>entry&&entry.reason===CLAIM_REASON&&TMDB.test(String(entry.tmdb||''))&&Date.parse(entry.nextAttemptAt)<=now;
   const first=entry=>!!(repair(entry)||claimDue(entry));
   const queuePos=entry=>String(entry?.queuedAt||entry?.lastAttemptAt||entry?.nextAttemptAt||'');
   const reservedActive=entry=>!!entry&&!!entry.reservation&&Date.parse(entry.reservation.until)>now;
-  const due=Object.entries(stored.films).filter(([lid,entry])=>!onPage.has(lid)&&entry&&entry.reason!=='owner_dismissed'&&!reservedActive(entry)&&(claimDue(entry)||(repair(entry)||typeof entry.slug==='string'&&SLUG.test(entry.slug)&&(Number(entry.attempts)||0)<MAX_ATTEMPTS&&Date.parse(entry.nextAttemptAt)<=now)))
-   .sort(([,x],[,y])=>first(x)!==first(y)?(first(x)?-1:1):queuePos(x)<queuePos(y)?-1:queuePos(x)>queuePos(y)?1:0).slice(0,STEP_LIMIT*2).map(([lid,entry])=>({lid,slug:entry.slug,onPage:false,queuedAt:queuePos(entry)}));
+  const dueAll=Object.entries(stored.films).filter(([lid,entry])=>!onPage.has(lid)&&entry&&entry.reason!=='owner_dismissed'&&!reservedActive(entry)&&(claimDue(entry)||(repair(entry)||typeof entry.slug==='string'&&SLUG.test(entry.slug)&&Date.parse(entry.nextAttemptAt)<=now)))
+   .sort(([,x],[,y])=>first(x)!==first(y)?(first(x)?-1:1):queuePos(x)<queuePos(y)?-1:queuePos(x)>queuePos(y)?1:0);
+  // ADR 0252 decision 6: the attempt cap ends nothing (an entry past it stays due at the last backoff tier). Decision 10, fairness: entries past the former cap share the oldest-first queue and the per-step limit with the
+  // healthy ones; they may take at most half of the slots while healthy due entries exist, and every slot the healthy ones do not need.
+  const worn=entry=>(Number(entry?.attempts)||0)>=MAX_ATTEMPTS&&!first(entry);
+  const dueLimit=STEP_LIMIT*2,wornDue=dueAll.filter(([,entry])=>worn(entry)),healthyDue=dueAll.filter(([,entry])=>!worn(entry));
+  const wornTake=Math.min(wornDue.length,Math.floor(dueLimit/2)),healthyTake=healthyDue.slice(0,dueLimit-wornTake);
+  const due=[...healthyTake,...wornDue.slice(0,dueLimit-healthyTake.length)]
+   .sort(([,x],[,y])=>first(x)!==first(y)?(first(x)?-1:1):queuePos(x)<queuePos(y)?-1:queuePos(x)>queuePos(y)?1:0).map(([lid,entry])=>({lid,slug:entry.slug,onPage:false,queuedAt:queuePos(entry)}));
   // The capacity of the document: every entry it may not evict (all but `owner_dismissed`) holds a place.
   const cap=Number.isInteger(LetterboxdFacts.DIARY_IDENTITY_CAP)?LetterboxdFacts.DIARY_IDENTITY_CAP:200;
   let slots=cap-Object.values(stored.films).filter(entry=>entry&&entry.reason!=='owner_dismissed').length;
@@ -254,7 +261,13 @@ const LetterboxdDiaryIdentity=(()=>{
   const intake=Object.entries(backlogIds).filter(([lid])=>!stored.films[lid]&&!onPage.has(lid)&&LID.test(lid)).sort(([,x],[,y])=>String(x.queuedAt)<String(y.queuedAt)?-1:1)
    .slice(0,Math.max(0,Math.min(slots,STEP_LIMIT*2))).map(([lid,item])=>({lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:false,fromBacklog:true,queuedAt:String(item.queuedAt||iso(now)),seed:Math.min(MAX_ATTEMPTS,Math.max(0,Number(item.attempts)||0))}));
   const order=item=>{const prior=stored.films[item.lid];return {first:first(prior)?0:1,pos:prior?queuePos(prior):item.queuedAt};};
-  const wanted=[...page,...due,...intake].map((item,index)=>({item,index,...order(item)})).sort((x,y)=>x.first-y.first||(x.pos<y.pos?-1:x.pos>y.pos?1:0)||x.index-y.index).map(entry=>entry.item);
+  const ranked=[...page,...due,...intake].map((item,index)=>({item,index,...order(item)})).sort((x,y)=>x.first-y.first||(x.pos<y.pos?-1:x.pos>y.pos?1:0)||x.index-y.index).map(entry=>entry.item);
+  // ADR 0252 decision 10, fairness at the check slots: at most half of the step's checks go to entries past the former cap while healthy ones wait; the rest follow them in the same oldest-first order.
+  const wornSlots=Math.floor(STEP_LIMIT/2);
+  let wornSeen=0;const wornLater=[];
+  const wanted=[];
+  for(const item of ranked){if(worn(stored.films[item.lid])){if(wornSeen<wornSlots){wornSeen++;wanted.push(item);}else wornLater.push(item);}else wanted.push(item);}
+  wanted.push(...wornLater);
   if(!wanted.length){if(backlogRemove.length)await LetterboxdFacts.updateDiaryIdentity(env,{backlogRemove,expectBacklog:Object.fromEntries(backlogRemove.map(lid=>[lid,JSON.stringify(backlogIds[lid])])),expect:Object.fromEntries(backlogRemove.map(lid=>[lid,JSON.stringify(stored.films[lid])]))}).catch(()=>null);return {labels,outcomes,counts};}
   let links;
   try{links=await LetterboxdFacts.diaryLinks(env,wanted.map(item=>item.lid));}catch{notNowAll('unavailable');return {labels,outcomes,counts:{...counts,skipped:wanted.length}};}
@@ -819,20 +832,17 @@ const LetterboxdDiaryIdentity=(()=>{
     }catch{counts.skipped++;}
     continue;
    }
-   // Not due (backoff, or at the attempt cap): left as it is; the outcome is the stored entry (copied by the Watchlist ledger, never charged again).
-   // The cap applies to the EFFECTIVE count: the entry's, the caller's row budget and the backlog record's, whichever is larger. At the cap nothing is requested; the count is held on the entry so that every store agrees.
+   // Not due (backoff): left as it is; the outcome is the stored entry (copied by the Watchlist ledger, never charged again).
+   // ADR 0252 decision 6: the attempt cap ends nothing. The effective count (the entry's, the caller's row budget and the backlog record's, whichever is larger) is held on the entry so that every store agrees,
+   // and an item at or past the former cap is checked like any other when it is due (its backoff is the last tier, repeating); `needs_owner_review` stays a visibility label.
    const eff=Math.max(attempts,item.seed||0);
-   if(!prior&&eff>=MAX_ATTEMPTS){
-    if(place(item)){set[lid]={reason:String(item.reason||'at_cap').slice(0,64),class:'definite',slug:item.slug||null,attempts:eff,streak:0,queuedAt:item.queuedAt||iso(now),lastAttemptAt:iso(now),nextAttemptAt:iso(now),route};counts.deferred++;}
-    continue;
-   }
-   if(prior&&(eff>=MAX_ATTEMPTS||Date.parse(prior.nextAttemptAt)>now)){
+   if(prior&&Date.parse(prior.nextAttemptAt)>now){
     if(eff>attempts&&!set[lid])set[lid]={...prior,attempts:eff};
-    // An intent whose alias never committed is an ordinary source retry: at the cap it stops being served as a repair.
-    if(eff>=MAX_ATTEMPTS&&LINK_REASONS.has(prior.reason))set[lid]={...prior,...(set[lid]||{}),reason:'link_interrupted',class:'definite'};
     if(item.onPage&&item.slug&&prior.slug!==item.slug)set[lid]={...prior,...(set[lid]||{}),slug:item.slug};
     counts.deferred++;continue;
    }
+   // An intent whose alias never committed is an ordinary source retry past the former cap: it stops being served as a repair.
+   if(prior&&eff>=MAX_ATTEMPTS&&LINK_REASONS.has(prior.reason))set[lid]={...prior,...(set[lid]||{}),reason:'link_interrupted',class:'definite'};
    if(!place(item))continue;
    counts.considered++;
    // Better same-row evidence keeps the retry alive: a newly seen usable slug is saved on the existing pending entry first (attempts and backoff unchanged), whatever follows.
@@ -964,7 +974,7 @@ const LetterboxdDiaryIdentity=(()=>{
    const n=Number(entry.attempts)||0,cls=LINK_REASONS.has(entry.reason)||entry.reason===CLAIM_REASON?'intent':(storedClass(entry)||classify(entry.reason));
    if(n>=MAX_ATTEMPTS&&cls!=='settled'&&checked.has(lid))counts.atCap++;
    if(checked.has(lid)){const key=cls==='not_now'||cls==='intent'?'notNow':cls;counts[key]=(counts[key]||0)+1;}
-   outcomes.set(lid,{checked:checked.has(lid),class:cls,reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});
+   outcomes.set(lid,{checked:checked.has(lid),class:cls,reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:false,needsOwnerReview:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});
   }
   // The history guard each terminal write of this step carried (a statement a caller's OWN batch can ride with): the Watchlist ledger settles its row with it, so a competing attempt that reserved or applied between
   // this write and that settlement refuses the settlement (the row stays as it was and is read again).

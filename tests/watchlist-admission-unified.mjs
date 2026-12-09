@@ -170,7 +170,7 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.equal(watchlistSettlementOf({outcome:'present',id:FID},{lid:'1Vuo',tmdb:'10750',source}).resolvedBy,'identity:10750');
  // Without a read movie identity the existing fallback form is kept (only where no claim could be read).
  assert.equal(watchlistSettlementOf({outcome:'attached',id:'film:x'},{lid:'1Vuo',source}).resolvedBy,'identity:verified');
- for(const [outcome,retry] of [[{outcome:'conflict',reason:'split_owners'},'definite'],[{outcome:'refused',reason:'not_proved'},'definite'],[{outcome:'refused',reason:'old_writer_not_fenced'},'not_now'],[{outcome:'wait',reason:'in_flight'},'not_now'],[{outcome:'redirect'},'not_now'],[{outcome:'unknown',reason:'release_uncertain'},'not_now'],[{outcome:'history_exhausted'},'definite']]){
+ for(const [outcome,retry] of [[{outcome:'conflict',reason:'split_owners'},'definite'],[{outcome:'refused',reason:'not_proved'},'definite'],[{outcome:'refused',reason:'old_writer_not_fenced'},'not_now'],[{outcome:'wait',reason:'in_flight'},'not_now'],[{outcome:'redirect'},'not_now'],[{outcome:'unknown',reason:'release_uncertain'},'not_now']]){
   const settled=watchlistSettlementOf(outcome,{lid:'1Vuo',source});
   assert.deepEqual([settled.state,settled.terminal,settled.retry,settled.source],[ 'pending',false,retry,source],JSON.stringify(outcome));
  }
