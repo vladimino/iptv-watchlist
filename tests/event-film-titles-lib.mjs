@@ -51,7 +51,7 @@ export const eventsOf=()=>[
  {id:'wl',type:'watchlist',at:AT,outcome:'committed',status:'success',total:9,
   added:[{id:'21io',title:'Outcast',year:1995,tmdb:'6950'},{id:'tmdb_100',title:'Old A',year:2000},{id:'tmdb_101',title:'Old B'},{id:'tmdb_104',title:'No Ru'}],
   removed:[{id:'tmdb_102',title:'Retired Snapshot'},{id:'tmdb_103',title:'Conflict Snapshot'},{id:'tmdb_105',title:'Redirect Snapshot',rating:3.5},{id:'tmdb_999999',title:'Unknown Snapshot'}]},
- {id:'rt',type:'ratings',at:AT,details:{added:[{id:'lid7',title:'Seven EN',year:2001,rating:4}],updated:[{id:'21io',title:'Outcast'}],rated:[{id:'tmdb_6950',title:'Outbreak EN'}]}},
+ {id:'rt',type:'ratings',at:AT,details:{added:[{id:'lid7',title:'Seven EN',year:2001,rating:4}],updated:[{id:'21io',title:'Outcast'}],rated:[{id:'tmdb_6950',title:'Outbreak EN'}],resolved:[{id:'tmdb_100',title:'Resolved EN',year:2000,rating:4.5,tmdb:'100'},{id:'tmdb_103',title:'Resolved Conflict',rating:2},{id:'zz-unknown',title:'Resolved Unknown',rating:3}]}},
  {id:'pr',type:'enrichment',at:AT,details:{success:[{filmId:'tmdb_100',title:'Pred EN',year:2000,rating:3}],failure:[{filmId:'tmdb_101',title:'Pred B'}]}},
  {id:'fg',type:'started',at:AT,film:{id:'tmdb_6950',title:'Foreign',year:1995,tmdb:'999'}},
  {id:'fl',type:'started',at:AT,film:{id:'21io',title:'Other Film',year:1995,tmdb:'998'}},

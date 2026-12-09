@@ -16,13 +16,14 @@ Scope: `GET /api/events` presentation of structured film references. **Offline e
 | Case | Result |
 | --- | --- |
 | Started event of a Letterboxd-keyed Outbreak (`21io`, movie 6950) | «Эпидемия»; id and `tmdb` kept |
-| Watchlist, Ratings and Prediction (`filmId`) references; several films per event; a Film outside the Watchlist | covered |
+| Watchlist, Ratings (`added`, `updated`, `rated` and the historical `resolved` group) and Prediction (`filmId`) references; several films per event; a Film outside the Watchlist | covered |
 | No localization, unknown, retired, conflicting claim, redirect source, foreign sentinels | stored text kept |
 | **Owner evidence** (P1.1): an owner decision newer than a stale dimension projection; two competing owner values; a revoked decision; a withdrawn competitor; a new decision on a Film without localization | Events equals the canonical resolver in each case; the conflict keeps the stored text, no lower tier chosen |
 | **Large page** (P1.2): 405 repeats of one Film first, then 480 distinct Films, then one more | every reference named, none dropped, ids and order equal the unlocalized baseline |
 | Read cost | 51 statements for a page of 82 distinct Films, 141 for 482: about 18 per chunk of 80 plus a fixed part, never per Film |
 | **Legacy records on an open catalog** (P1.3): schema without the publication tables | titles localized, link inputs kept, payload bytes unchanged |
 | **Mixed page** (P1.3): 14 publication rows and 16 legacy-only objects, several pages, a cursor walk and the `after=0` catch-up | ids, order and every cursor equal the unlocalized baseline; no duplicate; localized on every page |
+| Historical Ratings group `resolved` (re-review P1.3a), through the real `ratingsDetailsHTML` and `eventHTML` | proven film named, conflicting and unknown keep their text; links, ratings, group count and stored bytes unchanged; also on the legacy page |
 | Later localization or owner decision | next read only; same event ids and cursor |
 | Marker not open; no resolver; no D1 binding; unreadable catalog | stored text; page 200 |
 | Stored payload bytes; D1 writes during reads | unchanged; none |

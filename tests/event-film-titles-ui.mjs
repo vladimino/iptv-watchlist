@@ -27,6 +27,17 @@ for(const title of ['Эпидемия','Рецензированное','Авт�
 assert.ok(!watch.includes('Old A')&&!watch.includes('Outcast'));
 page.d=by(localized,'pr').details;const predictions=vm.runInContext('predictionDetailsHTML(d)',page);
 assert.ok(predictions.includes('Рецензированное')&&predictions.includes('Автоматическое')&&!predictions.includes('Pred EN'),'prediction details');
+// the historical Ratings group «Оценка записана в событие об удалении» through the real ratingsDetailsHTML and eventHTML
+page.r=by(localized,'rt').details;page.q=by(plain,'rt').details;
+const resolvedNow=vm.runInContext('ratingsDetailsHTML(r)',page),resolvedBefore=vm.runInContext('ratingsDetailsHTML(q)',page);
+assert.ok(resolvedNow.includes('Оценка записана в событие об удалении'),'the group is drawn');
+assert.ok(resolvedNow.includes('Рецензированное')&&resolvedNow.includes('Resolved Conflict')&&resolvedNow.includes('Resolved Unknown')&&!resolvedNow.includes('Resolved EN'),'proven film named, conflict and unknown keep their text');
+assert.deepEqual(hrefs(resolvedNow),hrefs(resolvedBefore),'the same links');
+assert.ok(resolvedNow.includes('4.5 ★')&&resolvedNow.includes('2.0 ★')&&resolvedNow.includes('3.0 ★'),'the same ratings');
+const group=html=>html.slice(html.indexOf('<details class="event-group" open><summary><h3>Оценка записана'));
+assert.equal(group(resolvedNow).replace('Рецензированное','Resolved EN'),group(resolvedBefore),'only the title string differs (count and layout identical)');
+assert.match(group(resolvedNow),/· 3<\/h3>/,'the count of the group is unchanged');
+assert.ok(card(by(localized,'rt')).includes('Рецензированное'),'and through eventHTML');
 const unknown=card(by(localized,'un'));
 assert.ok(unknown.includes('Unknown'),'an unproven identity keeps its stored text in the card');
 assert.equal(card(by(localized,'ep')),card(by(plain,'ep')),'an event without a film reference renders exactly as before');

@@ -22,6 +22,8 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.equal(wl.removed[2].rating,3.5,'facts are untouched');assert.equal(wl.added[1].year,2000);
  const rt=by(body,'rt').details;
  assert.equal(rt.added[0].title,'Семь','a Ratings reference by Letterboxd id');assert.equal(rt.updated[0].title,'Эпидемия');assert.equal(rt.rated[0].title,'Эпидемия');
+ assert.deepEqual(rt.resolved.map(f=>f.title),['Рецензированное','Resolved Conflict','Resolved Unknown'],'the historical Ratings group `resolved`: a proven film is named, a conflicting or unknown one keeps its text');
+ assert.deepEqual(rt.resolved.map(f=>f.rating),[4.5,2,3],'ratings are facts and are untouched');assert.equal(rt.resolved[0].tmdb,'100','the link input is untouched');
  const pr=by(body,'pr').details;
  assert.equal(pr.success[0].title,'Рецензированное','Prediction details (filmId)');assert.equal(pr.failure[0].title,'Автоматическое');
  assert.equal(by(body,'fg').film.title,'Foreign','foreign sentinel: a stated movie id that disagrees with the spelling lends nothing');
