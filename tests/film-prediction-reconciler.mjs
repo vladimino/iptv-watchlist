@@ -169,6 +169,8 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
   ['missing generation',h=>{h[0].versions[0].boundGeneration='ev-zzz';h[0].versions[0].proof.generationEventId='ev-zzz';},'missing_generation'],
   ['proof names another occurrence',h=>{h[0].versions[0].proof.generationEventId='ev-zzz';},'proof_contradiction'],
   ['proof names another version',h=>{h[0].versions[0].proof.versionId='other';},'proof_contradiction'],
+  ['malformed version id',h=>{h[0].versions[0].versionId='v1';h[0].versions[0].proof.versionId='v1';},'proof_identity_malformed'],
+  ['malformed fingerprint identity',h=>{const g=h[0].generations[0];delete g.body;g.contentHash='abc';h[0].versions[0].proof.fingerprintHash='abc';},'proof_identity_malformed'],
   ['proof names another holder',h=>{h[0].versions[0].proof.holderKey='other';},'proof_contradiction'],
  ]){
   const hs=base();mutate(hs);
@@ -390,8 +392,9 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  assert.equal(Rec.bindingProblem(mk({...withSpelling('tmdb_6950'),spelling:()=>({fence:'identity_unproven'})})),'attribution_unproven');
  assert.equal(Rec.bindingProblem(mk(withSpelling('tmdb_6950'))),'attribution_unproven','no resolver means unproven');
  // P1.1: proof-only input must be complete, and its outcome must equal the stored outcome
- const proof={versionId:'v1',filmId:'film:tmdb:6950',holderKey:'h1',generationEventId:'e',fingerprintHash:hash,fingerprintSchemaVersion:1,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome};
- const proofOnly=(p,extra={})=>mk({version:{payload:undefined,proof:p,versionId:'v1',...extra}});
+ const vid=Rec.versionIdOfPayload(payload);
+ const proof={versionId:vid,filmId:'film:tmdb:6950',holderKey:'h1',generationEventId:'e',fingerprintHash:hash,fingerprintSchemaVersion:1,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome};
+ const proofOnly=(p,extra={})=>mk({version:{payload:undefined,proof:p,versionId:vid,...extra}});
  assert.equal(Rec.bindingProblem(proofOnly(proof)),'ok','a complete typed proof bound to this version, holder and occurrence verifies');
  for(const name of ['versionId','filmId','holderKey','generationEventId','fingerprintHash','predictionPromptVersion','tasteProfileHash','outcome']){
   const partial={...proof};delete partial[name];
@@ -405,8 +408,12 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  assert.equal(Rec.bindingProblem(proofOnly({...proof,filmId:'film:tmdb:1'})),'foreign_film','foreign attribution');
  assert.equal(Rec.bindingProblem(proofOnly({...proof,filmId:'tmdb_6950'})),'attribution_unproven','an unresolved spelling is not attribution');
  assert.equal(Rec.bindingProblem({...proofOnly({...proof,filmId:'tmdb_6950'}),spelling:()=>({filmId:'film:tmdb:6950'})}),'ok','a proven spelling');
+ // matching but malformed identities are not canonical content identities (0064: lowercase SHA-256), whatever else matches
+ assert.equal(Rec.bindingProblem(proofOnly({...proof,versionId:'v1'},{versionId:'v1'})),'proof_identity_malformed','historical ref as version id');
+ assert.equal(Rec.bindingProblem(proofOnly({...proof,versionId:vid.toUpperCase()},{versionId:vid.toUpperCase()})),'proof_identity_malformed','non-lowercase hash');
+ assert.equal(Rec.bindingProblem(mk({version:{payload:undefined,proof:{...proof,fingerprintHash:'abc'}},generation:{contentHash:'abc',body:undefined}})),'proof_identity_malformed','malformed fingerprint identity');
  // payload AND proof: every claim they share must agree
- const both=extra=>mk({version:{proof:{...proof,versionId:Rec.versionIdOfPayload(payload),...extra}}});
+ const both=extra=>mk({version:{proof:{...proof,...extra}}});
  assert.equal(Rec.bindingProblem(both({})),'ok');
  for(const patch of [{predictionPromptVersion:2},{tasteProfileHash:'x'},{filmId:'film:tmdb:1'},{fingerprintSchemaVersion:2},{outcome:{...outcome,confidence:'low'}},{generationEventId:'e9'}])
   assert.equal(Rec.bindingProblem(both(patch)),'proof_contradiction',JSON.stringify(patch));

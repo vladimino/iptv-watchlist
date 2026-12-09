@@ -81,6 +81,7 @@ const canon=value=>{try{return canonicalJson(value);}catch{return '\u0000unseria
 //  generation: {eventId, contentHash, schema, prompt, body?, evidence?}. A stored `body` is verified against `contentHash` by recomputing the features digest.
 //  spelling:   resolve(key) of a historical Film spelling a payload or proof carries; it must prove the SAME film.id (a spelling that resolves elsewhere is `foreign_film`, an unproven one `attribution_unproven`).
 // Class facts (prediction prompt, taste profile) come only from the payload or proof; a supplied field that contradicts them is `class_mismatch`; an absent one is unknown, never inferred.
+const HEX64=/^[0-9a-f]{64}$/;
 export function bindingProblem({film,version,generation,holder=null,spelling=null}){
  const payload=plain(version?.payload)?version.payload:null,proof=plain(version?.proof)?version.proof:null;
  if(!payload&&!proof)return 'binding_unverified';
@@ -100,6 +101,8 @@ export function bindingProblem({film,version,generation,holder=null,spelling=nul
   const need=proof.fingerprintHash&&posInt(proof.fingerprintSchemaVersion)&&posInt(proof.predictionPromptVersion)&&typeof proof.tasteProfileHash==='string'&&proof.tasteProfileHash&&plain(proof.outcome)
    &&typeof proof.versionId==='string'&&proof.versionId&&typeof proof.filmId==='string'&&proof.filmId&&typeof proof.generationEventId==='string'&&proof.generationEventId&&typeof proof.holderKey==='string'&&proof.holderKey;
   if(!need)return 'proof_incomplete';
+  // the proven identities have the 0064 content-identity shape (lowercase SHA-256): a historical source ref or any other string is not a canonical version id or fingerprint identity
+  if(!HEX64.test(proof.versionId)||!HEX64.test(proof.fingerprintHash))return 'proof_identity_malformed';
  }
  const source=payload??proof;
  if(typeof source.filmId==='string'){
