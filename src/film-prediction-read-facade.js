@@ -76,7 +76,7 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,film:result.films[id]};
  }
 
- // Retry or hold state by Film (settle-owned control state). The relational branch reads `film_prediction_retry`; the legacy branch is the caller's adapter.
+ // Retry or hold state by Film (settle-owned control state). The relational branch reads the relational retry rows; the legacy branch is the caller's adapter.
  async function retry(filmIds){
   const ids=idsOf(filmIds);
   if(!ids.length)return {route:null,token:null,films:{}};
