@@ -278,6 +278,9 @@ export const FILES={
  "admin-reverse-verification-real-composition.mjs": {
   "suite": "core"
  },
+ "admin-reverse-verification-real-ports.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
@@ -573,6 +576,9 @@ export const FILES={
   "suite": "core"
  },
  "run-record-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
+ "discovery-event-visibility-d1.mjs": {
   "suite": "core"
  },
  "taste-profile-event-d1.mjs": {
@@ -895,6 +901,9 @@ export const FILES={
  "film-enrichment-d3-measured-writer.mjs": {
   "suite": "core"
  },
+ "film-enrichment-d4-gate-flip.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
@@ -938,6 +947,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-film-aggregate-route.mjs": {
+  "suite": "core"
+ },
+ "catalog-poster-events-d1.mjs": {
   "suite": "core"
  },
  "catalog-poster-footer.mjs": {
