@@ -80,7 +80,9 @@ function chunkContext({clock,onFetch,respond=null,fetchStatus=null,throwTimeout=
   refreshPredictionQueue:async(target,report,trigger)=>{queueRefreshes.push(trigger);},
   loadJSON:async(target,key)=>{if(key==='sync.json')return sync;if(key==='programme.json')return {runId:RUN,films:[]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await Authority.routeRead(target,key);return routed.handled?routed.value:null;},
   saveJSON:async(target,key,value)=>{const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
- for(const file of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/discovery-workflow.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace(/export \{[^}]+\};/g,''),context);
+ for(const file of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/continuation.js','src/discovery-workflow.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace(/export \{[^}]+\};/g,'').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+ // `nextCatchUpAt` lives in src/enrichment.js (line 820), which this harness does not load; the same one-line definition, needed by the checkpoint path of `advanceDiscovery`.
+ vm.runInContext('globalThis.nextCatchUpAt=()=>new Date(Math.floor(Date.now()/3600000+1)*3600000).toISOString();',context);
  return {context,searched,timeouts,queueRefreshes,logged};
 }
 const statusPayload=file=>sql(file,'SELECT payload_json FROM discovery_status')[0]?.payload_json??null;
@@ -146,4 +148,61 @@ const text=logged.join('\n');
 for(const forbidden of ['secret-marker','single worker invocation','SELECT','discovery_admission','too many'])assert.ok(!text.includes(forbidden),'the log carries no raw text: '+forbidden);
 failCatalog=false;
 console.log(JSON.stringify({phaseUsage:usage,opUsage:ops,meter}));
+
+// ---- The real double failure: advanceDiscovery -> runWorkflowChunk over the same metered paged path ----
+// The chunk dies in preflight (whole-catalog statement) after a replay that wrote slots; its checkpoint write then fails too. `advanceDiscovery` logs the ORIGINAL error with a snapshot of the meter taken at the
+// original catch; `runWorkflowChunk` logs the checkpoint failure separately with the live meter, which by then includes the settlement work. Neither line may stand in for the other.
+{
+ let armCheckpoint=false;
+ const world=await fixture({catalog,decisions,items:replayItems,onQuery:text=>{
+  if(CATALOG.test(text)){armCheckpoint=true;throw new Error(RAW);}
+  if(armCheckpoint&&/discovery_continuation/.test(text))throw new Error('network connection lost');
+ }});
+ sql(world.file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-08T16:18:54Z','x','2026-12-08T16:18:54Z')`);
+ sql(world.file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
+ const realPut=world.env.BUCKET.put.bind(world.env.BUCKET);
+ world.env.BUCKET.put=async(key,...rest)=>{if(armCheckpoint&&key==='epg/resolver-continuation.json')throw new Error('network connection lost');return realPut(key,...rest);};
+ const two=chunkContext({clock:{offset:0},respond(){return {results:[]};}});
+ const meter2={statements:0,batches:0,requests:0,uncounted:0};
+ const metered2=two.context.meteredEnv(world.env,meter2);
+ const outcome=await two.context.runWorkflowChunk(metered2,meter2);
+ assert.equal(outcome.threw,true,'the checkpoint failure ends the step: '+JSON.stringify(outcome));
+ const lines=two.logged.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(entry=>entry?.event==='discovery_workflow_step_failed'&&entry.step==='chunk');
+ assert.equal(lines.length,2,'the original and the checkpoint failure are two lines: '+JSON.stringify(lines));
+ const [original,settlement]=lines;
+ assert.equal(original.phase,'preflight');assert.equal(original.op,'catalog');assert.equal(original.opSize,null,'the whole-catalog read stays distinguishable: unscoped, no bounded size');
+ for(const key of ['statements','batches','requests','d1Queries'])assert.ok(Number.isInteger(original[key])&&original[key]>0,'the original failure keeps the invocation totals at that moment: '+key+' '+JSON.stringify(original));
+ assert.equal(original.d1Queries,original.requests+original.batches);
+ assert.ok(original.phaseUsage.replay_assignment.batches>0&&original.opUsage.catalog.requests>=1,JSON.stringify(original));
+ assert.equal(settlement.phase,'');assert.equal(settlement.op,'');assert.deepEqual(settlement.phaseUsage,{});
+ assert.equal(settlement.causeClass==='network_connection_lost'||settlement.class==='network_connection_lost',true,JSON.stringify(settlement));
+ // The settlement line carries the live meter: everything the original had plus the checkpoint, assessment and release work.
+ // (`runWorkflowChunk` logs at its catch and reads the continuation afterwards, so the final meter can only be equal or larger.)
+ assert.ok(settlement.statements<=meter2.statements&&settlement.requests<=meter2.requests&&settlement.batches<=meter2.batches);
+ assert.equal(settlement.d1Queries,settlement.requests+settlement.batches);
+ assert.ok(settlement.statements>original.statements&&settlement.requests>original.requests,'the settlement work is measured separately and is not folded into the original: '+JSON.stringify({original:[original.statements,original.requests],settlement:[settlement.statements,settlement.requests]}));
+ for(const forbidden of ['secret-marker','single worker invocation','SELECT','too many'])assert.ok(!two.logged.join('\n').includes(forbidden),'no raw text: '+forbidden);
+}
+
+// ---- An incomplete count must not look complete: statements that cannot be instrumented make requests unknown at every level ----
+{
+ const world=await fixture({catalog,decisions,items:replayItems,onQuery:text=>{if(CATALOG.test(text))throw new Error(RAW);}});
+ sql(world.file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-08T16:18:54Z','x','2026-12-08T16:18:54Z')`);
+ sql(world.file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
+ // Statements are frozen on the way out: their execution methods cannot be redefined, like a native object that refuses it. `bind` is not reachable either, so those statements stay unmetered.
+ const inner=world.env.DB;
+ world.env.DB={prepare:sql=>Object.freeze(inner.prepare(sql)),batch:statements=>inner.batch(statements),exec:(...args)=>inner.exec(...args)};
+ const three=chunkContext({clock:{offset:0},respond(){return {results:[]};}});
+ const lease3=await Authority.acquireLease(world.env,{programmeRunId:RUN});world.env.discoveryLease=lease3.lease;
+ const meter3={statements:0,batches:0,requests:0,uncounted:0};
+ const metered3=three.context.meteredEnv(world.env,meter3);
+ let error3=null;
+ try{await three.context.resolveDiscoveryChunk(metered3,{films:[]},24,lease3.lease);}catch(error){error3=error;}
+ assert.ok(error3&&meter3.uncounted>0,'frozen statements could not be instrumented: '+meter3.uncounted);
+ three.context.logWorkflowFailure('chunk',error3,meter3,undefined);
+ const partial=JSON.parse(three.logged.at(-1));
+ assert.equal(partial.requests,null);assert.equal(partial.d1Queries,null,'the invocation request count is unknown, not a partial number');
+ for(const [name,row] of Object.entries({...partial.phaseUsage,...partial.opUsage}))assert.equal(row.requests,null,'the per-phase/operation request count is unknown too: '+name);
+ assert.ok(Number.isInteger(partial.statements)&&partial.statements>0,'prepares and batches stay exact');
+}
 console.log('discovery metered preflight failure ok');

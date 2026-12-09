@@ -922,8 +922,9 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // AIR-881: what the Workflow's D1 meter counted inside each named phase and each preflight operation of this chunk: prepared statements, standalone executed requests and batch calls, as separate numbers (a batch is one
  // D1 query, however many statements it holds). Read from the metered env when there is one; a missing meter records nothing. `op` names one preflight operation (select, catalog, hydrate); `size` is its bounded input, when known.
  const phaseUsage={},opUsage={};
- const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?{prepares:meter.statements,requests:Number.isFinite(meter.requests)?meter.requests:0,batches:Number.isFinite(meter.batches)?meter.batches:0}:null;}catch{return null;}};
- const addUsage=(into,name,before,after)=>{const row=into[name]||(into[name]={prepares:0,requests:0,batches:0});row.prepares+=Math.max(0,after.prepares-before.prepares);row.requests+=Math.max(0,after.requests-before.requests);row.batches+=Math.max(0,after.batches-before.batches);};
+ const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?{prepares:meter.statements,requests:Number.isFinite(meter.requests)?meter.requests:0,batches:Number.isFinite(meter.batches)?meter.batches:0,uncounted:Number.isFinite(meter.uncounted)?meter.uncounted:0}:null;}catch{return null;}};
+ // A partial count must not look complete: once any statement could not be instrumented, a row's `requests` is null (unknown) and stays null.
+ const addUsage=(into,name,before,after)=>{const row=into[name]||(into[name]={prepares:0,requests:0,batches:0});row.prepares+=Math.max(0,after.prepares-before.prepares);row.batches+=Math.max(0,after.batches-before.batches);row.requests=row.requests===null||after.uncounted>0?null:row.requests+Math.max(0,after.requests-before.requests);};
  const inPhase=async (name,fn,op=null,size=null)=>{
   const before=meterNow();
   try{return await fn();}
@@ -1696,6 +1697,8 @@ function diagnosticTime(value){return typeof value==='string'&&value.length<=40&
 function diagnosticCount(value){return typeof value==='number'&&Number.isFinite(value)?value:null;}
 // Allowlisted Discovery codes first (typed `error.code` / `Error(code)` message). Never copy cause text.
 const TYPED_DISCOVERY_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
+// AIR-881: an immutable plain copy of the Workflow meter, or null without one. Logged with the ORIGINAL chunk error so a later checkpoint failure (measured separately, with the live meter) cannot replace its totals.
+function meterSnapshot(env){try{const meter=env&&env.discoveryStatementMeter;if(!meter||!Number.isFinite(meter.statements))return null;return Object.freeze({statements:meter.statements,batches:Number.isFinite(meter.batches)?meter.batches:0,requests:Number.isFinite(meter.requests)?meter.requests:0,uncounted:Number.isFinite(meter.uncounted)?meter.uncounted:0});}catch{return null;}}
 const DIAGNOSTIC_OPS=new Set(['select','catalog','hydrate']);   // AIR-881: the three operations the `preflight` phase runs
 const DIAGNOSTIC_FAILED_AT=new Set(['preflight','cheap_decision','cheap_admission','replay_assignment','availability_binding','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
 const DIAGNOSTIC_FAILURE_KIND=new Set(['unique_constraint','input_invariant','fence','other']);
@@ -2173,7 +2176,7 @@ async function advanceDiscovery(env,body={}){
  // for an end between the status write and the checkpoint write. A failure after the checkpoint is a trailing
  // failure: the step stays committed and the error is classified in `trailingError`. The lease is released after
  // the checkpoint; a failed release cannot undo it and only makes the next hop wait until the lease expires.
- let result,committed=null,chunkError=null;trace.leaseReleased=null;trace.trailingError=null;
+ let result,committed=null,chunkError=null,chunkMeter=null;trace.leaseReleased=null;trace.trailingError=null;
  const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
@@ -2181,7 +2184,7 @@ async function advanceDiscovery(env,body={}){
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{
-   chunkError=e;
+   chunkError=e;chunkMeter=meterSnapshot(env);   // the invocation totals AT the original failure, before assessment, checkpoint and release spend more
    const failure=discoveryFailureFields(e,e?.timings);
    const typed=TYPED_DISCOVERY_CODES.has(failure.error);
    // AIR-687: any `discovery_fence` thrown outside `guarded` (a status, checkpoint or assignment write, a read-side generation compare, a direct refusal) is re-evaluated: `assessFenceRefusal` decides only whether the series
@@ -2206,7 +2209,7 @@ async function advanceDiscovery(env,body={}){
   }
  }
  trace.chunk=chunkSummary(result);
- if(!committed){try{await checkpoint(result);}catch(e){await release();if(chunkError){try{if(typeof logWorkflowFailure==='function')logWorkflowFailure('chunk',chunkError,null,null);}catch{}}throw e;}}
+ if(!committed){try{await checkpoint(result);}catch(e){await release();if(chunkError){try{if(typeof logWorkflowFailure==='function')logWorkflowFailure('chunk',chunkError,chunkMeter,null);}catch{}}throw e;}}
  await release();
  const {record,outcome}=committed,kept=outcome.saved?record:outcome.record;
  trace.saved={...continuationSummary(kept),owned:outcome.saved,write:outcome.saved?'saved':outcome.reason};

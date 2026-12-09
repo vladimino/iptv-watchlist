@@ -552,6 +552,24 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
   assert.equal(meter.statements-before.statements,0,'executing a prepared statement is not another prepare');
   assert.equal(meter.uncounted||0,0);
  }
+ // Unpatchable native-like statements and a `bind` that returns the same object.
+ {
+  class Same extends NativeStatement{bind(){return this;}async all(){return {results:[]};}}
+  const m={statements:0,batches:0,requests:0,uncounted:0};
+  const db=call('meterD1')({prepare(){return new Same();},async batch(items){if(!items.every(item=>item instanceof NativeStatement))throw new Error('not native');return [];},async exec(){return {};}},m);
+  const one=db.prepare('x'),again=one.bind(1).bind(2).bind(3);
+  assert.equal(again,one,'bind returned the same native object');
+  await again.all();
+  assert.equal(m.requests,1,'one execution is one request: the repeated bind did not wrap the statement again');
+  await db.batch([one,again]);assert.equal(m.batches,1);assert.equal(m.statements,1);
+  const frozen=Object.freeze(new Same());
+  const locked=call('meterD1')({prepare(){return frozen;},async batch(items){return items.map(()=>({}));},async exec(){return {};}},m);
+  assert.equal(locked.prepare('y'),frozen,'a frozen statement is returned as it is');
+  assert.equal(m.uncounted,1,'the statement that cannot be instrumented is recorded, not silently dropped');
+  assert.equal(call('meterRequests')(m),null,'a partial request count is reported as unknown');
+  assert.equal(call('meterD1Queries')(m),null);
+  await locked.batch([frozen]);assert.equal(m.batches,2,'a native batch still works with an uninstrumentable statement');
+ }
  assert.equal(call('meterD1')(null,meter),null);
  const noDbEnv={BUCKET:bucket};assert.equal(call('meteredEnv')(noDbEnv,meter),noDbEnv);
  const metered=call('meteredEnv')({BUCKET:bucket,DB:fakeDb,OTHER:'kept'},meter);

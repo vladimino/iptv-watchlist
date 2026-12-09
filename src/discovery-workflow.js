@@ -453,6 +453,10 @@ async function cleanDiscoveryReportFaults(env,first,done){
 // reported as unknown.
 function countExecutions(statement,meter){
  if(!statement||typeof statement!=='object')return statement;
+ // A `bind` that returns the same object (or a statement seen before) is instrumented once, never wrapped again: no double counting.
+ const seen=meter.instrumented||(meter.instrumented=new WeakSet());
+ if(seen.has(statement))return statement;
+ seen.add(statement);
  let patched=true;
  try{
   for(const name of ['first','all','run','raw']){
@@ -485,12 +489,22 @@ function meteredEnv(env,meter){
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
 const WORKFLOW_FAILURE_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
 const WORKFLOW_FAILURE_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','TimeoutError','AbortError','BudgetExhaustedError','D1Error','DOMException']);
-const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
+const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
 function workflowFailureClass(error){
  let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
  if(WORKFLOW_FAILURE_CODES.has(text))return 'code';
  for(const [name,pattern] of WORKFLOW_FAILURE_CLASSES)if(pattern.test(text))return name;
  return text?'unclassified':'none';
+}
+// AIR-881: a DIAGNOSTIC class for documented D1 limit wording, kept apart from `workflowFailureClass`. Recovery eligibility (`workflowStepRecoverable`) reads ONLY `workflowFailureClass`, so naming a limit more precisely
+// here can never make an error recoverable (or hold it) that was not before. The log shows the diagnostic class; the retired recovery class is what the verdict uses.
+const WORKFLOW_DIAGNOSTIC_CLASSES=[['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i]];
+function workflowFailureDiagnosticClass(error){
+ const base=workflowFailureClass(error);
+ if(base==='code')return base;
+ let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
+ for(const [name,pattern] of WORKFLOW_DIAGNOSTIC_CLASSES)if(pattern.test(text))return name;
+ return base;
 }
 function workflowFailureName(error){let name='';try{name=typeof error==='object'&&error?String(error.name??''):'';}catch{}return WORKFLOW_FAILURE_NAMES.has(name)?name:(name?'other':'none');}
 function workflowFailureCode(error){let code='';try{code=error&&typeof error==='object'?String(error.code??''):'';}catch{}return WORKFLOW_FAILURE_CODES.has(code)?code:(code?'other':null);}
@@ -498,7 +512,7 @@ function workflowFailureCode(error){let code='';try{code=error&&typeof error==='
 // when the failure is positively recognised as transient infrastructure: the `discovery_unavailable` code, or a transient
 // class of the error or of its cause. Hard authority and fence codes, an unclassified or empty error and a non-error are
 // never recovered here; they end the instance as before and the hourly reconcile decides.
-const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','api_request_limit','bind_limit','sql_size_limit','result_size_limit','subrequest_limit','statement_limit','overloaded','d1_reset']);
+const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','subrequest_limit','statement_limit','overloaded','d1_reset']);
 const WORKFLOW_HARD_CODES=new Set(['discovery_fence','discovery_incomplete','discovery_not_authoritative','discovery_conflict','discovery_lease','discovery_bounded']);
 function workflowStepRecoverable(error,hint){
  const probe=value=>{
@@ -521,7 +535,7 @@ function logWorkflowFailure(step,error,meter,total){
  // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
  // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
  // of its own, so the cause's phase is read when the top error has none.
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureDiagnosticClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
 }
 // AIR-881: executed standalone requests and D1 queries (requests + batch calls) of the step, null while any statement could not be instrumented.
 function meterRequests(meter){return meter&&!meter.uncounted&&Number.isInteger(meter.requests||0)?(meter.requests||0):null;}
@@ -536,7 +550,7 @@ function workflowFailureUsage(error,field,vocabulary){
   if(source&&typeof source==='object'&&typeof vocabulary!=='undefined')for(const name of Object.keys(source)){
    if(!vocabulary.has(name))continue;
    const row=source[name],clean={};
-   for(const key of ['prepares','requests','batches'])if(Number.isInteger(row?.[key])&&row[key]>=0)clean[key]=row[key];
+   for(const key of ['prepares','requests','batches']){if(Number.isInteger(row?.[key])&&row[key]>=0)clean[key]=row[key];else if(key==='requests'&&row?.[key]===null)clean[key]=null;}   // null: not every statement could be instrumented, so the count is unknown, never a partial number
    out[name]=clean;
   }
  }catch{}

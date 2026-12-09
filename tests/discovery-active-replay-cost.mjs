@@ -1,4 +1,4 @@
-// AIR-881 (review of PR 1387, P1.3): replay, binder and selection cost on the DEPLOYED shape: the full migration chain plus the staged availability-source-refs migration, `AVAILABILITY_SOURCE_REFS=on`
+// AIR-881 (review of PR 1387, P1.3): replay, binder and selection cost on the DEPLOYED shape: the full current numbered migration chain (0001 through the latest, 0069 included), `AVAILABILITY_SOURCE_REFS=on`
 // and the binding module, with high-fanout observations and slots that are already committed. Counts come from the D1 stand-in's own executed-call counters: standalone requests, batch calls and the statements
 // inside batches, kept apart (a batch is ONE D1 query however many statements it holds). The scaffold is that of tests/availability-binding-discovery.mjs. Nothing here calls Cloudflare, TMDB or production D1.
 // Asserted: invariants and progress, never throughput or a wall clock. The 251/6/224 figures of tests/discovery-replay-statement-cost.mjs are a legacy (migrations 0001-0011, no source refs, replay alone) baseline.
@@ -11,20 +11,23 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import * as Binding from '../src/availability-binding.js';
+const filmCount = file => Number(rows(file, 'SELECT COUNT(*) AS n FROM film')[0].n);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-availability-binding-discovery-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
-const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 68).sort();
+// The FULL numbered chain of migrations/ in order (0001 through the latest, which includes the availability-source-refs migration 0069 after its v68 guard): the current schema, not a prefix.
+const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
 // The numbered availability migration is applied explicitly on the <=68 prefix (its guard requires v68).
-const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
 const sqlite = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (r.status !== 0) throw new Error(r.stderr); };
 const rows = (file, text) => { const r = sqliteSync(['-json', '-bail', file], {input: text + ';', encoding: 'utf8', maxBuffer: 1 << 28}); if (r.status !== 0) throw new Error(r.stderr); const o = r.stdout.trim(); return o ? JSON.parse(o) : []; };
 const plan = (file, query) => { const r = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + query + ';', encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout).replace(/\s+/g, ' '); };
 const OPEN_FILM_PERSON = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1";
 const base = path.join(root, 'base.sqlite');
-sqlite(base, chain.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+// 0069's guard needs the Film/Person authority opened first (as in tests/availability-binding-discovery.mjs): 0001-0068, the opening statements, then 0069 and every later migration.
+const applyAll = names => sqlite(base, names.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+applyAll(chain.filter(name => Number(name.slice(0, 4)) <= 68));
 sqlite(base, OPEN_FILM_PERSON);
-sqlite(base, NUMBERED);
+applyAll(chain.filter(name => Number(name.slice(0, 4)) > 68));
 const AT = '2026-12-06T10:00:00.000Z';
 const q = value => value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'";
 function film(file, id, {tmdb = null, lid = null} = {}) {
@@ -130,5 +133,72 @@ const selected = await Authority.selectActionableObservations(countedEnv, {now: 
 const selection = since(selectStart);
 assert.ok(selected.queries <= Authority.SELECT_QUERIES + 2 && selection.requests <= 40 && selection.batches === 0, 'selection is bounded and read-only: ' + JSON.stringify({queries: selected.queries, selection}));
 
-console.log(JSON.stringify({scenario: {observations: OBSERVATIONS, slots: slotsTotal.n, fanout: '6 and 2'}, replay: {pages: replay.pages, ...replay.usage}, replayOverCommitted: again.usage, binder, selection, maxBatch: Math.max(...batchSizes), cap: Authority.STATEMENT_CAP}));
+// 5. The binder on a representative unbound cohort (review P1.3, round 2). Members of the published programme whose canonical Film does not exist yet are replayed as rows WITHOUT a canonical Film (E1a rows with typed
+// references); the Film appears later and the late attachment (ADR 0248) has real work: A = resolvable later (40), B = already bound at replay (20), C = never resolvable (20). The empty-scan case above stays as the baseline.
+const COHORT = {A: 40, B: 20, C: 20};
+const members = [], binderItems = [];
+const memberOf = (cohort, n) => ({id: cohort + n, tmdb: String((cohort === 'A' ? 4000 : cohort === 'B' ? 5000 : 6000) + n)});
+for (const cohort of Object.keys(COHORT)) for (let n = 1; n <= COHORT[cohort]; n++) {
+  const m = memberOf(cohort, n);
+  members.push([m.id, m.tmdb]);
+  binderItems.push(obs('b' + cohort + String(n).padStart(2, '0'), {shows: slotShows([cohort + n + 'x', 1, 90], [cohort + n + 'y', 3, 90])}));
+}
+const bw = await discoveryWorld(binderItems, {members, seed: file => { for (const cohort of Object.keys(COHORT)) for (let n = 1; n <= COHORT[cohort]; n++) { const m = memberOf(cohort, n); film(file, 'film:' + m.id, {tmdb: m.tmdb, lid: m.id}); } }});
+let at = 0;
+for (const cohort of Object.keys(COHORT)) for (let n = 1; n <= COHORT[cohort]; n++, at++) {
+  const m = memberOf(cohort, n);
+  assert.ok((await Authority.writeDecisionDelta(bw.env, {[binderItems[at].key]: {previous: null, next: decision(binderItems[at], {filmId: m.id, tmdbId: m.tmdb, canonicalIdentity: 'tmdb:' + m.tmdb})}})).written.length === 1);
+}
+const bctx = {...bw.context, availabilityBinding: Binding};
+const rep = await Authority.replayUnassignedSlots(bw.env, {programmeRunId: RUN}, bctx);
+const byCohort = () => Object.fromEntries(['A', 'B', 'C'].map(c => [c, rows(bw.file, `SELECT COUNT(*) AS n, SUM(canonical_film_id IS NULL) AS unbound FROM published_epg_show WHERE film_id LIKE '${c}%'`)[0]]));
+const afterReplay = byCohort();
+assert.deepEqual([afterReplay.A.n, afterReplay.A.unbound, afterReplay.B.n, afterReplay.B.unbound, afterReplay.C.n, afterReplay.C.unbound], [80, 0, 40, 0, 40, 0], 'replay on the deployed shape binds every row whose Film resolves: ' + JSON.stringify({afterReplay, rep: rep.outcomes}));
+// The state the late attachment exists for: rows that carry typed references but NO canonical Film (written while the identity claim was unsettled). Cohort A is set to that state and its identity settles (the Films exist);
+// cohort C is set to the same state and its Films lose their external ids, so nothing resolves; cohort B stays bound. This is a direct fixture of the stored state, not a replay outcome.
+sqlite(bw.file, "UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id LIKE 'A%' OR film_id LIKE 'C%'");
+sqlite(bw.file, "DELETE FROM film_external_id WHERE film_id LIKE 'film:C%'");
+assert.deepEqual([byCohort().A.unbound, byCohort().C.unbound, byCohort().B.unbound], [80, 40, 0], 'the unbound cohorts are in place');
+const boundBefore = rows(bw.file, "SELECT film_id, canonical_film_id FROM published_epg_show WHERE film_id LIKE 'B%' ORDER BY film_id, start_ms");
+const filmsBefore = filmCount(bw.file);
+const bdb = d1Standin(bw.file, {onBatch(statements) { batchSizes.push(statements.length); }});
+const benv = {...bw.env, DB: bdb};
+const bsnap = () => ({requests: bdb.calls.queries, batches: bdb.calls.batches, batched: bdb.calls.statements});
+const bsince = start => { const n = bsnap(); return {requests: n.requests - start.requests, batches: n.batches - start.batches, batchedStatements: n.batched - start.batched}; };
+// Partial pass: stop after the first page (a restart point), then resume from the stored cursor.
+let pagesStarted = 0;
+const first = bsnap();
+const partial = await Authority.bindUnattachedRows(benv, {programmeRunId: RUN, beforePage: () => { pagesStarted++; }, shouldStop: () => pagesStarted >= 2}, bctx);   // page 1 commits; page 2 is entered but its write is refused by the budget
+const partialUse = bsince(first);
+assert.equal(partial.complete, false, 'the partial pass stopped at its page budget');
+assert.ok(partial.written > 0 && partial.attached > 0 && partialUse.batches > 0, 'positive commits on the first page: ' + JSON.stringify({partial, partialUse}));
+assert.ok(typeof partial.after === 'string' && partial.after !== '', 'a restart cursor is kept: ' + partial.after);
+const midway = byCohort();
+assert.ok(midway.A.unbound > 0 && midway.A.unbound < 80, 'cohort A is partly attached after the partial pass: ' + JSON.stringify(midway.A));
+// Resume from the cursor until the lap ends.
+const resumeStart = bsnap();
+let resumed = {written: 0, attached: 0, unattached: 0, pages: 0}, resumeAfter = partial.after, lapEnded = false;
+while (!lapEnded) {
+  const out = await Authority.bindUnattachedRows(benv, {programmeRunId: RUN, after: resumeAfter}, bctx);
+  resumed.written += out.written;resumed.attached += out.attached;resumed.unattached += out.unattached;resumed.pages += out.pages;
+  resumeAfter = out.after;lapEnded = out.complete;
+  assert.ok(resumed.pages < 100, 'the lap terminates');
+}
+const resumeUse = bsince(resumeStart);
+const doneState = byCohort();
+assert.equal(doneState.A.unbound, 0, 'every resolvable row is attached: ' + JSON.stringify(doneState));
+assert.equal(doneState.C.unbound, 40, 'unresolvable rows stay unbound, nothing is invented');
+assert.equal(partial.written + resumed.written, 80, 'each unbound resolvable row is written exactly once across the restart');
+assert.deepEqual(rows(bw.file, "SELECT film_id, canonical_film_id FROM published_epg_show WHERE film_id LIKE 'B%' ORDER BY film_id, start_ms"), boundBefore, 'rows that were already bound are untouched');
+assert.equal(filmCount(bw.file), filmsBefore, 'no Film is created');
+// A second full lap does no duplicate work: nothing is written and no batch is sent.
+const dupStart = bsnap();
+let dupWritten = 0, dupAfter = '', dupDone = false;
+while (!dupDone) { const out = await Authority.bindUnattachedRows(benv, {programmeRunId: RUN, after: dupAfter}, bctx); dupWritten += out.written;dupAfter = out.after;dupDone = out.complete; }
+const dupUse = bsince(dupStart);
+assert.equal(dupWritten, 0, 'no duplicate attachment on a second lap');
+assert.equal(dupUse.batches, 0, 'a second lap sends no batch: ' + JSON.stringify(dupUse));
+const binderCohort = {partialPass: {...partialUse, written: partial.written}, resume: {...resumeUse, written: resumed.written, pages: resumed.pages}, secondLap: dupUse};
+
+console.log(JSON.stringify({binderCohort,scenario: {observations: OBSERVATIONS, slots: slotsTotal.n, fanout: '6 and 2'}, replay: {pages: replay.pages, ...replay.usage}, replayOverCommitted: again.usage, binder, selection, maxBatch: Math.max(...batchSizes), cap: Authority.STATEMENT_CAP}));
 console.log('discovery-active-replay-cost ok');
