@@ -13,6 +13,7 @@ import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {observe,readFilms} from '../src/personal-facts.js';
 import {world,claimSql,sql,before,rows as dbRows,root as supportRoot} from './personal-facts-support.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {LISTING_SQL} from './personal-g1-numbered.mjs';
 import * as ListingEvidence from '../src/watchlist-listing-evidence.js';
 
 const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
@@ -403,7 +404,7 @@ async function richDocuments(){
  const plan=await planPersonalBaseline(await bundle(docs));
  const file=path.join(supportRoot,'i7parity.sqlite');
  fs.copyFileSync(before,file);
- sql(file,fs.readFileSync('migrations/staged/watchlist-listing-evidence.sql','utf8'));
+ sql(file,LISTING_SQL);
  const esc=v=>`'${String(v).replaceAll("'","''")}'`;
  const publishRaw=(sid,lids,version,observedAt,prevVersion,prevLids,changes,ledgerRows,movePointer)=>{
   const stmts=[
@@ -459,7 +460,7 @@ async function richDocuments(){
  assert.deepEqual(plan.watchlist.seed.find(s=>s.key==='letterboxd:mal1'),{key:'letterboxd:mal1',witnessKind:'retained_member',witnessedAt:T(12,1),sourceRef:'s12'});
  const file=path.join(supportRoot,'i7parity2.sqlite');
  fs.copyFileSync(before,file);
- sql(file,fs.readFileSync('migrations/staged/watchlist-listing-evidence.sql','utf8'));
+ sql(file,LISTING_SQL);
  const esc=v=>`'${String(v).replaceAll("'","''")}'`;
  const publishSnap=(sid,version,observedAt,memberLids,changeLids,successAt)=>{
   const cur=dbRows(file,'SELECT version,revision FROM watchlist_current WHERE id=1')[0];

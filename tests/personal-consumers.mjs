@@ -19,11 +19,12 @@ import {d1Standin} from './d1-standin.mjs';
 import {writeObservation,recordSourceObservation,settleSourceObservation,readFilm} from '../src/personal-facts.js';
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms,consumerBucket,consumerConsumed,findsPersonalExclusions,readFindsPersonalExclusions,personalFieldsOf,applyFilmPagePersonal,personalViewEntry,attachPersonalToEntries,footerPersonalCounts,readFooterPersonalCounts,diagnosticsRatingDisposition,stageAuthority} from '../src/personal-consumers.js';
 
+import {LISTING_SQL} from './personal-g1-numbered.mjs';
 const tick=clock();
 const R=(value,at,source,extra)=>obs('lb-x','rating',value,at,source,extra);
 const W=(value,at,source,extra)=>obs('lb-x','watched',value,at,source,extra);
 const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,observation,sourceKey:'letterboxd:x',now:tick});
-const LISTING_STAGED=fs.readFileSync('migrations/staged/watchlist-listing-evidence.sql','utf8');
+const LISTING_STAGED=LISTING_SQL;
 // Seal the listing evidence in this world at generation 1 (the Stage A flip generation the support world opens), with the
 // given evidence rows present. `capturedThrough` defaults to the pointer version (sealed and current); a lagged pointer or
 // a generation-2 seal are built by the caller variants below. The pointer only moves through its own fenced transitions
