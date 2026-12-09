@@ -1662,6 +1662,9 @@ export const FILES={
  "film-person.mjs": {
   "suite": "core"
  },
+ "film-prediction-read-facade.mjs": {
+  "suite": "core"
+ },
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
