@@ -672,6 +672,32 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.equal(moving.status,'settled');assert.equal(moving.receipt.requestId,'named-001','the receipt of the NEW authority, not the stale selection');assert.ok(calls.length>=4,'authority re-read after the first verdict and again after the replan');
 }
 
+// ---- 10b. Registered call sites (ADR 0252 decision 3, review P1.4) ---------------------------------------------------------------
+// Every real caller of the protocol is named here with how it supplies the authority witness. A new call site, a removed one, or a witness that silently became a null witness fails this test and must be registered
+// (with its caller-level movement test) instead of being added unnoticed.
+{
+ const strip=file=>fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'');
+ const count=(file,re)=>(strip(file).match(re)||[]).length;
+ const sites={
+  'src/catalog-enrichment-units.js':{run:1,reconcile:0,nullWitness:0},
+  'src/film-admission-unified.js':{run:1,reconcile:0,nullWitness:0,underKey:4},
+  'src/letterboxd-admission-d1.js':{run:2,reconcile:1,nullWitness:1},
+  'src/letterboxd-lid-attach.js':{run:1,reconcile:0,nullWitness:1},
+  'src/letterboxd-rated-candidates.js':{run:1,reconcile:0,nullWitness:1},
+ };
+ for(const [file,want] of Object.entries(sites)){
+  assert.equal(count(file,/\brunOperationKey\(/g),want.run,file+': runOperationKey call sites');
+  assert.equal(count(file,/\breconcileOperationKey\(/g),want.reconcile,file+': reconcileOperationKey call sites');
+  assert.equal(count(file,/witness\s*[:=]\s*(?:async\s*)?\(\)\s*=>\s*null/g),want.nullWitness,file+': registered null witnesses (an unvalidated history, caller-level reason required)');
+  if(want.underKey!==undefined)assert.equal(count(file,/\bunderKey\(env,/g),want.underKey,file+': underKey definition and its three callers');
+ }
+ // no unregistered file calls the protocol
+ const callers=[];
+ const walkSrc=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name).replace(/\\/g,'/');if(entry.isDirectory())walkSrc(full);else if(/\.js$/.test(entry.name)&&full!=='src/receipt-operation-key.js'&&/\b(?:runOperationKey|reconcileOperationKey)\(/.test(strip(full)))callers.push(full);}};
+ walkSrc('src');
+ assert.deepEqual(callers.sort(),Object.keys(sites).sort(),'every call site of the protocol is registered');
+}
+
 // ---- 11. Dormant: nothing calls the protocol, nothing bundles it, no network, timer or R2 -------------------------------------
 {
  const importers=[];
