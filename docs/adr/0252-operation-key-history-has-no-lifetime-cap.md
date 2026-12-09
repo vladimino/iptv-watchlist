@@ -4,7 +4,7 @@
 **Original decision date:** not decided  
 **Recorded at:** 2026-12-09  
 **Approval source:** not documented (Proposed; direction only). Product Owner direction on the AIR-826 card: [lifetime caps removed, autopilot](https://trello.com/c/wQLbejbF#comment-6b19799ab454379931120aed); Controller disposition of the [refined proposal](https://trello.com/c/wQLbejbF#comment-6b199063785f57808197735d). Neither is the ADR-specific acceptance that the [merge gate](../process/agent-workflow.md#adr-merge-gate) requires.  
-**Related work:** [AIR-826](https://trello.com/c/wQLbejbF); [PR #1399](https://github.com/vladimino/iptv-watchlist/pull/1399) (false progress), [PR #1406](https://github.com/vladimino/iptv-watchlist/pull/1406) (stage diagnostics)  
+**Related work:** [AIR-826](https://trello.com/c/wQLbejbF); [PR #1399](https://github.com/vladimino/iptv-watchlist/pull/1399) (false progress), [PR #1406](https://github.com/vladimino/iptv-watchlist/pull/1406) (stage diagnostics); review of this record: [PR #1417](https://github.com/vladimino/iptv-watchlist/pull/1417)  
 **Supersedes:** None. Amends, once Accepted, the clauses listed in "Amendments to Accepted records".  
 **Superseded by:** None
 
@@ -17,7 +17,7 @@
 - Live D1: `rated_admission_retention` 9 keys, longest 100 (one key at the cap), at most 1 applied receipt per key; `catalog_enrichment` 1652 keys, longest 2, at most 2 applied per key. Receipts with a key: 294 abandoned, 1661 applied, 1 unknown. The stuck Watchlist pair is the one key at the cap.
 - The guard that fences a reservation or a terminal outcome (`operationHistoryCondition`) already asserts `COUNT(*)`, `COUNT(applied)` and "no unresolved receipt" in SQL, not the loaded list. The cap is therefore not needed by the fence; it bounds only the **read**.
 
-**Owner direction.** Lifetime caps are removed: the autopilot must not end an item from exhaustion, age, attempt count, a temporary error or an unknown outcome. The initial cause of the morning `film_person_unavailable` is a separate RCA (INCONCLUSIVE) and is not resolved by this record.
+**Owner direction.** Lifetime caps are removed: the autopilot must not end an item from exhaustion, age, attempt count, a temporary error or an unknown outcome; work that is already stuck recovers through the ordinary scheduled behaviour. The initial cause of the morning `film_person_unavailable` is a separate RCA (INCONCLUSIVE) and is not resolved by this record.
 
 **Constraints that shape the design.**
 
@@ -28,73 +28,89 @@
 
 ## Decision
 
+One deployable change set inside AIR-826 (the receipt protocol, the callers and the recovery rule below are one fix; see decision 9).
+
 ### 1. No capacity contract on a key
 
 The refusal at count >= 100, `operation_key_history_exhausted`, `operation_key_history_oversized` and `ctx.exhausted` are removed. No other number replaces them (no larger cap, no per-state cap, no artificial key, no new store). Receipt growth is bounded by decision 5, not by a stop.
 
-### 2. One snapshot: complete fingerprint and the non-abandoned rows
+### 2. One snapshot with a bounded result
 
-`readOperationHistory` reads, in **one statement** (so the counts and the rows describe one snapshot), the per-state counts of the key and the rows whose state is not `abandoned`:
+`readOperationHistory` reads, in **one statement** (so counts and rows describe one snapshot), the per-state counts of the key and a **bounded** set of rows:
 
-- `fingerprint = {count, applied, abandoned}` comes from the counts and covers **all** receipts. `count` is monotone because receipts are append-only; the reservation ordinal and the request id (`keyedRequestIdOf`) keep deriving from it unchanged.
-- `receipts` becomes "the non-abandoned receipts" (at most one unresolved, by the partial unique index `canonical_write_receipt_operation_unresolved`, plus the applied ones). `fingerprintOf` over a filtered list is a defect; a static test forbids it, and `planHistory` takes its fingerprint and its abandoned count from the snapshot, not from the list.
-- `operationHistoryCondition` and its verbatim copy in `src/personal-control.js` are unchanged; the guard consumers keep working on the same fingerprint.
-- Shape compatibility: the result keeps `{origin, operationKey, receipts, fingerprint}`. Every reader of `receipts` or `fingerprintOf(...)` changes in the same delivery (inventory in decision 8).
+- `fingerprint = {count, applied, abandoned}` comes from the counts and covers **all** receipts, abandoned included. `count` is monotone (append-only), so the reservation ordinal and the request id (`keyedRequestIdOf`) derive from it unchanged.
+- The rows are only: the unresolved receipt (at most one, by the partial unique index `canonical_write_receipt_operation_unresolved`) and the **applied witness** of decision 3 (at most one per witness query). The result never contains "all non-abandoned" or "all applied" rows: its size, the Worker memory and the D1 response are bounded. Abandoned rows are counted, never read.
+- Counting stays linear index work (a covering-index range scan of `canonical_write_receipt_operation_history`), as the three `COUNT` subqueries of the guard already are. What must be bounded is the **transferred and materialized result and the number of D1 calls**, not the index entries scanned. The implementation records actual rows read and latency at 100, 1,000 and 10,000 receipts.
+- `fingerprintOf` over a filtered list is a defect; a static test forbids it. `planHistory` takes its fingerprint and abandoned count from the snapshot.
+- `operationHistoryCondition` and its verbatim copy in `src/personal-control.js` are unchanged: the fence stays the full-count assertion plus "no unresolved".
 
-### 3. Applied history: a bounded work path, by validator class
+### 3. Applied validation: authority first, then one bounded witness query
 
-Walking every applied receipt is the remaining unbounded work, so the protocol stops doing it. Each caller of `runOperationKey` / `reconcileOperationKey` declares the **class** of its validator, from a closed set, and the protocol validates one representative per class instead of every receipt:
+The previous protocol validates every applied receipt newest-first. It is replaced, **without a validator framework or any new persistence**, by the order the verdicts already follow: read the **current authority** once through the caller's own indexed read; if it does not say "settled", every applied receipt is historical and **no applied row is read**; if it does, fetch the newest applied receipt that can witness it with one bounded query (`LIMIT 1`, `ORDER BY settled_at DESC, request_id`, the order of `planHistory`), by the filter the caller's current check implies. The witness identity is the one the old newest-first walk would have settled on, because each verdict below depends only on that filter. Error and unknown semantics are unchanged (a throwing check propagates; unresolved receipts are reconciled first).
 
-| Class | Meaning | Representatives | Callers (at `ae1966ac`) |
-| --- | --- | --- | --- |
-| `key` | the verdict does not depend on which receipt is asked | the newest applied receipt | rated candidates, lid attach and the older-attempt check of `letterboxd-admission-d1.js` (always `historical`), identity evidence (`settled` iff the evidence row exists) |
-| `digest` | only a receipt with the caller's content digest can settle; every other digest is historical by definition | the newest applied receipt with that digest | Catalog Enrichment units |
-| `target` | the verdict depends only on the receipt's current target after redirects (a validator may also require the caller's digest: then only receipts with that digest are candidates) | the newest applied receipt per distinct **current** target | Unified Film Admission (`settledValidator`), both validators of `letterboxd-admission-d1.js` (the lid-only one adds a digest condition) |
+Access path per caller (traced at `ae1966ac`; the implementation re-verifies each and proves it with a differential test against the previous full walk):
 
-- Work is O(1) D1 calls per class plus O(distinct current targets) for `target`. A new distinct target needs a real identity correction or merge, not a retry, so retries do not grow it.
-- A caller without a declared class is refused at registration. There is no default full walk, so no "first page forever" restart and no work budget that could starve progress. A test enumerates every caller of the two entry points.
-- "Clear" is never concluded from a partial list: a class covers every applied receipt by construction. **Equivalence is a proof obligation of the implementation PR**: for each caller, a differential test compares the class result with the previous full walk over generated histories (all historical; settled at the tail; state moving; a large applied set; an unresolved receipt; identity corrections and redirects).
-- Query cost: the count part is a covering-index range scan of `canonical_write_receipt_operation_history`; the row part uses the same index and fetches only non-abandoned rows. Index entries scanned grow **linearly** with the key's history, as the three `COUNT` subqueries of the guard already do. This is not O(1). The implementation PR must record actual rows read and latency at 100, 1,000 and 10,000 receipts before acceptance.
+| Caller | Current authority (once) | Applied rows read |
+| --- | --- | --- |
+| Rated candidates (`tmdbHistoryGuardNow`), lid attach, the older-attempt check of `letterboxd-admission-d1.js` | none: the validator is always `historical` | none (counts and the unresolved row only) |
+| Identity evidence | `readEvidence(evidenceKey)` | present: the newest applied receipt (`LIMIT 1`); absent: none |
+| Unified Film Admission (`settledValidator`) and the two validators of `letterboxd-admission-d1.js` | the caller's plan (`planUnifiedAdmission`, `planAdmissionD1`, `planLidOnlyD1`): `present` with Film `F` | the newest applied receipt whose target is `F` or a Film that redirects to `F` within `REDIRECT_HOPS` (an indexed read of `film_redirect`; whether it needs an index on `to_film_id` is an implementation finding, not a new table); the lid-only validator also requires the caller's digest |
+| Catalog Enrichment, credits and person units | the unit's own plan, which ignores the receipt id: `noop` | the newest applied receipt with the caller's digest (`LIMIT 1`) |
+| Catalog Enrichment, film facts | `pieces.plan(receipt.requestId)` depends on the receipt id **only** through the stored localization-source rows, whose `request_id` marks a replay as a no-op | the receipts named by the stored source rows of this Film (primary-key lookups, at most one per source row), plus the newest same-digest receipt when the Film has no such row; each is checked with the existing `plan(requestId)`. Digest equality alone is **not** claimed to be equivalent |
+
+- Calls and rows are bounded by constants (and, for film facts, by the number of source rows of one Film); none grows with retries.
+- **Redirects.** The old `currentTargetOf` resolved the target of every applied receipt and could refuse an invalid redirect path even when the validator ignored the target. The new path resolves only the redirect relation of the **current** `F`; an irrelevant historical receipt with a broken redirect can no longer fail the key. This is safe because such a receipt could not have settled anything, and failing a key for it is the kind of stuck state this record removes. A broken path that involves `F` itself still refuses, with the typed non-terminal error of today.
+- A caller must state its access path in its own code; the registration test enumerates every caller of `runOperationKey` and `reconcileOperationKey`. There is no default full walk.
+- If a caller genuinely needs incremental work, it must prove durable progress and invalidation under changed authority; no unbounded scan may restart from the first row each time. None of the callers above needs it.
 
 ### 4. Reservation and fencing are unchanged
 
-A reservation or a terminal outcome keeps asserting the observed fingerprint and "no unresolved" in its own batch; the loser writes nothing and replans. Terminal receipt state (`applied`, `abandoned`) remains a **fence**, never a statement about whether the item's work may continue.
+A reservation or a terminal outcome keeps asserting the observed fingerprint and "no unresolved" in its own batch; the loser writes nothing and replans. Terminal **receipt** state (`applied`, `abandoned`) remains a fence, never a statement about whether the item's work may continue.
 
-### 5. A bounded logical retry contract (replaces any per-key or per-slot receipt cap)
+### 5. Logical attempts and a bounded retry contract
 
-- **A logical admission run** is the ordered hold on the key learned first, then the atomic paired reservation of both keys (ADR 0241 decision 7). A run may reserve the first key twice and the second key once. Internal replans are bounded by the existing `OPERATION_KEY_ROUNDS`.
-- **One run per item per slot**, inside the slot and invocation budgets. A run that ends without durable progress closes the slot (`no_progress`, PR #1399). The acquired proof is kept and reused; nothing is refetched.
-- **Across slots, retry is by time:** the backoff tiers of ADR 0207 decision 4b, **the last tier repeating**. There is no attempt count that ends an item.
-- Consequence: receipts per item grow by a constant per slot in which the item is due, so growth is linear in elapsed time at the backoff cadence. That growth is accepted (decision 1) and is the reason reads must not depend on the total.
+- **Reservations are ordered, not atomic.** An attempt reserves keys in ascending order, never holding a higher key while waiting on a lower one (ADR 0241 decision 7). What is atomic is the Film, claims and evidence commit together with the applied receipt tail. A healthy LID-first admission can reserve the first key twice (the hold, then the pair) and bounded replans (`OPERATION_KEY_ROUNDS`) can add more; this record promises **no exact receipt count** per admission.
+- **A logical attempt** is one admission run of one item. It is identified by the existing durable state, not by a new counter: the item's own schedule (`nextAttemptAt` / `retryAt`) and ownership (the Sync epoch and the ledger/Diary entry), and one real check is charged at most once through the existing `check_id` (ADR 0207 decision 4b), so a continuation or restart neither refetches nor charges twice.
+- **Positive future retry.** A non-terminal outcome either records a retry time strictly after the settlement clock (the rule of PR #1399) or leaves the item due at the next slot **without being re-selected in the same slot** unless a durable movement happened. There is no rigid per-slot reservation cap.
+- **`no_progress` is aggregate.** It closes a slot only when the bounded pass over the due, eligible items moved nothing. A failing item never closes the slot while other eligible work remains: selection continues past it within the existing step and invocation budgets.
+- Across slots retry is by time: the backoff tiers of ADR 0207 decision 4b, the last tier repeating. Receipt growth per item is therefore linear in elapsed time at the backoff cadence; it is accepted (decision 1) and is why reads must not depend on the total.
 
-### 6. Callers: no terminal work from exhaustion, age or attempts (slice B)
+### 6. No terminal work from exhaustion, age or attempts, for every caller
 
-For the shared Diary, Watchlist, rated-archive and lid-attach callers (every caller of `runOperationKey` is reviewed, not only the Watchlist):
+For every caller of `runOperationKey` and the shared Diary, Watchlist, rated-archive and lid-attach paths, **in the same change set as A**:
 
-- `history_exhausted` is never produced after slice A; the code stays in the closed vocabularies until a retirement step.
-- The attempt cap of 6 (ADR 0207 decision 4b, `needs_owner_review`), any age bound, and `terminal: true` on exhaustion no longer end an item. `needs_owner_review` remains a **visibility label** on an item whose last tier keeps repeating, not a terminal state.
-- Unknown outcomes and temporary errors stay non-terminal and visible. Business-semantic terminal reasons that rest on evidence (a proven conflict, a refuted ledger entry) are unchanged and are not "exhaustion".
-- Entries already exhausted under the old rules are not blindly reset; the existing owner `requeue` stays. Recovery of the currently stuck pair is a separate owner-approved operation.
+- `history_exhausted` is no longer produced; its code stays in the closed vocabularies until a retirement step.
+- The attempt cap of 6 and any age bound end nothing. `needs_owner_review` remains a **visibility label** on an item whose last tier keeps repeating.
+- The places that exclude or terminalize at the cap are changed with it (verified at `ae1966ac`): the shared Diary selection (`claimDue`, the due list, the main check and the seeds in `letterboxd-diary-identity.js`; the due predicate and the `at_cap` answers in `personal-control.js`), the Watchlist settlement that writes `terminal` at `attempts >= MAX_ATTEMPTS` (`letterboxd-sync-admission.js`) and its due selection, the rated source cap (`SOURCE_ATTEMPT_CAP` in `letterboxd-rated-candidates.js`), and the reports that count the cap (`monitor.js`, `domain/letterboxd-check-report.js`).
+- Unknown outcomes and temporary errors stay non-terminal and visible. A **business terminal** needs positive evidence (a proven conflict, a refuted ledger entry, an owner dismissal). A conflict that is temporary or repairable (for example a claim that is only untrusted or conflicting for now) is not terminal merely because its reason code says conflict; the implementation classifies each current reason from the actual list, and an unclassified new reason retries at the last tier rather than dismissing.
 
 ### 7. Rollover of ADR 0219 and the Unified Admission outcome
 
-- After slice A the generation rollover of decisions 7/11 of ADR 0219 is unreachable for **new** exhaustion. The stored generation, the `<key>:g<k>` key identity, the mapping and its guards, and every old receipt stay as they are; no generation is reset or reused and no data is cleaned. `rollGeneration` takes `history.fingerprint` from the snapshot in the same change.
-- Retiring the rollover code is a **separate** card, started only after the actual generations, in-flight jobs, dependent code and rollback are verified, and coordinated with Enrichment. Slices A and B do not wait for it.
+- After this change the generation rollover of decisions 7/11 of ADR 0219 is unreachable for **new** exhaustion. The stored generation, the `<key>:g<k>` key identity, the mapping and its guards, and every old receipt stay; no generation is reset or reused and no data is cleaned. `rollGeneration` takes `history.fingerprint` from the snapshot in the same change.
+- Retiring the rollover code is a **separate** card, started only after the actual generations, in-flight jobs, dependent code and rollback are verified, and coordinated with Enrichment. It does not gate this fix.
 
-### 8. Consumers inventoried (all change coherently, or A does not merge)
+### 8. Consumers (all change together, or the change does not merge)
 
-`catalog-enrichment-units.js` (`rollGeneration`, validator class `digest`); `letterboxd-rated-candidates.js` (`tmdbHistoryGuardNow`, class `key`); `letterboxd-admission-d1.js` (classes `key` and `target`, `history_exhausted` mappings); `letterboxd-lid-attach.js` (class `key`, `terminal` mapping); `film-admission-unified.js` (class `target`, `history_exhausted`, the stage diagnostics); `watchlist-admission-unified.js` and `letterboxd-rated-archive-unified.js` (`history_exhausted` pending mapping); `identity-evidence.js` (class `key`); `canonical-producer-run.js` and `canonical-producer-telemetry.js` (error codes); `personal-control.js` and `personal-guards.js` (the copied guard, unchanged); the tests `receipt-operation-key`, `watchlist-admission-unified`, `film-admission-unified` (section 12) and the Catalog Enrichment rollover tests.
+`catalog-enrichment-units.js` (`rollGeneration`, the validator); `letterboxd-rated-candidates.js` (`tmdbHistoryGuardNow`, the source cap); `letterboxd-admission-d1.js`; `letterboxd-lid-attach.js` (`terminal` mapping); `film-admission-unified.js` (validator, `history_exhausted`, stage diagnostics); `watchlist-admission-unified.js` and `letterboxd-rated-archive-unified.js` (the `history_exhausted` mapping); `identity-evidence.js`; `letterboxd-sync-admission.js`, `letterboxd-diary-identity.js`, `personal-control.js`, `watchlist-d1.js` (selection and settlement of decision 6); `canonical-producer-run.js` and `canonical-producer-telemetry.js` (error codes); `personal-control.js` and `personal-guards.js` (the copied guard, unchanged); the tests of each.
 
-### 9. Delivery, compatibility and rollback
+### 9. One deployable change set, compatibility and rollback
 
-- **A, then B, as sequential PRs** only because A alone preserves bounded logical progress (decision 5) and is deployable: after A an exhausted key proceeds as an ordinary key, and B only removes the remaining terminals.
-- **No schema, marker, flag, backfill or store.** Each PR keeps `npm run test:all` and the exact-head CI.
-- **Rollback is not harmless.** Once any key has more than 100 receipts, reverting the code reinstates `operation_key_history_oversized` for that key: reads and reservations fail closed and the item stays non-terminal and deferred. History is never rolled back and receipts are never deleted to satisfy old code. The recovery is a forward correction. Mixed versions during a deploy, and Workflow instances still running an older bundle, see the same fail-closed refusal for such a key; nothing is lost or written wrongly.
-- **Acceptance** is natural: after deployment the stuck Watchlist pair advances, or returns a typed non-terminal reason, at its next scheduled slot, observed read-only. No forced sync, retry, reset, flag or upstream call.
+- **One fix.** Removing the receipt cap (A) alone would let an item keep reaching the attempt-count terminal, and removing the attempt terminals (B) alone would still meet `history_exhausted`. Both, the due-selection and settlement changes of decision 6 and the recovery rule of decision 10 are therefore **one deployable change set in AIR-826**, delivered in one PR or an ordered chain that is deployed only as a whole. It is split into separate cards or deployments only if size really requires it, and then only if the first deployed part is proven unable to create a new exhaustion terminal.
+- **No schema, marker, flag, backfill or store.**
+- **Rollback is not harmless, and an old bundle is not harmless either.** Once any key has more than 100 receipts, reverting the code, or an older bundle that is still serving (including a running Workflow instance), refuses that key (`operation_key_history_oversized` or exhausted) and its callers may record the item as terminal or definite under the old rules. Nothing is lost or written wrongly, but the guarantee "never terminal" holds only for code that contains this change. The recovery is forward: the positive classification of decision 10 makes such an item eligible again. The change set proves the old-bundle interaction with a test that replays the old refusal. Receipts are never deleted to make old code work.
+- **Natural acceptance** must show real cap-free progress: a new receipt on the key above 100 and an admitted, attached or present outcome, **or** a precisely attributable unrelated retry reason with the proof preserved. A generic `deferred` is not acceptance of this fix. The initial `film_person_unavailable` RCA stays inconclusive and separate.
+
+### 10. Already stuck work recovers automatically
+
+- **The pending pair** (lid key at 100, tmdb key at 99 plus one unknown receipt) is already `pending`. After this change set is deployed the existing natural scheduler retries it with the retained proof and the original keys: no reset, no refetch, no special operation. A separate GO is required for a **manual** production retry, reset or data repair, not for the ordinary scheduled behaviour of delivered code.
+- **Old terminal entries** are classified positively. *Exhaustion-only*: a Watchlist row in `terminal` that was written by the cap (attempts at or above the cap, last reason not `owner_dismissed`, including the reason `history_exhausted`); a Diary entry at or above the cap whose class is not `settled` and whose reason is not `owner_dismissed`. *Semantic or owner dismissal*: `owner_dismissed` and any terminal with a recorded business reason (decision 6). *Unknown*: a reason outside the known sets with no stored class.
+- Exhaustion-only items become eligible through the **normal runtime path**: the selection predicates of decision 6 no longer exclude them and the normal settlement moves them back to `pending` (a state change by delivered code under the Sync epoch fence, not a data repair). Attempts, proof, reason and audit are **preserved**, not reset. They are due at their stored retry time, or else at `updated_at` plus the last backoff tier, so a legacy backlog never lands in one slot, and they share the existing oldest-first, per-step-limited queue with healthy items.
+- **Unknown** legacy reasons are neither reopened blindly nor left blocked silently: the read-only owner report already built for this purpose (`domain/letterboxd-check-report.js`) is extended to list them on every run, and a census before delivery sizes them. If a case genuinely needs a data repair, it is isolated with evidence and a separate authorization.
+- There is **no blanket owner-requeue gate**; the existing `requeue` stays as an owner tool.
 
 ### Offline regressions the implementation must carry
 
-100/99 history in one fixture with an unknown receipt and the retained proof; histories above 100, 1,000 and 10,000; repeated tier exhaustion; fail, restart, lost reply and a concurrent stale writer; an already applied item; atomicity of the two-key reservation; a healthy item behind a failing one; no refetch and no charge; `no_progress` closing the slot; every applied class case of decision 3; and the differential test against the previous full walk.
+100/99 history in one fixture with an unknown receipt and the retained proof; histories above 100, 1,000 and 10,000; repeated tier exhaustion at attempts above 6 for Watchlist and Diary; every access path of decision 3 against the previous full walk (all historical, settled at the tail, moving state, a large applied set, an unresolved receipt, identity corrections and redirects, a broken redirect of an irrelevant receipt); a legacy terminal row classified exhaustion-only, owner-dismissed and unknown; a healthy item behind a failing one and the slot not closing; restart, lost reply and a concurrent stale writer with no duplicate charge or refetch; the old-bundle refusal; `no_progress` closing the slot only when the pass moved nothing.
 
 ## Alternatives considered
 
@@ -103,37 +119,37 @@ Only what the AIR-826 concept review discussed; none was benchmarked beyond the 
 - **Raise the cap.** Not chosen: the same stop at a larger number, against the owner direction.
 - **Generation rollover for every key** (the ADR 0219 mechanism). Not chosen: it needs a new key identity, loses fingerprint continuity and renames the admission keys.
 - **Archive or compact abandoned receipts.** Not chosen: it deletes append-only history and adds state.
-- **Chosen: counts plus the non-abandoned rows from one snapshot,** with bounded applied validation by class.
+- **Chosen: complete counts plus a bounded witness read from one snapshot,** with authority-first applied validation.
 
 ## Consequences
 
 - A stuck key proceeds and the stop disappears; the cost is one more read shape and linear index scans.
 - Abandoned receipts accumulate without bound. Their archival is a separate decision and is not made here.
-- Every validator carries a declared class and a differential proof; a new caller must declare one.
+- Every caller states its access path and carries a differential proof; a new caller must do the same.
 - The ADR 0219 rollover becomes dead code until its own retirement.
 - Reverting after a key exceeds 100 receipts fails closed, so a revert is not a rollback of the data model.
 
 ## Recovery and migration boundary
 
-This record authorizes no production operation. Not decided here: the cause of the initial `film_person_unavailable` (separate RCA), recovery of the currently stuck pair (separate owner GO), receipt archival, and retirement of the rollover code. Accepting this record authorizes implementation of slices A and B within the agreed scope, not any production write.
+This record authorizes no production operation. Not decided here: the cause of the initial `film_person_unavailable` (separate RCA), a **manual** production retry, reset or data repair (separate owner GO; the ordinary scheduled retry of the stuck pair by delivered code needs none), receipt archival, and retirement of the rollover code. Accepting this record authorizes implementation of the change set within the agreed scope, not any production write.
 
 ## Evidence
 
 - **Original decision:** not decided; direction at the Trello comments linked above.
 - **Implementation:** none.
 - **Dated verification:** read-only aggregate D1 queries and `EXPLAIN QUERY PLAN` on 2026-12-09 (counts above; both statements search `canonical_write_receipt_operation_history`).
-- **Uncertainty:** the class equivalence of decision 3 is argued from the validators at `ae1966ac`, not proven; the read cost at 1,000 and 10,000 receipts is unmeasured; the growth rate of receipts per item is an estimate from the backoff tiers.
+- **Uncertainty:** the access paths of decision 3 are traced from the callers at `ae1966ac`, not proven by a differential test; the cost of `film_redirect` reads and of the counts at 1,000 and 10,000 receipts is unmeasured; the size of the unknown legacy bucket of decision 10 is not census-ed; the growth of receipts per item is an estimate from the backoff tiers.
 
 ## Amendments to Accepted records (in effect only if this ADR is Accepted)
 
 | Record | Clauses | Amendment |
 | --- | --- | --- |
-| [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) | decision 3 (reconcile-then-reserve steps 1 and 3), decision 4b (cap semantics, retention) | step 1 reads the complete fingerprint and the non-abandoned receipts, not every receipt; step 3 validates by class; the capacity contract is removed; the attempt cap, age bound and exhaustion no longer end an item |
-| [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) | decision 7 | the hold-then-pair double reservation of one key is normal and bounded by decision 5 here; `history_exhausted` is no longer produced |
+| [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) | decision 3 (reconcile-then-reserve steps 1 and 3), decision 4b (cap semantics, retention) | step 1 reads the complete fingerprint and a bounded witness set, not every receipt; step 3 validates authority first through one bounded witness query; the capacity contract is removed; the attempt cap, age bound and exhaustion no longer end an item, and already stuck items recover through the normal path |
+| [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) | decision 7 | reservations stay ordered (not atomic); the commit and the applied tail stay atomic; a held-first admission may reserve the first key twice and replans may add attempts, with no promised count (decision 5 here); `history_exhausted` is no longer produced |
 | [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) | decisions 7 and 11 | the rollover is unreachable for new exhaustion and kept for existing generations; retirement is a separate card |
 
 ## Follow-ups
 
-- Slice A and slice B cards (Executor, after acceptance).
+- The implementation of the change set inside AIR-826 (Executor, after acceptance); no separate A/B cards unless delivery requires it.
 - A separate card for retiring the Catalog Enrichment rollover after dependency evidence.
 - The initial `film_person_unavailable` RCA stays open on [AIR-826](https://trello.com/c/wQLbejbF).
