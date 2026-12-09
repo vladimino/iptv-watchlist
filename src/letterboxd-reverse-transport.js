@@ -249,7 +249,8 @@ export function createReverseTransport(options={}){
    if(isChallenge(status,response.headers,text)){await recordSignal(chain,status,response.headers,text);return {kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};}
    if(coordinator){try{await bounded(chain,()=>coordinator.after('letterboxd',{status,headers:response.headers,html:text}));}catch{/* coordination never fails a read; a stalled or failed record does not change the answer below */}}
    const answer={kind:'response',status,headers:response.headers,html:text,finalUrl:target.toString()};
-   if(body.deadline||Date.now()>=chain.deadline)return deadlineStop();
+   // `chain.expired` is set by the deadline timer itself: a timer may fire marginally before the wall clock reads the deadline, so the clock alone cannot be the only evidence that a stalled record lost the race
+   if(body.deadline||chain.expired||Date.now()>=chain.deadline)return deadlineStop();
    if(unreadable)return {kind:'failure',cause:'network',reason:'body_unreadable'};
    if(truncated)return {kind:'failure',cause:'network',reason:'body_truncated'};
    if(status>=300&&status<400){
