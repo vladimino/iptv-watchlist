@@ -83,8 +83,12 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  const source=fs.readFileSync('src/watchlist-admission-unified.js','utf8');
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own, sleeps nowhere and starts no timer');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*watchlist-admission-unified/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant adapter: it is not wired to any route, job, producer or Admin action');
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('watchlist-admission-unified'),false,'not bundled');
+ assert.deepEqual(importers,[],'no source file imports the dormant adapter by ES import (the bundle reaches it through the scoped registration, as with the diary adapter)');
+ // AIR-826 cutover (owner option A): the adapter IS bundled for the Watchlist route wiring (scoped registration in
+ // build.mjs, after its S2 dependencies); bundle-scope.mjs itself carries no module registry. It stays
+ // unreachable from every other route (the wiring branch is watchlist_admission only).
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/watchlist-admission-unified.js','WatchlistAdmissionUnified'"),'bundled for the Watchlist wiring');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the S2 coordinator chain is bundled with it');
  assert.equal(source.includes('watchlist_admission_pending'),false,'the module never names the Watchlist ledger it must not write');
 }
 

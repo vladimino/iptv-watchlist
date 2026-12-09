@@ -1,10 +1,11 @@
 // AIR-826 / ADR 0241 (Accepted), slice S5a. The WATCHLIST LID-first adoption of the unified admission: a Watchlist source
 // reference (the Letterboxd id the snapshot named, with the film slug of that snapshot member) plus the RAW answers of the
 // accepted page/TMDB check of that very reference, re-proved here and admitted through the S2 coordinator (the unified
-// fenced commit) instead of the older one-key writer. DORMANT: nothing imports this module from a Worker route, job, cron,
-// producer, Workflow or Admin action, it is not bundled, it writes nothing at import and it makes NO request of its own: the
-// bounded follow + TMDB document fetch is injected by the caller and stays unwired until a later, separately authorized
-// slice wires this route (the cutover named in the runbook). It adds no table, queue, scheduler, flag, schema, cache or
+// fenced commit) instead of the older one-key writer. BUNDLED FOR THE WATCHLIST ROUTE ONLY (owner option A,
+// 2026-12-08): the scoped registration in build.mjs places it before the shared check, and the single-winner
+// branch in that check (watchlist_admission route at d1) is its only live caller; the Diary route does not
+// reach it. It writes nothing at import and makes NO request of its own: the caller hands it the raw answers of
+// the existing bounded follow + TMDB document fetch. It adds no table, queue, scheduler, flag, schema, cache or
 // receipt of its own, and it has no dependency on the reverse (TMDB-first) route: the lid is known first, exactly as the
 // Watchlist step has always known it.
 //
@@ -232,7 +233,7 @@ export function createWatchlistAcquire(options={}){
  const item=options.item,clock=clockOfValue(options.now);
  const source=watchlistSourceOf(item);
  return async function acquire(ctx){
-  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...extra});
+  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...(classifyWatchlistReason(reason)==='transport'?{stop:true}:{}),...extra});
   if(!source||typeof source.lid!=='string'||!LID.test(source.lid))return stop('invalid_lid');
   if(typeof source.slug!=='string'||!SLUG.test(source.slug))return stop('slug_missing');
   if(typeof options.check!=='function')return stop('check_not_provided');
@@ -241,15 +242,18 @@ export function createWatchlistAcquire(options={}){
   try{answer=await options.check(ctx);}
   catch(error){
    if(error&&SYSTEMIC.has(String(error?.code)))throw error;
-   return stop('check_failed');
+   return stop('check_failed',{acquireError:String(error?.code||error?.name||'unclassified'),acquireMessage:String(error?.message||'').slice(0,160)});
   }
   let seen;
   try{seen=await classifyWatchlistCheck(item,answer,{tools:options.tools,now:clock});}
   catch(error){
    if(error&&SYSTEMIC.has(String(error?.code)))throw error;
-   return stop('check_failed');
+   return stop('check_failed',{acquireError:String(error?.code||error?.name||'unclassified'),acquireMessage:String(error?.message||'').slice(0,160)});
   }
   if(seen.state==='verified'){
+   // The durable intended movie, when the wiring caller carries one, binds BEFORE any commit: a proof naming
+   // another movie is `source_changed` (the existing terminal class), never an admission beside the intent.
+   if(options.intendedTmdb!==undefined&&String(options.intendedTmdb)!==seen.tmdb)return stop('source_changed',{outcome:'source_changed',retry:'definite',charged:true});
    try{
     // ADR 0217 8b legacy adoption: an existing legacy-key row for this source keeps the root (pair and evidence
     // consistent); no legacy row keeps the common root. An unreadable ledger throws systemic and mints no second root.
@@ -260,7 +264,7 @@ export function createWatchlistAcquire(options={}){
     return {ok:true,pair:{tmdb:seen.tmdb,lid:seen.lid,kind:'page_check',proofDigest,sourceCode:seen.lid,title:seen.title,year:seen.year},evidence};
    }catch(error){
     if(error&&SYSTEMIC.has(String(error?.code)))throw error;
-    return stop('check_failed');
+    return stop('check_failed',{acquireError:String(error?.code||error?.name||'unclassified'),acquireMessage:String(error?.message||'').slice(0,160)});
    }
   }
   if(seen.state==='refused')return refusal(seen,ctx);
@@ -395,21 +399,23 @@ export async function admitWatchlistItem(env,item,options={}){
    if(!checked.ok)return refusedEnvelope('pending_pair_mismatch');
    const pair=checked.proof;
    if(pair.lid!==source.lid||pair.sourceCode!==source.lid)return refusedEnvelope('pending_pair_mismatch');
+   if(options.intendedTmdb!==undefined&&pair.tmdb!==String(options.intendedTmdb))return refusedEnvelope('pending_pair_mismatch');
    if(envelope.evidence.row.route!==WATCHLIST_ROUTE)return refusedEnvelope('pending_pair_mismatch');
    if(await evidenceFault(pair,envelope.evidence))return refusedEnvelope('pending_pair_mismatch');
    const out=await admitUnified(env,{pair:envelope.pair,evidence:envelope.evidence,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
    const tmdb=out?.pendingPair?.tmdb??pair.tmdb;
    const back=envelopeBack(out,source);
-   return {...out,source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source.lid,tmdb,source})};
+   return {...out,pair:envelope.pair,source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source.lid,tmdb,source})};
   }
-  let seenTmdb=null;
+  let seenTmdb=null,acquiredPair=null;
   const check=typeof options.check==='function'?async ctx=>{const got=await options.check(ctx);if(plain(got)&&plain(got.detail)&&plain(got.detail.detail)&&got.detail.detail.id!==undefined)seenTmdb=String(got.detail.detail.id);return got;}:options.check;
-  const acquire=createWatchlistAcquire({item,check,tools:options.tools,env:options.env??env,...(options.coverageEpoch!==undefined?{coverageEpoch:options.coverageEpoch}:{}),...(options.recordRefusal!==undefined?{recordRefusal:options.recordRefusal}:{}),...(options.now!==undefined?{now:options.now}:{})});
+  const acquireRaw=createWatchlistAcquire({item,check,tools:options.tools,env:options.env??env,...(options.intendedTmdb!==undefined?{intendedTmdb:options.intendedTmdb}:{}),...(options.coverageEpoch!==undefined?{coverageEpoch:options.coverageEpoch}:{}),...(options.recordRefusal!==undefined?{recordRefusal:options.recordRefusal}:{}),...(options.now!==undefined?{now:options.now}:{})});
+  const acquire=async ctx=>{const got=await acquireRaw(ctx);if(got?.ok&&got.pair)acquiredPair=got.pair;return got;};
   const out=await admitUnified(env,{lid:item?.lid,acquire,...(options.now!==undefined?{now:options.now}:{}),...(options.policy?{policy:options.policy}:{})});
   let tmdb=seenTmdb&&/^[1-9]\d{0,11}$/.test(seenTmdb)?seenTmdb:(out?.pendingPair?.tmdb??null);
   if(!tmdb&&(out?.outcome==='admitted'||out?.outcome==='attached'||out?.outcome==='present')&&out?.id)tmdb=await filmTmdb(env,out.id);
   const back=envelopeBack(out,source);
-  return {...out,source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb,source})};
+  return {...out,...(acquiredPair?{pair:acquiredPair}:{}),source,...(back?{envelope:back}:{}),settlement:watchlistSettlementOf(out,{lid:source?.lid??null,tmdb,source})};
  }catch(error){
   // S2 already kept the acquired pair on the thrown error (`pendingPair`/`pendingEvidence`); carry the Watchlist
   // source reference with it — as `source` and as the exact returned envelope — so the caller resubmits it unchanged.
