@@ -788,7 +788,7 @@ export async function restoreLocalizationReconcile(env,{runId,token,now,policy,a
  const digest=await restoreDigest(intent);
  const requestId=await reconcileRequestId({runId,action:'restore',id:intent.id,digest});
  // AIR-876 review: a version 1 restore under active maintenance is refused before any receipt is reserved, unless THIS restore is
- // already applied (the idempotent replay of a historical effect stays recoverable); absent tables keep the legacy restore.
+ // already applied (only that idempotent receipt-only replay of a historical effect stays recoverable; any restore that needs an index image proven is refused); absent tables keep the legacy restore.
  if(intent.version===1){
   const already=await readReceipt(env,requestId);
   const replay=already&&already.operation===RECONCILE_OPERATION&&already.origin===RECONCILE_ORIGIN&&already.target.kind==='film'&&already.target.id===intent.id&&already.state==='applied'&&already.appliedRevision===intent.postRevision+1&&already.contentDigest===digest;

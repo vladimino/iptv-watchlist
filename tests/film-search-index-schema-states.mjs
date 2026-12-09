@@ -1,8 +1,8 @@
 // AIR-877 stage 1 (ADR 0243): the AIR-808 static dark gate is retired, so the schema state alone decides what a writer does. For every deployed writer path that plans the search index unit
 // (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach, the owner commit and
 // mergeFilms), on the real migration chain over the sqlite3-CLI D1 stand-in: (a) with the 0060 tables ABSENT (the real v59 chain, and the current chain with both tables dropped) the statements and
-// the reads are IDENTICAL to the legacy writer: no index planning, no owner evidence read made only for the index, no term or sort write; (b) with a PARTIAL schema (one table dropped) the
-// writer fails closed with the typed `film_search_index_schema_inconsistent` and writes nothing. The active path with both tables present has its own tests (the film-search-index-*-writers files).
+// the bound mutation batches, the domain reads, the outcome and the canonical rows equal the legacy domain behaviour of the real v59 chain (both runs execute the CURRENT code, so this compares the absent-schema path with the pre-0060 schema, not with the pre-retirement writer byte for byte; the one `sqlite_master` index-schema probe is common to both and is disclosed in the evidence): no index planning, no owner evidence read made only for the index, no term or sort write; (b) with a PARTIAL schema (one table dropped) the
+// writer fails closed with the typed `film_search_index_schema_inconsistent` and writes nothing (the existing term rows included; a receipted coordinator may only leave its own reserved receipt); (c) with BOTH tables present and a non-D1 owner marker the Film writers refuse with `localization_owner_unavailable` and write nothing (section 1d: the deploy precondition). Seeds of historical Films commit under a valid D1 owner marker and are asserted. The active path with both tables present has its own tests (the film-search-index-*-writers files).
 // The last section proves nothing in src or the built Worker carries a maintenance override. No production access.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -116,17 +116,23 @@ const allCalls={...calls,receiptedMutateFilm:receipted};
 for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  const runs={};
  for(const kind of ['v59','v67absent','v67partial']){
-  const w=traced(kind,owner);
+  // The historical Film is seeded under a VALID D1 owner marker on every schema (a seed that refused would leave an empty database and prove a different scenario); the intended owner marker is established after it.
+  const w=traced(kind,'d1');
   const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'The Matrix'}));
+  assert.equal(seeded.error,undefined,name+'/'+owner+'/'+kind+': the historical Film seed commits: '+JSON.stringify(seeded));
   const rev=revisionOf(w.file,ID);
+  assert.equal(rev,1,name+'/'+owner+'/'+kind+': the seeded Film is at revision 1');
+  assert.equal(rows(w.file,"SELECT COUNT(*) c FROM film WHERE id='"+ID+"'")[0].c,1,name+'/'+owner+'/'+kind+': the seeded Film exists');
+  if(kind==='v67partial')assert.ok(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c>0,name+'/'+owner+': the maintained seed wrote term rows before the partial schema is made');
+  if(owner==='r2')sqlite(w.file,"UPDATE owner_review_authority SET mode='r2',generation=0 WHERE id=1");
   partialize(kind,w.file);
   const before=canonical(w.file);
-  const termsBefore=kind==='v67partial'?rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c:null;
+  const termsBefore=kind==='v67partial'?rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)):null;
   w.batches.length=0;w.reads.length=0;
   const outcome=await outcomeOf(()=>allCalls[name](w.env,rev));
   runs[kind]={rev,before,seeded:Object.keys(seeded),outcome:outcome.error?{error:outcome.error}:{ok:true},batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file),revision:revisionOf(w.file,ID)};
   if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],name+'/'+owner+': the absent schema stays absent (no index table is created)');
-  if(kind==='v67partial')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,termsBefore,name+'/'+owner+': partial: the writer left the term rows alone');
+  if(kind==='v67partial')assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+'/'+owner+': partial: the existing term rows themselves are unchanged');
  }
  const label=name+'/'+owner;
  if(owner==='d1')assert.equal(runs.v59.outcome.ok,true,label+': the writer commits on the legacy schema');
@@ -143,7 +149,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcome,runs.v59.outcome,label+' '+kind+': the same outcome as the legacy schema');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,label+' '+kind+': the very same bound batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no schema probe, name or owner evidence read for the index)');
+  assert.deepEqual(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no name or owner evidence read made for the index; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].revision,runs.v59.revision,label+' '+kind+': the same canonical revision');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,label+' '+kind+': the same canonical rows');
  }
@@ -151,8 +157,33 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  if(runs.v59.outcome.ok)assert.ok(runs.v59.reads.some(([,params])=>params.length>0),label+': the tracer records BOUND direct reads');
 }
 
+// 1d. The deployment precondition, proved on its own: with BOTH index tables present the Film writers require the owner review domain open in D1 (readOwnerReviewToken). A non-D1 owner marker is a typed
+// refusal `localization_owner_unavailable` with no Film, revision or index row written; with the owner open the same call commits. (This is the enable-time precondition the Controller verifies live; the fixtures
+// elsewhere open the owner marker on purpose, never indiscriminately: the absent-schema runs above keep the non-D1 marker and prove the legacy behaviour is untouched by it.)
+{
+ for(const [name,call] of [['mutateFilm',calls.mutateFilm],['writeFilmFacts',calls.writeFilmFacts],['admitRatedFilm',calls.admitRatedFilm]]){
+  const w=traced('v67partial','d1');   // the full chain, both tables present (v67partial is only made partial by partialize)
+  const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'The Matrix'}));
+  assert.equal(seeded.error,undefined,name+': the historical Film seed commits under a valid owner marker');
+  assert.equal(revisionOf(w.file,ID),1);
+  const termsBefore=rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row));
+  const sortBefore=rows(w.file,'SELECT * FROM film_search_sort ORDER BY 1').map(row=>JSON.stringify(row));
+  sqlite(w.file,"UPDATE owner_review_authority SET mode='r2',generation=0 WHERE id=1");
+  const before=canonical(w.file);
+  const refused=await outcomeOf(()=>calls[name==='admitRatedFilm'?'admitRatedFilm':name](w.env,1));
+  assert.deepEqual(refused,{error:'localization_owner_unavailable'},name+': a non-D1 owner marker with both tables present is the typed refusal: '+JSON.stringify(refused));
+  assert.deepEqual(withoutReceipts(canonical(w.file)),withoutReceipts(before),name+': nothing canonical was written');
+  assert.equal(revisionOf(w.file,ID),1,name+': the revision did not move');
+  assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+': the term rows are unchanged');
+  assert.deepEqual(rows(w.file,'SELECT * FROM film_search_sort ORDER BY 1').map(row=>JSON.stringify(row)),sortBefore,name+': the sort rows are unchanged');
+  sqlite(w.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+  const opened=await outcomeOf(()=>calls[name](w.env,1));
+  assert.equal(opened.error,undefined,name+': with the owner marker open the same call commits: '+JSON.stringify(opened));
+ }
+}
+
 // 1b. The admission writers of AIR-808 S3.5 on the D1 admission route (unified mint and attach, the D1 rated writer, the lid-only mint): the same bound batches, the same bound reads, the same outcome (receipts,
-// both unified tails and the revision included) and the same canonical rows on v59, v67 and v67 with a partial index schema. No search-only read or write, no refusal, the index tables stay empty.
+// both unified tails and the revision included) and the same canonical rows on v59, v67 and v67 with a partial index schema. No search-only read or write on the absent schema, the typed refusal on the partial one, the absent index tables stay absent.
 {
  // The admission fixtures are the ones of tests/film-search-index-admission-writers.mjs: the real chain (through v59, or through v67), then the open authorities and the receipt baseline, then the D1 admission route.
  const OPEN_ADMISSION="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -188,31 +219,47 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   const runs={};
   for(const kind of ['v59','v67absent','v67partial']){
    const w=traced(kind,'d1',admissionTemplate(kind));
-   if(spec.seed)await seed(w.env,{originalTitle:'Seed'});
+   if(spec.seed){
+    // The existing-Film case proves its setup: the historical Film is committed (revision 1, maintained term rows on the full schema) BEFORE the partial schema is made.
+    const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'Seed'}));
+    assert.equal(seeded.error,undefined,name+'/'+kind+': the historical Film seed commits: '+JSON.stringify(seeded));
+    assert.equal(revisionOf(w.file,ID),1,name+'/'+kind+': the seeded Film is at revision 1');
+    if(kind==='v67partial')assert.ok(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c>0,name+': the seed wrote term rows before the partial schema is made');
+   }
    partialize(kind,w.file);
    const before=canonical(w.file);
-   const termsBefore=kind==='v67partial'?rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c:null;
+   const termsBefore=kind==='v67partial'?rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)):null;
    w.batches.length=0;w.reads.length=0;
    const out=await outcomeOf(()=>spec.run(w.env));
    runs[kind]={before,outcome:JSON.parse(JSON.stringify(out)),batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file)};
    if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],name+': the absent schema stays absent');
-   if(kind==='v67partial')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,termsBefore,name+': partial: the writer left the term rows alone');
+   if(kind==='v67partial'){
+    // Fail closed: the typed refusal (never a success that silently skipped the index), the existing term rows unchanged, and no Film, identity, link or revision fact written. The only tables that may change are the
+    // receipt and control tables of the coordinator (its reserved attempt/receipt rows), named explicitly.
+    assert.deepEqual(out,{error:'film_search_index_schema_inconsistent'},name+': partial: the typed refusal, not a success');
+    assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+': partial: the existing term rows themselves are unchanged');
+    const after=runs[kind].rows;
+    const changed=Object.keys(after).filter(table=>JSON.stringify(after[table])!==JSON.stringify(before[table]));
+    assert.deepEqual(changed.filter(table=>table!=='canonical_write_receipt'),[],name+': partial: only the reserved canonical_write_receipt may change, changed: '+changed.join(','));
+    assert.equal(revisionOf(w.file,ID),spec.seed?1:0,name+': partial: the Film revision did not move');
+    if(!spec.seed)assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film')[0].c,0,name+': partial: no Film was created');
+   }
   }
   const legacy=runs.v59;
   const text=JSON.stringify(legacy.outcome);
-  assert.ok(text.includes(spec.expect),name+': the closed-gate call commits on the legacy schema: '+text.slice(0,300));
+  assert.ok(text.includes(spec.expect),name+': the call commits on the legacy schema: '+text.slice(0,300));
   assert.ok(legacy.batches.some(batch=>batch.some(([sql])=>/^\s*INSERT INTO film \(/i.test(sql))||(spec.seed&&batch.some(([sql])=>/canonical_revision/.test(sql)))),name+': a Film batch ran');
   assert.equal(legacy.batches.flat().some(([sql])=>/film_search_/.test(sql)),false,name+': the legacy batch names no index table');
   for(const kind of ['v67absent']){
    assert.deepEqual(runs[kind].outcome,legacy.outcome,name+' '+kind+': the same outcome (receipts, tails and revision semantics)');
    assert.deepEqual(runs[kind].batches,legacy.batches,name+' '+kind+': the very same bound batches');
-   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read)');
+   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
    assert.deepEqual(runs[kind].rows,legacy.rows,name+' '+kind+': the same canonical rows, receipts and revision');
   }
  }
 }
 
-// 1c. The owner apply, revoke and conflict path (AIR-808 S3.6) with the gate closed: the very same owner batches, bound reads, outcome and rows on v59, v67 and v67 with a partial index schema, whatever the
+// 1c. The owner apply, revoke and conflict path (AIR-808 S3.6) on an absent index schema: the very same owner batches, bound reads, outcome and rows on v59, v67 and v67 with a partial index schema, whatever the
 // owner edit does to a Film title (apply, change, conflict, revoke); no index statement, no Film proof, empty index tables.
 {
  const loc=value=>({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:T}});
@@ -248,7 +295,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcomes,runs.v59.outcomes,kind+': the same owner outcomes');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the very same owner batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read)');
+  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].owners,runs.v59.owners,kind+': the same owner rows');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the same canonical rows');
  }
