@@ -892,6 +892,9 @@ export const FILES={
  "film-enrichment-d3-measured-writer.mjs": {
   "suite": "core"
  },
+ "film-enrichment-d4-gate-flip.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
