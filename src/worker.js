@@ -980,6 +980,7 @@ async function saveWatchlistRoot(env,value){
 }
 const saveJSON=async(env,key,value,context=undefined)=>{
  await epgStepGuard(env);
+ if(LEGACY_JOURNAL_KEY.test(String(key)))await guardLegacyJournalWrite(env);
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
   if(gate.state==='closed')throw checkpointError('unavailable');
@@ -1140,7 +1141,16 @@ function removalExpectedIdentity(key){
  return null;
 }
 function sameRemovalIdentity(event,expected){return !!event&&String(event.id)===expected.id&&String(event.type)===expected.type;}
+// AIR-720 (ADR 0240 decision 8): EVERY legacy write to the R2 journal (`events/items/`, `events/pub/`) takes a FRESH precheck of the one Events authority marker. `d1` and an unreadable marker
+// refuse it (the caller keeps its pending mark and retries), `r2` and a not-installed marker pass. It is a precheck, not a transaction with the R2 put: the cross-store guarantee is the C2
+// quiescence and drain proof (docs/runbooks/events-c2-path-matrix.md), and the D1 side is fenced inside the publisher's own batch.
+async function guardLegacyJournalWrite(env){
+ if(typeof EventAuthority==='undefined'||typeof EventAuthority.guardLegacyEventWrite!=='function')return;
+ await EventAuthority.guardLegacyEventWrite(env);
+}
+const LEGACY_JOURNAL_KEY=/^events\/(items|pub)\//;
 async function writeEvent(env,event,key=removalEventKey(event),expected=null){
+ await guardLegacyJournalWrite(env);
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
  if(event?.type!=='watchlist'){
   if(Number(event?.pub)===2){
@@ -1170,12 +1180,13 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  throw new Error('Watchlist event changed during write');
 }
 // AIR-361: a `ratings` event is immutable and its id is the runId: a second put of the same run finds the key and keeps the first.
-async function writeRatingsEvent(env,event){if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
+async function writeRatingsEvent(env,event){await guardLegacyJournalWrite(env);if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
 // AIR-410: a `discovery` event is immutable and its id is the tick id: a second put of the same tick finds the key and keeps the first.
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
 async function writeDiscoveryEvent(env,event){
+ await guardLegacyJournalWrite(env);
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
@@ -1692,8 +1703,23 @@ async function watchlistEventOwed(env,run){
  if(!run?.watchlistEventFixed)return false;
  return !(await watchlistEventStored(env,run));
 }
+// AIR-720: the Events route of ONE flush, read from the single marker. 'legacy' keeps today's R2 path (behind the precheck of writeEvent), 'd1' publishes through the run-record adapter, whose
+// acknowledgement is the SAME checked checkpoint batch (the run record is a D1 row set), and 'unavailable' leaves the mark pending and writes nothing: never a legacy default.
+async function eventsRoute(env){
+ if(typeof EventAuthority==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
+const runRecordSaveWith=env=>(run,compose)=>EpgCheckpointD1.saveRun(env,run,{...checkpointStep(env),compose});
 async function flushWatchlistEvent(env,run){
  if(!run?.watchlistEventFixed)return false;
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){run.watchlistEventPending=true;console.error(JSON.stringify({event:'watchlist_event_pending',reason:'authority_unavailable',runId:String(run.runId||'').slice(0,64)}));return false;}
+ if(route==='d1'){
+  try{
+   const out=await RunRecordEventVisibilityD1.flushWatchlistRunEventD1(env,run,{saveWith:runRecordSaveWith(env),enrich:event=>storedRemovalRatings(env,event)});
+   return ['acknowledged','none','visible'].includes(out?.outcome);
+  }catch{run.watchlistEventPending=true;console.error(JSON.stringify({event:'watchlist_event_pending',runId:String(run.runId||'').slice(0,64)}));return false;}
+ }
  const index=(run.events||[]).findIndex(item=>item?.type==='watchlist');
  if(index<0||!Number.isFinite(Date.parse(run.events[index].at)))return false;
  try{
@@ -1716,6 +1742,13 @@ async function flushWatchlistEvent(env,run){
 }
 async function flushEpgEvent(env,run){
  if(!run.epgEventPending)return;
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){console.error(JSON.stringify({event:'epg_event_pending',reason:'authority_unavailable',runId:String(run.runId||'').slice(0,64)}));return;}
+ if(route==='d1'){
+  try{await RunRecordEventVisibilityD1.flushEpgRunEventD1(env,run,{saveWith:runRecordSaveWith(env)});}
+  catch{console.error(JSON.stringify({event:'epg_event_pending',runId:String(run.runId||'').slice(0,64)}));}
+  return;
+ }
  try{
   await writeEvent(env,run.epgEventPending);
   const pending=run.epgEventPending;delete run.epgEventPending;

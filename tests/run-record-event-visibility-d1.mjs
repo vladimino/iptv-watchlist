@@ -675,12 +675,17 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  }
 }
 
-// ---- inert: no src file imports the adapter; the legacy delivery is unchanged ---------------------------------------------------------------------------------------------------------------------------------------
+// ---- no src file imports the adapter (the Worker bundle scopes it); the legacy delivery is unchanged on the r2 route ---------------------------------------------------------------------------------------------------------------------------------------
 {
  const importers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='run-record-event-visibility-d1.js').filter(name=>fs.readFileSync('src/'+name,'utf8').includes('run-record-event-visibility-d1'));
  assert.deepEqual(importers,[]);
  const worker=fs.readFileSync('src/worker.js','utf8');
  for(const name of ['flushEpgEvent','flushWatchlistEvent','persistEvents','stampWatchlistCompletion','watchlistEventOwed'])assert.ok(worker.includes('function '+name),name+' stays as it was');
- assert.ok(!/RunRecordEvent/.test(worker));
+ // AIR-720: the Worker reaches the adapter ONLY behind the marker route (`eventsRoute`), never unconditionally.
+ for(const name of ['flushEpgRunEventD1','flushWatchlistRunEventD1']){
+  const at=worker.indexOf('RunRecordEventVisibilityD1.'+name);
+  assert.ok(at>0,name+' is wired');
+  assert.ok(worker.lastIndexOf("route==='d1'",at)>worker.lastIndexOf('async function ',at),name+' only on the d1 route');
+ }
 }
 console.log('run-record-event-visibility-d1: ok');
