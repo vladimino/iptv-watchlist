@@ -12,21 +12,7 @@ The root cause of the baseline memory shift between 7 and 8 December remains INC
 
 ## Part B: peak memory of `seal_stage`
 
-Offline harness: `scripts/epg-path-a-feasibility.mjs measure ... --repeat N` runs the real, unchanged `stageSealedGeneration` against a synthetic fixture of production proportions (14k active items, about 99 MB archive, 1973 departures, 200 returns) in a vm context with a 128 MB heap limit, sampling `process.memoryUsage()` at each phase boundary. Node heap plus external is a proxy, not Cloudflare's accounting.
-
-Paired run on one stand (same fixture, 5 repeats each, `exact` 5/5, failed 0, OOM 0; before = `origin/main`, after = this branch). "Total" is the largest SIMULTANEOUS heap+external of one 10 ms sample (a sum of separately sampled maxima is also printed as `sumOfMaxima`; the per-run report carries the sample count).
-
-| Peak MB (min/median/max) | Before | After |
-| --- | --- | --- |
-| Total, simultaneous heap+external | 143.0 / 146.6 / 152.1 | 120.4 / 123.4 / 125.8 |
-| Heap | 89.1 / 89.4 / 90.8 | 83.4 / 83.9 / 84.3 |
-| External | 53.6 / 57.5 / 61.3 | 39.4 / 40.8 / 41.6 |
-
-Median total -15.8%. R2 puts (70), gets (81) and bytes read and written are identical; stage wall time 2606 → 2679 ms median (+2.8%, within the run-to-run spread). Scope: the harness calls `stageSealedGeneration` directly, not `epgSync`, so it measures the single-encode change only; the release of the mirrors, scan result and catalog before `seal_stage` happens in `epgSync` and is proven separately (below) but not quantified as memory.
-
-Changes: (1) `writeLedgerSegment` serialises each archive segment once (it encoded it three times) and hashes the bytes; (2) `epgSync` drops the mirrors, the scan result and the unused catalog before `seal_stage` (they were dead but held through the heaviest span), proven by a WeakRef and forced-GC test (`tests/epg-seal-retention.mjs`) that fails on the previous code. That test is retention evidence, not a memory measurement.
-
-Measured and rejected: archive concurrency 1 instead of 2 gives +0.5% peak and +8% wall time. The remaining peak is dominated by the plan state held at `stage_start` (about 84 MB heap); the 25-30% engineering target is not reached by this slice and needs a measured plan-retention reduction (streaming or chunking the departure records), which is not done here. B is not declared complete.
+Delivered separately (first slice only, merged in #1426): see [EPG seal_stage memory, first slice](epg-seal-memory-first-slice-air-917-2026-12-09.md). The remaining plan-retention optimisation is a later PR on the same card; part B is not complete.
 
 ## Part A: interrupted step accounting and run identity
 
