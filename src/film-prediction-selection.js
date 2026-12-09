@@ -84,11 +84,19 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  // `driver` chooses the relation the statement walks (the join order is FIXED with CROSS JOIN, so D1 starts from the small relation and probes the admitted set by `film_id`):
  //   'hot' the Hot relation (category 1), 'member' the Watchlist membership (category 2), 'recovery' the recovery intents, 'all' the admitted set (the Cold categories and the whole-catalog readers).
  // A category above the Cold ones therefore never scans the admitted set, and a manifest that those categories fill never reads it. The ranking is unchanged: the tier is the first key of the order.
- function factsCte(active,driver='all'){
-  const binds=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
-  const driverSpec=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:null;
+ function factsCte(active,driver='all',{flat=false,driverState=null}={}){
+  const ctxValues=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
+  // `flat` (the ordered Cold partitions): the context is written as literals and the per-Film COUNT window is dropped, so SQLite flattens the whole chain into ONE walk of the driver relation in the order of the
+  // statement (no co-routine, no global sort). Uniqueness is then the owner key of each provider relation, and a repeated Film in the walk is detected by the traversal (adjacent equal film_id), never dropped.
+  const literal=value=>value===null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+  const ctxNames=['now_iso','profile_hash','fp_schema','fp_prompt','pred_prompt','profile_version','budget'];
+  const c=name=>flat?literal(ctxValues[ctxNames.indexOf(name)]):'c.'+name;
+  const binds=flat?[]:[...ctxValues];
+  const baseDriver=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:driver==='start'?P.start:driver==='watched'?P.watched:null;
+  const driverSpec=baseDriver&&driverState!==null?{sql:`(SELECT * FROM ${baseDriver.sql} WHERE state=?)`,binds:[...baseDriver.binds,driverState]}:baseDriver;
   if(driver!=='all'&&!driverSpec)throw new SelectionError('driver_unavailable',driver);
-  const from=driverSpec?`FROM ctx c CROSS JOIN ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`FROM ctx c CROSS JOIN ${P.admission.sql} a`;
+  const head=flat?'FROM':'FROM ctx c CROSS JOIN';
+  const from=driverSpec?`${head} ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`${head} ${P.admission.sql} a`;
   if(driverSpec)binds.push(...driverSpec.binds);
   const basis=P.basis?basisSql():null;
   const joins=[];const join=(spec,alias)=>{joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
@@ -100,15 +108,14 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc');
   join(P.need||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd');
   if(P.basis)join(P.basis,'cb');
-  const text=`WITH ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),
-f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
-  COUNT(*) OVER (PARTITION BY a.film_id) AS rows_per_film,
+  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
+  ${flat?'1':'COUNT(*) OVER (PARTITION BY a.film_id)'} AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
   g.schema_version AS g_schema,g.prompt_version AS g_prompt,g.prompt_version_source AS g_prompt_source,
   v.bound_fingerprint_hash AS bound_hash,v.profile_hash AS v_profile,v.profile_version AS v_profile_version,v.bound_fingerprint_schema_version AS v_schema,v.prediction_prompt_version AS v_prompt,
   t.attempts AS attempts,t.retry_at AS retry_at,CASE WHEN t.retry_at IS NOT NULL THEN CAST(strftime('%s',t.retry_at) AS INTEGER)*1000 END AS backoff_end_ms,
-  CASE WHEN t.attempts>=c.budget THEN 1 ELSE 0 END AS exhausted,
-  CASE WHEN t.retry_at IS NOT NULL AND t.retry_at>c.now_iso THEN 1 ELSE 0 END AS backoff,
+  CASE WHEN t.attempts>=${c('budget')} THEN 1 ELSE 0 END AS exhausted,
+  CASE WHEN t.retry_at IS NOT NULL AND t.retry_at>${c('now_iso')} THEN 1 ELSE 0 END AS backoff,
   CASE WHEN EXISTS (SELECT 1 FROM prediction_batch_stage s WHERE s.film_id=a.film_id) THEN 1 ELSE 0 END AS staged,
   h.rank AS h_rank,h.expires_in_ms AS h_expires,h.available AS h_available,h.earliest_start_ms AS h_start,
   CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,st.earliest_start_ms AS s_start,nd.need_arose_ms AS need_ms,
@@ -128,8 +135,8 @@ k AS (SELECT f.*,
   CASE WHEN eligible=1 AND model_input_ready=1 AND exhausted=0 AND backoff=0 AND staged=0 THEN 1 ELSE 0 END AS ready,
   CASE WHEN ptr_state='present' AND (gen_film IS NULL OR cur_inv IS NOT NULL OR bound_hash<>cur_hash OR basis_changed=1 OR recovery_denied=1) THEN 1 ELSE 0 END AS refresh_proven,
   -- the ACTIVE tuple has independent axes (ADR 0035 sections 1, 3 to 5: the target carries fingerprintSchemaVersion, fingerprintPromptVersion and predictionPromptVersion apart); an unknown active profile version is conservative (possibly)
-  CASE WHEN ptr_state='present' AND (v_profile<>c.profile_hash OR c.profile_version IS NULL OR v_profile_version<>c.profile_version OR v_schema<>c.fp_schema OR g_schema<>c.fp_schema OR g_prompt<>c.fp_prompt OR v_prompt<>c.pred_prompt) THEN 1 ELSE 0 END AS profile_differs
- FROM f CROSS JOIN ctx c),
+  CASE WHEN ptr_state='present' AND (v_profile<>${c('profile_hash')} OR ${c('profile_version')} IS NULL OR v_profile_version<>${c('profile_version')} OR v_schema<>${c('fp_schema')} OR g_schema<>${c('fp_schema')} OR g_prompt<>${c('fp_prompt')} OR v_prompt<>${c('pred_prompt')}) THEN 1 ELSE 0 END AS profile_differs
+ FROM f${flat?'':' CROSS JOIN ctx c'}),
 r AS (SELECT k.*,
   CASE WHEN tier=0 THEN h_rank ELSE 0 END AS k2,
   CASE WHEN tier=0 AND h_rank=0 THEN COALESCE(h_expires,${FAR}) ELSE 0 END AS k3,
@@ -198,7 +205,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // ---- the keyset page: one statement, bounded rows -------------------------------------------------------------------------------------------------------------------------------------------------
  // kind 'ordinary': ready, possibly needs work, not recovery-denied (the anti-join of decision 6), ordered by the common key. kind 'recovery': ready and denied, ordered by (cohort, common key).
  const SEGMENTS={
-  hot:{driver:'hot',filter:'tier=0'},member:{driver:'member',filter:'tier=1'},cold:{driver:'all',filter:'tier>=2'},all:{driver:'all',filter:'1=1'},
+  hot:{driver:'hot',filter:'tier=0'},member:{driver:'member',filter:'tier=1'},all:{driver:'all',filter:'1=1'},
   recovery:{driver:'recovery',filter:'1=1'},recoveryAll:{driver:'all',filter:'1=1'},
  };
  async function page(active,kind,after,limit,segment=null){
@@ -216,16 +223,50 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // takes more than that, so a later held Film can never be needed) and a Film dropped for that reason is counted, never hidden. The migration class of a Film is a residual verdict, so a group of migration-only Films
  // is read to its end to prove that no non-migration Film of the group is behind them: that database work is reported in the counters (pages, examined, peakHeld), not capped.
  // A Film whose verdict or migration class cannot be proved is yielded as `unknown` and the stream ends: nothing behind it can be ranked.
+ // The Cold categories are walked as ORDERED PARTITIONS, lazily and in lexicographic order (tier 2, 3, 4; then pointer absent before present; then known earliest start before no start), never fanned out: a later partition is read only
+ // when the earlier ones are exhausted. Each partition is one flat statement generated from the same predicate text as every other statement (`factsCte` with `flat`), driven by the relation that makes its order an index walk:
+ // known start by the start relation, tiers 2 and 4 by the watched-state relation of their state, tier 3 (no watched fact) by the admission order `discovered DESC, film_id`. The held migration group is keyed WITHOUT the start (F1),
+ // so it spans the known-start and no-start partitions of one (tier, pointer presence). A partition whose driver relation is not configured is empty by definition and costs no statement.
+ const coldPartitions=()=>{
+  const out=[];
+  for(const tier of [2,3,4])for(const pointer of [0,1])for(const known of [true,false]){
+   if(known&&!P.start)continue;
+   if(tier!==3&&!P.watched)continue;
+   out.push({tier,pointer,known,driver:known?'start':tier===3?'all':'watched',driverState:known||tier===3?null:tier===2?'false':'true'});
+  }
+  return out;
+ };
+ const partitionSql=(active,part,after,limit)=>{
+  const {text,binds}=factsCte(active,part.driver,{flat:true,driverState:part.driverState});
+  const where=`ready=1 AND possibly=1 AND recovery_denied=0 AND tier=${part.tier} AND k5=${part.pointer} AND ${part.known?'k6<'+FAR:'k6='+FAR}`;
+  const order=part.known?'k6,discovered_ms DESC,film_id':'discovered_ms DESC,film_id';
+  let resume='',resumeBinds=[];
+  if(after){
+   const tail='(discovered_ms<? OR (discovered_ms=? AND film_id>?))';
+   if(part.known){resume=` AND (k6>? OR (k6=? AND ${tail}))`;resumeBinds=[after[0],after[0],after[1],after[1],after[2]];}
+   else{resume=` AND ${tail}`;resumeBinds=[after[0],after[0],after[1]];}
+  }
+  return {text:`${text}\nSELECT ${COLS} FROM r WHERE ${where}${resume} ORDER BY ${order} LIMIT ?`,binds:[...binds,...resumeBinds,limit]};
+ };
+ const partitionFetch=(active,part)=>async(after,limit)=>{
+  const {text,binds}=partitionSql(active,part,after,limit);
+  const rows=await run(text,binds);
+  // the owner key makes a Film one row per relation; a repeated Film in the ordered walk (equal key and id) is a broken provider, never silently dropped
+  for(let i=0;i<rows.length;i++){if(!rows[i]||typeof rows[i].film_id!=='string'||(i>0&&rows[i].film_id===rows[i-1].film_id))throw new SelectionError('provider_not_unique',String(rows[i]?.film_id));}
+  return rows;
+ };
+ const partitionCursor=part=>row=>part.known?[row.k6,row.discovered_ms,row.film_id]:[row.discovered_ms,row.film_id];
  async function* stream(active,kind,counters,retain){
-  // the segments of one stream, in strict category order; a segment whose driver provider is not configured is empty by definition and costs no statement
-  const segments=kind==='recovery'?(P.recovery?[SEGMENTS.recovery]:[]):[...(P.hot?[SEGMENTS.hot]:[]),...(P.membership?[SEGMENTS.member]:[]),SEGMENTS.cold];
+  // the units of one stream, in strict category order; a unit whose driver provider is not configured is empty by definition and costs no statement
+  const keyset=segment=>({read:(after,limit)=>page(active,kind,after,limit,segment),cursor:row=>cursorOf(row,kind)});
+  const units=kind==='recovery'?(P.recovery?[keyset(SEGMENTS.recovery)]:[]):[...(P.hot?[keyset(SEGMENTS.hot)]:[]),...(P.membership?[keyset(SEGMENTS.member)]:[]),...coldPartitions().map(part=>({read:partitionFetch(active,part),cursor:partitionCursor(part)}))];
   const groupOf=row=>JSON.stringify([kind==='recovery'?row.cohort_ms:null,row.tier,row.k2,row.k3,row.k4,row.k5]);
   let group=null,held=[];
   const release=function*(){for(const item of held)yield item;held=[];};
-  for(const segment of segments){
+  for(const unit of units){
    let after=null,limit=pageSize;
    for(;;){
-    const rows=await page(active,kind,after,limit,segment);
+    const rows=await unit.read(after,limit);
     counters.pages++;
     const pageRows=rows.length;
     const verdicts=await verdictsOf(rows,active);
@@ -245,13 +286,15 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
      else counters.heldDropped++;
     }
     if(pageRows<limit)break;
-    after=cursorOf(entries[entries.length-1].row,kind);
+    after=unit.cursor(entries[entries.length-1].row);
     // a page that did not finish the segment means the traversal needs more of it (rejected predecessors, an equal group): the next page is larger, so the scans of the driver grow with the logarithm of the
     // distance and not linearly. The growth is bounded by `pageCeiling`, an engineering bound of the decoded rows in memory (never a stop: the traversal continues at that size).
     limit=Math.min(limit*2,Math.max(pageCeiling,pageSize));
    }
-   yield* release();
+   // the held migration group is NOT released at the end of a unit: the group key excludes the start, so the known-start and the no-start partitions of one (tier, pointer presence) are ONE group (F1); a row of a later
+   // group releases it, and the end of the stream does
   }
+  yield* release();
   counters.frontierEmpty=true;
  }
  const newCounters=()=>({pages:0,examined:0,rejected:0,unknown:0,peakHeld:0,heldDropped:0,frontierEmpty:false});
@@ -348,9 +391,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const active=activeOf(context);
   const {text,binds}=factsCte(active);
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
-   SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND input_available_ms IS NULL THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
-   MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND input_available_ms IS NOT NULL THEN MAX(discovered_ms,input_available_ms,COALESCE(backoff_end_ms,0))
-            WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
+   SUM(CASE WHEN ((ptr_state IS NULL OR ptr_state='conflict') OR refresh_proven=1) AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
+   MIN(CASE WHEN ((ptr_state IS NULL OR ptr_state='conflict') OR refresh_proven=1) AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
    MAX(rows_per_film) AS max_rows
    FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 GROUP BY tier ORDER BY tier`,binds);
   for(const row of rows)if(row.max_rows!==1)throw new SelectionError('provider_not_unique','a Film has several provider rows in tier '+row.tier);
@@ -371,9 +413,11 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const active=activeOf(context);
   const statement=(segment,extra)=>{const {text,binds}=factsCte(active,segment.driver);return {text:`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${segment.filter}${extra||''} ORDER BY ${KEY} LIMIT ?`,binds:[...binds,pageSize]};};
   return {
-   ready_work_by_category:statement(SEGMENTS.cold),
-   hot_candidates:statement(P.hot?SEGMENTS.hot:SEGMENTS.cold),
-   watchlist_candidates:statement(P.membership?SEGMENTS.member:SEGMENTS.cold),
+   ready_work_by_category:partitionSql(active,{tier:3,pointer:0,known:false,driver:'all',driverState:null},null,pageSize),
+   ...(P.start?{cold_known_start:partitionSql(active,{tier:3,pointer:0,known:true,driver:'start',driverState:null},null,pageSize)}:{}),
+   ...(P.watched?{cold_proven_state:partitionSql(active,{tier:2,pointer:0,known:false,driver:'watched',driverState:'false'},null,pageSize)}:{}),
+   hot_candidates:statement(P.hot?SEGMENTS.hot:SEGMENTS.all),
+   watchlist_candidates:statement(P.membership?SEGMENTS.member:SEGMENTS.all),
    all_categories_one_statement:statement(SEGMENTS.all),
    pointer_by_film_id:{text:'SELECT film_id,state,version_id,current_fingerprint_generation_id FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))',binds:['[]']},
    held_stage_by_film_id:{text:'SELECT film_id,item_digest,held_by_run_id FROM prediction_batch_stage WHERE film_id=?',binds:['film:1']},

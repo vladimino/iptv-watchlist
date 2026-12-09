@@ -63,18 +63,9 @@ Each removal makes the test fail: the backoff readiness term, the exhaustion rea
 - Ordering by `film.id` is binary; the P0 oracle's `localeCompare` agrees on every fixture id (lower case, digits, colon and underscore).
 - The runner, submit, comparator, baseline, cutover and every retirement stay with their nodes (P6, P4, P10, P11, P12, P13). AIR-748 and PR #1222 stay held; no production operation was made.
 
-## Round 3 feasibility record (flat per-stream plan over owner facts)
+## Round 3 delivery (Controller re-review of 7614adb): ordered Cold partition traversal in the dormant module
 
-Test blocks 23 and 24 of `tests/film-prediction-selection.mjs` measure flat per-stream statements over fixture owner facts with PROPOSED indexes (no schema applied). Results and the concept brief are in the reference (section "Round 3 feasibility").
-Headline numbers (VM steps): pointer-absent early fill 6,712 at 2,000 and at 8,000 Films; 6,000-Film rejected prefix 103,353 (keyset 40,860,778); distinct-start known stream 7,473 flat; one equal-start group 198,216 and 396,216 for 3,000 and 6,000 Films (linear, partial sort of the group);
-recovery driver 15,398 at both catalog sizes. Not done: exact P0 ranking of these statements, the merge of the groups, an equal migration-only group beyond `pageCeiling`. The ADR early-stop requirement for Cold is not claimed as met.
-
-Correction: the 103,353-step prefix case excludes pointer-present rows in SQL while the 40,860,778 (keyset) and 6,232,785 (research single pass) cases classify 6,020 residual compatible predictions; they are different workloads, not a speedup. The flat prototypes omit conflict pointers, most freshness axes and recovery exclusion and prove an access path only.
-Real owner grounding (reference, "Grounding in the real owner facts"): no single indexed canonical admission-time column exists (`discovery_admission` has none, `film_lid_admission.admitted_at` is unindexed and LID-only, `catalog_enrichment_member (scope, admitted_at)` is indexed per scope), and X3 availability is the 0069 `published_epg_show` rows, not an earliest-start table.
-Exact-P0 replacement of the shipped Cold access path remains to be done once the admission-time and ordered-availability contracts are settled.
-
-## Round 3 continuation (Controller answer on the order key)
-
-Order key is `discoveredAt` descending with the `0` fallback (typed unknown in evidence), not `catalog_enrichment_member` or an earliest admission across origins. Test block 25 generates the flat Cold statement from the planner's own predicate text and measures it: a populated partition 37,823 VM steps at both 2,000 and 8,000 Films with one index walk and no co-routine;
-an empty partition driven from the admission index 1,216,036 steps at 8,000 Films (walks the admitted set), so tiers 2 and 4 need their own owner relation as the driver. The owner-contract gap note and the missing-fact proposal are in the reference. Not delivered: the lazy partition walk in the planner, exact 61-case P0 parity of it, the F1 boundary across streams and groups beyond `pageCeiling`.
-
+Delivered offline in `src/film-prediction-selection.js`: the Cold categories are walked as lazy, lexicographically ordered partitions (tier, pointer presence, known start before no start), each one flat statement generated from the shared predicate text, with actual keyset continuation and the F1 group held across the known-start and no-start partitions. The 61 P0 selection cases pass on it.
+Measured results, plans, the real 0069 availability path and the diagnostic fix (P1.5a) are in the reference ("Cold traversal: ordered partitions, cost model and what is not claimed"); the order facts of the tests are labelled stand-ins and the owner-contract gap note is a proposal. Earlier research rounds (full single pass, invented fixture index experiments, the "103,353-step" prefix comparison) are superseded history.
+Highlights (VM steps): Cold early fill 38,649 at 2,000 and 8,000 Films (CTE traversal 1,131,014 to 4,491,014); 6,000 residual-rejected predictions then 20 ready 5,592,898 (CTE traversal 40,860,778, same workload); migration-only group of 2,600 1,586,628 with held and skipped buffers at 5; equal-start group of 2,600 965,826.
+Not delivered: production providers, X1-X4, the canonical discovery-order owner field; the P6 and P17d work stays blocked until P5 is accepted.

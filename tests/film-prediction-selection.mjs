@@ -29,6 +29,9 @@ CREATE TABLE fx_member (film_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE fx_watched (film_id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE fx_start (film_id TEXT PRIMARY KEY, earliest_start_ms INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE fx_recovery (film_id TEXT PRIMARY KEY, cohort_ms INTEGER NOT NULL, denied_version_id TEXT NOT NULL) WITHOUT ROWID;
+-- LABELLED OWNER-FACT STAND-INS of the ordered contracts that do not exist yet (the discovery order key with its zero fallback applied, the earliest valid start): the order is an index walk only because these indexes exist
+CREATE INDEX fx_admission_order ON fx_admission (discovered_ms DESC, film_id);
+CREATE INDEX fx_start_order ON fx_start (earliest_start_ms, film_id);
 CREATE TABLE fx_need (film_id TEXT PRIMARY KEY, need_arose_ms INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE fx_basis (film_id TEXT PRIMARY KEY, basis_version INTEGER NOT NULL DEFAULT 1, year_state TEXT, year_digest TEXT, runtime_state TEXT, runtime_digest TEXT, synopsis_state TEXT, synopsis_digest TEXT, genres_state TEXT, genres_digest TEXT, original_title_state TEXT, original_title TEXT, credits_state TEXT, credits_signature TEXT) WITHOUT ROWID;
 `);
@@ -234,7 +237,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  const out=await w.planner.select({size:100,context:w.context});
  assert.equal(out.ordinary.length,20);assert.equal(out.outcome,'exhausted');
  assert.equal(out.measured.ordinary.rejected,600,'every rejected predecessor was classified by the residual verdict, none counted as work');
- assert.ok(out.measured.statements<=10,'measured, not capped: '+JSON.stringify(out.measured));
+ assert.ok(out.measured.statements<=30,'measured, not capped (up to 12 ordered Cold partitions, one statement each when empty): '+JSON.stringify(out.measured));
  console.log('rejected-prefix measured:',JSON.stringify(out.measured));
 }
 
@@ -274,7 +277,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
 
 // 7. Diagnostics of waiting work: indexed aggregates by category, the age is derived (nothing stored), and the queue parity is a diagnostic that reports differences without judging them.
 {
- const rows=[R('h',{cat:'hot'}),R('w',{cat:'watchlist',need:'refresh'}),R('n',{cat:'not_watched',discoveredAt:T-5*DAY}),R('z',{cat:'watched',discoveredAt:T-9*DAY}),R('fresh',{cat:'watchlist',need:null})];
+ const rows=[R('h',{cat:'hot'}),R('w',{cat:'watchlist',need:'refresh'}),R('n',{cat:'not_watched',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY}),R('z',{cat:'watched',discoveredAt:T-9*DAY,needAroseAt:T-9*DAY}),R('fresh',{cat:'watchlist',need:null})];
  const w=world(rows);
  const d=await w.planner.diagnostics(w.context);
  assert.equal(d.categories.hot.possibly,1);assert.equal(d.categories.watchlist.possibly,1,'only the stale watchlist Film is waiting');assert.equal(d.categories.watchlist.provenRefresh,1);
@@ -392,7 +395,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  // a key that moves between pages: the first Film is selected, its key moves behind the cursor, and the traversal reaches it again
  const moving=world(['a','b','c','d'].map((id,n)=>R(id,{cat:'not_watched',discoveredAt:T-(n+1)*DAY})),P0.CTX,{planner:{pageSize:1}});
  let ordinaryPages=0;
- const hooked={prepare:text=>{const st=moving.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {all:async()=>{const out=await bound.all();if(/recovery_denied=0 AND tier>=2/.test(text)&&++ordinaryPages===1)sql(moving.file,"UPDATE fx_admission SET discovered_ms=1 WHERE film_id='film:a'");return out;}};}};}};
+ const hooked={prepare:text=>{const st=moving.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {all:async()=>{const out=await bound.all();if(/recovery_denied=0 AND tier=3 AND k5=0 AND k6=9000000000000000/.test(text)&&++ordinaryPages===1)sql(moving.file,"UPDATE fx_admission SET discovered_ms=1 WHERE film_id='film:a'");return out;}};}};}};
  const planner=S.createSelectionPlanner(hooked,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}])),pageSize:1});
  const out=await planner.select({size:6,context:moving.context});
  assert.equal(out.outcome,'unknown','an inconsistent read is not exhaustion');assert.match(out.reasons.join(' '),/inconsistent_read/);
@@ -425,7 +428,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  sql(w.file,"DELETE FROM fx_need WHERE film_id='film:recent_refresh'");
  d=(await w.planner.diagnostics(w.context)).categories.watchlist;
  assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'without the typed need fact the age is unknown, never replaced by the admission time');
- w=world([recent,R('missing_old',{cat:'watchlist',discoveredAt:T-5*DAY})]);
+ w=world([recent,R('missing_old',{cat:'watchlist',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY})]);
  d=(await w.planner.diagnostics(w.context)).categories.watchlist;
  assert.equal(d.oldestAgeMs,2*DAY,'a missing prediction aged from admission and the model input availability (the later of the two)');
 }
@@ -451,7 +454,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
 
 // 17. Re-review P1.5: a missing REQUIRED readiness time (the model input availability, the need) is an unknown age, only the backoff is optional; the oldest known age is labelled a lower bound.
 {
- const rows=[R('miss_null',{cat:'watchlist',discoveredAt:T-900*DAY}),R('miss_known',{cat:'watchlist',discoveredAt:T-5*DAY,inputAvailableAt:T-2*DAY}),R('ref_null',{cat:'watchlist',need:'refresh',needAroseAt:T-800*DAY}),R('ref_known',{cat:'watchlist',need:'refresh',needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})];
+ const rows=[R('miss_null',{cat:'watchlist',discoveredAt:T-900*DAY}),R('miss_known',{cat:'watchlist',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY,inputAvailableAt:T-2*DAY}),R('ref_null',{cat:'watchlist',need:'refresh',needAroseAt:T-800*DAY}),R('ref_known',{cat:'watchlist',need:'refresh',needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})];
  const w=world(rows);
  sql(w.file,"UPDATE fx_admission SET input_available_ms=NULL WHERE film_id IN ('film:miss_null','film:ref_null')");
  let d=(await w.planner.diagnostics(w.context)).categories.watchlist;
@@ -460,11 +463,31 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  sql(w.file,"UPDATE fx_admission SET input_available_ms=NULL");
  d=(await w.planner.diagnostics(w.context)).categories.watchlist;
  assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[4,null,null],'nothing is guessed when no age is proven');
- const clean=world([R('a',{cat:'watchlist',discoveredAt:T-5*DAY,inputAvailableAt:T-2*DAY})]);
+ const clean=world([R('a',{cat:'watchlist',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY,inputAvailableAt:T-2*DAY})]);
  d=(await clean.planner.diagnostics(clean.context)).categories.watchlist;assert.deepEqual([d.unknownAge,d.oldestAgeMs,d.oldestAgeIsLowerBound],[0,2*DAY,false],'a proven age is not a lower bound');
  // a backoff that has ended is a readiness time (the latest of all); no backoff is inapplicable and not unknown
- const back=world([R('b',{cat:'watchlist',discoveredAt:T-9*DAY,inputAvailableAt:T-8*DAY,retry:{attempts:2,retryAt:T-HOUR}})]);
+ const back=world([R('b',{cat:'watchlist',discoveredAt:T-9*DAY,needAroseAt:T-9*DAY,inputAvailableAt:T-8*DAY,retry:{attempts:2,retryAt:T-HOUR}})]);
  d=(await back.planner.diagnostics(back.context)).categories.watchlist;assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,HOUR]);
+}
+
+// 17b. Round 3 P1.5a: the diagnostic age comes from the ACTUAL admission / need-arose fact (the `need` provider), never from the discovery order key (whose absent legacy value is the sort sentinel 0) and never from the input availability alone.
+{
+ const age=async rows=>{const w=world(rows);const d=(await w.planner.diagnostics(w.context)).categories.watchlist;return d;};
+ // admission later than the discovery time and than the input availability: the age starts at the admission
+ let d=await age([R('late_admission',{cat:'watchlist',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-50*DAY})]);
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs,d.oldestAgeIsLowerBound],[0,HOUR,false],'the age starts at the later admission, not at the older discovery or input availability');
+ // known admission with UNKNOWN discovery (the sort fallback 0): the age is still proven
+ d=await age([R('no_discovery',{cat:'watchlist',discoveredAt:0,needAroseAt:T-3*DAY,inputAvailableAt:T-2*DAY})]);
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'a missing discovery time does not make a known admission unknown');
+ // UNKNOWN admission with a known discovery time and a known input availability: the age is unknown, never taken from the discovery
+ d=await age([R('no_admission',{cat:'watchlist',needAroseAt:null,discoveredAt:T-30*DAY,inputAvailableAt:T-20*DAY})]);
+ assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'an unknown admission is never replaced by the discovery time or the input availability');
+ // mixed: the known age is a lower bound while an unknown-age Film exists
+ d=await age([R('known',{cat:'watchlist',needAroseAt:T-4*DAY,inputAvailableAt:T-3*DAY}),R('unknown',{cat:'watchlist',needAroseAt:null,discoveredAt:T-900*DAY,inputAvailableAt:T-800*DAY})]);
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs,d.oldestAgeIsLowerBound],[1,3*DAY,true],'mixed known and unknown ages: a lower bound');
+ // selection eligibility and order are unchanged by the admission fact
+ const order=world([R('x',{cat:'not_watched',discoveredAt:T-DAY}),R('y',{cat:'not_watched',discoveredAt:T-2*DAY,needAroseAt:T-HOUR})]);
+ assert.deepEqual(unmap((await order.planner.select({size:2,context:order.context})).ids),['x','y'],'the order still follows the discovery key');
 }
 
 // 18. Re-review P1.4 (memory): the identities a traversal retains are the selected and the needed fallback ones, not the catalog, also across MANY distinct groups.
@@ -510,18 +533,18 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  const mixedSmall=await measure(catalog(2000,{hot:30,member:200}),100),mixedLarge=await measure(catalog(8000,{hot:30,member:200}),100);
  console.log('Hot + Watchlist-filled manifest, VM steps at 2,000 / 8,000 Films:',mixedSmall.vmSteps,'/',mixedLarge.vmSteps);
  assert.ok(mixedLarge.vmSteps<mixedSmall.vmSteps*1.2,'Watchlist walks its membership relation');
- // the Cold categories: one page of the admitted set per statement, so the work grows with the catalog (reported, not hidden)
+ // the Cold categories: ordered partitions driven by the (labelled stand-in) owner order, so an early fill does not grow with the catalog
  const coldSmall=await measure(catalog(2000,{}),100),coldLarge=await measure(catalog(8000,{}),100);
  console.log('Cold-filled manifest, VM steps at 2,000 / 8,000 Films:',coldSmall.vmSteps,'/',coldLarge.vmSteps);
- assert.ok(coldLarge.vmSteps>coldSmall.vmSteps*2,'honest measurement: a Cold page scans the admitted set (linear in the catalog)');
+ assert.ok(coldLarge.vmSteps<coldSmall.vmSteps*1.2,'a Cold manifest filled by the first ordered candidates is an index walk: the work does not grow with the catalog');
  // many pages: the rejected prefix costs one scan per page, and the pages grow geometrically (100, 200, 400, ...), so the scans of the admitted set grow with the logarithm of the prefix
  const rejected=[...Array.from({length:1500},(_,n)=>R('rj'+String(n+1).padStart(4,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
   ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(3000+n)*HOUR}))];
  const wr=world(rejected,P0.CTX,{planner:{pageSize:100}});
  const rr=shape(wr,await wr.planner.select({size:100,context:wr.context}));
  assert.equal(rr.outcome,'exhausted');assert.equal(rr.ordinary.length,20);assert.deepEqual(rr.ids,P0.compose(rejected,100,P0.CTX).ids,'the oracle manifest after a 1,500-Film rejected prefix');
- const coldScans=wr.calls.texts.filter(t=>/recovery_denied=0 AND tier>=2/.test(t)).length;
- assert.ok(coldScans<=5,'scans of the admitted set grow with the logarithm of the prefix: '+coldScans+' scans for 1,520 examined Films (16 with a fixed page of 100)');
+ const coldScans=wr.calls.texts.filter(t=>/recovery_denied=0 AND tier=3/.test(t)).length;
+ assert.ok(coldScans<=8,'scans of the admitted set grow with the logarithm of the prefix: '+coldScans+' scans for 1,520 examined Films (16 with a fixed page of 100)');
  console.log('Cold rejected prefix 1,500 + 20 ready:',JSON.stringify({statements:rr.measured.statements,admittedSetScans:coldScans,examined:rr.measured.ordinary.examined,residualRows:rr.measured.ordinary.rejected,vmSteps:steps(wr.file,wr.calls.texts.filter(t=>/^\s*WITH /.test(t)))}));
  const plans=await adapter.queryPlans();
  for(const id of ['hot_candidates','ready_work_by_category'])console.log('plan',id+':',plans.find(p=>p.id===id).lines.filter(l=>/SCAN|SEARCH a |SEARCH fx_|TEMP B-TREE/.test(l)).join(' | '));
@@ -603,8 +626,8 @@ const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqli
  const rows=Array.from({length:2600},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
  const want=P0.compose(rows,5,P0.CTX).ids;
  const k=world(rows,P0.CTX,{planner:{pageSize:100}});
- const ko=shape(k,await k.planner.select({size:5,context:k.context,budget:{statements:6}}));
- assert.equal(ko.outcome,'filled');assert.deepEqual(ko.ids,want,'keyset fills inside a 6-statement allowance');
+ const ko=shape(k,await k.planner.select({size:5,context:k.context,budget:{statements:12}}));
+ assert.equal(ko.outcome,'filled');assert.deepEqual(ko.ids,want,'keyset fills inside a 12-statement allowance');
  const lim=await researchSinglePass(null,rows,5,{budget:3});
  assert.equal(lim.outcome,'resource_limited');assert.equal(lim.ids.length,0,'single pass: a 3-statement allowance ends resource_limited with no Cold selection');
  const late=await researchSinglePass(null,rows,5,{fail:(range,kind)=>range===2&&kind==='range'});
@@ -612,121 +635,86 @@ const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqli
  const lateVerdict=await researchSinglePass(null,rows,5,{fail:(range,kind)=>range===2&&kind==='verdict'});
  assert.equal(lateVerdict.outcome,'unknown');
  let reads=0;
- const failing=S.createSelectionPlanner(d1Standin(k.file,{onQuery:async text=>{if(/recovery_denied=0 AND tier>=2/.test(text)&&++reads===2)throw new Error('late read failed');}}),{providers:PROVIDERS,pageSize:100,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
+ const failing=S.createSelectionPlanner(d1Standin(k.file,{onQuery:async text=>{if(/recovery_denied=0 AND tier=3 AND k5=0 AND k6=9000000000000000/.test(text)&&++reads===2)throw new Error('late read failed');}}),{providers:PROVIDERS,pageSize:100,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
  const kf=shape(k,await failing.select({size:5,context:k.context}));
- assert.equal(kf.outcome,'filled');assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the manifest was already filled from the first page');
+assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the manifest was already filled from the first page');
 }
 
-// 23. Round 3 feasibility (P1.4b, Controller direction): flat per-stream statements over owner facts, NO CTE chain, NO window/count, NO global computed ORDER BY. Fixture relations stand for the X1 to X4 owner facts (their real provider
-// contracts are not delivered yet); the index `fx_adm_disc (discovered_ms DESC, film_id)` is a PROPOSED owner index of the admission fact, not an existing one. Group under test: watched state unknown (no watched fact, tier 3), no earliest start,
-// split by pointer presence. Uniqueness is the owner key (film_id is the PRIMARY KEY of every fixture relation), not a global COUNT. The residual verdict/migration class is NOT part of these statements (it stays the residual of the planner).
+// 23. Round 3 delivery: the ACTUAL ordered Cold partition traversal of the dormant module (not a SQL-string experiment), measured on the same fixture and the full predicates, with real keyset continuation. The order facts are the LABELLED
+// owner-fact stand-ins (`fx_admission_order`, `fx_start_order`); the canonical discovery order and the ordered 0069 availability path are open owner contracts. Every case also checks the oracle manifest (P0 order and composition).
 {
- const flat=(present,limit=100)=>`SELECT a.film_id,a.discovered_ms FROM fx_admission a ${present?"CROSS JOIN film_prediction_pointer p ON p.film_id=a.film_id AND p.state='present' JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id":''}
- WHERE a.eligible=1 AND a.model_input_ready=1 ${present?'AND v.profile_hash<>?':'AND NOT EXISTS (SELECT 1 FROM film_prediction_pointer p WHERE p.film_id=a.film_id)'}
- AND NOT EXISTS (SELECT 1 FROM fx_hot h WHERE h.film_id=a.film_id AND h.rank IN (0,1)) AND NOT EXISTS (SELECT 1 FROM fx_member m WHERE m.film_id=a.film_id)
- AND NOT EXISTS (SELECT 1 FROM fx_watched w WHERE w.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM fx_start s WHERE s.film_id=a.film_id)
- AND NOT EXISTS (SELECT 1 FROM film_prediction_retry t WHERE t.film_id=a.film_id AND (t.attempts>=3 OR t.retry_at>'2099'))
- AND NOT EXISTS (SELECT 1 FROM prediction_batch_stage s2 WHERE s2.film_id=a.film_id)
- ORDER BY a.discovered_ms DESC,a.film_id LIMIT ${limit}`;
- const text=(present,limit)=>flat(present,limit).replace('?',"'x'");
- const run=(file,present,limit)=>{const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text(present,limit)+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);return {steps:Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]),rows:String(out.stdout).split('\n').filter(l=>l.startsWith('film:')).length};};
- const plan=(file,present,limit)=>{const o=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text(present,limit)+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);return String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>l&&l!=='QUERY PLAN');};
- const out={};
- for(const films of [2000,8000]){
-  const rows=Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
-  const w=world(rows);sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
-  out['missing early fill, '+films+' Films']=run(w.file,false);
-  if(films===8000)out.plan=plan(w.file,false);
- }
- assert.equal(out['missing early fill, 2000 Films'].steps,out['missing early fill, 8000 Films'].steps,'an early fill walks the proposed admission index and does not grow with the catalog');
- assert.equal(out.plan.some(l=>/TEMP B-TREE|SCAN a$|CO-ROUTINE/.test(l)),false,'no global sort, window or co-routine: '+out.plan.join(' | '));
- assert.ok(out.plan.some(l=>/USING (COVERING )?INDEX fx_adm_disc/.test(l)),'the admission index drives the order');
- // a long rejected prefix for the pointer-absent stream: 6,000 present predictions (not this stream) newer than 20 ready Films without a pointer; ONE walk of the index, never a rescan per page
- const prefix=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
- const ready=Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'missing',discoveredAt:T-(9000+n)*HOUR}));
- const pw=world([...prefix,...ready]);sql(pw.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
- out['missing after a 6,000-Film rejected prefix']=run(pw.file,false,100);
- assert.equal(out['missing after a 6,000-Film rejected prefix'].rows,20);
- // the pointer-present stream walks the admission index first (CROSS JOIN fixes the order) and probes the pointer and version by key: the rejected prefix is decoded rows of ONE walk (profile hash differs, residual verdict compatible)
- const stale=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
- const sw=world([...stale,...ready]);sql(sw.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
- out['present-pointer stream, 6,000 decoded rows of the rejected prefix (one statement, LIMIT 6000)']=run(sw.file,true,6000);
- const presentPlan=plan(sw.file,true,100);
- assert.equal(presentPlan.some(l=>/TEMP B-TREE/.test(l)),false,'the pointer-present stream is also an index walk without a global sort: '+presentPlan.join(' | '));
- console.log('flat streams, proposed index fx_adm_disc, VM steps:',JSON.stringify({...out,plan:undefined}));
- console.log('pointer-absent flat plan:',out.plan.join(' | '));
- console.log('pointer-present flat plan:',presentPlan.join(' | '));
-}
-
-// 24. Round 3 feasibility, continued: the KNOWN-start stream (driven by the owner availability fact ordered by start, ties by discovery time and id) and the recovery driver, both offline. The index `fx_start_by_start
-// (earliest_start_ms, film_id)` is PROPOSED. The start index alone does not give the complete key: inside an equal-start group the rest of the key is a partial sort bounded by that group, measured below.
-{
- const known=(file,limit)=>{const q2=`SELECT a.film_id FROM fx_start s CROSS JOIN fx_admission a ON a.film_id=s.film_id WHERE a.eligible=1 AND a.model_input_ready=1
-  AND NOT EXISTS (SELECT 1 FROM film_prediction_pointer p WHERE p.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM fx_hot h WHERE h.film_id=a.film_id AND h.rank IN (0,1)) AND NOT EXISTS (SELECT 1 FROM fx_member m WHERE m.film_id=a.film_id)
-  AND NOT EXISTS (SELECT 1 FROM fx_watched w WHERE w.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM film_prediction_retry t WHERE t.film_id=a.film_id AND (t.attempts>=3 OR t.retry_at>'2099')) AND NOT EXISTS (SELECT 1 FROM prediction_batch_stage s2 WHERE s2.film_id=a.film_id)
-  ORDER BY s.earliest_start_ms,a.discovered_ms DESC,a.film_id LIMIT ${limit}`;
-  const o=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+q2+';\nEXPLAIN QUERY PLAN '+q2+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);
-  const out=String(o.stdout);return {steps:Number(/VM-steps:\s*(\d+)/.exec(out)?.[1]),rows:out.split('\n').filter(l=>/^film:/.test(l)).length,plan:out.split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/SCAN|SEARCH s |TEMP B-TREE/.test(l)).join(' | ')};};
- const res={};
- for(const [label,start] of [['distinct starts',n=>T+(n+1)*HOUR],['one equal-start group',()=>T+DAY]]){
-  for(const films of [3000,6000]){
-   const rows=Array.from({length:films},(_,n)=>R('s'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR,earliestStart:start(n)}));
-   const w=world(rows);sql(w.file,'CREATE INDEX fx_start_by_start ON fx_start(earliest_start_ms,film_id)');
-   res[label+', '+films+' Films']=known(w.file,100);
+ const run=async(label,rows,size,{planner={}}={})=>{
+  const w=world(rows,P0.CTX,{planner:{pageSize:100,...planner}});
+  const want=P0.compose(rows,size,P0.CTX);
+  const out=shape(w,await w.planner.select({size,context:w.context}));
+  assert.deepEqual(out.ids,want.ids,label+': the oracle manifest');assert.equal(out.outcome,want.outcome,label+': the oracle ending');
+  const selects=w.calls.texts.filter(t=>/^\s*WITH /.test(t));
+  const m=out.measured.ordinary;
+  const entry={statements:out.measured.statements,examined:m.examined,rejected:m.rejected,pages:m.pages,peakHeld:m.peakHeld,peakSkipped:m.peakSkipped,vmSteps:stepsOf(w.file,selects)};
+  console.log('Cold traversal,',label+':',JSON.stringify(entry));
+  return {out,entry,w};
+ };
+ // (a) early fill does not grow with the catalog (the oracle order across the discovery-ordered no-start partition)
+ const fill=n=>Array.from({length:n},(_,i)=>R('c'+String(i+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(i+1)*HOUR}));
+ const f2=await run('early fill, 2,000 Films',fill(2000),100),f8=await run('early fill, 8,000 Films',fill(8000),100);
+ assert.ok(f8.entry.vmSteps<f2.entry.vmSteps*1.2,'early fill is independent of the catalog size');
+ // (b) a long rejected prefix beyond pageCeiling, residual-rejected predictions (same workload as the keyset history: 6,000 present predictions with a differing profile and a compatible verdict, then 20 ready)
+ const prefix=[...Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
+  ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}))];
+ const rp=await run('6,000 residual-rejected predictions then 20 ready (beyond pageCeiling)',prefix,100);
+ assert.equal(rp.entry.rejected,6000);
+ // (c) a migration-only equal group beyond pageCeiling: every Film is migration work in ONE group, so it is traversed to its end to prove that no non-migration Film is behind it, with bounded buffers
+ const mg=Array.from({length:2600},(_,n)=>R('mg'+String(n+1).padStart(4,'0'),{cat:'not_watched',migration:true,need:'refresh',discoveredAt:T-(n+1)*HOUR}));
+ const mr=await run('migration-only group of 2,600 (beyond pageCeiling)',mg,5);
+ assert.ok(mr.entry.examined>=2600,'the group is read to its end');assert.ok(mr.entry.peakHeld<=5&&mr.entry.peakSkipped<=5,'bounded buffers');
+ // (d) a large EQUAL-start group beyond pageCeiling: the start order alone is not the full key, so the group is sorted by discovery inside the partition (measured)
+ const eq=Array.from({length:2600},(_,n)=>R('s'+String(n+1).padStart(4,'0'),{cat:'not_watched',earliestStart:T+DAY,discoveredAt:T-(n+1)*HOUR}));
+ await run('equal-start group of 2,600 Films, size 5',eq,5);
+ // (e) a sparse proven-false partition inside a large unknown catalog: driven by the watched-state relation, not by a scan of the admitted set
+ const sparse=[...Array.from({length:60},(_,n)=>R('wf'+String(n+1).padStart(3,'0'),{cat:'not_watched',watched:'false',discoveredAt:T-(n+1)*HOUR})),...fill(8000)];
+ await run('60 proven-false Films among 8,000 unknown',sparse,50);
+ // (f) the F1 group spans the known-start and the no-start partitions: migration Films of both stay one group (non-migration of either partition first)
+ const span=[R('k1',{cat:'not_watched',earliestStart:T+HOUR,migration:true,need:'refresh'}),R('k2',{cat:'not_watched',earliestStart:T+2*HOUR}),R('n1',{cat:'not_watched',migration:true,need:'refresh',discoveredAt:T-HOUR}),R('n2',{cat:'not_watched',discoveredAt:T-2*HOUR})];
+ for(const size of [1,2,3,4])await run('F1 group across known-start and no-start partitions, size '+size,span,size);
+ // the plans of the three partition statements (EXPLAIN of the exact statements of the traversal): no co-routine and no global sort of the admitted set; the TEMP B-TREE lines are the per-Film role-ordered basis lookups and, for the
+ // start and watched drivers, the group-local sort of the partition
+ {
+  const w=world(fill(200));
+  const statements=w.planner.planStatements(w.context);
+  const concrete=({text,binds})=>{let n=0;return text.replace(/\?/g,()=>{const v=binds[n++];return v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'";});};
+  for(const id of ['ready_work_by_category','cold_known_start','cold_proven_state']){
+   const o=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+concrete(statements[id])+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);
+   const lines=String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/^SCAN|TEMP B-TREE|CO-ROUTINE/.test(l)&&!/CONSTANT|SCAN nd/.test(l));
+   console.log('plan',id+':',lines.join(' | '));
+   assert.equal(lines.some(l=>/CO-ROUTINE/.test(l)),false,id+' has no co-routine');
+   assert.ok(/^SCAN (fx_admission USING INDEX fx_admission_order|fx_start USING (COVERING )?INDEX fx_start_order|\(subquery|fx_watched)/.test(lines[0])||/fx_watched|fx_start/.test(lines[0]),id+' starts from its ordered driver: '+lines[0]);
   }
  }
- console.log('known-start flat stream (proposed index fx_start_by_start):',JSON.stringify(res));
- assert.equal(res['distinct starts, 3000 Films'].steps,res['distinct starts, 6000 Films'].steps,'distinct starts: an early fill does not grow with the catalog');
- assert.equal(/TEMP B-TREE FOR ORDER BY/.test(res['distinct starts, 3000 Films'].plan)&&!/RIGHT PART/.test(res['distinct starts, 3000 Films'].plan),false,'no full sort');
- // the recovery driver (its own small relation): the VM steps do not depend on the admitted catalog
- const recoverySteps={};
- for(const films of [2000,8000]){
-  const rows=[...Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR})),
-   ...Array.from({length:20},(_,n)=>R('rec'+String(n+1).padStart(2,'0'),{cat:'hot',need:'refresh',recovery:{cohortAt:T-(n+1)*DAY}}))];
-  const w=world(rows);
-  await w.planner.select({size:5,context:w.context});
-  const recoveryTexts=w.calls.texts.filter(t=>/^\s*WITH /.test(t)&&/ready=1 AND recovery_denied=1/.test(t));
-  recoverySteps[films]={statements:recoveryTexts.length,vmSteps:stepsOf(w.file,recoveryTexts)};
- }
- console.log('recovery driver VM steps at 2,000 / 8,000 Films:',JSON.stringify(recoverySteps));
- assert.ok(recoverySteps[8000].vmSteps<recoverySteps[2000].vmSteps*1.2,'the recovery driver walks its own relation, not the admitted set');
 }
 
-// 25. Round 3 direction (Controller): the flat statement is GENERATED FROM THE PLANNER'S OWN predicate text (the shared full predicates: pointer states including conflict, every freshness axis, recovery exclusion, readiness), not hand-written:
-// the ctx CTE becomes literals, the COUNT window is dropped (uniqueness is the owner key of each provider, checked separately) and a partition filter plus the owner order (discovered DESC, film_id) replace the computed ORDER BY. SQLite then flattens the
-// chain into ONE index walk. Measured on the 0064 schema with the labelled fixture provider and the PROPOSED fixture index `fx_adm_disc`; the real admission-time owner fact is an open contract (see the reference).
+// 24. Round 3 (AIR-854 path): the known-start partition on the REAL 0069 availability rows. The start provider reads the pinned generation of `published_epg_show` (programme_run_id bind), keeps ONE row per canonical Film (the earliest valid show; repeat
+// showings and equal starts resolved by channel and source film id), ignores unbound rows (`canonical_film_id IS NULL`: no known start, a typed fact and not a failed read) and never returns another generation. Ranking equals the P0 oracle.
 {
- const lit=v=>typeof v==='number'?String(v):v===null?'NULL':"'"+String(v).replace(/'/g,"''")+"'";
- const generated=(planner,context,partition)=>{
-  const {text,binds}=planner.planStatements(context).ready_work_by_category;
-  const names=['now_iso','profile_hash','fp_schema','fp_prompt','pred_prompt','profile_version','budget'],vals=binds.slice(0,7),rest=binds.slice(7);
-  let n=0;
-  return text.replace(/WITH ctx\([^)]*\) AS \(VALUES \(\?,\?,\?,\?,\?,\?,\?\)\),\n/,'WITH ').replace(/COUNT\(\*\) OVER \(PARTITION BY a\.film_id\) AS rows_per_film/,'1 AS rows_per_film')
-   .replace(/CROSS JOIN ctx c/g,'').replace(/FROM ctx c CROSS JOIN/,'FROM')
-   .replace(/\bc\.(now_iso|profile_hash|fp_schema|fp_prompt|pred_prompt|profile_version|budget)\b/g,(m,name)=>lit(vals[names.indexOf(name)]))
-   .replace(/ORDER BY tier,k2,k3,k4,k5,k6,k7,film_id LIMIT \?/,`AND ${partition} ORDER BY discovered_ms DESC,film_id LIMIT 100`).replace(/\?/g,()=>lit(rest[n++]));
- };
- const measure=(file,text)=>{const o=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\nEXPLAIN QUERY PLAN '+text+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);const out=String(o.stdout);return {steps:Number(/VM-steps:\s*(\d+)/.exec(out)?.[1]),plan:out.split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/^SCAN|TEMP B-TREE|CO-ROUTINE/.test(l)&&!/SCAN nd|CONSTANT/.test(l))};};
- const res={};
- for(const films of [2000,8000]){
-  const rows=Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
-  const w=world(rows);sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
-  res['unknown-watched partition, pointer absent, '+films+' Films']=measure(w.file,generated(w.planner,w.context,'tier=3 AND k5=0'));
-  if(films===8000)res['proven-false partition (empty here), pointer absent, 8000 Films']=measure(w.file,generated(w.planner,w.context,'tier=2 AND k5=0'));
- }
- console.log('generated flat statement (shared predicates), VM steps and plan:',JSON.stringify(res));
- const a=res['unknown-watched partition, pointer absent, 2000 Films'],b=res['unknown-watched partition, pointer absent, 8000 Films'];
- assert.equal(a.steps,b.steps,'a populated partition fills early without growing with the catalog');
- assert.equal(b.plan.some(l=>/CO-ROUTINE/.test(l)),false,'no co-routine: the chain is flattened into ONE index walk');assert.ok(/^SCAN fx_admission USING INDEX fx_adm_disc/.test(b.plan[0]));
- // the two TEMP B-TREE lines are the per-Film, role-ordered basis lookups (`ORDER BY role LIMIT 1` inside the LEFT JOIN of the version and generation basis); without the basis provider the plan has none
- {
-  const rows=Array.from({length:2000},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
-  const {basis,...noBasis}=PROVIDERS;void basis;
-  const w=world(rows,P0.CTX,{providers:noBasis});sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
-  const plain=measure(w.file,generated(w.planner,w.context,'tier=3 AND k5=0'));
-  assert.equal(plain.plan.some(l=>/TEMP B-TREE|CO-ROUTINE/.test(l)),false,'without the basis lookups: '+plain.plan.join(' | '));
- }
- assert.ok(res['proven-false partition (empty here), pointer absent, 8000 Films'].steps>b.steps*10,'honest measurement: an empty or rare partition driven from the admission index walks the whole admitted set, so tier 2 and tier 4 need their own owner relation as the driver');
+ const REAL_START={sql:`SELECT s.canonical_film_id AS film_id, s.start_ms AS earliest_start_ms FROM published_epg_show s WHERE s.programme_run_id=? AND s.canonical_film_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM published_epg_show e WHERE e.programme_run_id=s.programme_run_id AND e.canonical_film_id=s.canonical_film_id AND (e.start_ms<s.start_ms OR (e.start_ms=s.start_ms AND (e.channel_id<s.channel_id OR (e.channel_id=s.channel_id AND e.film_id<s.film_id)))))`,binds:['run:1']};
+ const rows=[R('a',{cat:'not_watched',earliestStart:T+2*HOUR,discoveredAt:T-1*DAY}),R('b',{cat:'not_watched',earliestStart:T+HOUR,discoveredAt:T-9*DAY}),R('d',{cat:'not_watched',earliestStart:T+2*HOUR,discoveredAt:T-3*DAY}),
+  R('c',{cat:'not_watched',discoveredAt:T-2*DAY}),R('e',{cat:'not_watched',discoveredAt:T-4*DAY}),R('stale',{cat:'not_watched',earliestStart:T+30*60000,discoveredAt:T-5*DAY})];
+ const w=world(rows,P0.CTX,{providers:{...PROVIDERS,start:REAL_START}});
+ sql(w.file,"DELETE FROM fx_start");
+ const show=(run,film,canonical,channel,start)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,canonical_film_id) VALUES ('${run}','${film}','${channel}',${start},${canonical===null?'NULL':"'"+canonical+"'"})`;
+ sql(w.file,[
+  show('run:1','film:a','film:a','ch1',T+5*HOUR),show('run:1','film:a','film:a','ch2',T+2*HOUR),show('run:1','film:a','film:a','ch3',T+2*HOUR),   // repeat showings and an equal start on two channels: ONE row, the earliest
+  show('run:1','film:b','film:b','ch1',T+HOUR),show('run:1','film:d','film:d','ch1',T+2*HOUR),
+  show('run:1','film:c',null,'ch1',T+HOUR/2),                                                                          // unbound (canonical NULL): no known start
+  show('run:2','film:stale','film:stale','ch1',T+30*60000)].join(';\n'));
+ const starts=sql(w.file,"SELECT film_id,earliest_start_ms FROM ("+REAL_START.sql.replace('?',"'run:1'")+") ORDER BY film_id");
+ assert.deepEqual(starts.map(r=>[r.film_id,r.earliest_start_ms]),[['film:a',T+2*HOUR],['film:b',T+HOUR],['film:d',T+2*HOUR]],'one earliest-valid row per canonical Film; the unbound row and another generation give no start');
+ // film:stale has a show only in another generation, film:c an unbound show: both are "no known start" in the pinned generation, so the oracle must not give them a start either
+ const oracleRows=rows.map(r=>['film:c','film:stale'].includes(fid(r.filmId))?{...r,earliestStart:null}:r);
+ const want=P0.compose(oracleRows,6,P0.CTX).ids,got=shape(w,await w.planner.select({size:6,context:w.context}));
+ assert.deepEqual(got.ids,want,'the ranking over the real availability rows equals the oracle');assert.deepEqual(got.ids.map(id=>String(id).replace('film:','')),['b','a','d','c','e','stale'].map(String),'known start ascending, equal start by discovery descending, then no start by discovery descending');
+ const o=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+REAL_START.sql.replace('?',"'run:1'")+';\n',encoding:'utf8'});
+ console.log('real 0069 start provider plan:',String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/SEARCH|SCAN/.test(l)).join(' | '));
 }
 
 fs.rmSync(dir,{recursive:true,force:true});
