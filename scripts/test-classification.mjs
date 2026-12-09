@@ -548,6 +548,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "prediction-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
  "event-authority.mjs": {
   "suite": "core"
  },

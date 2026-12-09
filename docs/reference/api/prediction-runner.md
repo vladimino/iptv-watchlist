@@ -273,3 +273,7 @@ Implementation contract (ADR 0194, as built; it refines the ADR text where the l
 ## Accepted selection and composition contract (ADR 0245, Accepted, not delivered)
 
 [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) replaces, once delivered, the stored-queue selection described above with a computed selection and a new manifest composition (priority order Hot, Watchlist, proven unwatched, unknown, proven watched (P2/U1); missing before refresh within a category; recovery share 40% with work-conserving fill; migration share 50% of the remaining ordinary slots with work-conserving fill). **It is Accepted as design, not delivered, and changes no current behavior or API.** This page remains the runtime contract until the delivery cards change it.
+
+## Event outbox visibility adapter (AIR-786, inert)
+
+The terminal and skipped Events of a run are delivered today from the D1 outbox row through the R2 journal. A same-D1 form (the Event row and `pending -> delivered` in one batch, with the five outcomes refused admission, admitted skipped, superseded, quarantined and delivered kept distinct) exists in `src/prediction-event-visibility-d1.js` but is **not called by the Worker**; no route, MCP tool or response of this API changes. See the [events reference](../domain/events.md#delivered-inert-d1-visibility-adapter-of-the-predictions-outbox-air-786-adr-0240-decision-5-class-b-same-d1-witness).

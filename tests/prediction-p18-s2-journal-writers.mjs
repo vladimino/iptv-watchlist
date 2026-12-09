@@ -533,7 +533,8 @@ const W=await world();
  const main=audit('src/prediction-d1.js',/journalHead\(|journalTail\(/);
  assert.deepEqual(main.map(h=>h.name).sort(),['saveFingerprint','saveLease','savePredictions','saveProfile','saveQueueDocument','saveRun']);
  assert.ok(main.every(h=>h.journaled),'every main fenced writer carries guard+head+events: '+JSON.stringify(main));
- const aux=audit('src/prediction-aux-d1.js',/journalGroup\(|journalTail\(/);
+ // AIR-786: `settleOutbox` composes the journal producer through the ONE settle plan (`planSettleOutbox` builds the group and its tail), so the plan call counts as the producer.
+ const aux=audit('src/prediction-aux-d1.js',/journalGroup\(|journalTail\(|planSettleOutbox\(/);
  assert.deepEqual(aux.map(h=>h.name).sort(),['admitOutbox','compactSettled','dropStageRows','failOutbox','mergeStage','noteCapRefusal','settleOutbox','writeManifest','writeSourceAt']);
  assert.ok(aux.every(h=>h.journaled),'every aux runBatch writer carries guard+head+events: '+JSON.stringify(aux));
  const recovery=audit('src/prediction-recovery-intent.js',/journalHead\(|eventStatements\(/);

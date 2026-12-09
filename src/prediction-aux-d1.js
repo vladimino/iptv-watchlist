@@ -547,7 +547,15 @@ export async function outboxAdmission(authority,{kind,identity,event,journalKey,
 // The target run must not have been recovered by a successor in the meantime: a compare-and-swap on the run's OWN row, in the same batch as its terminal write.
 export const runNotSupersededGuard=runId=>["UPDATE prediction_aux_cas SET ok=(SELECT count(*)=0 FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL) WHERE id=1",[String(runId)]];
 // Settles a record after the journal proved the write (or a recovering run superseded it). Monotone and idempotent: a settled row stays as it is.
-export async function settleOutbox(db,authority,eventKey,state,{guard=null,writer=null,fence=null,supersededRun=null,now=Date.now}={}){
+export async function settleOutbox(db,authority,eventKey,state,options={}){
+ const plan=await planSettleOutbox(db,authority,eventKey,state,options);
+ await runBatch(db,[...plan.lead,...plan.tail]);
+}
+// AIR-786 (ADR 0240 decision 5, prediction outbox adapter): the statements of ONE settle, split so a caller that must commit something else in the SAME batch (the Event visibility adapter's first-visibility
+// statements) can place it between `lead` (guards, the conditional UPDATE and its postconditions) and `tail` (the P18 journal events, which stay LAST). `settleOutbox` is exactly `[...lead,...tail]`.
+// Options beyond the settle's own: `from` (the states the UPDATE may leave; default pending and quarantined, as before) and `strict` (a `changes()=1` fence right after the UPDATE: the batch fails closed, with
+// `prediction_aux_cas`, when the row was not settled by THIS statement; the documented no-op of a replayed settle is the default and stays so).
+export async function planSettleOutbox(db,authority,eventKey,state,{guard=null,writer=null,fence=null,supersededRun=null,now=Date.now,from=['pending','quarantined'],strict=false}={}){
  if(state!=='delivered'&&state!=='superseded')throw failed('prediction_aux_conflict',undefined,'settle_state');
  const stamp=new Date(now()).toISOString();
  // A supersession is decided against the TARGET run's own state in the same snapshot (it carries `recoveredByRunId`), never against an earlier unfenced read.
@@ -565,7 +573,7 @@ export async function settleOutbox(db,authority,eventKey,state,{guard=null,write
  let before=null,settling=false;
  if(journaled){
   before=await readOutboxRow(db,eventKey).catch(error=>{rethrow(error);throw error;});
-  settling=!!before&&(before.state==='pending'||before.state==='quarantined');
+  settling=!!before&&from.includes(before.state);
   if(settling&&state==='superseded'){
    const recovered=await one(db,"SELECT count(*) AS n FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL",[supersededRun]).catch(error=>{rethrow(error);throw error;});
    settling=Number(recovered?.n||0)>0;
@@ -573,12 +581,12 @@ export async function settleOutbox(db,authority,eventKey,state,{guard=null,write
  }
  const events=settling?[{family:'outbox_event',kind:'changed',evidence:{eventKey,state,row:{...before,state,settledAt:stamp,lastAttemptAt:before.lastAttemptAt||stamp}}}]:[];
  const group=journalGroup(authority,'prediction-aux-d1:settleOutbox',events,now);
- const statements=[...group.head,...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),...group.bump,["UPDATE prediction_event_outbox SET state=?, settled_at=?, last_attempt_at=COALESCE(last_attempt_at,?) WHERE event_key=? AND state IN ('pending','quarantined')"+target,[state,stamp,stamp,eventKey,...(target?[supersededRun]:[])]]];
- if(journaled&&settling)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at=?) WHERE id=1',[eventKey,state,stamp]]);
- else if(journaled&&before)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at IS ?) WHERE id=1',[eventKey,before.state,before.settledAt]]);
- else if(journaled)statements.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=0) FROM prediction_event_outbox WHERE event_key=?) WHERE id=1',[eventKey]]);
- statements.push(...journalTail(group.commitId,events));
- await runBatch(db,statements);
+ const lead=[...group.head,...guardsFor(authority,guard,{fence:outboxFence({fence,writer}),writer}),...group.bump,["UPDATE prediction_event_outbox SET state=?, settled_at=?, last_attempt_at=COALESCE(last_attempt_at,?) WHERE event_key=? AND state IN ("+from.map(()=>'?').join(',')+")"+target,[state,stamp,stamp,eventKey,...from,...(target?[supersededRun]:[])]]];
+ if(strict)lead.push(['UPDATE prediction_aux_cas SET ok=changes() WHERE id=1',[]]);
+ if(journaled&&settling)lead.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at=?) WHERE id=1',[eventKey,state,stamp]]);
+ else if(journaled&&before)lead.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND state=? AND settled_at IS ?) WHERE id=1',[eventKey,before.state,before.settledAt]]);
+ else if(journaled)lead.push(['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=0) FROM prediction_event_outbox WHERE event_key=?) WHERE id=1',[eventKey]]);
+ return {lead,tail:journalTail(group.commitId,events),stamp,settling};
 }
 // A failed delivery: attempts + 1 on a pending row (target compare-and-swap on the attempts read), quarantine at the 8th.
 export async function failOutbox(db,authority,row,{guard=null,writer=null,fence=null,now=Date.now}={}){

@@ -1,0 +1,277 @@
+// AIR-786 / ADR 0240 decision 5 + ADR 0194 decisions 6-8: the Predictions outbox visibility adapter (src/prediction-event-visibility-d1.js).
+// Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (planEventInsert), the REAL Events authority marker, the REAL aux module (admit / settle / fail / compact).
+// INERT: nothing here activates a production path; the legacy R2 delivery is not touched.
+import assert from 'node:assert/strict';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {switchEventsToD1} from './event-authority-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import * as Aux from '../src/prediction-aux-d1.js';
+import * as V from '../src/prediction-event-visibility-d1.js';
+import * as Store from '../src/event-record-store.js';
+
+const STAMP='2026-12-09T10:00:00.000Z';
+const GUARD={runId:'r1',epoch:1,token:null};
+const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
+const count=(file,table,where='1=1')=>Number(sql(file,`SELECT count(*) AS n FROM ${table} WHERE ${where}`)[0].n);
+
+function world({events='d1',journal=false}={}){
+ const file=migrated();
+ sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+ sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
+ sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='"+STAMP+"' WHERE id=1");
+ sql(file,"INSERT OR REPLACE INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','tk0',"+(Date.now()+3600000)+",'"+JSON.stringify({runId:'r1',epoch:1})+"')");
+ if(events==='d1')switchEventsToD1(file);
+ if(journal){
+  const c={main:Number(sql(file,'SELECT generation AS g FROM prediction_domain_authority WHERE id=1')[0].g),aux:Number(sql(file,'SELECT generation AS g FROM prediction_aux_authority WHERE id=1')[0].g),rec:Number(sql(file,'SELECT revision AS g FROM prediction_recovery_revision WHERE id=1')[0].g)};
+  sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${c.main},aux_gen0=${c.aux},recovery_rev0=${c.rec} WHERE id=1`);
+ }
+ const hooks={beforeBatch:null,afterBatch:null};
+ const real=d1Standin(file);
+ const db=new Proxy(real,{get(target,key){
+  if(key==='batch')return async list=>{if(hooks.beforeBatch){const fn=hooks.beforeBatch;hooks.beforeBatch=null;await fn();}const out=await target.batch(list);if(hooks.afterBatch){const fn=hooks.afterBatch;hooks.afterBatch=null;await fn();}return out;};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ const env={DB:db,PREDICTION_DB_REQUIRED:'on'};
+ return {file,db,env,hooks,auth:()=>Aux.readAuxAuthority(db,env)};
+}
+const terminal=(runId,over={})=>({id:'enrichment-'+runId,type:'enrichment',runId,at:'2026-12-09T09:30:00.000Z',queueSchemaVersion:6,stage:'complete',title:'Пакет прогнозов завершён',reason:'manifest_spent',trigger:'scheduled',added:2,updated:1,failed:0,checked:3,presentation:'batch_v2_terminal',protocol:'batch_v2',
+ details:{processed:3,success:[{filmId:'film:1',title:'Один',year:2001,status:'created',rating:4,source:{kinds:['metadata']}},{filmId:'film:2',title:'Два',year:2002,status:'created',rating:3.5,source:{kinds:['metadata','web_research'],accesses:['full_text']}},{filmId:'film:3',title:'Три',status:'recalculated',source:{}}],failure:[]},...over});
+const skipped=(id,over={})=>({id:'enrichment-skipped-'+id,type:'enrichment',at:'2026-12-09T09:31:00.000Z',stage:'skipped',protocol:'batch_v2',presentation:'batch_v2_skipped',reason:'already_running',requestId:id,...over});
+const admitStop=async(w,runId,event=terminal(runId))=>(await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:runId,event,journalKey:'events/items/'+runId+'.json',runId,guard:GUARD})).row;
+const admitSkip=async(w,id,event=skipped(id))=>Aux.admitOutbox(w.db,await w.auth(),{kind:'skipped',identity:id,event,journalKey:'events/items/skip-'+id+'.json',fence:'target'});
+const outboxRow=(file,key)=>sql(file,`SELECT * FROM prediction_event_outbox WHERE event_key='${key}'`)[0];
+const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,child_count,source_count FROM event_record ORDER BY seq');
+
+// ---- the mapping ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const row={eventId:'enrichment-r1',at:STAMP,compacted:false,event:{...terminal('r1'),pub:2}};
+ const input=V.eventInputOf(row);
+ assert.deepEqual([input.id,input.type,input.occurredAt,input.phase,input.refs,input.sources],['enrichment-r1','enrichment',STAMP,null,[],[]]);
+ assert.equal('pub' in input.details||'id' in input.details||'type' in input.details||'at' in input.details,false,'identity fields and the R2 transport marker are not Event content');
+ assert.deepEqual(input.details.details.success.length,3,'every film row stays inside details, nothing is moved or dropped');
+ assert.equal(input.details.stage,'complete');
+ assert.equal(code(Promise.resolve().then(()=>V.eventInputOf({...row,compacted:true,event:null}))) instanceof Promise,true);
+ assert.throws(()=>V.eventInputOf({...row,compacted:true,event:null}),{code:'outbox_compacted'});
+ assert.throws(()=>V.eventInputOf({...row,event:{...row.event,type:'taste_profile'}}),{code:'event_unmappable_shape'});
+ assert.throws(()=>V.eventInputOf({...row,eventId:'other'}),{code:'event_unmappable_shape'});
+ for(const name of ['rev','seq','occurredAt','phase','refs','refsMore','origin'])assert.throws(()=>V.eventInputOf({...row,event:{...row.event,[name]:1}}),{code:'event_unmappable_shape'},name+' is reserved: refused, never renamed');
+}
+
+// ---- delivered in ONE batch: Event visible and row delivered together; replay is a no-op ---------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const admitted=await admitStop(w,'r1');
+ assert.equal(admitted.state,'pending');
+ const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+ assert.equal(out.outcome,'published');
+ const rows=eventRows(w.file);
+ assert.equal(rows.length,1);assert.equal(rows[0].id,'enrichment-r1');assert.equal(rows[0].type,'enrichment');assert.equal(rows[0].occurred_at,'2026-12-09T09:30:00.000Z');
+ const details=JSON.parse(rows[0].details);
+ assert.equal(details.details.success[1].source.accesses[0],'full_text');
+ const row=outboxRow(w.file,'stop:r1');
+ assert.equal(row.state,'delivered');assert.ok(row.settled_at);assert.equal(row.payload_digest,admitted.payloadDigest,'the digest of the admitted payload is preserved');assert.equal(row.payload_compacted,0,'not compacted at the flip (decision 8)');assert.ok(row.event_json,'the payload copy stays for 14 days');
+ // exact replay: nothing is written, no new seq
+ const again=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+ assert.equal(again.outcome,'already_delivered');
+ assert.equal(count(w.file,'event_record'),1);
+ // the shared publisher classifies the same body as a replay too (no second seq, no new published_at)
+ const replay=await Store.publishEvent(w.env,V.eventInputOf(await Aux.readOutboxRow(w.db,'stop:r1')));
+ assert.equal(replay.outcome,'replayed');assert.equal(Number(replay.seq),Number(rows[0].seq));
+ assert.equal(count(w.file,'prediction_event_outbox_state_count','state=\'delivered\' AND n=1'),1);
+}
+
+// ---- lost reply: the batch committed, the answer did not arrive ---------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const admitted=await admitStop(w,'r2');
+ const auth=await w.auth();// the authority read is itself a batch: read it before arming a hook
+ w.hooks.afterBatch=async()=>{throw new Error('D1_ERROR: network connection lost');};
+ const out=await V.publishOutboxRow(w.env,auth,admitted,{guard:GUARD});
+ assert.equal(out.outcome,'already_delivered','the stored row decides: delivered with its Event');
+ assert.equal(count(w.file,'event_record'),1);assert.equal(outboxRow(w.file,'stop:r2').state,'delivered');
+ // a lost reply BEFORE the commit (the batch never ran): nothing is visible and the row is still pending
+ const w2=world();const a2=await admitStop(w2,'r2');const auth2=await w2.auth();
+ w2.hooks.beforeBatch=async()=>{throw new Error('D1_ERROR: network connection lost');};
+ assert.equal(await code(V.publishOutboxRow(w2.env,auth2,a2,{guard:GUARD})),'event_visibility_unavailable');
+ assert.equal(count(w2.file,'event_record'),0);assert.equal(outboxRow(w2.file,'stop:r2').state,'pending');
+ assert.equal((await V.publishOutboxRow(w2.env,await w2.auth(),a2,{guard:GUARD})).outcome,'published','the retry publishes');
+}
+
+// ---- wrong witness / wrong fence / concurrent replay: nothing is half-written ---------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const admitted=await admitStop(w,'r3');
+ // 1. a fence that is not ours: another run's lease
+ assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:{runId:'r9',epoch:1,token:null}})),'prediction_aux_cas');
+ assert.equal(count(w.file,'event_record'),0,'a refused fence writes no Event');assert.equal(outboxRow(w.file,'stop:r3').state,'pending');
+ // 2. an unfenced call has no default
+ assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{})),'prediction_aux_guard');
+ // 3. a stale aux generation (a cutover moved the marker)
+ const stale=await w.auth();
+ sql(w.file,"UPDATE prediction_aux_authority SET generation=generation+1 WHERE id=1");
+ assert.equal(await code(V.publishOutboxRow(w.env,stale,admitted,{guard:GUARD})),'prediction_aux_cas');
+ assert.equal(count(w.file,'event_record'),0);
+ // 4. the Events authority is not d1: the shared gate refuses before any write
+ const legacy=world({events:'r2'});
+ const a4=await admitStop(legacy,'r3');
+ assert.equal(await code(V.publishOutboxRow(legacy.env,await legacy.auth(),a4,{guard:GUARD})),'event_authority_legacy');
+ assert.equal(count(legacy.file,'event_record'),0);assert.equal(outboxRow(legacy.file,'stop:r3').state,'pending');
+ // 5. concurrent replay: the same identity delivered by a twin between our read and our batch. The batch's own `changes()=1` fails closed, nothing of ours is written, the stored row answers.
+ const c=world();const a5=await admitStop(c,'r5');const auth5=await c.auth();
+ c.hooks.beforeBatch=async()=>{sql(c.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:r5'");};
+ const raced=await V.publishOutboxRow(c.env,auth5,a5,{guard:GUARD});
+ assert.equal(raced.outcome,'already_delivered');
+ assert.equal(count(c.file,'event_record'),0,'the losing batch rolled its Event back with it');
+ // 6. two concurrent callers of one identity: exactly one Event, one delivered row
+ const d=world();const a6=await admitStop(d,'r6');
+ const both=await Promise.all([V.publishOutboxRow(d.env,await d.auth(),a6,{guard:GUARD}).catch(e=>({outcome:e.code})),V.publishOutboxRow(d.env,await d.auth(),a6,{guard:GUARD}).catch(e=>({outcome:e.code}))]);
+ assert.equal(count(d.file,'event_record'),1);assert.equal(outboxRow(d.file,'stop:r6').state,'delivered');
+ assert.ok(both.some(item=>item.outcome==='published'),'one caller published: '+JSON.stringify(both.map(i=>i.outcome)));
+ // 7. an existing Event of the same id with another body is a conflict: nothing commits, the row stays pending
+ const e=world();const a7=await admitStop(e,'r7');
+ await Store.publishEvent(e.env,{...V.eventInputOf(a7),details:{stage:'other'}});
+ assert.equal(await code(V.publishOutboxRow(e.env,await e.auth(),a7,{guard:GUARD})),'event_identity_conflict');
+ assert.equal(outboxRow(e.file,'stop:r7').state,'pending','a conflicting identity never flips the row');
+}
+
+// ---- superseded: terminal and never visible -------------------------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const admitted=await admitStop(w,'r8');
+ // the run was recovered by a successor: a pending stop row is refused in the SAME batch, nothing becomes visible
+ sql(w.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('r8',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
+ assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})),'prediction_aux_cas');
+ assert.equal(count(w.file,'event_record'),0);assert.equal(outboxRow(w.file,'stop:r8').state,'pending');
+ // the existing settle records the supersession; the adapter then publishes nothing for it
+ await Aux.settleOutbox(w.db,await w.auth(),'stop:r8','superseded',{guard:GUARD,supersededRun:'r8'});
+ const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+ assert.equal(out.outcome,'superseded');assert.equal(count(w.file,'event_record'),0);
+ assert.equal(outboxRow(w.file,'stop:r8').state,'superseded');
+}
+
+// ---- quarantined: a hold, not visible until an explicit replay ---------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ let row=await admitStop(w,'r10');
+ for(let i=0;i<8;i++){row=await Aux.readOutboxRow(w.db,'stop:r10');await Aux.failOutbox(w.db,await w.auth(),row,{guard:GUARD});}
+ row=await Aux.readOutboxRow(w.db,'stop:r10');assert.equal(row.state,'quarantined');
+ const held=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD});
+ assert.equal(held.outcome,'held');assert.equal(count(w.file,'event_record'),0,'a quarantined row is not visible');
+ const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD});
+ assert.equal(swept.checked,0,'quarantined rows never take a drain slot');
+ const replayed=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD,replay:true});
+ assert.equal(replayed.outcome,'published');assert.equal(outboxRow(w.file,'stop:r10').state,'delivered');assert.equal(count(w.file,'event_record'),1);
+}
+
+// ---- admitted skipped (lease-free) and the 256 cap: refusal is a diagnostic, never an Event ------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const noLease=sql(w.file,"DELETE FROM prediction_lease WHERE name='runner'");
+ const first=await admitSkip(w,'q0');
+ assert.equal(first.admitted,true);assert.equal(first.row.runId,null,'no run is attached to a skipped request');
+ const out=await V.publishOutboxRow(w.env,await w.auth(),first.row,{fence:'target'});
+ assert.equal(out.outcome,'published','a skipped Event is published with no lease');
+ assert.equal(count(w.file,'prediction_lease'),0,'and creates no lease');
+ assert.equal(count(w.file,'prediction_run'),0,'and no run');
+ // fill the cap with pending skipped rows
+ for(let i=1;i<=256;i++){const a=await admitSkip(w,'q'+i);assert.equal(a.admitted,true,'row '+i);}
+ assert.equal(Number(sql(w.file,"SELECT active_pending AS n FROM prediction_event_outbox_counter WHERE kind='skipped'")[0].n),256);
+ const refused=await admitSkip(w,'q-over');
+ assert.deepEqual([refused.admitted,refused.refused,refused.row],[false,'cap',null],'refused admission: no row');
+ assert.equal(outboxRow(w.file,'skipped:q-over'),undefined);
+ assert.equal(Number(sql(w.file,'SELECT cap_refusals AS n FROM prediction_event_outbox_diag WHERE id=1')[0].n),1,'a diagnostic count, never an Event');
+ const eventsBefore=count(w.file,'event_record');
+ // a replay of an EXISTING identity is a no-op at capacity
+ const replay=await admitSkip(w,'q5');
+ assert.equal(replay.admitted,false);assert.equal(replay.row.eventKey,'skipped:q5');assert.equal(count(w.file,'event_record'),eventsBefore);
+ // delivering one frees one slot and never exceeds the cap
+ const pendingRow=await Aux.readOutboxRow(w.db,'skipped:q5');
+ assert.equal((await V.publishOutboxRow(w.env,await w.auth(),pendingRow,{fence:'target'})).outcome,'published');
+ assert.equal(Number(sql(w.file,"SELECT active_pending AS n FROM prediction_event_outbox_counter WHERE kind='skipped'")[0].n),255);
+ assert.equal((await admitSkip(w,'q-after')).admitted,true,'capacity returned by a delivery');
+ void noLease;
+}
+
+// ---- the drain: bounded, ordered, failure accounting unchanged, compaction after 14 days ---------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ for(const id of ['a','b','c'])await admitStop(w,'run-'+id);
+ const report=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD,runId:'run-b'});
+ assert.deepEqual([report.checked,report.delivered,report.failed],[3,3,0]);
+ assert.equal(count(w.file,'event_record'),3);
+ // settled for less than 14 days: the payload stays
+ assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=0'),3);
+ const later=()=>Date.parse('2026-12-24T10:00:00.000Z');
+ const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD,now:later});
+ assert.equal(swept.checked,0);
+ assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=1 AND event_json IS NULL'),3,'compacted only after 14 days from settled_at');
+ const kept=outboxRow(w.file,'stop:run-a');
+ assert.ok(kept.payload_digest&&kept.at&&kept.journal_key&&kept.attempts===0&&kept.state==='delivered','identity, original at, journal key, digest, attempts and terminal state stay');
+ // a compacted identity replays as a no-op; its Event stays; nothing is rebuilt
+ const stored=await Aux.readOutboxRow(w.db,'stop:run-a');
+ assert.equal((await V.publishOutboxRow(w.env,await w.auth(),stored,{guard:GUARD})).outcome,'compacted');
+ const replayAdmit=await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:'run-a',event:terminal('run-a'),journalKey:'x',runId:'run-a',guard:GUARD});
+ assert.equal(replayAdmit.row.compacted,true);assert.equal(count(w.file,'event_record'),3);
+ // a tampered payload is corruption: never published
+ const t=world();const row=await admitStop(t,'tampered');
+ sql(t.file,"UPDATE prediction_event_outbox SET event_json=replace(event_json,'Один','Дин') WHERE event_key='stop:tampered'");
+ assert.equal(await code(V.publishOutboxRow(t.env,await t.auth(),row,{guard:GUARD})),'prediction_aux_corrupt');
+ assert.equal(count(t.file,'event_record'),0);
+}
+
+// ---- sizing gate: the column bounds characters, the publisher bounds bytes --------------------------------------------------------------------------------------------------------------------------
+// Realistic: the largest supported manifest (100 films), Cyrillic titles of a usual length. Contract bound: the film-row caps of the terminal builder (title 200, three authors of 80), 100 films, in
+// Cyrillic and in four-byte characters. The measured fact is `fits`; nothing is assumed from the 65,536-character column CHECK.
+{
+ const row=(i,title,authors=[])=>({filmId:'film:'+('0'.repeat(10)+i).slice(-10),title,year:1990+(i%30),status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],...(authors.length?{authors}:{})}});
+ const build=(titleOf,authorsOf)=>terminal('size',{details:{processed:100,success:Array.from({length:100},(_,i)=>row(i,titleOf(i),authorsOf(i))),failure:[]}});
+ const realistic=V.measureOutboxEvent(build(i=>'Фильм номер '+i+' и его длинное русское название',()=>[]));
+ assert.equal(realistic.fits,true,'100 films with realistic Cyrillic titles fit the inline path: '+realistic.detailsBytes+' bytes of '+realistic.inlineBoundBytes);
+ // The contract-bound maximum itself (100 films x title 200 x three authors of 80) is over the outbox's admission bounds (65,536 characters, one 100 KB statement): the outbox refuses it before this adapter is ever asked.
+ const full=V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(80),'ж'.repeat(80),'ж'.repeat(80)]));
+ assert.deepEqual([full.admissible,full.fits],[false,false],'the cap maximum is not admissible ('+full.eventChars+' characters, '+full.detailsBytes+' bytes)');
+ // A window remains: payloads the outbox ADMITS (under 65,536 characters and under its 100 KB statement) whose mapped details are still above the 90,000-byte inline bound. Characters are not bytes, so the column bound does not prove the inline path.
+ const cyr=V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)]));
+ const four=V.measureOutboxEvent(build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]));
+ for(const item of [cyr,four]){assert.equal(item.admissible,true,'admissible: '+item.eventChars+' characters');assert.equal(item.fits,false,'but '+item.detailsBytes+' bytes exceed the inline bound of '+item.inlineBoundBytes);}
+ // Refused whole, never truncated: nothing visible, the row stays pending, the drain counts the attempt.
+ const huge=build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]);
+ const w=world();
+ const admitted=await admitStop(w,'big',huge);
+ assert.ok(admitted,'the 65,536-character column bound admits it');
+ const measured=V.measureOutboxEvent(admitted.event);assert.equal(measured.fits,false);assert.equal(measured.admissible,true);
+ const stored=outboxRow(w.file,'stop:big').event_json;
+ assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})),'event_inline_bound_exceeded');
+ assert.equal(count(w.file,'event_record'),0);assert.equal(outboxRow(w.file,'stop:big').state,'pending');assert.equal(outboxRow(w.file,'stop:big').event_json,stored,'the payload is untouched');
+ const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD});
+ assert.deepEqual([swept.checked,swept.delivered,swept.failed,swept.codes.event_inline_bound_exceeded],[1,0,1,1]);
+ assert.equal(outboxRow(w.file,'stop:big').attempts,1,'the existing failure accounting applies: the 8th attempt quarantines');
+}
+
+// ---- P18 journal: active journaling composes with the visibility batch -----------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world({journal:true});
+ const admitted=await admitStop(w,'j1');
+ const before=count(w.file,'prediction_change_journal');
+ const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+ assert.equal(out.outcome,'published');
+ const added=sql(w.file,"SELECT evidence_json FROM prediction_change_journal WHERE family='outbox_event' AND kind='changed'");
+ assert.equal(added.length,1,'the settle is journaled once, with its row');
+ assert.equal(JSON.parse(added[0].evidence_json).state,'delivered');
+ assert.ok(count(w.file,'prediction_change_journal')>before);
+ assert.equal(count(w.file,'event_record'),1);
+ // a stale journal observation fails the WHOLE batch: no Event, row still pending
+ const w2=world({journal:true});const a2=await admitStop(w2,'j2');
+ const stale=await w2.auth();
+ sql(w2.file,"UPDATE prediction_aux_authority SET generation=generation+1 WHERE id=1");
+ assert.equal(await code(V.publishOutboxRow(w2.env,stale,a2,{guard:GUARD})),'prediction_aux_cas');
+ assert.equal(count(w2.file,'event_record'),0);assert.equal(outboxRow(w2.file,'stop:j2').state,'pending');
+}
+
+// ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const fs=await import('node:fs');
+ const imports=['src/worker.js','src/enrichment.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
+ assert.equal(/prediction-event-visibility-d1|PredictionEventVisibility/.test(imports),false,'no Worker path imports the adapter: it is inert');
+}
+console.log('prediction event visibility d1: one-batch visibility and delivered, lost reply, fences, concurrent replay, superseded, quarantine, skipped cap, compaction, sizing gate, journal, inert');
