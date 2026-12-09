@@ -8,6 +8,8 @@
 // AIR-673 / ADR 0217 decision 9: the typed `resolvedBy` of a Watchlist id admitted as a lid-only Film.
 export const LID_ONLY_RESOLVED_BY = 'identity:lid_only';
 export const STEP_LIMIT = 3;
+// AIR-826: a retry time within this distance of the step's clock is the step's own stamp, not a backoff.
+const NEAR_NOW_MS = 60000;
 // AIR-599: the age at which a pending row is reported (run record, Monitor). It is not a terminal rule any more.
 export const AGE_REPORT_MS = 14 * 24 * 3600000;
 const SLUG = /^https:\/\/letterboxd\.com\/film\/([a-z0-9-]{1,200})\/$/;
@@ -126,7 +128,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;
       const result = await settle(row, exhausted ? {state: 'terminal', attempts, reason} : {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
-      if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
+      // AIR-826: a retry time that is merely the step's own clock is NOT movement. The deferral record stamps the step's `now` as the next retry, and that is later than the `now` this settlement compared with, so an unchanged
+      // deferred row looked like durable progress and the Workflow kept continuing without a commit. A real backoff lies clearly beyond the step's own clock drift; a charged attempt (a raised count) is movement as before.
+      const backedOff = retryAt !== null && Date.parse(retryAt) > now + NEAR_NOW_MS;
+      if (result.ok && !result.already && (backedOff || attempts > row.attempts)) counts.moved++;
       if (result.ok && exhausted && !result.already) terminal++;
       else if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }

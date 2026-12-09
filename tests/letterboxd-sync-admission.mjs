@@ -39,6 +39,14 @@ function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={
 }
 const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
 
+// 0b. AIR-826: a deferral stamps the step's own clock as the retry time. That is later than the `now` the settlement compared with, but nothing changed: it is NOT movement (no fictitious durable progress).
+{
+ const {db}=open(),env={DB:db};
+ await publish(env,[film(0)],'s1b','2026-11-21T09:40:00.000Z');
+ const id=identity({entries:{f0:{reason:'deferred',class:'not_now',attempts:0,nextAttemptAt:new Date(NOW+2500).toISOString()}}});
+ const out=await step(env,id);
+ assert.equal(out.counts.moved,0,'a retry time that is only the step clock is not movement');
+}
 // 0. AIR-697: `moved` counts CONFIRMED settlements only. A check that was attempted, or a not-now answer, leaves the same rows due and adds nothing (the Workflow's continuation relies on it as proof of progress).
 {
  const {db}=open(),env={DB:db};
