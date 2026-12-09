@@ -28,7 +28,7 @@ function world({controlState='active',films=3}={}){
 }
 const A=(...a)=>['node','x',...a];
 const noFetch=async()=>{throw new Error('network forbidden in offline proof');};
-const run=async(db,command)=>Op.runCatalogEnrichmentUniversalProduction({argv:A(`--${command}`,'--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm',command,'--operator-sha256',SHA),fetchImpl:noFetch,now:()=>NOW,deps:{binding:db}});
+const run=async(db,command,predecessor='absent')=>Op.runCatalogEnrichmentUniversalProduction({argv:A(`--${command}`,'--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm',command,'--operator-sha256',SHA,...(command==='open-catchup'?['--predecessor',predecessor]:[])),fetchImpl:noFetch,now:()=>NOW,deps:{binding:db}});
 const status=async(db)=>Op.execute('status',{binding:db,now:()=>NOW,ctx:{}});
 
 // ===== 1. arguments =====
@@ -48,7 +48,12 @@ const status=async(db)=>Op.execute('status',{binding:db,now:()=>NOW,ctx:{}});
  assert.throws(()=>Op.parseArgs(A(...full,'--by','operator:again')),e=>e.reason==='usage','no repeated option');
  assert.throws(()=>Op.parseArgs(A('--status','--enable',...full.slice(1))),e=>e.reason==='usage','one command only');
  assert.throws(()=>Op.parseArgs(A('--status','--target','iptv','--by','operator:AIR-814')),e=>e.reason==='usage','status takes only the target');
- assert.throws(()=>Op.parseArgs(A('--open-catchup','--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm','open-catchup','--operator-sha256',SHA.slice(0,63))),e=>e.reason==='usage','the digest is 64 hex');
+ assert.throws(()=>Op.parseArgs(A('--open-catchup','--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm','open-catchup','--operator-sha256',SHA.slice(0,63),'--predecessor','absent')),e=>e.reason==='usage','the digest is 64 hex');
+ const open=['--open-catchup','--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm','open-catchup','--operator-sha256',SHA];
+ assert.throws(()=>Op.parseArgs(A(...open)),e=>e.reason==='predecessor_required','GO-B binds the observed predecessor');
+ assert.throws(()=>Op.parseArgs(A(...open,'--predecessor','closed:1')),e=>e.reason==='predecessor_required');
+ assert.deepEqual(Op.parseArgs(A(...open,'--predecessor','closed:2:7')).params.predecessor,'closed:2:7');
+ assert.throws(()=>Op.parseArgs(A(...full,'--predecessor','absent')),e=>e.reason==='usage','only open-catchup takes a predecessor');
  assert.deepEqual(Op.parseArgs(A(...full)),{command:'enable',params:{by:'operator:AIR-814',go:GO,operatorSha256:SHA}});
  assert.deepEqual(Op.parseArgs(A('--status','--target','iptv')),{command:'status',params:{}});
  assert.deepEqual(Op.PINNED_FILES,['scripts/catalog-enrichment-universal-production.mjs','src/catalog-enrichment-store.js']);
@@ -125,7 +130,7 @@ const status=async(db)=>Op.execute('status',{binding:db,now:()=>NOW,ctx:{}});
 
  const again=await run(db,'open-catchup');
  assert.equal(again.exit,0);
- assert.equal(again.result.outcome,'already_open');
+ assert.equal(again.result.outcome,'already_applied','the approved first opening already exists (open or progressed)');
  assert.equal(again.result.writes,false);
 
  const st=await status(db);
@@ -159,22 +164,117 @@ const status=async(db)=>Op.execute('status',{binding:db,now:()=>NOW,ctx:{}});
  await S.releaseLease(db,{leaseId:lease.leaseId,now:AT});
 }
 
-// ===== 5. paused control: enable refuses, disable (rollback) still applies =====
+// ===== 5. paused control: raw vs effective flag, enable under a pause is not a success, disable proves raw=0 =====
 {
  const {file,db}=world();
  await run(db,'enable');
  const paused=await S.pauseControl(db,{expectedRevision:3,by:'operator:AIR-814',at:AT});
  assert.equal(paused.outcome,'applied');
+ const st=await status(db);
+ assert.deepEqual([st.storedFlag,st.effectiveFlag],[1,false],'stored on, effective off while paused');
+ assert.equal(st.decision,'blocked');
+ assert.ok(st.problems.includes('flag_stored_on_control_not_active'));
  const en=await run(db,'enable');
- assert.equal(en.result.outcome,'noop','the flag is already on: a noop is reported before the active-control requirement');
+ assert.equal(en.exit,3,'a paused control with the stored flag on is not an operational enable');
+ assert.deepEqual([en.result.outcome,en.result.reason,en.result.writes],['rejected','control_not_active',false]);
  const dis=await run(db,'disable');
  assert.equal(dis.exit,0,JSON.stringify(dis.result));
  assert.equal(dis.result.outcome,'applied','clearing the flag while paused is the rollback and stays available');
+ assert.equal(dis.result.stored,0,'the rollback proves the RAW flag, not merely effective=false');
  assert.equal(oneRow(file,'SELECT universal_enabled FROM catalog_enrichment_control WHERE id=1').universal_enabled,0);
  const en2=await run(db,'enable');
  assert.equal(en2.exit,3);
- assert.equal(en2.result.outcome,'rejected');
  assert.equal(en2.result.reason,'control_not_active','enabling under a pause stores no unapproved promise');
+ assert.equal(oneRow(file,'SELECT universal_enabled FROM catalog_enrichment_control WHERE id=1').universal_enabled,0);
+}
+
+// ===== 5b. P1.1: a committed flip whose readback fails or whose control moves on is uncertain, never rejected/no-writes =====
+{
+ const {file,db:_}=world();
+ let broken=false;
+ const lost=d1Standin(file,{onQuery:async text=>{if(broken&&/SELECT state,generation,revision,updated_by,universal_enabled FROM/.test(text))throw new Error('D1 read unavailable');}});
+ const wrapped={...lost,async batch(statements){const out=await lost.batch(statements);broken=true;return out;}};
+ const r=await S.setUniversalEnabled(wrapped,{enabled:true,expectedRevision:2,by:'operator:AIR-814',at:AT});
+ assert.equal(r.outcome,'uncertain','the write was sent, its readback failed');
+ assert.equal(oneRow(file,'SELECT universal_enabled FROM catalog_enrichment_control WHERE id=1').universal_enabled,1,'the write did commit');
+ assert.deepEqual(Op.judge('enable',r,true),{exit:3,writeState:'unknown',writes:null});
+}
+{
+ const {file}=world();
+ let armed=false;
+ const standin=d1Standin(file,{onQuery:async text=>{if(armed&&/SELECT state,generation,revision,updated_by,universal_enabled FROM/.test(text)){armed=false;sql(file,`UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1,updated_by='intervening' WHERE id=1;`);}}});
+ const wrapped={...standin,async batch(statements){const out=await standin.batch(statements);armed=true;return out;}};
+ const r=await S.setUniversalEnabled(wrapped,{enabled:true,expectedRevision:2,by:'operator:AIR-814',at:AT});
+ assert.equal(r.outcome,'uncertain','an intervening pause after the committed enable is not an exact +1 proof and not a refusal');
+}
+{
+ // a proven no-effect refusal is rejected: the stale revision loses the CAS inside the statement
+ const {file}=world();
+ const standin=d1Standin(file,{onBatch:async()=>{sql(file,`UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1,updated_by='intervening' WHERE id=1;`);}});
+ const r=await S.setUniversalEnabled(standin,{enabled:true,expectedRevision:2,by:'operator:AIR-814',at:AT});
+ assert.equal(r.outcome,'uncertain','the row moved (an intervening update): neither applied nor a proven no-effect refusal');
+ const {file:f2}=world();
+ const none=d1Standin(f2,{onBatch:async()=>{sql(f2,`UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1 WHERE id=1;`);}});
+ const lostRace=await S.setUniversalEnabled(none,{enabled:true,expectedRevision:2,by:'operator:AIR-814',at:AT});
+ assert.equal(lostRace.outcome,'uncertain','another writer set the flag first: the row moved, not our proven flip');
+}
+
+// ===== 5c. P1.2: GO-B is atomic with the flag, bound to its predecessor, and replay-safe =====
+{
+ // flag cleared between the read and the open batch: the open statement itself refuses, nothing is created
+ const {file}=world();
+ await S.setUniversalEnabled(d1Standin(file),{enabled:true,expectedRevision:2,by:'operator:AIR-814',at:AT});
+ const racing=d1Standin(file,{onBatch:async()=>{sql(file,`UPDATE catalog_enrichment_control SET universal_enabled=0,generation=generation+1,revision=revision+1 WHERE id=1;`);}});
+ const raced=await S.openCatchup(racing,{now:AT,predecessor:{state:'absent'}});
+ assert.deepEqual([raced.outcome,raced.reason],['rejected','not_opened_flag_or_control']);
+ assert.equal(oneRow(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_catchup').n,0,'no pass under a cleared flag');
+ // a paused control refuses the open statement too
+ sql(file,`UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1 WHERE id=1;`);
+ const pausing=d1Standin(file,{onBatch:async()=>{sql(file,`UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1 WHERE id=1;`);}});
+ assert.equal((await S.openCatchup(pausing,{now:AT,predecessor:{state:'absent'}})).outcome,'rejected');
+ assert.equal(oneRow(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_catchup').n,0);
+}
+{
+ // the pass closes naturally between the open commit and its readback: still the approved opening, not a failure
+ const {file,db}=world();
+ await run(db,'enable');
+ let armed=false;
+ const standin=d1Standin(file,{onQuery:async text=>{if(armed&&/FROM catalog_enrichment_catchup WHERE id=1/.test(text)){armed=false;sql(file,`UPDATE catalog_enrichment_catchup SET cursor='film:u0002',closed_at='${AT}',last_residual=0,revision=revision+1 WHERE id=1;`);}}});
+ const wrapped={...standin,async batch(statements){const out=await standin.batch(statements);armed=true;return out;}};
+ const r=await S.openCatchup(wrapped,{now:AT,predecessor:{state:'absent'}});
+ assert.equal(r.outcome,'opened','natural progress/closure after the commit is evidence of the opening');
+ assert.equal(Op.judge('open-catchup',r,true).writes,true);
+}
+{
+ // replay of the same approved opening after closure writes nothing; a deliberate reopen is bound to the exact closed pass
+ const {file,db}=world();
+ await run(db,'enable');
+ assert.equal((await run(db,'open-catchup','absent')).result.outcome,'opened');
+ sql(file,`UPDATE catalog_enrichment_catchup SET closed_at='${AT}',last_residual=0,revision=revision+1 WHERE id=1;`);
+ const replay=await run(db,'open-catchup','absent');
+ assert.deepEqual([replay.exit,replay.result.outcome,replay.result.writes],[0,'already_applied',false],'the approved first opening already happened: no second pass');
+ assert.equal(oneRow(file,'SELECT pass FROM catalog_enrichment_catchup WHERE id=1').pass,1);
+ const wrongRev=await run(db,'open-catchup','closed:1:99');
+ assert.deepEqual([wrongRev.exit,wrongRev.result.outcome],[3,'predecessor_mismatch']);
+ const rev=oneRow(file,'SELECT revision FROM catalog_enrichment_catchup WHERE id=1').revision;
+ const reopen=await run(db,'open-catchup',`closed:1:${rev}`);
+ assert.deepEqual([reopen.exit,reopen.result.outcome],[0,'reopened']);
+ assert.equal(oneRow(file,'SELECT pass FROM catalog_enrichment_catchup WHERE id=1').pass,2);
+ sql(file,`UPDATE catalog_enrichment_catchup SET closed_at='${AT}',last_residual=0,revision=revision+1 WHERE id=1;`);
+ const again=await run(db,'open-catchup',`closed:1:${rev}`);
+ assert.deepEqual([again.exit,again.result.outcome,again.result.writes],[0,'already_applied',false],'replaying the same approved reopen after its pass closed opens no third pass');
+ assert.equal(oneRow(file,'SELECT pass FROM catalog_enrichment_catchup WHERE id=1').pass,2);
+ const st=await status(db);
+ assert.match(st.predecessor,/^closed:2:\d+$/,'status prints the predecessor the next GO binds to');
+}
+{
+ // fail closed on an unreadable capability: the operator never falls through to the write path
+ const {file}=world();
+ const down=d1Standin(file,{onQuery:async text=>{if(/pragma_table_info\('catalog_enrichment_control'\)/.test(text))throw new Error('D1 read unavailable');}});
+ const r=await Op.runCatalogEnrichmentUniversalProduction({argv:A('--open-catchup','--target','iptv','--by','operator:AIR-814','--go',GO,'--confirm','open-catchup','--operator-sha256',SHA,'--predecessor','absent'),fetchImpl:noFetch,now:()=>NOW,deps:{binding:down}});
+ assert.equal(r.exit,3);
+ assert.equal(r.result.outcome,'rejected');
+ assert.equal(oneRow(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_catchup').n,0);
 }
 
 // ===== 6. judge table =====
@@ -185,6 +285,10 @@ const status=async(db)=>Op.execute('status',{binding:db,now:()=>NOW,ctx:{}});
  assert.deepEqual(Op.judge('enable',{outcome:'rejected'}),{exit:3,writeState:'none',writes:false});
  assert.deepEqual(Op.judge('open-catchup',{outcome:'reopened'}),{exit:0,writeState:'committed',writes:true});
  assert.deepEqual(Op.judge('open-catchup',{outcome:'already_open'}),{exit:0,writeState:'none',writes:false});
+ assert.deepEqual(Op.judge('open-catchup',{outcome:'already_applied'}),{exit:0,writeState:'none',writes:false});
+ assert.deepEqual(Op.judge('open-catchup',{outcome:'uncertain'}),{exit:3,writeState:'unknown',writes:null});
+ assert.deepEqual(Op.judge('open-catchup',{outcome:'already_applied'},true),{exit:3,writeState:'unknown',writes:null},'a no-write verdict that contradicts a sent batch is never a safe retry');
+ assert.deepEqual(Op.judge('enable',{outcome:'rejected'},true),{exit:3,writeState:'none',writes:false},'a rejection proven by an unchanged readback stays rejected');
  assert.deepEqual(Op.judge('open-catchup',{outcome:'flag_off'}),{exit:3,writeState:'none',writes:false});
  assert.deepEqual(Op.judge('open-catchup',{outcome:'schema_missing'}),{exit:3,writeState:'none',writes:false});
 }

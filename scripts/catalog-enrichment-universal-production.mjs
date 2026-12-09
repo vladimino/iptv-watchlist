@@ -18,7 +18,8 @@
 //                   the Film/present counts the pass size is estimated from. No write, no bookmark, no upstream.
 //   --enable        --target iptv --by <operator id> --go <HTTPS link of the recorded owner GO> --confirm enable --operator-sha256 <digest printed by --status>
 //   --disable       same shape with --confirm disable (the rollback; applied | noop | rejected | uncertain)
-//   --open-catchup  same shape with --confirm open-catchup (requires the flag on; opened | reopened | already_open | refused)
+//   --open-catchup  same shape with --confirm open-catchup --predecessor <absent | closed:<pass>:<revision>> (the catch-up state the GO observed;
+//                   requires the flag on, asserted inside the open statement itself; opened | reopened | already_applied | refused | uncertain)
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +35,7 @@ const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 export const PINNED_FILES=Object.freeze(['scripts/catalog-enrichment-universal-production.mjs','src/catalog-enrichment-store.js']);
 export const COMMANDS=['status','enable','disable','open-catchup'];
 const CONFIRM={enable:'enable',disable:'disable','open-catchup':'open-catchup'};
-const OPTIONS={'--target':'target','--by':'by','--go':'go','--confirm':'confirm','--operator-sha256':'operatorSha256'};
+const OPTIONS={'--target':'target','--by':'by','--go':'go','--confirm':'confirm','--operator-sha256':'operatorSha256','--predecessor':'predecessor'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
@@ -49,12 +50,15 @@ export const strictBinding=(binding,adapter)=>({...binding,prepare:sql=>({bind:(
 
 // The decision of one status read. `blocked` names why an enable would refuse before anything is written; the
 // catch-up states are observations for the runbook's progress readback, never readiness claims of their own.
-export function decide({control,universal,catchup}){
+export function decide({control,universal,catchup,stored=null}){
  const problems=[];
+ // A paused control with the stored flag on is NOT an enabled lifecycle: `universal.enabled` is the effective predicate (active AND flag).
+ if(stored===1&&!universal.enabled&&control.present&&control.state!=='active')problems.push('flag_stored_on_control_not_active');
  if(universal.schema!=='present')problems.push('universal_schema_'+universal.schema);
  if(!control.present)problems.push('control_absent');
  if(problems.length)return {decision:'blocked',problems};
  if(!universal.enabled){
+  if(problems.length)return {decision:'blocked',problems};
   if(catchup.state==='open')return {decision:'catchup_open_flag_off',problems};
   return control.state==='active'?{decision:'ready',problems}:{decision:'blocked',problems:[...problems,'control_not_active']};
  }
@@ -63,17 +67,17 @@ export function decide({control,universal,catchup}){
  return {decision:'enabled_without_catchup',problems};
 }
 
-// The exit code and domain write state of one write outcome, judged from the module's own outcome and readback.
-// Only `applied`/`opened`/`reopened` (and an exact idempotent `noop`/`already_open`) are successes.
-export function judge(command,result){
- if(command==='open-catchup'){
-  if(result.outcome==='opened'||result.outcome==='reopened')return {exit:0,writeState:'committed',writes:true};
-  if(result.outcome==='already_open')return {exit:0,writeState:'none',writes:false};
-  return {exit:3,writeState:'none',writes:false};
- }
- if(result.outcome==='applied')return {exit:0,writeState:'committed',writes:true};
- if(result.outcome==='noop')return {exit:0,writeState:'none',writes:false};
- if(result.outcome==='uncertain')return {exit:3,writeState:'unknown',writes:null};
+// The exit code and domain write state of one write outcome, judged from the module's own outcome and readback AND
+// the transport's observed state (`sent`: a write batch was sent). Only `applied`/`opened`/`reopened` (and an exact
+// idempotent `noop`/`already_applied`/`already_open`) are successes. A domain verdict of "nothing written" that
+// contradicts a sent batch (no write is expected for those outcomes) is `unknown`, never a safe retry; `rejected`
+// is a verdict PROVEN by the module's readback of an unchanged row, so a sent-and-rolled-back batch stays rejected.
+const NO_BATCH=new Set(['noop','already_open','already_applied','predecessor_mismatch','flag_off','schema_missing','predecessor_required']);
+export function judge(command,result,sent=false){
+ const out=result.outcome;
+ if(out==='applied'||out==='opened'||out==='reopened')return {exit:0,writeState:'committed',writes:true};
+ if(out==='uncertain'||(sent&&NO_BATCH.has(out)))return {exit:3,writeState:'unknown',writes:null};
+ if(out==='noop'||out==='already_open'||out==='already_applied')return {exit:0,writeState:'none',writes:false};
  return {exit:3,writeState:'none',writes:false};
 }
 
@@ -91,8 +95,11 @@ export async function execute(command,{binding,now,ctx={},params={}}){
    binding.prepare('SELECT COUNT(*) AS n FROM film').bind().first().catch(()=>null),
    binding.prepare("SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='present' AND state='pending'").bind().first().catch(()=>null),
   ]);
-  const verdict=decide({control,universal,catchup});
-  return {operation:'status',writes:false,writeState:'none',at,operatorSha256:operatorSha256(),files:fileDigests(),decision:verdict.decision,problems:verdict.problems,
+  const stored=await binding.prepare('SELECT universal_enabled AS flag FROM catalog_enrichment_control WHERE id=1').bind().first().then(row=>row?Number(row.flag):null,()=>null);
+  const verdict=decide({control,universal,catchup,stored});
+  // The predecessor an open-catchup GO binds to, as observed now (a fresh ordinary preflight value, never a second approval).
+  const predecessor=catchup.state==='absent'?'absent':catchup.state==='closed'?`closed:${catchup.pass}:${catchup.revision}`:null;
+  return {operation:'status',writes:false,writeState:'none',at,operatorSha256:operatorSha256(),files:fileDigests(),decision:verdict.decision,problems:verdict.problems,storedFlag:stored,effectiveFlag:universal.enabled,predecessor,
    schemaVersion:schema?Number(schema.version):null,control,universal,catchup,residual,
    films:films?Number(films.n):null,presentPending:present?Number(present.n):null,
    leaseUntil:monitor.leaseUntil??null,dueFilms:monitor.due?.films??null,monitor};
@@ -107,14 +114,25 @@ export async function execute(command,{binding,now,ctx={},params={}}){
   return {operation:command,at,operatorSha256:operatorSha256(),...result};
  }
  if(command==='open-catchup'){
-  // ADR decision 9 order is enforced at this boundary: the catch-up opens only under the flag. A missing schema
-  // is reported by `openCatchup` itself (`schema_missing`); a present schema with the flag off refuses here.
+  // ADR decision 9 order: the catch-up opens only under the flag. This read is a FAST REFUSAL only; the authority is the
+  // universal predicate inside the open statement itself, so a flag clear after this read writes nothing. Fail closed on
+  // an unreadable or malformed capability (it never falls through to the write path).
   const universal=await readUniversal(binding);
-  if(universal.schema==='present'&&!universal.enabled)return {operation:command,at,operatorSha256:operatorSha256(),outcome:'flag_off',catchup:await readCatchup(binding)};
-  const result=await openCatchup(binding,{now:at});
+  if(universal.schema!=='present')return {operation:command,at,operatorSha256:operatorSha256(),outcome:universal.schema==='absent'?'schema_missing':'rejected',reason:'universal_schema_'+universal.schema,catchup:null};
+  if(!universal.enabled)return {operation:command,at,operatorSha256:operatorSha256(),outcome:'flag_off',catchup:await readCatchup(binding)};
+  const predecessor=parsePredecessor(params.predecessor);
+  const result=await openCatchup(binding,{now:at,predecessor});
   return {operation:command,at,operatorSha256:operatorSha256(),...result};
  }
  throw new OperatorStop('usage',2);
+}
+
+// `absent` or `closed:<pass>:<revision>`: the catch-up row state the GO was given (printed by `--status` as `predecessor`).
+export function parsePredecessor(text){
+ if(text==='absent')return {state:'absent'};
+ const match=/^closed:(\d{1,9}):(\d{1,9})$/.exec(text||'');
+ if(!match)throw new OperatorStop('predecessor_required',2);
+ return {state:'closed',pass:Number(match[1]),revision:Number(match[2])};
 }
 
 // ---- CLI ----
@@ -145,9 +163,11 @@ export function parseArgs(argv){
  if(!/^[A-Za-z0-9._:@+-]{1,120}$/.test(parsed.by||''))throw new OperatorStop('usage',2);
  if(!/^https:\/\/[^\s]{8,300}$/.test(parsed.go||''))throw new OperatorStop('go_reference_required',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
+ if(command==='open-catchup')parsePredecessor(parsed.predecessor);
+ else if(parsed.predecessor!==undefined)throw new OperatorStop('usage',2);
  // The actor string written to the control is `<by> go:<link>`; the column refuses over 200 characters.
  if(parsed.by.length+4+parsed.go.length>200)throw new OperatorStop('usage',2);
- return {command,params:{by:parsed.by,go:parsed.go,operatorSha256:parsed.operatorSha256}};
+ return {command,params:{by:parsed.by,go:parsed.go,operatorSha256:parsed.operatorSha256,...(command==='open-catchup'?{predecessor:parsed.predecessor}:{})}};
 }
 
 export async function runCatalogEnrichmentUniversalProduction({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,now=()=>Date.now(),deps=null}={}){
@@ -173,7 +193,7 @@ export async function runCatalogEnrichmentUniversalProduction({argv=process.argv
   if(parsed.command!=='status'&&adapterTarget)try{after=await readBookmark(adapterTarget,fetchImpl);}catch{after=null;}
   const bookmarks={...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})};
   if(parsed.command==='status')return {exit:0,result:{...result,...bookmarks}};
-  const verdict=judge(parsed.command,result);
+  const verdict=judge(parsed.command,result,ctx.writeState==='committed'||ctx.writeState==='unknown');
   return {exit:verdict.exit,result:{...result,...bookmarks,writeState:verdict.writeState,writes:verdict.writes,transport:{lastBatch:ctx.writeState},...(verdict.exit?{reason:result.reason||result.outcome,retry:false}:{})}};
  }catch(error){
   const stop=normalize(error);
