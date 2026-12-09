@@ -555,18 +555,21 @@ export async function recordEffectAttempt(source,{snapshotId,effect,progress},ct
 // already pruned, first seen at least `ageVersions` versions ago): they are returned as `aged` so the age bound cannot be postponed by a retry time in the future.
 // `firstSeenAt` is the commit time of the snapshot that first listed the id; it is null when that snapshot was already pruned (then `currentVersion` still bounds its age by versions).
 // -> {ok:true,rows:[{lid,firstSeenSnapshotId,firstSeenVersion,firstSeenAt,attempts,lastReason}],aged:[...same shape],pending,currentVersion} | {ok:false,reason}
-export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null}={}){
+export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null,exclude=[]}={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
+ if(!Array.isArray(exclude)||exclude.some(lid=>typeof lid!=='string'))return {ok:false,reason:'shape'};
  const cap=Math.min(Math.max(Number.isInteger(limit)?limit:3,1),20);
  const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,updatedAt:row.updated_at});
  const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, s.committed_at AS first_seen_at';
  try{
   // ADR 0252 decision 10 (fairness is a property of the selection): rows that already carry more than the former attempt cap (a reopened legacy backlog) share the oldest-first queue and the per-step limit with the
   // healthy due rows: they may take at most half of the slots while healthy due rows exist, and every slot a healthy row does not need.
-  const dueSql="SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) AND a.attempts";
-  const healthy=await many(db,dueSql+"<? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),LEGACY_ATTEMPTS,cap]);
-  const worn=await many(db,dueSql+">=? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),LEGACY_ATTEMPTS,cap]);
+  const dueSql="SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) AND a.lid NOT IN (SELECT value FROM json_each(?)) AND a.attempts";
+  // `exclude`: the ids the same step already offered and that did not move (one JSON bind: constant parameters however many were offered), so a later pass of the step reaches the next due rows.
+  const excluded=JSON.stringify(exclude);
+  const healthy=await many(db,dueSql+"<? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
+  const worn=await many(db,dueSql+">=? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
   const reserved=Math.min(worn.length,Math.floor(cap/2));
   const picked=healthy.slice(0,cap-reserved);
   const rows=[...picked,...worn.slice(0,cap-picked.length)];

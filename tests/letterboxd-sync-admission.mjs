@@ -293,6 +293,51 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const raced=await WatchlistD1.reopenLegacyTerminal(racing,{now:NOW,limit:1},ctx);
  assert.equal(ledger(db).f2.state,'terminal','membership changed inside the transition: never reopened');void raced;
 }
+// 7d7. ADR 0252 decision 5: `no_progress` is aggregate. A healthy row behind a whole non-moving batch is still offered in the same step; an all-non-moving pass ends; a transport stop is kept (no loop).
+{
+ const deferred=ids=>({labels:new Map(),counts:{},outcomes:new Map(ids.map(lid=>[lid,{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:0,streak:0,terminal:false}]))});
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2),film(3)],'s1','2026-11-21T09:40:00.000Z');
+ const calls=[];
+ const id={...identity({}),resolve:async(e,items)=>{calls.push(items.map(i=>i.lid));return items.some(i=>i.lid==='f3')?{labels:new Map([['f3',{}]]),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f3'?{checked:true,class:'settled',reason:'verified',attempts:0}:{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:0,streak:0,terminal:false}]))}:deferred(items.map(i=>i.lid));}};
+ const out=await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.deepEqual(calls,[['f0','f1','f2'],['f3']],'the fourth due row is offered in the same step after the non-moving batch: '+JSON.stringify(calls));
+ assert.equal(ledger(db).f3.state,'resolved');assert.equal(out.resolved,1);assert.ok(out.counts.moved>=1,'movement is only what was settled');
+ // all rows non-moving: every row is offered once, then the step ends (no unconditional retry loop)
+ const {db:db2}=open(),env2={DB:db2};await publish(env2,[film(0),film(1),film(2),film(3),film(4)],'s2','2026-11-21T09:40:00.000Z');
+ const calls2=[];
+ const none={...identity({}),resolve:async(e,items)=>{calls2.push(items.map(i=>i.lid));return deferred(items.map(i=>i.lid));}};
+ const idle=await admissionStep({repository:WatchlistD1,identity:none,epochGuard})(ctx(env2),{limit:3,now:NOW});
+ assert.deepEqual(calls2,[['f0','f1','f2'],['f3','f4']],JSON.stringify(calls2));assert.equal(idle.counts.moved,0,'nothing manufactured');assert.equal(idle.resolved,0);
+ // a transport stop closes the step: the real stop is kept
+ const {db:db3}=open(),env3={DB:db3};await publish(env3,[film(0),film(1),film(2),film(3)],'s3','2026-11-21T09:40:00.000Z');
+ const calls3=[];
+ const stop={...identity({}),resolve:async(e,items)=>{calls3.push(items.length);return {labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:true,class:'transport',reason:'rate_limited',retryAt:null,attempts:0,streak:1,terminal:false}]))};}};
+ await admissionStep({repository:WatchlistD1,identity:stop,epochGuard})(ctx(env3),{limit:3,now:NOW});
+ assert.deepEqual(calls3,[3],'a transport stop is not retried in a loop');
+ // an exhausted invocation budget ends the step
+ const {db:db4}=open(),env4={DB:db4};await publish(env4,[film(0),film(1),film(2),film(3)],'s4','2026-11-21T09:40:00.000Z');
+ const calls4=[];
+ const spent={...identity({}),resolve:async(e,items)=>{calls4.push(items.length);return deferred(items.map(i=>i.lid));}};
+ await admissionStep({repository:WatchlistD1,identity:spent,epochGuard})({env:env4,epoch:1,now:()=>NOW,deadline:NOW},{limit:3,now:NOW});
+ assert.deepEqual(calls4,[3],'no second pass past the deadline');
+}
+// 7d9. ADR 0252 decision 5: the last-tier delay is a RESULT of a real charged check, never a fallback for an unchecked row: an old row whose outcome carries a count but no check gains no delay and no movement.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'s9','2026-11-21T09:40:00.000Z');
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=8 WHERE lid IN ('f0','f1')").run();
+ const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f0'?{checked:false,class:'definite',reason:'redirect_loop',attempts:8,retryAt:null,streak:0,terminal:false}:{checked:true,class:'definite',reason:'redirect_loop',attempts:9,retryAt:null,streak:0,terminal:false}]))})};
+ const out=await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.equal(ledger(db).f0.next_retry_at,null,'an unchecked old row gains no delay');
+ assert.ok(ledger(db).f1.next_retry_at&&Date.parse(ledger(db).f1.next_retry_at)>NOW,'a charged check past the cap gets the last tier, strictly after the settlement clock');
+ assert.equal(out.counts.moved,1,'only the charged row moved');
+}
+// 7d8. The real Worker wiring supplies the identity members the step relies on (the last-tier delay for a positive future retry), not only the test double.
+{
+ const worker=(await import('node:fs')).readFileSync(new URL('../src/worker.js',import.meta.url),'utf8');
+ const line=worker.split('\n').find(text=>text.includes('LetterboxdSyncAdmission.admissionStep('));
+ assert.ok(line&&line.includes('reviewDelayMs:LetterboxdDiaryIdentity.reviewDelayMs'),'the Worker injects reviewDelayMs into the admission step');
+ assert.ok(line.includes('MAX_ATTEMPTS:LetterboxdDiaryIdentity.MAX_ATTEMPTS'));
+}
 // 7d5. ADR 0252 decision 10, fairness: a legacy backlog far above the step limit shares the slots with the healthy due rows and never starves them.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2),film(3),film(4),film(5)],'s1','2026-11-21T09:40:00.000Z');

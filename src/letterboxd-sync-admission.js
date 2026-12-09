@@ -28,12 +28,12 @@ export function admissionStatusStep({repository}) {
 }
 
 export function admissionStep({repository, identity, epochGuard, fenceEnv = env => env}) {
-  return async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}) => {
+  const onePass = async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}, exclude = []) => {
     const guards = typeof epochGuard === 'function' && Number.isInteger(ctx?.epoch) ? [epochGuard(ctx.epoch)] : null;
     if (!guards) return {resolved: 0, pending: null, terminal: 0, error: 'epoch_guard_absent'};
     // ADR 0252 decision 10: a legacy terminal row of an id still on the Watchlist is reopened lazily (one per step, fenced on its token and the Sync epoch) and then shares the selection fairly with the healthy due rows.
-    if (typeof repository.reopenLegacyTerminal === 'function') await repository.reopenLegacyTerminal(ctx.env, {now, limit: 1}, {guards}).catch(() => null);
-    const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
+    if (exclude.length === 0 && typeof repository.reopenLegacyTerminal === 'function') await repository.reopenLegacyTerminal(ctx.env, {now, limit: 1}, {guards}).catch(() => null);
+    const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), exclude, overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
     if (!due.ok) return {resolved: 0, pending: null, terminal: 0, error: 'ledger_unreadable'};
     const counts = emptyCounts();
     counts.overdue = Number(due.overdue) || 0;
@@ -129,13 +129,32 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const reason = String(outcome.reason || 'unresolved');
       let retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
       // Positive future retry (the rule of PR #1399): a charged outcome past the cap without its own retry time gets the last tier, strictly after the settlement clock, so the row is not re-selected in the same slot.
-      if (retryAt === null && pastCap && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      if (retryAt === null && pastCap && outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite') && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
       const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
       // AIR-826: movement is a charged attempt or a genuine future retry (strictly after the settlement clock, above); a retry that is only the check's own clock stamp was normalized to null and moves nothing.
       if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
       if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }
-    return {resolved, pending: Math.max(0, (due.pending ?? 0) - resolved - terminal), terminal, counts};
+    return {resolved, pending: Math.max(0, (due.pending ?? 0) - resolved - terminal), terminal, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
+  };
+  // ADR 0252 decision 5: `no_progress` is AGGREGATE. A pass over the due rows that moved nothing (every answer a restatement: a deferral with no attempt and no retry time, not-now, a refused settlement) does not close
+  // the step while other due, eligible rows remain: the next pass offers the rows after the ones already offered (excluded by id), within the step's own deadline. It stops when something moved, when the due rows are
+  // exhausted, when the source stopped answering (a transport stop or its cooldown: the real stop is kept, never retried in a loop) or when the invocation budget is spent. Movement is only what a confirmed settlement
+  // wrote (`counts.moved`, resolved, terminal); it is never manufactured here.
+  return async (ctx, opts = {}) => {
+    const first = await onePass(ctx, opts, []);
+    let total = first;
+    const offered = [...(first.offered || [])];
+    for (let pass = first; pass.full && !pass.error && !(pass.counts?.moved > 0 || pass.resolved > 0 || pass.terminal > 0) && !(pass.counts?.transport > 0) && ctx.deadline - ctx.now() > 0;) {
+      pass = await onePass(ctx, opts, offered);
+      if (!pass.offered?.length) { total = {...total, pending: pass.pending ?? total.pending}; break; }
+      offered.push(...pass.offered);
+      const counts = {...total.counts};
+      for (const [key, value] of Object.entries(pass.counts || {})) counts[key] = key === 'overdue' || key === 'overdueUnknown' ? value : (counts[key] || 0) + value;
+      total = {resolved: total.resolved + pass.resolved, pending: pass.pending, terminal: total.terminal + pass.terminal, counts, offered, full: pass.full};
+    }
+    const {offered: _offered, full: _full, ...result} = total;
+    return result;
   };
 }
