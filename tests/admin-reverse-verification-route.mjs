@@ -107,13 +107,15 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
   assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','no_grant',false],JSON.stringify(body));
  }
  quiet(before);
- // P1.1: a FILLED grant alone never executes: without a durable one-shot intent mechanism (the Worker supplies none) a run is structurally refused before any pin read, request or write
+ // owner decision A: there is NO intent store, so a FILLED grant with a pin digest that does not match the live pins is refused at the pin check, and the deployed (null) grant refuses before any effect
  const filled={phase:'phase1',ids:[...IDS],pinDigest:'P0.'+'c'.repeat(32),expiresAt:new Date(Date.now()+3600000).toISOString()};
  for(const body of [run,{...run,pinDigest:filled.pinDigest}]){
   const answer=await post(body,{seam:{grant:filled,fetchImpl,coordinator:{},preflight:async()=>({ok:true})}});
-  assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','intent_mechanism_absent',false]);
+  assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[503,'execution_not_authorized','pins_unreadable',false],'no admission/ratings reader in the bare seam: unreadable pins refuse, nothing is sent');
  }
- quiet(before);
+ // pins are read (indexed SELECTs) once a grant exists, but nothing is sent or written
+ assert.equal(world.calls.length,before.calls,'no source request');
+ assert.equal(writes.length,0,'no write');
  // the Worker calls the route with exactly three arguments with exactly three arguments: the fourth is a test seam no deployed caller supplies
  const worker=fs.readFileSync('src/worker.js','utf8');
  assert.ok(worker.includes("if(url.pathname==='/api/admin/letterboxd/reverse-verification')return await adminReverseVerificationRoute(request,env,url);"));
@@ -141,22 +143,20 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
  assert.deepEqual([broken.status,broken.body.unreadable,broken.body.pins],[200,['cooldown'],null]);
  state.fail=null;
- // with a grant but no intent mechanism the preview says so (a grant constant is not sufficient)
+ // with a matching grant the preview is executable: no intent store exists for Phase 1
  const live0=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION,readRatings:RATINGS});
  const withGrant=await post({...preview,pinDigest:live0.digest},{seam:{readAdmission:ADMISSION,readRatings:RATINGS,grant:{phase:'phase1',ids:[...IDS],pinDigest:live0.digest,expiresAt:new Date(Date.now()+3600000).toISOString()}}});
- assert.deepEqual([withGrant.body.executable,withGrant.body.refusal],[false,'intent_mechanism_absent']);
+ assert.deepEqual([withGrant.body.executable,withGrant.body.refusal],[true,null]);
 }
 
-// ===== 4. a grant never widens: scope, pins and the one-shot intent are checked before any request =====
+// ===== 4. a grant never widens: scope, expiry and pins are checked before any request =====
 const live=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION,readRatings:RATINGS});
 const grant={phase:'phase1',ids:[...IDS],pinDigest:live.digest,expiresAt:new Date(Date.now()+3600000).toISOString()};
 const coordinatorFor=()=>{
  const recorded=[];
  return {recorded,peek:async()=>({mode:'enforce',skip:false}),after:async(scope,answer)=>{recorded.push([scope,answer.status]);return null;},fetch:async()=>{throw new Error('unused');},guard:send=>send};
 };
-// a durable one-shot claim double with compare-and-swap semantics: the first claim of a key wins, it is never released
-const intentFor=()=>{const claims=new Set();return {claims,claim:async key=>{if(claims.has(key))return {claimed:false};claims.add(key);return {claimed:true};}};};
-const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:intentFor(),fetchImpl,coordinator:coordinatorFor(),preflight:async()=>({ok:true}),yieldToWatchlist:async()=>false,sleep:async()=>{},...over});
+const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator:coordinatorFor(),preflight:async()=>({ok:true}),yieldToWatchlist:async()=>false,sleep:async()=>{},...over});
 {
  const refused=async(body,why,{set,seam}={})=>{
   if(set)Object.assign(state,set);
@@ -183,18 +183,15 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:i
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{watchlist:null}});
  for(const pipeline of ['blocked','running','isolated']){ratingsPipeline=pipeline;await refused({...run,pinDigest:live.digest},'ratings_not_idle');ratingsPipeline='idle';}
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{seam:{readRatings:async()=>{throw new Error('x');}}});
- // a dependency that resolves after the composition deadline is a typed stop before any request, and the claim is made at most once
+ // a dependency that resolves after the composition deadline is a typed stop before any request,
  await refused({...run,pinDigest:live.digest},'composition_deadline_exceeded',{seam:{totalMs:30,readRatings:()=>new Promise(resolve=>setTimeout(()=>resolve({pipeline:'idle'}),300))}});
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{seam:{readAdmission:async()=>null}});
  await refused({...run,pinDigest:live.digest},'grant_expired',{seam:{grant:{...grant,expiresAt:new Date(Date.now()-1000).toISOString()}}});
  await refused({...run,pinDigest:live.digest},'grant_invalid',{seam:{grant:{...grant,phase:'phase2'}}});
  await refused({...run,pinDigest:live.digest},'composition_incomplete',{seam:{coordinator:{}}});
- await refused({...run,pinDigest:live.digest},'intent_mechanism_absent',{seam:{intent:undefined}});
- await refused({...run,pinDigest:live.digest},'already_claimed',{seam:{intent:{claim:async()=>({claimed:false})}}});
- await refused({...run,pinDigest:live.digest},'intent_unavailable',{seam:{intent:{claim:async()=>{throw new Error('d1');}}}});
 }
 
-// ===== 5. with a seam grant and an intent double: read/classify only, spaced, one recording per signal, never twice =====
+// ===== 5. with a seam grant (no intent store): read/classify only, spaced, one recording per signal, never twice =====
 {
  const seam=seamFor({});
  const slept=[];seam.sleep=async ms=>{slept.push(ms);};
@@ -211,14 +208,16 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:i
  assert.match(answer.body.outcomes[0].evidence.proofDigest,/^[0-9a-f]{64}$/);
  assert.equal(JSON.stringify(answer.body).includes('data-item-link'),false,'no raw response text in the answer');
  assert.equal(writes.length,0,'no database write from the route or the composition');
- // DUPLICATE submission: the same {phase, ids, pins} is refused by the one-shot claim, nothing is sent again
+ // REPEATED submission (decision A: no durable one-shot, not exactly-once): the same {phase, ids, pins} reads again, never imports, writes nothing
  const sent=world.calls.length;
  const replay=await post({...run,pinDigest:live.digest},{seam:{...seam,sleep:async()=>{}}});
- assert.deepEqual([replay.body.error,replay.body.reason],['execution_not_authorized','already_claimed']);
- assert.equal(world.calls.length,sent,'a duplicate submission sends nothing');
+ assert.equal(replay.status,200,JSON.stringify(replay.body));
+ assert.equal(world.calls.length-sent,5,'a repeat is the same bounded five reads');
+ assert.equal(world.calls.filter(url=>url.includes('/tmdb/')).length,0,'a repeat still cannot import');
+ assert.equal(writes.length,0);
 }
 {
- // INTERRUPTED request: the claim is made before the first effect and never released, so a re-submission after a request that died mid-run sends nothing
+ // INTERRUPTED / lost-response request: a re-submission after a request that died mid-run is not blocked by a stored claim, it re-reads and still cannot import
  const seam=seamFor({});
  const boom={...seam,fetchImpl:async()=>{throw new Error('connection reset');}};
  const first=await post({...run,pinDigest:live.digest},{seam:boom});
@@ -226,8 +225,9 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:i
  assert.equal(first.body.stopped.tmdb,'27205','the transport failure halts the run');
  const sent=world.calls.length;
  const again=await post({...run,pinDigest:live.digest},{seam:{...seam,fetchImpl}});
- assert.deepEqual([again.body.error,again.body.reason],['execution_not_authorized','already_claimed'],'the interrupted attempt is not replayed');
- assert.equal(world.calls.length,sent);
+ assert.equal(again.status,200,JSON.stringify(again.body));
+ assert.equal(world.calls.length-sent,5);
+ assert.equal(world.calls.filter(url=>url.includes('/tmdb/')).length,0,'no import after a lost response');
 }
 {
  // the REAL coordinator contract (strict mode/cooldown read through the fake D1, guard/after) and the route's own priority read: a 429 is recorded ONCE in the shared cooldown and halts the rest
