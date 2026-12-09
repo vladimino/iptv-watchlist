@@ -25,7 +25,7 @@
 import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
 import {mapLegacyObject} from './event-history-import.js';
 import {resolveEventRefs} from './event-reference-d1.js';
-import {baseOf} from './epg-checkpoint-d1.js';
+import {baseOf,loadRun as loadCheckpointRun} from './epg-checkpoint-d1.js';
 import {FENCE_VIOLATION,d1BatchCondition,fenceStatement,requireD1Route} from './event-authority.js';
 
 export const RUN_RECORD_TYPES=Object.freeze(['epg','watchlist','ratings']);
@@ -140,7 +140,7 @@ const finite=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 function removalAnchored(run,event){
  const key=legacyKeyOf(event.id,event.at),pubKey='events/pub/'+event.id+'.json';
  const value=run?.removalRefs,items=Array.isArray(value)?value:value?[value]:[];
- return items.some(item=>Array.isArray(item?.films)&&item.films.length&&item.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey)&&(item.ref.sourceRunId==null||item.ref.sourceRunId===run.runId)&&(item.ref.at==null||item.ref.at===event.at));
+ return items.some(item=>Array.isArray(item?.films)&&item.films.length&&item.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey)&&item.ref.sourceRunId===run.runId&&item.ref.at===event.at);
 }
 function watchlistWitness(run){
  const index=(run?.events||[]).findIndex(item=>item?.type==='watchlist');
@@ -211,10 +211,22 @@ export async function flushEpgRunEventD1(env,run,{saveWith}){
 
 // The `watchlist` Event of a run whose timestamp is fixed. Mirrors `flushWatchlistEvent` and `watchlistEventOwed`. `enrich` is the Worker's existing stored-rating pass (`storedRemovalRatings`): it runs after completion even when the Event is
 // already visible, returns `{event, probed, rated, ms, failed?}`, and a different event is accepted only as a fill-once successor of the frozen one (`fillOnceSuccessor`). The run's `removalPublication` accounting is kept as today.
-// The committed witness. A fixed frozen watchlist Event is either (a) a HISTORICAL occurrence anchored by this run's own removal reference (the normal persistEvents case before completion: the key is already referenced or delivered), or (b) the
-// run's confirmed completion: stage `complete`, `completedAt`, the event's time, AND a record the checkpoint itself committed as complete (`baseOf`, set only by loadRun / completeRun / saveRun): a complete-looking object that never went
-// through the checkpoint is not a witness. Anything else (an unfixed event, a stamp that is neither) is a typed refusal; nothing is published from an unfinished record.
-export function watchlistWitnessVerdict(run,{committed=baseOf,requireComplete=false}={}){
+// The committed witness. A fixed frozen watchlist Event is proven from the checkpoint ITSELF, never from the caller's object: the run record is read back from the same D1 (`loadRun`: one verified snapshot) and must be the very record the
+// caller holds (identity, generation and revision of its `baseOf`; a stale or superseded checkpoint is refused). What the caller supplies is only compared with what the checkpoint persisted: the frozen watchlist Event (identity, time and
+// body, byte for byte) and `watchlistEventFixed`. Then ONE of two proofs, both read from the persisted record: (a) the confirmed completion (stage `complete`, `completedAt`, and the event's time IS that time); (b) a HISTORICAL occurrence
+// anchored by the persisted record's own removal reference: the key, THIS run as `sourceRunId` and THIS time as `at`, all three present and exact (a nullable field or a key alone proves nothing). An old occurrence is never retimed, on a
+// running or on a completed record. `requireComplete` (the flush) additionally demands that the persisted record is `complete`. Anything else is a typed refusal; nothing is published from an unproven record.
+async function committedRecord(env,run){
+ const base=baseOf(run);
+ if(!base)return {ok:false,code:'run_record_witness_unconfirmed'};
+ let loaded;
+ try{loaded=await loadCheckpointRun(env);}catch{return {ok:false,code:'run_record_witness_unavailable'};}
+ if(!loaded?.ok)return {ok:false,code:'run_record_witness_unavailable'};
+ const fresh=loaded.run,now=fresh?baseOf(fresh):null;
+ if(!fresh||!now||now.runId!==base.runId||now.generation!==base.generation||now.revision!==base.revision)return {ok:false,code:'run_record_witness_stale'};
+ return {ok:true,fresh};
+}
+export async function watchlistWitnessVerdict(env,run,{requireComplete=false}={}){
  if(!run?.watchlistEventFixed){
   if(run?.watchlistEventPending)return {ok:false,code:'run_record_witness_unfixed'};
   return {ok:true,none:true};
@@ -222,10 +234,15 @@ export function watchlistWitnessVerdict(run,{committed=baseOf,requireComplete=fa
  const found=watchlistWitness(run);
  if(!found||!finite(found.event.at))return {ok:false,code:'run_record_witness_missing'};
  if(found.event.id!==ownId(run,'watchlist')&&found.event.id!=='baseline-watchlist')return {ok:false,code:'run_record_witness_mismatch'};
- const base=typeof committed==='function'?committed(run):null;
- const complete=run.stage==='complete'&&finite(run.completedAt)&&found.event.at===run.completedAt&&base?.stage==='complete'&&base.completedAt===run.completedAt;
- if(complete)return {ok:true,found};
- if(!requireComplete&&removalAnchored(run,found.event))return {ok:true,found};
+ await requireD1Route(env);
+ const committed=await committedRecord(env,run);
+ if(!committed.ok)return committed;
+ const {fresh}=committed;
+ const persisted=watchlistWitness(fresh);
+ if(run.stage!==fresh.stage||(run.completedAt??null)!==(fresh.completedAt??null)||!fresh.watchlistEventFixed||!persisted||JSON.stringify(persisted.event)!==JSON.stringify(found.event))return {ok:false,code:'run_record_witness_unconfirmed'};
+ if(requireComplete&&!(fresh.stage==='complete'&&finite(fresh.completedAt)))return {ok:false,code:'run_record_witness_unconfirmed'};
+ const complete=fresh.stage==='complete'&&finite(fresh.completedAt)&&persisted.event.at===fresh.completedAt;
+ if(complete||removalAnchored(fresh,persisted.event))return {ok:true,found,persisted:persisted.event};
  return {ok:false,code:'run_record_witness_unconfirmed'};
 }
 // The occurrence is proven by the committed witness above; an event stamped before the run's completion is also proven by being VISIBLE (or owed) already. Store errors are typed and propagate; only a genuinely absent event is untimed.
@@ -238,7 +255,7 @@ export async function watchlistEventOwedD1(env,run){
  if(run?.watchlistEventPending)return true;
  if(Array.isArray(run?.watchlistRemovalFilms)&&run.watchlistRemovalFilms.length)return true;
  if(!run?.watchlistEventFixed)return false;
- const verdict=watchlistWitnessVerdict(run);
+ const verdict=await watchlistWitnessVerdict(env,run);
  if(!verdict.ok)throw fault(verdict.code);
  return !(await runRecordEventVisible(env,verdict.found.event));
 }
@@ -258,7 +275,9 @@ async function enrichFrozen(enrich,frozen){
 const accountingOf=(probe,ms)=>probe?.probed?{probed:probe.probed,rated:probe.rated,ms,...(probe.failed?{failed:true}:{})}:undefined;
 export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
  if(typeof saveWith!=='function')throw fault('run_record_save_required');
- const verdict=watchlistWitnessVerdict(run,{requireComplete:true});
+ let verdict;
+ try{verdict=await watchlistWitnessVerdict(env,run,{requireComplete:true});}
+ catch(error){if(run?.watchlistEventFixed)run.watchlistEventPending=true;return refused('pending',error);}
  if(!verdict.ok)return refused('refused',fault(verdict.code));
  if(verdict.none)return {outcome:'none'};
  const {index,event:frozen}=verdict.found;
@@ -289,24 +308,33 @@ export async function flushRunRecordEventsD1(env,run,{saveWith,enrich=null}){
  return {epg,watchlist};
 }
 
-// The journal written with the watchlist and the scan (`persistEvents`): the watchlist event of a run whose time is fixed (never `epg`). The same committed-witness rules as the flush apply, and a fixed witness that is missing, foreign or
-// unconfirmed is a typed refusal (it THROWS: a silent skip would leave the run without its Event). A failure of the publication THROWS, as `persistEvents` does, so the step retries the same frozen events; a replay is a no-op. `enrich` is the
-// Worker's stored-rating pass and is held to `fillOnceSuccessor`.
-export async function publishRunRecordJournalD1(env,run,{enrich=null}={}){
- const out=[];
- const verdict=watchlistWitnessVerdict(run);
+// The journal written with the watchlist and the scan (`persistEvents`): the watchlist event of a run whose time is fixed (never `epg`). The same committed-witness proof as the flush applies (read back from the checkpoint), and a fixed
+// witness that is missing, foreign, stale or unconfirmed is a typed refusal (it THROWS: a silent skip would leave the run without its Event). An Event that is ALREADY exactly visible and needs nothing else is only a replay: no write, no new
+// seq, no retiming. Anything that must be written (first visibility, a fill-once rating, the removal accounting) goes through the SAME checked checkpoint composition as the flush (`saveWith`), never an unfenced publication: a failure THROWS,
+// as `persistEvents` does, and the step retries the same frozen events. `enrich` is the Worker's stored-rating pass and is held to `fillOnceSuccessor`.
+export async function publishRunRecordJournalD1(env,run,{saveWith=null,enrich=null}={}){
+ const verdict=await watchlistWitnessVerdict(env,run);
  if(!verdict.ok)throw fault(verdict.code);
- if(verdict.none)return out;
+ if(verdict.none)return [];
  // Nothing is written on a refusal: the authority gate and every proof precede the publication.
  await requireD1Route(env);
  const {index,event:frozen}=verdict.found;
  if(!await timeProven(env,run,frozen))throw fault('run_record_event_untimed');
  const {event,probe,ms}=await enrichFrozen(enrich,frozen);
- const published=await publishRunRecordEvent(env,event);
- if(event!==frozen)run.events[index]=event;
- const accounting=accountingOf(probe,ms);if(accounting)run.removalPublication=accounting;
- out.push({id:event.id,outcome:published.outcome});
- return out;
+ const accounting=accountingOf(probe,ms);
+ const state=await runRecordEventState(env,event);
+ if(state.state==='conflict')throw fault('event_identity_conflict');
+ if(state.state==='corrupt')throw fault('event_record_inconsistent');
+ if(state.state==='unreadable')throw fault(state.code||'event_record_unavailable');
+ if(state.state==='visible'&&event===frozen&&!accounting)return [{id:event.id,outcome:'replayed'}];
+ if(typeof saveWith!=='function')throw fault('run_record_save_required');
+ const before=run.removalPublication;
+ const out=await acknowledgeAtomically(env,run,event,saveWith,{
+  change:()=>{if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
+  restore:()=>{run.events[index]=frozen;if(before===undefined)delete run.removalPublication;else run.removalPublication=before;},
+ });
+ if(!out.ok)throw fault(out.code);
+ return [{id:event.id,outcome:out.published}];
 }
 
 // ---- removal references of a run record --------------------------------------------------------------------------------------------------------------------------------------------------------------------------

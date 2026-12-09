@@ -165,7 +165,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  // an unfixed watchlist witness with a pending mark is a typed refusal, never a silent `none`
  const unfixed=await stored(w);unfixed.watchlistEventFixed=false;
  out=await V.flushWatchlistRunEventD1(w.env,unfixed,{saveWith:saveWith(w)});assert.equal(out.code,'run_record_witness_unfixed');
- assert.equal(await code(V.publishRunRecordJournalD1(w.env,unfixed)),'run_record_witness_unfixed');
+ assert.equal(await code(V.publishRunRecordJournalD1(w.env,unfixed,{saveWith:saveWith(w)})),'run_record_witness_unfixed');
  unfixed.watchlistEventPending=undefined;assert.deepEqual(await V.publishRunRecordJournalD1(w.env,unfixed),[],'nothing fixed, nothing owed: none');
  // the watchlist witness missing / foreign / unconfirmed
  const miss=await stored(w);miss.events=[epgEvent()];assert.equal((await V.flushWatchlistRunEventD1(w.env,miss,{saveWith:saveWith(w)})).code,'run_record_witness_missing');
@@ -227,10 +227,10 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const changed=JSON.parse(JSON.stringify(rated));changed.removed[1]={...changed.removed[1],title:'other'};
  assert.equal(V.fillOnceSuccessor(watchlistEvent(),changed),false);assert.equal(V.fillOnceSuccessor(watchlistEvent(),rated),true);
  const overwrite=JSON.parse(JSON.stringify(rated));overwrite.removed[0].rating=1;assert.equal(V.fillOnceSuccessor(rated,overwrite),false,'a stored rating is never changed');
- assert.equal(await code(V.publishRunRecordJournalD1(w2.env,await stored(w2),{enrich:async()=>({event:bad})})),'run_record_enrich_not_successor');
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,await stored(w2),{saveWith:saveWith(w2),enrich:async()=>({event:bad})})),'run_record_enrich_not_successor');
  // the journal path with a successor mutates in place, no new seq
  const w3=world(),r3=await completed(w3);await V.publishRunRecordEvent(w3.env,watchlistEvent());const s3=rows(w3.file)[0].seq;
- const j=await V.publishRunRecordJournalD1(w3.env,r3,{enrich});assert.deepEqual(j,[{id:'run-1-watchlist',outcome:'mutated'}]);assert.equal(rows(w3.file)[0].seq,s3);assert.equal(r3.events[1],rated);
+ const j=await V.publishRunRecordJournalD1(w3.env,r3,{saveWith:saveWith(w3),enrich});assert.deepEqual(j,[{id:'run-1-watchlist',outcome:'mutated'}]);assert.equal(rows(w3.file)[0].seq,s3);assert.equal(r3.events[1],rated);
 }
 
 // ---- REAL import, then live replay; removal references and the AIR-791 `sourceRunId` seam ---------------------------------------------------------------------------------------------------------------------
@@ -424,21 +424,63 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  assert.equal(await code(V.watchlistEventOwedD1(hidden,run)),'event_authority_legacy','under r2 the hidden row neither makes the event "not owed" nor "untimed"');
  // fabricated complete object versus the committed checkpoint record
  const w=world();const fabricated=completeRun({watchlistEventFixed:true});
- assert.equal(await code(V.publishRunRecordJournalD1(w.env,fabricated)),'run_record_witness_unconfirmed','a complete-looking object the checkpoint never committed is not a witness');
+ assert.equal(await code(V.publishRunRecordJournalD1(w.env,fabricated,{saveWith:saveWith(w)})),'run_record_witness_unconfirmed','a complete-looking object the checkpoint never committed is not a witness');
  assert.equal(count(w.file,'event_record'),0);
  const real=await completed(w);
- assert.deepEqual((await V.publishRunRecordJournalD1(w.env,real)).map(i=>i.outcome),['published'],'the committed complete record is');
- // an unfinished record: unfixed is a normal skip, a stamp that is not anchored is refused, an anchored historical occurrence replays
- const w2=world();const unfinished=await completed(w2);
- unfinished.stage='seal';unfinished.completedAt=undefined;
- assert.equal(await code(V.publishRunRecordJournalD1(w2.env,unfinished)),'run_record_witness_unconfirmed');assert.equal(count(w2.file,'event_record'),0,'nothing is published from an unfinished record');
+ assert.deepEqual((await V.publishRunRecordJournalD1(w.env,real,{saveWith:saveWith(w)})).map(i=>i.outcome),['published'],'the committed complete record is');
+ // P1.2b: a REAL running checkpoint record whose frozen watchlist Event is an older occurrence anchored by its own persisted removal reference
  const old=watchlistEvent({at:'2026-12-01T08:00:00.000Z'});
- const anchored=(sourceRunId)=>({runId:'run-1',stage:'seal',watchlistEventFixed:true,events:[old],removalRefs:{ref:{eventKey:Store.legacyKeyOf(old.id,old.at),sourceRunId,at:old.at},films:[{id:'lb2'}]}});
- assert.equal(await code(V.publishRunRecordJournalD1(w2.env,anchored('run-9'))),'run_record_witness_unconfirmed','a matching key alone, of another run, is not a handover');
- assert.deepEqual((await V.publishRunRecordJournalD1(w2.env,anchored('run-1'))).map(i=>i.outcome),['published'],'the genuine anchored historical occurrence replays at its own frozen time');
- assert.equal(sql(w2.file,"SELECT occurred_at FROM event_record WHERE id='run-1-watchlist'")[0].occurred_at,old.at);
- // authority first on the journal path, and no write on a refusal
- const r2=world({events:'r2'});assert.equal(await code(V.publishRunRecordJournalD1(r2.env,anchored('run-1'))),'event_authority_legacy');assert.equal(count(r2.file,'event_record'),0);
+ const refOf=(over={})=>({ref:{eventKey:Store.legacyKeyOf(old.id,old.at),sourceRunId:'run-1',at:old.at,...over},films:[{id:'lb2'}]});
+ const running=async(w,{ref=refOf(),events=[epgEvent(),old]}={})=>{
+  const made={runId:'run-1',startedAt:T0,runKey:'2026-11-20',updatedAt:T0,stage:'metadata',watchlist:[{id:'f0',title:'F',peopleVersion:1,metadata:{}}],pending:[],cursor:0,remaining:0,pages:1,failures:[]};
+  assert.equal((await Checkpoint.createRun(w.env.DB,made,{...ctx(),attempt:{id:'a1',startedAt:T0}})).ok,true);
+  const loaded=(await Checkpoint.loadRun(w.env.DB)).run;
+  Object.assign(loaded,{events,watchlistEventFixed:true,...(ref?{removalRefs:ref}:{})});
+  assert.equal((await Checkpoint.saveRun(w.env.DB,loaded,ctx({now:NOW+500}))).ok,true);
+  return stored(w);
+ };
+ // a fabricated same-run anchor on an object the checkpoint never saw, and a persisted foreign / nullable / wrong-time anchor, are refused; nothing is published
+ const w2=world();const run2=await running(w2);
+ const fab={runId:'run-1',stage:'metadata',watchlistEventFixed:true,events:[old],removalRefs:refOf()};
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,fab,{saveWith:saveWith(w2)})),'run_record_witness_unconfirmed','an invented in-memory anchor is not a witness');
+ // a supplied reference the checkpoint did not persist cannot anchor a changed body
+ const changed=await stored(w2);changed.events[1]={...old,removed:[...old.removed,{id:'zz',title:'Z'}]};
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,changed,{saveWith:saveWith(w2)})),'run_record_witness_unconfirmed','a body changed after the checkpoint is refused');
+ assert.equal(count(w2.file,'event_record'),0);
+ for(const [name,ref] of [['foreign run',refOf({sourceRunId:'run-9'})],['nullable run',refOf({sourceRunId:null})],['nullable time',refOf({at:null})],['wrong time',refOf({at:'2026-12-02T08:00:00.000Z'})]]){
+  const wn=world();const rn=await running(wn,{ref});
+  assert.equal(await code(V.publishRunRecordJournalD1(wn.env,rn,{saveWith:saveWith(wn)})),'run_record_witness_unconfirmed',name+' is not an anchor');assert.equal(count(wn.file,'event_record'),0);
+ }
+ // a stale or superseded checkpoint: the record moved on after it was loaded
+ const w3=world();const run3=await running(w3);
+ const other=await stored(w3);assert.equal((await Checkpoint.saveRun(w3.env.DB,other,ctx({now:NOW+700}))).ok,true);
+ assert.equal(await code(V.publishRunRecordJournalD1(w3.env,run3,{saveWith:saveWith(w3)})),'run_record_witness_stale','a record that is no longer the checkpoint head is not a witness');
+ assert.equal(count(w3.file,'event_record'),0);
+ // the genuine committed historical anchor publishes ONCE, at its own older time, through the checked save; the replay is a no-op with no new seq and no write
+ const head=await stored(w3);
+ assert.deepEqual((await V.publishRunRecordJournalD1(w3.env,head,{saveWith:saveWith(w3)})).map(i=>i.outcome),['published']);
+ assert.equal(sql(w3.file,"SELECT occurred_at FROM event_record WHERE id='run-1-watchlist'")[0].occurred_at,old.at,'never retimed');
+ const seq=rows(w3.file)[0].seq,rev=revisionOf(w3.file);
+ const again=await stored(w3);
+ assert.deepEqual((await V.publishRunRecordJournalD1(w3.env,again)).map(i=>i.outcome),['replayed'],'an already visible historical occurrence needs no save');
+ assert.equal(rows(w3.file)[0].seq,seq);assert.equal(revisionOf(w3.file),rev,'a historical replay writes nothing');
+ // without the checked save a journal that must publish refuses and writes nothing
+ const w4=world();const run4=await running(w4);
+ assert.equal(await code(V.publishRunRecordJournalD1(w4.env,run4)),'run_record_save_required');assert.equal(count(w4.file,'event_record'),0);
+ // an actual journal rollback: the checkpoint batch loses (competing writer) and the Event rows roll back with it
+ const w5=world();const run5=await running(w5);
+ w5.hooks.beforeBatch=()=>sql(w5.file,'UPDATE epg_checkpoint_run SET revision=revision+1');
+ assert.equal(await code(V.publishRunRecordJournalD1(w5.env,run5,{saveWith:saveWith(w5)})),'checkpoint_indeterminate','a lost checkpoint save is a typed throw');
+ assert.equal(count(w5.file,'event_record'),0,'the Event rows rolled back with the failed save');
+ // a completed record with an OLDER anchored occurrence: the flush keeps the historical time (no retiming)
+ const w6=world();
+ const doneOld=await completed(w6,{events:[epgEvent(),old],marks:false,extra:{removalRefs:refOf()}});
+ doneOld.watchlistEventPending=true;
+ const flushed=await V.flushWatchlistRunEventD1(w6.env,doneOld,{saveWith:saveWith(w6)});
+ assert.equal(flushed.outcome,'acknowledged');assert.equal(sql(w6.file,"SELECT occurred_at FROM event_record WHERE id='run-1-watchlist'")[0].occurred_at,old.at);
+ // authority first on the journal path (a hidden archive row or a non-d1 marker), and no write on a refusal
+ const r2=world({events:'r2'});const run7=await running(r2);
+ assert.equal(await code(V.publishRunRecordJournalD1(r2.env,run7,{saveWith:saveWith(r2)})),'event_authority_legacy');assert.equal(count(r2.file,'event_record'),0);
 }
 
 // ---- P1.3a: recent-window and explicit handover share ONE typed EPG-occurrence eligibility --------------------------------------------------------------------------------------------------------------------
@@ -485,6 +527,109 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const gate=V.measureRunRecordEvent(over);assert.equal(gate.fits,false);assert.equal(gate.refusal,'event_inline_bound_exceeded');
  assert.equal(await code(V.publishRunRecordEvent(w.env,over)),'event_inline_bound_exceeded');assert.equal(count(w.file,'event_record',"id='run-2-watchlist'"),0);
  const fat=watchlistEvent({runId:'run-3',added:[film(1,{title:'я'.repeat(50000)})],removed:[]});assert.equal(await code(V.publishRunRecordEvent(w.env,fat)),'event_inline_bound_exceeded');
+}
+
+// ---- P1.3b: the REAL Worker stored-rating pass (`storedRemovalRatings`) over seeded confirmed facts, through the adapter's enrich seam, with the adapter's own measured `ms` ---------------------------------------------------
+{
+ const T=Date.parse('2026-12-09T09:00:00.000Z'),at=ms=>new Date(ms).toISOString();
+ const {clock,FakeDate,crypto}=makeClock(T),net=makeNetwork(),bucket=makeBucket(),rctx=loadContext({net,clock,FakeDate,crypto});
+ const r2env=baseEnv(bucket,{...SEPARATE}),Facts=g(rctx,'LetterboxdFacts');
+ const rate=(id,rating)=>Facts.recordFilmFacts(r2env,id,{watched:true,rating},{observedAt:at(T-3600000),source:'letterboxd_diary',sourceRef:'diary:viewing:'+id});
+ await rate('lb2',4.5);await rate('lb3',null);
+ const factsBefore=JSON.stringify(bucket.snapshot());
+ const realEnrich=event=>rctx.storedRemovalRatings(r2env,event);
+ const ratingOf=(rowsList,id)=>rowsList.find(r=>r.source_ref===id)?.rating??null;
+ const refRows=file=>sql(file,"SELECT source_ref, rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' ORDER BY ord");
+ // 1. an EXISTING visible event: the real pass fills lb2 (a confirmed fact) once; lb3 has no rating fact and stays unrated; one revision, the same seq
+ {
+  const w=world();await V.publishRunRecordEvent(w.env,watchlistEvent());
+  const run=await completed(w,{marks:true});run.epgEventPending=undefined;await Checkpoint.saveRun(w.env.DB,run,{...ctx({now:NOW+500}),});
+  const live=await stored(w);live.watchlistEventPending=true;
+  const seq=rows(w.file)[0].seq;
+  const out=await V.flushWatchlistRunEventD1(w.env,live,{saveWith:saveWith(w),enrich:realEnrich});
+  assert.deepEqual(out,{outcome:'acknowledged',published:'mutated'});
+  assert.equal(ratingOf(refRows(w.file),'lb2'),4.5);assert.equal(ratingOf(refRows(w.file),'lb3'),null);assert.equal(rows(w.file)[0].seq,seq);
+  const kept=await stored(w);assert.equal(kept.removalPublication.probed,2);assert.equal(kept.removalPublication.rated,1);
+  assert.ok(Number.isInteger(kept.removalPublication.ms)&&kept.removalPublication.ms>=0,'ms is measured by the adapter around the real pass');
+  assert.equal(kept.watchlistEventPending,undefined);
+  assert.equal(JSON.stringify(bucket.snapshot()),factsBefore,'the confirmed facts are only read, never written');
+ }
+ // 2. before the first publication: the first visibility already carries the stored rating (one insert, no later mutation)
+ {
+  const w=world();const run=await completed(w,{marks:true});run.epgEventPending=undefined;await Checkpoint.saveRun(w.env.DB,run,{...ctx({now:NOW+500})});
+  const live=await stored(w);live.watchlistEventPending=true;
+  const out=await V.flushWatchlistRunEventD1(w.env,live,{saveWith:saveWith(w),enrich:realEnrich});
+  assert.deepEqual(out,{outcome:'acknowledged',published:'published'});
+  assert.equal(ratingOf(refRows(w.file),'lb2'),4.5);assert.equal(count(w.file,'event_record'),1);
+  assert.equal(JSON.stringify(bucket.snapshot()),factsBefore);
+ }
+ // 3. an existing rating on the event is retained (never probed, never replaced by the stored fact)
+ {
+  const w=world();const held=watchlistEvent();held.removed[0]={...held.removed[0],rating:3,ratingObservedAt:COMPLETED};
+  const run=await completed(w,{marks:true,events:[epgEvent(),held]});run.epgEventPending=undefined;await Checkpoint.saveRun(w.env.DB,run,{...ctx({now:NOW+500})});
+  const live=await stored(w);live.watchlistEventPending=true;
+  const out=await V.flushWatchlistRunEventD1(w.env,live,{saveWith:saveWith(w),enrich:realEnrich});
+  assert.equal(out.outcome,'acknowledged');assert.equal(ratingOf(refRows(w.file),'lb2'),3,'the rating the event already carries is retained');
+  assert.equal((await stored(w)).removalPublication.probed,1,'only the unrated removed film was probed');
+ }
+}
+
+// ---- P1.4b: the REAL carrier over its bound, a lost committed R2 put reply, and the items the carrier filters ------------------------------------------------------------------------------------------------------------
+{
+ const T=Date.parse('2026-11-05T15:37:00.000Z');
+ function carrier(events){
+  const {clock,FakeDate,crypto}=makeClock(T),net=makeNetwork(),bucket=makeBucket(),ctx2=loadContext({net,clock,FakeDate,crypto});
+  ratingsMigrated(bucket);diaryPages(net,{pages:1,perPage:50});
+  const d=world({events});
+  ctx2.__d1=V.writeRatingsEventD1;ctx2.__d1env=d.env;
+  vm.runInContext('writeRatingsEvent=function(_env,event){return __d1(__d1env,event);}',ctx2);
+  return {clock,net,bucket,ctx:ctx2,env:baseEnv(bucket,{...SEPARATE}),R:g(ctx2,'LetterboxdRatings'),d};
+ }
+ const finish=async c=>{const started=plain(await c.R.start(c.env,{trigger:'scheduled'}));for(let i=0;i<20;i++){const reply=plain(await c.R.step(c.env,{runId:started.runId}));c.clock.now+=1000;if(reply.nextAction!=='continue')break;}return started.runId;};
+ const open=c=>sql(c.d.file,"UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-05T20:00:00.000Z' WHERE id=1");
+ // 1. replacing a terminal run that owes MORE than the bound: the carrier keeps the newest 60, counts the dropped in `eventsDropped`, de-duplicates its own event, and keeps its own event
+ {
+  const c=carrier('r2'),runId=await finish(c);
+  const run=c.bucket.value(RUN);delete run.ratingsEventAt;
+  const own=plain(c.R.ratingsEventOf(run));
+  const later=c.clock.now+DAY;
+  run.pendingEvents=[...Array.from({length:64},(_,i)=>({event:{...own,id:'p'+String(i).padStart(2,'0')+'-ratings',runId:'p'+i},attempts:1,nextAt:later})),{event:own,attempts:0,nextAt:later}];
+  c.bucket.set(RUN,run);
+  c.clock.now+=60000;
+  const next=plain(await c.R.start(c.env,{trigger:'scheduled'}));assert.equal(next.created,true);
+  const after=c.bucket.value(RUN);
+  assert.equal(after.pendingEvents.length,60,'bounded at the carrier\'s own maximum');
+  assert.equal(after.eventsDropped,5,'65 distinct obligations (64 + own, the duplicate own entry counted once) minus 60 are counted as dropped');
+  assert.equal(after.pendingEvents[0].event.id,'p05-ratings','the oldest are the ones discarded');
+  assert.equal(after.pendingEvents.at(-1).event.id,runId+'-ratings','the run own event is retained');
+  assert.equal(new Set(after.pendingEvents.map(item=>item.event.id)).size,60,'no duplicate obligation');
+  assert.equal(count(c.d.file,'event_record'),0,'authority not d1: nothing was published, everything is still owed');
+ }
+ // 2. a COMMITTED checked R2 put whose reply is lost: the Event is visible, the run record already carries the mark; the next look finds it and publishes nothing again
+ {
+  const c=carrier('r2'),runId=await finish(c);open(c);
+  const realPut=c.bucket.put.bind(c.bucket);let armed=true;
+  c.bucket.put=async(key,value,options)=>{const out=await realPut(key,value,options);if(armed&&key===RUN){armed=false;throw new Error('reply lost after commit');}return out;};
+  c.clock.now+=60000;
+  await c.R.reconcileEvent(c.env,c.clock.now);
+  assert.equal(armed,false,'the checked put was attempted and committed');
+  assert.deepEqual(sql(c.d.file,"SELECT id FROM event_record WHERE type='ratings'").map(r=>r.id),[runId+'-ratings']);
+  assert.ok(c.bucket.value(RUN).ratingsEventAt,'the committed put marked the run although its reply never arrived');
+  const seq=sql(c.d.file,"SELECT seq FROM event_record WHERE type='ratings'")[0].seq;
+  assert.deepEqual(plain(await c.R.reconcileEvent(c.env,c.clock.now)),{written:0},'the reread finds the committed mark: nothing is owed');
+  assert.equal(count(c.d.file,'event_record',"type='ratings'"),1);assert.equal(sql(c.d.file,"SELECT seq FROM event_record WHERE type='ratings'")[0].seq,seq,'no duplicate Event, no new seq');
+ }
+ // 3. ACTUAL behaviour for an obligation without an id: the carrier filters it (it cannot be retried or published). It is neither retained nor counted as dropped.
+ {
+  const c=carrier('r2'),runId=await finish(c);
+  const run=c.bucket.value(RUN);const own=plain(c.R.ratingsEventOf(run));
+  run.pendingEvents=[{event:{...own,id:undefined},attempts:0,nextAt:0},{event:{...own,id:'ok-ratings',runId:'ok'},attempts:0,nextAt:c.clock.now+DAY}];
+  c.bucket.set(RUN,run);c.clock.now+=60000;
+  await c.R.start(c.env,{trigger:'scheduled'});
+  const after=c.bucket.value(RUN);
+  assert.deepEqual(after.pendingEvents.map(item=>item.event.id).sort(),['ok-ratings',runId+'-ratings'].sort(),'an item without an id is not carried');
+  assert.equal(after.eventsDropped??0,0,'the carrier does not count it as dropped: this is an inventory gap of the historical carrier, documented, not a new policy here');
+ }
 }
 
 // ---- inert: no src file imports the adapter; the legacy delivery is unchanged ---------------------------------------------------------------------------------------------------------------------------------------
