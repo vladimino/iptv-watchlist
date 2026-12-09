@@ -152,18 +152,21 @@ export async function readOperationHistory(env,scope,{witness}={}){
  };
  if(!selects.length){
   const folded=fold(await many(db,headSql,headParams));
-  return {origin,operationKey,receipts:folded.unresolved,witnesses,fingerprint:folded.fingerprint};
+  return {origin,operationKey,receipts:folded.unresolved,witnesses,fingerprint:folded.fingerprint,coherent:true};
  }
- // One D1 batch (one transaction: one snapshot) per BATCH_STATEMENTS_MAX witness statements; the first statement of every batch is the count/unresolved read.
+ // One D1 batch per BATCH_STATEMENTS_MAX witness statements; the first statement of every batch is the count/unresolved read. The observation is COMPLETE only when every batch answered and every batch saw the
+ // same fingerprint (receipts are append-only, so a moved key shows in the counts). A different fingerprint is an INCOMPLETE observation (`coherent:false`, no witnesses): the caller replans and never consumes a
+ // mixed set. A missing or failed batch result fails closed (it is never read as empty counts or an empty witness). D1 runs one batch in one transaction; the SQLite stand-in only models separate reads.
  for(let at=0;at<selects.length;at+=BATCH_STATEMENTS_MAX){
   const slice=selects.slice(at,at+BATCH_STATEMENTS_MAX);
   const outs=await db.batch([db.prepare(headSql).bind(...headParams),...slice.map(item=>db.prepare(item.sql).bind(...item.params))]);
-  const folded=fold(outs[0]?.results??[]);
-  if(fingerprint&&!sameFingerprint(fingerprint,folded.fingerprint)){fingerprint=folded.fingerprint;receipts=folded.unresolved;break;}
+  if(!Array.isArray(outs)||outs.length!==slice.length+1||outs.some(out=>!out||out.success===false||!Array.isArray(out.results)))throw failed('film_person_unavailable');
+  const folded=fold(outs[0].results);
+  if(fingerprint&&!sameFingerprint(fingerprint,folded.fingerprint))return {origin,operationKey,receipts:folded.unresolved,witnesses:specs.map(()=>null),fingerprint:folded.fingerprint,coherent:false};
   fingerprint=folded.fingerprint;receipts=folded.unresolved;
-  slice.forEach((item,offset)=>{const row=(outs[offset+1]?.results??[])[0];if(row)witnesses[at+offset]=view(row);});
+  slice.forEach((item,offset)=>{const row=outs[offset+1].results[0];if(row)witnesses[at+offset]=view(row);});
  }
- return {origin,operationKey,receipts,witnesses,fingerprint};
+ return {origin,operationKey,receipts,witnesses,fingerprint,coherent:true};
 }
 
 // ADR 0252 decision 3, the access path of every caller whose authority names a Film: the spec of the newest applied receipt whose target is `filmId` or a Film that redirects to it within REDIRECT_HOPS, resolved
@@ -232,11 +235,14 @@ export async function reconcileOperationKey(env,{origin,operationKey,now,rounds=
    const spec=await witness({history});
    if(spec!==null&&spec!==undefined){
     const again=await readOperationHistory(env,scope,{witness:spec});
-    if(!sameFingerprint(again.fingerprint,history.fingerprint))continue;
+    if(again.coherent===false||!sameFingerprint(again.fingerprint,history.fingerprint))continue;
     let moved=false;
     const found=again.witnesses.filter(Boolean).sort((a,b)=>String(b.settledAt||'').localeCompare(String(a.settledAt||''))||(a.requestId<b.requestId?-1:1));
     for(const receipt of found){
      const currentTarget=await currentTargetOf(env,receipt.target);
+     // The spec that selected this receipt names the Film it witnesses: the receipt's target must still resolve to it NOW (a redirect moved between the SQL read and this resolution is a changed authority, not settlement).
+     const specOf=(Array.isArray(spec)?spec:[spec])[again.witnesses.indexOf(receipt)];
+     if(specOf?.filmId!==undefined&&currentTarget.id!==specOf.filmId){moved=true;break;}
      const verdict=typeof validate==='function'?await validate(receipt,{currentTarget,history}):'settled';
      if(verdict==='settled'){
       // Authority moved between the caller's read and this verdict (a redirect, a merge, an admission row changed): a stale selection must not turn into `present`. Re-read the caller's authority; a different

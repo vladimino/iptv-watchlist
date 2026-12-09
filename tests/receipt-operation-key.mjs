@@ -606,8 +606,8 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const file=open(),env=envOf(file,{maxBinds:100});
  for(const n of [1,401])await mutateFilm(env,{id:FILM(n),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Movie '+n}});
  const script=[];
- // 300 Films redirect to Film 1 (fan-in), plus a chain 400 -> 401 -> 1; the only applied receipt targets the far end of the chain (a receipt of a merged Film)
- for(let i=0;i<300;i++)script.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(1000+i)+"','"+FILM(1)+"','"+T+"')");
+ // 600 Films redirect to Film 1 (above the former 512 cap) (fan-in), plus a chain 400 -> 401 -> 1; the only applied receipt targets the far end of the chain (a receipt of a merged Film)
+ for(let i=0;i<600;i++)script.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(1000+i)+"','"+FILM(1)+"','"+T+"')");
  script.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(401)+"','"+FILM(1)+"','"+T+"')","INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(400)+"','"+FILM(401)+"','"+T+"')");
  script.push(receiptSql({id:'far',key:KEY,target:FILM(400)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='far'");
  // 120 applied receipts of other Films (named sources), each its own request id
@@ -616,7 +616,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const specs=await Raw.filmWitnessSpecs(env,FILM(1));
  assert.equal(specs.length,1,'one spec however wide the fan-in: no id list, no ancestor cap');
  const history=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:specs});
- assert.equal(history.witnesses[0]?.requestId,'far','a receipt of a Film merged (two hops) into the current one, among 300 redirect sources, is found');
+ assert.equal(history.witnesses[0]?.requestId,'far','a receipt of a Film merged (two hops) into the current one, among 600 redirect sources, is found');
  assert.equal(history.fingerprint.applied,121);
  // 120 named-source specs: no spec cap, no silent truncation; each witness is its own statement and the batches carry the counts again
  const named=Array.from({length:120},(_,i)=>({requestIds:['named-'+String(i).padStart(3,'0')]}));
@@ -627,11 +627,29 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  // the old shape (one statement, concatenated parameters) would exceed the provider limit; this one never binds more than 100 per statement (the stand-in refuses above it)
  const wide=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:{targetIds:Array.from({length:40},(_,i)=>FILM(5000+i))}});
  assert.ok(wide.witnesses[0]);
- // a moved key between batches is visible in the returned fingerprint (it is the last one read), so the caller replans
- let moved=false;
- const racing=envOf(file,{maxBinds:100,onBatch:async()=>{if(!moved){moved=true;exec(file,receiptSql({id:'late',key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='late'");}}});
+ // a key that moves BETWEEN batches is an incomplete observation: no mixed witness set is consumed, and reconcile replans
+ let batches=0;
+ const racing=envOf(file,{maxBinds:100,onBatch:async()=>{batches++;if(batches===2)exec(file,receiptSql({id:'late',key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='late'");}});
  const race=await Raw.readOperationHistory(racing,{origin:ORIGIN,operationKey:KEY},{witness:named});
- assert.equal(race.fingerprint.count,122,'the fingerprint of the LAST batch is returned');
+ assert.equal(race.coherent,false);assert.ok(race.witnesses.every(w=>w===null),'an incomplete observation carries no witness');assert.equal(race.fingerprint.count,122);
+ // a missing or failed batch result fails closed
+ const broken={DB:{...env.DB,prepare:(...a)=>env.DB.prepare(...a),batch:async list=>(await env.DB.batch(list)).slice(1)}};
+ await assert.rejects(()=>Raw.readOperationHistory(broken,{origin:ORIGIN,operationKey:KEY},{witness:named}),code('film_person_unavailable'));
+ // the 8-hop boundary: a chain of 8 redirects reaches the current Film, 9 does not (the same bound as currentTargetOf)
+ const chain=[];for(let i=0;i<9;i++)chain.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(7000+i)+"','"+FILM(i?7000+i-1:2)+"','"+T+"')");
+ await mutateFilm(env,{id:FILM(2),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Movie 2'}});
+ for(let i=0;i<8;i++)await mutateFilm(env,{id:FILM(7000+i),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Hop '+i}});
+ exec(file,chain.join(';\n')+";"+receiptSql({id:'hop8',key:KEY,target:FILM(7007)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='hop8';"+receiptSql({id:'hop9',key:KEY,target:FILM(7008)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='hop9'");
+ const hops=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:[{filmId:FILM(2),targetKind:'film'}]});
+ assert.equal(hops.witnesses[0]?.requestId,'hop8','within 8 hops: found, and the newest eligible one (hop9 is beyond the bound)');
+ // a redirect that moves between the SQL read and the target resolution, with the SAME spec: not settled
+ const target=FILM(5300);
+ exec(file,receiptSql({id:'moving',key:KEY,target})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+iso(900000)+"' WHERE request_id='moving'");
+ exec(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+target+"','"+FILM(1)+"','"+T+"')");
+ let redirected=false;
+ const redirecting=envOf(file,{maxBinds:100,onQuery:async text=>{if(!redirected&&/SELECT to_film_id FROM film_redirect WHERE from_id/.test(text)){redirected=true;exec(file,"UPDATE film_redirect SET to_film_id='"+FILM(401)+"' WHERE from_id='"+target+"'");}}});
+ const viaMove=await Raw.reconcileOperationKey(redirecting,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>[{filmId:FILM(1),targetKind:'film',requestIds:['moving']}]});
+ assert.notEqual(viaMove.status==='settled'?viaMove.currentTarget.id:null,FILM(401),'never settled against a target other than the Film the spec names');
  // authority that moves between the caller's read and the verdict: a stale selection is never reported as settled; the key replans against the new authority
  const calls=[];
  const A={targetIds:[FILM(5000)]},B={targetIds:[FILM(5001)]};

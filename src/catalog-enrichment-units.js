@@ -105,8 +105,11 @@ export async function runUnit(env,{kind,unitKey,input,now,policy}){
    // ADR 0252 decision 3: authority first. An applied receipt settles this work only with the same digest AND its effect still in place. The unit's own plan ignores the receipt id except through the stored
    // localization-source rows of a Film (their `request_id` marks a replay as a no-op), so ALWAYS: the newest same-digest receipt, plus the receipt named by each source row, each checked by the receipt-dependent plan.
    witness:async()=>{
+    // Film facts: ALWAYS the newest same-digest receipt plus the receipt named by each stored source row (decision 3). Credits and person units: authority first, the request-independent plan must be a no-op, else
+    // every applied receipt is historical and none is read.
+    if(kind!=='facts')return (await pieces.plan(null)).noop?[{digest}]:null;
     const specs=[{digest}];
-    for(const requestId of await pieces.namedReceipts())specs.push({digest,requestIds:[requestId]});
+    for(const requestId of [...new Set(await pieces.namedReceipts())].sort())specs.push({digest,requestIds:[requestId]});
     return specs;
    },
    validate:async receipt=>receipt.contentDigest===digest&&(await pieces.plan(receipt.requestId)).noop?'settled':'historical',
