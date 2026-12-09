@@ -364,6 +364,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(params.window==='v67')return executeV67(command,{binding,ctx,params,clock,root});
  if(params.window==='v69')return executeV69(command,{binding,ctx,params,clock,root});
  if(params.window==='v70')return executeV70(command,{binding,ctx,params,clock,root});
+ if(params.window==='v71')return executeV71(command,{binding,ctx,params,clock,root});
  if(params.window==='v68')return executeV68(command,{binding,ctx,params,clock,root});
  if(params.window==='v58')return executeV58(command,{binding,ctx,params,clock,root,gates});
  ctx.applied=ctx.applied||[];
@@ -433,17 +434,17 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70';
+ const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
@@ -468,7 +469,7 @@ export function parseArgs(argv){
  }else if(parsed.servingUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70?{window:v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71?{window:v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -512,7 +513,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const details={...(stop.details||{})};delete details.applied;
@@ -1974,6 +1975,224 @@ async function executeV70(command,{binding,ctx,params,clock,root}){
  done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
  ctx.submitted=null;
  return {operation:'apply',window:'v70',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v70View(after)};
+}
+
+// ---- AIR-727: one single-file window v71 -> v72 (0072, the measured EPG outcome freeze payload carrier of ADR 0244 decision 20, node D3). The 38..54, v56, v58, v67, v68, v69 and v70 manifests above are not rewritten. ----
+// PROVISIONAL PACKAGE: merging this section authorizes nothing and admits no numbered file beyond the Controller's admission. `--apply` of this window is the AIR-727 outcome payload schema apply and needs its own owner L3 GO naming the manifest digest, the operator digest, the exact UUID and the reference pin, after schema delivery Controller admission. The file is compatible additive: one nullable column, one index and one trigger on the existing `canonical_producer_outcome` table, no existing row rewritten except the schema_contract bump, so this window needs NO quiet proof, NO flag-off attestation and NO serving attestation: ordinary concurrent producer inserts and delivery updates are not drift and never stop the window. The window reads only the outcome facts below (the payload column/index/trigger presence, the measure gate row and a bounded retained-row sample compared by identity and immutable fields) plus the full schema-definition chain check against the pinned reference: no whole-platform state read, no global row scan. The rollout floor (a #1364-compatible serving version: a pre-#1364 probe counts exactly 8 outcome objects and reads the 10 after the file as invalid) is an ordinary deployment-record check the Controller records in the GO, not an operator input; the operator cannot see the Worker fleet and invents no control plane. Everything else (pinned bytes, bookmark, fresh reread, one atomic batch, bounded readback, stop on unknown, no blind retry) is the v68 pattern.
+export const V71_BASE=71;
+export const V71_END=72;
+export const V71_TARGETS=[72];
+export const V71_REFERENCE_FILE='scripts/d1-migration-window-v71-reference.json';
+export const V71_MANIFEST=[
+ step(72,'canonical_producer_outcome_provenance','08f860ee9051e83b13cc331f35f423706886b4c1','aa9f5abe0ad41bcf68da889dd243c9b0a0e399378577f3fac2bed0adc00e07da','AIR-727'),
+];
+export const v71ManifestText=(root=ROOT)=>V71_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv71-reference '+v71ReferenceSha256(root)+'\n';
+export const v71ManifestSha256=(root=ROOT)=>sha256(v71ManifestText(root));
+export const v71ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V71_REFERENCE_FILE));
+export const v71ReferenceSha256=(root=ROOT)=>sha256(v71ReferenceBytes(root));
+const v71Cache=new Map();
+// The prior accepted AIR-873 alternate, unchanged and not broadened: `canonical_producer_chain` at its derived fingerprint (the table after 0067; none of 0068, 0069, 0070, 0071 nor 0072 touches it), under the recorded V58 owner decision. The same fingerprint is the only accepted one before and after the file. No other object, hash or range is ever accepted.
+export function loadV71Reference(root=ROOT){
+ const bytes=v71ReferenceBytes(root),key=sha256(bytes);
+ if(v71Cache.has(key))return v71Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v71'||data.baseVersion!==V71_BASE||data.endVersion!==V71_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V71_BASE||entry.toVersion!==V71_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V71_BASE,current);
+ for(let version=V71_BASE+1;version<=V71_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v71Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV71(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V71_BASE||version>V71_END)return empty;
+ const {at,transient:transientNames}=loadV71Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V71_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V71_END;v++)if(at.get(v).has(name)&&!at.get(V71_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+// The outcome facts of the window. Counts, digests and codes only. The retained-row sample is the first SAMPLE_ROWS_V71 outcome rows by rowid (the table is append-only: its no-delete trigger means the first rows never change position), fixed once at the first read as `sampleMaxRowid` and then re-read on exactly that bound; it is compared by rowid and every immutable column (all columns except the delivery-owned state, attempts, next_attempt_at and delivered_at, and the new payload). Legitimate online producer inserts and delivery updates around the atomic DDL are not drift: the total row count is reported, never compared. The column list comes from the table's own definition and is validated as identifiers before it is used.
+export const SAMPLE_ROWS_V71=200;
+const DELIVERY_COLUMNS_V71=['state','attempts','next_attempt_at','delivered_at','provenance_json'];
+async function windowFactsV71(binding,state,{sampleMaxRowid}={}){
+ const tables=new Set(state.tables);
+ const facts={outcomeTable:tables.has('canonical_producer_outcome')?1:0,payloadColumn:null,lineageIndex:null,immutableTrigger:null,gate:null,totalRows:null,sampleMaxRowid:null,sampleRows:null,sampleDigest:null,samplePayloadRows:null};
+ if(tables.has('film_metadata_provenance_control')&&(await columnCount(binding,'film_metadata_provenance_control','measure_gate'))===1){
+  const rows=await rowsOf(binding,'SELECT measure_gate, measure_gate_revision FROM film_metadata_provenance_control');
+  facts.gate=rows.length===1?{mode:rows[0].measure_gate===null?null:String(rows[0].measure_gate),revision:num(rows[0].measure_gate_revision)}:null;
+ }
+ if(!facts.outcomeTable)return facts;
+ facts.payloadColumn=(await columnCount(binding,'canonical_producer_outcome','provenance_json'))===1?1:0;
+ facts.lineageIndex=(await factOf(binding,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'canonical_producer_outcome_lineage' AND tbl_name = 'canonical_producer_outcome'",'n')).n;
+ facts.immutableTrigger=(await factOf(binding,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'canonical_producer_outcome_provenance_immutable' AND tbl_name = 'canonical_producer_outcome'",'n')).n;
+ facts.totalRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_outcome','n')).n;
+ let bound=sampleMaxRowid;
+ if(bound===undefined){
+  const row=await rowsOf(binding,'SELECT MAX(rowid) AS m FROM (SELECT rowid FROM canonical_producer_outcome ORDER BY rowid LIMIT '+SAMPLE_ROWS_V71+')');
+  const value=row.length===1?row[0].m:undefined;
+  if(row.length!==1||value===undefined||(value!==null&&!Number.isInteger(Number(value))))throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+  bound=value===null?null:Number(value);
+ }
+ facts.sampleMaxRowid=bound;
+ if(bound===null){facts.sampleRows=0;facts.sampleDigest=sha256(stable([]));facts.samplePayloadRows=facts.payloadColumn===1?0:null;return facts;}
+ const columns=(await rowsOf(binding,"SELECT name FROM pragma_table_info('canonical_producer_outcome') ORDER BY cid")).map(row=>String(row.name)).filter(name=>!DELIVERY_COLUMNS_V71.includes(name));
+ if(!columns.length||columns.some(name=>!/^[a-z_][a-z0-9_]*$/.test(name))||!Number.isInteger(bound))throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ facts.sampleRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_outcome WHERE rowid <= '+bound,'n')).n;
+ facts.sampleDigest=await digestOf(binding,'SELECT rowid AS _rowid, '+columns.join(', ')+' FROM canonical_producer_outcome WHERE rowid <= '+bound+' ORDER BY rowid');
+ if(facts.payloadColumn===1)facts.samplePayloadRows=(await factOf(binding,'SELECT COUNT(*) AS n FROM canonical_producer_outcome WHERE rowid <= '+bound+' AND provenance_json IS NOT NULL','n')).n;
+ return facts;
+}
+// What the file must leave untouched in the window: the measure gate row (mode and revision) and the retained sample (rowid and every immutable column, and its size). Rows appended or delivered after the before-image are not preservation facts.
+const preservedProblemsV71=(before,after)=>{
+ const problems=[];
+ if(stable(before.windowFacts?.gate||null)!==stable(after.windowFacts?.gate||null))problems.push('gate');
+ if(before.windowFacts?.sampleRows!==after.windowFacts?.sampleRows)problems.push('sample_rows');
+ if(before.windowFacts?.sampleDigest!==after.windowFacts?.sampleDigest)problems.push('sample_digest');
+ return problems;
+};
+// Inert: the gate reads `off` throughout (D4 is separate). Before the file the payload column, the lineage index and the immutability trigger do not exist (the chain report says the same by definition); after it all three exist and no retained pre-existing row carries a payload (zero backfill).
+export function inertProblemsV71(state){
+ const problems=[],facts=state.windowFacts,version=state.schemaVersion;
+ if(!facts)return ['facts_unreadable'];
+ if(!facts.gate)problems.push('gate:not_single_row');
+ else if(facts.gate.mode!=='off')problems.push('gate:not_off');
+ if(version>=V71_END){
+  if(facts.payloadColumn!==1)problems.push('payload_column:absent');
+  if(facts.lineageIndex!==1)problems.push('lineage_index:absent');
+  if(facts.immutableTrigger!==1)problems.push('immutable_trigger:absent');
+  if(facts.samplePayloadRows!==0)problems.push('sample_payload:backfilled');
+ }else{
+  if(facts.payloadColumn!==0)problems.push('payload_column:present_early');
+  if(facts.lineageIndex!==0)problems.push('lineage_index:present_early');
+  if(facts.immutableTrigger!==0)problems.push('immutable_trigger:present_early');
+ }
+ return problems;
+}
+export function decideV71(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V71_BASE||version>V71_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified',...(state.chain?.knownAlternateUnapproved?.length?{detail:'alternate_decision_missing'}:{})};
+ if(!V71_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const item=V71_MANIFEST[0];
+ const facts=state.windowFacts;
+ if(!facts||facts.outcomeTable!==1||!facts.gate||facts.payloadColumn===null||facts.sampleDigest===null)return {decision:'state_unreadable',next:item.version};
+ const inert=inertProblemsV71(state);
+ if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(','),next:item.version};
+ return {decision:'apply',next:item.version};
+}
+// The window is outcome-payload-only, so it does NOT use the historical `readState` (all 16 authority markers, controls, metadata sets, catalog counts and global quiet facts). It reads the schema contract and the full schema definition (verified against the pinned reference, unchanged) and only the outcome facts above; an unrelated authority or control change can neither stop it nor make a committed 0072 uncertain.
+async function readStateV71(binding){
+ try{
+  const contract=(await rowsOf(binding,'SELECT id, version, typeof(version) AS kind FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version),kind:row.kind}));
+  const master=await rowsOf(binding,"SELECT type, name, tbl_name AS tbl, sql FROM sqlite_master WHERE type IN ('table','index','trigger','view')");
+  if(!master.length)throw new OperatorStop('unknown_state',3,{reason:'empty_schema'});
+  const tables=new Set(master.filter(row=>row.type==='table').map(row=>row.name));
+  const schemaVersion=contract.length===1&&contract[0].id===1&&contract[0].kind==='integer'?contract[0].version:null;
+  return {contract,schemaVersion,master,tables:[...tables].sort(),markers:{},control:{},preserved:{},quiet:null,retired:null,chain:null};
+ }catch(error){
+  if(error instanceof OperatorStop)throw error;
+  throw new OperatorStop('unknown_state',3);
+ }
+}
+async function readV71(binding,opts){
+ const state=await readStateV71(binding);
+ state.windowFacts=await windowFactsV71(binding,state,{sampleMaxRowid:opts.sampleMaxRowid});
+ state.chain=chainReportV71(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
+ return state;
+}
+const imageOfV71=state=>({gate:state.windowFacts?state.windowFacts.gate:null,facts:state.windowFacts?{payloadColumn:state.windowFacts.payloadColumn,lineageIndex:state.windowFacts.lineageIndex,immutableTrigger:state.windowFacts.immutableTrigger,totalRows:state.windowFacts.totalRows,sampleMaxRowid:state.windowFacts.sampleMaxRowid,sampleRows:state.windowFacts.sampleRows,sampleDigest:state.windowFacts.sampleDigest,samplePayloadRows:state.windowFacts.samplePayloadRows}:null});
+const v71View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v71',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV71(state).length===0,problems:inertProblemsV71(state)},beforeImage:imageOfV71(state)}:null;
+async function executeV71(command,{binding,ctx,params,clock,root}){
+ ctx.window='v71';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV71(binding,{clock,root});
+ const digest=v71ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V71_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V71_END).sort();
+  return {operation:'status',window:'v71',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v71ReferenceSha256(root),filesPinned:pins,
+   files:V71_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v71View(current),
+   plan:{72:{remaining:current.schemaVersion===null?null:current.schemaVersion<72?[72]:[],...decideV71(current,{through:72})}},
+   unobservable:['Workflow instances and their version_id (the rollout floor is a Controller-recorded deployment-record check, not an operator input)','Scheduled Tasks','deployed Worker version and traffic routing','D1 account and UUID, checked by the transport'],
+   externalValidity:'No quiet proof, no flag attestation and no serving attestation: the file adds one nullable column, one index and one trigger on the existing outcome table and rewrites no existing row except the schema_contract bump, so ordinary concurrent producer inserts and delivery updates are not drift. The apply re-reads the outcome facts (payload column/index/trigger presence, the measure gate row, the retained-row sample by rowid and immutable columns) immediately before the batch, after the Time Travel bookmark, and stops on any version, chain, gate or sample change. A pre-#1364 serving version would read the 10 outcome objects as invalid: the Controller records the #1364-compatible rollout floor in the GO.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V71_MANIFEST[0];
+ const verdict=decideV71(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v71',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v71View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v71View(current)});
+ const statements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, judged on a clock taken after both.
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before72:mark};}
+ const fresh=await readV71(binding,{clock,root,sampleMaxRowid:current.windowFacts.sampleMaxRowid});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v71View(fresh),beforeImage:imageOfV71(current)});
+ const again=decideV71(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:verdict.detail}:{}),state:v71View(fresh),beforeImage:imageOfV71(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(preservedProblemsV71(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v71View(fresh),beforeImage:imageOfV71(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV71(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ try{await binding.batch(statements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV71(binding,{clock,root,sampleMaxRowid:current.windowFacts.sampleMaxRowid});}catch{after=null;}
+  // Only a PROVEN statement rejection whose readback equals the before-state (version, chain, preserved marker, inert) may end as "not applied". Everything else is unknown; nothing is retried or restored.
+  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV71(current,after).length===0&&inertProblemsV71(after).length===0;
+  ctx.track(clean?'none':'unknown');
+  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[],state:v71View(after),beforeImage:ctx.beforeImage||null});
+ }
+ let after;
+ try{after=await readV71(binding,{clock,root,sampleMaxRowid:current.windowFacts.sampleMaxRowid});}
+ catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
+ const problems=[];
+ if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
+ if(!after.chain.verified)problems.push('chain');
+ problems.push(...preservedProblemsV71(current,after));
+ problems.push(...inertProblemsV71(after).map(name=>'inert:'+name));
+ if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:v71View(after)});}
+ ctx.track('committed');
+ done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+ ctx.submitted=null;
+ return {operation:'apply',window:'v71',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v71View(after)};
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
