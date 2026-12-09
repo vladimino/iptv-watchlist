@@ -335,6 +335,19 @@ function watchlistPlan(state,input){
 }
 const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:'explained_by'};
 
+// AIR-789: the READ-ONLY classification of a frozen input against the row that is already visible, by the same rules attemptOnce applies inside its batch (digest of the original or of the current revision,
+// then the closed per-type table). It writes nothing and is a plan only: the publish batch re-asserts every premise at commit. -> {kind:'replay'|'settled'|'mutation'|'conflict'}
+export async function classifyAgainstVisible(state,event){
+ const input=validate(event);
+ const {row}=state;
+ if(row.type!==input.type)return {kind:'conflict'};
+ const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ if(gen===row.gen||gen===row.rev_digest)return {kind:'replay'};
+ if(input.type!=='watchlist')return {kind:'conflict'};
+ try{return {kind:watchlistPlan(state,input).kind};}
+ catch(error){if(error?.code==='event_identity_conflict')return {kind:'conflict'};throw error;}
+}
+
 // ---- publishEvent ---------------------------------------------------------------------------------------------------------
 // event: {id, type, occurredAt, phase?, details, refs:[{role, ord, sourceKind, sourceRef, title?, year?, tmdb?, rating?, previousRating?,
 // ratingObservedAt?, explainedBy?, filmId?}], sources:[{kind, ord?, ref}]}. `filmId` is a canonical film.id VERIFIED by the owning domain at
@@ -413,6 +426,14 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,arc
   const inserted=Number(results?.[2]?.results?.[0]?.inserted)===1;
   return finish(env,input.id,inserted?'published':'replayed');
  }
+ const plan=await existingPlan(env,state,input,gen,fence,acknowledge);
+ await runBatch(env,plan.statements);
+ return finish(env,input.id,plan.outcome);
+}
+
+// The statements of an Event that is ALREADY visible, by the closed per-type table: replay (premise of the original or current revision), settled, or the permitted mutation, each with the commit-time completeness assertion.
+// attemptOnce runs them as its own batch; planEventPublication hands the same statements to a caller whose durable write must share the batch (AIR-789). One implementation of the lifecycle.
+async function existingPlan(env,state,input,gen,fence,acknowledge){
  const {row}=await verified(state);
  if(row.type!==input.type)throw fault('event_identity_conflict');
  const complete=assertStatement(env,COMPLETE,[input.id],'incomplete');
@@ -421,8 +442,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,arc
   const premise=gen===row.gen
    ?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved')
    :assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
-  await runBatch(env,[fence,premise,complete,...acknowledge]);
-  return finish(env,input.id,'replayed');
+  return {outcome:'replayed',statements:[fence,premise,complete,...acknowledge]};
  }
  // Not a replay: a permitted next transition, a stale outcome, or a conflict. The closed per-type table:
  let plan;
@@ -436,8 +456,7 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,arc
   const statements=[fence,guard];
   if(input.type==='discovery')statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND occurred_at=? AND phase IN ("+plan.atLeast.map(()=>'?').join(',')+"))",[input.id,input.occurred,...plan.atLeast],'moved'));
   for(const check of plan.checks??[])statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_ref WHERE event_id=? AND gen=? AND role=? AND ord=? AND "+COLUMN[check.key]+"=?)",[input.id,row.gen,check.ref.role,check.ref.ord,check.value],'moved'));
-  await runBatch(env,[...statements,complete,...acknowledge]);
-  return finish(env,input.id,'settled');
+  return {outcome:'settled',statements:[...statements,complete,...acknowledge]};
  }
  let next,statements=[fence,guard];
  if(input.type==='discovery'){
@@ -455,8 +474,22 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,arc
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=? WHERE id=? AND rev=?").bind(next,row.id,row.rev));
  }
  statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?)",[input.id,Number(row.rev)+1,next],'moved'),complete,...acknowledge);
- await runBatch(env,statements);
- return finish(env,input.id,'mutated');
+ return {outcome:'mutated',statements};
+}
+
+// AIR-789: the statements of ONE publication of a frozen Event, for a caller whose own checked write (the EPG checkpoint save that clears the pending mark) must share the batch. Nothing is executed. The same Events authority gate and
+// commit-time fence as publishEvent; first visibility inserts, an already visible Event is replayed (asserted), settled or mutated by the one lifecycle implementation (existingPlan), each with the complete-generation assertion.
+// -> {outcome:'published'|'replayed'|'settled'|'mutated', id, statements}. A conflict or a corrupt/unreadable row throws, as publishEvent does.
+export async function planEventPublication(env,event,{registerLegacyKey=true}={}){
+ const input=validate(event);
+ const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ const authority=await requireD1Route(env);
+ const state=await snapshot(env,input.id);
+ if(!state){const plan=await planEventInsert(env,event,{registerLegacyKey});return {outcome:'published',id:input.id,statements:plan.statements};}
+ await verified(state);
+ const fence=fenceStatement(env,d1BatchCondition(authority));
+ const plan=await existingPlan(env,state,input,gen,fence,[]);
+ return {outcome:plan.outcome,id:input.id,statements:plan.statements};
 }
 
 function resultOf(row,outcome){
