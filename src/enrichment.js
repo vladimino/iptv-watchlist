@@ -78,9 +78,27 @@ function sameCommittedPublication(current,body,profileHash){
 function tasteProfileEventExpected(current){return current?.tasteProfileEventExpected===true;}
 // Records the event for a current record that is already committed. A missing object is created. An object already
 // stored for this version is left as it was. A write failure does not move current and does not throw.
+// AIR-720: the route of ONE Events delivery from the single marker: 'legacy', 'd1' or 'unavailable' (never a legacy default). Where the Events modules are not scoped (the legacy-only fixture context) the answer is 'legacy'.
+async function eventsRouteOf(env){
+ if(typeof EventAuthority==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
+// The live current record exactly as the pointer serves it (the D1 row joined to its body, else the R2 `current.json`).
+async function readLiveProfile(env){
+ const head=typeof PredictionD1==='undefined'?null:await PredictionD1.openProfile(env);
+ if(head)return head.value;
+ const stored=await env.BUCKET.get(profileKey);
+ return stored?await stored.json():null;
+}
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
+ const route=await eventsRouteOf(env);
+ if(route==='unavailable')return {recorded:false};
+ if(route==='d1'&&typeof TasteProfileEventD1!=='undefined'){
+  const out=await TasteProfileEventD1.publishTasteProfileEvent(env,current,{readLive:readLiveProfile});
+  return {recorded:out.recorded===true};
+ }
  if(Number(current?.publicationMode)===2)event.pub=2;
  try{
   if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
@@ -1097,6 +1115,19 @@ function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;
 async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
+ // AIR-720 (ADR 0240 decision 5, Predictions): the delivery takes the route of the ONE Events authority marker. `d1` publishes through the delivered outbox adapter, whose settlement is the same
+ // batch as the Event (a lost reply is a proven replay); an unreadable marker delivers nothing and the row stays pending, never a legacy default. `legacy` is the unchanged R2 loop below
+ // (its writeEvent takes the fresh marker precheck). The three attempts and the caller's failure accounting are the same on both routes.
+ let route='legacy';
+ if(typeof EventAuthority!=='undefined'&&typeof PredictionEventVisibilityD1!=='undefined'){
+  try{route=EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env));}catch{return false;}
+ }
+ if(route==='d1'){
+  for(let attempt=0;attempt<3;attempt++){
+   try{const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
+  }
+  return false;
+ }
  for(let attempt=0;attempt<3;attempt++){
   try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
