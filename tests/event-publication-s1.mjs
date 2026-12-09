@@ -1,5 +1,7 @@
 // AIR-716 S1: durable admission for EPG, Watchlist, ratings delivery and the Letterboxd slot.
 // Started is in tests/started-d1.mjs on the existing D1/R2 fixture. Offline. No production read or write.
+import * as EventAuthorityModule from '../src/event-authority.js';
+import * as EventRecordStoreModule from '../src/event-record-store.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -35,6 +37,7 @@ vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.met
 vm.runInContext(fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),ctx);
 vm.runInContext(fs.readFileSync(new URL('../src/letterboxd-ratings.js',import.meta.url),'utf8')+'\nthis.RatingsExport=LetterboxdRatings;',ctx);
 const slotCtx=vm.createContext({Date,JSON,Math,Object,Error,Promise,crypto:webcrypto,console,cooldownMs,slotEventKey,slotInstanceId,admittedPubMode:env=>Publication.admittedPubMode(env),readPublicationSchema:env=>Publication.readPublicationSchema(env),commitPublishedPayload:(target,event)=>Publication.commitPublishedPayload(target,event)});
+Object.assign(slotCtx,{readEventAuthority:EventAuthorityModule.readEventAuthority,eventRoute:EventAuthorityModule.eventRoute,guardLegacyEventWrite:EventAuthorityModule.guardLegacyEventWrite,legacyBatchCondition:EventAuthorityModule.legacyBatchCondition,fenceStatement:EventAuthorityModule.fenceStatement,FENCE_VIOLATION:EventAuthorityModule.FENCE_VIOLATION,planEventInsert:EventRecordStoreModule.planEventInsert,publishEvent:EventRecordStoreModule.publishEvent});
 vm.runInContext(fs.readFileSync(new URL('../src/letterboxd-sync.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace(/^export /gm,''),slotCtx);
 
 let failInserts=0,failReadbacks=0,readbackHits=0;

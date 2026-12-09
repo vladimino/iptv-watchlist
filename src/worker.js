@@ -1306,6 +1306,24 @@ async function startedFilms(env){
  return r2StartedFilms(env);
 }
 async function r2StartedFilms(env){let cursor;const ids=[];do{const page=await env.BUCKET.list({prefix:'started/',include:['customMetadata'],...(cursor?{cursor}:{})});for(const object of page.objects){const match=object.key.match(/^started\/([a-zA-Z0-9_-]+)\.json$/);if(match&&object.customMetadata?.started!=='false')ids.push(match[1]);}cursor=page.truncated?page.cursor:undefined;}while(cursor);return ids;}
+// AIR-720 (ADR 0240 decision 5, `started` / `unstarted`): a mark's Event is delivered on the route of THIS moment by the delivered adapter (src/started-events-d1.js): `legacy` runs the unchanged
+// `writeEvent`, `d1` publishes through the shared publisher, and an unreadable marker refuses BEFORE anything is committed. The adapter module is always present in the Worker bundle; a context
+// without it is the legacy-only fixture environment (the same convention as EpgCheckpointD1 above), whose behaviour is the pre-AIR-720 sequence.
+const startedEventsRefusal=out=>json({error:'Events are not available right now, retry',code:String(out?.reason||'event_unavailable').slice(0,80)},503,{'Retry-After':'1'});
+async function repeatStartedEvent(env,previous){
+ if(!previous?.lastEvent)return {ok:true};
+ if(typeof StartedEventsD1==='undefined'){await writeEvent(env,previous.lastEvent);return {ok:true};}
+ return StartedEventsD1.repeatMark(env,previous,{legacyWrite:event=>writeEvent(env,event)});
+}
+async function commitStartedMark(env,{previous,mark,filmId}){
+ if(typeof StartedEventsD1==='undefined'){
+  if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
+  const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark});
+  if(committed.ok)await writeEvent(env,mark.lastEvent);
+  return committed.ok?{ok:true}:{ok:false,stage:'commit',reason:committed.reason};
+ }
+ return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
+}
 async function setStarted(env,body){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
@@ -1328,7 +1346,7 @@ async function setStarted(env,body){
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the identity is not judged.
-  if(wasStarted===body.started){if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);return json({id:body.id,started:body.started});}
+  if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
   if(body.started&&lookup.state==='conflict')return json({error:'Conflicting film identity'},409);
   if(body.started&&lookup.state==='retired')return json({error:'Film retired'},410);
@@ -1348,18 +1366,18 @@ async function setStarted(env,body){
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
    await writeEvent(env,event);return json({id:body.id,started:body.started});
   }
-  // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own key). If that write fails
-  // the request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten.
-  if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
-  const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}});
-  // The event is written after the mark commit, as before; a request that dies in between is repaired by the same-state repeat above, which delivers the stored event under its own id.
-  if(committed.ok){await writeEvent(env,event);return json({id:body.id,started:body.started});}
-  if(committed.reason==='conflict'&&attempt<2){
+  // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
+  // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
+  // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
+  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
+  if(committed.ok)return json({id:body.id,started:body.started});
+  if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
    const fresh=await StartedD1.readMark(env,body.id);
    if(!fresh.ok)return json({error:STARTED_UNAVAILABLE},503);
    previous=fresh.mark;continue;
   }
+  if(committed.stage&&committed.stage!=='commit')return startedEventsRefusal(committed);
   return json({error:committed.reason==='writes_held'?STARTED_READ_ONLY:STARTED_UNAVAILABLE},503);
  }
 }
@@ -1659,6 +1677,11 @@ async function storedRemovalRatings(env,event){
  }catch{return {event,probed:ids.length,rated:0,failed:true};}
 }
 async function persistEvents(env,run,report){
+ // AIR-720: the journal written with the watchlist and the scan. `d1` publishes the fixed watchlist Event through the run-record adapter, in the SAME checked checkpoint composition as the flush;
+ // an unreadable marker THROWS (a silent skip would leave the run without its Event and the step retries the same frozen events); `legacy` is the R2 loop below.
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1'){await RunRecordEventVisibilityD1.publishRunRecordJournalD1(env,run,{saveWith:runRecordSaveWith(env),enrich:event=>storedRemovalRatings(env,event)});return;}
  for(let index=0;index<run.events.length;index++){
   const event=run.events[index];
   if(event?.type==='epg'||event?.type==='watchlist'&&!run.watchlistEventFixed)continue;

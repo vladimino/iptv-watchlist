@@ -17,6 +17,7 @@ const calls=[];
 context.RunRecordEventVisibilityD1={
  async flushEpgRunEventD1(env,run){calls.push('epg');return {outcome:'acknowledged'};},
  async flushWatchlistRunEventD1(env,run){calls.push('watchlist');return {outcome:'acknowledged'};},
+ async publishRunRecordJournalD1(env,run){calls.push('journal');return [];},
 };
 const call=code=>vm.runInContext(code,context);
 context.globalThis_run=null;
@@ -80,5 +81,13 @@ const guard=async env=>{context.__env=env;try{await call('guardLegacyJournalWrit
  assert.ok(!legacy.error||legacy.error!=='event_publication_unavailable','r2: the legacy reader answers');
  assert.equal((legacy.events||[]).length,0,'r2: no D1 row is served');
  assert.equal((await page(world({broken:true}))).error,'event_publication_unavailable');
+}
+// persistEvents: d1 -> the adapter's journal publication; unreadable marker -> throws, writes nothing
+{
+ const persist=async env=>{context.__env=env;context.__run={runId:'r1',events:[]};try{await call('persistEvents(__env,__run,{})');return 'ok';}catch(error){return error.code||error.message;}};
+ calls.length=0;puts.length=0;
+ assert.equal(await persist(world({d1:true})),'ok');assert.deepEqual(calls,['journal']);assert.equal(puts.length,0);
+ calls.length=0;
+ assert.equal(await persist(world({broken:true})),'event_publication_unavailable');assert.deepEqual(calls,[]);
 }
 console.log('worker events route: ok');

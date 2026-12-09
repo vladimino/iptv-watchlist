@@ -36,7 +36,7 @@
 import {mapLegacyObject} from './event-history-import.js';
 import {publishEvent,legacyKeyOf} from './event-record-store.js';
 import {eventRouteNow} from './event-authority.js';
-import * as StartedD1 from './started-d1.js';
+import {commitMark} from './started-d1.js';
 
 export const MARK_EVENT_TYPES=Object.freeze(['started','unstarted']);
 // EXPLICIT classification, never a substring. A reason is final (not retryable) only when it names an INPUT or IDENTITY fault that retrying the same frozen Event cannot cure: the publisher's
@@ -123,7 +123,7 @@ export async function repeatMark(env,mark,options={}){
 //  -> {ok:false,stage:'commit',reason:'conflict'|'writes_held'|'unavailable',retryable}   nothing was committed (the new Event was never delivered)
 //  -> {ok:false,stage:'event',reason,retryable,committed:true,rev} the mark and its witness are durable but the Event is not acknowledged: no success; the repeat repairs it
 export async function commitMarkVisible(env,{previous=null,mark,filmId,legacyWrite=null,ports={}}){
- const commit=ports.commitMark||StartedD1.commitMark;
+ const commit=ports.commitMark||commitMark;
  const earlier=previous?.lastEvent?splitWitness(previous.lastEvent):null;
  if(earlier?.error)return refusal('previous',earlier.error);
  if(filmId!=null&&(typeof filmId!=='string'||!FILM_ID.test(filmId)))return refusal('input','mark_event_invalid_film_id');
