@@ -29,7 +29,8 @@ CREATE TABLE fx_member (film_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE fx_watched (film_id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE fx_start (film_id TEXT PRIMARY KEY, earliest_start_ms INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE fx_recovery (film_id TEXT PRIMARY KEY, cohort_ms INTEGER NOT NULL, denied_version_id TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE fx_basis (film_id TEXT PRIMARY KEY, year_state TEXT, year_digest TEXT, runtime_state TEXT, runtime_digest TEXT, synopsis_state TEXT, synopsis_digest TEXT, genres_state TEXT, genres_digest TEXT, original_title_state TEXT, original_title TEXT, credits_state TEXT, credits_signature TEXT) WITHOUT ROWID;
+CREATE TABLE fx_need (film_id TEXT PRIMARY KEY, need_arose_ms INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE fx_basis (film_id TEXT PRIMARY KEY, basis_version INTEGER NOT NULL DEFAULT 1, year_state TEXT, year_digest TEXT, runtime_state TEXT, runtime_digest TEXT, synopsis_state TEXT, synopsis_digest TEXT, genres_state TEXT, genres_digest TEXT, original_title_state TEXT, original_title TEXT, credits_state TEXT, credits_signature TEXT) WITHOUT ROWID;
 `);
 const PROVIDERS={
  admission:{sql:'SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission'},
@@ -38,7 +39,8 @@ const PROVIDERS={
  watched:{sql:'SELECT film_id,state FROM fx_watched'},
  start:{sql:'SELECT film_id,earliest_start_ms FROM fx_start'},
  recovery:{sql:'SELECT film_id,cohort_ms,denied_version_id FROM fx_recovery'},
- basis:{sql:'SELECT film_id,year_state,year_digest,runtime_state,runtime_digest,synopsis_state,synopsis_digest,genres_state,genres_digest,original_title_state,original_title,credits_state,credits_signature FROM fx_basis'},
+ need:{sql:'SELECT film_id,need_arose_ms FROM fx_need'},
+ basis:{sql:'SELECT film_id,basis_version,year_state,year_digest,runtime_state,runtime_digest,synopsis_state,synopsis_digest,genres_state,genres_digest,original_title_state,original_title,credits_state,credits_signature FROM fx_basis'},
 };
 let copies=0;
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-p5-'));
@@ -66,7 +68,10 @@ function pointerSql(r,id,fingerprints){
    if(p.basisRole!=='unknown_legacy'){
     const stored=p.provenStale?hx('proven-stale-'+r.filmId):hx(p.basisDigest??r.basisCurrent);
     const observed=p.basisRole==='observed_baseline';
-    out.push(`INSERT INTO film_prediction_basis (film_id,version_id,role,basis_status,observed_at,basis_version,year_state,year_digest,year_digest_source,runtime_state,synopsis_state,genres_state,original_title_state,credits_state,recorded_at) VALUES (${q(id)},${q(vid)},${q(observed?'observed_baseline':'generated_with')},${q(observed?'observed_unproven_interval':null)},${q(observed?iso(T):null)},1,'present',${q(stored)},'field_row','missing','missing','missing','missing','missing',${q(iso(T))})`);
+    const basisRow=(owner,value)=>`INSERT INTO film_prediction_basis (film_id,${owner},role,basis_status,observed_at,basis_version,year_state,year_digest,year_digest_source,runtime_state,synopsis_state,genres_state,original_title_state,credits_state,recorded_at) VALUES (${q(id)},${q(value)},${q(observed?'observed_baseline':'generated_with')},${q(observed?'observed_unproven_interval':null)},${q(observed?iso(T):null)},1,'present',${q(stored)},'field_row','missing','missing','missing','missing','missing',${q(iso(T))})`;
+    out.push(basisRow('version_id',vid));
+    // the independent basis of the current fingerprint occurrence (ADR 0245 decision 7): the fixture gives it the same content as the version's unless a test changes it
+    if(current)out.push(basisRow('generation_event_id',current));
    }
   }else{
    // a conflict pointer keeps its independent usable generation
@@ -90,7 +95,8 @@ function load(file,rows,ctx){
   if(r.earliestStart!=null)out.push(`INSERT INTO fx_start VALUES (${q(id)},${r.earliestStart})`);
   // the CURRENT material basis (provider relation): one fact carries the digest (year); every other fact is a read, empty value
   const empty=`'missing',NULL`;
-  out.push(`INSERT INTO fx_basis VALUES (${q(id)},'present',${q(hx(r.basisCurrent))},${empty},${empty},${empty},'missing',NULL,'missing',NULL)`);
+  out.push(`INSERT INTO fx_basis VALUES (${q(id)},1,'present',${q(hx(r.basisCurrent))},${empty},${empty},${empty},'missing',NULL,'missing',NULL)`);
+  if(r.needAroseAt!=null)out.push(`INSERT INTO fx_need VALUES (${q(id)},${r.needAroseAt})`);
   if(r.pointer)out.push(...pointerSql(r,id,fingerprints));
   if(r.retry)out.push(`INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,updated_at) VALUES (${q(id)},${r.retry.attempts},${q(Number.isFinite(r.retry.retryAt)?iso(r.retry.retryAt):null)},${q(iso(T-3600000))},'validation',${q(iso(T))})`);
   if(r.staged)out.push(`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES (${q(id)},${position++},'digest-${position}',NULL,NULL,2,'{}')`);
@@ -248,6 +254,8 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
 {
  assert.throws(()=>S.createSelectionPlanner({prepare(){}},{providers:{}}),/provider_required/);
  assert.throws(()=>S.createSelectionPlanner({prepare(){}},{providers:{admission:{sql:'DELETE FROM film'}}}),/provider_invalid/);
+ assert.throws(()=>S.createSelectionPlanner({prepare(){}},{providers:{admission:PROVIDERS.admission,basis:{sql:'SELECT film_id FROM fx_basis'}}}),/basis_version/);
+ assert.throws(()=>S.createSelectionPlanner({prepare(){}},{providers:{admission:PROVIDERS.admission,need:{sql:'SELECT film_id FROM fx_need'}}}),/need_arose_ms/);
  const rows=Array.from({length:4},(_,n)=>R('d'+(n+1),{cat:'not_watched',discoveredAt:T-DAY*(n+1)}));
  const w=world(rows,P0.CTX,{providers:{admission:PROVIDERS.admission}});
  const out=await w.planner.select({size:4,context:w.context});
@@ -299,5 +307,127 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE)\s+(INTO|\w+\s+SET|FROM)\b/i.test(text.replace(/\/\/.*$/gm,'')),false,'no write statement');
  assert.equal(/\bfetch\(|R2|\.put\(|\.delete\(/.test(text.replace(/\/\/.*$/gm,'')),false,'no R2 or network');
 }
+// 11. Review P1.1: the frontier covers BOTH authoritative basis owners (version and current fingerprint generation) and the full ADR 0035 inputs, on the real schema; nothing is inferred fresh from a missing input.
+{
+ const names=['clean','genbasis','verbasis','fpprompt','storedver','curver','profver'];
+ const rows=names.map(n=>R(n,{cat:'not_watched',need:null}));
+ const captured=new Map();
+ const w=world(rows,P0.CTX,{planner:{verdictOf:async facts=>new Map(facts.map(f=>{captured.set(f.filmId,f);return [f.filmId,{verdict:'compatible',migration:false}];}))}});
+ // the fixture copy only: the production triggers make these rows immutable, so a test builds the differing facts by lifting them on its own database copy
+ const lift=file=>sql(file,'DROP TRIGGER film_prediction_basis_no_update;DROP TRIGGER film_prediction_generation_invalidate_only');
+ lift(w.file);
+ const upd=text=>sql(w.file,text);
+ upd("UPDATE film_prediction_basis SET year_digest='"+hx('gen-edit')+"' WHERE film_id='film:genbasis' AND generation_event_id IS NOT NULL");
+ upd("UPDATE film_prediction_basis SET year_digest='"+hx('ver-edit')+"' WHERE film_id='film:verbasis' AND version_id IS NOT NULL");
+ upd("UPDATE film_prediction_fingerprint_generation SET prompt_version=prompt_version+1 WHERE generation_event_id='gen-fpprompt'");
+ upd("UPDATE film_prediction_basis SET basis_version=2 WHERE film_id='film:storedver' AND version_id IS NOT NULL");
+ upd("UPDATE fx_basis SET basis_version=2 WHERE film_id='film:curver'");
+ const got=Object.fromEntries((await w.planner.inspect(rows.map(r=>fid(r.filmId)),w.context)).map(r=>[back(r.filmId),r]));
+ assert.equal(got.clean.possibly,false,'compatible no-op: every input present, equal and clean');assert.equal(got.clean.work,null);
+ assert.equal(got.genbasis.possibly,true,'a changed basis of the CURRENT GENERATION is in the frontier although the version basis is unchanged');assert.equal(got.genbasis.work,'refresh');
+ assert.equal(got.verbasis.work,'refresh','a changed basis of the version');
+ assert.equal(got.fpprompt.possibly,true,'a fingerprint-prompt-only migration does not disappear before the verdict');assert.equal(got.fpprompt.work,null,'compatible verdict: no work');
+ assert.ok(captured.get('film:fpprompt'),'the residual verdict receives the Film');
+ assert.notEqual(captured.get('film:fpprompt').generation.promptVersion,captured.get('film:fpprompt').version.promptVersion,'the verdict sees the generation prompt version apart from the version one');
+ assert.equal(captured.get('film:fpprompt').generation.schemaVersion,P0.CTX.schemaVersion);assert.equal(captured.get('film:fpprompt').version.profileVersion,1);
+ for(const id of ['storedver','curver']){assert.equal(got[id].possibly,true,id+': an unknown basis version is a candidate');assert.equal(got[id].work,null,id+': never fresh and never stale by that fact');}
+ const stale=world(rows,P0.CTX,{planner:{verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'stale',migration:true}]))}});
+
+ lift(stale.file);
+ sql(stale.file,"UPDATE film_prediction_fingerprint_generation SET prompt_version=prompt_version+1 WHERE generation_event_id='gen-fpprompt'");
+ const migrated_=(await stale.planner.inspect(['film:fpprompt'],stale.context))[0];assert.equal(migrated_.work,'refresh');assert.equal(migrated_.migration,true,'a stale fingerprint migration is a refresh classified as migration');
+ const versioned=(await w.planner.inspect(['film:profver','film:clean'],{...w.context,profileVersion:2})).map(r=>[back(r.filmId),r.possibly]);
+ assert.deepEqual(Object.fromEntries(versioned),{clean:true,profver:true},'a stored profile version different from the active one is in the frontier');
+ assert.equal((await w.planner.inspect(['film:clean'],{...w.context,profileVersion:1}))[0].possibly,false,'the same profile version stays clean');
+}
+
+// 12. Review P1.2: an unknown verdict is never work and never proof of absence, a missing migration class never becomes "non-migration", and nothing widens a recovery or migration share.
+{
+ const unknownRow=(id,extra={})=>R(id,{cat:'hot',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'unknown',...extra});
+ {
+  const rows=[unknownRow('u'),R('l1',{cat:'not_watched'}),R('l2',{cat:'not_watched'})],w=world(rows);
+  const out=await w.planner.select({size:2,context:w.context});
+  assert.equal(out.outcome,'unknown','an unknown verdict ranked above ready lower-category work ends the traversal unknown');
+  assert.deepEqual(unmap(out.ids),[],'no lower Film is ranked past a Film whose order cannot be proved, and the unknown Film is not selected as refresh');
+  assert.deepEqual(unmap(out.unknownFilms),['u']);assert.match(out.reasons.join(' '),/verdict_unknown/);assert.equal(out.unclassifiedTail,false);
+  const [i]=await w.planner.inspect(['film:u'],w.context);
+  assert.equal(i.work,null);assert.equal(i.workUnknown,true);assert.equal(i.unknownReason,'verdict_unknown');assert.equal(i.verdictUnavailable,true);
+ }
+ {
+  // partial verdict maps: a Film that needs a verdict and has no entry, a refresh without a migration class, a missing Film without one, and no residual at all
+  const rows=[R('m',{cat:'not_watched'}),R('s',{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'stale',discoveredAt:T-5*DAY})];
+  const partial=map=>world(rows,P0.CTX,{planner:{verdictOf:async facts=>new Map(facts.filter(f=>map(f)).map(f=>[f.filmId,{verdict:'stale',migration:false}]))}});
+  let w=partial(f=>f.filmId!=='film:s'),out=await w.planner.select({size:3,context:w.context});
+  assert.deepEqual([unmap(out.ids),out.outcome],[['m'],'unknown'],'the missing Film is ranked first; the Film with no verdict entry stops the traversal');assert.match(out.reasons.join(' '),/verdict_unavailable/);
+  w=world(rows,P0.CTX,{planner:{verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'stale'}]))}});out=await w.planner.select({size:3,context:w.context});
+  assert.deepEqual([unmap(out.ids),out.outcome],[[],'unknown'],'a missing migration class of a Film that needs work (even a missing one) is unknown, never non-migration');assert.match(out.reasons.join(' '),/migration_unclassified/);
+  w=partial(()=>false);out=await w.planner.select({size:3,context:w.context});assert.equal(out.outcome,'unknown');
+  const bare=S.createSelectionPlanner(w.db,{providers:PROVIDERS});out=await bare.select({size:3,context:w.context});assert.deepEqual([out.ids.length,out.outcome],[0,'unknown'],'without a residual classifier nothing is selected on an assumption');
+  assert.equal((await bare.inspect(['film:s'],w.context))[0].workUnknown,true);
+ }
+ {
+  // protected and fallback shares are never widened by an unknown: recovery keeps its R slots and the skipped or remaining recovery Films are not used as a descent
+  const rows=[R('rec1',{cat:'hot',need:'refresh',recovery:{cohortAt:T-3*DAY}}),R('rec2',{cat:'hot',need:'refresh',recovery:{cohortAt:T-2*DAY}}),R('rec3',{cat:'hot',need:'refresh',recovery:{cohortAt:T-DAY}}),unknownRow('u',{cat:'not_watched'})],w=world(rows);
+  const out=await w.planner.select({size:5,context:w.context});
+  assert.deepEqual([unmap(out.recovery),unmap(out.ordinary),out.outcome],[['rec1','rec2'],[],'unknown'],'R=2 protected slots only; rec3 is not used as a fallback while the ordinary order is unprovable');assert.equal(out.unfilled,3);
+ }
+}
+
+// 13. Review P1.3: a read counts only when it is complete, a provider is one row per Film, and a Film never appears twice even when a key or category moves between pages.
+{
+ const rows=[R('a',{cat:'not_watched'}),R('b',{cat:'not_watched',discoveredAt:T-2*DAY})],w=world(rows);
+ for(const bad of [{},{results:null},{results:[],success:false},null,undefined,{results:'x'}]){
+  const planner=S.createSelectionPlanner({prepare:()=>({bind:()=>({all:async()=>bad})})},{providers:PROVIDERS,verdictOf:async()=>new Map()});
+  const out=await planner.select({size:3,context:w.context});
+  assert.equal(out.outcome,'unknown','a malformed read is not an empty page: '+JSON.stringify(bad));assert.match(out.reasons.join(' '),/read_incomplete/);assert.deepEqual(out.ids,[]);
+  await assert.rejects(planner.inspect(['film:a'],w.context),/read_incomplete/);
+  await assert.rejects(planner.diagnostics(w.context),/read_incomplete/);
+ }
+ // a provider that returns two rows for one Film is refused, never deduplicated into a complete answer
+ const dup=world([R('m1',{cat:'watchlist'}),R('c1',{cat:'not_watched'})],P0.CTX,{providers:{...PROVIDERS,membership:{sql:'SELECT film_id FROM fx_member UNION ALL SELECT film_id FROM fx_member'}}});
+ const dupOut=await dup.planner.select({size:3,context:dup.context});
+ assert.equal(dupOut.outcome,'unknown');assert.match(dupOut.reasons.join(' '),/provider_not_unique/);assert.equal(new Set(dupOut.ids).size,dupOut.ids.length,'never a duplicate id');
+ await assert.rejects(dup.planner.inspect(['film:m1'],dup.context),/provider_not_unique/);await assert.rejects(dup.planner.diagnostics(dup.context),/provider_not_unique/);
+ // a key that moves between pages: the first Film is selected, its key moves behind the cursor, and the traversal reaches it again
+ const moving=world(['a','b','c','d'].map((id,n)=>R(id,{cat:'not_watched',discoveredAt:T-(n+1)*DAY})),P0.CTX,{planner:{pageSize:1}});
+ let ordinaryPages=0;
+ const hooked={prepare:text=>{const st=moving.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {all:async()=>{const out=await bound.all();if(/recovery_denied=0 ORDER BY/.test(text)&&++ordinaryPages===1)sql(moving.file,"UPDATE fx_admission SET discovered_ms=1 WHERE film_id='film:a'");return out;}};}};}};
+ const planner=S.createSelectionPlanner(hooked,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}])),pageSize:1});
+ const out=await planner.select({size:6,context:moving.context});
+ assert.equal(out.outcome,'unknown','an inconsistent read is not exhaustion');assert.match(out.reasons.join(' '),/inconsistent_read/);
+ assert.equal(new Set(out.ids).size,out.ids.length,'no Film twice in a manifest');assert.deepEqual(unmap(out.ids),['a','b','c','d']);
+}
+
+// 14. Review P1.4: retention is bounded by the requested manifest, a migration-only group is measured, and the database work of the traversal is reported with its plan (no cap, no memo, no schema).
+{
+ const rows=Array.from({length:400},(_,n)=>R('mg'+String(n+1).padStart(3,'0'),{cat:'not_watched',migration:true,need:'refresh',discoveredAt:T-DAY*(n+1)}));
+ const w=world(rows,P0.CTX,{planner:{pageSize:100}});
+ for(const size of [1,5]){
+  const want=P0.compose(rows,size,P0.CTX),got=shape(w,await w.planner.select({size,context:w.context}));
+  assert.deepEqual(got.ids,want.ids,'size '+size+': the oracle order and the migration share');assert.equal(got.outcome,'filled');
+  const m=got.measured.ordinary;
+  assert.ok(m.peakHeld<=size,'the held buffer never exceeds the manifest: '+m.peakHeld);assert.ok(m.peakSkipped<=size);assert.equal(got.skippedTruncated,true,'what was dropped is reported');
+  assert.equal(m.examined,400,'a group of migration-only Films is read to its end: that is the proof that no non-migration Film is behind it');
+  console.log('migration-only group of 400, size '+size+':',JSON.stringify({statements:got.measured.statements,pages:m.pages,examined:m.examined,peakHeld:m.peakHeld,peakSkipped:m.peakSkipped,heldDropped:m.heldDropped}));
+ }
+ const plan=(await adapter.queryPlans()).find(p=>p.id==='ready_work_by_category');
+ console.log('plan of one page:',plan.lines.join(' | '));
+}
+
+// 15. Review P1.5: the diagnostic age is the age of READY work, not of the admission, and what is only an upper bound or unprovable is kept apart.
+{
+ const recent=R('recent_refresh',{cat:'watchlist',need:'refresh',discoveredAt:T-1000*DAY,needAroseAt:T-HOUR});
+ const rejected=R('rejected_old',{cat:'watchlist',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-2000*DAY,needAroseAt:T-1500*DAY});
+ let w=world([recent,rejected]),d=(await w.planner.diagnostics(w.context)).categories.watchlist;
+ assert.equal(d.oldestAgeMs,HOUR,'a Film admitted years ago and made stale an hour ago waited an hour, and a compatible older predecessor does not age the category');
+ assert.deepEqual([d.possibly,d.provenRefresh,d.missing,d.unclassified,d.unknownAge],[2,1,0,1,0],'the exact proven refresh is separated from the unclassified upper bound');
+ sql(w.file,"DELETE FROM fx_need WHERE film_id='film:recent_refresh'");
+ d=(await w.planner.diagnostics(w.context)).categories.watchlist;
+ assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'without the typed need fact the age is unknown, never replaced by the admission time');
+ w=world([recent,R('missing_old',{cat:'watchlist',discoveredAt:T-5*DAY})]);
+ d=(await w.planner.diagnostics(w.context)).categories.watchlist;
+ assert.equal(d.oldestAgeMs,2*DAY,'a missing prediction aged from admission and the model input availability (the later of the two)');
+}
+
 fs.rmSync(dir,{recursive:true,force:true});
 console.log('film-prediction-selection: ok');
