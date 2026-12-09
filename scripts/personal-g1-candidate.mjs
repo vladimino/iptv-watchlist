@@ -25,7 +25,7 @@ const gitBlob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob 
 // The three accepted staged carriers and their pinned git blobs (the pins recorded by the AIR-900 START handoff, verified against main).
 export const G1_CARRIERS=[
  {file:'migrations/staged/personal-facts-relational.sql',blob:'c8ab8baf3d8689babd82b5e0f9a8462677353d78',node:'I1+I4 (AIR-836, AIR-839)'},
- {file:'migrations/staged/personal-control-relational.sql',blob:'4d6c6bc53d6524d45be4f50abcc365773ceec60a',node:'I5b (AIR-841)'},
+ {file:'migrations/staged/personal-control-relational.sql',blob:'983c426547494e36662f1713f5099bc00ee8fd2e',node:'I5b (AIR-841)'},
  {file:'migrations/staged/watchlist-listing-evidence.sql',blob:'b8e8457b8018df1232c1094204347a2ffb4a718c',node:'I7 (AIR-844)'},
 ];
 

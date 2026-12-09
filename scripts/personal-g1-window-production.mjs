@@ -41,7 +41,7 @@ export const G1_BASE=72;
 export const G1_REFERENCE_FILE='scripts/d1-migration-window-v72-reference.json';
 // The pins of the ADMITTED numbered file (SHA-256 and git blob). At admission the owner-assigned number replaces the tentative one and these pins are regenerated.
 export const G1_ITEM={version:G1_NUMBER,from:G1_BASE,to:G1_NUMBER,file:'migrations/0073_personal_facts_g1_candidate.sql',
- blob:'5623962054a8bdd3bd1f2904417e404a4b5b7dca',sha256:'a65350a9811c03cf03a3d167f8c721dc5ba54fc594e7b41b74ae352d1bef298a',scope:'AIR-900 G1'};
+ blob:'caa27eda0c7d735d942913068ddef8832ea27b20',sha256:'09506c1e36a576049aa9255fb20755d024788265fbce97b79496f226b0d5f963',scope:'AIR-900 G1'};
 export const referenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,G1_REFERENCE_FILE));
 export const referenceSha256=(root=ROOT)=>sha256(referenceBytes(root));
 // What the approval binds is the exact executable artifact, not two modules: the capability semantics (`src/watchlist-listing-evidence.js`, `src/watchlist-d1.js`) AND the transitive

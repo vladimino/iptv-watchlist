@@ -271,4 +271,28 @@ let measured=null;
  const control=copy(made);sqlite(control,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+at(0)+"');");
  assert.notEqual(raw(control,sliceFenceStatement('A')[0].replace('?',"'A'")).status,0,'negative control: a recorded flip refuses the slice writer (not performed anywhere outside this scratch file)');
 }
+// ===== 6. ADR 0252: the three attempt counters have NO lifetime cap (carrier blob 983c4265…); stage markers and unrelated invariants unchanged =====
+{
+ const made=copy(base72);sqlite(made,candidate.text);
+ const T=at(0);
+ const diary=(lid,attempts)=>"INSERT INTO personal_diary_identity (lid, reason, class, attempts, streak, queued_at, rev, updated_at) VALUES ('"+lid+"','r','gone',"+attempts+",0,'"+T+"',1,'"+T+"');";
+ const backlog=(lid,attempts)=>"INSERT INTO personal_diary_backlog (lid, queued_at, attempts, rev, updated_at) VALUES ('"+lid+"','"+T+"',"+attempts+",1,'"+T+"');";
+ const archive="INSERT INTO personal_rated_archive (archive_sha256, generated_at, revision, updated_at) VALUES ('"+'a'.repeat(64)+"','"+T+"',0,'"+T+"');";
+ const rated=(code,attempts)=>"INSERT INTO personal_rated_candidate (archive_sha256, code, state, observed_at, registered_at, source_attempts, rev, updated_at) VALUES ('"+'a'.repeat(64)+"','"+code+"','pending','"+T+"','"+T+"',"+attempts+",1,'"+T+"');";
+ sqlite(made,archive);
+ for(const [make,column,tag] of [[diary,'attempts','d'],[backlog,'attempts','b'],[rated,'source_attempts','r']]){
+  for(const accepted of [0,6,7,100,1000000]){const r=raw(made,make(tag+'ok'+accepted,accepted));assert.equal(r.status,0,column+' accepts '+accepted+': '+r.stderr);}
+  for(const rejected of ['-1','-100','NULL','3.5',"'7'x"])assert.notEqual(raw(made,make(tag+'bad'+String(rejected).replace(/\W/g,'_'),rejected)).status,0,column+' rejects '+rejected+' (NOT NULL, STRICT INTEGER and nonnegative remain)');
+ }
+ // the carrier text has no remaining upper bound on these three columns and nothing else of the carrier changed
+ const ddl=fs.readFileSync('migrations/staged/personal-control-relational.sql','utf8');
+ assert.equal(/\b(?:source_)?attempts BETWEEN 0 AND 6\b/.test(ddl),false);
+ assert.equal((ddl.match(/\b(?:source_)?attempts >= 0\b/g)||[]).length,3);
+ // Stage markers stay absent and no authority exists; the old active paths and every authority marker are untouched
+ assert.equal(count(made,'personal_stage'),0);
+ assert.deepEqual(rows(made,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'personal%authority%'"),[]);
+ // the DORMANT runtime constants are not changed by this carrier: the retained cap constants still say 6 until the AIR-826 runtime ships (this carrier does not claim cap-free retries)
+ const runtime=fs.readFileSync('src/personal-control.js','utf8');
+ assert.match(runtime,/RATED_SOURCE_MAX_ATTEMPTS=6/);
+}
 console.log('personal g1 candidate: ok');
