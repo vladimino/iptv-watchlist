@@ -75,7 +75,7 @@ const exec = (file, statements) => { const result = sqliteSync(['-bail', file], 
 const LA = s => 'person:actor/' + s, LD = s => 'person:director/' + s, TA = n => 'person:tmdb_actor/' + n, TD = n => 'person:tmdb_director/' + n;
 const ALL = [LA('clint-eastwood'), LD('clint-eastwood'), TA(190), TD(190), LA('b-actor'), TA(700), TA(600), TA(601), 'person:role/alone'];
 const NAMES = {[LA('clint-eastwood')]: 'Clint Eastwood', [LD('clint-eastwood')]: 'Clint Eastwood', [TA(190)]: 'Clint Eastwood', [TD(190)]: 'Clint Eastwood', [TA(600)]: 'Same Name', [TA(601)]: 'Same Name'};
-function reconciledWorld() {
+function reconciledWorld(prefill = true) {
   const file = migrated();
   exec(file, `
     UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
@@ -83,7 +83,7 @@ function reconciledWorld() {
     UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;
     INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:1',1,'tmdb:1','${AT}'),('film:tmdb:2',1,'tmdb:2','${AT}');
     INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ALL.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};
-    INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT 'person',id,1,'${AT}' FROM person;
+    ${prefill ? `INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT 'person',id,1,'${AT}' FROM person;` : ''}
     INSERT INTO person_external_id (person_id,scheme,value,trusted,conflicting,provenance_json) VALUES
       ('${LA('clint-eastwood')}','wikidata','Q43203',1,0,'{"source":"letterboxd","obtained":"bridge"}'),('${TA(190)}','wikidata','Q43203',1,0,'{"source":"tmdb","obtained":"external_ids"}'),
       ('${LA('b-actor')}','imdb','nm0000999',1,0,'{"source":"letterboxd","obtained":"bridge"}'),('${TA(700)}','imdb','nm0000999',1,0,'{"source":"tmdb","obtained":"external_ids"}');
@@ -135,7 +135,7 @@ const firstRecursive = (copy, effect) => { let done = false; return d1Standin(co
   assert.ok(est.capture.keysetPages >= V1.EXTRACT_TABLES.length);
   assert.equal(est.fence.fences, 3);
   assert.equal(est.productionReadsTotal, est.capture.readsTotal + est.fence.readsTotal + est.grounding.readsMax, 'the planning envelope includes the capture, the three fences AND the grounding');
-  assert.ok(est.productionReadsTotal < 3000 && est.productionReadsWithRetriesMax >= est.productionReadsTotal, 'a bulk capture plus bounded grounding, not a per-holder census: ' + est.productionReadsTotal);
+  assert.ok(est.productionReadsTotal < 3000 && est.physicalRequests.worstCaseTotal >= est.productionReadsTotal && est.physicalRequests.groundingNestedWorstCase === est.grounding.readsMax * (1 + est.physicalRequests.transportRetriesPerRequestMax) ** 2, 'a bulk capture plus bounded grounding, not a per-holder census: ' + est.productionReadsTotal);
   assert.equal(est.grounding.holderWitnessesMax, 18);
   assert.deepEqual([V1.pagesOf(0), V1.pagesOf(1999), V1.pagesOf(2000), V1.pagesOf(4000), V1.pagesOf(4001)], [1, 1, 2, 3, 3], 'a keyset scan ends on a short page: an exact multiple costs one more read');
   assert.equal(db.calls.batches, batches, 'status/estimate send no batch');
@@ -181,6 +181,62 @@ assert.ok(trace.length > 20 && trace.every(text => /^\s*(SELECT|WITH)\b/i.test(t
 assert.equal(traced.calls.batches, 0);
 assert.equal(dump(), before.dump, 'the database is unchanged');
 assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are never rewritten');
+
+// the S8 baseline manifest is computed from the REAL captured revisions (a missing row is revision 0, nothing else): equal to an independent computation from the live rows
+{
+  const base = o2State.baselinePlan.manifest?.revisions ?? o2State.baselinePlan.revisions;
+  assert.ok(base && Object.keys(base).length > 0, 'the O2 baseline carries the holder revisions');
+  const live = Object.fromEntries(sql(file, "SELECT id,revision FROM canonical_revision WHERE kind='person'").map(row => [row.id, row.revision]));
+  const holderIds = [...new Set(Object.values(membership))].sort();
+  const expected = [...new Set([...Object.keys(base), ...holderIds])].filter(id => base[id] !== (holderIds.includes(id) ? (live[id] ?? 0) : undefined)).sort();
+  assert.deepEqual(report.baseline.manifest.movedPersons, expected, 'movedPersons from the captured revisions');
+  assert.ok(expected.length > 0 && holderIds.some(id => !expected.includes(id)), 'both moved and unchanged holders exist');
+  assert.equal(report.evidence.revisions.baselineManifest.movedPersons, expected.length);
+  assert.equal(report.evidence.revisions.baselineManifest.unchangedHolders, holderIds.filter(id => !expected.includes(id)).length);
+  assert.equal(report.evidence.revisions.personRows, Object.keys(live).length);
+  assert.equal(report.evidence.revisions.loadedIntoReplica, Object.keys(live).length + sql(file, "SELECT COUNT(*) AS n FROM canonical_revision WHERE kind='film'")[0].n);
+  assert.ok(report.evidence.revisions.baselineRetiredHolders > 0, 'holders that retired since the baseline are counted, not required to have a row');
+  assert.equal(report.typedLegacy.missingForShadowed.keys, 0, 'typed legacy keys of shadowed records are all present');
+  assert.equal(report.evidence.typedLegacy.missingForShadowed.records, 0);
+}
+
+// ---- the sparse revision contract: a missing row is revision 0 and never an error; presence is compared exactly in the fence ----
+{
+  const fence = (person, film = {}, counts = {t: 1}) => ({markersDigest: 'm', counts, revisions: {person, film}});
+  assert.equal(V1.fenceDiff(fence({a: 1}), fence({a: 1})).moved, false);
+  assert.deepEqual(V1.fenceDiff(fence({a: 1}), fence({})).movedPersons, ['a'], 'a row that disappears is a movement');
+  assert.deepEqual(V1.fenceDiff(fence({}), fence({a: 1})).movedPersons, ['a'], 'a row that appears is a movement (the first real writer creates revision 1)');
+  assert.deepEqual(V1.fenceDiff(fence({a: 0}), fence({})).movedPersons, ['a'], 'a physical zero is not a missing row');
+  assert.deepEqual(V1.fenceDiff(fence({}), fence({a: 0})).movedPersons, ['a']);
+  assert.equal(V1.fenceDiff(fence({a: 0}), fence({a: 0})).moved, false);
+  assert.deepEqual(V1.fenceDiff(fence({}, {}), fence({}, {'film:x': 2})).movedFilms, ['film:x']);
+}
+
+// ---- monotonicity against the saved baseline: a still-existing holder's positive revision must not disappear or decrease ----
+{
+  const copy = copyWorld('regress');
+  const holder = membership[TA(600)];
+  exec(copy, `DELETE FROM canonical_revision WHERE kind='person' AND id='${holder}';`);
+  const gone = await stop(run(d1Standin(copy)), 'baseline_revision_regressed');
+  assert.equal(gone.details.sample[0].id, holder); assert.equal(gone.details.sample[0].current, 0);
+  const raised = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-raised-'));
+  const doc = JSON.parse(fs.readFileSync(path.join(stateDir, 'baseline.json'), 'utf8'));
+  const holders = Object.keys(doc.plan.manifest?.revisions ?? doc.plan.revisions);
+  (doc.plan.manifest?.revisions ?? doc.plan.revisions)[holders[0]] = 99;
+  fs.writeFileSync(path.join(raised, 'baseline.json'), JSON.stringify(doc)); fs.copyFileSync(path.join(stateDir, 'facts.json'), path.join(raised, 'facts.json'));
+  const lower = await stop(run(db, {stateDir: raised}), 'baseline_revision_regressed');
+  assert.equal(lower.details.sample[0].baseline, 99, 'a decreased revision is refused as well');
+}
+
+// ---- a typed legacy key a shadowed record lacks is a real gap: the run stops (as O2 does) ----
+{
+  const copy = copyWorld('typed');
+  const row = sql(copy, "SELECT e.record_id AS r,e.scheme AS s,e.value AS v FROM person_record_external_id e JOIN person_external_id l ON l.person_id=e.record_id LIMIT 1")[0];
+  assert.ok(row, 'the fixture has a typed legacy key mirrored on its record');
+  exec(copy, `DELETE FROM person_record_external_id WHERE record_id='${row.r}' AND scheme='${row.s}' AND value='${row.v}';`);
+  const error = await stop(run(d1Standin(copy)), 'typed_legacy_gap_for_shadowed');
+  assert.ok(error.details.keys > 0);
+}
 
 // keep-replica keeps it; a non-empty work dir is refused
 {
@@ -261,6 +317,55 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
     const error = await during('w-nobump', copy => exec(copy, "DELETE FROM person_key_claim WHERE rowid=(SELECT MIN(rowid) FROM person_key_claim);"));
     assert.deepEqual(error.details.countsMoved, ['person_key_claim'], JSON.stringify(error.details));
     assert.equal(error.details.persons.length + error.details.films.length, 0, 'no revision moved: only the count fence saw it');
+  }
+}
+
+// ---- an O2-style world WITHOUT any revision prefill: most Persons have no row (sparse), merged ones got revision 1 from the writers ----
+{
+  const sFile = reconciledWorld(false), sDb = d1Standin(sFile), sState = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-sparse-'));
+  await O2.execute('seed', {binding: sDb, params: {operatorSha256: o2sha, at: AT, batchSize: 4}, now});
+  await O2.execute('preflight', {binding: sDb, now, params: {stateDir: sState}});
+  const ranS = await O2.execute('run', {binding: sDb, params: {operatorSha256: o2sha, at: AT, stateDir: sState}, now});
+  assert.equal(ranS.done, true);
+  const sMembership = Object.fromEntries(sql(sFile, 'SELECT record_id,person_id FROM person_record').map(row => [row.record_id, row.person_id]));
+  const sHolders = [...new Set(Object.values(sMembership))].sort();
+  const sLive = Object.fromEntries(sql(sFile, "SELECT id,revision FROM canonical_revision WHERE kind='person'").map(row => [row.id, row.revision]));
+  assert.ok(Object.keys(sLive).length < sql(sFile, 'SELECT COUNT(*) AS n FROM person')[0].n, 'sparse: fewer revision rows than Persons');
+  assert.ok(sHolders.some(id => sLive[id] === undefined) && sHolders.some(id => sLive[id] >= 1), 'mixed sparse and positive holders');
+  const sRun = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs({stateDir: sState, ...extra}), now, gitProbe, ...more});
+  const out = await sRun(sDb);
+  assert.equal(out.ok, true, JSON.stringify(out.findings.filter(f => f.class === 'loss' || f.class === 'regression')));
+  assert.equal(out.passed, true, 'full parity on the sparse world: ' + JSON.stringify([out.findings.filter(f => f.class === 'incomplete'), out.liveObservation.failures]).slice(0, 400));
+  assert.ok(out.evidence.revisions.holdersWithoutRow > 0 && out.evidence.revisions.personsWithoutRow > 0, 'no physical zero rows are created or required');
+  const sBase = JSON.parse(fs.readFileSync(path.join(sState, 'baseline.json'), 'utf8')).plan;
+  const base = sBase.manifest?.revisions ?? sBase.revisions;
+  const expected = [...new Set([...Object.keys(base), ...sHolders])].filter(id => base[id] !== (sHolders.includes(id) ? (sLive[id] ?? 0) : undefined)).sort();
+  assert.deepEqual(out.baseline.manifest.movedPersons, expected, 'the effective manifest uses 0 only where the captured row is absent');
+  assert.ok(expected.length > 0 && sHolders.some(id => !expected.includes(id)), 'moved and unchanged holders');
+  assert.equal(sql(sFile, "SELECT COUNT(*) AS n FROM canonical_revision WHERE revision < 1")[0].n, 0, 'the run created no zero row (and could not)');
+  const noRow = sHolders.find(id => sLive[id] === undefined);
+  const positive = sHolders.find(id => sLive[id] >= 1);
+  const stateOf = id => ({id, expectedRevision: 0, at: AT, requestId: 'v1-first', person: {identity: {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'tmdb', sourceVersion: 'x', provenance: {scope: 'role'}, nextAction: 'stop'}, localization: {dimension: 'localization', status: 'provisional', updatedAt: AT, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Новое'}, value: 'Новое', nextAction: 'keep_provisional'}}});
+  const sCopy = tag => { const copy = sFile.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(sFile, copy); return copy; };
+  // the first real writer creates revision=1 for a Person that had no row: during the capture and during the grounding
+  {
+    const copy = sCopy('first-capture'); let fired = false;
+    const live = d1Standin(copy, {onQuery: text => { if (!fired && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { fired = true; return recordPersonState({DB: d1Standin(copy)}, stateOf(noRow)); } }});
+    const error = await stop(sRun(live), 'snapshot_moved_during_capture');
+    assert.ok(error.details.persons.includes(noRow), 'a row that appears is a movement: ' + JSON.stringify(error.details));
+    assert.equal(sql(copy, `SELECT revision FROM canonical_revision WHERE kind='person' AND id='${noRow}'`)[0].revision, 1, 'the real writer created revision 1');
+  }
+  {
+    const copy = sCopy('first-ground');
+    const live = firstRecursive(copy, () => recordPersonState({DB: d1Standin(copy)}, stateOf(noRow)));
+    await stop(sRun(live), 'snapshot_moved_during_grounding');
+  }
+  // a row that disappears during the capture
+  {
+    const copy = sCopy('vanish'); let fired = false;
+    const live = d1Standin(copy, {onQuery: text => { if (!fired && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { fired = true; exec(copy, `DELETE FROM canonical_revision WHERE kind='person' AND id='${positive}';`); } }});
+    const error = await stop(sRun(live), 'snapshot_moved_during_capture');
+    assert.ok(error.details.persons.includes(positive));
   }
 }
 
