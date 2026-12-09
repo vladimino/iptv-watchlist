@@ -2,18 +2,18 @@
 // no drainer calls it and the legacy delivery (`writeEvent` to the R2 journal, `flushEpgEvent`, `flushWatchlistEvent`, `persistEvents`, the Ratings `reconcileEvent`) is untouched. It is the per-type visibility adapter of the run-record
 // carriers, ready for a later, separately authorized switch (AIR-720).
 //
-// THE WITNESS IS EXTERNAL, AND NO ATOMICITY IS CLAIMED. The frozen Event of an EPG run lives in the run record `sync.json` (`run.events`, `epgEventPending`, `watchlistEventFixed`, `watchlistEventPending`, `removalRefs`), which `saveJSON`
-// routes to `EpgCheckpointD1.saveRun` (the checkpoint authority `d1`) or to R2 (`r2`); the historical Ratings carrier is the `pendingEvents` list of the Letterboxd Ratings run record, an R2 object written by a checked compare-and-swap.
-// Neither shares the Event batch: the checkpoint save is fenced by its own step context and revision, and the ratings record by its etag. Putting the Event rows in those transactions would add a failure to an effect that is independent today
-// (ADR 0240 decision 2 (a)), so this adapter keeps the contract of class (b) with an external witness: a durable FROZEN witness (identity, content, timestamp, confirmed completion), a VERIFIED idempotent publication through the shared
-// publisher, and an EXTERNAL acknowledgement made by the caller's own checked save only AFTER the Event is proven visible. A lost reply, a lost acknowledgement and a replay of a pending mark are the same case: the publisher finds the row and
-// the mark is cleared by the next checked save. Exit condition: the compatibility ends when the run record or the ratings record becomes a D1 row of the same database (another domain's change), where the flip joins one batch.
+// TWO WITNESSES, TWO CONTRACTS. The frozen Event of an EPG run lives in the run record `sync.json` (`run.events`, `epgEventPending`, `watchlistEventFixed`, `watchlistEventPending`, `removalRefs`). In production the checkpoint authority is
+// `d1`: the run record is a row set of the SAME D1 database (`EpgCheckpointD1`: generation, step lease, base revision, body digest, write receipt). ADR 0240 decision 2 therefore applies in its same-database form: the Event rows (or, for an
+// already visible Event, a commit-time assertion of its exact revision) and the cleared pending mark are ONE checked batch (`EpgCheckpointD1.saveRun(source, run, {..., compose})`); a stale revision, generation, step or lease, or any failing
+// statement, rolls both back, and the write receipt proves both. Completion (certificate, `completedAt`) stays committed first and independently. The historical Ratings carrier (`pendingEvents` of the Letterboxd Ratings run record) is
+// still an R2 object written by a checked compare-and-swap: that witness is EXTERNAL (class (b) with an external acknowledgement), the Event is proven visible first and the carrier's own checked save is the acknowledgement. Exit condition of
+// that arm: the Ratings run record becomes a D1 row of the same database, where its flip joins one batch like the EPG one.
 //
 // WHAT IT KEEPS (nothing here changes a legacy fact):
 //   frozen timestamp   `occurredAt` is the event's own frozen `at` (the run's `completedAt` for `epg`, `watchlistEventFixed` for `watchlist`, the run's finish for `ratings`); nothing is re-stamped, a retry keeps it;
 //   confirmed          an `epg` mark is published only on a run that is durably `complete` with its `completedAt`; a mark whose `at` is not that time is refused, never re-stamped;
 //   failure isolation  the `epg` and the `watchlist` Event are published and acknowledged independently, and neither failure fails the other or the run; a refusal never throws out of the flush;
-//   acknowledgement    only after the Event is read back through the shared reader; a failed checked save keeps the mark (the next replay is a no-op), and a mark whose identity is not the run's own is refused (wrong witness);
+//   acknowledgement    EPG: atomic with the Event (one checkpoint batch; a failed save leaves the mark and no new Event); Ratings: after the Event is proven visible, by the carrier's checked save; a mark whose identity is not the run's own is refused (wrong witness);
 //   historical shape   the mapping is the one the history import applies to the archive (`mapLegacyObject`), including its self-proof that the mapped Event reproduces the legacy object, so a live and an imported Event of one type share a shape;
 //   no overwrite       an `epg` or `ratings` Event is create-only: a different body under the same id is `event_identity_conflict`, an inventory finding, never an overwrite. Only a `watchlist` removed film may be filled once with a
 //                      rating, by the shared publisher's closed lifecycle table (ADR 0240 decision 4); a replay of the frozen body of an enriched Event is a settled no-op;
@@ -22,10 +22,10 @@
 //
 // NOT HERE: a second publisher, a universal outbox, a scheduler, a new table, column or index, or any Worker wiring. Late ratings and removal references use the delivered AIR-791 module (`settleRemovalRefD1`,
 // `enrichRecentRemovalRatingsD1`, `resolveEventRefs`); this module only reads reference states for a run record (`removalRefStatesD1`).
-import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,legacyKeyOf,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
+import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventInsert,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
 import {mapLegacyObject} from './event-history-import.js';
 import {resolveEventRefs} from './event-reference-d1.js';
-import {FENCE_VIOLATION} from './event-authority.js';
+import {FENCE_VIOLATION,d1BatchCondition,fenceStatement,requireD1Route} from './event-authority.js';
 
 export const RUN_RECORD_TYPES=Object.freeze(['epg','watchlist','ratings']);
 // The R2 publication marker `pub` of a frozen legacy event is a transport marker of the legacy carrier, not Event content (the same rule as the Predictions adapter).
@@ -105,91 +105,203 @@ export async function publishRunRecordEvent(env,event,{acknowledge=null}={}){
  }
  return out;
 }
-// The point lookup of the bounded current record: is this frozen event already visible under its identity and time? Never an anti-join over history; a store that cannot answer throws (it is not "absent").
-export async function runRecordEventVisible(env,event){
+
+// ---- exact visibility of a frozen event (read only) ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+// -> {state, input, row?}. `visible`: the stored row IS this frozen event (the admission or current digest) or a genuinely settled successor of it (a watchlist whose removed films already carry every rating the frozen body supplies);
+// `owed`: the row exists and the frozen body is a permitted next transition (a rating still to be filled), so the publisher must mutate it; `missing`: no row; `conflict`: another body under this identity; `corrupt`: a row or child set that does not
+// reproduce its own digest; `unreadable`: the store could not answer. Classification is by the shared publisher's own rules (`classifyAgainstVisible`); it never writes and never repairs.
+export async function runRecordEventState(env,event){
  const input=runRecordEventInput(event);
  let state;
- try{state=await readEvent(env,input.id);}catch(error){throw classify(error);}
- if(!state)return false;
- if(state.row.type!==input.type||state.row.occurred_at!==input.occurredAt)throw fault('event_identity_conflict');
- return true;
+ try{state=await readEvent(env,input.id);}
+ catch(error){return {state:error?.code==='event_record_inconsistent'?'corrupt':'unreadable',input,code:error?.code||'event_record_unavailable'};}
+ if(!state)return {state:'missing',input};
+ if(state.row.occurred_at!==input.occurredAt)return {state:'conflict',input,code:'event_identity_conflict'};
+ const verdict=await classifyAgainstVisible(state,input);
+ if(verdict.kind==='conflict')return {state:'conflict',input,row:state.row,code:'event_identity_conflict'};
+ return {state:verdict.kind==='mutation'?'owed':'visible',input,row:state.row,visible:state};
+}
+// True only for an exactly visible event. A conflicting, corrupt or unreadable store THROWS its typed error: it is never reported as "not visible" and never as "visible".
+export async function runRecordEventVisible(env,event){
+ const verdict=await runRecordEventState(env,event);
+ if(verdict.state==='conflict')throw fault('event_identity_conflict');
+ if(verdict.state==='corrupt')throw fault('event_record_inconsistent');
+ if(verdict.state==='unreadable')throw fault(verdict.code||'event_record_unavailable');
+ return verdict.state==='visible';
 }
 
-// ---- the EPG run record ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- the committed witness of a run -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Nothing is published for a run unless its frozen witness is exactly the run's own: the identity (`<runId>-epg`, `<runId>-watchlist`, or the one baseline), the confirmed completion (`stage` `complete` with `completedAt`), and the frozen time:
+// an `epg` event IS the completion time; a `watchlist` event is the completion time, or the occurrence it already has (the one the removal references anchor, or one already visible): an old event is never retimed.
 const ownId=(run,suffix)=>String(run?.runId||'')+'-'+suffix;
 const code=error=>String(error?.code||error?.message||'failed').slice(0,80);
 const refused=(outcome,error)=>({outcome,code:code(error)});
+const finite=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+function removalAnchored(run,event){
+ const key=legacyKeyOf(event.id,event.at),pubKey='events/pub/'+event.id+'.json';
+ const value=run?.removalRefs,items=Array.isArray(value)?value:value?[value]:[];
+ return items.some(item=>item?.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey));
+}
+function watchlistWitness(run){
+ const index=(run?.events||[]).findIndex(item=>item?.type==='watchlist');
+ return index<0?null:{index,event:run.events[index]};
+}
+// The enriched variant of a frozen watchlist event (the Worker's stored-rating pass): the same identity, time and body, with ratings (value, stamp, explanation) added to REMOVED films only, never changed. Anything else is not a successor.
+export function fillOnceSuccessor(frozen,enriched){
+ if(!isObject(frozen)||!isObject(enriched)||frozen.type!=='watchlist'||frozen.id!==enriched.id||frozen.type!==enriched.type||frozen.at!==enriched.at)return false;
+ const keys=new Set([...Object.keys(frozen),...Object.keys(enriched)]);
+ for(const key of keys)if(key!=='removed'&&JSON.stringify(frozen[key])!==JSON.stringify(enriched[key]))return false;
+ const before=Array.isArray(frozen.removed)?frozen.removed:[],after=Array.isArray(enriched.removed)?enriched.removed:[];
+ if(before.length!==after.length)return false;
+ for(let index=0;index<before.length;index++){
+  const a=before[index],b=after[index];
+  if(!isObject(a)||!isObject(b))return false;
+  for(const name of new Set([...Object.keys(a),...Object.keys(b)])){
+   if(['rating','ratingObservedAt','explainedBy'].includes(name)){if(a[name]!=null&&JSON.stringify(a[name])!==JSON.stringify(b[name]))return false;continue;}
+   if(JSON.stringify(a[name])!==JSON.stringify(b[name]))return false;
+  }
+ }
+ return true;
+}
 
-// `epgEventPending` of a run that is durably complete. Mirrors `flushEpgEvent`: publish, then clear the mark through the caller's checked save of the complete run record; a failed save restores the mark (the Event is already
-// visible, the next call replays it as a no-op). Never throws for a refused or failed publication.
-export async function flushEpgRunEventD1(env,run,{save}){
- if(typeof save!=='function')throw fault('run_record_save_required');
+// ---- composition with the checkpoint transaction -------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// The EPG run record is a ROW SET of the same D1 database (EpgCheckpointD1: generation, step lease, base revision, body digest and chunks, a write receipt). ADR 0240 decision 2 (b) therefore applies in its same-database form: the Event
+// rows and the cleared pending mark are ONE batch. The completion (certificate, `completedAt`) stays independently committed first; this acknowledgement is a LATER checked save of the same run record. `saveWith(run, compose)` is the caller's
+// existing checked save with the statements of this module appended to its batch (`EpgCheckpointD1.saveRun(source, run, {...step, compose})`): its generation, step, lease, revision, identity and body guards run first, and any failing guard or
+// statement rolls the Event rows back with the save. `{ok:false}` (stale revision, generation or step, or an unknown outcome the write receipt could not prove) leaves the mark and no Event.
+// The statements: an Event not yet visible is inserted by the shared publisher's first-visibility plan; an Event already visible is only ASSERTED at commit (same row, same revision and digest as read), so a mark is never cleared on an
+// Event that is not exactly there. A permitted fill-once successor is first published by the publisher's own mutation batch (idempotent), then acknowledged.
+async function composeFor(env,verdict){
+ if(verdict.state==='missing')return (await planEventInsert(env,verdict.input)).statements;
+ const authority=await requireD1Route(env);
+ const {row}=verdict;
+ return [fenceStatement(env,d1BatchCondition(authority)),
+  env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?), 'moved'").bind(row.id,row.rev,row.rev_digest)];
+}
+async function acknowledgeAtomically(env,run,event,saveWith,{change,restore}){
+ let verdict=await runRecordEventState(env,event);
+ if(verdict.state==='conflict')throw fault('event_identity_conflict');
+ if(verdict.state==='corrupt')throw fault('event_record_inconsistent');
+ if(verdict.state==='unreadable')throw fault('event_record_unavailable');
+ const validated=runRecordEventInput(event);
+ try{validateEvent(validated);}catch(error){throw classify(error);}
+ let published=null;
+ if(verdict.state==='owed'){
+  published=(await publishRunRecordEvent(env,event)).outcome;
+  verdict=await runRecordEventState(env,event);
+  if(verdict.state!=='visible')throw fault('event_visibility_unproven');
+ }
+ const compose=await composeFor(env,verdict);
+ change();
+ let saved;
+ try{saved=await saveWith(run,compose);}catch(error){restore();throw classify(error);}
+ if(!saved?.ok){restore();return {ok:false,code:'checkpoint_'+String(saved?.reason||'failed')};}
+ const after=await runRecordEventState(env,event);
+ if(after.state!=='visible')throw fault('event_visibility_unproven');
+ return {ok:true,published:published||(verdict.state==='missing'?'published':'replayed')};
+}
+
+// `epgEventPending` of a run that is durably complete. Mirrors `flushEpgEvent`. Never throws for a refused or failed publication, and never reads or changes the watchlist mark.
+export async function flushEpgRunEventD1(env,run,{saveWith}){
+ if(typeof saveWith!=='function')throw fault('run_record_save_required');
  const pending=run?.epgEventPending;
  if(!pending)return {outcome:'none'};
- // Confirmed completion: the mark belongs to a run that is durably complete, and its frozen time IS that completion.
  if(run.stage!=='complete'||!run.completedAt)return {outcome:'not_complete'};
  if(pending.type!=='epg'||pending.id!==ownId(run,'epg'))return refused('refused',fault('run_record_witness_mismatch'));
  if(pending.at!==run.completedAt)return refused('refused',fault('run_record_event_unfrozen'));
- let published;
- try{published=await publishRunRecordEvent(env,pending);}catch(error){return refused('pending',error);}
- delete run.epgEventPending;
- try{await save(run);}catch(error){run.epgEventPending=pending;return {outcome:'published_unacknowledged',published:published.outcome,code:code(error)};}
- return {outcome:'acknowledged',published:published.outcome};
+ try{
+  const out=await acknowledgeAtomically(env,run,pending,saveWith,{change:()=>{delete run.epgEventPending;},restore:()=>{run.epgEventPending=pending;}});
+  return out.ok?{outcome:'acknowledged',published:out.published}:{outcome:'pending',code:out.code};
+ }catch(error){return refused('pending',error);}
 }
 
-// The `watchlist` Event of a run whose timestamp is fixed (`watchlistEventFixed`). Mirrors `flushWatchlistEvent` and `watchlistEventOwed`: owed when marked pending, when removal films are still to be handed over, or when the fixed
-// event is not visible (a point lookup of the run's own event). Publication is the idempotent replay of the frozen body; the `watchlistEventPending` mark is cleared by the caller's checked save after the proof, and re-set (best
-// effort, as today) when the publication fails. The EPG event is independent: this never reads or changes `epgEventPending`.
-function watchlistEventOf(run){
- const index=(run?.events||[]).findIndex(item=>item?.type==='watchlist');
- return index<0?null:{index,event:run.events[index]};
+// The `watchlist` Event of a run whose timestamp is fixed. Mirrors `flushWatchlistEvent` and `watchlistEventOwed`. `enrich` is the Worker's existing stored-rating pass (`storedRemovalRatings`): it runs after completion even when the Event is
+// already visible, returns `{event, probed, rated, ms, failed?}`, and a different event is accepted only as a fill-once successor of the frozen one (`fillOnceSuccessor`). The run's `removalPublication` accounting is kept as today.
+export function watchlistWitnessVerdict(run){
+ if(!run?.watchlistEventFixed){
+  if(run?.watchlistEventPending)return {ok:false,code:'run_record_witness_unfixed'};
+  return {ok:true,none:true};
+ }
+ const found=watchlistWitness(run);
+ if(!found||!finite(found.event.at))return {ok:false,code:'run_record_witness_missing'};
+ if(found.event.id!==ownId(run,'watchlist')&&found.event.id!=='baseline-watchlist')return {ok:false,code:'run_record_witness_mismatch'};
+ if(run.stage!=='complete'||!run.completedAt)return {ok:false,code:'run_record_witness_unconfirmed'};
+ return {ok:true,found};
+}
+async function timeProven(env,run,event){
+ if(event.at===run.completedAt||removalAnchored(run,event))return true;
+ const verdict=await runRecordEventState(env,event);
+ return verdict.state==='visible'||verdict.state==='owed';
 }
 export async function watchlistEventOwedD1(env,run){
  if(run?.watchlistEventPending)return true;
  if(Array.isArray(run?.watchlistRemovalFilms)&&run.watchlistRemovalFilms.length)return true;
  if(!run?.watchlistEventFixed)return false;
- const found=watchlistEventOf(run);
- if(!found||!Number.isFinite(Date.parse(found.event.at)))return false;
- return !(await runRecordEventVisible(env,found.event));
+ const verdict=watchlistWitnessVerdict(run);
+ if(!verdict.ok)throw fault(verdict.code);
+ return !(await runRecordEventVisible(env,verdict.found.event));
 }
-export async function flushWatchlistRunEventD1(env,run,{save}){
- if(typeof save!=='function')throw fault('run_record_save_required');
- if(!run?.watchlistEventFixed)return {outcome:'none'};
- const found=watchlistEventOf(run);
- if(!found||!Number.isFinite(Date.parse(found.event.at)))return {outcome:'none'};
- if(found.event.id!==ownId(run,'watchlist')&&found.event.id!=='baseline-watchlist')return refused('refused',fault('run_record_witness_mismatch'));
- let published;
- try{published=await publishRunRecordEvent(env,found.event);}
- catch(error){
+export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
+ if(typeof saveWith!=='function')throw fault('run_record_save_required');
+ const verdict=watchlistWitnessVerdict(run);
+ if(!verdict.ok)return refused('refused',fault(verdict.code));
+ if(verdict.none)return {outcome:'none'};
+ const {index,event:frozen}=verdict.found;
+ if(!await timeProven(env,run,frozen).catch(()=>false))return refused('refused',fault('run_record_event_untimed'));
+ try{
+  let event=frozen,probe=null;
+  if(typeof enrich==='function'){
+   probe=await enrich(frozen);
+   if(probe?.event&&probe.event!==frozen){
+    if(!fillOnceSuccessor(frozen,probe.event))return refused('refused',fault('run_record_enrich_not_successor'));
+    event=probe.event;
+   }
+  }
+  const state=await runRecordEventState(env,event);
+  // Nothing is owed: the event is exactly visible, nothing was enriched and no mark is set. (The legacy flush rewrites nothing in that case either.)
+  if(state.state==='visible'&&event===frozen&&!run.watchlistEventPending)return {outcome:'visible'};
+  const hadPending=run.watchlistEventPending,before=run.removalPublication;
+  const out=await acknowledgeAtomically(env,run,event,saveWith,{
+   change:()=>{delete run.watchlistEventPending;if(event!==frozen)run.events[index]=event;if(probe?.probed)run.removalPublication={probed:probe.probed,rated:probe.rated,ms:probe.ms,...(probe.failed?{failed:true}:{})};},
+   restore:()=>{if(hadPending)run.watchlistEventPending=true;run.events[index]=frozen;if(before===undefined)delete run.removalPublication;else run.removalPublication=before;},
+  });
+  if(!out.ok){run.watchlistEventPending=true;return {outcome:'pending',code:out.code};}
+  return {outcome:'acknowledged',published:out.published};
+ }catch(error){
+  // A refused or failed publication leaves the owed mark on the run record, as today; the mark itself is saved best effort by the caller's next checked save.
   run.watchlistEventPending=true;
-  try{await save(run);}catch{}
   return refused('pending',error);
  }
- if(!run.watchlistEventPending)return {outcome:'visible',published:published.outcome};
- delete run.watchlistEventPending;
- try{await save(run);}catch(error){run.watchlistEventPending=true;return {outcome:'published_unacknowledged',published:published.outcome,code:code(error)};}
- return {outcome:'acknowledged',published:published.outcome};
 }
 // The two flushes in the order `finishSync` runs them, each isolated from the other.
-export async function flushRunRecordEventsD1(env,run,{save}){
- const epg=await flushEpgRunEventD1(env,run,{save});
- const watchlist=await flushWatchlistRunEventD1(env,run,{save});
+export async function flushRunRecordEventsD1(env,run,{saveWith,enrich=null}){
+ const epg=await flushEpgRunEventD1(env,run,{saveWith});
+ const watchlist=await flushWatchlistRunEventD1(env,run,{saveWith,enrich});
  return {epg,watchlist};
 }
 
-// The journal written with the watchlist and the scan (`persistEvents`): every event of `run.events` except `epg`, the watchlist only once its timestamp is fixed. `enrich` is the caller's existing stored-rating pass
-// (`storedRemovalRatings`), kept in the Worker: it returns `{event}` (and may return a different, rated event, which replaces the frozen one in the run exactly as today). A failure THROWS, as `persistEvents` does today, so the
-// step retries the same frozen events; a replay is a no-op.
+// The journal written with the watchlist and the scan (`persistEvents`): the watchlist event of a run whose time is fixed (never `epg`). The same committed-witness rules as the flush apply, and a fixed witness that is missing, foreign or
+// unconfirmed is a typed refusal (it THROWS: a silent skip would leave the run without its Event). A failure of the publication THROWS, as `persistEvents` does, so the step retries the same frozen events; a replay is a no-op. `enrich` is the
+// Worker's stored-rating pass and is held to `fillOnceSuccessor`.
 export async function publishRunRecordJournalD1(env,run,{enrich=null}={}){
  const out=[];
- for(let index=0;index<(run?.events||[]).length;index++){
-  const event=run.events[index];
-  if(event?.type==='epg'||event?.type==='watchlist'&&!run.watchlistEventFixed)continue;
-  const probe=typeof enrich==='function'?await enrich(event):{event};
-  const published=await publishRunRecordEvent(env,probe.event);
-  if(probe.event!==event)run.events[index]=probe.event;
-  out.push({id:probe.event.id,outcome:published.outcome});
+ const verdict=watchlistWitnessVerdict(run);
+ if(!verdict.ok)throw fault(verdict.code);
+ if(verdict.none)return out;
+ const {index,event:frozen}=verdict.found;
+ if(!await timeProven(env,run,frozen))throw fault('run_record_event_untimed');
+ let event=frozen,probe=null;
+ if(typeof enrich==='function'){
+  probe=await enrich(frozen);
+  if(probe?.event&&probe.event!==frozen){
+   if(!fillOnceSuccessor(frozen,probe.event))throw fault('run_record_enrich_not_successor');
+   event=probe.event;
+  }
  }
+ const published=await publishRunRecordEvent(env,event);
+ if(event!==frozen)run.events[index]=event;
+ if(probe?.probed)run.removalPublication={probed:probe.probed,rated:probe.rated,ms:probe.ms,...(probe.failed?{failed:true}:{})};
+ out.push({id:event.id,outcome:published.outcome});
  return out;
 }
 
@@ -212,8 +324,9 @@ export async function removalRefStatesD1(env,run){
 // -> {delivered:[eventId], keep:[item], failures:[{id,code}]}
 export async function deliverOwedRatingsEventsD1(env,owed,{now=Date.now(),retryDelay=ratingsRetryDelay}={}){
  const delivered=[],keep=[],failures=[];
- for(const item of Array.isArray(owed)?owed:[]){
-  if(!item?.event?.id)continue;
+ if(!Array.isArray(owed))throw fault('run_record_owed_invalid');
+ for(const item of owed){
+  if(!item?.event?.id)throw fault('run_record_owed_invalid');
   if(Number(item.nextAt||0)>now){keep.push(item);continue;}
   try{
    if(item.event.type!=='ratings')throw fault('run_record_event_type',String(item.event.type));

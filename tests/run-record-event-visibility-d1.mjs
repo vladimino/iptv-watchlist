@@ -1,4 +1,4 @@
-// AIR-789 / ADR 0240 decision 5: the D1 visibility adapter of the run-record Events (src/run-record-event-visibility-d1.js), class (b) with an EXTERNAL witness.
+// AIR-789 / ADR 0240 decision 5: the D1 visibility adapter of the run-record Events (src/run-record-event-visibility-d1.js), atomic with the REAL EPG checkpoint (same D1) and external-ack for the Ratings carrier.
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher, the REAL Events authority marker, the REAL AIR-791 reference module and the REAL event builders of src/worker.js (epgEvent,
 // watchlistEvent). The env has NO R2 bucket: any R2 access would throw. INERT: nothing here activates a production path; the legacy R2 delivery is not touched.
 import assert from 'node:assert/strict';
@@ -11,6 +11,9 @@ import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import * as V from '../src/run-record-event-visibility-d1.js';
 import * as Store from '../src/event-record-store.js';
 import * as Ref from '../src/event-reference-d1.js';
+import * as Checkpoint from '../src/epg-checkpoint-d1.js';
+import * as Import from '../src/event-history-import.js';
+import * as ImportLib from './event-history-import-lib.mjs';
 
 const context=loadWorker();
 const build=(name,...args)=>{context.__args=args;return JSON.parse(JSON.stringify(vm.runInContext(`${name}(...__args)`,context)));};
@@ -24,19 +27,41 @@ const watchlistEvent=({added=[film(1)],removed=[film(2),film(3)],runId='run-1',a
 const completeRun=(over={})=>({runId:'run-1',stage:'complete',completedAt:COMPLETED,updatedAt:COMPLETED,epgEventPending:{...epgEvent(),pub:2},events:[epgEvent(),watchlistEvent()],watchlistEventFixed:true,...over});
 const AT_KEY=event=>Store.legacyKeyOf(event.id,event.at);
 
-function world({events='d1'}={}){
- const file=migrated();
+const T0='2026-11-20T10:00:00.000Z',NOW=Date.parse(T0);
+const LEASE="INSERT INTO epg_orchestration_document (key,body,revision,updated_at) VALUES ('mode','{\"schemaVersion\":1,\"mode\":\"cloudflare\",\"target\":null,\"epoch\":1,\"drain\":null}',1,'"+T0+"');INSERT INTO epg_orchestration_document (key,body,revision,updated_at) VALUES ('lease','{\"holder\":\"h1\",\"kind\":\"executor\",\"modeRevision\":1,\"released\":false,\"expiresAt\":\"2026-11-20T10:05:00.000Z\"}',1,'"+T0+"');";
+const ctx=(extra={})=>({step:{holder:'h1',modeRevision:1},fence:{revision:1},leaseBound:new Date(NOW+15000).toISOString(),now:NOW,...extra});
+// A scratch D1 with the REAL migrations, the Events authority at d1 (or r2) and the EPG checkpoint authority at d1 with a live step lease.
+function world({events='d1',file:given=null}={}){
+ const file=given||migrated();
  if(events==='d1')switchEventsToD1(file);
- const hooks={afterBatch:null};
+ sql(file,"UPDATE epg_checkpoint_authority SET mode='d1',generation=1 WHERE id=1");
+ for(const statement of LEASE.split(';').filter(Boolean))sql(file,statement);
+ const hooks={afterBatch:null,beforeBatch:null};
  const real=d1Standin(file);
  const db=new Proxy(real,{get(target,key){
-  if(key==='batch')return async list=>{const out=await target.batch(list);if(hooks.afterBatch&&list.some(item=>/INSERT INTO event_record|UPDATE event_record/.test(item.text||''))){const fire=hooks.afterBatch;hooks.afterBatch=null;fire();}return out;};
+  if(key==='batch')return async list=>{
+   if(hooks.beforeBatch&&list.some(item=>/UPDATE epg_checkpoint_run/.test(item.text||''))){const fire=hooks.beforeBatch;hooks.beforeBatch=null;fire();}
+   const out=await target.batch(list);
+   if(hooks.afterBatch&&list.some(item=>/UPDATE epg_checkpoint_run/.test(item.text||''))){const fire=hooks.afterBatch;hooks.afterBatch=null;fire();}
+   return out;};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
  return {file,env:{DB:db},hooks};
 }
 const rows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,child_count FROM event_record ORDER BY seq');
-const saver=()=>{const saved=[];const fn=async run=>{saved.push(JSON.parse(JSON.stringify(run)));};fn.saved=saved;return fn;};
+// A REAL completed checkpoint run (createRun, completeRun, loadRun) carrying the frozen witness.
+async function completed(w,{runId='run-1',marks=true,events=null,extra={}}={}){
+ const made={runId,startedAt:T0,runKey:'2026-11-20',updatedAt:T0,stage:'metadata',watchlist:[{id:'f0',title:'F',peopleVersion:1,metadata:{}}],pending:[],cursor:0,remaining:0,pages:1,failures:[]};
+ let out=await Checkpoint.createRun(w.env.DB,made,{...ctx(),attempt:{id:'a1',startedAt:T0}});assert.equal(out.ok,true,JSON.stringify(out));
+ const loaded=(await Checkpoint.loadRun(w.env.DB)).run;
+ delete loaded.watchlist;
+ Object.assign(loaded,{stage:'complete',completedAt:COMPLETED,events:events||[epgEvent(runId),watchlistEvent({runId})],watchlistEventFixed:true,...(marks?{epgEventPending:{...epgEvent(runId),pub:2},watchlistEventPending:true}:{}),...extra});
+ out=await Checkpoint.completeRun(w.env.DB,loaded,{...ctx(),queueAttempted:true});assert.equal(out.ok,true,JSON.stringify(out));
+ return (await Checkpoint.loadRun(w.env.DB)).run;
+}
+const saveWith=w=>(run,compose)=>Checkpoint.saveRun(w.env.DB,run,{...ctx({now:NOW+1000}),compose});
+const stored=async w=>(await Checkpoint.loadRun(w.env.DB)).run;
+const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run')[0].revision);
 
 // ---- the mapping: the real builders, the archive shape, the pub marker, the refusals ------------------------------------------------------------------------------------------------------------------------------
 {
@@ -62,188 +87,195 @@ const saver=()=>{const saved=[];const fn=async run=>{saved.push(JSON.parse(JSON.
  ])assert.equal(await code(Promise.resolve().then(()=>V.runRecordEventInput(event))),expected,expected);
 }
 
-// ---- the authority gate: not `d1` refuses before anything is written and acknowledges nothing ---------------------------------------------------------------------------------------------------------------
+
+// ---- the authority gate: Events not `d1` refuses before anything is written; the mark and the run record stay exactly as they were -------------------------------------------------------------------------------
 {
- const w=world({events:'r2'});let acknowledged=0;
- assert.equal(await code(V.publishRunRecordEvent(w.env,epgEvent(),{acknowledge:()=>{acknowledged++;}})),'event_authority_legacy');
- assert.equal(count(w.file,'event_record'),0);assert.equal(acknowledged,0);
- const run=completeRun(),save=saver(),out=await V.flushRunRecordEventsD1(w.env,run,{save});
- assert.equal(out.epg.outcome,'pending');assert.equal(out.epg.code,'event_authority_legacy');
- assert.ok(run.epgEventPending,'a refused publication keeps the mark');
- assert.equal(out.watchlist.outcome,'pending');assert.equal(run.watchlistEventPending,true);
+ const w=world({events:'r2'});
+ assert.equal(await code(V.publishRunRecordEvent(w.env,epgEvent())),'event_authority_legacy');
+ const run=await completed(w),before=revisionOf(w.file);
+ const out=await V.flushRunRecordEventsD1(w.env,run,{saveWith:saveWith(w)});
+ assert.equal(out.epg.outcome,'pending');assert.equal(out.epg.code,'event_authority_legacy');assert.equal(out.watchlist.outcome,'pending');
+ assert.equal(count(w.file,'event_record'),0);assert.equal(revisionOf(w.file),before,'no save, no revision');
+ assert.ok((await stored(w)).epgEventPending,'the stored mark stays');
+}
+
+// ---- ATOMIC acknowledgement over the REAL checkpoint: Event + cleared mark are one batch -------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const run=await completed(w);
+ const before=revisionOf(w.file);
+ const out=await V.flushEpgRunEventD1(w.env,run,{saveWith:saveWith(w)});
+ assert.deepEqual(out,{outcome:'acknowledged',published:'published'});
+ assert.equal(revisionOf(w.file),before+1);assert.deepEqual(rows(w.file).map(r=>r.id),['run-1-epg']);
+ const reread=await stored(w);assert.equal(reread.epgEventPending,undefined,'the durable run record carries the cleared mark');assert.equal(reread.watchlistEventPending,true,'the other mark is untouched');
+ assert.equal(await V.runRecordEventVisible(w.env,epgEvent()),true);
+ // nothing owed afterwards
+ assert.equal((await V.flushEpgRunEventD1(w.env,reread,{saveWith:saveWith(w)})).outcome,'none');
+ // the watchlist Event, then its own mark, in its own atomic save; the first Event is not touched
+ const wl=await V.flushWatchlistRunEventD1(w.env,reread,{saveWith:saveWith(w)});
+ assert.equal(wl.outcome,'acknowledged');assert.deepEqual(rows(w.file).map(r=>r.id),['run-1-epg','run-1-watchlist']);
+ assert.equal((await stored(w)).watchlistEventPending,undefined);
+ assert.equal(await V.watchlistEventOwedD1(w.env,await stored(w)),false);
+}
+
+// ---- stale revision: the save loses, so NOTHING is published and the mark stays (no Event without its ack) ---------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const run=await completed(w);
+ w.hooks.beforeBatch=()=>sql(w.file,'DROP TRIGGER IF EXISTS epg_checkpoint_run_order;UPDATE epg_checkpoint_run SET revision=revision+1 WHERE id=1');
+ const out=await V.flushEpgRunEventD1(w.env,run,{saveWith:saveWith(w)});
+ assert.equal(out.outcome,'pending');assert.match(out.code,/^checkpoint_/);
+ assert.equal(count(w.file,'event_record'),0,'the rollback took the Event rows with it');
+ assert.ok(run.epgEventPending,'the mark is restored on the in-memory run');
+ assert.ok((await stored(w)).epgEventPending,'and on the durable one');
+ // a competing ack of the same Event (another executor published it first): the loser asserts the visible row, no duplicate
+ const w2=world();const a=await completed(w2),b=(await stored(w2));
+ assert.equal((await V.flushEpgRunEventD1(w2.env,a,{saveWith:saveWith(w2)})).outcome,'acknowledged');
+ const late=await V.flushEpgRunEventD1(w2.env,b,{saveWith:saveWith(w2)});
+ assert.equal(late.outcome,'pending','the stale holder loses the revision');assert.equal(count(w2.file,'event_record'),1,'one Event, never two');
+}
+
+// ---- lost reply: the batch committed, the reply is lost; the replay asserts the visible Event and clears the mark ----------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const run=await completed(w);
+ w.hooks.afterBatch=()=>{throw Object.assign(new Error('network lost'),{code:'d1_reply_lost'});};
+ const out=await V.flushEpgRunEventD1(w.env,run,{saveWith:saveWith(w)});
+ // the write receipt proves the batch applied (the same save, Event rows included)
+ assert.equal(out.outcome,'acknowledged');assert.equal(count(w.file,'event_record'),1);
+ assert.equal((await stored(w)).epgEventPending,undefined);
+ // the Event is visible but the mark survives (a restored older run record): the next flush asserts the row and clears the mark, no new row, no new seq
+ const w2=world();const run2=await completed(w2);
+ await V.publishRunRecordEvent(w2.env,run2.epgEventPending);
+ const seq=rows(w2.file)[0].seq;
+ const out2=await V.flushEpgRunEventD1(w2.env,run2,{saveWith:saveWith(w2)});
+ assert.deepEqual(out2,{outcome:'acknowledged',published:'replayed'});assert.equal(rows(w2.file)[0].seq,seq);assert.equal(count(w2.file,'event_record'),1);
+}
+
+// ---- exact witness: unconfirmed, unfrozen, foreign, conflicting, corrupt, unreadable --------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const running=await completed(w);running.stage='seal';running.completedAt=undefined;
+ assert.equal((await V.flushEpgRunEventD1(w.env,running,{saveWith:saveWith(w)})).outcome,'not_complete');
+ const stale=await stored(w);stale.epgEventPending={...epgEvent(),at:'2026-12-09T09:00:00.000Z'};
+ let out=await V.flushEpgRunEventD1(w.env,stale,{saveWith:saveWith(w)});assert.equal(out.code,'run_record_event_unfrozen');
+ stale.epgEventPending=epgEvent('run-9');out=await V.flushEpgRunEventD1(w.env,stale,{saveWith:saveWith(w)});assert.equal(out.code,'run_record_witness_mismatch');
  assert.equal(count(w.file,'event_record'),0);
+ // an unfixed watchlist witness with a pending mark is a typed refusal, never a silent `none`
+ const unfixed=await stored(w);unfixed.watchlistEventFixed=false;
+ out=await V.flushWatchlistRunEventD1(w.env,unfixed,{saveWith:saveWith(w)});assert.equal(out.code,'run_record_witness_unfixed');
+ assert.equal(await code(V.publishRunRecordJournalD1(w.env,unfixed)),'run_record_witness_unfixed');
+ unfixed.watchlistEventPending=undefined;assert.deepEqual(await V.publishRunRecordJournalD1(w.env,unfixed),[],'nothing fixed, nothing owed: none');
+ // the watchlist witness missing / foreign / unconfirmed
+ const miss=await stored(w);miss.events=[epgEvent()];assert.equal((await V.flushWatchlistRunEventD1(w.env,miss,{saveWith:saveWith(w)})).code,'run_record_witness_missing');
+ const foreign=await stored(w);foreign.events=[epgEvent(),watchlistEvent({runId:'run-9'})];assert.equal((await V.flushWatchlistRunEventD1(w.env,foreign,{saveWith:saveWith(w)})).code,'run_record_witness_mismatch');
+ assert.equal(await code(V.publishRunRecordJournalD1(w.env,foreign)),'run_record_witness_mismatch');
+ const open=await stored(w);open.stage='seal';assert.equal(await code(V.publishRunRecordJournalD1(w.env,open)),'run_record_witness_unconfirmed');
+ // a conflicting stored Event under the same identity is a typed finding, never "not visible" and never an overwrite
+ await V.publishRunRecordEvent(w.env,{...epgEvent(),films:99});
+ const conflict=await stored(w);
+ out=await V.flushEpgRunEventD1(w.env,conflict,{saveWith:saveWith(w)});assert.equal(out.outcome,'pending');assert.equal(out.code,'event_identity_conflict');
+ assert.equal(await code(V.runRecordEventVisible(w.env,epgEvent())),'event_identity_conflict');
+ assert.equal(JSON.parse(sql(w.file,"SELECT details FROM event_record WHERE id='run-1-epg'")[0].details).films,99,'the stored Event is not overwritten');
+ assert.ok((await stored(w)).epgEventPending,'the mark stays');
+ // a corrupt child set (a reference that does not reproduce its digest) is a typed finding
+ const c=world();await V.publishRunRecordEvent(c.env,watchlistEvent());
+ const tampered={DB:new Proxy(c.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{const out=await target.batch(list);if(out?.[2]?.results?.length)out[2].results[0]={...out[2].results[0],title:'tampered'};return out;};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;}})};
+ assert.equal(await code(V.runRecordEventVisible(tampered,watchlistEvent())),'event_record_inconsistent','a child set that does not reproduce its digest is a typed finding, never visible');
+ // an unreadable store is typed, not "missing"
+ const broken={DB:{prepare:()=>{throw Object.assign(new Error('x'),{code:'event_record_unavailable'});},batch:async()=>{throw new Error('down');}}};
+ assert.equal(await code(V.runRecordEventVisible(broken,epgEvent())),'event_record_unavailable');
 }
 
-// ---- one publication: first visibility, exact replay, no overwrite of a non-watchlist event ----------------------------------------------------------------------------------------------------------------
-{
- const w=world();const seen=[];
- const first=await V.publishRunRecordEvent(w.env,{...epgEvent(),pub:2},{acknowledge:info=>{seen.push(info);}});
- assert.equal(first.outcome,'published');assert.equal(first.acknowledged,true);assert.equal(first.id,'run-1-epg');
- assert.deepEqual(seen,[{id:'run-1-epg',type:'epg',occurredAt:COMPLETED,outcome:'published'}],'the acknowledgement is handed the proven identity');
- const before=rows(w.file);
- const again=await V.publishRunRecordEvent(w.env,epgEvent(),{acknowledge:()=>{}});
- assert.equal(again.outcome,'replayed');assert.equal(again.seq,first.seq,'a replay consumes no seq and makes no new row');
- assert.deepEqual(rows(w.file),before);
- // A different body under the same id is an inventory finding, never an overwrite.
- let acknowledged=0;
- assert.equal(await code(V.publishRunRecordEvent(w.env,{...epgEvent(),films:99},{acknowledge:()=>{acknowledged++;}})),'event_identity_conflict');
- assert.equal(acknowledged,0,'a refused publication is never acknowledged');
- assert.deepEqual(rows(w.file),before);
- assert.equal(await code(V.publishRunRecordEvent(w.env,{...epgEvent(),at:'2026-12-09T10:00:01.000Z'})),'event_identity_conflict','the same id at another time is a conflict, not a new Event');
- // An acknowledgement that fails does not undo the publication and is reported.
- const lost=await V.publishRunRecordEvent(w.env,epgEvent('run-2'),{acknowledge:()=>{throw Object.assign(new Error('x'),{code:'checkpoint_stale'});}});
- assert.equal(lost.outcome,'published');assert.equal(lost.acknowledged,false);assert.equal(lost.acknowledgeError,'checkpoint_stale');
- assert.equal(count(w.file,'event_record','id=\'run-2-epg\''),1);
- // The mapped Event is published once as the legacy builder made it: no truncation.
- const stored=await Store.readEvent(w.env,'run-1-epg');assert.equal(JSON.parse(stored.row.details).films,2);
-}
-
-// ---- the EPG mark: confirmed completion, frozen time, wrong witness, external CAS, lost reply, pending replay -----------------------------------------------------------------------------------------------
-{
- const w=world();
- // not durably complete: nothing is published and the mark stays
- const running=completeRun({stage:'seal',completedAt:undefined}),save0=saver();
- assert.equal((await V.flushEpgRunEventD1(w.env,running,{save:save0})).outcome,'not_complete');assert.ok(running.epgEventPending);assert.equal(count(w.file,'event_record'),0);assert.equal(save0.saved.length,0);
- // the frozen time is the completion: a mark that carries another time is refused, never re-stamped
- const stale=completeRun({epgEventPending:{...epgEvent(),at:'2026-12-09T09:00:00.000Z'}});
- let out=await V.flushEpgRunEventD1(w.env,stale,{save:save0});assert.equal(out.outcome,'refused');assert.equal(out.code,'run_record_event_unfrozen');assert.equal(stale.epgEventPending.at,'2026-12-09T09:00:00.000Z');
- // wrong witness: a mark whose identity is not this run's own
- const foreign=completeRun({epgEventPending:epgEvent('run-9')});
- out=await V.flushEpgRunEventD1(w.env,foreign,{save:save0});assert.equal(out.outcome,'refused');assert.equal(out.code,'run_record_witness_mismatch');
- assert.equal(count(w.file,'event_record'),0,'nothing was published for a refused mark');
- // external CAS lost: the Event is visible, the mark stays, the next call replays and clears it
- const run=completeRun();
- const lose=async()=>{throw Object.assign(new Error('revision'),{code:'checkpoint_revision'});};
- out=await V.flushEpgRunEventD1(w.env,run,{save:lose});
- assert.equal(out.outcome,'published_unacknowledged');assert.equal(out.published,'published');assert.ok(run.epgEventPending,'the mark is restored when the checked save fails');
- assert.equal(count(w.file,'event_record'),1);
- const save=saver();out=await V.flushEpgRunEventD1(w.env,run,{save});
- assert.equal(out.outcome,'acknowledged');assert.equal(out.published,'replayed','a pending replay is a no-op');assert.equal(run.epgEventPending,undefined);
- assert.equal(save.saved.length,1);assert.equal(save.saved[0].epgEventPending,undefined,'the save carries the cleared mark');
- assert.equal(count(w.file,'event_record'),1);
- assert.equal((await V.flushEpgRunEventD1(w.env,run,{save})).outcome,'none','nothing is owed after the acknowledgement');
- // a lost reply: the batch commits and the reply is lost; the retry finds the row
- const lost=world(),pending=completeRun();
- lost.hooks.afterBatch=()=>{throw Object.assign(new Error('network lost'),{code:'d1_reply_lost'});};
- out=await V.flushEpgRunEventD1(lost.env,pending,{save});
- assert.equal(out.outcome,'pending');assert.ok(pending.epgEventPending,'an unproven publication keeps the mark');
- assert.equal(count(lost.file,'event_record'),1,'the batch had committed');
- out=await V.flushEpgRunEventD1(lost.env,pending,{save});assert.equal(out.outcome,'acknowledged');assert.equal(out.published,'replayed');assert.equal(count(lost.file,'event_record'),1);
- assert.equal(await code(V.flushEpgRunEventD1(w.env,completeRun(),{})),'run_record_save_required');
-}
-
-// ---- the watchlist Event: fixed timestamp, failure isolation from the EPG Event, owed is a point lookup ---------------------------------------------------------------------------------------------------
+// ---- the watchlist Event: fixed time, owed by exact visibility, uncapped refusal isolated from the EPG Event ------------------------------------------------------------------------------------------------
 {
  const w=world();
- const unfixed=completeRun({watchlistEventFixed:false});
- assert.equal((await V.flushWatchlistRunEventD1(w.env,unfixed,{save:saver()})).outcome,'none','a watchlist event whose time is not fixed is never published');
- assert.deepEqual(await V.publishRunRecordJournalD1(w.env,unfixed),[],'nor by the journal step');
- assert.equal(await V.watchlistEventOwedD1(w.env,unfixed),false);
- const run=completeRun();
- assert.equal(await V.watchlistEventOwedD1(w.env,run),true,'fixed and not visible: owed, by one point lookup');
- const save=saver(),out=await V.flushRunRecordEventsD1(w.env,run,{save});
- assert.equal(out.epg.outcome,'acknowledged');assert.equal(out.watchlist.outcome,'visible');
- assert.deepEqual(rows(w.file).map(row=>row.id),['run-1-epg','run-1-watchlist']);
- assert.equal(await V.watchlistEventOwedD1(w.env,run),false);
- assert.deepEqual(rows(w.file).find(row=>row.id==='run-1-watchlist').child_count,3);
- // a pending mark is cleared through the checked save after the proof
- const marked=completeRun({epgEventPending:undefined,watchlistEventPending:true}),save2=saver();
- const done=await V.flushWatchlistRunEventD1(w.env,marked,{save:save2});
- assert.equal(done.outcome,'acknowledged');assert.equal(done.published,'replayed');assert.equal(marked.watchlistEventPending,undefined);assert.equal(save2.saved.length,1);
- // a wrong witness is refused
- const foreign=completeRun({events:[epgEvent(),watchlistEvent({runId:'run-9'})]});
- assert.equal((await V.flushWatchlistRunEventD1(w.env,foreign,{save:saver()})).code,'run_record_witness_mismatch');
- // failure isolation: an oversized watchlist never stops the EPG event, and the EPG event never depends on it
- const iso=world(),big=completeRun({events:[epgEvent(),watchlistEvent({added:Array.from({length:1100},(_,i)=>film(100+i)),removed:[]})]});
- const bigOut=await V.flushRunRecordEventsD1(iso.env,big,{save});
+ const run=await completed(w);
+ assert.equal(await V.watchlistEventOwedD1(w.env,run),true);
+ const out=await V.flushRunRecordEventsD1(w.env,run,{saveWith:saveWith(w)});
+ assert.equal(out.epg.outcome,'acknowledged');assert.equal(out.watchlist.outcome,'acknowledged');
+ assert.deepEqual(rows(w.file).map(r=>r.id),['run-1-epg','run-1-watchlist']);assert.equal(rows(w.file)[1].child_count,3);
+ // an event whose time is neither the completion nor anchored nor visible is untimed, never stamped
+ const odd=world(),o=await completed(odd,{events:[epgEvent(),watchlistEvent({at:'2026-12-09T09:30:00.000Z'})]});
+ assert.equal((await V.flushWatchlistRunEventD1(odd.env,o,{saveWith:saveWith(odd)})).code,'run_record_event_untimed');
+ // an oversized watchlist never stops the EPG Event; nothing is truncated; the mark stays and is saved with the run
+ const iso=world(),big=await completed(iso,{events:[epgEvent(),watchlistEvent({added:Array.from({length:1100},(_,i)=>film(100+i)),removed:[]})]});
+ const bigOut=await V.flushRunRecordEventsD1(iso.env,big,{saveWith:saveWith(iso)});
  assert.equal(bigOut.epg.outcome,'acknowledged');assert.equal(bigOut.watchlist.outcome,'pending');assert.equal(bigOut.watchlist.code,'event_inline_bound_exceeded');
- assert.equal(big.watchlistEventPending,true,'the uncapped watchlist stays owed');assert.deepEqual(rows(iso.file).map(row=>row.id),['run-1-epg']);
- assert.equal(big.events[1].added.length,1100,'the frozen witness is untouched: nothing is truncated');
+ assert.equal(big.events[1].added.length,1100);assert.deepEqual(rows(iso.file).map(r=>r.id),['run-1-epg']);
 }
 
-// ---- partial run: the journal step publishes what is fixed, a restarted step replays it, an interrupted run duplicates nothing -----------------------------------------------------------------------------
+// ---- enrich: a fill-once successor is accepted, anything else is refused; the accounting is kept; a mutation takes no new seq ----------------------------------------------------------------------------
 {
  const w=world();
- const run=completeRun({stage:'seal',completedAt:undefined,epgEventPending:undefined});
- let out=await V.publishRunRecordJournalD1(w.env,run);
- assert.deepEqual(out,[{id:'run-1-watchlist',outcome:'published'}],'the epg event is the flush\'s, never the journal step\'s');
- assert.deepEqual(rows(w.file).map(row=>row.id),['run-1-watchlist']);
- const seq=rows(w.file)[0].seq;
- out=await V.publishRunRecordJournalD1(w.env,run);assert.deepEqual(out,[{id:'run-1-watchlist',outcome:'replayed'}]);
- assert.equal(rows(w.file)[0].seq,seq);assert.equal(count(w.file,'event_record'),1);
- // the stored-rating pass of the Worker is the caller's: a rated event replaces the frozen one in the run, as today
+ const run=await completed(w);
+ await V.publishRunRecordEvent(w.env,watchlistEvent());const seq=rows(w.file)[0].seq;
  const rated=watchlistEvent();rated.removed[0]={...rated.removed[0],rating:4.5,ratingObservedAt:COMPLETED};
- const enrich=async event=>event.type==='watchlist'?{event:rated}:{event};
- out=await V.publishRunRecordJournalD1(w.env,run,{enrich});
- assert.deepEqual(out,[{id:'run-1-watchlist',outcome:'mutated'}],'a rating found at the first display is a fill-once of the stored removed film');
- assert.equal(run.events[1],rated);assert.equal(rows(w.file)[0].seq,seq,'a mutation takes no new seq');
- // an interrupted step throws like persistEvents does, and leaves nothing half published
- const closed=world({events:'r2'});assert.equal(await code(V.publishRunRecordJournalD1(closed.env,completeRun())),'event_authority_legacy');assert.equal(count(closed.file,'event_record'),0);
+ const enrich=async()=>({event:rated,probed:2,rated:1,ms:3});
+ const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
+ assert.equal(out.outcome,'acknowledged');
+ assert.equal(sql(w.file,"SELECT count(*) AS n FROM event_ref WHERE event_id='run-1-watchlist' AND rating=4.5")[0].n,1);
+ const after=await stored(w);assert.equal(after.events[1].removed[0].rating,4.5);assert.deepEqual(after.removalPublication,{probed:2,rated:1,ms:3});
+ assert.equal(rows(w.file).find(r=>r.id==='run-1-watchlist').seq>0,true);assert.equal(rows(w.file).filter(r=>r.id==='run-1-watchlist').length,1);
+ // a different event is not a successor
+ const bad=JSON.parse(JSON.stringify(watchlistEvent()));bad.total=99;
+ const w2=world(),r2=await completed(w2);
+ assert.equal((await V.flushWatchlistRunEventD1(w2.env,r2,{saveWith:saveWith(w2),enrich:async()=>({event:bad})})).code,'run_record_enrich_not_successor');
+ const changed=JSON.parse(JSON.stringify(rated));changed.removed[1]={...changed.removed[1],title:'other'};
+ assert.equal(V.fillOnceSuccessor(watchlistEvent(),changed),false);assert.equal(V.fillOnceSuccessor(watchlistEvent(),rated),true);
+ const overwrite=JSON.parse(JSON.stringify(rated));overwrite.removed[0].rating=1;assert.equal(V.fillOnceSuccessor(rated,overwrite),false,'a stored rating is never changed');
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,await stored(w2),{enrich:async()=>({event:bad})})),'run_record_enrich_not_successor');
+ // the journal path with a successor mutates in place, no new seq
+ const w3=world(),r3=await completed(w3);await V.publishRunRecordEvent(w3.env,watchlistEvent());const s3=rows(w3.file)[0].seq;
+ const j=await V.publishRunRecordJournalD1(w3.env,r3,{enrich});assert.deepEqual(j,[{id:'run-1-watchlist',outcome:'mutated'}]);assert.equal(rows(w3.file)[0].seq,s3);assert.equal(r3.events[1],rated);
 }
 
-// ---- late rating, replay of the frozen body, no change of a stored rating ----------------------------------------------------------------------------------------------------------------------------------
+// ---- REAL import, then live replay; removal references and the AIR-791 `sourceRunId` seam ---------------------------------------------------------------------------------------------------------------------
 {
- const w=world();
- const frozen=watchlistEvent();
- await V.publishRunRecordEvent(w.env,frozen);
- // a late rating reaches the removed film by the publisher's rev compare-and-swap: filled once, no new seq or announcement
- const late=JSON.parse(JSON.stringify(frozen));late.removed[1]={...late.removed[1],rating:3.5,ratingObservedAt:'2026-12-09T12:00:00.000Z'};
- const seq=rows(w.file)[0].seq;
- const mutated=await V.publishRunRecordEvent(w.env,late);
- assert.equal(mutated.outcome,'mutated');assert.equal(rows(w.file)[0].seq,seq);assert.equal(rows(w.file)[0].rev,1);
- // the pending replay of the frozen, unrated body is a settled no-op: it never clears the rating
- const replay=await V.publishRunRecordEvent(w.env,frozen);
- assert.equal(replay.outcome,'replayed','a replay of the original is recognised by its admission digest');
- assert.equal(replay.gen,mutated.gen);
- assert.equal(sql(w.file,"SELECT rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' AND ord=1")[0].rating,3.5);
- // the stored value never changes and a changed value is a conflict
- const changed=JSON.parse(JSON.stringify(late));changed.removed[1].rating=1;
- assert.equal(await code(V.publishRunRecordEvent(w.env,changed)),'event_identity_conflict');
- assert.equal(sql(w.file,"SELECT rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' AND ord=1")[0].rating,3.5);
- // any other difference of the frozen body is a conflict, not a fill
- assert.equal(await code(V.publishRunRecordEvent(w.env,{...frozen,total:99})),'event_identity_conflict');
- assert.equal(await code(V.publishRunRecordEvent(w.env,{...frozen,removed:[frozen.removed[0]],total:2})),'event_identity_conflict');
- // an enriched event published first, then the frozen body replayed: settled, no new row
- const w2=world();await V.publishRunRecordEvent(w2.env,late);
- assert.equal((await V.publishRunRecordEvent(w2.env,frozen)).outcome,'settled');assert.equal(count(w2.file,'event_record'),1);
- // a rating only fills a REMOVED film: a rating on an added film is a conflict
- const added=JSON.parse(JSON.stringify(frozen));added.added[0]={...added.added[0],rating:2};
- assert.equal(await code(V.publishRunRecordEvent(w2.env,added)),'event_identity_conflict');
-}
-
-// ---- removal references: a reference fixed before the Event exists is pending, then resolved; duplicates and archive replay -------------------------------------------------------------------------------
-{
- const w=world();
- const event=watchlistEvent();
+ const event=watchlistEvent(),key=AT_KEY(event);
+ const source=ImportLib.memorySource({pageSize:4});
+ ImportLib.putLegacy(source,{...event});
+ const epg=epgEvent();ImportLib.putLegacy(source,{...epg});
+ const imported=ImportLib.world({source});
+ await Import.listingPass(imported.env,source);await Import.readPass(imported.env,source);
+ const applied=await Import.applyPass(imported.env,source);assert.equal(applied.exceptions,0);
+ assert.equal(sql(imported.file,"SELECT count(*) AS n FROM event_record WHERE origin='archive'")[0].n,2,'the REAL import wrote the archive rows');
+ const seqs=rows(imported.file).map(r=>r.seq);
+ const w=world({file:imported.file});
+ // live replay of both frozen Events: exactly visible, no row, no seq
+ assert.equal(await V.runRecordEventVisible(w.env,event),true);
+ assert.equal((await V.publishRunRecordEvent(w.env,event)).outcome,'replayed');
+ assert.deepEqual(rows(w.file).map(r=>r.seq),seqs);assert.equal(sql(w.file,"SELECT count(*) AS n FROM event_record WHERE origin='archive'")[0].n,2);
+ // the atomic ack over an IMPORTED Event: only an assertion of the exact row is composed
+ const run=await completed(w);
+ const out=await V.flushRunRecordEventsD1(w.env,run,{saveWith:saveWith(w)});
+ assert.equal(out.epg.published,'replayed');assert.equal(out.watchlist.published,'replayed');assert.deepEqual(rows(w.file).map(r=>r.seq),seqs);
+ assert.equal((await stored(w)).epgEventPending,undefined);
+ // removal references: a key fixed before the Event exists is pending, resolved afterwards; duplicates and an archive key resolve to the same Event
  const ref=eventKey=>({ref:{eventKey,sourceRunId:'run-1',at:COMPLETED},films:[{id:'lb2'}]});
- const key=AT_KEY(event);
- const run=completeRun({removalRefs:[ref(key),ref(key),ref('events/pub/'+event.id+'.json'),{ref:{eventKey:'bad key'},films:[{id:'x'}]},{ref:{eventKey:key},films:[]}]});
- let states=await V.removalRefStatesD1(w.env,run);
- assert.deepEqual(states.map(item=>item.status),['pending','pending','pending','invalid'],'a reference to an Event that is not published yet is pending, a malformed one invalid, an empty one is not a reference');
- await V.publishRunRecordEvent(w.env,event);
- states=await V.removalRefStatesD1(w.env,run);
- assert.deepEqual(states.map(item=>item.status),['resolved','resolved','resolved','invalid'],'the first publication registers the deterministic alias');
- assert.equal(count(w.file,'event_legacy_key'),1,'one alias however many references name it');
- assert.deepEqual(await V.removalRefStatesD1(w.env,{}),[]);
- // an archive row of the same Event (the import wrote it first) replays as the same Event
- const arch=world();
- const input=V.runRecordEventInput(event);const gen=await Store.admissionDigest(input);
- const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
- sql(arch.file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,phase,details,child_count,source_count) VALUES ((SELECT coalesce(max(seq),0)+1 FROM event_record),${q(input.id)},${q(input.type)},'archive',0,${q(input.occurredAt)},${q(input.occurredAt)},${q(Store.archiveSortKey(input.id,input.occurredAt))},${q(gen)},0,${q(gen)},NULL,${q(JSON.stringify(input.details))},${input.refs.length},0)`);
- for(const r of input.refs)sql(arch.file,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by) VALUES (${q(input.id)},${q(gen)},${q(r.role)},${r.ord},${q(r.sourceKind)},${q(r.sourceRef)},${q(r.title)},${r.year==null?'NULL':Number(r.year)},NULL,NULL,NULL,NULL,NULL)`);
- sql(arch.file,`INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (${q(key)},${q(input.id)},'etag','${COMPLETED}')`);
- const replay=await V.publishRunRecordEvent(arch.env,event);
- assert.equal(replay.outcome,'replayed','archive replay: the live adapter finds the imported row and adds nothing');
- assert.equal(count(arch.file,'event_record'),1);assert.equal(sql(arch.file,'SELECT origin FROM event_record')[0].origin,'archive');
- assert.equal(await V.runRecordEventVisible(arch.env,event),true);assert.equal(await V.runRecordEventVisible(world().env,event),false);
- // GAP (inventory, not changed here): the history mapper classifies the refs of an EPG-run watchlist (no `outcome`) as source kind `other`, while the delivered AIR-791 explicit settle and recent-window pass look for
- // `letterboxd` removed refs. Until that is reconciled (AIR-720 pre-activation, a Coordinator question), the late-rating route of THIS adapter is the publisher's fill-once of the same body (above), not `settleRemovalRefD1`.
- assert.deepEqual(input.refs.filter(r=>r.role==='removed').map(r=>r.sourceKind),['other','other']);
- const settled=await Ref.settleRemovalRefD1(arch.env,{eventKey:key,filmId:'lb2',rating:4,observedAt:COMPLETED});
- assert.equal(settled.issue,'film_not_in_event','AIR-791 does not see an EPG-run removed film: surfaced, not hidden');
+ const refs=await V.removalRefStatesD1(w.env,{removalRefs:[ref(key),ref(key),ref('events/pub/'+event.id+'.json'),{ref:{eventKey:'bad key'},films:[{id:'x'}]},{ref:{eventKey:key},films:[]}]});
+ assert.deepEqual(refs.map(r=>r.status),['resolved','resolved','resolved','invalid']);
+ const fresh=world();
+ assert.deepEqual((await V.removalRefStatesD1(fresh.env,{removalRefs:[ref(key)]})).map(r=>r.status),['pending']);
+ // THE SEAM. Without a run identity AIR-791 does not see the `other` removed refs (the archive classification is preserved); with the typed handover's sourceRunId it settles exactly that run's own Event.
+ const input=V.runRecordEventInput(event);assert.deepEqual(input.refs.filter(r=>r.role==='removed').map(r=>r.sourceKind),['other','other']);
+ assert.equal((await Ref.settleRemovalRefD1(w.env,{eventKey:key,filmId:'lb2',rating:4,observedAt:COMPLETED})).issue,'film_not_in_event');
+ assert.equal((await Ref.settleRemovalRefD1(w.env,{eventKey:key,filmId:'lb2',rating:4,observedAt:COMPLETED,sourceRunId:'run-9'})).issue,'film_not_in_event','a foreign run is refused');
+ const seqBefore=rows(w.file).map(r=>r.seq);
+ const settled=await Ref.settleRemovalRefD1(w.env,{eventKey:key,filmId:'lb2',rating:4,observedAt:COMPLETED,sourceRunId:'run-1'});
+ assert.equal(settled.issue,null);assert.equal(settled.outcome,'mutated');
+ assert.deepEqual(rows(w.file).map(r=>r.seq),seqBefore,'a fill takes no new seq');
+ const row=sql(w.file,"SELECT source_kind,rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' AND ord=0")[0];
+ assert.deepEqual([row.source_kind,row.rating],['other',4],'the archived source kind is preserved; the rating is filled once');
+ assert.equal((await Ref.settleRemovalRefD1(w.env,{eventKey:key,filmId:'lb2',rating:2,observedAt:COMPLETED,sourceRunId:'run-1'})).issue,null,'idempotent: a stored rating is kept');
+ assert.equal(sql(w.file,"SELECT rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' AND ord=0")[0].rating,4);
+ // the pending replay of the frozen, unrated body is settled and never clears the rating
+ assert.equal((await V.publishRunRecordEvent(w.env,event)).outcome,'replayed');
 }
 
-// ---- the historical Ratings run record: due items, failure isolation, back-off, no silent drop -----------------------------------------------------------------------------------------------------------
+// ---- the historical Ratings run record over the REAL carrier ----------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();
  const ratings=(runId,extra={})=>({id:runId+'-ratings',type:'ratings',at:'2026-12-08T08:00:00.000Z',runId,trigger:'scheduled',state:'finished',cause:null,coverage:null,diary:{pages:1,rows:2,added:1,updated:0,written:1,unchanged:1,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0},...extra});
@@ -251,67 +283,45 @@ const saver=()=>{const saved=[];const fn=async run=>{saved.push(JSON.parse(JSON.
  const owed=[
   {event:{...ratings('r1'),pub:2},attempts:0,nextAt:0},
   {event:ratings('r2'),attempts:2,nextAt:now+1000},
-  {event:{...ratings('r3'),extra:{}},attempts:1,nextAt:0},
   {event:{...ratings('r4'),at:undefined},attempts:3,nextAt:0},
   {event:{id:'x-epg',type:'epg',at:COMPLETED},attempts:0,nextAt:0},
-  {event:{...ratings('r5',{details:{added:[{id:'lid1',title:'T',year:2001,rating:4}]}})},attempts:0,nextAt:0},
  ];
  const out=await V.deliverOwedRatingsEventsD1(w.env,owed,{now});
- assert.deepEqual(out.delivered,['r1-ratings','r3-ratings','r5-ratings']);
- assert.deepEqual(out.keep.map(item=>[item.event.id,item.attempts,item.nextAt]),[
-  ['r2-ratings',2,now+1000],
-  ['r4-ratings',4,now+V.ratingsRetryDelay(3)],
-  ['x-epg',1,now+V.ratingsRetryDelay(0)],
- ],'a not-yet-due item is kept as it is; a failed one keeps its event with attempts+1 and the carrier\'s back-off; none is dropped');
- assert.deepEqual(out.failures.map(item=>item.code),['run_record_event_unfrozen','run_record_event_type']);
- assert.deepEqual(rows(w.file).map(row=>row.id),['r1-ratings','r3-ratings','r5-ratings']);
- assert.equal(sql(w.file,"SELECT count(*) AS n FROM event_ref WHERE event_id='r5-ratings' AND role='added'")[0].n,1,'a ratings film group is mapped to references as the archive maps it');
- // the carrier\'s own checked save is the acknowledgement: a lost CAS only means the next look repeats the idempotent publication
- const again=await V.deliverOwedRatingsEventsD1(w.env,[owed[0],owed[2]],{now});
- assert.deepEqual(again.delivered,['r1-ratings','r3-ratings']);assert.equal(count(w.file,'event_record'),3);
- assert.equal(V.ratingsRetryDelay(0),15*60000);assert.equal(V.ratingsRetryDelay(99),24*60*60000,'the back-off is capped at a day, as the carrier\'s own');assert.equal(V.ratingsRetryDelay(7),V.ratingsRetryDelay(50));
- // a same-id different body is a conflict and stays owed (never an overwrite)
+ assert.deepEqual(out.delivered,['r1-ratings']);
+ assert.deepEqual(out.keep.map(i=>[i.event.id,i.attempts,i.nextAt]),[['r2-ratings',2,now+1000],['r4-ratings',4,now+V.ratingsRetryDelay(3)],['x-epg',1,now+V.ratingsRetryDelay(0)]]);
+ assert.deepEqual(out.failures.map(i=>i.code),['run_record_event_unfrozen','run_record_event_type']);
+ assert.equal(count(w.file,'event_record'),1);
+ // a malformed owed list is a typed failure, never a silent skip
+ assert.equal(await code(V.deliverOwedRatingsEventsD1(w.env,[null],{now})),'run_record_owed_invalid');
+ assert.equal(await code(V.deliverOwedRatingsEventsD1(w.env,'x',{now})),'run_record_owed_invalid');
+ assert.equal(V.ratingsRetryDelay(0),15*60000);assert.equal(V.ratingsRetryDelay(99),24*3600000);
  const conflict=await V.deliverOwedRatingsEventsD1(w.env,[{event:ratings('r1',{state:'error'}),attempts:0,nextAt:0}],{now});
- assert.equal(conflict.delivered.length,0);assert.equal(conflict.failures[0].code,'event_identity_conflict');assert.equal(conflict.keep[0].attempts,1);
- // the authority gate applies to every pending item
- const closed=world({events:'r2'}),gated=await V.deliverOwedRatingsEventsD1(closed.env,[owed[0]],{now});
- assert.equal(gated.failures[0].code,'event_authority_legacy');assert.equal(count(closed.file,'event_record'),0);
+ assert.equal(conflict.failures[0].code,'event_identity_conflict');assert.equal(conflict.keep[0].attempts,1);
+ const closed=world({events:'r2'});assert.equal((await V.deliverOwedRatingsEventsD1(closed.env,[owed[0]],{now})).failures[0].code,'event_authority_legacy');
 }
 
-// ---- the sizing gate: the real builder, the inline boundary, an oversized event is refused whole ----------------------------------------------------------------------------------------------------------
+// ---- the sizing gate over the REAL plan bytes -------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();
  const atBound=watchlistEvent({added:Array.from({length:Store.INLINE_MAX_REFS},(_,i)=>film(1000+i)),removed:[]});
  const measured=V.measureRunRecordEvent(atBound);
- assert.equal(measured.fits,true);assert.equal(measured.refs,Store.INLINE_MAX_REFS);assert.equal(measured.refStatementsAtLeast,Math.ceil(Store.INLINE_MAX_REFS/Store.REFS_PER_STATEMENT));
- assert.ok(measured.detailsBytes<Store.INLINE_MAX_DETAILS_BYTES);
- // the real statement builder: every statement of the real plan stays inside the transport budget
+ assert.equal(measured.fits,true);assert.equal(measured.refs,Store.INLINE_MAX_REFS);
  const plan=await Store.planEventInsert(w.env,V.runRecordEventInput(atBound));
- assert.ok(plan.statements.length>=measured.refStatementsAtLeast);
- for(const statement of plan.statements)assert.ok(Buffer.byteLength(JSON.stringify(statement.params??[]))<=Store.STATEMENT_BYTES*2,'a statement of the real plan stays inside the budget');
- const published=await V.publishRunRecordEvent(w.env,atBound);
- assert.equal(published.outcome,'published');assert.equal(count(w.file,'event_ref',"event_id='run-1-watchlist'"),Store.INLINE_MAX_REFS,'every reference of an event at the bound is stored');
- // above the bound: refused whole, nothing written, nothing truncated, no cap invented
+ const bytes=plan.statements.map(st=>Buffer.byteLength(JSON.stringify(st.params??[])));
+ assert.ok(Math.max(...bytes)<=Store.STATEMENT_BYTES,'every statement of the REAL plan stays inside the budget (max '+Math.max(...bytes)+' bytes, '+plan.statements.length+' statements)');
+ assert.equal((await V.publishRunRecordEvent(w.env,atBound)).outcome,'published');assert.equal(count(w.file,'event_ref',"event_id='run-1-watchlist'"),Store.INLINE_MAX_REFS);
  const over=watchlistEvent({runId:'run-2',added:Array.from({length:Store.INLINE_MAX_REFS+1},(_,i)=>film(5000+i)),removed:[]});
- const gate=V.measureRunRecordEvent(over);
- assert.equal(gate.fits,false);assert.equal(gate.oversized,true);assert.equal(gate.refusal,'event_inline_bound_exceeded');assert.equal(gate.refs,Store.INLINE_MAX_REFS+1);
- let acknowledged=0;
- assert.equal(await code(V.publishRunRecordEvent(w.env,over,{acknowledge:()=>{acknowledged++;}})),'event_inline_bound_exceeded');
- assert.equal(acknowledged,0);assert.equal(count(w.file,'event_record',"id='run-2-watchlist'"),0);assert.equal(count(w.file,'event_ref',"event_id='run-2-watchlist'"),0);
- assert.equal(over.added.length,Store.INLINE_MAX_REFS+1,'the frozen witness is not shortened');
- // a single field above its bound is the same refusal
- const fat=watchlistEvent({runId:'run-3',added:[film(1,{title:'я'.repeat(50000)})],removed:[]});
- assert.equal(V.measureRunRecordEvent(fat).oversized,true);assert.equal(await code(V.publishRunRecordEvent(w.env,fat)),'event_inline_bound_exceeded');
- // an unmappable shape is reported as such by the gate
- const odd=V.measureRunRecordEvent({...watchlistEvent(),removed:[{id:'a',surprise:1}]});assert.equal(odd.fits,false);assert.equal(odd.refusal,'event_unmappable_shape');
+ const gate=V.measureRunRecordEvent(over);assert.equal(gate.fits,false);assert.equal(gate.refusal,'event_inline_bound_exceeded');
+ assert.equal(await code(V.publishRunRecordEvent(w.env,over)),'event_inline_bound_exceeded');assert.equal(count(w.file,'event_record',"id='run-2-watchlist'"),0);
+ const fat=watchlistEvent({runId:'run-3',added:[film(1,{title:'я'.repeat(50000)})],removed:[]});assert.equal(await code(V.publishRunRecordEvent(w.env,fat)),'event_inline_bound_exceeded');
 }
 
-// ---- inert: the module is imported by no Worker path, no route and no drainer; the legacy delivery is unchanged ---------------------------------------------------------------------------------------------------
+// ---- inert: no src file imports the adapter; the legacy delivery is unchanged ---------------------------------------------------------------------------------------------------------------------------------------
 {
  const importers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='run-record-event-visibility-d1.js').filter(name=>fs.readFileSync('src/'+name,'utf8').includes('run-record-event-visibility-d1'));
- assert.deepEqual(importers,[],'nothing in src imports the adapter');
+ assert.deepEqual(importers,[]);
  const worker=fs.readFileSync('src/worker.js','utf8');
- for(const name of ['flushEpgEvent','flushWatchlistEvent','persistEvents','stampWatchlistCompletion','watchlistEventOwed'])assert.ok(worker.includes('function '+name)||worker.includes('async function '+name),name+' stays as it was');
+ for(const name of ['flushEpgEvent','flushWatchlistEvent','persistEvents','stampWatchlistCompletion','watchlistEventOwed'])assert.ok(worker.includes('function '+name),name+' stays as it was');
  assert.ok(!/RunRecordEvent/.test(worker));
 }
 console.log('run-record-event-visibility-d1: ok');

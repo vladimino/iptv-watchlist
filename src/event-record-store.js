@@ -335,6 +335,19 @@ function watchlistPlan(state,input){
 }
 const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:'explained_by'};
 
+// AIR-789: the READ-ONLY classification of a frozen input against the row that is already visible, by the same rules attemptOnce applies inside its batch (digest of the original or of the current revision,
+// then the closed per-type table). It writes nothing and is a plan only: the publish batch re-asserts every premise at commit. -> {kind:'replay'|'settled'|'mutation'|'conflict'}
+export async function classifyAgainstVisible(state,event){
+ const input=validate(event);
+ const {row}=state;
+ if(row.type!==input.type)return {kind:'conflict'};
+ const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
+ if(gen===row.gen||gen===row.rev_digest)return {kind:'replay'};
+ if(input.type!=='watchlist')return {kind:'conflict'};
+ try{return {kind:watchlistPlan(state,input).kind};}
+ catch(error){if(error?.code==='event_identity_conflict')return {kind:'conflict'};throw error;}
+}
+
 // ---- publishEvent ---------------------------------------------------------------------------------------------------------
 // event: {id, type, occurredAt, phase?, details, refs:[{role, ord, sourceKind, sourceRef, title?, year?, tmdb?, rating?, previousRating?,
 // ratingObservedAt?, explainedBy?, filmId?}], sources:[{kind, ord?, ref}]}. `filmId` is a canonical film.id VERIFIED by the owning domain at

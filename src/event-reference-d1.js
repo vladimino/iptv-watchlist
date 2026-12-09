@@ -151,10 +151,17 @@ const revOf=state=>state?`${state.row.rev}:${state.row.rev_digest}`:null;
 //    a valid stamp; a stamp already stored is kept, so the same value under another stamp changes nothing;
 //  - `explainedBy` is filled only when the caller supplies it and the copy has none; nothing is invented.
 // A patch is returned only for a copy that actually gains something, so an already settled Event plans nothing (`kept`).
-function planFills(state,wanted,stamp,explainedBy=null){
+// AIR-789 seam: the removed films of an EPG-run watchlist Event are archived (and live-mapped) with source kind `other` (the watchlist has no `outcome`), the same ids a Letterboxd copy would carry. An obligation that names its
+// `sourceRunId` (the typed removal handover) may settle exactly the removed refs of THAT run's own watchlist Event (`<runId>-watchlist`, or the one baseline); the stored source kind is never rewritten, and a caller that names no run
+// sees only `letterboxd` copies, as before.
+const eligibleOf=(state,sourceRunId)=>{
+ const own=typeof sourceRunId==='string'&&sourceRunId&&(state.row.id===sourceRunId+'-watchlist'||state.row.id==='baseline-watchlist'&&sourceRunId==='baseline');
+ return item=>item.role==='removed'&&(item.source_kind==='letterboxd'||own&&item.source_kind==='other');
+};
+function planFills(state,wanted,stamp,explainedBy=null,eligible=null){
  const patches=[];
  for(const ref of state.refs){
-  if(ref.role!=='removed'||ref.source_kind!=='letterboxd')continue;
+  if(!(eligible?eligible(ref):ref.role==='removed'&&ref.source_kind==='letterboxd'))continue;
   const value=wanted(String(ref.source_ref));
   if(value==null)continue;
   const patch={role:ref.role,ord:Number(ref.ord)};
@@ -169,11 +176,11 @@ function planFills(state,wanted,stamp,explainedBy=null){
 // Reads the Event, plans, publishes the fills as ONE revision and reads the result back. A publisher `event_identity_conflict` is not swallowed: the same
 // Event is re-read and re-planned against its CURRENT ratings (a competing writer may have filled a value or a stamp, which turns this plan into `kept`).
 // The conflict stands only if the Event did not change since the plan (a real identity or content conflict); a bounded number of re-reads then ends in contention.
-async function applyFills(env,id,wanted,stamp,explainedBy=null){
+async function applyFills(env,id,wanted,stamp,explainedBy=null,sourceRunId=null){
  let state=await readEvent(env,id);
  for(let attempt=0;attempt<3;attempt++){
   if(!state)return {issue:'event_missing'};
-  const patches=planFills(state,wanted,stamp,explainedBy);
+  const patches=planFills(state,wanted,stamp,explainedBy,eligibleOf(state,sourceRunId));
   if(!patches.length)return {outcome:'kept',state};
   try{
    const result=await publishEvent(env,inputOf(state,patches),{registerLegacyKey:false});
@@ -193,7 +200,7 @@ async function applyFills(env,id,wanted,stamp,explainedBy=null){
 // `event_unrated`, `event_identity`), so the queue marks the obligation resolved only when `issue` is null: the stored Event lists the film as removed and
 // EVERY listed copy (duplicates included) carries a confirmed rating, verified by readback after the write. An unknown identity is `event_missing` and is
 // never created or repaired here; the writer retries.
-export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=null,explainedBy=null}){
+export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=null,explainedBy=null,sourceRunId=null}){
  const id=String(filmId??''),confirmed=confirmedHalfStar(rating);
  if(!LETTERBOXD_ID.test(id)||confirmed==null)throw fault('removal_ref_invalid');
  await requireD1Route(env);
@@ -202,10 +209,11 @@ export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=
  if(ref.status!=='resolved'||ref.type!=='watchlist')return {issue:'event_identity',outcome:null,id:ref.id??null};
  const state=await readEvent(env,ref.id);
  if(!state)return {issue:'event_missing',outcome:null,id:ref.id};
- if(!state.refs.some(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id))return {issue:'film_not_in_event',outcome:null,id:ref.id};
- const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explanationOf(explainedBy));
+ const eligible=eligibleOf(state,sourceRunId);
+ if(!state.refs.some(item=>eligible(item)&&String(item.source_ref)===id))return {issue:'film_not_in_event',outcome:null,id:ref.id};
+ const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explanationOf(explainedBy),sourceRunId);
  if(result.issue)return {issue:result.issue,outcome:null,id:ref.id};
- const copies=result.state.refs.filter(item=>item.role==='removed'&&item.source_kind==='letterboxd'&&String(item.source_ref)===id);
+ const copies=result.state.refs.filter(item=>eligibleOf(result.state,sourceRunId)(item)&&String(item.source_ref)===id);
  if(!copies.length)return {issue:'film_not_in_event',outcome:null,id:ref.id};
  return {issue:copies.every(item=>confirmedHalfStar(item.rating)!=null)?null:'event_unrated',outcome:result.outcome,id:ref.id};
 }
