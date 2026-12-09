@@ -457,6 +457,9 @@ export const FILES={
  "canonical-producer-events.mjs": {
   "suite": "core"
  },
+ "canonical-producer-outcome-d1-events.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-movie-ref.mjs": {
   "suite": "core"
  },
