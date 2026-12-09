@@ -2440,6 +2440,9 @@ export const FILES={
  "letterboxd-sync-admission.mjs": {
   "suite": "core"
  },
+ "letterboxd-watchlist-unified-wiring.mjs": {
+  "suite": "core"
+ },
  "letterboxd-sync-fence.mjs": {
   "suite": "core"
  },

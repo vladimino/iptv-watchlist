@@ -49,7 +49,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const slug = member ? SLUG.exec(member.url)?.[1] ?? null : null;
       // The guard of the row's token (see `admissionRowGuard`): every write of the shared document that applies this row's budget carries it, so an owner action between this read and that write voids the stale seed.
       const guard = typeof repository.admissionRowGuard === 'function' ? repository.admissionRowGuard({lid: row.lid, attempts: row.attempts, updatedAt: row.updatedAt}) : null;
-      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
+      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, firstSeenSnapshotId: row.firstSeenSnapshotId ?? null, firstSeenVersion: row.firstSeenVersion ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
       if (!slug) needCurrent.push(item);
       items.push(item);
       if (snapshot === 'unavailable' && !slug) unreadable[row.lid] = true;
@@ -81,8 +81,16 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const outcome = out?.outcomes instanceof Map ? out.outcomes.get(row.lid) : null;
       const tmdb = links.get(row.lid)?.tmdb;
       if (outcome?.checked) counts.checked++;
-      if (out?.labels?.has(row.lid) || tmdb || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed')) {
+      // An owed tagged unified proof is never settled on an inferred Personal link alone: the outcome
+      // must positively prove absence (`envelopePending === false` from the final-entry sweep) — a
+      // missing flag on an outcome that exists, or no outcome at all, is UNKNOWN completion and fails
+      // closed: only explicit absence (`false`) or an actual verified settlement (label/settled) lets the
+      // row resolve through a Personal link; otherwise it stays due below.
+      const owedEnvelope = outcome ? outcome.envelopePending !== false : true;
+      if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed' && !(outcome.reason === 'linked' && owedEnvelope))) {
         // Verified now, or already linked by another writer's receipt: resolved without a second write.
+        // A `settled/linked` outcome rests only on a pre-existing/inferred Personal link (no S2 success of this step), so it
+        // obeys the same obligation predicate: an owed or unknown envelope (failed clear, refused reservation) keeps the row due.
         // AIR-673 / ADR 0217 decision 9: a lid-only Film (a label with `lidOnly` and no TMDB movie, no linked alias) is a typed success of its own. Settlement accepts it in addition to "label or TMDB link"; it
         // never invents a TMDB alias and never writes a receipt of its own (the coordinator's `present_lid_only` settles only).
         const label = out?.labels?.get?.(row.lid);
@@ -99,6 +107,9 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
         if (done.ok) { terminal++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
       }
+      // Ambiguous completion is not a charged answer: a settled/linked outcome rejected above (owed or unknown obligation)
+      // keeps the pending row due for the later authoritative decision — never an attempt-cap settlement.
+      if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; continue; }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
       if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;
@@ -106,7 +117,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       // The shared count, copied (never added to). At the cap the row is terminal and visible; it waits for the owner.
       // The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
       const attempts = Math.max(outcome.attempts, row.attempts);
-      const exhausted = attempts >= identity.MAX_ATTEMPTS;
+      // An in-flight outcome with an owed/unknown obligation is ambiguous completion too: it may carry a capped shared count
+      // but must never convert the still-pending row to terminal; only actual charged outcomes and owner dismissal do.
+      const ambiguous = owedEnvelope && outcome.reason === 'in_flight';
+      const exhausted = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
       if (exhausted) counts.atCap++;
       const reason = String(outcome.reason || 'unresolved');
       const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;
