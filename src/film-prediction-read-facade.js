@@ -1,7 +1,7 @@
 // AIR-887 (ADR 0245 node P17, Accepted). The DORMANT read facade of Predictions by canonical `film.id`, with authority routing.
 // It is the single place where an ordinary reader asks "what is the current prediction of these Films" without knowing which authority answers:
 //   * route `legacy`  : the old authority (prediction_pointer / prediction_fingerprint / R2 mirrors) answers, through an adapter the caller owns. This is what serves until the P11 marker flips.
-//   * route `film_id` : the relational tables of migration 0064 answer, through the P2 repository (src/film-prediction-repository.js), by indexed `film.id` reads only.
+//   * route `film_id` : the relational tables of migration 0064 answer, through the P2 relational repository, injected by the caller (this module imports none), by indexed `film.id` reads only.
 // The route is NOT decided here. `readRoute` is injected; the default `DORMANT_ROUTE` always answers `legacy`, so wiring this facade into a reader changes no behaviour. The marker that P11 will
 // flip does not exist in the schema yet, and this card neither defines it nor reserves a migration number. A route that cannot be read is typed `unknown`; it never falls back to the other branch.
 //
