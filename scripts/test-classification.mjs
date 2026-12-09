@@ -269,6 +269,15 @@ export const FILES={
  "letterboxd-reverse-transport.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-verification.mjs": {
+  "suite": "core"
+ },
+ "admin-reverse-verification-route.mjs": {
+  "suite": "core"
+ },
+ "admin-reverse-verification-real-composition.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },

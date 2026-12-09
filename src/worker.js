@@ -3011,6 +3011,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/admin/limbo')return await adminLimboRoute(request,env,url);
   if(url.pathname==='/api/admin/identity-work')return await adminIdentityWorkRoute(request,env,url);
   if(url.pathname==='/api/admin/identity-work/owner-action')return await adminIdentityOwnerActionRoute(request,env,url); // AIR-599: owner requeue/dismiss of the shared Letterboxd check
+  if(url.pathname==='/api/admin/letterboxd/reverse-verification')return await adminReverseVerificationRoute(request,env,url); // AIR-825 S4b: owner Phase 1 read/classify verification of the reverse transport (INACTIVE: refuses every run before its first effect; no grant exists at delivery)
   if(url.pathname==='/api/admin/letterboxd/lid-recheck')return await adminLidRecheckRoute(request,env,url); // AIR-675: owner re-check and TMDB attach of a lid-only Film (dormant: refuses before any effect until the writer is on)
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only

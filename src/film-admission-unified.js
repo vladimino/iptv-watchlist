@@ -59,8 +59,19 @@ const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE 
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
-// AIR-826: bounded, identifier-free diagnostic text: quoted values, runs of digits are masked, and nothing past 160 characters is kept. The original exception is rethrown untouched.
-const diagnosticText=value=>String(value).replace(/'[^']*'|"[^"]*"/g,"'?'").replace(/\d{3,}/g,'#').slice(0,160);
+// AIR-826: bounded stage diagnostics over CLOSED vocabularies. Every field of a log line is a member of a fixed set (anything else is `other`), a boolean, null or a bounded integer: no id, slug, proof, token, bound value or
+// free-form text can reach it. The `stage` is the LAST stage this admission reached (set by the code before each boundary, never derived from an exception), so it survives an exception that the receipt layer converts into a
+// `failed`/`unknown` outcome; it does not claim a failure happened before or after the commit by itself. Logging is best effort and never changes an outcome or an exception.
+const inSet=(set,value)=>set.has(value)?value:'other';
+const STAGES=Object.freeze({authority:'authority',initialPlan:'initial_plan',reserveFirst:'reserve_first',reserveSecond:'reserve_second',freshPlan:'fresh_plan',acquire:'acquire',commit:'commit',receipt:'receipt'});
+const OUTCOME_CODES=new Set(['admitted','attached','present','conflict','refused','wait','redirect','source_unavailable','deferred','unknown','failed','history_exhausted']);
+const REASON_CODES=new Set(['not_proved','in_flight','contended','release_uncertain','target_moved','revision_moved','mint_id_occupied','canonical_identity_mismatch','claim_held_untrusted_or_conflicting','code_on_other_film','evidence_ledger_absent','evidence_not_in_force','film_has_untrusted_claim','identity_collision','ledger_refuted','lid_only_present','other_code_on_film','redirect_survivor_missing','second_trusted_value','split_owners','tmdb_retired','not_verified','film_person_precondition','film_person_revision_conflict']);
+const ERROR_CODES=new Set(['film_person_unavailable','film_person_fence','film_person_precondition','film_person_revision_conflict','film_person_bounded','film_person_reference','film_person_held','film_person_not_open','film_person_generation_moved','film_person_redirect','identity_collision','credit_ordinal_conflict','person_role_collision','person_key_claim_conflict','letterboxd_epoch_fence','letterboxd_admission_closed','letterboxd_admission_unavailable','operation_key_history_exhausted','operation_key_history_oversized','operation_key_moved','operation_key_in_flight','receipt_schema_missing','receipt_baseline_missing','receipt_conflict','admission_not_verified','admission_released','superseded_by_retry']);
+const CAUSE_CLASSES=[['too_many_requests',/too many (api )?requests|too many subrequests/i],['cpu_time',/cpu time limit/i],['memory',/memory limit/i],['overloaded',/overloaded/i],['timeout',/time(d)? ?out|timeout/i],['connection',/network connection lost|connection (lost|reset|closed)/i],['reset',/db reset|was reset/i],['constraint_check',/CHECK constraint failed/i],['constraint_unique',/UNIQUE constraint failed/i],['constraint_foreign_key',/FOREIGN KEY constraint failed/i],['trigger_abort',/RAISE|trigger/i],['sql_error',/SQLITE_|D1_ERROR|syntax error|no such (table|column)/i]];
+const causeClassOf=value=>{const text=String(value??'');for(const [name,pattern] of CAUSE_CLASSES)if(pattern.test(text))return name;return 'other';};
+const schemeOfKey=key=>typeof key==='string'&&key.startsWith('admission:lid:')?'lid':'tmdb';
+const stageLog=(event,fields)=>{try{console.log(JSON.stringify({event,...fields}));}catch{}};
+const stageFields=trace=>({stage:trace?.stage??null,role:trace?.role??null,scheme:trace?.scheme??null});
 const mintId=tmdb=>'film:tmdb:'+tmdb;
 export const keyOfScheme=(scheme,value)=>scheme==='lid'?admissionOperationKey({lid:value}):'admission:tmdb:'+value;
 
@@ -380,6 +391,7 @@ async function admitPair(env,input,state){
  // ONE completion check everywhere: claims, admission row, an eligible proof, and this check's exact proposition recorded (a fresh check on an owned Film is an evidence-only attach, never present)
  const pairOf={tmdb:proof.tmdb,lid:proof.lid,evidence:input.evidence};
  let outcome=null;
+ Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
  const plan=await planUnifiedAdmission(env,pairOf);
  if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
  if(plan.outcome==='present')return result('present',{id:plan.id});
@@ -387,6 +399,7 @@ async function admitPair(env,input,state){
  const target={kind:'film',id:plan.id};
  const inner=ctx1=>async ctx2=>{
   // both receipts are owned and pending: re-plan against current state (a Film that now exists becomes an attach), then ONE batch with both tails
+  Object.assign(state.trace,{stage:STAGES.freshPlan,role:null,scheme:null});
   const fresh=await planUnifiedAdmission(env,pairOf);
   if(NON_COMMIT.has(fresh.outcome)||fresh.outcome==='present'||fresh.id!==plan.id||fresh.revision!==ctx2.currentRevision){
    outcome=fresh.id!==plan.id&&!NON_COMMIT.has(fresh.outcome)&&fresh.outcome!=='present'?result('deferred',{reason:'target_moved',id:fresh.id}):NON_COMMIT.has(fresh.outcome)?result(fresh.outcome,{reason:fresh.reason??null,id:fresh.id??null}):fresh.outcome==='present'?result('present',{id:fresh.id}):result('deferred',{reason:'revision_moved',id:plan.id});
@@ -395,21 +408,25 @@ async function admitPair(env,input,state){
   const now=clock();
   const marks=[{requestId:ctx1.requestId,attempt:ctx1.attempt,now,operationKey:lowKey},{requestId:ctx2.requestId,attempt:ctx2.attempt,now,operationKey:highKey}];
   // AIR-826: the typed code (`film_person_unavailable` wraps any unclassified D1 failure) hides the D1 message that explains it, and the receipt keeps only the class: log the bounded cause once, never an id.
+  state.trace.stage=STAGES.commit;
   let committed;
   try{committed=await commitUnifiedAdmission(env,{plan:fresh,proof,at:now,requestId:ctx2.requestId,marks,evidence:input.evidence,authority});}
   catch(error){
-   try{console.log(JSON.stringify({event:'film_admission_commit_failed',code:error?.code??null,temporary:error?.temporary===true,cause:diagnosticText(error?.cause?.message??error?.message??error)}));}catch{}
+   stageLog('film_admission_commit_failed',{code:inSet(ERROR_CODES,error?.code),temporary:error?.temporary===true,causeClass:causeClassOf(error?.cause?.message??error?.message)});
    throw error;
   }
+  state.trace.stage=STAGES.receipt;
   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx1.requestId,ctx2.requestId]});
   return {revision:committed.revision};
  };
  let nested=null;
  // the outer key
+ Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:schemeOfKey(lowKey)});
  const ran=await underKey(env,{operationKey:lowKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
   target,expectedRevision:plan.revision,digest,
   run:async ctx1=>{
    // the inner key, nested while the outer attempt is live
+   Object.assign(state.trace,{stage:STAGES.reserveSecond,role:'second',scheme:schemeOfKey(highKey)});
    nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
     target,expectedRevision:plan.revision,digest,run:inner(ctx1)})});
    if(!outcome){
@@ -448,6 +465,7 @@ async function admitHeldFirst(env,input,state){
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
  let key,target,revision,holdOf;
+ Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
  if(hasTmdb){
   const t=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
   if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
@@ -471,9 +489,11 @@ async function admitHeldFirst(env,input,state){
  }
  const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',key,target:target.id});
  let outcome=null;
+ Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:schemeOfKey(key)});
  const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
   run:async ctx=>{
+   state.trace.stage=STAGES.acquire;
    // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired. It receives the hold's own attempt context ({requestId, attempt}) so a typed refusal (S3c) can be bound to THIS attempt (AIR-824)
    const got=await input.acquire(ctx);
    if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});
@@ -526,14 +546,23 @@ async function planLidHold(env,lid){
 // commit hands the acquired pair back as `pendingPair` and its evidence as `pendingEvidence`, the caller-owned envelope to resubmit as {pair, evidence}: nothing is queued here. `present` means COMPLETE (claims, admission row,
 // an eligible proof and this check's evidence recorded); an owned Film with the claims but no such proof is an evidence-only attach.
 export async function admitUnified(env,input={}){
+ const trace={stage:STAGES.authority,role:null,scheme:null};
+ try{return await admitUnifiedRun(env,input,trace);}
+ catch(error){
+  stageLog('film_admission_stage_failed',{...stageFields(trace),code:inSet(ERROR_CODES,error?.code),temporary:error?.temporary===true});
+  throw error;
+ }
+}
+async function admitUnifiedRun(env,input,trace){
  const authority=await readAdmissionAuthority(env);
  if(admissionRoute(authority)!=='d1')throw admissionClosedError(authority.mode);
- const state={authority,acquired:null};
+ const state={authority,acquired:null,trace};
  let last=null;
  const envelope=()=>state.acquired||(input.pair?{pair:input.pair,evidence:input.evidence??null}:null);
  const handoff=value=>{
   const kept=envelope();
   // nothing is owed after a commit or a COMPLETE relation (`present`): the envelope is handed back only when the work did not finish
+  if(value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present')stageLog('film_admission_outcome',{outcome:inSet(OUTCOME_CODES,value.outcome),reason:value.reason==null?null:inSet(REASON_CODES,value.reason),errorClass:value.errorClass==null?null:inSet(ERROR_CODES,value.errorClass),...stageFields(trace),envelopeKept:!!kept});
   return kept&&value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present'?{...value,pendingPair:kept.pair,pendingEvidence:kept.evidence}:value;
  };
  for(let round=0;round<ROUNDS;round++){
