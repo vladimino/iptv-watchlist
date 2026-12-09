@@ -634,6 +634,11 @@ export async function runCall(call,env,{sleep,retry}){
  }
  return {answers,finished,stalled,errored:answers.some(item=>item.error),observed:finished&&!stalled&&!answers.some(item=>item.error)};
 }
+// The phase of a grounding call for the tracker: the witness ordinal, the page of the traversal (a new cursor starts a page) and the reader attempt (the same cursor again is a re-run).
+export function phasedCall(tracker,call,ordinal,witnessClass){
+ let page=-1,attempt=0,last=Symbol('start');
+ return {...call,run:(env,cursor)=>{const key=cursor??null;if(key!==last){page++;attempt=0;last=key;}else attempt++;tracker.setPhase({witness:ordinal,class:witnessClass,call:call.name,page,attempt});return call.run(env,cursor);}};
+}
 // A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
 // their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed. Every failure carries a structured
 // `diagnosis` (side-specific state, error classification, mismatch kind and bounded counts); the exact-equality verdict is unchanged.
@@ -645,9 +650,7 @@ export async function ground({live,replica,witnesses,counts,sleep=realSleep,prog
  for(const [ordinal,witness] of witnesses.entries()){
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   let page=-1,attempt=0,last=Symbol('start');
-   const phased={...call,run:(env,cursor)=>{const key=cursor??null;if(key!==last){page++;attempt=0;last=key;}else attempt++;tracker.setPhase({witness:ordinal,class:witness.class,call:call.name,page,attempt});return call.run(env,cursor);}};
-   const l=await runCall(phased,{DB:liveTracked},{sleep:countedSleep,retry:true});
+   const l=await runCall(phasedCall(tracker,call,ordinal,witness.class),{DB:liveTracked},{sleep:countedSleep,retry:true});
    const r=await runCall(call,{DB:replica},{sleep,retry:false});
    observed.attempted++;observed.pages+=l.answers.length;
    observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
@@ -962,7 +965,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
  }
 }
 
-export async function execute(command,{binding,params={},now=()=>new Date().toISOString(),sleep=realSleep,progress,gitProbe=defaultGitProbe,migrationsDir}={}){
+export async function execute(command,{binding,params={},now=()=>new Date().toISOString(),sleep=realSleep,progress,gitProbe=defaultGitProbe,migrationsDir,physical=null,limits,maxLogical}={}){
  if(command==='status')return {operation:'status',writes:false,writeState:'none',...await readStatus(binding)};
  if(command==='estimate')return {operation:'estimate',writes:false,writeState:'none',operatorSha256:operatorSha256(),...await estimate(binding)};
  if(command==='verify'){
@@ -978,34 +981,40 @@ export async function execute(command,{binding,params={},now=()=>new Date().toIS
   const probe=gitProbe();
   if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
   if(!probe.clean)throw stop('worktree_not_clean');
-  return diagnoseFilmography(binding,{personId:params.personId,workDir:params.workDir,capsuleFile:params.capsuleFile??null,pins:{tree:probe.tree,commit:probe.commit},now,sleep,migrationsDir});
+  return diagnoseFilmography(binding,{personId:params.personId,workDir:params.workDir,capsuleFile:params.capsuleFile??null,pins:{tree:probe.tree,commit:probe.commit},now,sleep,migrationsDir,physical,...(limits?{limits}:{}),...(maxLogical!==undefined?{maxLogical}:{})});
  }
  throw stop('unknown_command');
 }
 
 // ---- the narrowly scoped filmography diagnostic (AIR-763): ONE reader call, ONE Person, decided against an independent projection ----
 // Purpose: after a grounding failure of readPersonFilmography whose cause the report could not show, decide what a re-observation of that single call would show. It reads
-// ONLY the scope of one Person (redirect chain, member records, credit rows, the credited Films and their redirects), builds a private local replica of exactly those rows,
-// runs the IDENTICAL grounding call (same reader, limit and cursor traversal) on the live binding and on the replica, and compares both with a projection computed straight from
-// the captured rows (independent of the reader). A scoped consistency contract (markers, scoped revisions, scoped counts) is read before the capture, after it and after the live call.
-// It is read-only on production (the same strict transport as --verify), makes no write, and decides nothing about history: a call that no longer reproduces is reported as
-// 'non_reproduction', never as a historical cause.
-export const DIAGNOSTIC_ID='v1-filmography-diagnostic-1';
-export const DIAGNOSTIC_VERDICTS=Object.freeze(['non_reproduction','live_transport_error','live_reader_error','replica_error','reader_error_both_sides','errors_differ','projection_disagreement','capture_or_replica_discrepancy','live_reader_mismatch','three_way_disagreement']);
+// ONLY the consumed scope of one Person: the redirect chain (the reader's own rule, no cycle, no truncation), the member records, every credit row of the target
+// (film_person_credit_record, the only table the reader's Film statements read) and the film_redirect rows of the credited Films. A private local replica holds exactly those rows.
+// The IDENTICAL grounding call (same reader, limit and cursor traversal as the failing witness) runs on the live binding and on the replica, and both are compared with a
+// projection computed straight from the captured rows. The consumed projection is READ TWICE (before and after the live call) and compared table by table, and a scoped
+// revision/marker/count fence is read before, after the first projection and after the live call: a covered change, even one without a revision bump, is a STOP, never a
+// misdiagnosed reader disagreement. It is read-only on production (the same strict transport as --verify), writes nothing and decides nothing about history: a call that no
+// longer reproduces is 'non_reproduction', never a historical cause.
+export const DIAGNOSTIC_ID='v1-filmography-diagnostic-2';
+export const DIAGNOSTIC_VERDICTS=Object.freeze(['non_reproduction','live_transport_error','live_reader_error','replica_error','reader_error_both_sides','errors_differ','expected_error_reproduced','expected_error_not_reproduced','inconclusive_traversal','projection_disagreement','capture_or_replica_discrepancy','live_reader_mismatch','three_way_disagreement']);
 const SCOPE_CHUNK=500;
-export const SCOPE_LIMITS=Object.freeze({creditRecords:20000,credits:20000,films:10000});
+export const SCOPE_LIMITS=Object.freeze({creditRecords:20000,films:10000});
 const chunksOf=count=>Math.ceil(count/SCOPE_CHUNK);
 const SCHEMA_READS=2,AUTHORITY_READS=3,GATE_READS=SCHEMA_READS+AUTHORITY_READS,MARKER_READS=Object.keys(MARKER_SQL).length;
-// The exact LOGICAL statement count of each phase, as a function of the scope shape. tests/canonical-person-v1-parity.mjs measures a real run against it (equal, not "about").
-export function diagnosticEnvelope({hops,records,creditRecords,credits,films,pageFilms}){
- const persons=hops+1;
- const fence=filmCount=>SCHEMA_READS+MARKER_READS+chunksOf(persons)+chunksOf(filmCount)+2;
+const MAX_HOPS=9; // resolvePersonId reads at most maxDepth(8)+1 redirect rows
+// The exact LOGICAL statement count of each phase as a function of the scope shape, and the bounds derived from it. These are ENFORCED before a request is sent (see
+// budgetedBinding and physicalGuard), not only reported. tests/canonical-person-v1-parity.mjs measures a real run equal to the formula.
+export function diagnosticEnvelope({hops,records,creditRecords,films,fencePersons,pageFilms}){
+ const projection=(hops+1)+pagesOf(records)+pagesOf(creditRecords)+chunksOf(films);
+ const fence=SCHEMA_READS+MARKER_READS+chunksOf(fencePersons)+chunksOf(films)+2;
  const phases={
-  fenceBefore:fence(0),
-  capture:(hops+1)+1+pagesOf(records)+pagesOf(creditRecords)+pagesOf(credits)+3*chunksOf(films)+SINGLETON_TABLES.length+1,
-  fenceAfterCapture:fence(films),
+  discovery:1,
+  fenceBefore:SCHEMA_READS+MARKER_READS+1,
+  projectionFirst:projection+2+SINGLETON_TABLES.length,
+  fenceAfterProjection:fence,
   live:pageFilms.reduce((sum,count)=>sum+GATE_READS+(hops+1)+1+ROLES.length+(count>0?2:0),0),
-  fenceAfterLive:fence(films),
+  projectionSecond:projection,
+  fenceAfterLive:fence,
  };
  const logical=Object.values(phases).reduce((a,b)=>a+b,0);
  const retries=READ_RETRY_DELAYS.length;
@@ -1016,18 +1025,71 @@ export function diagnosticEnvelope({hops,records,creditRecords,credits,films,pag
   physicalWorstCase:fixed*(1+retries)+phases.live*(1+retries)*(1+retries),
   pacingFloorMs:logical*PACING_MIN_INTERVAL_MS};
 }
-async function scopedPages(binding,table,pk,where,params,onPage){
+const upperPageFilms=(films,limit)=>Array.from({length:Math.floor(films/limit)+1},()=>limit);
+// The statement guard: a LOGICAL statement over the bound is refused BEFORE it is sent (never "after the fact"). Counting is at issue, like counted().
+export function budgetedBinding(binding,state){
+ const admit=()=>{if(state.count+1>state.bound)throw stop('diagnostic_budget_exceeded',{statements:state.count,bound:state.bound});state.count++;};
+ return {...binding,prepare:sql=>{const inner=binding.prepare(sql);const wrap=stmt=>({...stmt,all:(...a)=>{admit();return stmt.all(...a);},first:(...a)=>{admit();return stmt.first(...a);}});return {...wrap(inner),bind:(...p)=>wrap(inner.bind(...p))};}};
+}
+// The PHYSICAL guard sits under the pacing/retry layer, so every network attempt (including the describe GET, the schema/scope discovery and every transport retry) is counted
+// and one over the reserved bound is refused before it is sent. Retries are reported separately from logical statements.
+export function createPhysicalGuard({limit=Infinity}={}){
+ const state={requests:0,limit,baseline:null};
+ return {state,
+  reserve(extra){if(state.baseline===null)state.baseline=state.requests;state.limit=state.baseline+extra;},
+  wrap:fetchImpl=>async(url,init)=>{if(state.requests+1>state.limit)throw stop('diagnostic_physical_budget_exceeded',{requests:state.requests,limit:state.limit});state.requests++;return fetchImpl(url,init);}};
+}
+async function scopedPages(binding,table,pk,where,params,{maxPages,onPage}){
  const tuple='('+pk.join(',')+')',marks='('+pk.map(()=>'?').join(',')+')';
- let cursor=null,pages=0,rows=0;
+ let cursor=null,pages=0;const rows=[];
  for(;;){
+  if(pages>=maxPages)throw stop('snapshot_moved_during_diagnostic',{phase:'projection',table,reason:'more_pages_than_counted'});
   const page=await rowsOf(binding,'SELECT * FROM '+table+' WHERE '+where+(cursor?' AND '+tuple+'>'+marks:'')+' ORDER BY '+pk.join(',')+' LIMIT '+PAGE_SIZE,[...params,...(cursor??[])]);
-  pages++;rows+=page.length;
-  if(page.length)await onPage(page);
+  pages++;
+  for(const row of page)rows.push(row);
+  if(onPage&&page.length)await onPage(page);
   if(page.length<PAGE_SIZE)break;
   const last=page[page.length-1];
-  cursor=pk.map(column=>last[column]);
+  const next=pk.map(column=>last[column]);
+  if(next.some(value=>value==null)||(cursor&&stableJson(next)===stableJson(cursor)))throw stop('unknown_state');
+  cursor=next;
  }
- return {rows,pages};
+ return rows;
+}
+const digestOfRows=rows=>sha256(stableJson(rows));
+// The consumed projection of one Person, read in the reader's own terms. 'counts' (first pass only) bound the paging BEFORE any page is read.
+async function readProjection(binding,personId,{first,limits,onRows,state,beforePages}){
+ const chain=[],seen=new Set();
+ let current=personId,resolved=false;
+ for(let depth=0;depth<MAX_HOPS;depth++){
+  if(seen.has(current))throw stop('person_redirect_unresolvable',{reason:'cycle'});
+  seen.add(current);
+  const rows=await rowsOf(binding,'SELECT * FROM person_redirect WHERE from_id=?',[current]);
+  if(!rows.length){resolved=true;break;}
+  chain.push(rows[0]);current=rows[0].to_person_id;
+ }
+ if(!resolved)throw stop('person_redirect_unresolvable',{reason:'truncated'});
+ const target=current;
+ let counts=null;
+ if(first){
+  const count=async sql=>{const rows=await rowsOf(binding,sql,[target]);const n=rows[0]?.n;if(rows.length!==1||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');return n;};
+  counts={records:await count('SELECT COUNT(*) AS n FROM person_record WHERE person_id=?'),creditRecords:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?')};
+  if(counts.creditRecords>limits.creditRecords)throw stop('diagnostic_scope_too_large',{creditRecords:counts.creditRecords,limit:limits.creditRecords});
+  beforePages({hops:chain.length,counts});
+ }
+ const pagesFor=n=>pagesOf(n)+1; // one page of slack: a grown table is refused rather than read without bound
+ const members=await scopedPages(binding,'person_record',['record_id'],'person_id=?',[target],{maxPages:first?pagesFor(counts.records):Infinity,onPage:rows=>onRows?.('person_record',rows)});
+ const creditRecords=await scopedPages(binding,'film_person_credit_record',['film_id','record_id','role','source','source_ordinal'],'person_id=?',[target],{maxPages:first?pagesFor(counts.creditRecords):Infinity,onPage:rows=>onRows?.('film_person_credit_record',rows)});
+ const filmIds=[...new Set(creditRecords.map(row=>row.film_id))].sort();
+ if(filmIds.length>limits.films)throw stop('diagnostic_scope_too_large',{films:filmIds.length,limit:limits.films});
+ const filmRedirects=[];
+ for(let at=0;at<filmIds.length;at+=SCOPE_CHUNK){
+  const part=filmIds.slice(at,at+SCOPE_CHUNK);
+  for(const row of await rowsOf(binding,'SELECT * FROM film_redirect WHERE from_id IN ('+part.map(()=>'?').join(',')+') ORDER BY from_id',part))filmRedirects.push(row);
+ }
+ if(onRows){if(chain.length)onRows('person_redirect',chain);if(filmRedirects.length)onRows('film_redirect',filmRedirects);}
+ const persons=[...new Set([personId,...chain.map(row=>row.to_person_id),target,...members.map(row=>row.record_id)])].sort();
+ return {chain,target,members,creditRecords,filmIds,filmRedirects,persons,counts,digests:{chain:digestOfRows(chain),members:digestOfRows(members),creditRecords:digestOfRows(creditRecords),filmRedirects:digestOfRows(filmRedirects)}};
 }
 async function readScopedFence(binding,{persons,films,target,now}){
  const schema=await readPersonSchema({DB:binding});
@@ -1043,16 +1105,19 @@ async function readScopedFence(binding,{persons,films,target,now}){
  };
  await read('person',persons);
  await read('film',films);
- const count=async sql=>{const rows=await rowsOf(binding,sql,[target]);const n=rows[0]?.n;if(rows.length!==1||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');return n;};
- const counts={creditRecord:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?'),credit:await count('SELECT COUNT(*) AS n FROM film_person_credit WHERE person_id=?')};
+ let counts=null;
+ if(target!==null){
+  const count=async sql=>{const rows=await rowsOf(binding,sql,[target]);const n=rows[0]?.n;if(rows.length!==1||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');return n;};
+  counts={records:await count('SELECT COUNT(*) AS n FROM person_record WHERE person_id=?'),creditRecords:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?')};
+ }
  const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
- return {at:now(),schemaContract:schema.generation??null,markers,markersDigest:sha256(stableJson(markers)),counts,revisions,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film),personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length};
+ return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,revisions,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film),personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length};
 }
 const scopedSummary=fence=>({at:fence.at,markersDigest:fence.markersDigest,personRows:fence.personRows,personDigest:fence.personDigest,filmRows:fence.filmRows,filmDigest:fence.filmDigest,counts:fence.counts});
-// what the live and the replica answers each say about the Films, flattened over every page (null when the traversal errored)
+// what each side says about the Films, flattened over every page (null when the traversal did not complete without error)
 const filmsOf=run=>run.errored?null:run.answers.flatMap(item=>(item.ok?.films??[]).map(film=>({filmId:film.filmId,roles:film.roles})));
-// The independent projection: straight from the captured credit rows (film_person_credit_record of the target Person), never through the reader. Films ascending, every role of each,
-// in ROLES order; a credited Film that is retired (has a film_redirect row) makes the reader's documented fail-closed error the expectation.
+// The independent projection: straight from the captured credit rows (film_person_credit_record of the target Person), never through the reader. Films ascending, every role in
+// ROLES order; a credited Film that is retired (has a film_redirect row) makes the reader's documented fail-closed error the expectation.
 export function expectedFilmography({creditRecords,redirectedFilms}){
  const roles=new Map();
  for(const row of creditRecords){if(!roles.has(row.film_id))roles.set(row.film_id,new Set());roles.get(row.film_id).add(row.role);}
@@ -1063,95 +1128,94 @@ const diffFilms=(left,right)=>{
  const l=new Map(left.map(film=>[film.filmId,stableJson(film.roles)])),r=new Map(right.map(film=>[film.filmId,stableJson(film.roles)]));
  return {live:left.length,other:right.length,onlyFirst:[...l.keys()].filter(id=>!r.has(id)).length,onlySecond:[...r.keys()].filter(id=>!l.has(id)).length,rolesDiffer:[...l.keys()].filter(id=>r.has(id)&&l.get(id)!==r.get(id)).length,orderDiffers:stableJson(left.map(f=>f.filmId))!==stableJson(right.map(f=>f.filmId))&&!left.some(f=>!r.has(f.filmId))&&left.length===right.length};
 };
-// The verdict, from the two runs and the independent expectation. Exact equality; nothing here turns a difference into agreement.
+const transportCause=info=>info!==null&&(info.kind!==null||info.status!==null||['timeout','transient','statement_limit','rejected_statement'].includes(info.category));
+// The verdict, from the two runs and the independent expectation. Exact equality; nothing here turns a difference into agreement, an incomplete traversal into a comparison,
+// or a wrapped transport failure into a reader error. The side diagnostics are kept in the result.
 export function diagnoseVerdict({live,replica,expected}){
- const errOf=run=>{const answer=run.answers.find(item=>item.error!==undefined);return answer?{public:publicError(answer),...(errorInfo.get(answer)??{})}:null;};
+ const errOf=run=>{const answer=run.answers.find(item=>item.error!==undefined);return answer?{public:publicError(answer),info:errorInfo.get(answer)??null}:null;};
  const le=errOf(live),re=errOf(replica);
- if(le&&re)return {verdict:le.public===re.public?'reader_error_both_sides':'errors_differ',expectedError:expected.expectError};
- if(le)return {verdict:(le.code??null)===null?'live_transport_error':'live_reader_error',expectedError:expected.expectError};
- if(re)return {verdict:'replica_error',expectedError:expected.expectError};
+ const stateOf=run=>run.errored?'error':run.stalled?'cursor_stalled':run.finished?'complete':'incomplete';
+ const sides={live:{state:stateOf(live),pages:live.answers.length,error:le?{error:le.public,...(le.info??{})}:null},replica:{state:stateOf(replica),pages:replica.answers.length,error:re?{error:re.public,...(re.info??{})}:null}};
+ const done=verdict=>({verdict,expectedError:expected.expectError,sides});
+ if(le&&re){
+  if(expected.expectError&&le.info?.code===expected.expectError&&re.info?.code===expected.expectError)return done('expected_error_reproduced');
+  return done(le.public===re.public?'reader_error_both_sides':'errors_differ');
+ }
+ if(le)return done(((le.info?.code??null)===null||transportCause(le.info))?'live_transport_error':'live_reader_error');
+ if(re)return done('replica_error');
+ if(!live.observed||!replica.observed)return done('inconclusive_traversal');
  const lf=filmsOf(live),rf=filmsOf(replica);
  const sameLR=stableJson(live.answers)===stableJson(replica.answers);
+ if(expected.expectError&&sameLR)return done('expected_error_not_reproduced');
  const liveIsExpected=stableJson(lf)===stableJson(expected.films),replicaIsExpected=stableJson(rf)===stableJson(expected.films);
- if(sameLR)return {verdict:liveIsExpected?'non_reproduction':'projection_disagreement',expectedError:expected.expectError};
- if(!replicaIsExpected)return {verdict:liveIsExpected?'capture_or_replica_discrepancy':'three_way_disagreement',expectedError:expected.expectError};
- return {verdict:'live_reader_mismatch',expectedError:expected.expectError};
+ if(sameLR)return done(liveIsExpected?'non_reproduction':'projection_disagreement');
+ if(!replicaIsExpected)return done(liveIsExpected?'capture_or_replica_discrepancy':'three_way_disagreement');
+ return done('live_reader_mismatch');
 }
-export async function diagnoseFilmography(prod,{personId,workDir,capsuleFile=null,witnessClass='former_id',pins={},now=()=>new Date().toISOString(),sleep=realSleep,migrationsDir}={}){
+export async function diagnoseFilmography(prod,{personId,workDir,capsuleFile=null,witnessClass='former_id',pins={},now=()=>new Date().toISOString(),sleep=realSleep,migrationsDir,physical=null,limits=SCOPE_LIMITS,maxLogical=Infinity}={}){
  if(typeof personId!=='string'||!/^person:[a-z_]+\/[^\s]{1,250}$/.test(personId))throw stop('scope_invalid');
  const live=counted(prod);
+ const budget={count:0,bound:0};
+ const binding=budgetedBinding(live.binding,budget);
  const startedAt=now();
  fs.mkdirSync(workDir,{recursive:true,mode:0o700});
  if(fs.readdirSync(workDir).length)throw stop('work_dir_not_empty');
- const trail={phase:'schema',startedAt,statementsByPhase:{}};
+ const trail={phase:'schema',startedAt,statementsByPhase:{},fences:{}};
  let last=0;
- const mark=name=>{trail.statementsByPhase[name]=live.counts.statements-last;last=live.counts.statements;trail.phase=name;};
+ const mark=name=>{trail.statementsByPhase[name]=budget.count-last;last=budget.count;trail.phase=name;};
+ // before anything is read: the bound of the discovery (schema, the redirect chain, the first fence, the counts); tightened as soon as the counted scope is known
+ const retries=READ_RETRY_DELAYS.length;
+ const discoveryBound=1+SCHEMA_READS+MARKER_READS+1+MAX_HOPS+2;
+ const setBound=(logical,physicalWorst)=>{budget.bound=Math.min(maxLogical,logical);if(physical)physical.reserve(physicalWorst);};
+ setBound(discoveryBound,discoveryBound*(1+retries));
  try{
   const replica=await createReplica(workDir,{migrationsDir});
-  const schemaComparison=compareSchema(await rowsOf(live.binding,schemaObjectsSql),await rowsOf(replica.db,schemaObjectsSql));
+  const schemaComparison=compareSchema(await rowsOf(binding,schemaObjectsSql),await rowsOf(replica.db,schemaObjectsSql));
   if(schemaComparison.differing.length)throw stop('schema_definition_mismatch',{differing:schemaComparison.differing.slice(0,50),objects:schemaComparison.objects});
-  // the redirect chain exactly as the reader resolves it (person_redirect, at most eight hops), then the scope
-  const chain=[],seen=new Set();
-  let current=personId;
-  for(let depth=0;depth<=8;depth++){
-   if(seen.has(current))break;
-   seen.add(current);
-   const rows=await rowsOf(live.binding,'SELECT * FROM person_redirect WHERE from_id=?',[current]);
-   if(!rows.length)break;
-   chain.push(rows[0]);current=rows[0].to_person_id;
-  }
-  const target=current,persons=[...seen];
-  mark('scope');
-  const fence0=await readScopedFence(live.binding,{persons,films:[],target,now});
-  mark('fenceBefore');trail.fences={before:scopedSummary(fence0)};
+  mark('discovery');
+  const fenceBefore=await readScopedFence(binding,{persons:[personId],films:[],target:null,now});
+  mark('fenceBefore');trail.fences.before=scopedSummary(fenceBefore);
   const sink=replicaSink(replica);
   sink.prepare();
-  if(chain.length)sink.rows('person_redirect',chain);
-  const captured={};
-  const personRows=await rowsOf(live.binding,'SELECT * FROM person WHERE id IN ('+persons.map(()=>'?').join(',')+')',persons);
-  if(personRows.length)sink.rows('person',personRows);
-  const members=await scopedPages(live.binding,'person_record',['record_id'],'person_id=?',[target],rows=>sink.rows('person_record',rows));
-  const creditRecordRows=[];
-  const creditRecords=await scopedPages(live.binding,'film_person_credit_record',['film_id','record_id','role','source','source_ordinal'],'person_id=?',[target],rows=>{creditRecordRows.push(...rows);sink.rows('film_person_credit_record',rows);});
-  const creditRows=[];
-  const credits=await scopedPages(live.binding,'film_person_credit',['film_id','person_id','role'],'person_id=?',[target],rows=>{creditRows.push(...rows);sink.rows('film_person_credit',rows);});
-  if(creditRecords.rows>SCOPE_LIMITS.creditRecords||credits.rows>SCOPE_LIMITS.credits)throw stop('diagnostic_scope_too_large',{creditRecords:creditRecords.rows,credits:credits.rows});
-  const filmIds=[...new Set([...creditRecordRows,...creditRows].map(row=>row.film_id))].sort();
-  if(filmIds.length>SCOPE_LIMITS.films)throw stop('diagnostic_scope_too_large',{films:filmIds.length});
-  const redirectedFilms=new Set();
-  for(let at=0;at<filmIds.length;at+=SCOPE_CHUNK){
-   const part=filmIds.slice(at,at+SCOPE_CHUNK),marks=part.map(()=>'?').join(',');
-   const films=await rowsOf(live.binding,'SELECT * FROM film WHERE id IN ('+marks+')',part);if(films.length)sink.rows('film',films);
-   const redirects=await rowsOf(live.binding,'SELECT * FROM film_redirect WHERE from_id IN ('+marks+')',part);if(redirects.length)sink.rows('film_redirect',redirects);
-   for(const row of redirects)redirectedFilms.add(row.from_id);
-   const external=await rowsOf(live.binding,"SELECT * FROM film_external_id WHERE film_id IN ("+marks+") AND scheme IN ('tmdb','tmdb_tv')",part);if(external.length)sink.rows('film_external_id',external);
-  }
+  let shape=null;
+  const tighten=({hops,counts})=>{
+   // the counted scope bounds everything that follows: films cannot exceed the credit rows, pages follow the existing limit and the runner's bounded retries
+   const upper=diagnosticEnvelope({hops,records:counts.records,creditRecords:counts.creditRecords,films:Math.min(limits.films,counts.creditRecords),fencePersons:hops+1+counts.records,pageFilms:upperPageFilms(Math.min(limits.films,counts.creditRecords),FILMOGRAPHY_MAX_LIMIT)});
+   setBound(upper.logicalWorstCase,upper.physicalWorstCase);
+  };
+  const first=await readProjection(binding,personId,{first:true,limits,state:budget,onRows:(table,rows)=>sink.rows(table,rows),beforePages:tighten});
   const singletons={};
-  for(const name of SINGLETON_TABLES){const rows=await rowsOf(live.binding,'SELECT * FROM '+name);singletons[name]=rows.length;if(rows.length)sink.rows(name,rows);}
-  mark('capture');
-  const fence1=await readScopedFence(live.binding,{persons,films:filmIds,target,now});
-  mark('fenceAfterCapture');trail.fences.afterCapture=scopedSummary(fence1);
+  for(const name of SINGLETON_TABLES){const rows=await rowsOf(binding,'SELECT * FROM '+name);singletons[name]=rows.length;if(rows.length)sink.rows(name,rows);}
+  mark('projectionFirst');
+  const fenceA=await readScopedFence(binding,{persons:first.persons,films:first.filmIds,target:first.target,now});
+  mark('fenceAfterProjection');trail.fences.afterProjection=scopedSummary(fenceA);
   const same=(a,b,keys)=>keys.every(key=>stableJson(a[key])===stableJson(b[key]));
-  if(!same(fence0,fence1,['markers','counts'])||stableJson(fence0.revisions.person)!==stableJson(fence1.revisions.person))throw stop('snapshot_moved_during_diagnostic',{phase:'capture'});
-  sink.revisions({at:fence1.at,revisions:fence1.revisions});
+  if(!same(fenceBefore,fenceA,['markers'])||fenceBefore.revisions.person[personId]!==fenceA.revisions.person[personId])throw stop('snapshot_moved_during_diagnostic',{phase:'projection'});
+  sink.revisions({at:fenceA.at,revisions:fenceA.revisions});
   sink.finish();
-  const shape={hops:chain.length,records:members.rows,creditRecords:creditRecords.rows,credits:credits.rows,films:filmIds.length};
-  // THE identical grounding call on both sides (same reader, limit and cursor traversal as the failing witness)
+  shape={hops:first.chain.length,records:first.members.length,creditRecords:first.creditRecords.length,films:first.filmIds.length,fencePersons:first.persons.length};
+  // the exact scope is known: from here on the bound is the exact envelope's worst case
+  const exactPages=Math.floor(shape.films/FILMOGRAPHY_MAX_LIMIT)+1;
+  const exact=diagnosticEnvelope({...shape,pageFilms:Array.from({length:exactPages},()=>FILMOGRAPHY_MAX_LIMIT)});
+  setBound(exact.logicalWorstCase,exact.physicalWorstCase);
+  // THE identical grounding call on both sides (same reader, limit and cursor traversal as the failing witness), with the same phase tracking as the full grounding
   const call=groundingCalls({class:witnessClass,id:personId},{}).find(item=>item.name==='readPersonFilmography');
   const tracker=createStatementTracker();
-  const liveTracked=tracker.wrap(live.binding);
-  tracker.setPhase({witness:0,class:witnessClass,call:call.name});
-  const liveRun=await runCall({...call,run:(env,cursor)=>{tracker.setPhase({witness:0,class:witnessClass,call:call.name,page:cursor?1:0,attempt:0});return call.run(env,cursor);}},{DB:liveTracked},{sleep,retry:true});
+  const liveTracked=tracker.wrap(binding);
+  const liveRun=await runCall(phasedCall(tracker,call,0,witnessClass),{DB:liveTracked},{sleep,retry:true});
   mark('live');
   const replicaRun=await runCall(call,{DB:replica.db},{sleep,retry:false});
-  const fence2=await readScopedFence(live.binding,{persons,films:filmIds,target,now});
-  mark('fenceAfterLive');trail.fences.afterLive=scopedSummary(fence2);
-  if(!same(fence1,fence2,['markers','counts','revisions']))throw stop('snapshot_moved_during_diagnostic',{phase:'live'});
-  const expected=expectedFilmography({creditRecords:creditRecordRows,redirectedFilms});
+  const second=await readProjection(binding,personId,{first:false,limits,state:budget});
+  mark('projectionSecond');
+  const fenceB=await readScopedFence(binding,{persons:first.persons,films:first.filmIds,target:first.target,now});
+  mark('fenceAfterLive');trail.fences.afterLive=scopedSummary(fenceB);
+  const movedTables=Object.keys(first.digests).filter(name=>first.digests[name]!==second.digests[name]);
+  if(movedTables.length||second.target!==first.target)throw stop('snapshot_moved_during_diagnostic',{phase:'live',tables:movedTables,target:second.target===first.target});
+  if(!same(fenceA,fenceB,['markers','counts','revisions']))throw stop('snapshot_moved_during_diagnostic',{phase:'live',fence:true});
+  const expected=expectedFilmography({creditRecords:first.creditRecords,redirectedFilms:new Set(first.filmRedirects.map(row=>row.from_id))});
   const decided=diagnoseVerdict({live:liveRun,replica:replicaRun,expected});
   const pageFilms=liveRun.answers.map(item=>item.ok?.films?.length??0);
   const envelope=diagnosticEnvelope({...shape,pageFilms});
-  if(live.counts.statements>envelope.logicalWorstCase)throw stop('diagnostic_budget_exceeded',{statements:live.counts.statements,bound:envelope.logicalWorstCase});
   const lf=filmsOf(liveRun),rf=filmsOf(replicaRun);
   const comparison={
    liveVsReplica:lf&&rf?diffFilms(lf,rf):null,
@@ -1167,16 +1231,19 @@ export async function diagnoseFilmography(prod,{personId,workDir,capsuleFile=nul
   const evidence={
    diagnostic:DIAGNOSTIC_ID,pins,personId,call:{name:call.name,class:witnessClass,limit:FILMOGRAPHY_MAX_LIMIT,paged:true},
    shape,singletons,schema:{objects:schemaComparison.objects,matching:schemaComparison.matching},
-   verdict:decided.verdict,expectedError:decided.expectedError,
+   verdict:decided.verdict,expectedError:decided.expectedError,diagnostics:decided.sides,
    sides:{live:sideOf(liveRun,lf),replica:sideOf(replicaRun,rf),expected:{films:expected.films.length}},comparison,
-   fences:{before:scopedSummary(fence0),afterCapture:scopedSummary(fence1),afterLive:scopedSummary(fence2),contract:'equal markers, scoped counts and Person revisions before and after the capture; equal markers, scoped counts, Person and credited-Film revisions after the capture and after the live call'},
-   accounting:{logicalStatements:live.counts.statements,byPhase:trail.statementsByPhase,rowsReturned:live.counts.rows,writes:0,envelope,liveStatements:tracker.summary(),physicalRequests:'not observable at the binding: transport retries happen below it'},
+   consumedProjection:{first:first.digests,second:second.digests,contract:'the redirect chain, the member records, every credit row of the target and the film_redirect rows of the credited Films, read before and after the live call and compared table by table'},
+   fences:{before:scopedSummary(fenceBefore),afterProjection:scopedSummary(fenceA),afterLive:scopedSummary(fenceB),contract:'equal markers and requested-Person revision before and after the first projection; equal markers, scoped counts and Person (requested, chain, member records) and credited-Film revisions after the first projection and after the live call'},
+   accounting:{logicalStatements:budget.count,byPhase:trail.statementsByPhase,rowsReturned:live.counts.rows,writes:0,envelope,bound:budget.bound,
+    physicalRequests:physical?{requests:physical.state.requests,limit:physical.state.limit,transportRetriesObserved:Math.max(0,physical.state.requests-1-budget.count),note:'includes the describe GET; retries are the requests above the logical statements'}:'not_observed',
+    liveStatements:tracker.summary()},
    capsule:{written:capsuleWritten},
-   limits:['the verdict describes the CURRENT state only; a call that no longer reproduces says nothing about the historical failure','the independent projection reads the same captured rows, so it cannot detect a wrong capture of a row it never read','a bump-less in-place UPDATE of a covered row is not detectable by the scoped fence'],
+   limits:['the verdict describes the CURRENT state only; a call that no longer reproduces says nothing about the historical failure','the independent projection reads the same captured rows, so it cannot detect a wrong capture of a row it never read','the projection and fence equalities are compared at three points, not held continuously (an ABA change between reads is not detectable)'],
   };
   return {operation:'diagnose_filmography',writes:false,writeState:'none',operatorSha256:operatorSha256(),...evidence,evidenceSha256:evidenceSha256(evidence),replica:{deleted:true}};
  }catch(error){
-  if(error&&typeof error==='object'&&error.name==='OperatorStop'&&!error.stopEvidence)error.stopEvidence={phase:trail.phase,statementsByPhase:trail.statementsByPhase,fences:trail.fences??{},logicalStatements:live.counts.statements,replicaRemoved:true};
+  if(error&&typeof error==='object'&&error.name==='OperatorStop'&&!error.stopEvidence)error.stopEvidence={phase:trail.phase,statementsByPhase:trail.statementsByPhase,fences:trail.fences,logicalStatements:budget.count,bound:budget.bound,replicaRemoved:true};
   throw error;
  }finally{
   fs.rmSync(workDir,{recursive:true,force:true});
@@ -1255,19 +1322,20 @@ export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.
   const parsed=parseArgs(argv);
   parsedFile=parsed.params?.reportFile??null;
   if(parsed.report)return {exit:0,result:parsed.report};
-  let binding;
+  let binding,physical=deps?.physical??null;
   if(deps)({binding}=deps);
   else{
    const target=productionTarget(env);
    if(target.accountId!==PRODUCTION_ACCOUNT_ID)throw stop('account_mismatch');
    // chain (outer to inner): read-only guard -> zero-written-rows accounting for SELECT -> pacing + bounded read retry -> network
-   const guarded=readOnlyFetch(accountedFetch(pacedFetch(fetchImpl)));
+   if(parsed.command==='diagnose')physical=createPhysicalGuard();
+   const guarded=readOnlyFetch(accountedFetch(pacedFetch(physical?physical.wrap(fetchImpl):fetchImpl)));
    const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:guarded,retries:0});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
   }
-  const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir});
+  const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir,physical,limits:deps?.limits,maxLogical:deps?.maxLogical});
   if(parsed.params?.reportFile){
    fs.mkdirSync(path.dirname(parsed.params.reportFile),{recursive:true});
    fs.writeFileSync(parsed.params.reportFile,JSON.stringify(result),{flag:'wx',mode:0o600});
