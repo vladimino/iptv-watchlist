@@ -32,10 +32,12 @@ const FENCE_SQL='UPDATE prediction_domain_cas SET ok=changes() WHERE id=1';
 // that epoch and that gate token and has not expired. A handler whose gate was reassigned, or whose lease epoch changed, therefore commits nothing: the batch is rolled back by the
 // same CHECK that fences the generation. A check before the write cannot give that guarantee (the handler can stall inside one storage call and commit later).
 export const COMMIT_GUARD=Symbol.for('iptv.prediction.commitGuard');
+// AIR-882 (P2): the lease, epoch and gate compare-and-set, exported so the dormant relational repository is fenced by the SAME statement and not by a copy of it.
+export const leaseGuardStatement=guard=>['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]];
 function guardStatements(env){
  const guard=env?.[COMMIT_GUARD];
  if(!guard)return [];
- return [['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_lease WHERE name=\'runner\' AND expires_at>? AND json_extract(document_json,\'$.runId\')=? AND json_extract(document_json,\'$.epoch\')=? AND json_extract(document_json,\'$.submitGate.token\')=?) WHERE id=1',[Date.now(),String(guard.runId),Number(guard.epoch),String(guard.token)]]];
+ return [leaseGuardStatement(guard)];
 }
 // AIR-864 (P18 S2 producer): the head of one main-stream journal group. The commit id is the stream generation itself
 // (`p18:main:<generation>`), so a replayed batch aborts at the head before its source write can run twice and a
