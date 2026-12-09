@@ -50,6 +50,22 @@ export function expectedFilmography(credits, membership, personId) {
   return [...byFilm.entries()].sort(([a], [b]) => text(a, b)).map(([filmId, roles]) => ({filmId, roles: ['director', 'actor'].filter(role => roles.has(role))}));
 }
 
+// The same answer for EVERY Person from one pass over the credits (the per-Person call above scans all credits, so calling it per holder is quadratic in the catalog).
+// Verdict semantics are those of expectedFilmography exactly: distinct Films of the member records, director before actor, Films in id order.
+export function filmographyIndex(credits, membership) {
+  const byPerson = new Map();
+  for (const credit of records(credits)) {
+    const personId = personOf(membership, credit.personId);
+    if (!byPerson.has(personId)) byPerson.set(personId, new Map());
+    const films = byPerson.get(personId);
+    if (!films.has(credit.filmId)) films.set(credit.filmId, new Set());
+    films.get(credit.filmId).add(credit.role);
+  }
+  const out = new Map();
+  for (const [personId, films] of byPerson) out.set(personId, [...films.entries()].sort(([a], [b]) => text(a, b)).map(([filmId, roles]) => ({filmId, roles: ['director', 'actor'].filter(role => roles.has(role))})));
+  return out;
+}
+
 // The exact read-only snapshot queries a V1 runner collects at one snapshot. The pure module above consumes the mapped shapes; the mapping is the runner's one job:
 // credits rows become {filmId, personId: record_id, role}; films become {id, verified} with `filmVerified` of src/domain/canonical-person.js; claims become the
 // {'scheme:value': person_id} map of `claimMapOf`. The two populations are collected INDEPENDENTLY: `input.persons` from the shadow tables (evidence side), and
@@ -150,6 +166,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
   const legacyHumanOf = new Map();
   for (const human of legacy.humans) for (const recordId of human.memberIds) legacyHumanOf.set(recordId, human.id);
   const evidenceHumanOf = evidence.humanOf || {};
+  let withoutOwner = null; // the one resolver without owner `same` decisions, computed at most once and only if a split case needs it
   for (const [personId, recordIds] of [...shadowGroups.entries()].sort(([a], [b]) => text(a, b))) {
     const legacyIds = sorted(recordIds.map(recordId => legacyHumanOf.get(recordId)).filter(Boolean));
     const evidenceIds = sorted(recordIds.map(recordId => evidenceHumanOf[recordId]).filter(Boolean));
@@ -167,7 +184,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
       else {
         // An evidence join that stands only on owner `same` decisions the shadow has not executed yet is incompleteness (the S3 `pending_owner_same`), not a loss.
         // The test is the one resolver without those decisions: only if it separates the parts was the owner decision the sole bridge between these shadow Persons.
-        const withoutOwner = canonicalPersons({persons: input.persons, externalIds: input.externalIds, credits: shadowCredits, films: input.films, decisions: records(input.decisions).filter(decision => decision?.verdict !== 'same')});
+        withoutOwner ??= canonicalPersons({persons: input.persons, externalIds: input.externalIds, credits: shadowCredits, films: input.films, decisions: records(input.decisions).filter(decision => decision?.verdict !== 'same')});
         const parts = new Set(human.memberIds.map(recordId => withoutOwner.humanOf?.[recordId]));
         if (parts.size > 1) add('legacy_group_split_pending_owner', 'incomplete', {legacyHumanId: human.id, recordIds: human.memberIds, personIds: mapped, evidenceHumanId: evidenceIds[0]});
         else add('legacy_group_split_in_shadow', 'regression', {legacyHumanId: human.id, recordIds: human.memberIds, personIds: mapped, evidenceHumanId: evidenceIds[0] ?? null});
@@ -228,6 +245,16 @@ export async function compareParity({input = {}, membership = null, storedClaims
     }
   }
 
+  // Shared indexes, built once (verdicts unchanged): the expected filmography of every Person, the alias facts of every record, the former ids of every target.
+  const expectedFilmographyOf = filmographyIndex(shadowCredits, membership);
+  const aliasPersonById = new Map(aliasPersons.map(person => [person.id, person]));
+  const formerIdsOf = new Map();
+  if (redirects !== null) for (const row of records(redirects)) {
+    const toId = row.toId ?? row.to_person_id;
+    if (!formerIdsOf.has(toId)) formerIdsOf.set(toId, []);
+    formerIdsOf.get(toId).push(row.fromId ?? row.from_id);
+  }
+
   // ---- the reader snapshots: membership, former ids, aliases, complete filmography and key resolutions against the shadow facts ----
   // Coverage is judged against the cohort (every holder in the membership), never against what happened to be supplied:
   // a missing holder, an unidentified snapshot, a cut page (`partial.*`, the S7 list caps) or an untraversed filmography is
@@ -251,14 +278,14 @@ export async function compareParity({input = {}, membership = null, storedClaims
     if (redirects !== null && Array.isArray(snapshot.formerIds)) {
       if (partial.formerIds) add('reader_former_ids_partial', 'incomplete', {personId});
       else {
-        const expectedFormer = sorted(records(redirects).filter(row => (row.toId ?? row.to_person_id) === personId).map(row => row.fromId ?? row.from_id));
+        const expectedFormer = sorted(formerIdsOf.get(personId) ?? []);
         if (JSON.stringify(sorted(snapshot.formerIds)) !== JSON.stringify(expectedFormer)) add('reader_former_ids_mismatch', 'regression', {personId, expectedFormerIds: expectedFormer, readerFormerIds: sorted(snapshot.formerIds)});
       }
     }
     if (Array.isArray(snapshot.aliases) && !partial.aliases) {
       const served = new Set(snapshot.aliases.map(alias => personFold(typeof alias === 'string' ? alias : alias?.value)));
       for (const recordId of expectedRecords) {
-        const person = aliasPersons.find(item => item.id === recordId);
+        const person = aliasPersonById.get(recordId);
         for (const alias of nameValuesOf(person)) {
           if (!served.has(personFold(alias.value))) add('alias_missing_in_reader', 'loss', {personId, recordId, value: alias.value});
         }
@@ -273,10 +300,11 @@ export async function compareParity({input = {}, membership = null, storedClaims
     } else if (snapshot.filmographyComplete !== true) {
       add('reader_filmography_incomplete', 'incomplete', {personId});
     } else {
-        const expected = expectedFilmography(shadowCredits, membership, personId);
+        const expected = expectedFilmographyOf.get(personId) ?? [];
         const expectedByFilm = new Map(expected.map(item => [item.filmId, item.roles]));
-        const servedByFilm = new Map();
-        for (const item of snapshot.filmography) if (item && typeof item.filmId === 'string') servedByFilm.set(item.filmId, rolesOfFilm(snapshot.filmography.filter(row => row.filmId === item.filmId), item.filmId));
+        const rowsByFilm = new Map();
+        for (const item of snapshot.filmography) if (item && typeof item.filmId === 'string') { if (!rowsByFilm.has(item.filmId)) rowsByFilm.set(item.filmId, []); rowsByFilm.get(item.filmId).push(item); }
+        const servedByFilm = new Map([...rowsByFilm.entries()].map(([filmId, rows]) => [filmId, rolesOfFilm(rows, filmId)]));
         for (const item of expected) if (!servedByFilm.has(item.filmId)) add('filmography_missing_film', 'regression', {personId, filmId: item.filmId, expectedRoles: item.roles});
         for (const item of snapshot.filmography) {
           if (!item || typeof item.filmId !== 'string') continue;

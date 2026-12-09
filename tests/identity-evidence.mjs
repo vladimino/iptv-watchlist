@@ -537,9 +537,10 @@ const insert=(over={})=>{const row={...BASE,...over};return 'INSERT INTO film_id
  const scopes=fs.readFileSync('scripts/bundle-scope.mjs','utf8');
  assert.ok(build.includes('scopedIdentityEvidence()')&&scopes.includes("'src/identity-evidence.js','IdentityEvidence'")&&scopes.includes("'src/identity-evidence-writer.js','IdentityEvidenceWriter'"),'the Worker bundle scopes the ledger helper and the writer control (E2a Discovery write, E2b claim unit, A1 d1 admission path)');
  assert.ok(!build.includes('identity-evidence-import'),'the Worker bundle does not include the import path');
- // AIR-831 (S3c), AIR-827 cutover: the typed refusal writer is now scoped into the Worker bundle as part of the
- // Diary adapter's S2 chain (its only bundled consumer is that adapter); the import path still is not.
- assert.ok(build.includes("scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal'")&&!scopes.includes('identity-evidence-refusal'),'the Worker bundle scopes the typed refusal writer for the Diary adapter');
+// AIR-831 (S3c), AIR-827/AIR-826 cutovers: the typed refusal writer is now scoped into the Worker bundle as
+ // part of both adapters' S2 chains (its only bundled consumers are those adapters, reached only through the
+ // Diary and Watchlist branches of the shared check); the import path still is not.
+ assert.ok(build.includes("scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal'")&&!scopes.includes('identity-evidence-refusal'),'the Worker bundle scopes the typed refusal writer for the Diary and Watchlist adapters');
  // AIR-602: card A1 uses the helper for the d1 admission path. It stays dormant: that path runs only at the marker mode `d1` (a separate owner activation), and the Worker itself never names it.
  assert.ok(!/IdentityEvidence/.test(fs.readFileSync('src/worker.js','utf8')),'no Worker route, cron or Workflow names it');
 }

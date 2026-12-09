@@ -9,7 +9,8 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {statusContext} from './d1-status-context.mjs';
 
-assert.match(fs.readFileSync('build.mjs','utf8'),/scoped\('src\/prediction-d1\.js','PredictionD1'\)/);
+assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/prediction-d1\.js','PredictionD1'/);
+assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/prediction-migration-control\.js','PredictionMigrationControl'/);
 assert.doesNotMatch(fs.readFileSync('src/prediction-d1.js','utf8'),/INSERT INTO film\b/);
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/prediction-repository/);
 
@@ -20,6 +21,16 @@ const migrated=last=>{
  const file=path.join(root,'prediction-'+(databases++)+'.sqlite');
  const db=d1Standin(file);
  for(const name of namesUntil(last))db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8').replace(/;\s*$/,''));
+ // AIR-864: the v7 prefix predates the S1 journal objects (migration 0068's predecessor guard needs the full v67 chain),
+ // but the writers' batches now guard on the control row and journal through the commit/journal tables. Install exactly
+ // that slice of the real 0068 DDL (control row inactive, append-only journal) so the writer paths run on the real
+ // statements; the contract version stays 7 for the version assertions below.
+ if(last==='0007_prediction_authority'){
+  const src=fs.readFileSync('migrations/0068_prediction_migration_control.sql','utf8');
+  const start=src.indexOf('CREATE TABLE prediction_migration_control'),end=src.indexOf('-- 3a. The DOMAIN marker');
+  assert(start>=0&&end>start,'the S1 slice markers in migration 0068');
+  db.sql(src.slice(start,end));
+ }
  // ADR 0162: a metadata-cache marker that is not d1 is refused, so the fixture serves the (empty) cache from D1.
  if(namesUntil(last).includes('0006_metadata_cache'))db.sql("UPDATE metadata_cache_authority SET mode='d1'");
  return db;

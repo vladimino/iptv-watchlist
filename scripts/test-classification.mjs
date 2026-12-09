@@ -266,7 +266,13 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-transport.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-rated-wiring.mjs": {
   "suite": "core"
  },
  "letterboxd-real-markup-h1.mjs": {
@@ -451,6 +457,9 @@ export const FILES={
  "canonical-producer-events.mjs": {
   "suite": "core"
  },
+ "canonical-producer-outcome-d1-events.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-movie-ref.mjs": {
   "suite": "core"
  },
@@ -524,6 +533,9 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
+ "person-portrait.mjs": {
+  "suite": "core"
+ },
  "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },
@@ -534,6 +546,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-o2-production.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-parity.mjs": {
   "suite": "core"
  },
  "migration-0059-event-record.mjs": {
@@ -604,10 +619,16 @@ export const FILES={
  "d1-migration-window-v70.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v71.mjs": {
+  "suite": "core"
+ },
  "event-record-reader.mjs": {
   "suite": "core"
  },
  "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
+ "started-events-d1.mjs": {
   "suite": "core"
  },
  "on-hold-migration-queue.mjs": {
@@ -657,6 +678,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-universal.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-universal-production.mjs": {
   "suite": "core"
  },
  "personal-facts-support.mjs": {
@@ -1032,6 +1056,22 @@ export const FILES={
   "suite": "core",
   "note": "AIR-523 batched replay of a new generation's assigned rows. Round-trip and statement counts are asserted, wall time is not."
  },
+ "discovery-recovery-classification-parity.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review scope guard. The recovery verdict of workflowStepRecoverable equals a verbatim copy of the main@7504cc3 logic for raw and wrapped errors; the new diagnostic classes do not change it."
+ },
+ "discovery-metered-preflight-failure.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.2. Metered paged-path chunk failing in preflight after a replay that wrote slots: exact per-phase and per-operation prepares, requests and batches, fixed-vocabulary log, no raw text. Counts only."
+ },
+ "discovery-active-replay-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.3. Replay, binder and selection cost on the deployed shape (full chain, AVAILABILITY_SOURCE_REFS=on, binding module), high fanout and already committed slots. Executed requests, batch calls and batched statements are kept apart; invariants and progress only, no throughput or wall clock."
+ },
+ "discovery-replay-statement-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 diagnostic. Metered D1 statements (reads plus batched statements) of one replay page on a new generation; counts only, no wall-clock threshold."
+ },
  "discovery-replay-timeline.mjs": {
   "suite": "core",
   "note": "AIR-535 offline replay benchmark. Round trips per restored row and chunk counts under a MODELLED clock are asserted; no wall-clock or latency threshold."
@@ -1114,6 +1154,12 @@ export const FILES={
   "suite": "core"
  },
  "discovery-busy-live-lease.mjs": {
+  "suite": "core"
+ },
+ "discovery-prior-generation-e2e.mjs": {
+  "suite": "core"
+ },
+ "discovery-prior-generation-proof.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
@@ -1486,6 +1532,14 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
+ "film-search-w2-adapter.mjs": {
+  "suite": "core",
+  "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."
+ },
+ "film-search-w2-smoke.mjs": {
+  "suite": "core",
+  "note": "Representative W2 setup/batch/readback smoke of the wiring over the sqlite D1 stand-in behind a fake provider transport. Offline only; fixture tables are a labelled subset, not the production schema."
+ },
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
@@ -1603,6 +1657,9 @@ export const FILES={
   "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-repository.mjs": {
   "suite": "core"
  },
  "film-retention.mjs": {
@@ -2190,6 +2247,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-p18-s2-journal-writers.mjs": {
+  "suite": "core",
+  "note": "AIR-864 (ADR 0245 P18 S2): the inert journal producer in every real legacy writer (main/aux/recovery) on the real 0068 schema — inactive inertness, atomic guard/head/events, replay classification, rollback and fence refusal, exact coverage, source audit. No wall-clock or ceiling."
+ },
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
@@ -2421,6 +2482,9 @@ export const FILES={
  "letterboxd-sync-admission.mjs": {
   "suite": "core"
  },
+ "letterboxd-watchlist-unified-wiring.mjs": {
+  "suite": "core"
+ },
  "letterboxd-sync-fence.mjs": {
   "suite": "core"
  },
@@ -2595,7 +2659,7 @@ export const FILES={
  },
  "user-read-memory.mjs": {
   "suite": "split",
-  "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized heap of the four user reads one after the other is scenario user-reads-memory-production-size."
+  "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized live heap (forced GC at every read, at most 88 MB) of the four user reads one after the other is scenario user-reads-memory-production-size."
  },
  "view-index-seed-membership.mjs": {
   "suite": "core"

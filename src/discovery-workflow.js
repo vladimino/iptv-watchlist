@@ -446,14 +446,35 @@ async function cleanDiscoveryReportFaults(env,first,done){
  }catch{}
  return null;
 }
-// Counts the statements prepared through env.DB. Statements and batches are passed through untouched, because a
-// native D1 batch only accepts native prepared statements.
+// AIR-881. Three different quantities, never one number: `statements` counts `prepare` calls (a statement prepared, executed or not, alone or inside a batch); `requests` counts standalone executions
+// (`first`, `all`, `run`, `raw` and `exec`); `batches` counts `batch` calls. Cloudflare counts a `batch()` as ONE query against the per-invocation D1 query limit, so queries = requests + batches, and the
+// number of statements inside a batch is not a request count. Statements and batches are passed through as the native objects, because a native D1 batch only accepts native prepared statements: the
+// execution methods are redefined ON the native statement (and on what `bind` returns), never wrapped in a proxy. A statement that cannot be instrumented is counted in `uncounted`, and `requests` is then
+// reported as unknown.
+function countExecutions(statement,meter){
+ if(!statement||typeof statement!=='object')return statement;
+ // A `bind` that returns the same object (or a statement seen before) is instrumented once, never wrapped again: no double counting.
+ const seen=meter.instrumented||(meter.instrumented=new WeakSet());
+ if(seen.has(statement))return statement;
+ seen.add(statement);
+ let patched=true;
+ try{
+  for(const name of ['first','all','run','raw']){
+   const original=statement[name];
+   if(typeof original==='function')Object.defineProperty(statement,name,{configurable:true,writable:true,value:(...args)=>{meter.requests=(meter.requests||0)+1;return original.apply(statement,args);}});
+  }
+  const bind=statement.bind;
+  if(typeof bind==='function')Object.defineProperty(statement,'bind',{configurable:true,writable:true,value:(...args)=>countExecutions(bind.apply(statement,args),meter)});
+ }catch{patched=false;}
+ if(!patched)meter.uncounted=(meter.uncounted||0)+1;
+ return statement;
+}
 function meterD1(db,meter){
  if(!db||typeof db.prepare!=='function')return db;
  return new Proxy(db,{get(target,prop){
-  if(prop==='prepare')return sql=>{meter.statements++;return target.prepare(sql);};
+  if(prop==='prepare')return sql=>{meter.statements++;return countExecutions(target.prepare(sql),meter);};
   if(prop==='batch')return statements=>{meter.batches++;return target.batch(statements);};
-  if(prop==='exec')return (...args)=>{meter.statements++;return target.exec(...args);};
+  if(prop==='exec')return (...args)=>{meter.statements++;meter.requests=(meter.requests||0)+1;return target.exec(...args);};   // `exec` stays in `statements` (the 6 000 rollover meter) and is also one executed request
   if(prop==='withSession')return (...args)=>meterD1(target.withSession(...args),meter);
   const value=Reflect.get(target,prop,target);
   return typeof value==='function'?value.bind(target):value;
@@ -462,7 +483,7 @@ function meterD1(db,meter){
 function meteredEnv(env,meter){
  if(!env||!env.DB||typeof env.DB.prepare!=='function')return env;
  const db=meterD1(env.DB,meter);
- return new Proxy(env,{get(target,prop){return prop==='DB'?db:Reflect.get(target,prop,target);}});
+ return new Proxy(env,{get(target,prop){return prop==='DB'?db:prop==='discoveryStatementMeter'?meter:Reflect.get(target,prop,target);}});
 }
 // A step failure is logged as classes from fixed lists, never as the text of the exception: the text of a D1,
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
@@ -474,6 +495,16 @@ function workflowFailureClass(error){
  if(WORKFLOW_FAILURE_CODES.has(text))return 'code';
  for(const [name,pattern] of WORKFLOW_FAILURE_CLASSES)if(pattern.test(text))return name;
  return text?'unclassified':'none';
+}
+// AIR-881: a DIAGNOSTIC class for documented D1 limit wording, kept apart from `workflowFailureClass`. Recovery eligibility (`workflowStepRecoverable`) reads ONLY `workflowFailureClass`, so naming a limit more precisely
+// here can never make an error recoverable (or hold it) that was not before. The log shows the diagnostic class; the retired recovery class is what the verdict uses.
+const WORKFLOW_DIAGNOSTIC_CLASSES=[['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i]];
+function workflowFailureDiagnosticClass(error){
+ const base=workflowFailureClass(error);
+ if(base==='code')return base;
+ let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
+ for(const [name,pattern] of WORKFLOW_DIAGNOSTIC_CLASSES)if(pattern.test(text))return name;
+ return base;
 }
 function workflowFailureName(error){let name='';try{name=typeof error==='object'&&error?String(error.name??''):'';}catch{}return WORKFLOW_FAILURE_NAMES.has(name)?name:(name?'other':'none');}
 function workflowFailureCode(error){let code='';try{code=error&&typeof error==='object'?String(error.code??''):'';}catch{}return WORKFLOW_FAILURE_CODES.has(code)?code:(code?'other':null);}
@@ -504,7 +535,26 @@ function logWorkflowFailure(step,error,meter,total){
  // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
  // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
  // of its own, so the cause's phase is read when the top error has none.
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureDiagnosticClass(error?.cause),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+}
+// AIR-881: executed standalone requests and D1 queries (requests + batch calls) of the step, null while any statement could not be instrumented.
+function meterRequests(meter){return meter&&!meter.uncounted&&Number.isInteger(meter.requests||0)?(meter.requests||0):null;}
+function meterD1Queries(meter){const requests=meterRequests(meter);return requests===null||!Number.isInteger(meter.batches)?null:requests+meter.batches;}
+// The preflight operation that was running (fixed vocabulary), its bounded input size, and the per-phase / per-operation usage maps: fixed names, non-negative integers, no text of the error.
+function workflowFailureOp(error){try{const value=error?.failedOp||error?.cause?.failedOp;return typeof DIAGNOSTIC_OPS!=='undefined'&&DIAGNOSTIC_OPS.has(value)?value:'';}catch{return '';}}
+function workflowFailureOpSize(error){try{const value=error?.failedOpSize??error?.cause?.failedOpSize;return Number.isInteger(value)&&value>=0?value:null;}catch{return null;}}
+function workflowFailureUsage(error,field,vocabulary){
+ const out={};
+ try{
+  const source=error?.[field]||error?.cause?.[field];
+  if(source&&typeof source==='object'&&typeof vocabulary!=='undefined')for(const name of Object.keys(source)){
+   if(!vocabulary.has(name))continue;
+   const row=source[name],clean={};
+   for(const key of ['prepares','requests','batches']){if(Number.isInteger(row?.[key])&&row[key]>=0)clean[key]=row[key];else if(key==='requests'&&row?.[key]===null)clean[key]=null;}   // null: not every statement could be instrumented, so the count is unknown, never a partial number
+   out[name]=clean;
+  }
+ }catch{}
+ return out;
 }
 function workflowFailurePhase(error){
  const pick=value=>typeof value==='string'&&typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(value)?value:'';
@@ -529,8 +579,10 @@ async function readWorkflowState(env){
  const object=await env.BUCKET.get(DISCOVERY_WORKFLOW_STATE_KEY);
  return {record:object?await object.json():null,etag:object?(object.etag||undefined):null};
 }
-async function writeWorkflowState(env,record,etag){
- if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag);if(routed.handled)return routed.saved===true;}
+async function writeWorkflowState(env,record,etag,options){
+ // ADR 0251: a pinned write is D1-only; an unhandled route is a lost write, never a fall back to the R2 object.
+ if(options?.recoveryPins&&typeof DiscoveryAuthority==='undefined')return false;
+ if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag,options);if(routed.handled)return routed.saved===true;if(options?.recoveryPins)return false;}
  const saved=await env.BUCKET.put(DISCOVERY_WORKFLOW_STATE_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});
  return saved!==null;
 }
@@ -542,8 +594,8 @@ const WINDOW_WAKE_FALLBACK_MS=10000,WINDOW_WAKE_CAP_MS=330000,WINDOW_RETRY_LIMIT
 // 60 s poll, which never lifts the pause), no stall or recovery budget, no instance. Its reason is `epg_priority`, never `projector_window`.
 const isWindowBusy=reason=>reason==='projector_window'||reason==='epg_priority';
 const priorityWindow=error=>{const at=Date.parse(error?.priority?.nextCatchUpAt);return {expiresAt:Number.isFinite(at)?at:Date.now()+60000,state:'epg_priority',ownerKind:error?.priority?.ownerKind??'none',owedDayKey:error?.priority?.owedDayKey??null};};
-async function writeWorkflowStateSoft(env,record,etag){
- try{return {saved:await writeWorkflowState(env,record,etag),windowBusy:false,priorityBusy:false,window:null};}
+async function writeWorkflowStateSoft(env,record,etag,options){
+ try{return {saved:await writeWorkflowState(env,record,etag,options),windowBusy:false,priorityBusy:false,window:null};}
  catch(error){
   if(error?.code==='discovery_window')return {saved:false,windowBusy:true,priorityBusy:false,window:error.window||{expiresAt:null,state:null}};
   if(error?.code==='discovery_epg_priority')return {saved:false,windowBusy:false,priorityBusy:true,window:priorityWindow(error)};
@@ -723,7 +775,7 @@ function workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,
  const recovery=counted&&outcome.continuation?{...counted,checkpoint:checkpointIdentity(outcome.continuation)}:counted;
  return {phase:recovery?.quarantined?'stopped':'running',reason:recovery?.quarantined?'recovery_exhausted':null,programmeRunId:pinned,series,chunksThisInstance:chunks,lastProgress:outcome.summary||null,waitingUntil:recovery?.dueAt||null,recovery,
   lastUsefulProgressAt:outcome.usefulProgress?at:(sameRun&&record.lastUsefulProgressAt)||null,usefulProgressTrackedSince:(sameRun&&record.usefulProgressTrackedSince)||at,
-  invocation:{statements:meter.statements,batches:meter.batches},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
+  invocation:{statements:meter.statements,batches:meter.batches,requests:meterRequests(meter)},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
 }
 // AIR-687: pure. Real queue movement read from the actual chunk summary shape (see `chunkUsefulProgress` callers): a checked candidate (the count includes the cheap pass), a touched Film, an added Film,
 // an assigned or replayed slot, or a revalidated decision. An error chunk, a collision retry and a checkpoint-only chunk with none of these are not useful progress.
@@ -736,13 +788,13 @@ function chunkUsefulProgress(outcome){
 async function runWorkflowChunk(env,meter,options={}){
  const before=await readContinuation(env);
  try{
-  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true}:{})});
+  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true,...(options.owner?{recoveryOwner:options.owner}:{})}:{})});
   const saved=outcome?.diagnostic?.saved?.owned===true;
   const busy=outcome?.stage==='busy'||outcome?.discovery?.reason==='busy';
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
   const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
   let continuation=null;try{continuation=(await readContinuation(env)).record;}catch{continuation=null;}
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict,continuation};
+  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved&&!busy,refusal:verdict,continuation};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
@@ -914,13 +966,16 @@ async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
  const continuation=(await readContinuation(env)).record;
  if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted')||!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
- try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'held'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
  if(verdict?.permit!=='eligible')return null;
+ const pins=verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ // The external vetoes are re-read immediately before the pinned write (ADR 0251 decision 1.7); a veto leaves the hold exactly as stored.
+ if(pins&&await recoveryLateVeto(env,continuation))return null;
  const dueAt=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
  const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt,quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:dueAt,updatedAt:new Date().toISOString()};
- const written=await writeWorkflowStateSoft(env,next,state.etag);
+ const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1142,15 +1197,19 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(status!=='complete')return null;
  if(current.recovery?.checkpoint&&!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
- try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'reconcile'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ let pins=verdict?.permit==='eligible'&&verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+ // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
+ if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const armedUntil=Date.parse(current.recovery?.dueAt||'');
  const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
  // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and
  // the record is settled stopped, with no second charge and no earlier admission.
  if(armed){
   const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1162,7 +1221,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   if(!current.recovery){
    const failure={...workflowFailure(null,'interrupted',Date.now()),checkpoint:checkpointIdentity(continuation)};
    const next={...current,phase:'stopped',reason:'interrupted',recovery:failure,waitingUntil:failure.dueAt,updatedAt:new Date().toISOString()};
-   const written=await writeWorkflowStateSoft(env,next,state.etag);
+   const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
    if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1170,7 +1229,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   }
   const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1453,7 +1512,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  // `meter` counts this invocation. A replay after a sleep starts a new invocation and a new meter, so each step also
  // returns what it spent and `tally.total` re-adds those cached outputs: it is the count of the whole instance.
  // Outputs written before this change carry no count and add nothing.
- const meter={statements:0,batches:0};
+ const meter={statements:0,batches:0,requests:0,uncounted:0};
  const tally={total:0};
  const failure={recoverable:false};
  const env=meteredEnv(rawEnv,meter);
@@ -1585,7 +1644,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       if(recovery?.reason==='interrupted'&&Number.isFinite(due)&&due>Date.now())return {exit:'interrupted'};
       const current=(await readContinuation(env)).record;
       let verdict;
-      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
@@ -1600,7 +1659,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
        if(successorBlock(recovery))return {saved:true,exit:successorBlock(recovery)};
        const current=(await readContinuation(env)).record;
        let verdict;
-       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
        catch{verdict={permit:'refused',reason:'authority_unavailable'};}
        if(verdict.permit==='eligible')return {saved:true,run:true};
        const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
@@ -1651,7 +1710,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
      if(noted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
      if(noted.kind==='deferred')return deferredExit('interrupted_note',noted.cause);
     }
-    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
+    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted,owner:{instanceId:ownId,series}});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(recoverInterrupted&&outcome.refused){
      const persisted=await persist('interrupted-refusal',async()=>{

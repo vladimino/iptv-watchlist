@@ -32,8 +32,9 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const one=(file,text)=>rows(file,text)[0];
 const refused=(file,text,pattern)=>{const r=run(file,text);assert.notEqual(r.status,0,'must be refused: '+text.slice(0,120));if(pattern)assert.match(String(r.stderr),pattern);};
 
-const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const UNIVERSAL_FILE='0071_catalog_enrichment_universal.sql';
+// pinned to the chain prefix through the universal migration: a later numbered file (0072, AIR-727) guards version 71 and must not enter this v70 predecessor fixture
+const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&name<=UNIVERSAL_FILE).sort();
 const NUMBERED=fs.readFileSync('migrations/'+UNIVERSAL_FILE,'utf8');
 // the early-prefix template (v59) cannot take the numbered guard, so it applies the migration's DDL statements only (guard excluded; the version tail no-ops there)
 const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statement+';').join('\n');

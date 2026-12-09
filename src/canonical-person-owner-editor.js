@@ -14,7 +14,7 @@ import {readOwnerPersonSnapshot, OWNER_UNAVAILABLE} from './canonical-person-own
 import {OWNER_COMMAND_OPERATION, applyOwnerCommand, decisionDigest, ownerCommandOperation} from './canonical-person-owner-commands.js';
 import {operationRegistry, reconcileReceipts} from './canonical-receipts.js';
 import {producerRequestId} from './canonical-producer-adapters.js';
-import {personNameOperation, PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
+import {personNameOperation, personPortraitOperation, PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
 
 // input: {sourceKey, decision}. -> {registered, already, decision, revision?}. Throws the typed refusal of the registration check, or `person_owner_registration_<reason>` when the owner-review writer refuses.
 export async function registerOwnerDecision(env, {sourceKey, decision} = {}) {
@@ -49,7 +49,7 @@ export function durableOwnerReplan(env) {
 }
 
 export function personReceiptRegistry(env, {now} = {}) {
-  return operationRegistry([ownerCommandOperation({replan: durableOwnerReplan(env), now}), personNameOperation({now})]);
+  return operationRegistry([ownerCommandOperation({replan: durableOwnerReplan(env), now}), personNameOperation({now}), personPortraitOperation({now})]);
 }
 // One bounded settlement pass over the Person receipts (`origin` narrows it, e.g. the enrichment origin).
 export function reconcilePersonReceipts(env, {origin = null, now, limit = 20, settle = true} = {}) {

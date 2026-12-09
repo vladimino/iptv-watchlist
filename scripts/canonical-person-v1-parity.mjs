@@ -1,0 +1,775 @@
+#!/usr/bin/env node
+// Owner-gated STRICTLY READ-ONLY (on production) runner of Canonical Person V1 (AIR-763, ADR 0236 decision 11 step 5, ADR 0242): shadow/parity
+// verification on the reconciled live data. Revised after the independent review of PR 1388 (P1.1/P1.2): the S7 reader is NOT driven once per holder
+// over REST (about 1.4 million paced requests). The runner instead
+//   1. brackets a bulk keyset extraction with the existing monotonic fences (every Person and Film canonical_revision row and the authority/owner markers),
+//   2. loads the extracted rows into a LOCAL sqlite replica built from the repository's own migrations (the schema definitions are compared with the live
+//      sqlite_master first; nothing extracted is ever executed on production),
+//   3. runs the REAL S7 reader (readCanonicalPerson, a fully traversed readPersonFilmography, readPersonAliases continuations, resolvePersonByKey) for EVERY
+//      holder and every stored claim against the replica, and the pure S8 harness (compareParity) over inputs read from the same replica,
+//   4. GROUNDS the replica in the live reader: the real S7 is called live for deterministic contract witnesses chosen from the extracted population and each
+//      live answer must equal the replica's answer for the same call; any mismatch blocks V1. Grounding is bracketed by the same fence.
+// The report states plainly which facts are `offline_replay` (full cohort) and which are `live_observation` (witnesses only); it never claims a full live
+// reader census. DORMANT until the owner approves the execution envelope: merging this file authorizes no production read. `--verify` needs
+// --operator-sha256 (the exact bytes of this file, printed by --status) and --tree (the reviewed git tree).
+//
+//   --status    read-only: schema/authority, three counts, the operator pin. A handful of cheap reads.
+//   --estimate  read-only: exact row counts of every extracted table, the number of keyset pages of the capture, the fence reads, the grounding bound.
+//   --verify    the whole procedure above. The O2 baseline.json/facts.json are only READ. The local replica lives in --work-dir (outside the repository and
+//               the O2 state directory, mode 0700) and is deleted when the run ends unless --keep-replica is given; that is the only local write besides
+//               an optional NEW --report-file.
+//
+// Nothing here writes D1, R2, flags or Tasks: every production request is a GET or a single SELECT/WITH statement (anything else is refused before it
+// leaves the process), every read answer must state zero written rows, no provider is called and no GET route with side effects is touched.
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createD1Adapter} from './d1-adapter.mjs';
+import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
+import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
+import {isOverloadError,PACING_MIN_INTERVAL_MS,pacedFetch,readFacts,readSnapshot,READ_RETRY_DELAYS} from './canonical-person-o2-production.mjs';
+import {applyMigrations,migrationsIdentity} from './local-d1.mjs';
+import {d1Standin} from '../tests/d1-standin.mjs';
+import {sqliteSync} from '../tests/sqlite-session.mjs';
+import {readPersonSchema,stableJson,validKey} from '../src/canonical-person-key.js';
+import {FILMOGRAPHY_MAX_LIMIT,PERSON_ALIAS_CAP,PERSON_KEY_CAP,PERSON_RECORD_CAP,PERSON_REDIRECT_CAP,readCanonicalPerson,readPersonAliases,readPersonFilmography,resolvePersonByKey} from '../src/canonical-person-reader.js';
+import {deriveClaims,membershipDigest,RECONCILIATION_VERSION,snapshotDigest} from '../src/domain/canonical-person-reconciliation.js';
+import {compareParity,PARITY_VERSION} from '../src/domain/canonical-person-parity.js';
+
+const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
+export const OPERATOR_PATH=path.join(ROOT,'scripts/canonical-person-v1-parity.mjs');
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+export const operatorSha256=(bytes=fs.readFileSync(OPERATOR_PATH))=>sha256(bytes);
+export const PAGE_SIZE=2000;
+export const REPORT_VERSION=2;
+const stop=(reason,details={})=>new OperatorStop(reason,3,details);
+const realSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+// ---- the read-only transport guard (innermost operator-local layer; the shared adapter and the O2 operator are untouched) ----
+const READ_STATEMENT=/^\s*(select|with)\b/i;
+const FORBIDDEN=/\b(insert|update|delete|replace|drop|alter|create|attach|detach|vacuum|pragma|reindex)\b/i;
+export const isReadOnlyRequest=init=>{
+ const method=String(init?.method??'GET').toUpperCase();
+ if(method==='GET')return init?.body===undefined||init?.body===null;
+ if(method!=='POST'||typeof init?.body!=='string')return false;
+ let body;
+ try{body=JSON.parse(init.body);}catch{return false;}
+ if(!body||typeof body!=='object'||Object.keys(body).some(key=>key!=='sql'&&key!=='params')||typeof body.sql!=='string')return false;
+ const text=body.sql.trim().replace(/;+$/,'');
+ return READ_STATEMENT.test(text)&&!text.includes(';')&&!FORBIDDEN.test(text.replace(/'(?:[^']|'')*'/g,"''"));
+};
+export function readOnlyFetch(fetchImpl){
+ return async(url,init)=>{
+  if(!isReadOnlyRequest(init))throw stop('read_only_violation');
+  const response=await fetchImpl(url,init);
+  let body=null;try{body=init?.body===undefined?null:JSON.parse(init.body);}catch{body=null;}
+  if(!body||typeof body.sql!=='string'||/^\s*select\b/i.test(body.sql))return response; // SELECT bodies are accounted by accountedFetch
+  let payload=null;try{payload=await response.json();}catch{payload=null;}
+  const results=Array.isArray(payload?.result)?payload.result:null;
+  const bad=response.ok&&payload?.success!==false&&(!results||results.some(item=>item?.success===true&&item?.meta?.rows_written!==0));
+  const out=bad?{success:false,errors:[{message:'read_accounting'}]}:payload;
+  return {ok:bad?false:response.ok,status:bad?500:response.status,json:async()=>out};
+ };
+}
+
+// ---- strict reads over a binding, with statement/row accounting ----
+// `counted` wraps a binding and counts every statement and every row it returns; the totals are part of the evidence (actual accounting, not an estimate).
+export function counted(binding){
+ const counts={statements:0,rows:0};
+ const wrap=sql=>({bind:(...params)=>{
+  const inner=binding.prepare(sql).bind(...params);
+  return {...inner,
+   async all(){counts.statements++;const out=await inner.all();counts.rows+=Array.isArray(out?.results)?out.results.length:0;return out;},
+   async first(){counts.statements++;const row=await inner.first();counts.rows+=row?1:0;return row;},
+  };
+ }});
+ return {binding:{...binding,prepare:wrap},counts};
+}
+const rowsOf=async(binding,sql,params=[])=>{
+ const out=await binding.prepare(sql).bind(...params).all();
+ if(!Array.isArray(out?.results))throw stop('unknown_state');
+ return out.results;
+};
+const countOf=async(binding,sql)=>{
+ const rows=await rowsOf(binding,sql);
+ const n=rows[0]?.n;
+ if(rows.length!==1||typeof n!=='number'||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');
+ return n;
+};
+async function retried(fn,{sleep=realSleep}={}){
+ for(let attempt=0;;attempt++){
+  try{return await fn();}
+  catch(error){
+   if(isOverloadError(error)&&attempt<READ_RETRY_DELAYS.length){await sleep(READ_RETRY_DELAYS[attempt]);continue;}
+   throw error;
+  }
+ }
+}
+
+// ---- what is extracted ----
+// Every table the S7 reader statements, the S8 harness inputs (through the O2 snapshot reader) and the facts read. `where` narrows to the rows the readers
+// can see; the keyset is the primary key, so a page is an index range. canonical_revision is NOT copied (it is the fence, read separately); the singleton
+// marker tables are copied whole because the reader gates on them.
+export const EXTRACT_TABLES=Object.freeze([
+ {name:'person',pk:['id']},
+ {name:'person_alias',pk:['person_id','kind','value']},
+ {name:'person_external_id',pk:['person_id','scheme','value']},
+ {name:'person_dimension',pk:['person_id','dimension'],where:"dimension='localization'"},
+ {name:'person_localization_source',pk:['person_id','source']},
+ {name:'localization_conflict',pk:['id'],where:"entity_kind='person'"},
+ {name:'film_person_credit',pk:['film_id','person_id','role']},
+ {name:'person_record',pk:['record_id']},
+ {name:'person_record_external_id',pk:['record_id','scheme','value']},
+ {name:'person_record_alias',pk:['record_id','kind','value','source']},
+ {name:'film_person_credit_record',pk:['film_id','record_id','role','source','source_ordinal']},
+ {name:'person_key_claim',pk:['scheme','value']},
+ {name:'person_redirect',pk:['from_id']},
+ {name:'film',pk:['id']},
+ {name:'film_external_id',pk:['film_id','scheme','value'],where:"scheme IN ('tmdb','tmdb_tv')"},
+ {name:'film_redirect',pk:['from_id']},
+ {name:'owner_review_entry',pk:['kind','source_key'],where:"kind='person'"},
+]);
+export const SINGLETON_TABLES=Object.freeze(['canonical_person_authority','film_person_authority','film_person_cas','film_person_baseline','owner_review_authority','schema_contract']);
+const keysetSql=(spec,columns='*')=>{
+ const tuple='('+spec.pk.join(',')+')';
+ const marks='('+spec.pk.map(()=>'?').join(',')+')';
+ return {first:'SELECT '+columns+' FROM '+spec.name+(spec.where?' WHERE '+spec.where:'')+' ORDER BY '+spec.pk.join(',')+' LIMIT '+PAGE_SIZE,
+  next:'SELECT '+columns+' FROM '+spec.name+' WHERE '+(spec.where?spec.where+' AND ':'')+tuple+'>'+marks+' ORDER BY '+spec.pk.join(',')+' LIMIT '+PAGE_SIZE};
+};
+// Keyset pages of one table, each handed to `onPage`; returns the manifest row {rows,pages,sha256} (digest over the exact JSON of every row, in key order).
+export async function extractTable(binding,spec,onPage){
+ const sqlOf=keysetSql(spec);
+ const hash=createHash('sha256');
+ let rows=0,pages=0,cursor=null;
+ for(;;){
+  const page=await rowsOf(binding,cursor?sqlOf.next:sqlOf.first,cursor??[]);
+  pages++;
+  for(const row of page){hash.update(stableJson(row)+'\n');}
+  rows+=page.length;
+  if(page.length)await onPage(page);
+  if(page.length<PAGE_SIZE)break;
+  const last=page[page.length-1];
+  const next=spec.pk.map(column=>last[column]);
+  if(next.some(value=>value===undefined||value===null)||(cursor&&stableJson(next)===stableJson(cursor)))throw stop('unknown_state');
+  cursor=next;
+ }
+ return {rows,pages,sha256:hash.digest('hex')};
+}
+
+// ---- the consistency fence (existing monotonic fences only; no counter invented, no schema added) ----
+// Every writer of the tables above bumps `canonical_revision` of the entity it changes in the SAME batch (kind 'person' for records, evidence, aliases, credits,
+// claims, redirects, localization and conflicts; kind 'film' for Film verification, identities and Film redirects; tests/canonical-person-v1-parity.mjs
+// pins that every src/ writer of these tables references the revision bump), and the authority/owner markers carry a generation. A revision only increases, so
+// an equal full set of (kind, id, revision) rows read before and after the capture proves no covered write committed between the two reads (no ABA).
+export const FENCE_SQL={
+ first:"SELECT kind,id,revision FROM canonical_revision WHERE kind IN ('person','film') ORDER BY kind,id LIMIT "+PAGE_SIZE,
+ next:"SELECT kind,id,revision FROM canonical_revision WHERE kind IN ('person','film') AND (kind,id)>(?,?) ORDER BY kind,id LIMIT "+PAGE_SIZE,
+};
+const MARKER_SQL={
+ personAuthority:'SELECT id,mode,generation,updated_at FROM canonical_person_authority',
+ filmPerson:'SELECT id,mode,cutover,generation FROM film_person_authority',
+ filmBaseline:'SELECT id,state,reference,updated_at FROM film_person_baseline',
+ owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
+ schemaContract:'SELECT id,version FROM schema_contract',
+};
+export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
+ const schema=await readPersonSchema({DB:binding});
+ if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
+ const markers={};
+ for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ // Defense in depth for the writers that carry no revision bump (the O2 seed statements, owner-review entry replacement, offline operator scripts): the row
+ // count of every captured table. A bump-less INSERT/DELETE moves it; an in-place UPDATE by such a writer is not detectable here (see the runbook limits).
+ const counts={};
+ for(const spec of EXTRACT_TABLES)counts[spec.name]=await countOf(binding,'SELECT COUNT(*) AS n FROM '+spec.name+(spec.where?' WHERE '+spec.where:''));
+ const revisions={person:{},film:{}};
+ let cursor=null;
+ for(;;){
+  const page=await rowsOf(binding,cursor?FENCE_SQL.next:FENCE_SQL.first,cursor??[]);
+  for(const row of page)revisions[row.kind][row.id]=row.revision;
+  if(page.length<PAGE_SIZE)break;
+  const last=page[page.length-1];
+  cursor=[last.kind,last.id];
+ }
+ const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
+ return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,countsDigest:sha256(stableJson(counts)),revisions,
+  personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film)};
+}
+export function fenceDiff(before,after){
+ const moved={persons:[],films:[]};
+ for(const kind of ['person','film']){
+  const ids=new Set([...Object.keys(before.revisions[kind]),...Object.keys(after.revisions[kind])]);
+  // presence is part of the comparison: a row that appears or disappears is a movement, never equal to a missing/zero value
+  for(const id of [...ids].sort()){
+   const a=Object.hasOwn(before.revisions[kind],id)?before.revisions[kind][id]:null,b=Object.hasOwn(after.revisions[kind],id)?after.revisions[kind][id]:null;
+   if(a!==b)moved[kind==='person'?'persons':'films'].push(id);
+  }
+ }
+ const countsMoved=Object.keys(before.counts).filter(name=>before.counts[name]!==after.counts[name]);
+ return {markersMoved:before.markersDigest!==after.markersDigest,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
+  moved:before.markersDigest!==after.markersDigest||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
+}
+const assertSameFence=(before,after,reason)=>{
+ const diff=fenceDiff(before,after);
+ if(diff.moved)throw stop(reason,{markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,persons:diff.movedPersons.slice(0,50),films:diff.movedFilms.slice(0,50)});
+};
+const fenceSummary=fence=>({at:fence.at,personRows:fence.personRows,filmRows:fence.filmRows,personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest});
+
+// ---- the local replica ----
+const literal=value=>{
+ if(value===null||value===undefined)return 'NULL';
+ if(typeof value==='number'){if(!Number.isFinite(value))throw stop('unknown_state');return String(value);}
+ if(typeof value==='boolean')return value?'1':'0';
+ if(typeof value==='string')return "'"+value.replace(/'/g,"''")+"'";
+ throw stop('unknown_state');
+};
+const sqliteScript=(file,text)=>{
+ const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=OFF;\n'+text,encoding:'utf8',maxBuffer:1<<29});
+ if(result.status!==0)throw stop('replica_write_failed',{message:String(result.stderr||'').trim().slice(0,200)});
+};
+export function insertSql(table,rows){
+ const columns=Object.keys(rows[0]);
+ return 'INSERT INTO '+table+' ('+columns.join(',')+') VALUES '+rows.map(row=>'('+columns.map(column=>literal(row[column])).join(',')+')').join(',')+';\n';
+}
+const normalizeSql=text=>String(text??'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').replace(/\s*([(),])\s*/g,'$1').trim().toLowerCase();
+const SCHEMA_TABLES=[...EXTRACT_TABLES.map(spec=>spec.name),...SINGLETON_TABLES,'canonical_revision'];
+const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
+// The live definitions of every relevant table, index and trigger against the replica's (built from the repository migrations): a different definition means the
+// repository checkout is not the deployed schema, and the replica would not be a faithful reader of the live data.
+export function compareSchema(live,replica){
+ const keyOf=row=>row.type+':'+row.name;
+ const liveMap=new Map(live.map(row=>[keyOf(row),normalizeSql(row.sql)])),replicaMap=new Map(replica.map(row=>[keyOf(row),normalizeSql(row.sql)]));
+ const differing=[];
+ for(const key of new Set([...liveMap.keys(),...replicaMap.keys()]))if(liveMap.get(key)!==replicaMap.get(key))differing.push(key);
+ return {objects:liveMap.size,matching:liveMap.size-differing.filter(key=>liveMap.has(key)).length,differing:differing.sort()};
+}
+export async function createReplica(dir,{migrationsDir}={}){
+ const file=path.join(dir,'replica.sqlite');
+ if(fs.existsSync(file))throw stop('replica_exists');
+ const db=d1Standin(file);
+ const applied=await (migrationsDir?applyMigrations(db,migrationsDir):applyMigrations(db));
+ const triggers=await rowsOf(db,"SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name");
+ return {file,db,applied,triggers};
+}
+// Loads the extracted rows: triggers off (their guards belong to production writers), the singleton marker rows replaced by the live ones, triggers back on after the load.
+export function replicaSink(replica){
+ return {
+  prepare(){sqliteScript(replica.file,replica.triggers.map(item=>'DROP TRIGGER IF EXISTS '+item.name+';').join('\n')+'\n'+SINGLETON_TABLES.map(name=>'DELETE FROM '+name+';').join('\n')+'\nDELETE FROM canonical_revision;');},
+  // the captured fence rows themselves (kind, id, revision as read live; updated_at is the fence time): the replica reader and the S8 manifest see the REAL revisions
+  revisions(fence){
+   const rows=[];
+   for(const kind of ['person','film'])for(const [id,revision] of Object.entries(fence.revisions[kind]))rows.push({kind,id,revision,updated_at:fence.at});
+   for(let at=0;at<rows.length;at+=PAGE_SIZE)this.rows('canonical_revision',rows.slice(at,at+PAGE_SIZE));
+   return rows.length;
+  },
+  rows(table,rows){sqliteScript(replica.file,'BEGIN;\n'+insertSql(table,rows)+'COMMIT;');},
+  finish(){sqliteScript(replica.file,replica.triggers.map(item=>item.sql+';').join('\n'));},
+ };
+}
+
+// ---- the replay of the real S7 over the replica ----
+export const holdersOf=membership=>{
+ const sizes=new Map();
+ for(const personId of Object.values(membership))sizes.set(personId,(sizes.get(personId)??0)+1);
+ return {all:[...sizes.keys()].sort(),sizes};
+};
+const claimKey=token=>{const at=token.indexOf(':');return {scheme:token.slice(0,at),value:token.slice(at+1)};};
+export const KEY_PROBE_SCOPES=Object.freeze(['competing','claims']);
+export function probeKeysOf({claims,competing,scope}){
+ const tokens=new Set(competing.map(item=>item.key));
+ if(scope==='claims')for(const token of Object.keys(claims))tokens.add(token);
+ return [...tokens].sort().map(claimKey);
+}
+// One holder through the real S7: the person, every alias page the first page did not hold (raw continuation rows from readPersonAliases, merged), every
+// filmography page. A list the reader cannot paginate (records, external ids, former ids over their caps) stays partial and is reported, never completed.
+export async function replayHolder(env,personId,{sleep,retry=false}={}){
+ const call=fn=>retry?retried(fn,{sleep}):fn();
+ let read;
+ try{read=await call(()=>readCanonicalPerson(env,personId));}
+ catch(error){if(isOverloadError(error))throw error;return {unserved:{personId,code:error?.code??error?.message??'reader_error'}};}
+ if(!read.found)return {unserved:{personId,code:'reader_holder_not_found'}};
+ const aliases=[...read.aliases];
+ const partial={...read.partial};
+ let aliasPages=1;
+ let cursor=read.aliasCursor;
+ while(cursor){
+  let page;
+  try{page=await call(()=>readPersonAliases(env,{personId,limit:FILMOGRAPHY_MAX_LIMIT,cursor}));}
+  catch(error){if(isOverloadError(error))throw error;return {unserved:{personId,code:error?.code??error?.message??'reader_error',during:'aliases'}};}
+  aliasPages++;
+  aliases.push(...page.aliases);
+  if(!page.complete&&(!page.nextCursor||page.nextCursor===cursor))return {unserved:{personId,code:'alias_cursor_stalled'}};
+  cursor=page.complete?null:page.nextCursor;
+ }
+ partial.aliases=false;
+ const films=[];
+ let fcursor=null,complete=false,pages=0;
+ while(!complete){
+  let page;
+  try{page=await call(()=>readPersonFilmography(env,{personId,limit:FILMOGRAPHY_MAX_LIMIT,...(fcursor?{cursor:fcursor}:{})}));}
+  catch(error){if(isOverloadError(error))throw error;return {unserved:{personId,code:error?.code??error?.message??'reader_error',filmId:error?.filmId,during:'filmography'}};}
+  pages++;
+  films.push(...page.films);
+  complete=page.complete===true;
+  if(!complete){
+   if(!page.nextCursor||page.nextCursor===fcursor)return {unserved:{personId,code:'filmography_cursor_stalled'}};
+   fcursor=page.nextCursor;
+  }
+ }
+ return {aliasPages,filmographyPages:pages,snapshot:{personId:read.id,requestedId:read.requestedId,redirected:read.redirected,recordIds:read.records.map(item=>item.recordId),formerIds:read.formerIds,partial,aliases,filmography:films,filmographyComplete:true}};
+}
+
+// ---- the grounding witnesses (deterministic, from the extracted population) ----
+export const WITNESS_CLASSES=Object.freeze(['singleton','merged','multi_page_filmography','multi_page_aliases','capped_collection','former_id','native_key','bridge_key','competing_key','unknown_key']);
+export const DEFAULT_WITNESSES_PER_CLASS=3;
+const rank=(id)=>sha256('v1-witness\n'+id);
+const byRank=ids=>[...ids].sort((a,b)=>{const x=rank(a),y=rank(b);return x<y?-1:x>y?1:a<b?-1:a>b?1:0;});
+// Candidates per class from the replica snapshot; the pick is the first `perClass` by a fixed hash order (multi-page shapes: the SMALLEST filmography/alias count
+// that still needs a second page, so the witness exercises the cursor with the least work). A class with no candidate is reported as a missing shape.
+export function selectWitnesses({membership,filmCounts,aliasCounts,capped,redirects,claims,competing,perClass=DEFAULT_WITNESSES_PER_CLASS}){
+ const {all,sizes}=holdersOf(membership);
+ const has=new Set([...filmCounts.keys()]);
+ const classes={};
+ classes.singleton=byRank(all.filter(id=>sizes.get(id)===1&&has.has(id)));
+ classes.merged=byRank(all.filter(id=>sizes.get(id)>1&&has.has(id)));
+ const smallestFirst=(ids,countOf,min)=>[...ids].filter(id=>countOf(id)>=min).sort((a,b)=>countOf(a)-countOf(b)||(rank(a)<rank(b)?-1:1));
+ classes.multi_page_filmography=smallestFirst(all,id=>filmCounts.get(id)??0,3);
+ classes.multi_page_aliases=smallestFirst(all,id=>aliasCounts.get(id)??0,PERSON_ALIAS_CAP+1);
+ classes.capped_collection=byRank(capped);
+ classes.former_id=byRank(redirects.map(row=>row.fromId));
+ const keyTokens=Object.keys(claims);
+ classes.native_key=byRank(keyTokens.filter(token=>/^(tmdb_person|letterboxd_person):/.test(token)));
+ classes.bridge_key=byRank(keyTokens.filter(token=>/^(wikidata|imdb_nm):/.test(token)));
+ classes.competing_key=byRank(competing.map(item=>item.key));
+ const numeric=keyTokens.filter(token=>/^tmdb_person:[0-9]+$/.test(token)).map(token=>Number(token.slice(12)));
+ classes.unknown_key=numeric.length?['tmdb_person:'+(Math.max(...numeric)+1)]:[];
+ const selected=[],coverage={};
+ for(const name of WITNESS_CLASSES){
+  const picked=classes[name].slice(0,name==='unknown_key'?1:perClass);
+  coverage[name]={candidates:classes[name].length,selected:picked.length};
+  for(const id of picked)selected.push({class:name,id});
+ }
+ return {selected,coverage,missingShapes:WITNESS_CLASSES.filter(name=>coverage[name].candidates===0)};
+}
+// The exact calls of one witness; identical calls are made live and on the replica and their answers compared byte for byte (stable JSON).
+const limitFor=count=>Math.max(1,Math.ceil(count/3)); // at most three pages of a multi-page witness
+export function groundingCalls(witness,{films=0,aliases=0}={}){
+ const calls=[];
+ if(['singleton','merged','multi_page_filmography','multi_page_aliases','capped_collection','former_id'].includes(witness.class)){
+  const personId=witness.id;
+  calls.push({name:'readCanonicalPerson',run:env=>readCanonicalPerson(env,personId)});
+  const filmLimit=witness.class==='multi_page_filmography'?limitFor(films):FILMOGRAPHY_MAX_LIMIT;
+  calls.push({name:'readPersonFilmography',paged:true,run:async(env,cursor)=>readPersonFilmography(env,{personId,limit:filmLimit,...(cursor?{cursor}:{})})});
+  const aliasLimit=witness.class==='multi_page_aliases'?limitFor(aliases):FILMOGRAPHY_MAX_LIMIT;
+  calls.push({name:'readPersonAliases',paged:true,run:async(env,cursor)=>readPersonAliases(env,{personId,limit:aliasLimit,...(cursor?{cursor}:{})})});
+ }else{
+  const key=claimKey(witness.id);
+  calls.push({name:'resolvePersonByKey',run:env=>resolvePersonByKey(env,key)});
+ }
+ return calls;
+}
+export const GROUND_PAGE_CAP=1000;
+const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){return {error:error?.code??error?.message??'error'};}};
+// Runs one call (following nextCursor pages) on an env; errors are data, but a call only counts as OBSERVED when every page answered and the traversal ended
+// (no nextCursor left). A page cap reached, an error, a stalled cursor are all `observed:false`.
+export async function runCall(call,env,{sleep,retry}){
+ const answers=[];
+ let cursor=null,finished=false,stalled=false;
+ for(let page=0;page<GROUND_PAGE_CAP;page++){
+  const out=await answerOf(()=>retry?retried(()=>call.run(env,cursor),{sleep}):call.run(env,cursor));
+  answers.push(out);
+  if(out.error){finished=true;break;}
+  const next=out.ok?.nextCursor??null;
+  if(!call.paged||!next){finished=true;break;}
+  if(next===cursor){stalled=true;break;}
+  cursor=next;
+ }
+ return {answers,finished,stalled,errored:answers.some(item=>item.error),observed:finished&&!stalled&&!answers.some(item=>item.error)};
+}
+// A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
+// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed.
+export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{}}){
+ const failures=[];
+ const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0};
+ const countedSleep=async ms=>{observed.readerRetries++;await sleep(ms);};
+ for(const witness of witnesses){
+  const info=counts.get(witness.id)??{};
+  for(const call of groundingCalls(witness,info)){
+   const [l,r]=[await runCall(call,{DB:live},{sleep:countedSleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
+   observed.attempted++;observed.pages+=l.answers.length;
+   observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
+   const base={class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
+   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers))});
+   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?.error??null,replicaError:r.answers.find(item=>item.error)?.error??null});
+   else if(!l.observed||!r.observed)failures.push({...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal'});
+   else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;}
+  }
+  progress({witness:witness.class});
+ }
+ return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch')};
+}
+
+// ---- the O2 state (read only; never rewritten) ----
+export function loadO2State(stateDir){
+ const baselinePath=path.join(stateDir,'baseline.json'),factsPath=path.join(stateDir,'facts.json');
+ if(!fs.existsSync(baselinePath)||!fs.existsSync(factsPath))throw stop('o2_state_missing');
+ let baselineFile,factsText;
+ try{baselineFile=JSON.parse(fs.readFileSync(baselinePath,'utf8'));factsText=fs.readFileSync(factsPath,'utf8');}
+ catch{throw stop('o2_state_unreadable');}
+ let facts;
+ try{facts=JSON.parse(factsText);}catch{throw stop('o2_state_unreadable');}
+ const plan=baselineFile?.plan;
+ if(!plan||plan.version!==RECONCILIATION_VERSION||typeof plan.snapshot!=='string'||!plan.manifest||!Array.isArray(plan.units))throw stop('baseline_unreadable');
+ if(baselineFile.diagnostics&&baselineFile.diagnostics.missingRecords>0)throw stop('baseline_before_seed',{missingRecords:baselineFile.diagnostics.missingRecords});
+ for(const key of ['records','externalIds','aliases','credits'])if(!Array.isArray(facts?.[key]))throw stop('o2_state_unreadable');
+ return {baselinePlan:plan,factsBefore:facts,baselineWatermark:baselineFile.watermark??null,baselineFileSha256:sha256(fs.readFileSync(baselinePath)),factsFileSha256:sha256(factsText)};
+}
+
+// ---- the evidence binding ----
+export const evidenceSha256=evidence=>sha256(stableJson(evidence));
+export function verifyEvidence(report){
+ return Boolean(report?.evidence)&&report.evidenceSha256===evidenceSha256(report.evidence);
+}
+export function defaultGitProbe(){
+ const git=args=>execFileSync('git',args,{cwd:ROOT,encoding:'utf8'}).trim();
+ try{
+  const tree=git(['rev-parse','HEAD^{tree}']);
+  const dirty=git(['status','--porcelain','--untracked-files=no','--','scripts','src','migrations','tests']);
+  return {tree,commit:git(['rev-parse','HEAD']),clean:dirty===''};
+ }catch{return null;}
+}
+
+// ---- the legacy population from the replica ----
+async function readLegacyInput(replica,snap){
+ const locals=await rowsOf(replica,"SELECT person_id,status,source,value,provenance_json FROM person_dimension WHERE dimension='localization' ORDER BY person_id");
+ const conflicts=await rowsOf(replica,"SELECT entity_id,value,source,reason FROM localization_conflict WHERE entity_kind='person' ORDER BY entity_id,value");
+ const byId=new Map(snap.tables.legacyIds.map(id=>[id,{id,original:null,aliases:[],localization:null,localizationConflicts:[],roleLinks:[]}]));
+ for(const row of snap.tables.legacyAliases){
+  const person=byId.get(row.person_id);
+  if(!person||row.kind!=='name')continue;
+  if(person.original===null)person.original=row.value;else person.aliases.push({kind:'name',value:row.value});
+ }
+ const seen=new Set();
+ for(const row of locals){
+  const person=byId.get(row.person_id);
+  if(!person||seen.has(row.person_id))continue;
+  seen.add(row.person_id);
+  if((row.status==='reviewed'||row.status==='provisional')&&row.value){
+   let provenance=null;try{provenance=row.provenance_json?JSON.parse(row.provenance_json):null;}catch{provenance=null;}
+   person.localization={status:row.status,value:row.value,source:row.source??null,provenance};
+  }
+ }
+ for(const row of conflicts)byId.get(row.entity_id)?.localizationConflicts.push({value:row.value,source:row.source??null,reason:row.reason});
+ return {persons:[...byId.values()],credits:snap.tables.legacyCredits.map(row=>({filmId:row.film_id,personId:row.person_id,role:row.role})),films:snap.input.films,decisions:snap.input.decisions};
+}
+
+// ---- estimate ----
+// Requests one live reader call costs, measured against the real reader by the offline test (a Person above the caps costs more pages, never more per page).
+export const READER_REQUESTS=Object.freeze({person:16,filmographyPage:11,aliasPage:8,key:9});
+export const pagesOf=rows=>Math.floor(rows/PAGE_SIZE)+1; // keyset paging stops on a short page, so an exact multiple costs one more (empty) read
+export async function estimate(binding){
+ const counts={};
+ for(const spec of EXTRACT_TABLES)counts[spec.name]=await countOf(binding,'SELECT COUNT(*) AS n FROM '+spec.name+(spec.where?' WHERE '+spec.where:''));
+ counts.canonical_revision_person=await countOf(binding,"SELECT COUNT(*) AS n FROM canonical_revision WHERE kind='person'");
+ counts.canonical_revision_film=await countOf(binding,"SELECT COUNT(*) AS n FROM canonical_revision WHERE kind='film'");
+ counts.holders=await countOf(binding,'SELECT COUNT(DISTINCT person_id) AS n FROM person_record');
+ counts.multiRecordHolders=await countOf(binding,'SELECT COUNT(*) AS n FROM (SELECT person_id FROM person_record GROUP BY person_id HAVING COUNT(*)>1)');
+ counts.maxCreditsPerHolder=await countOf(binding,'SELECT COALESCE(MAX(c),0) AS n FROM (SELECT COUNT(*) AS c FROM film_person_credit_record GROUP BY person_id)');
+ counts.maxAliasesPerHolder=await countOf(binding,'SELECT COALESCE(MAX(c),0) AS n FROM (SELECT COUNT(*) AS c FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id GROUP BY r.person_id)');
+ const capturePages=EXTRACT_TABLES.reduce((sum,spec)=>sum+pagesOf(counts[spec.name]),0);
+ // one fence = the schema check (2 reads) + every marker table + the paged canonical_revision rows of both kinds
+ const fenceReads=2+Object.keys(MARKER_SQL).length+EXTRACT_TABLES.length+pagesOf(counts.canonical_revision_person+counts.canonical_revision_film);
+ const fences=3; // before the capture, after it, after the grounding
+ const singletonReads=SINGLETON_TABLES.length;
+ const schemaReads=1;
+ // grounding: an upper bound, not an expected value. Holder witnesses (six classes) run readCanonicalPerson plus a filmography and an alias traversal; a holder
+ // witness of a multi-page class is limited to three pages, any other holder to the page count its largest possible collection needs. Key witnesses (four classes, one unknown key) run one resolution each.
+ const perClass=DEFAULT_WITNESSES_PER_CLASS;
+ const holderClasses=6,keyClasses=3,unknownKeys=1;
+ const filmPages=Math.max(3,Math.ceil(counts.maxCreditsPerHolder/FILMOGRAPHY_MAX_LIMIT)),aliasPages=Math.max(3,Math.ceil(counts.maxAliasesPerHolder/FILMOGRAPHY_MAX_LIMIT));
+ const perHolderWitness=READER_REQUESTS.person+READER_REQUESTS.filmographyPage*filmPages+READER_REQUESTS.aliasPage*aliasPages;
+ const holderWitnessesMax=holderClasses*perClass,keyWitnessesMax=keyClasses*perClass+unknownKeys;
+ const groundingReadsMax=holderWitnessesMax*perHolderWitness+keyWitnessesMax*READER_REQUESTS.key;
+ const retryFactor=1+READ_RETRY_DELAYS.length; // one request: the first attempt plus at most this many transport retries
+ const captureReads=capturePages+singletonReads+schemaReads;
+ const fenceReadsTotal=fenceReads*fences;
+ const productionReadsTotal=captureReads+fenceReadsTotal+groundingReadsMax;
+ return {
+  counts,
+  capture:{tables:EXTRACT_TABLES.length,keysetPages:capturePages,rowsExtracted:EXTRACT_TABLES.reduce((sum,spec)=>sum+counts[spec.name],0),schemaObjectsRead:schemaReads,singletonReads,readsTotal:captureReads},
+  fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReadsTotal},
+  grounding:{witnessesPerClassDefault:perClass,holderWitnessesMax,keyWitnessesMax,requestsPerHolderWitnessMax:perHolderWitness,filmographyPagesBound:filmPages,aliasPagesBound:aliasPages,readsMax:groundingReadsMax,note:'an upper bound (every witness class populated); the exact attempted/observed call counts are reported with the run'},
+  productionReadsTotal,
+  // LOGICAL reads are the statements the runner issues (what `productionReadsTotal` and the run's `production.logicalStatements` count). PHYSICAL requests add the
+  // retries: every request may be retried by the transport layer (up to READ_RETRY_DELAYS.length times) and a grounding reader call that meets an explicit overload
+  // is re-run by the runner (up to the same bound), whose requests may in turn be transport-retried: the nested worst case is retryFactor squared for grounding.
+  // This is an arithmetic worst case, not an expectation and not a cap; no retry bound is added by it.
+  physicalRequests:{
+   logicalTotal:productionReadsTotal,
+   transportRetriesPerRequestMax:READ_RETRY_DELAYS.length,
+   readerRetriesPerCallMax:READ_RETRY_DELAYS.length,
+   captureAndFenceWorstCase:(captureReads+fenceReadsTotal)*retryFactor,
+   groundingNestedWorstCase:groundingReadsMax*retryFactor*retryFactor,
+   worstCaseTotal:(captureReads+fenceReadsTotal)*retryFactor+groundingReadsMax*retryFactor*retryFactor,
+   note:'worst case only (transport retries below the binding and reader-level retries above it, nested); the run reports the observed logical statements and reader-level retries',
+  },
+  paced:{minIntervalMs:PACING_MIN_INTERVAL_MS,minSecondsAtPacing:Math.ceil(productionReadsTotal*PACING_MIN_INTERVAL_MS/1000)},
+  replay:{holders:counts.holders,note:'local sqlite replica, no production request; cost is local CPU and disk (the replica holds the extracted rows)'},
+  filmographyCreditRows:counts.film_person_credit_record,
+  pacingMinIntervalMs:PACING_MIN_INTERVAL_MS,
+ };
+}
+
+// ---- status ----
+export async function readStatus(binding){
+ const schema=await readPersonSchema({DB:binding});
+ const state={schemaVerdict:schema.verdict,...(schema.verdict==='ready'?{personAuthority:{mode:schema.mode,generation:schema.generation}}:{}),operatorSha256:operatorSha256()};
+ if(schema.verdict!=='ready'){state.decision='schema_not_ready';return state;}
+ state.legacyPersons=await countOf(binding,'SELECT COUNT(*) AS n FROM person');
+ state.shadowRecords=await countOf(binding,'SELECT COUNT(*) AS n FROM person_record');
+ state.missingRecords=await countOf(binding,'SELECT COUNT(*) AS n FROM person p WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=p.id)');
+ state.merges=await countOf(binding,'SELECT COUNT(*) AS n FROM person_merge');
+ state.decision=state.missingRecords>0?'seed_incomplete':'ready_for_estimate';
+ return state;
+}
+
+// ---- verify ----
+export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerClass=DEFAULT_WITNESSES_PER_CLASS,keepReplica=false,pins={},now=()=>new Date().toISOString(),sleep=realSleep,progress=()=>{},migrationsDir}={}){
+ if(!KEY_PROBE_SCOPES.includes(keyProbes)||!Number.isSafeInteger(witnessesPerClass)||witnessesPerClass<0)throw stop('scope_invalid');
+ const live=counted(prod);
+ const startedAt=now();
+ fs.mkdirSync(workDir,{recursive:true,mode:0o700});
+ if(fs.readdirSync(workDir).length)throw stop('work_dir_not_empty');
+ let replica;
+ try{
+  // 1. the replica schema and its comparison with the live definitions (production is only read)
+  replica=await createReplica(workDir,{migrationsDir});
+  const liveSchema=await rowsOf(live.binding,schemaObjectsSql);
+  const replicaSchema=await rowsOf(replica.db,schemaObjectsSql);
+  const schemaComparison=compareSchema(liveSchema,replicaSchema);
+  if(schemaComparison.differing.length)throw stop('schema_definition_mismatch',{differing:schemaComparison.differing.slice(0,50),objects:schemaComparison.objects});
+  // 2. the capture, bracketed by the fence
+  const fence0=await readFence(live.binding,{now});
+  const sink=replicaSink(replica);
+  sink.prepare();
+  const revisionRowsLoaded=sink.revisions(fence0);
+  const manifest={};
+  const captureStart=now();
+  for(const spec of EXTRACT_TABLES){manifest[spec.name]=await extractTable(live.binding,spec,rows=>sink.rows(spec.name,rows));progress({table:spec.name,rows:manifest[spec.name].rows});}
+  const singletons={};
+  for(const name of SINGLETON_TABLES){
+   const rows=await rowsOf(live.binding,'SELECT * FROM '+name);
+   singletons[name]={rows:rows.length,sha256:sha256(stableJson(rows))};
+   if(rows.length)sink.rows(name,rows);
+  }
+  sink.finish();
+  const captureEnd=now();
+  const fence1=await readFence(live.binding,{now});
+  assertSameFence(fence0,fence1,'snapshot_moved_during_capture');
+  const captured=counted(replica.db);
+  // 3. the replica's own view of the captured facts: its revisions must be the captured fence rows (the reader and the S8 manifest see the REAL revisions,
+  // never synthetic zeros) and every Person must have one; then everything the grounding needs is derived from these captured facts, BEFORE the live phase
+  const snap=await readSnapshot(captured.binding,{now});
+  if(snap.diagnostics.missingRecords>0)throw stop('seed_incomplete',{missingRecords:snap.diagnostics.missingRecords});
+  const replicaPersonRevisions=Object.fromEntries(snap.revRows.map(row=>[row.id,row.revision]));
+  if(stableJson(replicaPersonRevisions)!==stableJson(Object.fromEntries(Object.entries(fence0.revisions.person).sort(([x],[y])=>(x<y?-1:x>y?1:0)))))throw stop('replica_revisions_disagree');
+  // SPARSE revision contract (the one the writers and O2 already use: canonical-mutations.js REVISION is COALESCE(revision,0), BUMP inserts 1, O2 buildInput and the
+  // shadow reader map a missing row to 0). A Person without a physical row is revision 0, not an error; no row is ever created and nothing is backfilled. The raw fence
+  // above keeps presence exactly (a missing row is not a physical zero), and buildInput's effective map uses 0 ONLY where the captured row is absent.
+  const personsWithoutRow=(await rowsOf(captured.binding,"SELECT COUNT(*) AS n FROM person p WHERE NOT EXISTS (SELECT 1 FROM canonical_revision r WHERE r.kind='person' AND r.id=p.id)"))[0].n;
+  // A typed legacy key a shadowed record lacks would make the plan and the writers judge different evidence: a real gap stops the run (as O2 does); the counts are reported either way.
+  const typedLegacy={keysUnshadowed:snap.diagnostics.typedLegacyKeysUnshadowed,missingForShadowed:snap.diagnostics.typedLegacyMissingForShadowed,recordExternalIds:manifest.person_record_external_id.rows};
+  if(typedLegacy.missingForShadowed.keys>0)throw stop('typed_legacy_gap_for_shadowed',typedLegacy.missingForShadowed);
+  // Monotonicity against the saved O2 baseline: a still-existing holder's previously known positive revision must not silently disappear or decrease. Holders that
+  // retired since (merged away, split) legitimately leave the holder set and are only counted; no revision row is required for every record.
+  const baselineRevisions=o2.baselinePlan.manifest?.revisions??o2.baselinePlan.revisions??{};
+  const effective=snap.revisions;
+  const regressed=[];let retiredBaselineHolders=0,baselinePositive=0;
+  for(const [id,value] of Object.entries(baselineRevisions)){
+   if(!(value>0))continue;
+   baselinePositive++;
+   if(!Object.hasOwn(effective,id)){retiredBaselineHolders++;continue;}
+   if((effective[id]??0)<value)regressed.push({id,baseline:value,current:effective[id]??0});
+  }
+  if(regressed.length)throw stop('baseline_revision_regressed',{count:regressed.length,sample:regressed.slice(0,50)});
+  const redirects=(await rowsOf(captured.binding,'SELECT from_id,to_person_id FROM person_redirect ORDER BY from_id')).map(row=>({fromId:row.from_id,toId:row.to_person_id}));
+  const cohort=holdersOf(snap.membership);
+  const competing=deriveClaims(snap.input,snap.membership).competing;
+  const filmCounts=new Map(),aliasCounts=new Map(),capped=[];
+  {
+   const perHolder=new Map();
+   for(const credit of snap.input.credits){const holder=snap.membership[credit.personId]??credit.personId;if(!perHolder.has(holder))perHolder.set(holder,new Set());perHolder.get(holder).add(credit.filmId);}
+   for(const [holder,films] of perHolder)filmCounts.set(holder,films.size);
+   for(const row of await rowsOf(captured.binding,'SELECT r.person_id AS person_id,COUNT(*) AS n FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id GROUP BY r.person_id'))aliasCounts.set(row.person_id,row.n);
+   const keyCounts=new Map(await rowsOf(captured.binding,'SELECT r.person_id AS person_id,COUNT(*) AS n FROM person_record_external_id e JOIN person_record r ON r.record_id=e.record_id GROUP BY r.person_id').then(rows=>rows.map(row=>[row.person_id,row.n])));
+   const formerCounts=new Map();
+   for(const row of redirects)formerCounts.set(row.toId,(formerCounts.get(row.toId)??0)+1);
+   for(const id of cohort.all)if(cohort.sizes.get(id)>PERSON_RECORD_CAP||(keyCounts.get(id)??0)>PERSON_KEY_CAP||(formerCounts.get(id)??0)>PERSON_REDIRECT_CAP||(aliasCounts.get(id)??0)>PERSON_ALIAS_CAP)capped.push(id);
+  }
+  const plan=selectWitnesses({membership:snap.membership,filmCounts,aliasCounts,capped,redirects,claims:snap.storedClaims,competing,perClass:witnessesPerClass});
+  const countsOf=new Map();
+  for(const id of cohort.all)countsOf.set(id,{films:filmCounts.get(id)??0,aliases:aliasCounts.get(id)??0});
+  for(const row of redirects)countsOf.set(row.fromId,countsOf.get(row.toId)??{});
+  // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
+  const groundingStart=now();
+  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[]};
+  const fence2=await readFence(live.binding,{now});
+  assertSameFence(fence0,fence2,'snapshot_moved_during_grounding');
+  const groundingEnd=now();
+  // 5. the offline replay and comparison over the replica
+  const legacyInput=await readLegacyInput(captured.binding,snap);
+  const factsAfter=await readFacts(captured.binding);
+  const digest={digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)};
+  const env={DB:captured.binding};
+  const persons=[],unserved=[];
+  let aliasPages=0,filmographyPages=0;
+  for(const [index,personId] of cohort.all.entries()){
+   const out=await replayHolder(env,personId);
+   if(out.unserved)unserved.push(out.unserved);else{persons.push(out.snapshot);aliasPages+=out.aliasPages;filmographyPages+=out.filmographyPages;}
+   if((index+1)%2000===0)progress({replayed:index+1,of:cohort.all.length});
+  }
+  const probes=[];let skippedKeys=0;
+  for(const key of probeKeysOf({claims:snap.storedClaims,competing,scope:keyProbes})){
+   if(!validKey(key.scheme,key.value)){skippedKeys++;continue;}
+   probes.push(await resolvePersonByKey(env,key));
+  }
+  const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes},snapshot:digest,baseline:o2.baselinePlan,revisions:snap.revisions});
+  const holderRevisions=snap.revisions;
+  const moved=report.manifest?.movedPersons??null;
+  // 5. the report
+  const limitations={partialRecords:persons.filter(item=>item.partial.records).length,partialExternalIds:persons.filter(item=>item.partial.externalIds).length,partialFormerIds:persons.filter(item=>item.partial.formerIds).length,unserved:unserved.length,keysSkippedInvalid:skippedKeys};
+  const evidence={
+   reportVersion:REPORT_VERSION,harnessVersion:PARITY_VERSION,
+   pins:{operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null,migrationsIdentity:await migrationsIdentity(migrationsDir),schemaVersion:replica.applied.version},
+   o2:{baselineSnapshot:o2.baselinePlan.snapshot,baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256},
+   schema:schemaComparison,
+   tables:manifest,singletons,
+   snapshot:digest,
+   fences:{before:fenceSummary(fence0),afterCapture:fenceSummary(fence1),afterGrounding:fenceSummary(fence2)},
+   intervals:{runStartedAt:startedAt,captureStartedAt:captureStart,captureEndedAt:captureEnd,groundingStartedAt:groundingStart,groundingEndedAt:groundingEnd},
+   witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
+   revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence0.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
+    baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
+   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries},
+   typedLegacy,
+  };
+  const groundingComplete=witnessesPerClass>0&&grounded.observed.attempted>0&&grounded.observed.observed===grounded.observed.attempted&&grounded.failures.length===0;
+  const result={
+   operation:'verify',writes:false,writeState:'none',operatorSha256:operatorSha256(),harnessVersion:PARITY_VERSION,reportVersion:REPORT_VERSION,
+   ok:report.ok&&grounded.failures.length===0,
+   passed:report.passed&&unserved.length===0&&groundingComplete,
+   replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
+   liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
+   production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:grounded.observed.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
+   consistency:{guarantee:'equal full (kind,id,revision) row sets of canonical_revision for kinds person and film and equal authority/owner markers before the capture, after it and after the grounding',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries and the snapshot/membership digests in evidence; a later O3 must re-read the same fence and refuse any difference, or run the existing delta/recheck path'},
+   replica:{file:keepReplica?replica.file:null,kept:keepReplica,deleted:!keepReplica,migrationsApplied:replica.applied.files},
+   typedLegacy,limitations,readerUnserved:unserved,
+   baseline:{manifest:report.manifest,watermark:o2.baselineWatermark},
+   snapshot:report.snapshot,diagnostics:snap.diagnostics,
+   summary:report.summary,groups:report.groups,credits:report.credits,claims:report.claims,facts:report.facts,validation:report.validation,reader:report.reader,candidates:report.candidates,issues:report.issues,ownerSamePending:report.ownerSamePending,findings:report.findings,
+   evidence,evidenceSha256:evidenceSha256(evidence),
+  };
+  return result;
+ }finally{
+  if(!keepReplica)fs.rmSync(workDir,{recursive:true,force:true});
+ }
+}
+
+export async function execute(command,{binding,params={},now=()=>new Date().toISOString(),sleep=realSleep,progress,gitProbe=defaultGitProbe,migrationsDir}={}){
+ if(command==='status')return {operation:'status',writes:false,writeState:'none',...await readStatus(binding)};
+ if(command==='estimate')return {operation:'estimate',writes:false,writeState:'none',operatorSha256:operatorSha256(),...await estimate(binding)};
+ if(command==='verify'){
+  if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
+  const probe=gitProbe();
+  if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
+  if(!probe.clean)throw stop('worktree_not_clean');
+  const o2=loadO2State(params.stateDir);
+  return verify(binding,{o2,workDir:params.workDir,keyProbes:params.keyProbes,witnessesPerClass:params.witnessesPerClass,keepReplica:params.keepReplica,pins:{tree:probe.tree,commit:probe.commit},now,sleep,progress,migrationsDir});
+ }
+ throw stop('unknown_command');
+}
+
+// ---- arguments ----
+const OPTIONS={'--target':'target','--operator-sha256':'operatorSha256','--tree':'tree','--state-dir':'stateDir','--work-dir':'workDir','--key-probes':'keyProbes','--witnesses-per-class':'witnessesPerClass','--report-file':'reportFile'};
+const FLAGS={'--keep-replica':'keepReplica'};
+const COMMANDS=['--status','--estimate','--verify'];
+export function parseArgs(argv){
+ const usage=()=>{throw new OperatorStop('usage',2);};
+ const args=argv.slice(2);
+ const commands=args.filter(arg=>COMMANDS.includes(arg));
+ if(commands.length>1)usage();
+ const parsed={};
+ for(let index=0;index<args.length;index++){
+  const arg=args[index];
+  if(COMMANDS.includes(arg))continue;
+  if(FLAGS[arg]){if(parsed[FLAGS[arg]])usage();parsed[FLAGS[arg]]=true;continue;}
+  if(!OPTIONS[arg])usage();
+  const next=args[index+1];
+  if(next===undefined||next.startsWith('--')||parsed[OPTIONS[arg]]!==undefined)usage();
+  parsed[OPTIONS[arg]]=next;index++;
+ }
+ const command=commands[0]?commands[0].slice(2):'status';
+ if(parsed.target===undefined){
+  if(command!=='status')throw new OperatorStop('target_required',2);
+  return {report:{configured:false,writes:false,writeState:'none'}};
+ }
+ if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
+ const verify=command==='verify';
+ const verifyOnly=['operatorSha256','tree','stateDir','workDir','keyProbes','witnessesPerClass','reportFile','keepReplica'];
+ if(!verify&&verifyOnly.some(name=>parsed[name]!==undefined))usage();
+ const params={};
+ if(verify){
+  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))usage();
+  if(!/^[0-9a-f]{40}$/.test(parsed.tree||''))usage();
+  if(!parsed.stateDir||!parsed.workDir)usage();
+  if(parsed.keyProbes!==undefined&&!KEY_PROBE_SCOPES.includes(parsed.keyProbes))usage();
+  if(parsed.witnessesPerClass!==undefined&&!/^\d{1,3}$/.test(parsed.witnessesPerClass))usage();
+  const state=path.resolve(parsed.stateDir),work=path.resolve(parsed.workDir),repo=ROOT;
+  const inside=(child,parent)=>child===parent||child.startsWith(parent+path.sep);
+  if(inside(work,repo)||inside(repo,work)||inside(work,state)||inside(state,work))throw new OperatorStop('work_dir_invalid',2);
+  if(parsed.reportFile!==undefined){
+   const file=path.resolve(parsed.reportFile);
+   if(inside(file,state))throw new OperatorStop('report_file_in_state_dir',2);
+   if(inside(file,repo))throw new OperatorStop('report_file_in_repository',2);
+   params.reportFile=file;
+  }
+  Object.assign(params,{operatorSha256:parsed.operatorSha256,tree:parsed.tree,stateDir:parsed.stateDir,workDir:work,keyProbes:parsed.keyProbes??'claims',witnessesPerClass:parsed.witnessesPerClass===undefined?DEFAULT_WITNESSES_PER_CLASS:Number(parsed.witnessesPerClass),keepReplica:parsed.keepReplica===true});
+ }
+ return {command,params};
+}
+
+export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,deps=null}={}){
+ try{
+  const parsed=parseArgs(argv);
+  if(parsed.report)return {exit:0,result:parsed.report};
+  let binding;
+  if(deps)({binding}=deps);
+  else{
+   const target=productionTarget(env);
+   if(target.accountId!==PRODUCTION_ACCOUNT_ID)throw stop('account_mismatch');
+   // chain (outer to inner): read-only guard -> zero-written-rows accounting for SELECT -> pacing + bounded read retry -> network
+   const guarded=readOnlyFetch(accountedFetch(pacedFetch(fetchImpl)));
+   const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:guarded,retries:0});
+   const described=await adapter.describe();
+   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
+   binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
+  }
+  const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir});
+  if(parsed.params?.reportFile){
+   fs.mkdirSync(path.dirname(parsed.params.reportFile),{recursive:true});
+   fs.writeFileSync(parsed.params.reportFile,JSON.stringify(result),{flag:'wx',mode:0o600});
+  }
+  return {exit:0,result};
+ }catch(error){
+  const stopError=normalize(error);
+  return {exit:stopError.exit,result:{reason:stopError.reason,writes:false,writeState:'none',...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{})}};
+ }
+}
+const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
+if(invoked){
+ const {exit,result}=await runCanonicalPersonV1Parity({deps:null});
+ if(result.reason)process.stderr.write(result.reason+'\n');
+ process.stdout.write(JSON.stringify(result)+'\n');
+ process.exitCode=exit;
+}
