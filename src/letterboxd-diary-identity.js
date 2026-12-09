@@ -971,6 +971,17 @@ const LetterboxdDiaryIdentity=(()=>{
   for(const [lid,statement] of fences){const outcome=outcomes.get(lid);if(outcome)outcome.historyGuard=statement;}
   // AIR-673: the Watchlist ledger settles its row with the same ownership assertion in ITS batch.
   for(const [lid,statement] of ownerStatements){const outcome=outcomes.get(lid);if(outcome&&outcome.class==='settled')outcome.ownerGuard=statement;}
+  // AIR-826: what the Watchlist route decided for every id that did NOT settle, as members of CLOSED vocabularies only (anything outside them is `other`; flags are boolean or null, the attempt count a bounded integer).
+  // No id, slug, proof, token or free text can reach the line. Bounded to five lines a step; best effort, no outcome changes.
+  if(route==='watchlist_admission'){
+   let shown=0;
+   const known=new Set([...TRANSPORT_REASONS,...NOT_NOW_REASONS,...GONE_REASONS,...SETTLED_REASONS,'unresolved','source_changed','link_conflict','link_failed','evidence_unrecorded','needs_owner_review']);
+   for(const [,outcome] of outcomes){
+    if(outcome.class==='settled')continue;
+    if(shown++>=5)break;
+    try{console.log(JSON.stringify({event:'watchlist_identity_outcome',class:['transport','not_now','gone','definite','intent'].includes(outcome.class)?outcome.class:'other',reason:known.has(outcome.reason)?outcome.reason:'other',checked:outcome.checked===true,envelopePending:typeof outcome.envelopePending==='boolean'?outcome.envelopePending:null,attempts:Number.isInteger(outcome.attempts)?Math.min(Math.max(outcome.attempts,0),1000):null,retry:!!outcome.retryAt}));}catch{}
+   }
+  }
   // ADR 0184: the canonical Letterboxd claim of the ids whose Ratings link is now durable (after the facts and the settled pending document). Never throws, never delays the rating or the Event.
   // INACTIVE (the module's activation constant is off): nothing is requested and nothing is stored. ACTIVE: an id whose claim is not proved (refused, unknown, deferred, failed, not attempted for budget or cap) keeps a bounded
   // `claim_pending` entry that later ordinary steps serve, also when the id has left Diary page 1; a proved claim clears it. Attempts are bounded like every source retry and the entry stays visible after the last one.
