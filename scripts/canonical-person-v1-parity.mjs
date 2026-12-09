@@ -504,7 +504,100 @@ export function groundingCalls(witness,{films=0,aliases=0}={}){
  return calls;
 }
 export const GROUND_PAGE_CAP=1000;
-const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){return {error:error?.code??error?.message??'error'};}};
+// ---- grounding diagnostics (AIR-763): WHY a grounding call failed, never the raw provider text ----
+// A failure is classified from the error chain only: a safe reader code (film_person_unavailable, person_cursor_stale ...), the transport kind and HTTP status of the
+// D1 adapter error, and a closed category derived from the message by pattern. The message itself (provider text) is never copied into the shared report.
+const SAFE_CODE=/^[a-z][a-z0-9_]{2,60}$/;
+export function classifyFailure(error){
+ const chain=[];
+ for(let item=error,depth=0;item&&depth<5;item=item.cause,depth++)chain.push(item);
+ const code=chain.map(item=>item?.code).find(value=>typeof value==='string'&&SAFE_CODE.test(value))??null;
+ const status=chain.map(item=>item?.details?.status??item?.status).find(value=>Number.isInteger(value))??null;
+ const kind=chain.map(item=>item?.kind).find(value=>typeof value==='string'&&SAFE_CODE.test(value))??null;
+ const text=chain.map(item=>String(item?.message??item)).join(' ');
+ let category;
+ if(/no such table/i.test(text))category='absent_table';
+ else if(/no such column/i.test(text))category='absent_column';
+ else if(/too many (sql )?variables|too many terms|statement too long|too large|string or blob too big/i.test(text))category='statement_limit';
+ else if(/syntax error/i.test(text))category='sql_syntax';
+ else if(/timeout|timed out|aborted/i.test(text))category='timeout';
+ else if(chain.some(item=>item?.temporary===true)||status===429||(status!==null&&status>=500)||/overload|busy|temporar/i.test(text))category='transient';
+ else if(status===400)category='rejected_statement';
+ else if(code)category='reader_error';
+ else category='other';
+ return {category,code,status,kind};
+}
+const errorInfo=new WeakMap(); // answer record -> classification; kept out of the answer so equality is unchanged
+const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){const out={error:error?.code??error?.message??'error'};errorInfo.set(out,classifyFailure(error));return out;}};
+// What a shared report may say of an error: the safe reader code when there is one, else the closed category. Never provider text.
+const publicError=answer=>{const info=errorInfo.get(answer);return info?(info.code??info.category):'error';};
+// The shape of one successful answer: scalar header fields (name and short value only when boolean), list lengths. No row values, ids or cursors.
+const listKeys=answer=>Object.keys(answer??{}).filter(key=>Array.isArray(answer[key])).sort();
+const headerKeys=answer=>Object.keys(answer??{}).filter(key=>!Array.isArray(answer[key])&&key!=='nextCursor').sort();
+const shapeOf=answer=>({lists:Object.fromEntries(listKeys(answer).map(key=>[key,answer[key].length])),hasNextCursor:(answer?.nextCursor??null)!==null,header:headerKeys(answer).length});
+const BOUND=20;
+const countDiff=(left,right)=>{const l=left.map(stableJson),r=right.map(stableJson);const rs=new Set(r),ls=new Set(l);return {onlyLive:l.filter(item=>!rs.has(item)).length,onlyReplica:r.filter(item=>!ls.has(item)).length};};
+// The kind of a disagreement, decided from the two sides, in a fixed order: an error on one side beats everything (an opaque digest mismatch used to hide it).
+export function mismatchDiagnosis(live,replica){
+ const side=r=>({state:r.errored?'error':r.stalled?'cursor_stalled':r.finished?'complete':'incomplete',pages:r.answers.length,
+  errors:r.answers.map((item,page)=>item.error===undefined?null:{page,error:publicError(item),...(errorInfo.get(item)??{})}).filter(Boolean).slice(0,BOUND)});
+ const sides={live:side(live),replica:side(replica)};
+ if(live.errored&&replica.errored)return {kind:'error_both_sides',...sides};
+ if(live.errored)return {kind:'error_live_only',...sides};
+ if(replica.errored)return {kind:'error_replica_only',...sides};
+ if(live.answers.length!==replica.answers.length)return {kind:'page_count',...sides};
+ const pages=[];
+ let kind=null;
+ live.answers.forEach((item,page)=>{
+  const a=item.ok,b=replica.answers[page].ok;
+  const entry={page};
+  const keysA=listKeys(a),keysB=listKeys(b);
+  const header=[...new Set([...headerKeys(a),...headerKeys(b)])].filter(key=>stableJson(a?.[key]??null)!==stableJson(b?.[key]??null)).sort();
+  if(header.length){entry.headerFields=header.slice(0,BOUND);}
+  if(stableJson(keysA)!==stableJson(keysB))entry.listFields={live:keysA,replica:keysB};
+  const lists={};
+  for(const key of new Set([...keysA,...keysB])){
+   const x=a?.[key]??[],y=b?.[key]??[];
+   if(stableJson(x)===stableJson(y))continue;
+   const diff=countDiff(x,y);
+   const ids=list=>list.map(row=>stableJson(row?.filmId??row?.id??row));
+   const sameMembers=x.length===y.length&&!diff.onlyLive&&!diff.onlyReplica;
+   const sameIds=stableJson([...ids(x)].sort())===stableJson([...ids(y)].sort());
+   lists[key]={live:x.length,replica:y.length,...diff,reason:sameMembers?'order':sameIds?'row_fields':x.length!==y.length?'row_count':'row_members'};
+  }
+  if(Object.keys(lists).length)entry.lists=lists;
+  if(stableJson(a?.nextCursor??null)!==stableJson(b?.nextCursor??null))entry.cursor={live:a?.nextCursor==null?'absent':'present',replica:b?.nextCursor==null?'absent':'present'};
+  if(Object.keys(entry).length>1){
+   pages.push(entry);
+   if(!kind)kind=entry.listFields?'shape':Object.keys(lists).length?Object.values(lists)[0].reason:entry.cursor&&!entry.headerFields?'cursor':'header';
+  }
+ });
+ return {kind:kind??'digest_only',...sides,pages:pages.slice(0,BOUND)};
+}
+// Statement accounting of the live reader per named phase. The binding is wrapped (not the transport): each statement is recorded with the witness class, the reader
+// call, a fingerprint of its normalized SQL TEMPLATE (parameters are bound, so no value is in it) and its outcome (ok, or the classified failure). Counts only.
+export const statementFingerprint=sql=>sha256(String(sql).replace(/\s+/g,' ').trim()).slice(0,12);
+export function createStatementTracker({cap=200}={}){
+ const table=new Map();
+ let at={class:'unknown',call:'unknown'};
+ const state={truncated:false};
+ const record=(sql,error)=>{
+  const info=error?classifyFailure(error):null;
+  const outcome=info?'error:'+info.category+(info.status!==null?':http'+info.status:''):'ok';
+  const key=[at.class,at.call,statementFingerprint(sql),outcome].join('|');
+  const entry=table.get(key);
+  if(entry){entry.count++;return;}
+  if(table.size>=cap){state.truncated=true;return;}
+  table.set(key,{class:at.class,call:at.call,fingerprint:statementFingerprint(sql),verb:/^\s*with\b/i.test(sql)?'with':/^\s*select\b/i.test(sql)?'select':'other',outcome,count:1});
+ };
+ const wrap=db=>{
+  const run=async(sql,fn)=>{try{const out=await fn();record(sql,null);return out;}catch(error){record(sql,error);throw error;}};
+  const statement=(sql,stmt)=>({...stmt,all:(...args)=>run(sql,()=>stmt.all(...args)),first:(...args)=>run(sql,()=>stmt.first(...args))});
+  return {...db,prepare:sql=>{const inner=db.prepare(sql);return {...statement(sql,inner),bind:(...params)=>statement(sql,inner.bind(...params))};}};
+ };
+ return {wrap,setPhase:value=>{at=value;},summary:()=>({statements:[...table.values()].sort((x,y)=>(x.class+x.call+x.fingerprint+x.outcome<y.class+y.call+y.fingerprint+y.outcome?-1:1)),truncated:state.truncated,
+  byOutcome:[...table.values()].reduce((acc,item)=>{acc[item.outcome]=(acc[item.outcome]??0)+item.count;return acc;},{})})};
+}
 // Runs one call (following nextCursor pages) on an env; errors are data, but a call only counts as OBSERVED when every page answered and the traversal ended
 // (no nextCursor left). A page cap reached, an error, a stalled cursor are all `observed:false`.
 export async function runCall(call,env,{sleep,retry}){
@@ -522,26 +615,30 @@ export async function runCall(call,env,{sleep,retry}){
  return {answers,finished,stalled,errored:answers.some(item=>item.error),observed:finished&&!stalled&&!answers.some(item=>item.error)};
 }
 // A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
-// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed.
-export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{}}){
+// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed. Every failure carries a structured
+// `diagnosis` (side-specific state, error classification, mismatch kind and bounded counts); the exact-equality verdict is unchanged.
+export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{},tracker=createStatementTracker()}){
  const failures=[];
  const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0};
  const countedSleep=async ms=>{observed.readerRetries++;await sleep(ms);};
+ const liveTracked=tracker.wrap(live);
  for(const witness of witnesses){
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   const [l,r]=[await runCall(call,{DB:live},{sleep:countedSleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
+   tracker.setPhase({class:witness.class,call:call.name});
+   const l=await runCall(call,{DB:liveTracked},{sleep:countedSleep,retry:true});
+   const r=await runCall(call,{DB:replica},{sleep,retry:false});
    observed.attempted++;observed.pages+=l.answers.length;
    observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
    const base={class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
-   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers))});
-   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?.error??null,replicaError:r.answers.find(item=>item.error)?.error??null});
+   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers)),diagnosis:mismatchDiagnosis(l,r)});
+   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?publicError(l.answers.find(item=>item.error)):null,replicaError:r.answers.find(item=>item.error)?publicError(r.answers.find(item=>item.error)):null,diagnosis:mismatchDiagnosis(l,r)});
    else if(!l.observed||!r.observed)failures.push({...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal'});
    else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;}
   }
   progress({witness:witness.class});
  }
- return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch')};
+ return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch'),statements:tracker.summary()};
 }
 
 // ---- the O2 state (read only; never rewritten) ----
@@ -762,7 +859,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
   const groundingStart=now();
   trail.intervals.groundingStartedAt=groundingStart;trail.phase='grounding';
-  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[]};
+  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[],statements:{statements:[],truncated:false,byOutcome:{}}};
   const adjudged2=await adjudicateFence({live:live.binding,replica:replica.db,before:fence1,after:await readFence(live.binding,{now}),reason:'snapshot_moved_during_grounding',now,observe:observer('AfterGrounding')});
   const fence2=adjudged2.fence;
   trail.fences.afterGrounding=fenceSummary(fence2);trail.phase='replay';
@@ -807,7 +904,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
    revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence0.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
     baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
-   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries},
+   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries,failureKinds:grounded.failures.reduce((acc,item)=>{const kind=item.diagnosis?.kind??item.reason;acc[kind]=(acc[kind]??0)+1;return acc;},{}),liveStatements:grounded.statements},
    typedLegacy,
    eligibility:{v1Passed:passedFinal,ok:okFinal,parityPassed:report.passed,readerUnserved:unserved.length,groundingComplete,witnessesPerClass,keyProbes},
    filmProof:filmProof?proofSummary(filmProof):null,

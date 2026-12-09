@@ -804,4 +804,88 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
   const hit = fs.readdirSync('src', {recursive: true}).filter(name => String(name).endsWith('.js')).filter(name => /canonical-person-v1-parity/.test(fs.readFileSync(path.join('src', String(name)), 'utf8')));
   assert.deepEqual(hit, [], 'no Worker module imports the V1 runner');
 }
+// ---- grounding diagnostics (AIR-763 second live V1): a failure says WHY, side by side, without raw provider text ----
+{
+  const ok = value => ({ok: value}), bad = (code, extra = {}) => { const e = Object.assign(new Error(code), {code}, extra); return e; };
+  const side = answers => ({answers, finished: true, stalled: false, errored: answers.some(a => a.error !== undefined), observed: !answers.some(a => a.error !== undefined)});
+  const sideOf = async fns => V1.runCall({name: 'x', paged: false, run: async (env, cursor) => fns.shift()()}, {}, {retry: false});
+  const page = (films, extra = {}) => ({found: true, complete: true, nextCursor: null, films, ...extra});
+  const f = (filmId, roles = ['director']) => ({filmId, roles});
+  // an error on ONE side is named as such (it used to be an opaque digest mismatch)
+  const errored = await sideOf([async () => { throw bad('film_person_unavailable', {cause: Object.assign(new Error('D1 request failed with HTTP 400 secret-token-xyz'), {kind: 'request', details: {status: 400}})}); }]);
+  const fine = await sideOf([async () => page([f('a')])]);
+  const diagLive = V1.mismatchDiagnosis(errored, fine);
+  assert.equal(diagLive.kind, 'error_live_only');
+  assert.equal(diagLive.live.state, 'error'); assert.equal(diagLive.replica.state, 'complete');
+  assert.deepEqual({code: diagLive.live.errors[0].code, status: diagLive.live.errors[0].status, kind: diagLive.live.errors[0].kind}, {code: 'film_person_unavailable', status: 400, kind: 'request'});
+  assert.equal(V1.mismatchDiagnosis(fine, errored).kind, 'error_replica_only');
+  assert.equal(V1.mismatchDiagnosis(errored, errored).kind, 'error_both_sides');
+  assert.equal(JSON.stringify(diagLive).includes('secret-token-xyz'), false, 'no provider text in a diagnosis');
+  // successful but unequal answers are told apart
+  const kind = async (a, b) => V1.mismatchDiagnosis(await sideOf([async () => a]), await sideOf([async () => b])).kind;
+  assert.equal(await kind(page([f('a'), f('b')]), page([f('b'), f('a')])), 'order');
+  assert.equal(await kind(page([f('a'), f('b')]), page([f('a')])), 'row_count');
+  assert.equal(await kind(page([f('a'), f('b')]), page([f('a'), f('c')])), 'row_members');
+  assert.equal(await kind(page([f('a', ['director'])]), page([f('a', ['writer'])])), 'row_fields');
+  assert.equal(await kind(page([f('a')], {complete: true}), page([f('a')], {complete: false})), 'header');
+  assert.equal(await kind(page([f('a')], {nextCursor: 'c1'}), page([f('a')], {nextCursor: null})), 'cursor');
+  const two = await V1.runCall({name: 'x', paged: true, run: async (env, cursor) => cursor ? page([f('b')]) : page([f('a')], {nextCursor: 'c1'})}, {}, {retry: false});
+  assert.equal(V1.mismatchDiagnosis(two, fine).kind, 'page_count');
+  const detail = V1.mismatchDiagnosis(await sideOf([async () => page([f('a'), f('b')])]), await sideOf([async () => page([f('a'), f('c')])]));
+  assert.deepEqual(detail.pages[0].lists.films, {live: 2, replica: 2, onlyLive: 1, onlyReplica: 1, reason: 'row_members'}, 'counts only, never ids');
+  assert.equal(JSON.stringify(detail).includes('"b"'), false);
+  // the classification of provider errors: closed categories, optional absence distinguished from an unexpected HTTP error
+  const cls = (message, extra = {}) => V1.classifyFailure(Object.assign(new Error(message), extra)).category;
+  assert.equal(cls('no such table: person_portrait_source: SQLITE_ERROR', {kind: 'request', details: {status: 400}}), 'absent_table');
+  assert.equal(cls('something else', {kind: 'request', details: {status: 400}}), 'rejected_statement');
+  assert.equal(cls('x', {details: {status: 503}}), 'transient');
+  assert.equal(cls('too many SQL variables'), 'statement_limit');
+  assert.equal(cls('near "x": syntax error'), 'sql_syntax');
+  assert.equal(cls('boom'), 'other');
+  // the statement tracker counts by phase, fingerprint and outcome; no SQL text, no values
+  const tracker = V1.createStatementTracker({cap: 3});
+  const db = {prepare: sql => { const stmt = {bind: (...p) => stmt, all: async () => { if (/missing/.test(sql)) throw Object.assign(new Error('no such table: missing'), {kind: 'request', details: {status: 400}}); return {results: []}; }, first: async () => null}; return stmt; }};
+  const wrapped = tracker.wrap(db);
+  tracker.setPhase({class: 'singleton', call: 'readCanonicalPerson'});
+  await wrapped.prepare('SELECT 1 FROM t WHERE a=?').bind('secret-value').all();
+  await wrapped.prepare('SELECT 1 FROM t WHERE a=?').bind('other-value').all();
+  await assert.rejects(wrapped.prepare('SELECT * FROM missing').bind().all());
+  const sum = tracker.summary();
+  assert.deepEqual(sum.byOutcome, {ok: 2, 'error:absent_table:http400': 1});
+  assert.equal(sum.statements.length, 2); assert.equal(JSON.stringify(sum).includes('secret-value'), false); assert.equal(JSON.stringify(sum).includes('SELECT'), false);
+  assert.equal(V1.statementFingerprint('SELECT   1 FROM t WHERE a=?'), V1.statementFingerprint('SELECT 1 FROM t WHERE a=?'));
+  await wrapped.prepare('SELECT 2 FROM u').bind().all(); await wrapped.prepare('SELECT 3 FROM v').bind().all();
+  assert.equal(tracker.summary().truncated, true, 'the table is bounded');
+}
+{
+  // through the real runner: the optional portrait table is absent in this schema, so a live read of it is an EXPECTED, accounted absence and not a failure
+  const out = await run(d1Standin(copyWorld('diag-normal')));
+  assert.deepEqual(out.liveObservation.failures, []);
+  const stmts = out.evidence.grounding.liveStatements;
+  assert.ok(stmts.byOutcome.ok > 0, JSON.stringify(stmts.byOutcome));
+  assert.equal(out.production.writes, 0); assert.equal(out.writes, false);
+  assert.equal(out.evidence.grounding.failureKinds && Object.keys(out.evidence.grounding.failureKinds).length, 0);
+}
+{
+  // a live-only HTTP 400 on the redirect check of a filmography: named as an error on the live side with its HTTP status, a closed category, the phase and the
+  // statement fingerprint; the report carries no provider text, and the verdict stays a failure
+  const copy = copyWorld('diag-400');
+  let hits = 0;
+  const hit = d1Standin(copy, {onQuery: text => { if (/FROM film_redirect WHERE from_id IN \(/.test(text) && hits++ === 0) throw Object.assign(new Error('D1 request failed with HTTP 400 secret-token-xyz'), {kind: 'request', details: {status: 400}}); }});
+  const out = await run(hit);
+  assert.equal(out.passed, false); assert.equal(out.evidence.eligibility.groundingComplete, false);
+  const failure = out.liveObservation.failures.find(item => item.diagnosis);
+  assert.ok(failure, JSON.stringify(out.liveObservation.failures).slice(0, 300));
+  assert.equal(failure.call, 'readPersonFilmography');
+  assert.equal(failure.diagnosis.kind, 'error_live_only');
+  assert.equal(failure.diagnosis.live.errors[0].category, 'rejected_statement'); assert.equal(failure.diagnosis.live.errors[0].status, 400);
+  assert.equal(failure.diagnosis.replica.state, 'complete');
+  assert.equal(out.evidence.grounding.liveStatements.byOutcome['error:rejected_statement:http400'], 1);
+  const bad = out.evidence.grounding.liveStatements.statements.find(item => item.outcome === 'error:rejected_statement:http400');
+  assert.equal(bad.call, 'readPersonFilmography'); assert.match(bad.fingerprint, /^[0-9a-f]{12}$/); assert.equal(bad.verb, 'select');
+  assert.equal(JSON.stringify(out).includes('secret-token-xyz'), false, 'no provider text anywhere in the report');
+  assert.equal(out.production.writes, 0);
+  assert.equal(out.filmProof, undefined, 'a failed run still yields no proof');
+}
+
 console.log('canonical-person-v1-parity: ok');
