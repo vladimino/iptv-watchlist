@@ -836,6 +836,7 @@ export async function run(env, payload, step, hooks = {}) {
   // wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
   // the existing step cap and the slot deadline. Every step result is kept and aggregated into the slot summary with the reason it stopped. It never changes an Event outcome and never delays the close past the deadline.
   let admissionStop = null;
+  let admissionCursor = null;
   const admissionSteps = [];
   const admissionRan = isPort(ports.watchlist) && ['committed', 'no_change'].includes(watchlist.outcome);
   if (admissionRan && typeof ports.watchlist.continueAdmission === 'function') {
@@ -845,9 +846,10 @@ export async function run(env, payload, step, hooks = {}) {
       admissionStop = 'step_cap';
       for (let i = 0; i < LIMITS.stepCap; i++) {
         if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
-        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
+        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx, {cursor: admissionCursor}).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
         admissionSteps.push(result);
+        admissionCursor = Array.isArray(result.cursor) ? result.cursor : null;
         // Every stop has a typed reason: a step that neither continues nor says why is not "drained".
         if (result.more !== true) { admissionStop = result.reason || 'unclassified'; break; }
       }

@@ -155,9 +155,11 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
   // reason says so (`stopped: 'budget'`), which is not a completed non-moving pass; one that drained its due rows says `drained`; a pass that failed carries its own error.
   const PASS_MAX = 4;
   return async (ctx, opts = {}) => {
-    const first = await onePass(ctx, opts, []);
+    // `opts.exclude`: the ids an earlier step of the SAME slot already offered without moving them (the durable cursor the Workflow carries between continuation steps), so a large non-moving backlog is walked, not restarted.
+    const carried = Array.isArray(opts.exclude) ? opts.exclude.filter(lid => typeof lid === 'string') : [];
+    const first = await onePass(ctx, opts, carried);
     let total = first;
-    const offered = [...(first.offered || [])];
+    const offered = [...carried, ...(first.offered || [])];
     const reserve = (Number(identity.STEP_BUDGET_MS) || 0) + (Number(identity.WRITE_RESERVE_MS) || 0);
     let stopped = null;
     let passes = 1;
@@ -177,6 +179,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     }
     if (stopped === null) stopped = first.error ? 'error' : 'drained';
     const {offered: _offered, full: _full, ...result} = total;
-    return {...result, stopped, passes};
+    // An INCOMPLETE bounded pass (the budget envelope ended it, the due rows are not exhausted) hands its cursor on; a completed pass hands none.
+    return {...result, stopped, passes, ...(stopped === 'budget' ? {cursor: offered} : {})};
   };
 }
