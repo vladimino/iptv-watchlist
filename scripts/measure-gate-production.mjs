@@ -5,7 +5,7 @@
 //
 //   --status    (default) strictly read-only: pinned target identity, schema version, the 0063 and 0072 objects, the control row (mode, revision, gate, gate revision), bounded receipt/history counts, the decision of
 //               BOTH directions and the reason. It sends no batch. The live Worker/Workflow compatibility inventory is NOT read here (it is not D1 state): it is the Controller's read-only checklist in the runbook.
-//   --set-gate  require|off --target iptv --confirm set-gate --expect-mode <mode> --expect-revision <R> --expect-gate-revision <G> --operator <token>: ONE atomic D1 statement, a compare-and-set on the exact
+//   --set-gate  require|off --target iptv --confirm set-gate --expect-schema-version <V> --expect-mode <mode> --expect-revision <R> --expect-gate-revision <G> --operator <token>: ONE atomic D1 statement, a compare-and-set on the exact
 //               (mode, revision, gate, gate revision) the GO named, raising `revision` and `measure_gate_revision` by one each (the 0049 and 0063 triggers demand exactly that) and writing only the transition metadata
 //               `updated_at` / `updated_by`. Never retried: an unclear answer is `write_uncertain` (retry false) and the operator stops for a readback by the Controller.
 //
@@ -16,25 +16,59 @@ import {pathToFileURL} from 'node:url';
 import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
-import {CONTROL_COLUMNS,NEW_INDEXES,NEW_TRIGGERS,RECEIPT_COLUMNS,REVISION_COLUMNS} from './receipt-effect-measurement-0063-production.mjs';
+import {objectFingerprint} from './d1-migration-window-production.mjs';
 
-export const MIN_SCHEMA_VERSION=72;
+// The schema this operator is pinned to. `PINNED_SCHEMA_VERSION` is the first version whose D4 prerequisites exist (0063 measurement objects, 0072 payload objects). A later version is NOT assumed to preserve them: the relevant objects below must
+// still carry the exact pinned definition fingerprints, so a later migration that changes any of them makes this operator refuse (`schema_definition_mismatch`) until it is re-pinned by its own reviewed change.
+export const PINNED_SCHEMA_VERSION=72;
+export const MIN_SCHEMA_VERSION=PINNED_SCHEMA_VERSION;
+// Pinned definition fingerprints [type, table, SHA-256 prefix of the normalized CREATE text] (the `objectFingerprint` of the AIR-873 window operator over `sqlite_master`), taken from the pinned chain reference
+// `scripts/d1-migration-window-v71-reference.json` (base v71 overlaid with step 72): tests/film-enrichment-d4-gate-flip.mjs asserts equality with that reference AND with a database built from the real chain, so this table cannot drift silently.
+// Tables carry the added columns (the reference fingerprints the ALTERed table). It holds exactly the objects the flip rests on: the control, receipt, revision and outcome tables; the 0063 gate/witness/shape triggers and indexes; the 0049 control
+// guards and the receipt state-machine guards they extend; the schema no-downgrade guard; the 0072 payload objects; and the append-only guards of the history and owner-command tables that the monotonic readback relies on.
+export const PINNED_OBJECTS=Object.freeze({
+ film_metadata_provenance_control:['table','film_metadata_provenance_control','4113cb07289e3b32'],
+ canonical_write_receipt:['table','canonical_write_receipt','b4c0de627de840dc'],
+ canonical_revision:['table','canonical_revision','38470272d9991e71'],
+ canonical_producer_outcome:['table','canonical_producer_outcome','6e29b23dda800c72'],
+ canonical_write_receipt_measure_run:['index','canonical_write_receipt','2eb683b09a692a5b'],
+ canonical_write_receipt_measure_gen:['index','canonical_write_receipt','c1b8df840ad5ddb0'],
+ canonical_write_receipt_measure_insert:['trigger','canonical_write_receipt','3171e88eb4a6d13f'],
+ canonical_write_receipt_measure_shape:['trigger','canonical_write_receipt','d53385b95325d0cf'],
+ canonical_write_receipt_measure_witness:['trigger','canonical_write_receipt','4fee6321c76146a3'],
+ film_metadata_provenance_measure_gate:['trigger','film_metadata_provenance_control','0cb23c17417d4d7b'],
+ canonical_write_receipt_transition:['trigger','canonical_write_receipt','4bf7483fa516c09c'],
+ canonical_write_receipt_immutable:['trigger','canonical_write_receipt','584651c267345ac0'],
+ canonical_write_receipt_no_delete:['trigger','canonical_write_receipt','ba7db1c6e8bc45d6'],
+ canonical_write_receipt_operation_key_immutable:['trigger','canonical_write_receipt','d8e97b3c9a8fa982'],
+ film_metadata_provenance_no_delete:['trigger','film_metadata_provenance_control','f5b52bf2e7f069b3'],
+ film_metadata_provenance_one_way:['trigger','film_metadata_provenance_control','a6f393cf789958fd'],
+ film_metadata_provenance_transition:['trigger','film_metadata_provenance_control','d63a9a4f534da192'],
+ schema_contract_no_downgrade:['trigger','schema_contract','45b624508a7fd7ce'],
+ canonical_producer_outcome_lineage:['index','canonical_producer_outcome','701fc26b8e6beb24'],
+ canonical_producer_outcome_provenance_immutable:['trigger','canonical_producer_outcome','c88aec48851ce633'],
+ film_metadata_history_no_update:['trigger','film_metadata_history','5212459dbe5e86a1'],
+ film_metadata_history_no_delete:['trigger','film_metadata_history','b005c0a51bac369e'],
+ film_metadata_owner_command_no_update:['trigger','film_metadata_owner_command','42a94a886e0a9929'],
+ film_metadata_owner_command_no_delete:['trigger','film_metadata_owner_command','f12362034aeed394']
+});
+// The independent full-chain check is the AIR-873 window operator (`scripts/d1-migration-window-production.mjs --status`) against the same reference; this operator checks only the objects above and binds the statement to the schema VERSION (see FLIP_SQL).
 export const SCOPED_ORIGINS=Object.freeze(['epg','catalog_enrichment','metadata_sync','dictionary']);
 export const SCOPED_OPERATIONS=Object.freeze(['film_facts','film_metadata']);
 export const DIRECTIONS=Object.freeze({require:{from:'off',to:'require'},off:{from:'require',to:'off'}});
 export const ROWS_WRITTEN_NOTE='unavailable: the shared D1 adapter returns no per-batch metadata; the Cloudflare account telemetry is the source';
-// 0072 objects that prove the D3 payload schema is applied (ADR 0244 D3). A version above 72 keeps them (the schema never goes down).
-export const OUTCOME_OBJECTS=Object.freeze({column:'provenance_json',index:'canonical_producer_outcome_lineage',trigger:'canonical_producer_outcome_provenance_immutable'});
 const TOKEN=/^[A-Za-z0-9:._/=+@-]{1,80}$/;
-const OPTIONS={'--target':'target','--confirm':'confirm','--set-gate':'direction','--expect-mode':'mode','--expect-revision':'revision','--expect-gate-revision':'gateRevision','--operator':'operator'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--set-gate':'direction','--expect-schema-version':'schemaVersion','--expect-mode':'mode','--expect-revision':'revision','--expect-gate-revision':'gateRevision','--operator':'operator'};
 const MODES=new Set(['off','enforce','hold']);
 
-// The ONE statement. Every guard is in the WHERE clause, so a stale, partial or foreign state changes nothing: the exact control row (id 1, mode, revision, gate, gate revision), a schema at or above 72 and the four 0063
+// The ONE statement. Every guard is in the WHERE clause, so a stale, partial or foreign state changes nothing: the exact control row (id 1, mode, revision, gate, gate revision), the exact schema version the preflight verified and the four 0063
 // objects that enforce the gate. It sets the gate, raises BOTH revisions by one (0049: revision = OLD + 1 on every update; 0063: gate revision = OLD + 1 on every gate change) and the two transition-metadata columns. `mode` is not assigned.
 export const FLIP_SQL="UPDATE film_metadata_provenance_control SET measure_gate=?, measure_gate_revision=measure_gate_revision+1, revision=revision+1, updated_at=?, updated_by=? "
  +"WHERE id=1 AND mode=? AND revision=? AND measure_gate=? AND measure_gate_revision=? "
- +"AND EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version>=72) "
+ +"AND EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version=?) "
  +"AND (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('canonical_write_receipt_measure_insert','canonical_write_receipt_measure_shape','canonical_write_receipt_measure_witness','film_metadata_provenance_measure_gate'))=4";
+// STATEMENT-TIME GUARD vs PREFLIGHT. SQL cannot hash a definition, so the statement binds the exact schema VERSION the preflight verified (every migration bumps it; the version never goes down) and the presence of the four gate/witness
+// triggers; the definitions themselves are verified by fingerprint immediately before the statement AND again in the readback. A definition that drifted in between is therefore either refused by the version bind or reported by the readback as `write_uncertain`.
 
 const rowsOf=async(binding,sql)=>{
  const rows=(await binding.prepare(sql).bind().all()).results;
@@ -44,47 +78,48 @@ const rowsOf=async(binding,sql)=>{
 // A count or version is validated BEFORE any coercion: null, a string or a negative number is an unreadable state, never zero.
 const num=value=>{if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw new OperatorStop('unknown_state',3);return value;};
 const singleton=async(binding,sql)=>{const rows=await rowsOf(binding,sql);if(rows.length>1)throw new OperatorStop('not_singleton',3);return rows[0]??null;};
-const columnsOf=async(binding,table)=>new Set((await rowsOf(binding,'SELECT name FROM pragma_table_info(\''+table+'\')')).map(row=>row.name));
 const IN=list=>'('+list.map(item=>"'"+item+"'").join(',')+')';
 const SCOPE="origin IN "+IN(SCOPED_ORIGINS)+" AND operation IN "+IN(SCOPED_OPERATIONS);
 
-// The bounded read-only observation: counts and the single control row, never a receipt row. Pending/failed/unknown SCOPED receipts are listed as counts and the oldest update time only.
+// COUNTER LIFECYCLES (what the readback may and may not assert). APPEND-ONLY / IMMUTABLE, backed by pinned triggers: `canonical_write_receipt` (no_delete), `film_metadata_history` and `film_metadata_owner_command`
+// (no_update + no_delete) and the receipts carrying a measurement (immutable once set): their counts never go down, so a lower count is a loss. MUTABLE, observational only (reported, never a pass/fail condition): `film_metadata_field`
+// (approved clears and merges delete non-owner rows, and the 0049 invalidation triggers do too), `film_metadata_owner_release` (inserted and deleted inside one batch), `canonical_revision` witnesses and the scoped unsettled receipts
+// (settle moves them). D6 and the ordinary writers run concurrently, so a decrease of a mutable count is normal work and never makes a committed flip uncertain.
+const MONOTONIC=Object.freeze(['receipts','history','commands','measured']);
+
+// The bounded read-only observation: the pinned definitions, the single control row and counts; never a receipt row.
 export async function readState(binding){
  try{
   const contract=(await rowsOf(binding,'SELECT id, version FROM schema_contract ORDER BY id, version')).map(row=>({id:num(row.id),version:num(row.version)}));
-  const master=await rowsOf(binding,"SELECT type, name FROM sqlite_master WHERE type IN ('table','index','trigger')");
-  const names=type=>new Set(master.filter(row=>row.type===type).map(row=>row.name));
-  const tables=names('table'),indexes=names('index'),triggers=names('trigger');
-  const have=['canonical_revision','canonical_write_receipt','film_metadata_provenance_control','canonical_producer_outcome'].every(name=>tables.has(name));
-  const receiptCols=tables.has('canonical_write_receipt')?await columnsOf(binding,'canonical_write_receipt'):new Set();
-  const revisionCols=tables.has('canonical_revision')?await columnsOf(binding,'canonical_revision'):new Set();
-  const controlCols=tables.has('film_metadata_provenance_control')?await columnsOf(binding,'film_metadata_provenance_control'):new Set();
-  const outcomeCols=tables.has('canonical_producer_outcome')?await columnsOf(binding,'canonical_producer_outcome'):new Set();
+  const rows=await rowsOf(binding,'SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name IN '+IN(Object.keys(PINNED_OBJECTS)));
+  const found=new Map(rows.map(row=>[row.name,row]));
+  const missing=[],mismatched=[];
+  for(const [name,pin] of Object.entries(PINNED_OBJECTS)){
+   const row=found.get(name);
+   if(!row||typeof row.sql!=='string'){missing.push(name);continue;}
+   if(rows.filter(item=>item.name===name).length!==1||objectFingerprint(row).join('|')!==pin.join('|'))mismatched.push(name);
+  }
   const state={
-   contract,schemaVersion:contract.length===1&&contract[0].id===1?contract[0].version:null,tablesPresent:have,
-   receiptColumns:RECEIPT_COLUMNS.filter(name=>receiptCols.has(name)).length,
-   revisionColumns:REVISION_COLUMNS.filter(name=>revisionCols.has(name)).length,
-   controlColumns:CONTROL_COLUMNS.filter(name=>controlCols.has(name)).length,
-   indexes:NEW_INDEXES.filter(name=>indexes.has(name)).length,
-   triggers:NEW_TRIGGERS.filter(name=>triggers.has(name)).length,
-   outcomeObjects:[outcomeCols.has(OUTCOME_OBJECTS.column),indexes.has(OUTCOME_OBJECTS.index),triggers.has(OUTCOME_OBJECTS.trigger)].filter(Boolean).length,
+   contract,schemaVersion:contract.length===1&&contract[0].id===1?contract[0].version:null,
+   pinned:Object.keys(PINNED_OBJECTS).length-missing.length-mismatched.length,missing,mismatched,
    controlRows:null,control:null,receipts:null,scopedOpen:null,oldestScopedOpen:null,measured:null,witnessed:null,history:null,fields:null,commands:null,releases:null,
   };
-  if(have){
+  // Counts and the control row are read only over proven definitions: a table that is not the pinned one is never queried for its columns.
+  if(!missing.length&&!mismatched.length){
    state.controlRows=num((await singleton(binding,'SELECT COUNT(*) AS n FROM film_metadata_provenance_control'))?.n);
    state.receipts=num((await singleton(binding,'SELECT COUNT(*) AS n FROM canonical_write_receipt'))?.n);
-   if(state.controlRows===1&&state.controlColumns===CONTROL_COLUMNS.length){
+   if(state.controlRows===1){
     const row=await singleton(binding,'SELECT id, mode, revision, measure_gate, measure_gate_revision, updated_at, updated_by FROM film_metadata_provenance_control');
     state.control={id:row?.id??null,mode:row?.mode??null,revision:row?.revision??null,gate:row?.measure_gate??null,gateRevision:row?.measure_gate_revision??null,updatedAt:row?.updated_at??null,updatedBy:row?.updated_by??null};
    }
-   if(state.receiptColumns===RECEIPT_COLUMNS.length){
-    state.measured=num((await singleton(binding,'SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE measure_state IS NOT NULL'))?.n);
-    const open=await singleton(binding,"SELECT COUNT(*) AS n, MIN(updated_at) AS oldest FROM canonical_write_receipt WHERE "+SCOPE+" AND state IN ('pending','failed','unknown')");
-    state.scopedOpen=num(open?.n);state.oldestScopedOpen=open?.oldest??null;
-   }
-   if(state.revisionColumns===REVISION_COLUMNS.length)state.witnessed=num((await singleton(binding,'SELECT COUNT(*) AS n FROM canonical_revision WHERE last_request_id IS NOT NULL'))?.n);
-   const count=async table=>tables.has(table)?num((await singleton(binding,'SELECT COUNT(*) AS n FROM '+table))?.n):null;
-   state.history=await count('film_metadata_history');state.fields=await count('film_metadata_field');state.commands=await count('film_metadata_owner_command');state.releases=await count('film_metadata_owner_release');
+   state.measured=num((await singleton(binding,'SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE measure_state IS NOT NULL'))?.n);
+   const open=await singleton(binding,"SELECT COUNT(*) AS n, MIN(updated_at) AS oldest FROM canonical_write_receipt WHERE "+SCOPE+" AND state IN ('pending','failed','unknown')");
+   state.scopedOpen=num(open?.n);state.oldestScopedOpen=open?.oldest??null;
+   state.witnessed=num((await singleton(binding,'SELECT COUNT(*) AS n FROM canonical_revision WHERE last_request_id IS NOT NULL'))?.n);
+   const count=async table=>num((await singleton(binding,'SELECT COUNT(*) AS n FROM '+table))?.n);
+   state.history=await count('film_metadata_history');state.commands=await count('film_metadata_owner_command');
+   // mutable, observational tables: present in every pinned chain (0049) but never asserted
+   state.fields=await count('film_metadata_field');state.releases=await count('film_metadata_owner_release');
   }
   return state;
  }catch(error){
@@ -93,26 +128,29 @@ export async function readState(binding){
  }
 }
 
-const objectsComplete=state=>state.receiptColumns===RECEIPT_COLUMNS.length&&state.revisionColumns===REVISION_COLUMNS.length&&state.controlColumns===CONTROL_COLUMNS.length&&state.indexes===NEW_INDEXES.length&&state.triggers===NEW_TRIGGERS.length;
-// The decision of one direction against the live state. `pins` (mode, revision, gateRevision) are compared only when given (an apply); a status reports the decision without pins.
+// The decision of one direction against the live state. `pins` (schemaVersion, mode, revision, gateRevision) are compared only when given (an apply); a status reports the decision without pins.
 export function decide(state,direction,pins=null){
  const move=DIRECTIONS[direction];
  if(!move)return 'direction_invalid';
  if(state.schemaVersion===null)return 'schema_contract_unexpected';
  if(state.schemaVersion<MIN_SCHEMA_VERSION)return 'schema_below_72';
- if(!state.tablesPresent||!objectsComplete(state)||state.outcomeObjects!==3)return 'partial_schema';
+ if(state.missing.length)return 'partial_schema';
+ if(state.mismatched.length)return 'schema_definition_mismatch';
  if(state.controlRows!==1||!state.control)return 'control_row_unexpected';
  const {control}=state;
  if(control.id!==1||!MODES.has(control.mode)||!Number.isSafeInteger(control.revision)||control.revision<1||!['off','require'].includes(control.gate)||!Number.isSafeInteger(control.gateRevision)||control.gateRevision<1)return 'control_row_unexpected';
  if(control.gate!==move.from)return control.gate===move.to?'already_'+move.to:'gate_unexpected';
  if(pins){
+  if(state.schemaVersion!==pins.schemaVersion)return 'stale_schema_version';
   if(control.mode!==pins.mode)return 'stale_mode';
   if(control.revision!==pins.revision)return 'stale_control_revision';
   if(control.gateRevision!==pins.gateRevision)return 'stale_gate_revision';
  }
  return 'ready';
 }
-export const view=state=>state?({schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,receiptColumns:state.receiptColumns+'/'+RECEIPT_COLUMNS.length,revisionColumns:state.revisionColumns+'/'+REVISION_COLUMNS.length,controlColumns:state.controlColumns+'/'+CONTROL_COLUMNS.length,indexes:state.indexes+'/'+NEW_INDEXES.length,triggers:state.triggers+'/'+NEW_TRIGGERS.length,outcomeObjects:state.outcomeObjects+'/3',controlRows:state.controlRows,control:state.control,receipts:state.receipts,receiptsWithMeasurement:state.measured,scopedOpenReceipts:state.scopedOpen,oldestScopedOpenReceipt:state.oldestScopedOpen,revisionsWithWitness:state.witnessed,metadataHistoryRows:state.history,metadataFieldRows:state.fields,ownerCommandRows:state.commands,ownerReleaseRows:state.releases}):null;
+export const view=state=>state?({schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,pinnedDefinitions:state.pinned+'/'+Object.keys(PINNED_OBJECTS).length,missingDefinitions:state.missing,mismatchedDefinitions:state.mismatched,controlRows:state.controlRows,control:state.control,
+ appendOnly:{receipts:state.receipts,receiptsWithMeasurement:state.measured,metadataHistoryRows:state.history,ownerCommandRows:state.commands},
+ observational:{scopedOpenReceipts:state.scopedOpen,oldestScopedOpenReceipt:state.oldestScopedOpen,revisionsWithWitness:state.witnessed,metadataFieldRows:state.fields,ownerReleaseRows:state.releases}}):null;
 
 // The write, one attempt. Nothing here is a retry: a failed statement is read back ONCE and classified.
 async function write(binding,sql,params,ctx){
@@ -123,45 +161,46 @@ async function write(binding,sql,params,ctx){
   throw error instanceof D1Error&&error.kind==='statement'?new OperatorStop('statement_failed',3,{statement:true}):error;
  }
 }
-const unchanged=(before,after)=>after.control&&before.control&&after.control.mode===before.control.mode&&after.control.revision===before.control.revision&&after.control.gate===before.control.gate&&after.control.gateRevision===before.control.gateRevision&&after.control.updatedAt===before.control.updatedAt&&after.control.updatedBy===before.control.updatedBy;
+// A lost or wrapped transport answer: a D1 `write_uncertain` anywhere in the cause chain. The request may still land late.
+const lostResponse=error=>{for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause)if(current instanceof D1Error&&current.kind==='write_uncertain')return true;return false;};
+const KEYS=['id','mode','revision','gate','gateRevision','updatedAt','updatedBy'];
+const sameControl=(a,b)=>Boolean(a&&b)&&KEYS.every(key=>a[key]===b[key]);
 
 export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=()=>new Date().toISOString()}){
  const before=await readState(binding);
  if(command==='status')return {operation:'status',writes:false,writeState:'none',requireDecision:decide(before,'require'),rollbackDecision:decide(before,'off'),...view(before)};
  const direction=params.direction;
- const decision=decide(before,direction,{mode:params.mode,revision:params.revision,gateRevision:params.gateRevision});
+ const decision=decide(before,direction,{schemaVersion:params.schemaVersion,mode:params.mode,revision:params.revision,gateRevision:params.gateRevision});
  if(decision!=='ready')throw new OperatorStop(decision,3,{state:view(before)});
  const move=DIRECTIONS[direction];
  const at=clock();
  if(typeof at!=='string'||at.length<20)throw new OperatorStop('clock_invalid',3);
+ // The exact transition this operation attributes to itself: the control row it expects to see, including ITS timestamp and operator token (unique per GO). Only this exact row, with cardinality one, is a committed flip.
+ const expected={id:1,mode:before.control.mode,revision:before.control.revision+1,gate:move.to,gateRevision:before.control.gateRevision+1,updatedAt:at,updatedBy:params.operator};
+ const request={direction,from:move.from,to:move.to,expectedSchemaVersion:params.schemaVersion,expectedMode:params.mode,expectedRevision:params.revision,expectedGateRevision:params.gateRevision,operator:params.operator,at};
  let thrown=null;
- try{await write(binding,FLIP_SQL,[move.to,at,params.operator,params.mode,params.revision,move.from,params.gateRevision],ctx);}
+ try{await write(binding,FLIP_SQL,[move.to,at,params.operator,params.mode,params.revision,move.from,params.gateRevision,params.schemaVersion],ctx);}
  catch(error){thrown=error;}
+ const uncertain=(reason,extra={})=>{ctx.track('unknown');return new OperatorStop('write_uncertain',3,{reason,retry:false,request,before:view(before),...extra});};
  let after;
  try{after=await readState(binding);}
- catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{reason:'readback_unreadable'});}
- // Unchanged after the one statement: nothing was committed (a compare-and-set that matched no row, or a rejected statement). Never retried; a new attempt needs a fresh preflight and a GO that still holds.
- // The gate not being ours (a concurrent control change moved a revision, so the compare-and-set matched no row) is the same outcome: our statement committed nothing.
- // EXCEPT a lost response (a D1 write_uncertain error): the request may still land late, so an unchanged readback is not proof and the operator stops as write_uncertain.
- if(thrown instanceof D1Error&&thrown.kind==='write_uncertain'&&(unchanged(before,after)||after.control?.gate===move.from)){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{reason:'response_lost',state:view(after),retry:false});}
- if(unchanged(before,after)||after.control?.gate===move.from){
-  ctx.track('none');
-  throw new OperatorStop(thrown instanceof OperatorStop?thrown.reason:'not_applied',3,{state:view(after),retry:false});
+ catch{throw uncertain('readback_unreadable');}
+ const lost=lostResponse(thrown);
+ const intact=after.schemaVersion===before.schemaVersion&&!after.missing.length&&!after.mismatched.length&&after.controlRows===1;
+ if(intact&&sameControl(after.control,expected)){
+  // Attributable to this operation (exact row, cardinality one, its own timestamp and token). The append-only counts must not be lower; mutable counts are observed, never asserted.
+  const lower=MONOTONIC.filter(key=>after[key]<before[key]);
+  if(lower.length)throw uncertain('readback_mismatch',{problems:lower.map(key=>key+'_decreased'),after:view(after)});
+  ctx.track('committed');
+  return {operation:'set-gate',direction,writes:true,writeState:'committed',request,rowsWritten:ROWS_WRITTEN_NOTE,before:view(before),after:view(after)};
  }
- const problems=[];
- const expected={mode:before.control.mode,revision:before.control.revision+1,gate:move.to,gateRevision:before.control.gateRevision+1,updatedBy:params.operator};
- if(after.control.mode!==expected.mode)problems.push('mode_changed');
- if(after.control.revision!==expected.revision)problems.push('revision');
- if(after.control.gate!==expected.gate)problems.push('gate');
- if(after.control.gateRevision!==expected.gateRevision)problems.push('gate_revision');
- if(after.control.updatedBy!==expected.updatedBy)problems.push('updated_by');
- if(after.controlRows!==1)problems.push('control_singleton');
- if(after.schemaVersion!==before.schemaVersion||!objectsComplete(after)||after.outcomeObjects!==3)problems.push('schema_changed');
- // The flip rewrites no row elsewhere. Ordinary writers may add rows while it runs, so a count may only grow; a lower count is a loss.
- for(const key of ['receipts','history','fields','commands','measured','witnessed'])if(after[key]<before[key])problems.push(key+'_decreased');
- if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{reason:'readback_mismatch',problems,state:view(after),retry:false});}
- ctx.track('committed');
- return {operation:'set-gate',direction,writes:true,writeState:'committed',request:{from:move.from,to:move.to,expectedMode:params.mode,expectedRevision:params.revision,expectedGateRevision:params.gateRevision,operator:params.operator},rowsWritten:ROWS_WRITTEN_NOTE,before:view(before),after:view(after)};
+ // Proven zero effect: the response was known (no lost transport), the pinned definitions and the whole control row are exactly the before image. A new attempt needs a fresh preflight and a GO that still holds.
+ if(intact&&!lost&&sameControl(after.control,before.control)){
+  ctx.track('none');
+  throw new OperatorStop(thrown instanceof OperatorStop?thrown.reason:'not_applied',3,{retry:false,request,before:view(before),after:view(after)});
+ }
+ // Everything else is unproved: a lost response, a control row that moved to something else (including a concurrent change), a missing or unreadable control row, changed definitions. Never `none`, never retried.
+ throw uncertain(lost?'response_lost':after.control?'unexpected_transition':'control_unreadable',{after:view(after),...(thrown instanceof OperatorStop&&thrown.reason!=='write_uncertain'?{statementError:thrown.reason}:{})});
 }
 
 export function parseArgs(argv){
@@ -192,9 +231,9 @@ export function parseArgs(argv){
  if(!DIRECTIONS[parsed.direction])throw new OperatorStop('usage',2);
  if(parsed.confirm!=='set-gate')throw new OperatorStop('confirm',2);
  const integer=value=>/^[1-9][0-9]{0,14}$/.test(value||'')?Number(value):null;
- const revision=integer(parsed.revision),gateRevision=integer(parsed.gateRevision);
- if(!MODES.has(parsed.mode)||revision===null||gateRevision===null||!TOKEN.test(parsed.operator||''))throw new OperatorStop('usage',2);
- return {command:'set-gate',params:{direction:parsed.direction,mode:parsed.mode,revision,gateRevision,operator:parsed.operator}};
+ const revision=integer(parsed.revision),gateRevision=integer(parsed.gateRevision),schemaVersion=integer(parsed.schemaVersion);
+ if(!MODES.has(parsed.mode)||revision===null||gateRevision===null||schemaVersion===null||schemaVersion<MIN_SCHEMA_VERSION||!TOKEN.test(parsed.operator||''))throw new OperatorStop('usage',2);
+ return {command:'set-gate',params:{direction:parsed.direction,schemaVersion,mode:parsed.mode,revision,gateRevision,operator:parsed.operator}};
 }
 
 export async function runMeasureGateProduction({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,deps=null,clock}={}){
@@ -202,7 +241,7 @@ export async function runMeasureGateProduction({argv=process.argv,env=process.en
  try{
   const parsed=parseArgs(argv);
   if(parsed.report)return {exit:0,result:parsed.report};
-  if(parsed.command==='set-gate')ctx.evidence={request:{direction:parsed.params.direction,expectedMode:parsed.params.mode,expectedRevision:parsed.params.revision,expectedGateRevision:parsed.params.gateRevision,operator:parsed.params.operator},statement:'one compare-and-set UPDATE of film_metadata_provenance_control id 1',rowsWritten:ROWS_WRITTEN_NOTE};
+  if(parsed.command==='set-gate')ctx.evidence={request:{direction:parsed.params.direction,expectedSchemaVersion:parsed.params.schemaVersion,expectedMode:parsed.params.mode,expectedRevision:parsed.params.revision,expectedGateRevision:parsed.params.gateRevision,operator:parsed.params.operator},statement:'one compare-and-set UPDATE of film_metadata_provenance_control id 1',rowsWritten:ROWS_WRITTEN_NOTE};
   let binding,target=null;
   if(deps)({binding}=deps);
   else{
