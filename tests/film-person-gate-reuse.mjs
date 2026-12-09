@@ -12,6 +12,7 @@ import {mutateFilm} from '../src/canonical-mutations.js';
 import {countingEnv} from '../src/catalog-enrichment-drain.js';
 import {createGateReuse,dropGateReuse,readAuthority,readRouteGate,readWriterGate,reuseSchemaFact,GATE_REUSE_TTL_MS} from '../src/film-person-authority.js';
 import {readPersonSchema} from '../src/canonical-person-key.js';
+import {planPersonMutation} from '../src/canonical-person-mutation-producer.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-gate-reuse-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -222,6 +223,21 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
   assert.equal(again.verdict,'ready');
   assert.equal(w.counter.statements-before,1,'the inventory is reused, the authority row is read fresh');
  }else assert.equal(scope.facts.has('person_objects'),false,'an incomplete inventory is not kept');
+}
+
+// 14. AIR-916: the Person plan reads the revision, the stored row and the role-collision probe in ONE statement and keeps the same answers (absent, create, role collision).
+{
+ const w=world(null);
+ const input=(over={})=>({id:'person:director/1',at:T,person:{roleId:'director/1',contractVersion:1,externalIds:[],aliases:[]},...over});
+ let before=w.counter.statements;
+ assert.deepEqual(await planPersonMutation(w.env,input({mode:'existing'})),{absent:true,noop:false,action:'none',revision:0,externalIds:[],aliases:[]});
+ assert.equal(w.counter.statements-before,1,'an absent Person of a mode existing unit costs one read');
+ before=w.counter.statements;
+ const create=await planPersonMutation(w.env,input());
+ assert.deepEqual([create.absent,create.action,create.revision],[false,'create',0]);
+ assert.equal(w.counter.statements-before,1,'a create plan with no trusted id costs one read');
+ sqlite(w.file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:director/9','director/1',1,'"+T+"')");
+ await assert.rejects(()=>planPersonMutation(w.env,input()),error=>error.code==='person_role_collision');
 }
 
 void gateReads;
