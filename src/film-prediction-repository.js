@@ -585,7 +585,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   for(const r of rows){
    if(!text(r?.historicalKey)||r.historicalKey.length>200||!text(r.versionRef)||r.versionRef.length>200||!['prediction','fingerprint'].includes(r.kind)||!['chosen_current','lineage','unproven'].includes(r.classification)||!text(r.reason)||r.reason.length>80||!integer(r.comparatorVersion,1))return refuse('invalid_input','reconciliation_row');
    if(r.contentHash!=null&&!HEX64.test(r.contentHash))return refuse('invalid_input','reconciliation_content_hash');
-   if((r.kind==='prediction')!==(r.generationEventId==null)||(r.kind==='fingerprint')!==(r.versionId==null))return refuse('invalid_input','reconciliation_owner');
+   if((r.kind==='prediction'&&r.generationEventId!=null)||(r.kind==='fingerprint'&&r.versionId!=null))return refuse('invalid_input','reconciliation_owner'); // the target is nullable: unproven evidence has no relational owner (never fabricated), a chosen row needs one (next check)
    if(r.classification==='chosen_current'&&r.versionId==null&&r.generationEventId==null)return refuse('invalid_input','reconciliation_chosen_needs_owner');
    let explanation;try{explanation=typeof r.explanation==='string'?r.explanation:JSON.stringify(r.explanation);JSON.parse(explanation);}catch{return refuse('invalid_input','reconciliation_explanation');}
    shaped.push({film_id:filmId,historical_key:r.historicalKey,version_ref:r.versionRef,kind:r.kind,content_hash:r.contentHash??null,source_object_key:r.sourceObjectKey??null,classification:r.classification,reason:r.reason,version_id:r.versionId??null,generation_event_id:r.generationEventId??null,comparator_version:r.comparatorVersion,explanation_json:explanation});
