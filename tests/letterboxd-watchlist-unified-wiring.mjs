@@ -43,6 +43,7 @@ const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {in
 const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
 const template = path.join(root, 'template.sqlite');
 sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
  + "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"

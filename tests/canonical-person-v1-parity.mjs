@@ -117,7 +117,8 @@ const work = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'air763-w-'))
 const verifyArgs = (extra = {}) => ({operatorSha256: sha, tree: TREE, stateDir, workDir: work(), keyProbes: 'claims', witnessesPerClass: 3, keepReplica: false, ...extra});
 const run = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs(extra), now, gitProbe, ...more});
 const copyWorld = tag => { const copy = file.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(file, copy); return copy; };
-const firstRecursive = (copy, effect) => { let done = false; return d1Standin(copy, {onQuery: text => { if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; effect(); } }}); };
+// d1Standin AWAITS what onQuery returns, so an injected effect must be RETURNED (a Promise from an async real writer is awaited and its rejection propagates before the read it interrupts)
+const firstRecursive = (copy, effect) => { let done = false; return d1Standin(copy, {onQuery: text => { if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; return effect(); } }}); };
 
 // ---- status and estimate: read-only, exact counts, no reader census ----
 {
@@ -247,6 +248,32 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   await stop(run(db, {workDir: kept}), 'work_dir_not_empty');
 }
 
+// ---- the consumed Film projection is pinned to the consumers' sources: a new Film read in S7/O2 must extend FILM_PROJECTION or this fails ----
+{
+  const read = file => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const filmTables = text => [...text.matchAll(/\b(?:FROM|JOIN)\s+(film(?:_[a-z_]+)?)\b/gi)].map(match => match[1].toLowerCase());
+  const consumed = new Set(V1.FILM_PROJECTION.map(item => item.name));
+  // S7 (everything readCanonicalPerson/readPersonFilmography/readPersonAliases/resolvePersonByKey read) and the S7 read model
+  for (const file of ['src/canonical-person-reader.js', 'src/domain/canonical-person-read-model.js', 'src/domain/canonical-person-parity.js']) {
+    for (const table of filmTables(read(file))) assert.ok(consumed.has(table), file + ' reads ' + table + ' which is not in FILM_PROJECTION');
+  }
+  assert.ok(filmTables(read('src/canonical-person-reader.js')).includes('film_redirect'));
+  // the reader's film_redirect column list is pinned too (a new column read there must extend the projection); the pin covers table names, the O2 column lists and
+  // this list, not a new column of an already-projected table read from some other consumer file
+  const redirectSelects = [...read('src/canonical-person-reader.js').matchAll(/SELECT ([^']*?) FROM film_redirect/g)].map(match => match[1].replace(/\s/g, ''));
+  assert.ok(redirectSelects.length > 0); for (const columns of redirectSelects) assert.equal(columns, 'from_id,to_film_id');
+  // O2 readSnapshot/verifiedFilms (the S8 `films` input): exactly these columns
+  const o2 = read('scripts/canonical-person-o2-production.mjs');
+  assert.ok(o2.includes("'SELECT id,canonical_identity FROM film WHERE id>? ORDER BY id LIMIT '"), 'O2 reads film.id and film.canonical_identity only');
+  assert.ok(o2.includes("SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','tmdb_tv')"), 'O2 reads these film_external_id columns only');
+  const spec = Object.fromEntries(V1.FILM_PROJECTION.map(item => [item.name, item]));
+  assert.equal(spec.film.select, 'id,canonical_identity');
+  assert.equal(spec.film_external_id.select, 'film_id,scheme,value,trusted,conflicting');
+  assert.ok(spec.film_external_id.where.includes("'tmdb','tmdb_tv'"));
+  // the projection tables are all captured tables, so a replica comparison is possible
+  for (const name of consumed) assert.ok(V1.EXTRACT_TABLES.some(item => item.name === name), name + ' is captured');
+}
+
 // ---- the replica equals production for the reader: a different live schema is refused ----
 {
   const copy = copyWorld('schema');
@@ -263,13 +290,205 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); } }});
   const error = await stop(run(live), 'snapshot_moved_during_capture');
   assert.equal(moved, true); assert.ok(error.details.persons.includes(TA(600)));
+  assert.ok(error.stopEvidence.fences.observedAfterCapture.personDigest, 'the observed fence of a Person stop is retained');
+  assert.equal(error.stopEvidence.phase, 'fence_after_capture');
+}
+// Film-only movement: accepted ONLY when the consumed Film projection of exactly the moved Films equals the replica (an irrelevant update); relevant changes still stop
+const FILM_REV = `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`;
+const filmWorld = (tag, setup = '') => { const copy = copyWorld(tag); if (setup) exec(copy, setup); return copy; };
+// `late`: the effect fires after the LAST captured table (owner_review_entry), i.e. after every Film table of the replica was already read; the default fires mid-capture
+const duringCapture = (copy, effect, late = false) => { let fired = false; const at = late ? /^SELECT \* FROM owner_review_entry/ : /^SELECT \* FROM film_person_credit_record ORDER BY/; return {live: d1Standin(copy, {onQuery: text => { if (!fired && at.test(text)) { fired = true; return effect(copy); } }}), fired: () => fired}; };
+{
+  // an irrelevant Film update during the capture (revision bump, title/updated_at only): the run passes, the recheck is reported
+  const copy = filmWorld('film-irrelevant-capture');
+  const {live, fired} = duringCapture(copy, c => exec(c, `UPDATE film SET updated_at='2026-12-09T00:00:00.000Z' WHERE id='film:tmdb:1'; ${FILM_REV}`));
+  const result = await run(live);
+  assert.equal(fired(), true);
+  assert.equal(result.passed, true, 'an irrelevant Film revision movement does not stop V1');
+  const recheck = result.evidence.fences.filmRechecks.afterCapture;
+  assert.equal(recheck.movedFilms, 1); assert.equal(recheck.tables.film.differing, 0); assert.equal(recheck.tables.film_person_credit_record.differing, 0);
+  assert.equal(result.evidence.fences.filmRechecks.afterGrounding, null);
 }
 {
-  const copy = copyWorld('move-film'); let moved = false;
-  const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}');`); } }});
-  const error = await stop(run(live), 'snapshot_moved_during_capture');
-  assert.equal(error.details.movedFilms, 1, 'a Film-only revision movement is a stop');
+  // an irrelevant Film update during the grounding, and a Film revision that appears for a Film that never had one: both pass
+  const copy = filmWorld('film-irrelevant-ground');
+  const live = firstRecursive(copy, () => exec(copy, `UPDATE film SET updated_at='2026-12-09T00:00:01.000Z' WHERE id='film:tmdb:2'; INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}');`));
+  const result = await run(live);
+  assert.equal(result.passed, true);
+  assert.equal(result.evidence.fences.filmRechecks.afterGrounding.movedFilms, 1);
+  assert.equal(result.evidence.fences.filmRechecks.afterCapture, null);
 }
+// ---- the injection helpers are DETERMINISTIC: an async effect is awaited before the read it interrupts, and its failure propagates (regression for a harness race) ----
+{
+  const slow = c => new Promise(resolve => setTimeout(resolve, 150)).then(() => exec(c, `UPDATE film SET updated_at='2026-12-09T00:00:09.000Z' WHERE id='film:tmdb:1'; ${FILM_REV}`));
+  // during the capture: with the old fire-and-forget helper this effect committed after the fences and the recheck record was null
+  {
+    const copy = filmWorld('async-capture');
+    const {live, fired} = duringCapture(copy, slow);
+    const result = await run(live);
+    assert.equal(fired(), true); assert.equal(result.passed, true);
+    assert.equal(result.evidence.fences.filmRechecks.afterCapture.movedFilms, 1, 'a delayed async effect finished before the next read, so the fence saw it');
+  }
+  // during the grounding
+  {
+    const copy = filmWorld('async-ground');
+    const result = await run(firstRecursive(copy, () => slow(copy)));
+    assert.equal(result.evidence.fences.filmRechecks.afterGrounding.movedFilms, 1);
+  }
+  // a failing async effect is not swallowed by the helper: the interrupted read rejects with it (the runner's own bounded read retry is a separate, tested behaviour)
+  {
+    const failing = () => new Promise((resolve, reject) => setTimeout(() => reject(new Error('effect failed on purpose')), 20));
+    await assert.rejects(duringCapture(filmWorld('async-fail-capture'), failing).live.prepare('SELECT * FROM film_person_credit_record ORDER BY film_id').all(), /effect failed on purpose/);
+    await assert.rejects(firstRecursive(filmWorld('async-fail-ground'), failing).prepare('WITH RECURSIVE x(n) AS (SELECT 1) SELECT n FROM x').all(), /effect failed on purpose/);
+  }
+}
+{
+  // every relevant Film change still stops, with the same reason as before, and says it was the projection (same-count UPDATEs included)
+  const relevant = async (tag, setup, effect, expectTables) => {
+    const copy = filmWorld(tag, setup);
+    const {live, fired} = duringCapture(copy, effect, true);
+    const error = await stop(run(live), 'snapshot_moved_during_capture');
+    assert.equal(fired(), true, tag);
+    assert.equal(error.details.relevantProjectionChanged, true, tag + ' ' + JSON.stringify(error.details));
+    for (const table of expectTables) assert.ok(error.details.projection[table].differing > 0, tag + ' ' + table + ' ' + JSON.stringify(error.details.projection));
+    assert.ok(error.details.changedFilms.length > 0);
+    return error;
+  };
+  await relevant('film-rel-identity', '', c => exec(c, `UPDATE film SET canonical_identity='tmdb:77' WHERE id='film:tmdb:1'; ${FILM_REV}`), ['film']);
+  await relevant('film-rel-trust', `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0);`,
+    c => exec(c, `UPDATE film_external_id SET trusted=0,conflicting=1 WHERE film_id='film:tmdb:1'; ${FILM_REV}`), ['film_external_id']);
+  await relevant('film-rel-redirect', `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:1','film:tmdb:1','${AT}');`,
+    c => exec(c, `UPDATE film_redirect SET to_film_id='film:tmdb:2' WHERE from_id='film:old:1'; ${FILM_REV}`), ['film_redirect']);
+  await relevant('film-rel-credit', '', c => exec(c, `UPDATE film_person_credit SET ordinal=9 WHERE film_id='film:tmdb:1' AND person_id='${TA(190)}' AND role='actor'; ${FILM_REV}`), ['film_person_credit']);
+  await relevant('film-rel-credit-record', '', c => exec(c, `UPDATE film_person_credit_record SET observed_at='2026-12-09T00:00:00.000Z' WHERE film_id='film:tmdb:1' AND role='director'; ${FILM_REV}`), ['film_person_credit_record']);
+  // a Film admission (a new row) moves the row counts and stays a stop, as does a deletion
+  {
+    const copy = filmWorld('film-admission');
+    const {live} = duringCapture(copy, c => exec(c, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:9',1,'tmdb:9','${AT}'); INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:9',1,'${AT}');`));
+    const error = await stop(run(live), 'snapshot_moved_during_capture');
+    assert.ok(error.details.countsMoved.includes('film'), JSON.stringify(error.details));
+  }
+  // a racing recheck: a Person revision moves WHILE the projection is read - the confirming fence refuses it
+  {
+    const copy = filmWorld('film-race'); let fired = false, raced = false;
+    const live = d1Standin(copy, {onQuery: text => {
+      if (!fired && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { fired = true; exec(copy, FILM_REV); }
+      if (fired && !raced && /^SELECT id,canonical_identity FROM film WHERE \(id IN/.test(text)) { raced = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); }
+    }});
+    const error = await stop(run(live), 'snapshot_moved_during_film_recheck');
+    assert.equal(raced, true); assert.equal(error.details.movedPersons, 1);
+    const evidence = error.stopEvidence;
+    assert.ok(evidence.fences.observedAfterCapture && evidence.fences.confirmingAfterCapture, 'both the judged and the confirming fence are retained');
+    assert.notEqual(evidence.fences.confirmingAfterCapture.personDigest, evidence.fences.observedAfterCapture.personDigest, 'the confirming fence shows the Person movement that raced');
+    assert.equal(evidence.filmRechecks.afterCapture.outcome, 'confirming_fence_moved'); assert.equal(evidence.fences.afterCapture, undefined);
+  }
+  // a Film that moves again while it is rechecked is also refused (never retried silently)
+  {
+    const copy = filmWorld('film-race-film'); let fired = false, raced = false;
+    const live = d1Standin(copy, {onQuery: text => {
+      if (!fired && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { fired = true; exec(copy, FILM_REV); }
+      if (fired && !raced && /^SELECT id,canonical_identity FROM film WHERE \(id IN/.test(text)) { raced = true; exec(copy, FILM_REV); }
+    }});
+    const error = await stop(run(live), 'snapshot_moved_during_film_recheck');
+    assert.equal(error.details.movedFilms, 1);
+    assert.equal(error.stopEvidence.filmRechecks.afterCapture.outcome, 'confirming_fence_moved');
+  }
+}
+// adjudicateFence as a unit: a Film revision may only appear or increase; a disappearing or decreasing one is a stop; the recheck chunks the moved set
+{
+  const fenceOf = film => ({markersDigest: 'm', counts: {t: 1}, revisions: {person: {}, film}, at: 'x'});
+  const dummy = {};
+  await assert.rejects(V1.adjudicateFence({live: dummy, replica: dummy, before: fenceOf({'film:a': 2}), after: fenceOf({}), reason: 'r1'}), e => e.reason === 'r1' && e.details.filmRevisionRegressed === 1);
+  await assert.rejects(V1.adjudicateFence({live: dummy, replica: dummy, before: fenceOf({'film:a': 2}), after: fenceOf({'film:a': 1}), reason: 'r2'}), e => e.reason === 'r2' && e.details.filmRevisionRegressed === 1);
+  const same = await V1.adjudicateFence({live: dummy, replica: dummy, before: fenceOf({'film:a': 2}), after: fenceOf({'film:a': 2}), reason: 'r3'});
+  assert.equal(same.recheck, null);
+  assert.deepEqual(V1.FILM_PROJECTION.map(item => item.name), ['film', 'film_external_id', 'film_redirect', 'film_person_credit', 'film_person_credit_record']);
+  assert.equal(V1.FILM_RECHECK_CHUNK, 500);
+}
+
+// ---- the reusable Film proof: after the replica is gone, a retained report alone adjudicates a later Film movement (offline O3 evidence contract, no O3 here) ----
+{
+  const setup = `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:1','film:tmdb:1','${AT}'); INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0); INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',3,'${AT}');`;
+  const base = async tag => { const copy = filmWorld(tag, setup); const report = await run(d1Standin(copy)); return {copy, report}; };
+  const clone = report => JSON.parse(JSON.stringify(report));
+  const judge = (copy, report) => V1.adjudicateAgainstProof({binding: d1Standin(copy), report, now});
+  const bump = id => `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${id}',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`;
+  const {copy, report} = await base('proof');
+  assert.equal(report.passed, true);
+  const proof = report.filmProof;
+  assert.equal(report.evidence.filmProof.sha256, proof.sha256, 'the proof is bound into the report evidence');
+  assert.equal(report.evidence.filmProof.contractSha256, V1.FILM_PROJECTION_CONTRACT_SHA256);
+  assert.equal(V1.evidenceSha256(report.evidence), report.evidenceSha256);
+  assert.equal(Object.keys(proof.body.revisions).length, report.evidence.filmProof.filmRevisionRows);
+  assert.ok(proof.body.projection['film:tmdb:1'] && proof.body.projection['film:tmdb:2'] && proof.body.projection['film:old:1'], 'incoming, outgoing and credit-only Films are keyed');
+  assert.equal(JSON.stringify(proof).includes('Moved'), false); assert.equal(Object.values(proof.body.projection).every(value => /^[0-9a-f]{64}$/.test(value)), true, 'digests only, no rows');
+  // nothing moved since: accepted without any movement; then a metadata-only bump (the replica no longer exists): accepted
+  assert.equal((await judge(copy, report)).movedFilms, 0);
+  exec(copy, `UPDATE film SET updated_at='2026-12-10T00:00:00.000Z' WHERE id='film:tmdb:1'; ${bump('film:tmdb:1')}`);
+  const accepted = await judge(copy, report);
+  assert.equal(accepted.accepted, true); assert.equal(accepted.movedFilms, 1);
+  // a revision that merely appears for a Film that never had one and an increase of an existing one are also fine
+  exec(copy, `${bump('film:tmdb:2')} UPDATE film SET updated_at='2026-12-10T00:00:01.000Z' WHERE id='film:tmdb:2';`);
+  assert.equal((await judge(copy, report)).movedFilms, 2);
+  // relevant changes (same-count UPDATEs) are rejected: identity, trust/conflict, outgoing redirect, incoming redirect, both credit tables
+  const rejects = async (tag, statements, reason = 'film_proof_projection_changed') => {
+    const {copy: c, report: r} = await base(tag); exec(c, statements);
+    const error = await stop2(judge(c, r), reason); return error;
+  };
+  const stop2 = async (promise, reason) => { try { await promise; } catch (error) { assert.equal(error.reason, reason, String(error.reason) + ' ' + JSON.stringify(error.details)); return error; } assert.fail('expected ' + reason); };
+  await rejects('proof-identity', `UPDATE film SET canonical_identity='tmdb:80' WHERE id='film:tmdb:1'; ${bump('film:tmdb:1')}`);
+  await rejects('proof-trust', `UPDATE film_external_id SET trusted=0,conflicting=1 WHERE film_id='film:tmdb:1'; ${bump('film:tmdb:1')}`);
+  await rejects('proof-redirect-out', `UPDATE film_redirect SET from_id='film:old:2' WHERE from_id='film:old:1'; ${bump('film:old:1')}`);
+  await rejects('proof-redirect-in', `UPDATE film_redirect SET to_film_id='film:tmdb:2' WHERE from_id='film:old:1'; ${bump('film:tmdb:1')}`);
+  await rejects('proof-credit', `UPDATE film_person_credit SET ordinal=9 WHERE film_id='film:tmdb:1' AND person_id='${TA(190)}' AND role='actor'; ${bump('film:tmdb:1')}`);
+  await rejects('proof-credit-record', `UPDATE film_person_credit_record SET observed_at='2026-12-10T00:00:00.000Z' WHERE film_id='film:tmdb:1' AND role='director'; ${bump('film:tmdb:1')}`);
+  // revision presence: a decrease or a disappearance of a proven revision is rejected; counts/markers/Person movement is a different refusal
+  await rejects('proof-regress', `UPDATE canonical_revision SET revision=2 WHERE kind='film' AND id='film:tmdb:2';`, 'film_proof_revision_regressed');
+  await rejects('proof-vanish', `DELETE FROM canonical_revision WHERE kind='film' AND id='film:tmdb:2';`, 'film_proof_revision_regressed');
+  await rejects('proof-admit', `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:9',1,'tmdb:9','${AT}'); ${bump('film:tmdb:9')}`, 'film_proof_state_moved');
+  await rejects('proof-person', `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`, 'film_proof_state_moved');
+  await rejects('proof-marker', `UPDATE owner_review_authority SET writes='held' WHERE id=1;`, 'film_proof_state_moved');
+  // a Film that appears with a revision and a projection (unknown to the proof) cannot pass as irrelevant; a racing movement during the recheck is refused
+  {
+    const {copy: c, report: r} = await base('proof-race'); let raced = false;
+    exec(c, `UPDATE film SET updated_at='2026-12-10T00:00:02.000Z' WHERE id='film:tmdb:1'; ${bump('film:tmdb:1')}`);
+    const live = d1Standin(c, {onQuery: text => { if (!raced && /^SELECT id,canonical_identity FROM film WHERE \(id IN/.test(text)) { raced = true; exec(c, bump('film:tmdb:1')); } }});
+    await stop2(V1.adjudicateAgainstProof({binding: live, report: r, now}), 'film_proof_moved_during_recheck');
+    assert.equal(raced, true);
+  }
+  // a NON-passing V1 (a real run with zero witnesses: the live grounding is not complete) is never eligible: no proof is carried, the evidence says so, and the adjudicator refuses
+  // from the report alone - zero reads - for it, for a missing or false verdict and for a flipped outer verdict over unchanged evidence
+  {
+    const copyN = filmWorld('proof-nonpassing', setup);
+    const nonpassing = await run(d1Standin(copyN), {witnessesPerClass: 0});
+    assert.equal(nonpassing.passed, false); assert.equal(nonpassing.evidence.eligibility.v1Passed, false); assert.equal(nonpassing.evidence.filmProof, null);
+    assert.equal('filmProof' in nonpassing, false, 'a failed or diagnostic run carries no reusable proof');
+    let reads = 0;
+    const counting = c => d1Standin(c, {onQuery: () => { reads++; }});
+    const refuse = async (r, reason) => { reads = 0; await stop2(V1.adjudicateAgainstProof({binding: counting(copyN), report: r, now}), reason); assert.equal(reads, 0, reason + ' is decided before any read'); };
+    await refuse(nonpassing, 'film_proof_ineligible');
+    await refuse({...clone(nonpassing), passed: true}, 'film_proof_ineligible');                 // flipped outer verdict, evidence unchanged
+    await refuse({...clone(report), passed: false}, 'film_proof_ineligible');                    // a passing report whose outer verdict was flipped
+    { const r = clone(report); delete r.passed; await refuse(r, 'film_proof_ineligible'); }      // missing verdict
+    { const r = clone(report); delete r.evidence.eligibility; await refuse(r, 'film_proof_ineligible'); }
+    { const r = clone(nonpassing); r.passed = true; r.evidence.eligibility.v1Passed = true; await refuse(r, 'film_proof_ineligible'); }   // flipped inside the evidence too: the evidence still says the grounding was incomplete
+    { const r = clone(report); r.evidence.eligibility.groundingComplete = false; await refuse(r, 'film_proof_ineligible'); }
+    // and a passing report is still accepted after all the refusals
+    assert.equal((await judge(copy, report)).accepted, true);
+  }
+  // missing / tampered / contract-mismatched proof or evidence
+  await stop2(judge(copy, {...clone(report), filmProof: undefined}), 'film_proof_missing');
+  { const t = clone(report); t.filmProof.body.projection['film:tmdb:1'] = 'f'.repeat(64); await stop2(judge(copy, t), 'film_proof_tampered'); }
+  { const t = clone(report); t.filmProof.body.revisions['film:tmdb:2'] = 99; await stop2(judge(copy, t), 'film_proof_tampered'); }
+  { const t = clone(report); t.evidence.filmProof.sha256 = '0'.repeat(64); await stop2(judge(copy, t), 'film_proof_tampered'); }
+  { const t = clone(report); t.evidence.schema.objects = 1; await stop2(judge(copy, t), 'film_proof_tampered'); }
+  {
+    const t = clone(report); t.filmProof.body.contractSha256 = '1'.repeat(64); t.filmProof.sha256 = V1.filmProofDigest(t.filmProof.body);
+    t.evidence.filmProof = {...t.evidence.filmProof, sha256: t.filmProof.sha256, contractSha256: t.filmProof.body.contractSha256}; t.evidenceSha256 = V1.evidenceSha256(t.evidence);
+    await stop2(judge(copy, t), 'film_proof_contract_mismatch');
+  }
+}
+
 {
   const copy = copyWorld('move-redirect'); let moved = false;
   const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `UPDATE owner_review_authority SET writes='held' WHERE id=1;`); } }});
@@ -279,7 +498,9 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
 {
   const copy = copyWorld('move-ground');
   const live = firstRecursive(copy, () => exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(190)}';`));
-  await stop(run(live), 'snapshot_moved_during_grounding');
+  const error = await stop(run(live), 'snapshot_moved_during_grounding');
+  assert.ok(error.stopEvidence.fences.observedAfterGrounding.personDigest, 'the observed fence of a grounding stop is retained');
+  assert.equal(error.stopEvidence.phase, 'grounding'); assert.ok(error.stopEvidence.fences.afterCapture, 'the accepted capture fence is kept');
 }
 
 // ---- REAL writers moving the data during the capture: the fence catches what the production writers actually do (not artificial counter edits) ----
@@ -305,6 +526,19 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
     const error = await during('w-film', copy => mutateFilm(envOf(copy), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Moved', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}));
     assert.equal(error.details.movedFilms, 1, 'a real Film writer moves only the film fence: ' + JSON.stringify(error.details));
     assert.equal(error.details.movedPersons, 0);
+  }
+  // the same real Film writer when it only changes Film metadata (same trusted tmdb key already stored): irrelevant to V1, so the run passes with a recorded recheck
+  {
+    const copy = filmWorld('w-film-meta', `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0);`);
+    const {live, fired} = duringCapture(copy, c => mutateFilm(envOf(c), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Retitled', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}), true);
+    const revisionOf = () => sql(copy, "SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1'")[0]?.revision ?? 0;
+    assert.equal(revisionOf(), 0);
+    let result;
+    try { result = await run(live); } catch (error) { assert.fail('a metadata-only real Film writer must not stop V1: ' + error.reason + ' ' + JSON.stringify(error.details)); }
+    assert.equal(fired(), true);
+    assert.equal(revisionOf(), 1, 'the real writer committed (its revision moved) before the run finished');
+    assert.equal(result.passed, true);
+    assert.equal(result.evidence.fences.filmRechecks.afterCapture.movedFilms, 1, 'and the fence saw it');
   }
   // recordPersonState (localization of a Person)
   {
@@ -529,6 +763,39 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
   assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).passed, true);
   const again = await V1.runCanonicalPersonV1Parity({argv: A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', work(), '--report-file', target), deps: {binding: db, now, gitProbe}});
   assert.notEqual(again.exit, 0, 'an existing report is never overwritten');
+  assert.deepEqual(stateBytes(), before.state);
+}
+
+// ---- a STOP keeps sanitized evidence without a full report: phase, intervals, fences, manifest, logical accounting, cleanup, O2 only read ----
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-stop-')), target = path.join(out, 'stop.json'), workDir = work();
+  const copy = filmWorld('stop-evidence');
+  const {live} = duringCapture(copy, c => exec(c, `UPDATE film SET canonical_identity='tmdb:78' WHERE id='film:tmdb:1'; ${FILM_REV}`), true);
+  const res = await V1.runCanonicalPersonV1Parity({argv: A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', workDir, '--report-file', target), deps: {binding: live, now, gitProbe}});
+  assert.equal(res.exit, 3); assert.equal(res.result.reason, 'snapshot_moved_during_capture');
+  const evidence = res.result.stopEvidence;
+  assert.equal(evidence.outcome, 'stopped'); assert.equal(evidence.phase, 'fence_after_capture');
+  assert.ok(evidence.intervals.captureStartedAt && evidence.intervals.captureEndedAt && evidence.runStartedAt);
+  assert.ok(evidence.fences.before.personDigest);
+  assert.ok(evidence.fences.observedAfterCapture.filmDigest && evidence.fences.observedAfterCapture.personDigest, 'the fence that caused the stop is retained, as OBSERVED');
+  assert.equal(evidence.fences.afterCapture, undefined, 'and is not presented as accepted');
+  assert.equal(evidence.filmRechecks.afterCapture.outcome, 'projection_differs');
+  assert.ok(evidence.filmRechecks.afterCapture.tables.film.differing > 0 && evidence.filmRechecks.afterCapture.candidateFenceAt && evidence.filmRechecks.afterCapture.projectionReadEndedAt && evidence.filmRechecks.afterCapture.boundary);
+  assert.notEqual(evidence.fences.observedAfterCapture.filmDigest, evidence.fences.before.filmDigest, 'the observed fence differs from B0 (that is what stopped it)');
+  assert.ok(evidence.tables.film.rows > 0, 'the per-table manifest read so far');
+  assert.ok(evidence.production.logicalStatements > 0); assert.equal(evidence.production.writes, 0);
+  assert.equal(evidence.replica.deletedAfterStop, true); assert.equal(fs.existsSync(workDir), false, 'the raw replica is removed');
+  assert.equal(evidence.o2.note, 'only read'); assert.ok(evidence.o2.baselineFileSha256 && evidence.o2.factsFileSha256);
+  assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')).stopEvidence, evidence, 'the stop record is also in the report file');
+  assert.deepEqual(res.result.reportFile, {written: true});
+  // an existing report file is never overwritten and the failure is disclosed beside the ORIGINAL stop
+  const keep = fs.readFileSync(target, 'utf8');
+  const copy2 = filmWorld('stop-evidence-2');
+  const again = duringCapture(copy2, c => exec(c, `UPDATE film SET canonical_identity='tmdb:79' WHERE id='film:tmdb:1'; ${FILM_REV}`), true);
+  const res2 = await V1.runCanonicalPersonV1Parity({argv: A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', work(), '--report-file', target), deps: {binding: again.live, now, gitProbe}});
+  assert.equal(res2.result.reason, 'snapshot_moved_during_capture'); assert.equal(res2.result.reportFile.written, false); assert.equal(res2.result.reportFile.error, 'EEXIST');
+  assert.equal(fs.readFileSync(target, 'utf8'), keep, 'the existing file is untouched');
+  assert.ok(!JSON.stringify(res.result).includes('tmdb:78'), 'no row values in the stop evidence');
   assert.deepEqual(stateBytes(), before.state);
 }
 

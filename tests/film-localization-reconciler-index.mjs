@@ -1,8 +1,7 @@
 // AIR-876 / ADR 0243 decision 3 (§8/§10, slice S3b): the index-only reconcile outcome and the full index parity report of the
-// bounded localization reconciler, on real SQLite (the sqlite3-CLI D1 stand-in) over the real migration chain. The maintenance gate
-// is opened ONLY through the offline test slot (imported first); the shipped static gate stays closed (asserted below). No Worker, R2
+// bounded localization reconciler, on real SQLite (the sqlite3-CLI D1 stand-in) over the real migration chain. Index maintenance is
+// unconditional once the 0060 tables are present (AIR-877 stage 1 retired the static dark gate and its test slot). No Worker, R2
 // or production access, no production invocation: the module remains dormant and these fixtures are its only caller.
-import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,10 +12,12 @@ import {sqliteSync} from './sqlite-session.mjs';
 
 const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const R=await load('film-localization-reconciler.js');
-const {filmSearchIndexReadback,FILM_SEARCH_INDEX_MAINTENANCE}=await load('film-search-index-writer.js');
+const {filmSearchIndexReadback}=await load('film-search-index-writer.js');
 const {buildFilmSearchRows,planFilmSearchReplace}=await load('domain/film-search-index.js');
 
-assert.equal(FILM_SEARCH_INDEX_MAINTENANCE,false,'the shipped maintenance gate stays closed; this file opens only the offline test slot');
+// A genuinely absent 0060 schema (a pre-0060 database) is the only state left in which the legacy reconciler path runs: the tests make it by renaming both tables away and back.
+const hideIndex=file=>exec(file,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
+const showIndex=file=>exec(file,'ALTER TABLE hidden_film_search_term RENAME TO film_search_term;ALTER TABLE hidden_film_search_sort RENAME TO film_search_sort');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-reconciler-index-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -271,9 +272,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.deepEqual([storedTerms(file2),receipts(file2).length],[[],0]);
 }
 
-// ---- 8. Version 1 under the open gate: readable and recoverable, but superseded — never a bypass writer ----
+// ---- 8. Version 1 with the index present: readable and recoverable, but superseded — never a bypass writer ----
 {
- const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
  const buildV1=async(env,id,runId)=>{
   const {plan,inputs}=await R.readReconcilePlan(env,id,{at:T3});
   assert.equal(plan.state,'write');
@@ -296,26 +296,28 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.deepEqual([done.state,dimRow(file)?.value,revision(file)],['applied','Схватка TMDB',1]);
  assert.equal((await filmSearchIndexReadback(env.DB,{filmId:FID,displayTitle:'Схватка TMDB',originalTitle:null,aliases:[]})).state,'exact','the v2 replan maintains the index the v1 intent could not prove');
  const again=await R.resumeLocalizationReconcile(env,{intent:replanned,checkpoint:memory(),now:clock});
- assert.deepEqual([again.state,receipts(file).filter(row=>row.state==='applied').length,revision(file)],['applied',1,1],'a historical applied receipt stays idempotent under the open gate');
- // v1 restore: refused under the open gate before any receipt; the legacy restore runs with the gate closed
+ assert.deepEqual([again.state,receipts(file).filter(row=>row.state==='applied').length,revision(file)],['applied',1,1],'a historical applied receipt stays idempotent with the index present');
+ // v1 restore: refused with the index present before any receipt; the legacy restore runs only while the schema is absent (a v1 applied before 0060 existed)
  const file2=database();seedFilm(file2);sourceRow(file2,FID,'tmdb','Схватка TMDB',T1);
  await seedIndex(file2,FID,{displayTitle:'Старое',originalTitle:null,aliases:[]});
  const env2=envOf(file2);const v1b=await buildV1(env2,FID,'compat-v1b');
- try{
-  globalThis[slot]=false;
+ hideIndex(file2);
+ {
   const applied=await R.resumeLocalizationReconcile(env2,{intent:v1b,checkpoint:memory(),now:clock});
   assert.equal(applied.state,'applied');
- }finally{globalThis[slot]=true;}
- assert.equal(storedTerms(file2).some(row=>row.term==='старое'),true,'the gate-closed legacy v1 write left the stale index alone');
+ }
+ showIndex(file2);
+ assert.equal(storedTerms(file2).some(row=>row.term==='старое'),true,'the legacy v1 write made while the schema was absent left the stale index alone');
  const receiptsBefore=receipts(file2).length;
  await assert.rejects(()=>R.restoreLocalizationReconcile(env2,{runId:'compat-undo',token:v1b,now:clock}),code(R.RESTORE_V1_INDEX_UNPROVEN));
  assert.deepEqual([dimRow(file2)?.value,revision(file2),receipts(file2).length],['Схватка TMDB',1,receiptsBefore],'the v1 restore refusal writes nothing and reserves nothing');
- try{
-  globalThis[slot]=false;
+ hideIndex(file2);
+ {
   const back=await R.restoreLocalizationReconcile(env2,{runId:'compat-undo',token:v1b,now:clock});
   assert.equal(back.state,'applied');
- }finally{globalThis[slot]=true;}
- assert.deepEqual([dimRow(file2),revision(file2)],[null,2],'with the gate closed the legacy v1 restore still works');
+ }
+ showIndex(file2);
+ assert.deepEqual([dimRow(file2),revision(file2)],[null,2],'with the schema absent the legacy v1 restore still works');
  // partial schema: the v1 apply refuses with the typed schema code, nothing written
  const file3=database();seedFilm(file3);sourceRow(file3,FID,'tmdb','Схватка TMDB',T1);
  const env3=envOf(file3);const v1c=await buildV1(env3,FID,'compat-v1c');
@@ -437,7 +439,6 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
 {
  const repair=await load('film-localization-repair.js');
  const {MemoryBucket}=await import(pathToFileURL(path.resolve('tests/memory-bucket.mjs')).href);
- const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
  const COHORT_ID='film:tmdb:516486';
  const preflight=async file=>repair.handleFilmLocalizationRepairTool({DB:d1Standin(file),BUCKET:new MemoryBucket()},{},{now:clock});
  const itemOf=(body,id)=>body.items.find(item=>item.id===id);
@@ -449,18 +450,18 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  const f2=database();seedFilm(f2,COHORT_ID,'516486','Original');addOwner(f2,{key:'a',link:COHORT_ID,value:'Alpha'});addOwner(f2,{key:'b',link:COHORT_ID,value:'Beta'});
  const p2=await preflight(f2);
  assert.deepEqual([itemOf(p2.body,COHORT_ID).state,p2.body.unavailableByCode[repair.REPAIR_V2_OUT_OF_SCOPE]],[ 'unavailable',1]);
- // a combined stale projection + missing index: also out of scope under the open gate
+ // a combined stale projection + missing index: also out of scope with the index present
  const f3=database();seedFilm(f3,COHORT_ID,'516486');sourceRow(f3,COHORT_ID,'tmdb','Схватка',T1);
  const p3=await preflight(f3);
  assert.equal(itemOf(p3.body,COHORT_ID).state,'unavailable');
- // with the gate closed the same stale projection is the narrow eligible version 1 repair, unchanged
+ // with the schema absent the same stale projection is the narrow eligible version 1 repair, unchanged
  const f4=database();seedFilm(f4,COHORT_ID,'516486');sourceRow(f4,COHORT_ID,'tmdb','Схватка',T1);
  let p4;
- try{globalThis[slot]=false;p4=await preflight(f4);}finally{globalThis[slot]=true;}
- assert.equal(itemOf(p4.body,COHORT_ID).state,'eligible','the gate-closed v1 derive is exactly as before');
+ hideIndex(f4);p4=await preflight(f4);showIndex(f4);
+ assert.equal(itemOf(p4.body,COHORT_ID).state,'eligible','the v1 derive with the schema absent is exactly as before');
 }
 
-// ---- 11. Dark compatibility: absent and partial schemas; the shipped gate closed means the legacy reconciler ----
+// ---- 11. Absent and partial schemas: absent means the legacy reconciler, partial fails closed ----
 {
  // schema absent (pre-0060 chain through v59): the index assessment is absent and intents stay version 1
  const file=database({from:legacyTemplate});
@@ -482,6 +483,5 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  const workerCalls=[];
  for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='film-localization-reconciler.js'))for(const match of fs.readFileSync('src/'+name,'utf8').matchAll(/FilmLocalizationReconciler\.([A-Za-z]+)/g))workerCalls.push(name+':'+match[1]);
  assert.deepEqual(workerCalls,['mcp.js:diagnoseLocalizationCohort'],'the parity report and the index-only path stay dormant behind the reconciler');
- assert.equal(FILM_SEARCH_INDEX_MAINTENANCE,false);
 }
 console.log('film-localization-reconciler-index: ok');
