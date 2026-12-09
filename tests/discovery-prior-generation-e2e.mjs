@@ -7,6 +7,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
+import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
+import * as PublishedEpg from '../src/published-epg.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -14,7 +16,8 @@ import {sqliteSync} from './sqlite-session.mjs';
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-revalidation-'));
-const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
+// The FULL migration chain, in order, as production applies it (not a prefix).
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'r-'+(databases++)+'.sqlite');
@@ -34,27 +37,30 @@ async function world({durations,decision,movieRuntime=96,failFetch=false,fillers
  clock.offset=0;advance.ms=0;
  const file=migrated();
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
+ // The full chain includes the EPG-priority pause: the day's run is published and certified before any lease is taken, as in production.
+ sql(file,"UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
+ sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-15T10:00:00Z','x','2026-11-15T10:00:00Z')`);
+ sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7, madrid_run_key='${candidateOwedDay(Date.now())}', finalized_run_id='${RUN}'`);
+ sql(file,`UPDATE discovery_authority SET published_programme_run_id='${RUN}' WHERE id=1`);
  const setup={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(setup,{programmeRunId:null});
  setup.discoveryLease=taken.lease;
  const item={key:observed.normalized+'|2001',title:observed.title,normalizedTitle:observed.normalized,year:2001,durations:[...durations],duration:durations[0],shows:durations.map((minutes,index)=>({channelId:'c'+index,channel:'C'+index,start:START+index*4*3600000,end:START+index*4*3600000+minutes*MIN})),seenInLatestSnapshot:true,lastAiring:START};
  await Authority.ingestLedger(setup,{programmeRunId:RUN,handoff:true,lease:taken.lease,items:(async function*(){yield item;for(let index=0;index<fillers;index++)yield {key:'filler '+index+'|2005',title:'Filler '+index,normalizedTitle:'filler '+index,year:2005,durations:[100],duration:100,shows:[{channelId:'f',channel:'F',start:START+index*1000,end:START+index*1000+100*MIN}],seenInLatestSnapshot:true,lastAiring:START+index*1000+1};})()});
- sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-11-15T10:00:00Z','x','2026-11-15T10:00:00Z')`);
  sql(file,`INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'member-1')`);
  sql(file,`INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify({runId:RUN,films:[{id:'member-1',tmdbId:'101',shows:[]}]})}')`);
- sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  if(decision){const stored={...decision,evidenceKey:sql(file,`SELECT evidence_key FROM discovery_observation WHERE observation_key='${item.key}'`)[0].evidence_key};
  const wrote=await Authority.writeDecisionDelta(setup,{[item.key]:{previous:null,next:stored}},{lease:taken.lease});
  assert.deepEqual(wrote.written,[item.key],JSON.stringify(wrote));}
  if(catalog){const seeded=await Authority.upsertAdmissions(setup,{[catalog.id]:catalog},{lease:taken.lease});assert.deepEqual(seeded.written,[catalog.id],JSON.stringify(seeded));}
  await Authority.releaseLease(setup,taken.lease);
- const hook={fn:null};
- const env={DB:d1Standin(file,{onBatch:statements=>hook.fn?.(statements,file)}),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
+ const hook={fn:null,log:null};
+ const env={DB:d1Standin(file,{onBatch:statements=>{hook.log?.push(statements.map(item=>item.text));hook.fn?.(statements,file);}}),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
  const fetched=[];
  const movie={id:101,title:'Film R',original_title:'Film R',release_date:'2001-05-01',runtime:movieRuntime,genres:[{id:18,name:'Drama'}],credits:{crew:[],cast:[]},translations:{translations:movieTitles.translations},alternative_titles:{titles:movieTitles.alternatives}};
  const context=vm.createContext({console,Date:SteppedDate,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
   fetch(url){const parsed=new URL(url);fetched.push(parsed.pathname);if(parsed.pathname.includes('/movie/'))clock.offset+=advance.ms;if(failFetch.value)return Promise.resolve(new Response('{}',{status:429,headers:{'Retry-After':'30'}}));return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-  nextCatchUpAt:()=>new Date(Math.floor(Date.now()/3600000+1)*3600000).toISOString(),DiscoveryAuthority:authority,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  nextCatchUpAt:()=>new Date(Math.floor(Date.now()/3600000+1)*3600000).toISOString(),DiscoveryAuthority:authority,PublishedEpg,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:report.films};if(key==='epg/published-generation.json')return published.phase===null?null:{phase:published.phase??'published',programmeRunId:published.run};const routed=await Authority.routeRead(target,key);if(routed.handled)return routed.value;const object=await target.BUCKET.get(key);return object?await object.json():null;},
   saveJSON:async(target,key,value)=>{const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)await target.BUCKET.put(key,JSON.stringify(value));}});
  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
@@ -70,7 +76,7 @@ async function world({durations,decision,movieRuntime=96,failFetch=false,fillers
  await setPointer(env,'published');
  const advanceChunk=()=>context.advanceDiscovery(env,{caller:'internal',chunkBudgetMs:60000});
  const advance_with=extra=>context.advanceDiscovery(env,{caller:'internal',chunkBudgetMs:60000,...extra});
- return {file,env,chunk,advance:advanceChunk,advance_with,hook,context,fetched,item};
+ return {file,env,chunk,advance:advanceChunk,advance_with,hook,context,fetched,item,clock};
 }
 async function setPointer(env,phase){if(phase===null)await env.BUCKET.delete('epg/published-generation.json');else await env.BUCKET.put('epg/published-generation.json',JSON.stringify({phase,programmeRunId:RUN}));}
 const decisionOf=(file,key='film r|2001')=>JSON.parse(sql(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${key}'`)[0].payload_json);
@@ -86,8 +92,11 @@ const lit=value=>"'"+String(value).replace(/'/g,"''")+"'";
 const decisions=file=>Number(sql(file,'SELECT COUNT(*) AS n FROM discovery_decision')[0].n);
 async function seedPrior(w,{status={},workflow={},continuation={}}={}){
  const at=iso(Date.now()-60000);
+ // The EPG-priority pause is part of the full chain: the fixture is in its `clear` posture, as production is outside an owed-day window.
+ sql(w.file,"UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1");
  sql(w.file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES (${lit(PRIOR)},'published','2026-11-14T09:00:00Z','x','2026-11-14T09:02:00Z')`);
  sql(w.file,`UPDATE discovery_authority SET programme_run_id=${lit(RUN)}, published_programme_run_id=${lit(RUN)} WHERE id=1`);
+ sql(w.file,`UPDATE published_epg_authority SET madrid_run_key=${lit(candidateOwedDay(Date.now()))}, finalized_run_id=programme_run_id WHERE id=1`);
  const record={programmeRunId:PRIOR,hopId:STATUS_HOP,startedAt:'2026-11-14T09:03:00.000Z',finishedAt:'2026-11-14T09:04:00.000Z',stage:'complete',...status};
  const text=JSON.stringify(record);
  sql(w.file,`UPDATE discovery_status SET programme_run_id=${lit(PRIOR)}, payload_json=${lit(text)} WHERE id=1`);
@@ -236,5 +245,156 @@ for(const checkpoint of [undefined,{hopId:'older-hop',interruptions:1,at:'2026-1
  assert.ok(decisions(w.file)>0,'admitted: '+names.join()+' '+JSON.stringify(checkpoint));
  assert.ok(names.some(n=>n.startsWith('interrupted-note')),'the note step ran: '+names.join());
  assert.equal(statusRun(w.file),RUN);
+}
+// 10. THE single acceptance scenario (ADR 0251, review P1.3). Real held record -> held re-evaluation -> due tick -> successor creation carrying the recovery
+// state -> the actual Workflow loop (gate, note, pre/post lease) -> a settled useful chunk of the current generation, with a pointer move between the pre- and
+// post-lease reads that must take the BUSY loop (no hold, attempts unchanged, lease released) before the lawful second admission. Over the full migration chain.
+async function acceptance({race}){
+ const w=await world({durations:[90,96],decision:null});
+ const creates=[];
+ w.env.DISCOVERY_WORKFLOW={async create(request){creates.push(JSON.parse(JSON.stringify(request)));return {id:request.id};},async get(){return {status:'running'};}};
+ const seeded=await seedPrior(w,{workflow:{phase:'stopped',reason:'interrupted',recovery:null}});
+ const held={attempts:1,reason:'ineligible',at:seeded.cont.at,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:DEAD_HOP,interruptions:2,at:seeded.cont.at}};
+ const first=await w.context.readWorkflowState(w.env);
+ assert.equal((await Authority.writeWorkflow(w.env,{...seeded.wf,phase:'stopped',reason:'interrupted',recovery:held},first.etag)).saved,true);
+ const attemptsOf=async()=>(await w.context.readWorkflowState(w.env)).record?.recovery?.attempts??null;
+ w.hook.log=[];
+ // held re-evaluation clears the hold into an armed recovery; the due time has not come, so no successor yet
+ const armed=await w.context.ensureDiscoveryWorkflow(w.env);
+ assert.equal(armed.reason,'recovery_waiting',JSON.stringify(armed));
+ const afterArm=(await w.context.readWorkflowState(w.env)).record;
+ assert.equal(afterArm.recovery.hold,undefined);assert.equal(afterArm.recovery.attempts,1);assert.equal(creates.length,0);
+ // the due tick creates the successor of the carried recovery
+ // The Authority module keeps real time, so the due time is moved in the stored record (a stepped Workflow clock would age its leases).
+ sql(w.file,`UPDATE discovery_workflow SET payload_json=json_set(payload_json,'$.recovery.dueAt',${lit(iso(Date.now()-1000))},'$.waitingUntil',${lit(iso(Date.now()-1000))}) WHERE id=1`);
+ const ticked=await w.context.ensureDiscoveryWorkflow(w.env);
+ assert.equal(ticked.started,true,JSON.stringify(ticked));assert.equal(creates.length,1);
+ const successor=creates[0].params;assert.equal(successor.series,1);
+ const startedRecord=(await w.context.readWorkflowState(w.env)).record;
+ assert.equal(startedRecord.instanceId,creates[0].id);assert.equal(startedRecord.recovery.attempts,1);assert.equal(startedRecord.recovery.hold,undefined);assert.equal(startedRecord.recovery.quarantined,false);
+ // the successor's own loop
+ let fired=0;
+ const bump={
+  same_run:[/UPDATE discovery_lease/,()=>sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1')],
+  new_run:[/UPDATE discovery_lease/,()=>sql(w.file,"UPDATE published_epg_authority SET programme_run_id='moved-run', generation=generation+1 WHERE id=1")],
+  status_drift:[/UPDATE discovery_lease/,()=>{const text=JSON.stringify({programmeRunId:PRIOR,hopId:'drift-hop',startedAt:'2026-11-14T09:03:00.000Z',finishedAt:'2026-11-14T09:05:00.000Z',stage:'complete'});sql(w.file,`UPDATE discovery_status SET payload_json=${lit(text)} WHERE id=1`);sql(w.file,`UPDATE discovery_checkpoint SET hop_id='drift-hop', payload_json=${lit(text)} WHERE id=1`);}],
+  // A projector window that opens after the lease is held: the pinned opening throws the typed window refusal.
+  window:[/UPDATE discovery_continuation SET/,()=>sql(w.file,`UPDATE projector_window SET state='held', owner='probe', requested_at=${Date.now()}, expires_at=${Date.now()+60000} WHERE id=1`)],
+ }[race];
+ if(race)w.hook.fn=statements=>{if(fired===0&&statements.some(item=>bump[0].test(item.text))){fired++;bump[1]();}};
+ const names=[],attempts=[],sleeps=[];
+ const step={
+  async do(name,fn){names.push(name);const out=await fn();if(process.env.DBG&&name.startsWith('chunk'))console.log('CHUNK',JSON.stringify(out).slice(0,700));return out;},
+  async sleepUntil(name,date){
+   names.push(name);sleeps.push(date.getTime());attempts.push(await attemptsOf());
+   const record=(await w.context.readWorkflowState(w.env)).record;
+   assert.equal(record.recovery?.hold,undefined,'no hold after a conflict');
+   assert.ok(Number(sql(w.file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e)<=Date.now(),'the lease is released');
+   assert.equal(continuationOf(w.file).hopId,DEAD_HOP,'no hop was opened by the conflicting pass');
+   assert.equal(decisions(w.file),0,'no write of the conflicting pass');
+   if(race==='window')sql(w.file,"UPDATE projector_window SET state='idle', owner=NULL, requested_at=NULL, expires_at=0 WHERE id=1");
+   if(race==='new_run'){return Promise.reject(new Error('stop'));}
+  }
+ };
+ const result=await w.context.runDiscoveryWorkflow(w.env,{programmeRunId:RUN,series:1,chunkLimit:2},step).catch(e=>e);
+ return {w,names,attempts,sleeps,result,successor,hooklog:w.hook.log};
+}
+{
+ // (a) the same-run pointer generation moves between the pre- and post-lease reads
+ const r=await acceptance({race:'same_run'});
+ assert.ok(r.names.some(n=>n.startsWith('busy-sleep')),'the conflict took the busy loop: '+r.names.join()+' '+JSON.stringify(r.result));
+ assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),'no refusal was persisted: '+r.names.join());
+ assert.ok(r.attempts.every(a=>a===1),'attempts unchanged: '+JSON.stringify(r.attempts));
+ assert.ok(decisions(r.w.file)>0,'the lawful second admission settled a useful chunk: '+r.names.join()+' '+JSON.stringify(r.result)+' '+JSON.stringify(r.attempts)+' '+JSON.stringify((await r.w.context.readWorkflowState(r.w.env)).record));
+ assert.equal(statusRun(r.w.file),RUN);
+ const remaining=continuationOf(r.w.file).remainingChunks;assert.ok(remaining<=5,'budget accounting is unchanged (no extra chunks): '+remaining);
+ // every real batch that wrote a pinned record advanced the discovery generation in the SAME batch
+ const writers=r.hooklog.filter(batch=>batch.some(text=>/UPDATE (discovery_status|discovery_checkpoint|discovery_continuation|discovery_workflow)\b/.test(text)));
+ assert.ok(writers.length>0);
+ for(const batch of writers)assert.ok(batch.some(text=>/UPDATE discovery_authority SET generation=generation\+1/.test(text)),'a pinned-record batch without a generation advance: '+batch.map(t=>t.slice(0,60)).join(' | '));
+}
+{
+ // (b) the pointer moves to a NEW run: the conflict is still the busy loop (no hold); the series then ends by the existing stale-generation path
+ const r=await acceptance({race:'new_run'});
+ assert.ok(r.names.some(n=>n.startsWith('busy-sleep')),r.names.join()+' '+JSON.stringify(r.result));
+ assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),r.names.join());
+ assert.ok(r.attempts.every(a=>a===1));
+}
+for(const race of ['status_drift','window']){
+ // (a2) a status that drifted, or a window that opened after the lease: a conflict, never a refusal, never a hold, and the lease is released
+ const r=await acceptance({race});
+ assert.ok(r.names.some(n=>n.startsWith('busy-sleep')),race+': '+r.names.join()+' '+JSON.stringify(r.result));
+ assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),race+': '+r.names.join());
+ assert.ok(r.attempts.every(a=>a===1),race+': '+JSON.stringify(r.attempts));
+ assert.ok(decisions(r.w.file)>0,race+': the lawful second admission settled a useful chunk');assert.equal(statusRun(r.w.file),RUN);
+}
+{
+ // (c) no race: the one scenario end to end
+ const r=await acceptance({race:null});
+ assert.ok(decisions(r.w.file)>0,r.names.join()+' '+JSON.stringify(r.result));assert.equal(statusRun(r.w.file),RUN);
+ assert.ok(r.names.some(n=>n.startsWith('interrupted-gate'))&&r.names.some(n=>n.startsWith('interrupted-note'))&&r.names.some(n=>n.startsWith('chunk')));
+}
+{
+ // (d) the EPG-priority pause arising between the held re-evaluation's read and its lease-free write: the existing typed wait, the hold stays as stored.
+ const w=await world({durations:[90,96],decision:null});
+ const seeded=await seedPrior(w,{workflow:{phase:'stopped',reason:'interrupted',recovery:null}});
+ const held={attempts:1,reason:'ineligible',at:seeded.cont.at,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:DEAD_HOP,interruptions:2,at:seeded.cont.at}};
+ const first=await w.context.readWorkflowState(w.env);
+ assert.equal((await Authority.writeWorkflow(w.env,{...seeded.wf,phase:'stopped',reason:'interrupted',recovery:held},first.etag)).saved,true);
+ const state=await w.context.readWorkflowState(w.env);let fired=false;
+ w.hook.fn=statements=>{if(!fired&&statements.some(item=>/UPDATE discovery_workflow/.test(item.text))){fired=true;sql(w.file,"UPDATE published_epg_authority SET madrid_run_key='2020-01-01' WHERE id=1");sql(w.file,"UPDATE discovery_epg_priority SET state='paused', owed_day_key='2026-12-08' WHERE id=1");}};
+ const out=await w.context.clearHeldInterruptedRecovery(w.env,state.record,state,RUN);
+ assert.equal(fired,true);assert.equal(out?.reason,'epg_priority',JSON.stringify(out));
+ assert.equal((await w.context.readWorkflowState(w.env)).record.recovery.hold,'owner_investigation');
+}
+{
+ // (e) Partial committed writes of the dying hop (ADR 0251 safety argument: the orphan-resume contract). The dying hop had already committed this observation's
+ // decision before it died; the recovery hop under the new proof reads it back and continues: one row, no duplicate, no double count, a settled chunk.
+ const w=await world({durations:[90,96],decision:verified({anchor:[90]})});await seedPrior(w);
+ assert.equal(decisions(w.file),1,'the dying hop left one committed decision');
+ const before=JSON.parse(sql(w.file,"SELECT payload_json FROM discovery_decision WHERE observation_key='film r|2001'")[0].payload_json);
+ const trace={};
+ await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
+ assert.equal(trace.branch,'chunk',JSON.stringify(trace));assert.equal(trace.interruptedRecovery.proof,'prior_generation_settled');
+ assert.equal(decisions(w.file),1,'no duplicate decision row after the replay');
+ const after=JSON.parse(sql(w.file,"SELECT payload_json FROM discovery_decision WHERE observation_key='film r|2001'")[0].payload_json);
+ assert.equal(after.status,before.status,'the committed decision is read back, not rewritten to another outcome');
+ assert.equal(statusRun(w.file),RUN);assert.equal(Number(sql(w.file,"SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key='active'")[0].n),1,'no duplicated observation');
+}
+{
+ // (f) The late external vetoes (ADR 0251 decision 1.7), re-read immediately before each pinned write and never reused from an earlier read: a diagnostics-ring claim
+ // on the dying hop's checkpoint, or an EPG sync that is no longer complete, appearing after the pre-lease verdict is a conflict on the hop opening (no hop, lease
+ // released) and leaves the held record exactly as stored on the hold clear.
+ const ring=hop=>({recent:[{checkpoint:{hopId:hop,owned:true},phase:'checkpointed'}]});
+ for(const [name,mutate,cause] of [
+  ['ring claim',async w=>{await w.env.BUCKET.put('epg/resolver-continuation-diagnostics.json',JSON.stringify(ring(DEAD_HOP)));},'checkpoint_claimed'],
+  ['malformed ring',async w=>{await w.env.BUCKET.put('epg/resolver-continuation-diagnostics.json',JSON.stringify({recent:'x'}));},'diagnostics_malformed'],
+  ['sync no longer complete',async w=>{await w.env.BUCKET.put('sync.json',JSON.stringify({stage:'running'}));},'epg_not_complete'],
+ ]){
+  const w=await world({durations:[90,96],decision:null});await seedPrior(w);
+  let fired=false;
+  w.hook.fn=async statements=>{if(!fired&&statements.some(item=>/UPDATE discovery_lease/.test(item.text))){fired=true;await mutate(w);}};
+  const trace={};await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
+  assert.equal(trace.branch,'record_changed',name+' '+JSON.stringify(trace));assert.equal(trace.recoveryConflict?.cause,cause,name);
+  assert.equal(continuationOf(w.file).hopId,DEAD_HOP,name+': no hop opened');assert.equal(decisions(w.file),0);
+  assert.ok(Number(sql(w.file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e)<=Date.now(),name+': lease released');
+  assert.equal(trace.interruptedRecovery.permit,'eligible',name+': the evaluated verdict is not turned into a refusal');
+ }
+ // the hold clear
+ const w=await world({durations:[90,96],decision:null});
+ const seeded=await seedPrior(w,{workflow:{phase:'stopped',reason:'interrupted',recovery:null}});
+ const held={attempts:1,reason:'ineligible',at:seeded.cont.at,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:DEAD_HOP,interruptions:2,at:seeded.cont.at}};
+ const first=await w.context.readWorkflowState(w.env);
+ assert.equal((await Authority.writeWorkflow(w.env,{...seeded.wf,phase:'stopped',reason:'interrupted',recovery:held},first.etag)).saved,true);
+ const state=await w.context.readWorkflowState(w.env);
+ await w.env.BUCKET.put('epg/resolver-continuation-diagnostics.json',JSON.stringify(ring(DEAD_HOP)));
+ // the ring claim also refuses the ordinary evaluation, so move the claim in only AFTER the verdict, immediately before the write
+ await w.env.BUCKET.put('epg/resolver-continuation-diagnostics.json',JSON.stringify({recent:[]}));
+ let armedRing=false;
+ const realGet=w.env.BUCKET.get.bind(w.env.BUCKET);let reads=0;
+ w.env.BUCKET.get=async key=>{if(key==='epg/resolver-continuation-diagnostics.json'){reads++;if(reads>=2&&!armedRing){armedRing=true;await w.env.BUCKET.put(key,JSON.stringify(ring(DEAD_HOP)));}}return realGet(key);};
+ const out=await w.context.clearHeldInterruptedRecovery(w.env,state.record,state,RUN);
+ assert.equal(out,null,'the late veto leaves the hold');assert.equal(armedRing,true,'the ring was re-read after the verdict');
+ assert.equal((await w.context.readWorkflowState(w.env)).record.recovery.hold,'owner_investigation');
 }
 console.log('discovery-prior-generation-e2e: ok');

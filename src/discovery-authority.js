@@ -2506,9 +2506,9 @@ export async function writeContinuation(env,record,etag,options={}){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
  const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
- if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation))return {handled:true,saved:false,pinConflict:true};
  const expected=etag==null?null:etag.startsWith('d1:')?Number(etag.slice(3)):NaN;
  if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'continuationRevision')))return {handled:true,saved:false,pinConflict:true};
  const text=JSON.stringify(record??null);
  const revisionSql=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.programmeRunId??null,text]:[record?.programmeRunId??null,text,expected];
@@ -2588,12 +2588,15 @@ export async function readRecoveryProofSnapshot(env){
  if(opened.windowTable)wanted.push(['window','SELECT state, expires_at AS expiresAt FROM projector_window WHERE id=1']);
  let results;
  try{
-  if(binding(db)&&typeof db.batch==='function')results=(await db.batch(wanted.map(([,sql])=>db.prepare(sql).bind()))).map(item=>item.results||[]);
-  else{results=[];for(const [,sql] of wanted)results.push(await many(db,sql));}
+  // ADR 0251 decision 2: only a coherent batch is a snapshot; sequential SELECTs are not an equivalent and are never used here.
+  if(!(binding(db)&&typeof db.batch==='function'))throw failed('discovery_unavailable');
+  results=(await db.batch(wanted.map(([,sql])=>db.prepare(sql).bind()))).map(item=>item.results||[]);
  }catch(error){throw failed('discovery_unavailable',error);}
  const rows=Object.fromEntries(wanted.map(([name],index)=>[name,results[index]?.[0]??null])),unreadable=[];
  const parse=(name,row)=>{if(!row?.payload_json)return null;try{return JSON.parse(row.payload_json);}catch{unreadable.push(name);return null;}};
  if(!rows.authority||!rows.transfer||rows.authority.mode!=='d1'||rows.authority.cutover!=='open')throw failed('discovery_unavailable');
+ // A missing or malformed lease singleton is not a free lease: `leaseValid` lets the evidence fail closed.
+ const leaseValid=!!rows.lease&&Number.isFinite(Number(rows.lease.expires_at))&&(rows.lease.lease_id==null||typeof rows.lease.lease_id==='string');
  const lease=rows.lease?.lease_id?{id:rows.lease.lease_id,expiresAt:Number(rows.lease.expires_at)}:null;
  return {handled:true,statements:wanted.length,unreadable,
   authority:{generation:Number(rows.authority.generation),programmeRunId:rows.authority.programmeRunId??null,publishedProgrammeRunId:rows.authority.publishedProgrammeRunId??null,transfer:rows.transfer.state},
@@ -2602,7 +2605,7 @@ export async function readRecoveryProofSnapshot(env){
   statusText:rows.status?.payload_json??null,
   continuation:rows.continuation?{revision:Number(rows.continuation.revision),programmeRunId:rows.continuation.programmeRunId??null,record:parse('continuation',rows.continuation)}:null,
   workflow:rows.workflow?{revision:Number(rows.workflow.revision),instanceId:rows.workflow.instanceId??null,programmeRunId:rows.workflow.programmeRunId??null,series:rows.workflow.series==null?null:Number(rows.workflow.series),record:parse('workflow',rows.workflow)}:null,
-  lease,
+  lease,leaseValid,
   pointer:rows.pointer?{mode:rows.pointer.mode,cutover:rows.pointer.cutover,programmeRunId:rows.pointer.programmeRunId??null,generation:Number(rows.pointer.generation)}:null,
   prior:rows.prior??null,current:rows.current??null,
   window:rows.window?{state:rows.window.state,expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null};
@@ -2612,6 +2615,7 @@ export async function readRecoveryProofSnapshot(env){
 // or exactly the lease the caller holds), and the owner's Workflow identity (instance, series, no hold, not quarantined). Any other write passes no
 // pins and is byte for byte what it was. Returns [sql, params] and the generation the batch must compare.
 function recoveryPinSql(pins){
+ // The evaluated record revisions are part of the pin set; `etagMatchesPin` (below) requires the write's own compare-and-swap to be over exactly them.
  if(!pins||typeof pins!=='object')return ['',[],null];
  const pointer=pins.pointer;
  if(!Number.isInteger(pins.generation)||typeof pointer?.programmeRunId!=='string'||!pointer.programmeRunId||!Number.isInteger(pointer.generation))return null;
@@ -2626,6 +2630,9 @@ function recoveryPinSql(pins){
  }
  return [sql,params,pins.generation];
 }
+// The caller's compare-and-swap etag must be over exactly the revision the evidence was evaluated on; a pin set that names a revision the write is not
+// compare-and-swapping on is a conflict, never carried unused.
+function pinnedRevisionMatches(pins,expected,field){return pins&&Number.isInteger(pins[field])&&expected===pins[field];}
 
 // AIR-524 (ADR 0164). `options.expectedProgrammeRunId` is the controlled rollover's generation pin: the same statement that moves the authority
 // generation (and so commits the executor-record compare-and-swap) also requires that the Discovery programme, the Discovery published pin and
@@ -2636,9 +2643,9 @@ export async function writeWorkflow(env,record,etag,options={}){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
  const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
- if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation))return {handled:true,saved:false,pinConflict:true};
  const expected=etag==null?null:String(etag).startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
  if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'workflowRevision')))return {handled:true,saved:false,pinConflict:true};
  const text=JSON.stringify(record??null);
  const where=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text]:[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text,expected];
