@@ -278,6 +278,9 @@ export const FILES={
  "admin-reverse-verification-real-composition.mjs": {
   "suite": "core"
  },
+ "admin-reverse-verification-real-ports.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
@@ -570,6 +573,15 @@ export const FILES={
   "suite": "core"
  },
  "prediction-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
+ "discovery-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-event-d1.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-event-d1-producer.mjs": {
   "suite": "core"
  },
  "event-authority.mjs": {
@@ -895,6 +907,9 @@ export const FILES={
  "film-enrichment-d3-measured-writer.mjs": {
   "suite": "core"
  },
+ "film-enrichment-d4-gate-flip.mjs": {
+  "suite": "core"
+ },
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
@@ -938,6 +953,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-film-aggregate-route.mjs": {
+  "suite": "core"
+ },
+ "catalog-poster-events-d1.mjs": {
   "suite": "core"
  },
  "catalog-poster-footer.mjs": {
@@ -1585,10 +1603,7 @@ export const FILES={
  "film-search-index-owner-writer.mjs": {
   "suite": "core"
  },
- "film-search-index-offline-mode.mjs": {
-  "suite": "core"
- },
- "film-search-index-dark-gate.mjs": {
+ "film-search-index-schema-states.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {

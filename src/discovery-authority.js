@@ -2639,20 +2639,41 @@ function pinnedRevisionMatches(pins,expected,field){return pins&&Number.isIntege
 // the published EPG pointer all still name that run. A publication between the operator's preflight and its swap fails the whole batch, writes
 // nothing and answers `stale: true`. Routine record writes pass no option and are byte-for-byte what they were.
 const WORKFLOW_GENERATION_PIN_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?)";
-export async function writeWorkflow(env,record,etag,options={}){
+// Shared pre-flight of every executor-record write: the authority gate, the expected revision, the bound parameters and the in-statement guards (pause, window, pins). One place, so the plain write
+// and the witness plan of AIR-790 can never disagree about what a legitimate write is. Returns `{early}` (the answer, nothing to commit) or the parts.
+async function workflowWriteParts(env,record,etag,options){
  const gate=await readAuthority(env);
- if(!gate.ready)return {handled:false,saved:false};
+ if(!gate.ready)return {early:{handled:false,saved:false}};
  const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
  const expected=etag==null?null:String(etag).startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
- if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
- if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'workflowRevision')))return {handled:true,saved:false,pinConflict:true};
+ if(etag!=null&&!Number.isInteger(expected))return {early:{handled:true,saved:false}};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'workflowRevision')))return {early:{handled:true,saved:false,pinConflict:true}};
  const text=JSON.stringify(record??null);
  const where=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text]:[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text,expected];
  // ADR 0135: the writer that holds the live lease (an in-flight chunk) finishes; a lease-free writer is refused while the pause is open.
  const gatePriority=priorityGuard(gate,admissionBounds(nowMs()),record?.programmeRunId??null,leaseOf(env));
  const pin=typeof options?.expectedProgrammeRunId==='string'&&options.expectedProgrammeRunId?options.expectedProgrammeRunId:null;
- if(options?.expectedProgrammeRunId!==undefined&&!pin)return {handled:true,saved:false,stale:true};
+ if(options?.expectedProgrammeRunId!==undefined&&!pin)return {early:{handled:true,saved:false,stale:true}};
+ return {gate,recoveryPins,expected,where,params,gatePriority,pin};
+}
+// The answer of a refused write, shared by the plain write and the witness diagnosis: a held projector window and the EPG pause are TYPED refusals (thrown), a pinned write names a moved generation as `stale`,
+// anything else is an ordinary lost compare-and-swap.
+async function workflowRefusal(env,parts,record,error){
+ const {gate,pin,recoveryPins}=parts;
+ await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
+ if(recoveryPins)return {handled:true,saved:false,pinConflict:true};
+ if(pin){
+  // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
+  let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
+  if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
+ }
+ return {handled:true,saved:false};
+}
+export async function writeWorkflow(env,record,etag,options={}){
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin}=parts;
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
@@ -2660,19 +2681,29 @@ export async function writeWorkflow(env,record,etag,options={}){
    [FENCE_SQL,[]],
   ]);
  }catch(error){
-  if(error.code==='discovery_fence'){
-   await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
-   if(recoveryPins)return {handled:true,saved:false,pinConflict:true};
-   if(pin){
-    // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
-    let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
-    if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
-   }
-   return {handled:true,saved:false};
-  }
+  if(error.code==='discovery_fence')return workflowRefusal(env,parts,record,error);
   throw error;
  }
  return {handled:true,saved:true};
+}
+// AIR-790 (ADR 0240 decision 5, class (b), same database). The executor-record write as WITNESS statements of the shared Events publisher: `publishEvent(env,event,{witness})` appends them to ITS batch and asserts
+// each one's change count at commit, so the Event (first visibility, a replay, `report_failed -> final`, a stale outcome) and the record that stops carrying its outbox entry commit or roll back together.
+// The same guards as `writeWorkflow` (the revision compare-and-swap, the generation compare, the pause, the projector window, the pins), with ONE difference forced by the sink: the publisher's assertion
+// INSERT resets `changes()`, so the `changes()=1` chain and the `discovery_cas` statement are replaced by the explicit revision condition and the publisher's own per-statement postcondition.
+// A write without an etag or with a malformed one is not planned. Never executes anything. `diagnose(error)` turns a refused batch into the same TYPED refusals as the plain write
+// (it THROWS `discovery_window` or `discovery_epg_priority`) or answers `{stale|pinConflict|saved:false}`.
+export async function planWorkflowWitness(env,record,etag,options={}){
+ if(etag==null)return {handled:true,saved:false};
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin,expected}=parts;
+ const db=database(env);
+ if(!binding(db))return {handled:true,saved:false};
+ const statements=[
+  [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=?)'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,expected+1,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+ ];
+ return {handled:true,saved:false,planned:true,witness:statements.map(([sql,binds])=>({statement:db.prepare(sql).bind(...binds),changes:1})),diagnose:error=>workflowRefusal(env,parts,record,error)};
 }
 
 export async function readObservationIndex(env,options={}){

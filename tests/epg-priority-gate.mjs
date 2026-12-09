@@ -503,7 +503,8 @@ assert.equal(DISCOVERY_EPG_PRIORITY_POLL_MS,60000);
  const classes={};
  for(const block of blocks){
   const name=/function ([A-Za-z0-9_]+)/.exec(block)[1];
-  const priority=block.includes('priorityGuard(');
+  // writeWorkflow and planWorkflowWitness (AIR-790) take their predicate from the shared `workflowWriteParts`, which builds it with priorityGuard.
+  const priority=block.includes('priorityGuard(')||block.includes('workflowWriteParts(')&&/function workflowWriteParts[\s\S]*?priorityGuard\(/.test(source);
   const holder=/EXISTS \(SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=\?/.test(block)||/lease_id=\? AND expires_at>\?',\[nowMs\(\)\+LEASE_TTL_MS/.test(block);
   classes[name]=priority?'priority':holder?'holder':'unguarded';
  }
