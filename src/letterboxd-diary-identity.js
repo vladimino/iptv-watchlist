@@ -298,6 +298,7 @@ const LetterboxdDiaryIdentity=(()=>{
   // An id this step could not reach is kept for the next ordinary step (due now, attempts unchanged), never dropped. A new id gets its entry (and its place in the queue).
   // An entry this step reserved and then did not use is released at once (the same entry without its reservation), so a deferral never blocks the id for the reservation's lifetime.
   const release=item=>{const cur=stored.films[item.lid];if(mine.has(item.lid)&&cur&&!set[item.lid]){const {reservation:_released,...rest}=cur;set[item.lid]=rest;}};
+  const committedIds=new Set(),attemptedIds=new Set(),unknownIds=new Set();
   const defer=(item,prior)=>{release(item);counts.deferred++;if(!prior&&(item.slug||item.fromBacklog))set[item.lid]={reason:'deferred',class:'not_now',slug:item.slug||null,attempts:item.seed||0,streak:0,queuedAt:item.queuedAt||iso(now),lastAttemptAt:null,nextAttemptAt:iso(now)};};
   // An id without an entry takes a place in the document before anything is checked for it; when there is none left it waits in the backlog, recoverable and counted.
   const place=item=>{
@@ -354,8 +355,11 @@ const LetterboxdDiaryIdentity=(()=>{
   const take=async(item,prior)=>{
    const taken=await reserve(item,prior);
    if(taken==='ok')return true;
-   if(taken==='conflict'){counts.entryChanged=(counts.entryChanged||0)+1;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'entry_changed',retryAt:null,attempts:null,streak:null,terminal:false});}
-   else if(taken==='refused'){counts.capRefused++;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'diary_cap',retryAt:null,attempts:item.seed||0,streak:0,terminal:false});}
+   // A refused/contended/failed reservation proves nothing about the durable entry (a competitor may have installed a
+   // tag after this step's read): the id is UNKNOWN for the obligation accounting, never inferred absent from the old snapshot.
+   unknownIds.add(item.lid);
+   if(taken==='conflict'){counts.entryChanged=(counts.entryChanged||0)+1;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'entry_changed',retryAt:null,attempts:null,streak:null,terminal:false,envelopePending:true});}
+   else if(taken==='refused'){counts.capRefused++;outcomes.set(item.lid,{checked:false,class:'not_now',reason:'diary_cap',retryAt:null,attempts:item.seed||0,streak:0,terminal:false,envelopePending:true});}
    else counts.deferred++;
    return false;
   };
@@ -895,7 +899,6 @@ const LetterboxdDiaryIdentity=(()=>{
    record(item,outcome.reason,{tmdb:outcome.tmdb||null,until:Number.isFinite(outcome.until)?outcome.until:null});
   }
   let persisted=true,refused=[],conflicted=[];
-  const committedIds=new Set(),attemptedIds=new Set();
   // A real check that reached the source and got an answer (gone, definite or settled; not a transport stop) is the Monitor's proof of progress.
   const answered=[...checked].some(lid=>settled.has(lid)||(set[lid]&&['gone','definite'].includes(storedClass(set[lid])||classify(set[lid].reason))));
   // The backlog ids that now have an entry (this step's, or one that already existed) leave it in the same write, bound to the record this step read.
@@ -1006,7 +1009,7 @@ const LetterboxdDiaryIdentity=(()=>{
    // (committed set/clear), or no write was attempted for it and this step's authoritative read of the entry
    // carried no envelope. A refused/failed/contended/unconfirmed write — or a lost final CAS where a competitor
    // may have installed a tag since the read — is UNKNOWN, reported as owed (never false).
-   const unconfirmed=attemptedIds.has(item.lid)&&!committedIds.has(item.lid);
+   const unconfirmed=unknownIds.has(item.lid)||(attemptedIds.has(item.lid)&&!committedIds.has(item.lid));
    const eff=clear.includes(item.lid)?null:(set[item.lid]||stored.films[item.lid]||null);
    const owed=unconfirmed||!!(plainObj(eff?.admissionEnvelope)&&eff.admissionEnvelope.v===1);
    if(owed)o.envelopePending=true;else if(o.envelopePending!==true)o.envelopePending=false;

@@ -564,7 +564,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
 }
 
 
-// ===== 19. a failed final write never reports absence: retained tag + Personal link + changed occurrence + failed CAS =====
+// ===== 19. retained tag + REAL Personal link + changed occurrence: the reservation succeeds, the actual final write is refused =====
 {
   resetNet();
   const f = fresh();
@@ -579,15 +579,26 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   await Identity.resolve(f.env, [{lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC}], opts());
   hook = null;
   assert.equal((await pendingOf(f.env, 'W19a'))?.admissionEnvelope?.pair?.tmdb, '900229', 'the tagged envelope is retained');
-  await Facts.bridgeDiaryFilm(f.env, {lid: 'W19a', tmdb: '900229'}).catch(() => null);
-  const FAILING = ['INSERT INTO watchlist_cas (id, ok) SELECT 1, (SELECT 0)=1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok', []];
-  const before = calls.length;
-  // a CHANGED occurrence stages the explicit stale-proof removal, but the final write is refused: the stored tag is still there
-  const out = await Identity.resolve(f.env, [{lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC, firstSeenSnapshotId: 'snap-OTHER', guard: FAILING}], opts(NOW + 61 * 60000));
-  assert.equal(calls.length, before, 'no source request');
+  // the pair is admitted and the Personal link EXISTS (asserted, not caught away)
+  const seeded = await admitWatchlistItem({DB: f.env.DB}, {lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC}, {
+    fenceOldWriter: async () => true, tools: loadPageTools(), now: () => new Date().toISOString(),
+    check: async () => ({fetched: {html: site.get('W19a').html, landing: new URL('https://letterboxd.com/film/fixture-w19a-2019/'), followCode: 'W19a'}, detail: {detail: JSON.parse(movies.get('900229'))}, observedAt: new Date().toISOString()}),
+  });
+  assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
+  const bridged = await Facts.bridgeDiaryFilm(f.env, {lid: 'W19a', tmdb: '900229'});
+  assert.equal(bridged.state, 'linked', JSON.stringify(bridged));
+  assert.equal((await Facts.diaryLinks(f.env, ['W19a'])).get('W19a')?.tmdb, '900229', 'the inferred Personal link exists');
+  // the reservation write succeeds; the ACTUAL final write (staged stale-proof removal) is refused
+  const original = Facts.updateDiaryIdentity; let writes = 0;
+  Facts.updateDiaryIdentity = async (...args) => {writes++; if (writes >= 2) throw new Error('final write refused'); return original.apply(Facts, args);};
+  let out;
+  try {out = await Identity.resolve(f.env, [{lid: 'W19a', slug: 'fixture-w19a-2019', ...OCC, firstSeenSnapshotId: 'snap-OTHER'}], opts(NOW + 61 * 60000));}
+  finally {Facts.updateDiaryIdentity = original;}
+  assert.ok(writes >= 2, 'the reservation went through and the final write was attempted: ' + writes);
   const got = out.outcomes.get('W19a');
-  assert.equal(got?.envelopePending, true, 'a refused/failed final write is UNKNOWN (owed), never proven absence: ' + JSON.stringify(got));
+  assert.equal(got?.envelopePending, true, 'a refused final write is UNKNOWN (owed), never proven absence: ' + JSON.stringify(got));
   assert.equal((await pendingOf(f.env, 'W19a'))?.admissionEnvelope?.pair?.tmdb, '900229', 'the durable tag is still retained');
+  assert.equal((await Facts.diaryLinks(f.env, ['W19a'])).get('W19a')?.tmdb, '900229', 'and the link still exists, so only the obligation predicate keeps the ledger row pending');
 }
 
 // ===== 20. a competitor installs a tag after our read: entry_changed reports owed, not absent =====
@@ -623,6 +634,44 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   hook = null;
   const got = out.outcomes.get('W20a');assert.equal(installed, true);
   assert.notEqual(got?.envelopePending, false, 'a contended final write (competitor installed a tag) never reports absence: ' + JSON.stringify(got));
+}
+
+// ===== 20b. a competitor installs a tag BEFORE the reservation: the reserve CAS refuses and the id is owed, not absent =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W20b', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:20b'}]);
+  add('W20b', 'fixture-w20b-2020', '900233', 'Fixture W20b', 2020);
+  const donor = fresh();
+  await Facts.applyDiaryEvidence(donor.env, [{lid: 'W20b', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:20b'}]);
+  let moved = false;
+  hook = async url => {
+    if (moved || !url.includes('boxd.it/W20b')) return;
+    moved = true;
+    sqlite(donor.file, "DROP TRIGGER letterboxd_admission_authority_chain;DROP TRIGGER letterboxd_admission_authority_one_way;UPDATE letterboxd_admission_authority SET generation=generation+1 WHERE id=1;");
+  };
+  await Identity.resolve(donor.env, [{lid: 'W20b', slug: 'fixture-w20b-2020', ...OCC}], opts());
+  hook = null;
+  const envelope = (await pendingOf(donor.env, 'W20b'))?.admissionEnvelope;
+  assert.ok(envelope, 'a real retained envelope exists for the competitor to install');
+  const before = calls.length;
+  // the competitor's install lands after this step's read of NO entry and before its reservation
+  const original = Facts.updateDiaryIdentity; let first = true;
+  Facts.updateDiaryIdentity = async (...args) => {
+    if (first) {
+      first = false;
+      await original.call(Facts, f.env, {set: {W20b: {reason: 'deferred', class: 'not_now', slug: 'fixture-w20b-2020', attempts: 0, streak: 0, queuedAt: STAMP, lastAttemptAt: null, nextAttemptAt: STAMP, admissionEnvelope: envelope}}, expect: {W20b: null}});
+    }
+    return original.apply(Facts, args);
+  };
+  let out;
+  try {out = await Identity.resolve(f.env, [{lid: 'W20b', slug: 'fixture-w20b-2020', ...OCC}], opts(NOW + 60000));}
+  finally {Facts.updateDiaryIdentity = original;}
+  assert.equal(first, false, 'the competitor install ran before the reservation');
+  const got = out.outcomes.get('W20b');
+  assert.deepEqual([got?.reason, got?.envelopePending], ['entry_changed', true], 'the refused reservation is owed, never absent: ' + JSON.stringify(got));
+  assert.equal(calls.length, before, 'no source request was made');
+  assert.equal((await pendingOf(f.env, 'W20b'))?.admissionEnvelope?.pair?.tmdb, '900233', 'the competitor\'s real retained tag is intact');
 }
 
 // ===== 21. the actual source reaches the adapter: a moved scheduling timestamp neither mismatches nor re-stamps; a missing guard defers before any effect =====

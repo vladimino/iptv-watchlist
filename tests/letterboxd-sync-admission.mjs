@@ -121,6 +121,15 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const known=identity({entries:{f0:{reason:'upstream_5xx',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z',envelopePending:false}},links:{f0:'603'}});await step(env,known);
  assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603'],'positively proven absence keeps the legacy non-owed link settlement');
 }
+// 2c. (AIR-826 residual) A `settled/linked` outcome that rests only on a pre-existing Personal link obeys the same obligation predicate:
+// owed/unknown (failed clear, refused reservation) keeps the row due; explicit absence settles; a genuinely verified settlement stays distinct.
+{
+ const run=async(entry)=>{const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');const id=identity({entries:{f0:entry},links:{f0:'603'}});await step(env,id);return [ledger(db).f0.state,ledger(db).f0.resolved_by];};
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:true}),['pending',null],'owed: settled/linked on an inferred link does not resolve the row');
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0}),['pending',null],'unknown (no flag): fails closed');
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:false}),['resolved','identity:603'],'positively proven absence resolves');
+ assert.deepEqual(await run({class:'settled',reason:'verified',attempts:0,envelopePending:true}),['resolved','identity:603'],'an actually verified settlement stays distinct and resolves');
+}
 // 3. Terminal after the bounded attempts, and then never retried automatically.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');

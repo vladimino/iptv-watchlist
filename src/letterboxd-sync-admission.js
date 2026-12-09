@@ -87,8 +87,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       // closed: only explicit absence (`false`) or an actual verified settlement (label/settled) lets the
       // row resolve through a Personal link; otherwise it stays due below.
       const owedEnvelope = outcome ? outcome.envelopePending !== false : true;
-      if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed')) {
+      if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed' && !(outcome.reason === 'linked' && owedEnvelope))) {
         // Verified now, or already linked by another writer's receipt: resolved without a second write.
+        // A `settled/linked` outcome rests only on a pre-existing/inferred Personal link (no S2 success of this step), so it
+        // obeys the same obligation predicate: an owed or unknown envelope (failed clear, refused reservation) keeps the row due.
         // AIR-673 / ADR 0217 decision 9: a lid-only Film (a label with `lidOnly` and no TMDB movie, no linked alias) is a typed success of its own. Settlement accepts it in addition to "label or TMDB link"; it
         // never invents a TMDB alias and never writes a receipt of its own (the coordinator's `present_lid_only` settles only).
         const label = out?.labels?.get?.(row.lid);
