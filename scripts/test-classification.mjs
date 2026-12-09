@@ -536,6 +536,9 @@ export const FILES={
  "person-enrichment-plan.mjs": {
   "suite": "core"
  },
+ "person-portrait.mjs": {
+  "suite": "core"
+ },
  "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },
@@ -623,6 +626,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
+ "started-events-d1.mjs": {
   "suite": "core"
  },
  "on-hold-migration-queue.mjs": {
@@ -1143,6 +1149,12 @@ export const FILES={
  "discovery-busy-live-lease.mjs": {
   "suite": "core"
  },
+ "discovery-prior-generation-e2e.mjs": {
+  "suite": "core"
+ },
+ "discovery-prior-generation-proof.mjs": {
+  "suite": "core"
+ },
  "discovery-fence-collision.mjs": {
   "suite": "core"
  },
@@ -1512,6 +1524,14 @@ export const FILES={
  },
  "film-search-reader.mjs": {
   "suite": "core"
+ },
+ "film-search-w2-adapter.mjs": {
+  "suite": "core",
+  "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."
+ },
+ "film-search-w2-smoke.mjs": {
+  "suite": "core",
+  "note": "Representative W2 setup/batch/readback smoke of the wiring over the sqlite D1 stand-in behind a fake provider transport. Offline only; fixture tables are a labelled subset, not the production schema."
  },
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
@@ -2629,7 +2649,7 @@ export const FILES={
  },
  "user-read-memory.mjs": {
   "suite": "split",
-  "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized heap of the four user reads one after the other is scenario user-reads-memory-production-size."
+  "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized live heap (forced GC at every read, at most 88 MB) of the four user reads one after the other is scenario user-reads-memory-production-size."
  },
  "view-index-seed-membership.mjs": {
   "suite": "core"
