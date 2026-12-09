@@ -1783,7 +1783,7 @@ for(const stage of ['epg','seal']){
   await setControl(h,{budget:{consecutive:Policy.BUDGET_CAPS.consecutive-1,total:Policy.BUDGET_CAPS.total-1,fingerprint:null,lastFailureAt:null}});
   plant(h);h.state.now=()=>due+30*MIN;
   await h.epg.act(h.env,ctxAt(due+30*MIN));
-  const c=await control(h);assert.equal(c.quarantine,null);assert.notEqual(c.failure?.code,'step_interrupted');
+  const c=await control(h);assert.equal(c.quarantine,null);assert.notEqual(c.failure?.code,'step_interrupted');assert.ok(c.doneAt,'the control is certified');assert.equal(c.publishedRunId,'fin');
  }
  {// a lost acknowledgement of the accounting write: it committed, the action saw an error; the replay does not charge again
   const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
@@ -1816,6 +1816,43 @@ for(const stage of ['epg','seal']){
   const c=await control(h);
   assert.ok(c.quarantine,'a durable quarantine, as the existing unsafe contract requires');assert.equal(c.failure.code,'evidence_contradictory');
   assert.equal(h.wf.creates.length,creates,'no successor is created');
+ }
+ // Round 3 (AIR-917): a claimed seal is not progress; a stale advanced same-day run is resumed, not replaced; a terminal-first pin that cannot be read is deferred.
+ {// repeated interruptions on an unchanged claimed seal spend the bounded budget
+  const h=setup();await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'sealed',stage:'seal',runKey:day,startedAt:at(due),updatedAt:at(due),seal:{phase:'publish'}};
+  await setControl(h,{handoff:{sealRunId:'sealed',fromSeries:0,toSeries:0},checkpoint:{key:'sealed|seal|x',phase:'seal',runId:'sealed',count:1e12}});
+  let now=due,last=null;
+  for(let n=0;n<Policy.BUDGET_CAPS.consecutive;n++){now+=10*MIN;await kill(h,now);now+=61*MIN;last=await h.epg.act(h.env,ctxAt(now));}
+  assert.equal(last.reason,'budget_exhausted');assert.equal(h.state.calls.length,0,'no seal unit was run blind');
+  assert.equal((await control(h)).quarantine.reason,'budget_exhausted');
+ }
+ {// a stale advanced same-day checkpoint is resumed: the same run, no /api/sync/start, the progress recorded and the pin persisted
+  const h=setup();await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'adv',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due),cursor:50,remaining:0};
+  await setControl(h,{checkpoint:{key:'k',phase:'epg',runId:'adv',count:0}});
+  plant(h);h.state.now=()=>due+30*MIN;
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);
+  assert.ok(h.state.calls.length>=1);assert.ok(h.state.calls.every(call=>call.pathname!=='/api/sync/start'),'the stale advanced run is never replaced');
+  assert.equal(h.state.sync.runId,'adv');assert.equal(c.resume.runId,'adv','the pin is persisted');assert.equal(c.budget.total,0,'no failure was charged');
+  assert.ok(c.checkpoint.count>0,'the actual progress is recorded');
+ }
+ {// terminal-first: the pin cannot be read, the transition is deferred (nothing charged or written); once readable the successor resumes the same run
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);
+  h.wf.instances.set('epg_20261107_0','errored');
+  const saved=h.state.sync;h.state.sync='not-json-object';
+  const deferred=await h.epg.ensure(h.env,{now:due+30*MIN});
+  assert.equal(deferred.reason,'evidence_unreadable');let c=await control(h);assert.equal(c.budget.total,0);assert.equal(c.phase,'starting');
+  h.state.sync=saved;
+  await h.epg.ensure(h.env,{now:due+30*MIN+1000});
+  c=await control(h);assert.equal(c.resume.runId,'stuck');
+  await h.epg.ensure(h.env,{now:Date.parse(c.cooldownUntil)+MIN});
+  c=await control(h);assert.equal(c.series,1,'a successor series');assert.equal(c.resume.runId,'stuck','the successor carries the pin');
+  const at3=Date.parse(c.cooldownUntil||at(due+2*H))||due+2*H;void at3;
+  h.state.now=()=>due+3*H;
+  await h.epg.act(h.env,ctxAt(due+3*H,{series:1,id:'epg_20261107_1'}));
+  assert.ok(h.state.calls.every(call=>call.pathname!=='/api/sync/start'),'the successor resumes the same run');assert.equal(h.state.sync.runId,'stuck');
  }
  {// repeated interruptions are bounded: the fifth consecutive one quarantines the run visibly, and nothing further runs
   const h=setup();
