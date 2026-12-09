@@ -105,7 +105,8 @@ function load(file,rows,ctx){
  }
  for(let i=0;i<out.length;i+=4000)sql(file,'BEGIN;\n'+out.slice(i,i+4000).join(';\n')+';\nCOMMIT');
 }
-const contextOf=ctx=>({now:ctx.now,profileHash:hx(ctx.profileHash),schemaVersion:ctx.schemaVersion,promptVersion:ctx.promptVersion});
+// the active tuple has independent axes (ADR 0035): the P0 context has one schema and one prompt version, so the fixture states them on every axis; the stored profile_version of every fixture version is 1
+const contextOf=ctx=>({now:ctx.now,profileHash:hx(ctx.profileHash),profileVersion:1,fingerprintSchemaVersion:ctx.schemaVersion,fingerprintPromptVersion:ctx.promptVersion,predictionPromptVersion:ctx.promptVersion});
 function world(rows,ctx=P0.CTX,{providers=PROVIDERS,planner={}}={}){
  const file=copy();
  load(file,rows,ctx);
@@ -127,7 +128,7 @@ const adapter={
   // The typed non-exhausted endings are produced by REAL conditions, not by a flag: a statement allowance of the platform (resource_limited) or a failing read (unknown).
   if(ctx.traversal==='resource_limited')return shape(w,await w.planner.select({size,context:w.context,budget:{statements:1}}));
   if(ctx.traversal==='unknown'){
-   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
+   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
    return shape(w,await failing.select({size,context:w.context}));
   }
   return shape(w,await w.planner.select({size,context:w.context}));
@@ -391,7 +392,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  // a key that moves between pages: the first Film is selected, its key moves behind the cursor, and the traversal reaches it again
  const moving=world(['a','b','c','d'].map((id,n)=>R(id,{cat:'not_watched',discoveredAt:T-(n+1)*DAY})),P0.CTX,{planner:{pageSize:1}});
  let ordinaryPages=0;
- const hooked={prepare:text=>{const st=moving.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {all:async()=>{const out=await bound.all();if(/recovery_denied=0 ORDER BY/.test(text)&&++ordinaryPages===1)sql(moving.file,"UPDATE fx_admission SET discovered_ms=1 WHERE film_id='film:a'");return out;}};}};}};
+ const hooked={prepare:text=>{const st=moving.db.prepare(text);return {bind:(...args)=>{const bound=st.bind(...args);return {all:async()=>{const out=await bound.all();if(/recovery_denied=0 AND tier>=2/.test(text)&&++ordinaryPages===1)sql(moving.file,"UPDATE fx_admission SET discovered_ms=1 WHERE film_id='film:a'");return out;}};}};}};
  const planner=S.createSelectionPlanner(hooked,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}])),pageSize:1});
  const out=await planner.select({size:6,context:moving.context});
  assert.equal(out.outcome,'unknown','an inconsistent read is not exhaustion');assert.match(out.reasons.join(' '),/inconsistent_read/);
@@ -427,6 +428,104 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  w=world([recent,R('missing_old',{cat:'watchlist',discoveredAt:T-5*DAY})]);
  d=(await w.planner.diagnostics(w.context)).categories.watchlist;
  assert.equal(d.oldestAgeMs,2*DAY,'a missing prediction aged from admission and the model input availability (the later of the two)');
+}
+
+// 16. Re-review P1.1: the active tuple has independent axes (fingerprint schema, fingerprint prompt, prediction prompt, profile hash and version); none is conflated or silently ignored.
+{
+ const captured=new Map();
+ const w=world([R('x',{cat:'not_watched',need:null})],P0.CTX,{planner:{verdictOf:async facts=>new Map(facts.map(f=>{captured.set(f.filmId,f);return [f.filmId,{verdict:'compatible',migration:false}];}))}});
+ const probe=async patch=>{captured.clear();const got=(await w.planner.inspect(['film:x'],{...w.context,...patch}))[0];return {possibly:got.possibly,facts:captured.get('film:x')};};
+ let r=await probe({});assert.equal(r.possibly,false,'an exact match of the whole tuple is clean and the residual is never called');assert.equal(r.facts,undefined);
+ r=await probe({fingerprintPromptVersion:w.context.fingerprintPromptVersion+1});
+ assert.equal(r.possibly,true,'a fingerprint prompt change on unchanged stored rows reaches the residual');assert.deepEqual([r.facts.differs.fingerprintPrompt,r.facts.differs.predictionPrompt],[true,false]);
+ assert.equal(r.facts.target.fingerprintPromptVersion,w.context.fingerprintPromptVersion+1);assert.equal(r.facts.target.predictionPromptVersion,w.context.predictionPromptVersion);
+ r=await probe({predictionPromptVersion:w.context.predictionPromptVersion+1});
+ assert.equal(r.possibly,true,'a prediction prompt change on unchanged stored rows reaches the residual');assert.deepEqual([r.facts.differs.predictionPrompt,r.facts.differs.fingerprintPrompt,r.facts.differs.fingerprintSchema],[true,false,false],'the current generation is not labelled different by a prediction-only change');
+ r=await probe({fingerprintSchemaVersion:w.context.fingerprintSchemaVersion+1});assert.equal(r.possibly,true);assert.equal(r.facts.differs.fingerprintSchema,true);
+ r=await probe({profileVersion:null});assert.equal(r.possibly,true,'an unknown active profile version is conservative, never fresh');assert.equal(r.facts.target.profileVersion,null);assert.equal(r.facts.differs.profileVersion,true);
+ r=await probe({profileVersion:2});assert.equal(r.possibly,true);assert.equal(r.facts.differs.profileVersion,true);
+ const {profileVersion,...noProfile}=w.context;
+ await assert.rejects(w.planner.inspect(['film:x'],noProfile),/invalid_context/);
+ for(const axis of ['fingerprintSchemaVersion','fingerprintPromptVersion','predictionPromptVersion']){const {[axis]:_,...partial}=w.context;await assert.rejects(w.planner.select({size:1,context:partial}),/invalid_context/,axis+' is required');}
+}
+
+// 17. Re-review P1.5: a missing REQUIRED readiness time (the model input availability, the need) is an unknown age, only the backoff is optional; the oldest known age is labelled a lower bound.
+{
+ const rows=[R('miss_null',{cat:'watchlist',discoveredAt:T-900*DAY}),R('miss_known',{cat:'watchlist',discoveredAt:T-5*DAY,inputAvailableAt:T-2*DAY}),R('ref_null',{cat:'watchlist',need:'refresh',needAroseAt:T-800*DAY}),R('ref_known',{cat:'watchlist',need:'refresh',needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})];
+ const w=world(rows);
+ sql(w.file,"UPDATE fx_admission SET input_available_ms=NULL WHERE film_id IN ('film:miss_null','film:ref_null')");
+ let d=(await w.planner.diagnostics(w.context)).categories.watchlist;
+ assert.deepEqual([d.missing,d.provenRefresh,d.unknownAge],[2,2,2],'a missing Film and a refresh with no input availability time are both unknown-age');
+ assert.equal(d.oldestAgeMs,2*DAY,'the oldest KNOWN age: the missing Film with admission 5 days and availability 2 days');assert.equal(d.oldestAgeIsLowerBound,true,'unknown-age work may be older');
+ sql(w.file,"UPDATE fx_admission SET input_available_ms=NULL");
+ d=(await w.planner.diagnostics(w.context)).categories.watchlist;
+ assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[4,null,null],'nothing is guessed when no age is proven');
+ const clean=world([R('a',{cat:'watchlist',discoveredAt:T-5*DAY,inputAvailableAt:T-2*DAY})]);
+ d=(await clean.planner.diagnostics(clean.context)).categories.watchlist;assert.deepEqual([d.unknownAge,d.oldestAgeMs,d.oldestAgeIsLowerBound],[0,2*DAY,false],'a proven age is not a lower bound');
+ // a backoff that has ended is a readiness time (the latest of all); no backoff is inapplicable and not unknown
+ const back=world([R('b',{cat:'watchlist',discoveredAt:T-9*DAY,inputAvailableAt:T-8*DAY,retry:{attempts:2,retryAt:T-HOUR}})]);
+ d=(await back.planner.diagnostics(back.context)).categories.watchlist;assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,HOUR]);
+}
+
+// 18. Re-review P1.4 (memory): the identities a traversal retains are the selected and the needed fallback ones, not the catalog, also across MANY distinct groups.
+{
+ const rows=Array.from({length:300},(_,n)=>R('hm'+String(n+1).padStart(3,'0'),{cat:'hot',migration:true,need:'refresh',hot:{rank:0,expiresInMs:(n+1)*60000,availableNow:true,availableToday:true,earliestStart:T-(n+1)*HOUR}}));
+ const w=world(rows,P0.CTX,{planner:{pageSize:50}});
+ for(const size of [1,5,40]){
+  const want=P0.compose(rows,size,P0.CTX),got=shape(w,await w.planner.select({size,context:w.context})),m=got.measured.ordinary;
+  assert.deepEqual(got.ids,want.ids,'size '+size);assert.equal(got.outcome,'filled');
+  assert.ok(m.retainedIdentities<=2*size,'retained identities are bounded by the manifest, not by the 300 Films: '+m.retainedIdentities+' at size '+size);assert.ok(m.peakHeld<=size);
+  console.log('300 Hot migration Films in 300 distinct groups, size '+size+':',JSON.stringify({statements:got.measured.statements,pages:m.pages,examined:m.examined,retainedIdentities:m.retainedIdentities,peakHeld:m.peakHeld,peakSkipped:m.peakSkipped,skippedDropped:m.skippedDropped}));
+ }
+}
+
+// 19. Re-review P1.4 (database work): the statement work is measured in SQLite VM steps (the proxy for the rows D1 reads), against the catalog size and the workload, with the plans. A category above Cold walks its own small
+// relation, so a manifest that Hot fills costs the same on a 4 times larger catalog; the Cold categories still scan the admitted set per page (the remaining gap, documented in the reference).
+{
+ const steps=(file,texts)=>{
+  let total=0;
+  for(const text of texts){
+   const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});
+   if(out.status!==0)throw new Error(out.stderr);
+   total+=Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]);
+  }
+  return total;
+ };
+ const catalog=(films,{hot=0,member=0})=>[
+  ...Array.from({length:hot},(_,n)=>R('h'+String(n+1).padStart(5,'0'),{cat:'hot',hot:{rank:1,expiresInMs:null,availableNow:true,availableToday:true,earliestStart:T-(n+1)*HOUR}})),
+  ...Array.from({length:member},(_,n)=>R('m'+String(n+1).padStart(5,'0'),{cat:'watchlist',discoveredAt:T-(n+1)*HOUR})),
+  ...Array.from({length:films-hot-member},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}))];
+ const measure=async(rows,size)=>{
+  const w=world(rows,P0.CTX,{planner:{pageSize:100}});
+  const out=await w.planner.select({size,context:w.context});
+  const selects=w.calls.texts.filter(t=>/^\s*WITH /.test(t));
+  return {out,statements:selects.length,vmSteps:steps(w.file,selects),w};
+ };
+ const small=await measure(catalog(2000,{hot:150,member:100}),100),large=await measure(catalog(8000,{hot:150,member:100}),100);
+ assert.equal(small.out.outcome,'filled');assert.equal(large.out.outcome,'filled');assert.deepEqual(unmap(large.out.ids),unmap(small.out.ids),'the same Hot manifest');
+ assert.equal(small.out.unclassifiedTail,true);
+ console.log('Hot-filled manifest, VM steps at 2,000 / 8,000 Films:',small.vmSteps,'/',large.vmSteps,'statements',small.statements,'/',large.statements);
+ assert.ok(large.vmSteps<small.vmSteps*1.2,'a manifest filled by Hot never scans the admitted set: the work does not grow with the catalog');
+ // Watchlist after Hot: 60 Hot + members fill the manifest
+ const mixedSmall=await measure(catalog(2000,{hot:30,member:200}),100),mixedLarge=await measure(catalog(8000,{hot:30,member:200}),100);
+ console.log('Hot + Watchlist-filled manifest, VM steps at 2,000 / 8,000 Films:',mixedSmall.vmSteps,'/',mixedLarge.vmSteps);
+ assert.ok(mixedLarge.vmSteps<mixedSmall.vmSteps*1.2,'Watchlist walks its membership relation');
+ // the Cold categories: one page of the admitted set per statement, so the work grows with the catalog (reported, not hidden)
+ const coldSmall=await measure(catalog(2000,{}),100),coldLarge=await measure(catalog(8000,{}),100);
+ console.log('Cold-filled manifest, VM steps at 2,000 / 8,000 Films:',coldSmall.vmSteps,'/',coldLarge.vmSteps);
+ assert.ok(coldLarge.vmSteps>coldSmall.vmSteps*2,'honest measurement: a Cold page scans the admitted set (linear in the catalog)');
+ // many pages: the rejected prefix costs one scan per page, and the pages grow geometrically (100, 200, 400, ...), so the scans of the admitted set grow with the logarithm of the prefix
+ const rejected=[...Array.from({length:1500},(_,n)=>R('rj'+String(n+1).padStart(4,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
+  ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(3000+n)*HOUR}))];
+ const wr=world(rejected,P0.CTX,{planner:{pageSize:100}});
+ const rr=shape(wr,await wr.planner.select({size:100,context:wr.context}));
+ assert.equal(rr.outcome,'exhausted');assert.equal(rr.ordinary.length,20);assert.deepEqual(rr.ids,P0.compose(rejected,100,P0.CTX).ids,'the oracle manifest after a 1,500-Film rejected prefix');
+ const coldScans=wr.calls.texts.filter(t=>/recovery_denied=0 AND tier>=2/.test(t)).length;
+ assert.ok(coldScans<=5,'scans of the admitted set grow with the logarithm of the prefix: '+coldScans+' scans for 1,520 examined Films (16 with a fixed page of 100)');
+ console.log('Cold rejected prefix 1,500 + 20 ready:',JSON.stringify({statements:rr.measured.statements,admittedSetScans:coldScans,examined:rr.measured.ordinary.examined,residualRows:rr.measured.ordinary.rejected,vmSteps:steps(wr.file,wr.calls.texts.filter(t=>/^\s*WITH /.test(t)))}));
+ const plans=await adapter.queryPlans();
+ for(const id of ['hot_candidates','ready_work_by_category'])console.log('plan',id+':',plans.find(p=>p.id===id).lines.filter(l=>/SCAN|SEARCH a |SEARCH fx_|TEMP B-TREE/.test(l)).join(' | '));
+ assert.equal(plans.find(p=>p.id==='hot_candidates').lines.some(l=>/SCAN (a|fx_admission)\b/.test(l)),false,'the Hot statement does not scan the admitted set');
 }
 
 fs.rmSync(dir,{recursive:true,force:true});

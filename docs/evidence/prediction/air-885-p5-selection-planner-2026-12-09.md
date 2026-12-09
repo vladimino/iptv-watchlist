@@ -33,6 +33,17 @@ Scope: node P5 of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-owners
 
 Five mutants of the new logic (unknown treated as refresh, no per-Film uniqueness check, a malformed result read as empty, an unbounded held buffer, the generation basis ignored) are each killed by the new blocks.
 
+## Independent re-review round 2 (HOLD, three residual P1), addressed offline
+
+| Finding | Change and proof (blocks 16 to 19 of `tests/film-prediction-selection.mjs`) |
+| --- | --- |
+| P1.1 independent active contracts | The context requires `profileHash`, `profileVersion` (integer or explicit `null`), `fingerprintSchemaVersion`, `fingerprintPromptVersion` and `predictionPromptVersion`; the prompts are compared with the generation and the version separately; `verdictOf` receives the target tuple and a per-axis `differs`. Cases: an exact match (the residual is never called), fingerprint-prompt only, prediction-prompt only (the generation is not labelled different), fingerprint schema only, unknown and different profile version, and every missing axis refused |
+| P1.5 missing readiness time | A missing input availability time (missing work and refresh alike) and a refresh without `need` are unknown-age; only the backoff is optional; the oldest known age is labelled `oldestAgeIsLowerBound`. Cases: NULL availability for both classes, mixed known and unknown, all unknown, a proven age, and an ended backoff |
+| P1.4 memory | `claim()` runs only for retained identities (selected and the needed fallback prefix). A 300-Film, 300-group Hot migration case retains 1, 8 and 60 identities at N = 1, 5 and 40 (bounded by `2 * N`) and equals the oracle |
+| P1.4 database work | VM steps measured against catalog size and workload (table in the planner reference). Hot and Watchlist manifests cost the same at 2,000 and 8,000 Films (94,458 and 138,626 steps); Cold manifests grow linearly (1,131,014 to 4,491,014); a 1,500-Film Cold rejected prefix needs 5 admitted-set scans instead of 16. The remaining Cold scan and the migration-only group read are documented with the evaluated alternatives and the two candidate facts for a separate decision |
+
+Four further mutants (the claim of discarded rows, geometric growth removed, the Hot driver replaced by the admitted set, the fingerprint-prompt axis folded into the prediction prompt) are killed by blocks 16 to 19.
+
 ## Mutation checks (run by hand)
 
 Each removal makes the test fail: the backoff readiness term, the exhaustion readiness term, the proven-false ranking, the recovery anti-join of the ordinary traversal, the F1 hold of migration Films, the migration share, the basis term of the necessary predicate (a false negative), and the `resource_limited` ending reported as `unknown`. One variant survives and is an **equivalent mutant**: dropping the `ordinaryCounters.frontierEmpty` test before the work-conserving fill changes nothing, because a traversal that stopped early is already routed to its typed ending before that branch; the extra branch that follows it is unreachable defensive code.

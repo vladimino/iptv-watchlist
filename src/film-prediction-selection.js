@@ -27,6 +27,7 @@
 // tail scan, the code retains at most the requested manifest size of held or skipped migration Films (never a whole equal group), and the traversal ends in exactly one typed state. No stop ceiling is invented here.
 export const RETRY_BUDGET=10;           // ADR 0152, unchanged: ten saved retryable attempts exclude a Film from automatic selection
 export const PAGE_SIZE=100;             // an engineering page size of the keyset traversal, never a limit
+export const PAGE_CEILING=2000;         // the largest page the traversal grows to (decoded rows in memory); never a stop
 const FAR=9e15;                          // sorts after every real value ("Infinity" of the oracle)
 export const CATEGORY_OF_TIER=Object.freeze(['hot','watchlist','not_watched','not_watched','watched']);
 export const CATEGORIES=Object.freeze(['hot','watchlist','not_watched','watched']);
@@ -73,15 +74,22 @@ const basisSql=()=>{
  return {version:build('b'),generation:build('gb')};
 };
 
-export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,retryBudget=RETRY_BUDGET}={}){
+export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,pageCeiling=PAGE_CEILING,retryBudget=RETRY_BUDGET}={}){
  if(!db||typeof db.prepare!=='function')throw new SelectionError('database_required');
  const P={};for(const [name,required] of [['admission',true],['hot',false],['membership',false],['watched',false],['start',false],['recovery',false],['basis',false],['need',false]])P[name]=relation(name,providers[name],required);
  const stats={statements:0,rows:0};
  const budget={statements:Infinity};
 
  // The one fact statement: every authoritative input of one Film as columns, plus the SQL-exact predicates and the sort key. All placeholders sit in the provider relations and in the final filter, in textual order.
- function factsCte(active){
-  const binds=[new Date(active.now).toISOString(),active.profileHash,active.schemaVersion,active.promptVersion,active.profileVersion,retryBudget];
+ // `driver` chooses the relation the statement walks (the join order is FIXED with CROSS JOIN, so D1 starts from the small relation and probes the admitted set by `film_id`):
+ //   'hot' the Hot relation (category 1), 'member' the Watchlist membership (category 2), 'recovery' the recovery intents, 'all' the admitted set (the Cold categories and the whole-catalog readers).
+ // A category above the Cold ones therefore never scans the admitted set, and a manifest that those categories fill never reads it. The ranking is unchanged: the tier is the first key of the order.
+ function factsCte(active,driver='all'){
+  const binds=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
+  const driverSpec=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:null;
+  if(driver!=='all'&&!driverSpec)throw new SelectionError('driver_unavailable',driver);
+  const from=driverSpec?`FROM ctx c CROSS JOIN ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`FROM ctx c CROSS JOIN ${P.admission.sql} a`;
+  if(driverSpec)binds.push(...driverSpec.binds);
   const basis=P.basis?basisSql():null;
   const joins=[];const join=(spec,alias)=>{joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
   binds.push(...P.admission.binds);
@@ -92,7 +100,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc');
   join(P.need||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd');
   if(P.basis)join(P.basis,'cb');
-  const text=`WITH ctx(now_iso,profile_hash,schema_version,prompt_version,profile_version,budget) AS (VALUES (?,?,?,?,?,?)),
+  const text=`WITH ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),
 f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
   COUNT(*) OVER (PARTITION BY a.film_id) AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
@@ -106,7 +114,7 @@ f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS
   CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,st.earliest_start_ms AS s_start,nd.need_arose_ms AS need_ms,
   rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,
   CASE WHEN rc.film_id IS NOT NULL AND p.state='present' AND rc.denied_version_id=p.version_id THEN 1 ELSE 0 END AS recovery_denied
- FROM ctx c CROSS JOIN ${P.admission.sql} a
+ ${from}
  LEFT JOIN film_prediction_pointer p ON p.film_id=a.film_id
  LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id
  LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id
@@ -119,7 +127,8 @@ k AS (SELECT f.*,
   CASE WHEN h_rank IN (0,1) THEN 0 WHEN member=1 THEN 1 WHEN w_state='false' THEN 2 WHEN w_state='true' THEN 4 ELSE 3 END AS tier,
   CASE WHEN eligible=1 AND model_input_ready=1 AND exhausted=0 AND backoff=0 AND staged=0 THEN 1 ELSE 0 END AS ready,
   CASE WHEN ptr_state='present' AND (gen_film IS NULL OR cur_inv IS NOT NULL OR bound_hash<>cur_hash OR basis_changed=1 OR recovery_denied=1) THEN 1 ELSE 0 END AS refresh_proven,
-  CASE WHEN ptr_state='present' AND (v_profile<>c.profile_hash OR v_schema<>c.schema_version OR v_prompt<>c.prompt_version OR (c.profile_version IS NOT NULL AND v_profile_version<>c.profile_version) OR g_schema<>c.schema_version OR g_prompt<>c.prompt_version) THEN 1 ELSE 0 END AS profile_differs
+  -- the ACTIVE tuple has independent axes (ADR 0035 sections 1, 3 to 5: the target carries fingerprintSchemaVersion, fingerprintPromptVersion and predictionPromptVersion apart); an unknown active profile version is conservative (possibly)
+  CASE WHEN ptr_state='present' AND (v_profile<>c.profile_hash OR c.profile_version IS NULL OR v_profile_version<>c.profile_version OR v_schema<>c.fp_schema OR g_schema<>c.fp_schema OR g_prompt<>c.fp_prompt OR v_prompt<>c.pred_prompt) THEN 1 ELSE 0 END AS profile_differs
  FROM f CROSS JOIN ctx c),
 r AS (SELECT k.*,
   CASE WHEN tier=0 THEN h_rank ELSE 0 END AS k2,
@@ -146,22 +155,26 @@ r AS (SELECT k.*,
  }
  // The unique-per-film contract of every provider relation: a Film with several rows would be emitted twice (or ranked by an arbitrary one of them), so it ends the traversal instead of being dropped silently.
  const uniqueOf=rows=>{for(const row of rows)if(row.rows_per_film!==1)throw new SelectionError('provider_not_unique',row.film_id+' has '+row.rows_per_film+' rows');return rows;};
+ // The active tuple of the target (ADR 0035): the profile hash and version, the fingerprint schema and prompt versions and the prediction prompt version are INDEPENDENT axes and every one is required.
+ // `profileVersion: null` is the explicit unknown: every current prediction then stays a candidate (never silently fresh). A missing axis is an invalid context, never ignored.
  const activeOf=ctx=>{
   const at=ctx?.now!==undefined?ctx.now:now();
-  if(!Number.isFinite(at)||typeof ctx?.profileHash!=='string'||!Number.isInteger(ctx.schemaVersion)||!Number.isInteger(ctx.promptVersion))throw new SelectionError('invalid_context');
-  if(ctx.profileVersion!==undefined&&ctx.profileVersion!==null&&!Number.isInteger(ctx.profileVersion))throw new SelectionError('invalid_context','profileVersion');
-  return {now:at,profileHash:ctx.profileHash,schemaVersion:ctx.schemaVersion,promptVersion:ctx.promptVersion,profileVersion:ctx.profileVersion??null};
+  if(!Number.isFinite(at)||typeof ctx?.profileHash!=='string'||!Number.isInteger(ctx.fingerprintSchemaVersion)||!Number.isInteger(ctx.fingerprintPromptVersion)||!Number.isInteger(ctx.predictionPromptVersion))throw new SelectionError('invalid_context','now, profileHash, fingerprintSchemaVersion, fingerprintPromptVersion and predictionPromptVersion are required');
+  if(!('profileVersion' in ctx)||(ctx.profileVersion!==null&&!Number.isInteger(ctx.profileVersion)))throw new SelectionError('invalid_context','profileVersion is an integer, or null for unknown');
+  return {now:at,profileHash:ctx.profileHash,profileVersion:ctx.profileVersion,fingerprintSchemaVersion:ctx.fingerprintSchemaVersion,fingerprintPromptVersion:ctx.fingerprintPromptVersion,predictionPromptVersion:ctx.predictionPromptVersion};
  };
  // The residual verdict receives every applicable input of ADR 0035, not only a boolean: the stored profile and prompt versions, the bound and the current generation's schema and prompt, the hashes and the basis facts.
- const factsOfRow=row=>({filmId:row.film_id,versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,profileDiffers:row.profile_differs===1,refreshProven:row.refresh_proven===1,
+ const factsOfRow=(row,active)=>({filmId:row.film_id,target:{profileHash:active.profileHash,profileVersion:active.profileVersion,fingerprintSchemaVersion:active.fingerprintSchemaVersion,fingerprintPromptVersion:active.fingerprintPromptVersion,predictionPromptVersion:active.predictionPromptVersion},
+  differs:{profileHash:row.v_profile!==active.profileHash,profileVersion:active.profileVersion===null||row.v_profile_version!==active.profileVersion,fingerprintSchema:row.v_schema!==active.fingerprintSchemaVersion||(row.g_schema!=null&&row.g_schema!==active.fingerprintSchemaVersion),fingerprintPrompt:row.g_prompt!=null&&row.g_prompt!==active.fingerprintPromptVersion,predictionPrompt:row.v_prompt!==active.predictionPromptVersion},
+versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,profileDiffers:row.profile_differs===1,refreshProven:row.refresh_proven===1,
   version:{profileHash:row.v_profile,profileVersion:row.v_profile_version,schemaVersion:row.v_schema,promptVersion:row.v_prompt,boundFingerprintHash:row.bound_hash},
   generation:{fingerprintHash:row.cur_hash,schemaVersion:row.g_schema,promptVersion:row.g_prompt,promptVersionSource:row.g_prompt_source,invalidated:row.cur_inv!=null},
   basis:{changed:row.basis_changed===1,notProvenSame:row.basis_possibly===1}});
  const needsVerdict=row=>row.ptr_state!=='present'||row.refresh_proven===1||row.profile_differs===1;
- async function verdictsOf(rows){
+ async function verdictsOf(rows,active){
   const needed=rows.filter(needsVerdict);
   if(!needed.length||!verdictOf)return new Map();
-  const answer=await verdictOf(needed.map(factsOfRow));
+  const answer=await verdictOf(needed.map(row=>factsOfRow(row,active)));
   return answer instanceof Map?answer:answer&&typeof answer==='object'?new Map(Object.entries(answer)):new Map();
  }
  // The work class and the migration class of one Film, with `unknown` as a separate typed state (never "refresh", never "non-migration"):
@@ -184,12 +197,17 @@ r AS (SELECT k.*,
 
  // ---- the keyset page: one statement, bounded rows -------------------------------------------------------------------------------------------------------------------------------------------------
  // kind 'ordinary': ready, possibly needs work, not recovery-denied (the anti-join of decision 6), ordered by the common key. kind 'recovery': ready and denied, ordered by (cohort, common key).
- async function page(active,kind,after,limit){
-  const {text,binds}=factsCte(active);
+ const SEGMENTS={
+  hot:{driver:'hot',filter:'tier=0'},member:{driver:'member',filter:'tier=1'},cold:{driver:'all',filter:'tier>=2'},all:{driver:'all',filter:'1=1'},
+  recovery:{driver:'recovery',filter:'1=1'},recoveryAll:{driver:'all',filter:'1=1'},
+ };
+ async function page(active,kind,after,limit,segment=null){
   const recovery=kind==='recovery';
-  const keyColumns=recovery?'cohort_ms,'+KEY:KEY,tuple=recovery?[...(after?after:[])]:after;
-  const where=(recovery?'ready=1 AND recovery_denied=1':'ready=1 AND possibly=1 AND recovery_denied=0')+(after?` AND (${keyColumns})>(${tuple.map(()=>'?').join(',')})`:'');
-  return uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ${where} ORDER BY ${keyColumns} LIMIT ?`,[...binds,...(after?tuple:[]),limit]));
+  const seg=segment||(recovery?SEGMENTS.recoveryAll:SEGMENTS.all);
+  const {text,binds}=factsCte(active,seg.driver);
+  const keyColumns=recovery?'cohort_ms,'+KEY:KEY,tuple=after||[];
+  const where=(recovery?'ready=1 AND recovery_denied=1':'ready=1 AND possibly=1 AND recovery_denied=0')+` AND ${seg.filter}`+(after?` AND (${keyColumns})>(${tuple.map(()=>'?').join(',')})`:'');
+  return uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ${where} ORDER BY ${keyColumns} LIMIT ?`,[...binds,...tuple,limit]));
  }
  const cursorOf=(row,kind)=>kind==='recovery'?[row.cohort_ms,...keyOf(row)]:keyOf(row);
 
@@ -199,32 +217,41 @@ r AS (SELECT k.*,
  // is read to its end to prove that no non-migration Film of the group is behind them: that database work is reported in the counters (pages, examined, peakHeld), not capped.
  // A Film whose verdict or migration class cannot be proved is yielded as `unknown` and the stream ends: nothing behind it can be ranked.
  async function* stream(active,kind,counters,retain){
-  let after=null,group=null,held=[];
+  // the segments of one stream, in strict category order; a segment whose driver provider is not configured is empty by definition and costs no statement
+  const segments=kind==='recovery'?(P.recovery?[SEGMENTS.recovery]:[]):[...(P.hot?[SEGMENTS.hot]:[]),...(P.membership?[SEGMENTS.member]:[]),SEGMENTS.cold];
   const groupOf=row=>JSON.stringify([kind==='recovery'?row.cohort_ms:null,row.tier,row.k2,row.k3,row.k4,row.k5]);
+  let group=null,held=[];
   const release=function*(){for(const item of held)yield item;held=[];};
-  for(;;){
-   const rows=await page(active,kind,after,pageSize);
-   counters.pages++;
-   if(!rows.length){yield* release();counters.frontierEmpty=true;return;}
-   const verdicts=await verdictsOf(rows);
-   for(const row of rows){
-    counters.examined++;
-    // recovery rows are refresh work by construction (a denied current version); their migration class orders the recovery group exactly as it orders the ordinary one
-    const c=classifyRow(row,verdicts.get(row.film_id));
-    if(c.unknown){counters.unknown++;yield {row,work:null,migration:null,unknown:c.unknown};return;}
-    if(c.work===null){counters.rejected++;continue;}
-    const work=c.work,migration=c.migration;
-    const key=groupOf(row);
-    if(group!==null&&key!==group)yield* release();
-    group=key;
-    const item={row,work,migration};
-    if(!migration)yield item;
-    else if(held.length<retain){held.push(item);if(held.length>counters.peakHeld)counters.peakHeld=held.length;}
-    else counters.heldDropped++;
+  for(const segment of segments){
+   let after=null,limit=pageSize;
+   for(;;){
+    const rows=await page(active,kind,after,limit,segment);
+    counters.pages++;
+    const verdicts=await verdictsOf(rows,active);
+    for(const row of rows){
+     counters.examined++;
+     // recovery rows are refresh work by construction (a denied current version); their migration class orders the recovery group exactly as it orders the ordinary one
+     const c=classifyRow(row,verdicts.get(row.film_id));
+     if(c.unknown){counters.unknown++;yield {row,work:null,migration:null,unknown:c.unknown};return;}
+     if(c.work===null){counters.rejected++;continue;}
+     const work=c.work,migration=c.migration;
+     const key=groupOf(row);
+     if(group!==null&&key!==group)yield* release();
+     group=key;
+     const item={row,work,migration};
+     if(!migration)yield item;
+     else if(held.length<retain){held.push(item);if(held.length>counters.peakHeld)counters.peakHeld=held.length;}
+     else counters.heldDropped++;
+    }
+    if(rows.length<limit)break;
+    after=cursorOf(rows[rows.length-1],kind);
+    // a page that did not finish the segment means the traversal needs more of it (rejected predecessors, an equal group): the next page is larger, so the scans of the driver grow with the logarithm of the
+    // distance and not linearly. The growth is bounded by `pageCeiling`, an engineering bound of the decoded rows in memory (never a stop: the traversal continues at that size).
+    limit=Math.min(limit*2,Math.max(pageCeiling,pageSize));
    }
-   after=cursorOf(rows[rows.length-1],kind);
-   if(rows.length<pageSize){yield* release();counters.frontierEmpty=true;return;}
+   yield* release();
   }
+  counters.frontierEmpty=true;
  }
  const newCounters=()=>({pages:0,examined:0,rejected:0,unknown:0,peakHeld:0,heldDropped:0,frontierEmpty:false});
 
@@ -266,7 +293,7 @@ r AS (SELECT k.*,
      const {row,migration:isMigration,unknown}=next.value;
      if(unknown){unknownFilms.push(row.film_id);limited='unknown';reasons.push(unknown+': '+row.film_id);break;}
      if(isMigration){
-      if(migration>=cap){claim(row.film_id);if(skipped.length<size)skipped.push(next.value);else skippedDropped++;continue;}
+      if(migration>=cap){if(skipped.length<size){claim(row.film_id);skipped.push(next.value);}else skippedDropped++;continue;}
       migration++;
      }
      claim(row.film_id);takenOrdinary.push(row.film_id);
@@ -291,7 +318,7 @@ r AS (SELECT k.*,
    // `filled` stops without scanning the rest: the tail is reported as unclassified, never as empty or clean
    unclassifiedTail:outcome==='filled'&&!ordinaryCounters.frontierEmpty,
    dryRun:true,writes:0,reasons,
-   measured:{statements:stats.statements,rowsReturned:stats.rows,ordinary:{...ordinaryCounters,peakSkipped:skipped.length,skippedDropped},recovery:{...recoveryCounters}}};
+   measured:{statements:stats.statements,rowsReturned:stats.rows,ordinary:{...ordinaryCounters,peakSkipped:skipped.length,skippedDropped,retainedIdentities:claimed.size},recovery:{...recoveryCounters}}};
  }
 
  // ---- inspection of named Films (diagnostics and the P0 classification capability): the same predicates, no ordering, bounded by the ids given -------------------------------------------------------------
@@ -300,7 +327,7 @@ r AS (SELECT k.*,
   if(!Array.isArray(filmIds)||!filmIds.length)return [];
   const {text,binds}=factsCte(active);
   const rows=uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id`,[...binds,JSON.stringify(filmIds)]));
-  const verdicts=await verdictsOf(rows);
+  const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));
    return {filmId:row.film_id,eligible:row.eligible===1,ready:row.ready===1,category:CATEGORY_OF_TIER[row.tier],tier:row.tier,work:c.work,workUnknown:c.unknown!==null,unknownReason:c.unknown,possibly:row.possibly===1,
@@ -313,25 +340,26 @@ r AS (SELECT k.*,
  // `possibly` is the SQL frontier (a necessary condition, so an UPPER BOUND of the work). Two parts of it are exact: `missing` (no current prediction or a conflict pointer) and `provenRefresh` (an independent proven
  // reason); the rest (`unclassified`: compatible predecessors, unknown legacy basis, differences only the residual verdict decides) is not proven work and has no age.
  // ready_since = the latest of the need arising, the input availability and the end of the last backoff (decision 3), nothing stored: the need arose at admission for missing work; for a proven refresh it is the typed
- // `need` fact of the owning domain (activation of the profile or contract, or the material field change). Without that fact the age of a proven refresh is UNKNOWN (counted in `unknownAge`), never replaced by the
- // admission time. `oldestReadySinceMs` covers only the exact work whose age is proven.
+ // `need` fact of the owning domain (activation of the profile or contract, or the material field change). The input availability time is a REQUIRED readiness timestamp (a Film is ready only with its model input), so a Film
+ // whose provider does not know it, and a refresh without its `need` fact, has an UNKNOWN age (counted in `unknownAge`), never a substitute of 0 or of the admission time; only the backoff is optional (no backoff has
+ // no end). `oldestReadySinceMs` covers only the exact work whose age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
  async function diagnostics(context){
   const active=activeOf(context);
   const {text,binds}=factsCte(active);
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
-   SUM(CASE WHEN refresh_proven=1 AND need_ms IS NULL THEN 1 ELSE 0 END) AS unknown_age,
-   MIN(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN MAX(discovered_ms,COALESCE(input_available_ms,0),COALESCE(backoff_end_ms,0))
-            WHEN refresh_proven=1 AND need_ms IS NOT NULL THEN MAX(need_ms,COALESCE(input_available_ms,0),COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
+   SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND input_available_ms IS NULL THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
+   MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND input_available_ms IS NOT NULL THEN MAX(discovered_ms,input_available_ms,COALESCE(backoff_end_ms,0))
+            WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
    MAX(rows_per_film) AS max_rows
    FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 GROUP BY tier ORDER BY tier`,binds);
   for(const row of rows)if(row.max_rows!==1)throw new SelectionError('provider_not_unique','a Film has several provider rows in tier '+row.tier);
-  const out=Object.fromEntries(CATEGORIES.map(name=>[name,{possibly:0,missing:0,provenRefresh:0,unclassified:0,unknownAge:0,oldestReadySinceMs:null,oldestAgeMs:null}]));
+  const out=Object.fromEntries(CATEGORIES.map(name=>[name,{possibly:0,missing:0,provenRefresh:0,unclassified:0,unknownAge:0,oldestReadySinceMs:null,oldestAgeMs:null,oldestAgeIsLowerBound:false}]));
   for(const row of rows){
    const cell=out[CATEGORY_OF_TIER[row.tier]];
    cell.possibly+=row.possibly;cell.missing+=row.missing||0;cell.provenRefresh+=row.proven_refresh||0;cell.unknownAge+=row.unknown_age||0;
    if(row.oldest_ready_since_ms!==null)cell.oldestReadySinceMs=cell.oldestReadySinceMs===null?row.oldest_ready_since_ms:Math.min(cell.oldestReadySinceMs,row.oldest_ready_since_ms);
   }
-  for(const cell of Object.values(out)){cell.unclassified=cell.possibly-cell.missing-cell.provenRefresh;if(cell.oldestReadySinceMs!==null)cell.oldestAgeMs=active.now-cell.oldestReadySinceMs;}
+  for(const cell of Object.values(out)){cell.unclassified=cell.possibly-cell.missing-cell.provenRefresh;cell.oldestAgeIsLowerBound=cell.unknownAge>0;if(cell.oldestReadySinceMs!==null)cell.oldestAgeMs=active.now-cell.oldestReadySinceMs;}
   const recovery=await run(`${text}\nSELECT COUNT(*) AS n,MAX(rows_per_film) AS max_rows FROM r WHERE ready=1 AND recovery_denied=1`,binds);
   if(recovery[0]?.n&&recovery[0].max_rows!==1)throw new SelectionError('provider_not_unique','a recovery Film has several provider rows');
   return {categories:out,recoveryWaiting:recovery[0]?.n||0,measured:{statements:stats.statements,rowsReturned:stats.rows}};
@@ -339,10 +367,13 @@ r AS (SELECT k.*,
 
  // The statements behind the named plan evidence of the P0 harness (REQUIRED_QUERY_PLANS), for EXPLAIN QUERY PLAN.
  function planStatements(context){
-  const active=activeOf(context);const {text,binds}=factsCte(active);
+  const active=activeOf(context);
+  const statement=(segment,extra)=>{const {text,binds}=factsCte(active,segment.driver);return {text:`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${segment.filter}${extra||''} ORDER BY ${KEY} LIMIT ?`,binds:[...binds,pageSize]};};
   return {
-   ready_work_by_category:{text:`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 ORDER BY ${KEY} LIMIT ?`,binds:[...binds,pageSize]},
-   hot_candidates:{text:`${text}\nSELECT ${COLS} FROM r WHERE tier=0 AND ready=1 AND possibly=1 AND recovery_denied=0 ORDER BY ${KEY} LIMIT ?`,binds:[...binds,pageSize]},
+   ready_work_by_category:statement(SEGMENTS.cold),
+   hot_candidates:statement(P.hot?SEGMENTS.hot:SEGMENTS.cold),
+   watchlist_candidates:statement(P.membership?SEGMENTS.member:SEGMENTS.cold),
+   all_categories_one_statement:statement(SEGMENTS.all),
    pointer_by_film_id:{text:'SELECT film_id,state,version_id,current_fingerprint_generation_id FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))',binds:['[]']},
    held_stage_by_film_id:{text:'SELECT film_id,item_digest,held_by_run_id FROM prediction_batch_stage WHERE film_id=?',binds:['film:1']},
   };
