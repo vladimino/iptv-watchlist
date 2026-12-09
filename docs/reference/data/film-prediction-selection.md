@@ -81,7 +81,7 @@ fixture relations stand for them); no schema was applied. Uniqueness is the owne
 | Stream (group: watched state unknown, tier 3) | Access path (EXPLAIN) | VM steps |
 | --- | --- | --- |
 | no start, pointer absent, early fill (2,000 and 8,000 Films) | `SCAN a USING INDEX fx_adm_disc` plus keyed probes; no TEMP B-TREE, no window, no CTE | 6,712 and 6,712 (CTE chain: 94,458 to 4,491,014) |
-| no start, pointer absent, 6,000-Film rejected prefix then 20 ready | one index walk | 103,353 (keyset 40,860,778; research single pass 6,232,785) |
+| no start, pointer absent, 6,000 pointer-present Films then 20 ready | one index walk; the pointer-present rows are excluded IN SQL | 103,353 (NOT comparable with the keyset 40,860,778 or the single pass 6,232,785: those classify 6,000 residual compatible predictions, a different workload) |
 | no start, pointer present (6,000 decoded rows, one statement) | `CROSS JOIN` fixes the order: admission index walk, pointer and version by key, no sort | 450,016 |
 | known start, distinct starts (3,000 and 6,000 Films) | `SCAN s USING COVERING INDEX fx_start_by_start`, partial sort of the remaining key | 7,473 and 7,473 |
 | known start, ONE equal-start group (3,000 and 6,000 Films) | same plan; `TEMP B-TREE FOR RIGHT PART OF ORDER BY` sorts the whole equal group | 198,216 and 396,216 (linear in the group) |
@@ -96,4 +96,16 @@ group does) or an owner fact that carries both columns; (2) the groups of the fu
 (3) the residual migration-only group still has to be traversed to prove that no competing non-migration Film follows (an equal group beyond `pageCeiling` was not re-measured here); (4) these statements are prototypes, not shipped and not exact-P0-verified.
 Recommendation: pursue the minimal owner-index route (the two proposed indexes plus per-group flat statements and a bounded merge) as the ADR-compliant Cold design, decide the equal-start handling explicitly, and bring it to the owner as an amendment-free implementation plan; a full-pass amendment is not recommended
 (it loses early stop and the fault behaviour, test block 22).
+
+Corrections and scope of the prototypes: the 103,353-step case excludes pointer-present rows in SQL, whereas the keyset (40,860,778) and single-pass (6,232,785) cases classify 6,020 residual compatible predictions; they are different workloads and are not a speedup ratio.
+The flat prototypes omit conflict pointers, most freshness axes, recovery exclusion and other full predicates; they prove an access path only (6,712 steps on both catalog sizes), not end-to-end P5 parity or cost, and they are not a delivered planner.
+
+### Grounding in the real owner facts (migrations on main, round 3 follow-up)
+
+- **Admission discovery time (order key `discoveredAt`).** No single indexed canonical column exists today. `discovery_admission` (0011) has no time column (a discovery time, if present, lives inside `payload_json`, not indexable); `film_lid_admission.admitted_at` (0048) covers only the three Letterboxd LID routes and has no index on it;
+  `catalog_enrichment_member (scope, admitted_at)` is indexed by `catalog_enrichment_member_by_scope` but is per scope (`rated`, `c3a`, `c3b`, `discovery`), one row per Film and scope, so a Film in several scopes has several admission times. The real contract question is therefore which canonical time orders a Film
+  (earliest over its origins, with missing time and historic rows typed) and whether the existing `(scope, admitted_at)` index suffices for a per-scope walk or one additive index on a canonical admission-time owner is needed. This is a missing owner contract (X1/X2), not something to invent as a fixture index.
+- **Availability start (X3).** Migration 0069 already gives `published_epg_show_by_film (canonical_film_id, programme_run_id, start_ms)` and the generation index `(programme_run_id, start_ms)`; there is no maintained one-row-per-Film earliest-start table. The known-start stream must therefore be tested as the pinned-generation ordered rows plus a keyed earliest-valid-show probe per Film
+  (repeat showings, redirects, stale or unbound rows, unknown coverage), coordinated with AIR-854; the fixture `fx_start_by_start` index is NOT a proposal to create an availability summary.
+- **Status.** The replacement of the shipped Cold access path (lazy disjoint partitions, F1 group boundary across the known-start and no-start streams, exact 61 P0 cases with the full predicates and real keyset continuation, equal-start and migration-only groups beyond `pageCeiling`) is NOT done; it needs the two contracts above.
 

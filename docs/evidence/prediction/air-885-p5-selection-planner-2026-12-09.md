@@ -69,3 +69,7 @@ Test blocks 23 and 24 of `tests/film-prediction-selection.mjs` measure flat per-
 Headline numbers (VM steps): pointer-absent early fill 6,712 at 2,000 and at 8,000 Films; 6,000-Film rejected prefix 103,353 (keyset 40,860,778); distinct-start known stream 7,473 flat; one equal-start group 198,216 and 396,216 for 3,000 and 6,000 Films (linear, partial sort of the group);
 recovery driver 15,398 at both catalog sizes. Not done: exact P0 ranking of these statements, the merge of the groups, an equal migration-only group beyond `pageCeiling`. The ADR early-stop requirement for Cold is not claimed as met.
 
+Correction: the 103,353-step prefix case excludes pointer-present rows in SQL while the 40,860,778 (keyset) and 6,232,785 (research single pass) cases classify 6,020 residual compatible predictions; they are different workloads, not a speedup. The flat prototypes omit conflict pointers, most freshness axes and recovery exclusion and prove an access path only.
+Real owner grounding (reference, "Grounding in the real owner facts"): no single indexed canonical admission-time column exists (`discovery_admission` has none, `film_lid_admission.admitted_at` is unindexed and LID-only, `catalog_enrichment_member (scope, admitted_at)` is indexed per scope), and X3 availability is the 0069 `published_epg_show` rows, not an earliest-start table.
+Exact-P0 replacement of the shipped Cold access path remains to be done once the admission-time and ordered-availability contracts are settled.
+
