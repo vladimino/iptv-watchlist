@@ -103,6 +103,58 @@ export async function changeControl(env,{action,expectedRevision,by,at,allowActi
 export const pauseControl=(env,input)=>changeControl(env,{...input,action:'pause'});
 export const resumeControl=(env,input)=>changeControl(env,{...input,action:'resume'});
 export const activateControl=(env,input)=>changeControl(env,{...input,action:'activate',allowActivate:true});
+// The universal flag flip (AIR-814 D6 preparation; ADR 0244 decision 9). The ONLY writer of
+// `catalog_enrichment_control.universal_enabled`: no runtime path calls it (the drain reads the flag per pick),
+// so flipping it is an owner operation executed through the thin production operator, never a side effect of a
+// deploy or a route. It is the `changeControl` CAS shape with the flag as the changed fact: the control must be
+// present at exactly `expectedRevision`, the flip bumps generation AND revision (the 0047 transition trigger
+// refuses anything else, fencing every in-flight batch of the older generation), and the result is proved.
+// The STORED flag (raw column) and the EFFECTIVE eligibility (`readUniversal`: active AND flag) are different
+// facts and are reported apart: every decision and every proof here reads the raw column through `readRawFlag`,
+// never the effective predicate. Enabling requires an `active` control (an enable under a pause would be a stored
+// promise nobody approved, and a paused control with the flag already on is not an operational success);
+// clearing is allowed from `active` or `paused` (the rollback stays available while paused).
+// -> {outcome:'applied'|'noop'|'rejected'|'uncertain', reason?, control, stored, universal}.
+//   applied   the exact flip is proved: raw flag = requested, revision and generation exactly +1, actor = `by`.
+//   noop      raw flag already = requested (and, for an enable, the control is active). Nothing was written.
+//   rejected  only a PROVEN no-effect refusal: the control row is unchanged after the refusal.
+//   uncertain the write was sent and its result cannot be proved (readback failed, or the control moved on).
+const readRawFlag=async env=>{
+ const row=await one(db(env),'SELECT state,generation,revision,updated_by,universal_enabled FROM catalog_enrichment_control WHERE id=1');
+ return row?{present:true,state:row.state,generation:Number(row.generation),revision:Number(row.revision),updatedBy:row.updated_by,stored:Number(row.universal_enabled)}:{present:false};
+};
+export async function setUniversalEnabled(env,{enabled,expectedRevision,by,at}){
+ if(typeof enabled!=='boolean'||!Number.isInteger(expectedRevision)||expectedRevision<0||typeof by!=='string'||!by||by.length>200)throw failed('film_person_invalid');
+ instant(at);
+ const universal=await readUniversal(env);
+ if(universal.schema!=='present')return {outcome:'rejected',reason:'universal_schema_'+universal.schema,control:null,stored:null,universal};
+ const current=await readRawFlag(env);
+ if(!current.present)return {outcome:'rejected',reason:'control_absent',control:current,stored:null,universal};
+ const want=enabled?1:0;
+ if(current.stored===want){
+  if(enabled&&current.state!=='active')return {outcome:'rejected',reason:'control_not_active',control:current,stored:current.stored,universal};
+  return {outcome:'noop',control:current,stored:current.stored,universal};
+ }
+ if(enabled&&current.state!=='active')return {outcome:'rejected',reason:'control_not_active',control:current,stored:current.stored,universal};
+ if(current.revision!==expectedRevision)return {outcome:'rejected',reason:'revision_moved',control:current,stored:current.stored,universal};
+ const statements=[["UPDATE catalog_enrichment_control SET universal_enabled=?,generation=generation+1,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND state IN ('active','paused') AND revision=? AND universal_enabled<>?",[want,at,by,expectedRevision,want]]];
+ let refused=false;
+ try{await batch(env,statements);}catch(error){
+  if(!/catalog_enrichment_control_transition/.test(String(error?.cause?.message||error?.message)))throw error;
+  refused=true;
+ }
+ let after;
+ try{after=await readRawFlag(env);}catch{return {outcome:'uncertain',control:null,stored:null,universal:null};}
+ const unchanged=after.present&&after.revision===current.revision&&after.generation===current.generation&&after.stored===current.stored;
+ if(refused||unchanged){
+  // A proven no-effect refusal: the row is exactly what the refusal found. (A batch that returned without a refusal but left the row unchanged lost its CAS: the same proof.)
+  if(unchanged)return {outcome:'rejected',reason:refused?'transition_refused':'revision_moved',control:after,stored:after.stored,universal:await readUniversal(env).catch(()=>null)};
+  return {outcome:'uncertain',control:after,stored:after.present?after.stored:null,universal:null};
+ }
+ const exact=after.present&&after.stored===want&&after.revision===current.revision+1&&after.generation===current.generation+1&&after.updatedBy===by;
+ const afterUniversal=await readUniversal(env).catch(()=>null);
+ return {outcome:exact?'applied':'uncertain',control:after,stored:after.present?after.stored:null,universal:afterUniversal};
+}
 
 // ---- lease (one `projection_run` row, a fresh random lease id per acquisition) ----
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
@@ -374,21 +426,43 @@ export async function catchupResidual(env){
   return {noFilmRow,marked,missingPart,held,total:noFilmRow+marked+missingPart+held};
  }catch{return {unavailable:true};}
 }
-// Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness. An owner operation (D6): nothing in
-// the runtime calls it. -> {outcome:'opened'|'reopened'|'already_open'|'trigger_absent'|'schema_missing'|'rejected', catchup}
-export async function openCatchup(env,{now}){
+// Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness, AND the universal control
+// predicate (active control, flag on) in the SAME statement: a flag clear or pause between a caller's read and the batch writes nothing. An owner operation (D6): nothing in the runtime calls it.
+// `predecessor` binds the open to the state the owner approved: `{state:'absent'}` (the first pass) or `{state:'closed',pass,revision}` (a deliberate reopen of exactly that closed pass). The durable row proves the rest:
+// a row that is no longer the predecessor is either the approved opening already done (`already_applied`, nothing written, natural progress or closure included) or something else (`predecessor_mismatch`, nothing written).
+// Without a predecessor the legacy shape stays (`already_open` for an open row). A failed readback is never a safe retry: a changed row is `opened`/`reopened`, an unchanged row is a proven `rejected`, anything else is `uncertain`.
+// -> {outcome:'opened'|'reopened'|'already_open'|'already_applied'|'predecessor_mismatch'|'trigger_absent'|'schema_missing'|'rejected'|'uncertain', reason?, catchup}
+export async function openCatchup(env,{now,predecessor=null}){
  instant(now);
  const before=await readCatchup(env);
  if(before.tables===false)return {outcome:'schema_missing',catchup:before};
  if(before.state==='unavailable')throw failed('film_person_unavailable');
- if(before.state==='open')return {outcome:'already_open',catchup:before};
+ if(predecessor){
+  const absent=predecessor.state==='absent';
+  if(!absent&&(predecessor.state!=='closed'||!Number.isInteger(predecessor.pass)||!Number.isInteger(predecessor.revision)))throw failed('film_person_invalid');
+  if(absent?before.state!=='absent':!(before.state==='closed'&&before.pass===predecessor.pass&&before.revision===predecessor.revision)){
+   const done=absent?before.state!=='absent':before.pass>predecessor.pass;
+   return {outcome:done?'already_applied':'predecessor_mismatch',catchup:before};
+  }
+ }else if(before.state==='open')return {outcome:'already_open',catchup:before};
  const statement=before.state==='absent'
-  ?[`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) SELECT 1,'',1,?,?,NULL,NULL,NULL,1,? WHERE ${CATCHUP_TRIGGER} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1)`,[now,now,now]]
-  :[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,trigger_witness_at=?,last_residual=NULL,next_at=NULL,closed_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND closed_at IS NOT NULL AND ${CATCHUP_TRIGGER}`,[now,now,now,before.revision]];
+  ?[`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) SELECT 1,'',1,?,?,NULL,NULL,NULL,1,? WHERE ${CATCHUP_TRIGGER} AND ${UNIVERSAL_SQL} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1)`,[now,now,now]]
+  :[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,trigger_witness_at=?,last_residual=NULL,next_at=NULL,closed_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND closed_at IS NOT NULL AND ${CATCHUP_TRIGGER} AND ${UNIVERSAL_SQL}`,[now,now,now,before.revision]];
  await batch(env,[statement]);
- const after=await readCatchup(env);
- if(after.state==='open'&&(before.state==='absent'||after.pass>before.pass))return {outcome:before.state==='absent'?'opened':'reopened',catchup:after};
- return {outcome:before.state==='absent'?'trigger_absent':'rejected',catchup:after};
+ let after;
+ try{after=await readCatchup(env);}catch{return {outcome:'uncertain',reason:'readback_failed',catchup:null};}
+ if(before.state==='absent'){
+  // The first pass is number 1 and only this statement creates the row: a row that exists now is ours, whether the drain has already progressed or closed it.
+  if(after.state==='open'||after.state==='closed')return {outcome:'opened',catchup:after};
+  if(after.state==='absent'){
+   const trigger=await one(db(env),`SELECT ${CATCHUP_TRIGGER} AS present`).then(row=>Number(row?.present)===1,()=>null);
+   return trigger===false?{outcome:'trigger_absent',catchup:after}:{outcome:'rejected',reason:'not_opened_flag_or_control',catchup:after};
+  }
+  return {outcome:'uncertain',reason:'readback_unavailable',catchup:after};
+ }
+ if(after.state==='open'||after.pass>before.pass)return after.pass>before.pass?{outcome:'reopened',catchup:after}:{outcome:'uncertain',reason:'moved_without_pass',catchup:after};
+ if(after.state==='closed'&&after.revision===before.revision&&after.pass===before.pass)return {outcome:'rejected',reason:'not_reopened_trigger_or_flag',catchup:after};
+ return {outcome:'uncertain',reason:'readback_unavailable',catchup:after};
 }
 // The shared guard of every catch-up statement. `row` is the catch-up row the page was read at.
 function catchupGuard({generation,leaseId,now,row}){
