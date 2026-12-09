@@ -21,6 +21,17 @@ const resolve=key=>resolveKey(key,IDENTITY_INDEX);
 const cmp=candidates=>Rec.compareCandidates(candidates,{assess});
 const idsOf=result=>result.records.map(r=>r.id+':'+r.reason).join(',');
 const RICH=label=>fingerprintFixture({label,supported:10,unknown:1,notApplicable:2});
+// The stored facts of a P0 holder: each version carries the typed proof of the fingerprint identity and schema it was bound to, and the bound generation carries the stored fingerprint body the assessor reads.
+const withFacts=list=>list.map(h=>{
+ const gens=(h.generations||[]).map(g=>({...g}));
+ const versions=h.versions.map(v=>{
+  const g=gens.find(x=>x.eventId===v.boundGeneration);
+  if(g&&v.fingerprint&&!g.body)g.body={...v.fingerprint,fingerprintHash:g.contentHash,fingerprintSchemaVersion:g.schema};
+  const {fingerprint:_f,lineage:_l,...rest}=v;
+  return {...rest,proof:g?{fingerprintHash:g.contentHash,fingerprintSchemaVersion:g.schema}:undefined,compatible:true,predictionPromptVersion:1,tasteProfileHash:'profile-a'};
+ });
+ return {...h,versions,generations:gens};
+});
 
 // ---- 1. the P0 cases through an adapter over the REAL code ---------------------------------------------------------------------------------------------------------------------------------------
 {
@@ -28,7 +39,7 @@ const RICH=label=>fingerprintFixture({label,supported:10,unknown:1,notApplicable
   name:'p4-real',
   resolveKey:key=>resolve(key),
   reconcile:candidates=>cmp(candidates),
-  reconcileFilm:scenario=>Rec.reconcileHolders({film:scenario.film,holders:scenario.holders.map(h=>({...h,versions:h.versions.map(v=>({...v,compatible:true,integrity:'ok',predictionPromptVersion:1,tasteProfileHash:'profile-a'}))}))},{resolve,assess}),
+  reconcileFilm:scenario=>Rec.reconcileHolders({film:scenario.film,holders:withFacts(scenario.holders)},{resolve,assess}),
  };
  const report=await P0.runCases(adapter,{only:c=>c.id.startsWith('comparator:')||c.id.startsWith('identity:')});
  assert.equal(report.summary.fail,0,JSON.stringify(report.results.filter(r=>r.status===P0.STATUS.FAIL),null,1));
@@ -102,46 +113,103 @@ const RICH=label=>fingerprintFixture({label,supported:10,unknown:1,notApplicable
 }
 
 // ---- 3. holder-level dry run --------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const ok=v=>({...v,compatible:true,integrity:'ok',predictionPromptVersion:1,tasteProfileHash:'profile-a'});
-const holders=list=>list.map(h=>({...h,versions:h.versions.map(ok)}));
+const holders=list=>withFacts(list);
 const GA=generation({eventId:'ev-a',content:'c1',generatedAt:'2026-10-01T10:00:00.000Z'});
 const GB=generation({eventId:'ev-b',content:'c1',generatedAt:'2026-11-01T10:00:00.000Z'});
+const film=OUTBREAK.filmId;
+const run=(hs,f=film,res=resolve)=>Rec.reconcileHolders({film:f,holders:hs},{resolve:res,assess});
+const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder===holderKey).classification;
 {
  // same content under a new generation: the identical body under two spellings, two generation occurrences of one content row; both occurrences are kept
  const body={predictedRating:3.5,probability4Plus:.45,confidence:'medium'};
  const v1=version({outcome:body,text:'same',boundGeneration:'ev-a',fingerprint:RICH('x')}),v2=version({outcome:body,text:'same',boundGeneration:'ev-b',fingerprint:RICH('x')});
  assert.equal(v1.versionId,v2.versionId);
- const out=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:holders([holder('tmdb_6950',[v1],[GA]),holder('21io',[v2],[GB])])},{resolve,assess});
+ const out=run(holders([holder('tmdb_6950',[v1],[GA]),holder('21io',[v2],[GB])]));
  assert.equal(out.result.outcome,'chosen');assert.equal(out.result.tieRule,'operational_tie');assert.equal(out.result.pointer.fingerprintGeneration,'ev-b','the lowest holder key (21io) breaks an exact tie, and its ORIGINAL generation is bound');
  assert.deepEqual(out.accounting,{predictionVersions:2,fingerprintGenerations:2,contentRows:1});
  assert.deepEqual(out.records.filter(r=>r.kind==='generation').map(r=>r.holder+':'+r.classification).sort(),['21io:bound','tmdb_6950:lineage'],'no generation is lost or merged');
  assert.equal(out.records.length,4);assert.equal(out.generated,0);assert.equal(out.adopted,1);
 }
 {
- // missing evidence is typed and never guessed: no compatibility verdict makes the Film `unavailable`; nothing is chosen, every version is still accounted for
  const v=version({text:'x',boundGeneration:'ev-a',fingerprint:RICH('x')});
- const out=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:[holder('tmdb_6950',[{...v,integrity:'ok'}],[GA])]},{resolve,assess});
- assert.equal(out.result.outcome,'unavailable');assert.equal(out.result.chosen,null);assert.equal(out.result.pointer,null);assert.equal(out.adopted,0);
- assert.deepEqual(out.records.map(r=>r.kind+':'+r.classification).sort(),['generation:lineage','prediction:unavailable']);
- // a version whose integrity is not proven (no verification, a missing generation) is `unproven` and cannot win
- const unverified=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:[holder('tmdb_6950',[{...v,compatible:true,predictionPromptVersion:1,tasteProfileHash:'p'}],[GA])]},{resolve,assess});
- assert.equal(unverified.result.outcome,'unproven');assert.equal(unverified.records.find(r=>r.kind==='prediction').classification,'unproven');
- const nogen=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-zzz',fingerprint:RICH('x')})],[GA])])},{resolve,assess});
- assert.equal(nogen.result.outcome,'unproven');
- // a resolver that throws fences the holder instead of crashing the Film
- const crashed=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-a',fingerprint:RICH('x')})],[GA])])},{resolve:()=>{throw new Error('x');},assess});
- assert.equal(crashed.records[0].classification,'fenced:identity_unproven');
- // a holder that resolves to ANOTHER film (stale owner) is fenced for this Film and never adopted
- const stale=Rec.reconcileHolders({film:'film:tmdb:1100',holders:holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-a',fingerprint:RICH('x')})],[GA])])},{resolve,assess});
- assert.equal(stale.records[0].classification,'fenced:other_film');assert.equal(stale.adopted,0);
+ const base=()=>holders([holder('tmdb_6950',[v],[GA])]);
+ // a missing compatibility verdict, prediction prompt or taste profile makes the Film `unavailable` (typed, nothing chosen); no generation-lineage claim is made about an unavailable Film
+ for(const field of ['compatible','predictionPromptVersion','tasteProfileHash']){
+  const hs=base();delete hs[0].versions[0][field];
+  const out=run(hs);
+  assert.equal(out.result.outcome,'unavailable',field);assert.equal(out.result.chosen,null);assert.equal(out.result.pointer,null);assert.equal(out.adopted,0);
+  assert.deepEqual(out.records.map(r=>r.kind+':'+r.classification).sort(),['generation:unavailable','prediction:unavailable']);
+  assert.equal(Rec.reconciliationRowsOf(out).rows.length,0,'an unavailable Film stores no lineage rows');
+ }
+ // a typed proof is required: no proof is unproven, never trusted; a caller-asserted `integrity: ok` is ignored
+ const noProof=base();delete noProof[0].versions[0].proof;noProof[0].versions[0].integrity='ok';
+ assert.equal(run(noProof).result.outcome,'unproven');assert.equal(classOf(run(noProof),'prediction','tmdb_6950'),'unproven');
+ // the proof must name the bound occurrence's identity and schema
+ for(const [label,mutate,why] of [
+  ['other hash',h=>{h[0].versions[0].proof.fingerprintHash='f'.repeat(64);},'binding_mismatch'],
+  ['other schema',h=>{h[0].versions[0].proof.fingerprintSchemaVersion=2;},'binding_mismatch'],
+  ['substituted body',h=>{h[0].generations[0].body={...h[0].generations[0].body,fingerprintHash:'e'.repeat(64)};},'fingerprint_mismatch'],
+  ['missing generation',h=>{h[0].versions[0].boundGeneration='ev-zzz';},'missing_generation'],
+ ]){
+  const hs=base();mutate(hs);
+  const out=run(hs);
+  assert.equal(out.result.outcome,'unproven',label);assert.equal(classOf(out,'prediction','tmdb_6950'),'unproven',label);assert.equal(out.records.find(r=>r.kind==='prediction').integrity,why,label);assert.equal(out.adopted,0);
+ }
+ // the quality evidence is the bound generation's OWN stored body: a richer fingerprint carried next to the version is ignored (status stays legacy)
+ const weak=holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-a',fingerprint:legacyFingerprint('l')})],[GA])]);
+ weak[0].versions[0].fingerprint=RICH('substitute');
+ assert.equal(run(weak).records.find(r=>r.kind==='prediction').explanation.vector.status,'legacy','a substituted quality fingerprint never reaches the assessor');
+ // a declared class that contradicts the stored facts is unproven, never "the same class"
+ const klass=base();klass[0].versions[0].klass={fingerprintSchemaVersion:1,fingerprintPromptVersion:2,predictionPromptVersion:1,tasteProfileHash:'profile-a'};
+ assert.equal(run(klass).records.find(r=>r.kind==='prediction').integrity,'class_mismatch');
+ // an invalid or contradicting outcome is unproven; a missing one never compares equal to another missing one
+ for(const outcome of [{predictedRating:'4',probability4Plus:.5,confidence:'high'},{predictedRating:4,probability4Plus:2,confidence:'high'},{predictedRating:4,probability4Plus:.5},{}]){
+  const hs=base();hs[0].versions[0].outcome=outcome;
+  assert.equal(run(hs).records.find(r=>r.kind==='prediction').integrity,'invalid_outcome',JSON.stringify(outcome));
+ }
+ const twoMissing=holders([holder('tmdb_6950',[version({text:'a',boundGeneration:'ev-a',fingerprint:RICH('a')})],[GA]),holder('21io',[version({text:'b',boundGeneration:'ev-b',fingerprint:RICH('b')})],[GB])]);
+ twoMissing[0].versions[0].outcome={};twoMissing[1].versions[0].outcome={};
+ assert.equal(run(twoMissing).result.outcome,'unproven','two missing outcomes are not an equivalent pair');
+ // a genuinely legacy fingerprint (no evidence map) is incomplete evidence, NOT a missing fact: it is compared as `legacy`
+ const legacy=holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-a',fingerprint:legacyFingerprint('x')})],[GA])]);
+ assert.equal(run(legacy).result.outcome,'chosen');assert.equal(run(legacy).records.find(r=>r.kind==='prediction').explanation.vector.status,'legacy');
+ const noBody=base();delete noBody[0].generations[0].body;
+ assert.equal(run(noBody).result.outcome,'chosen','a generation without a stored body is legacy evidence, never fabricated');
+ // a resolver that throws fences the holder instead of crashing the Film; a holder that resolves to another Film (stale owner) is fenced and never adopted
+ assert.equal(run(base(),film,()=>{throw new Error('x');}).records[0].classification,'fenced:identity_unproven');
+ const stale=run(base(),'film:tmdb:1100');assert.equal(stale.records[0].classification,'fenced:other_film');assert.equal(stale.adopted,0);
 }
 {
- // a stale-only holder set stays stale, enters refresh and is never promoted; compatible beats stale
+ // the strict comparator input check, through both public entry points
+ const good=candidate({id:'a',fingerprint:RICH('a')});
+ for(const patch of [{klass:{}},{klass:{fingerprintSchemaVersion:1}},{klass:{...good.klass,tasteProfileHash:''}},{klass:{...good.klass,predictionPromptVersion:0}},{outcome:{}},{outcome:{predictedRating:4,probability4Plus:.5}},{outcome:{predictedRating:NaN,probability4Plus:.5,confidence:'low'}},{generationId:''}])
+  assert.throws(()=>cmp([{...good,...patch}]),e=>e.code==='invalid_candidate',JSON.stringify(patch));
+ assert.equal(Rec.validClass(good.klass),true);assert.equal(Rec.validOutcome(good.outcome),true);
+}
+{
+ // stale-only holder sets stay stale and enter refresh; compatible beats stale
  const a=version({outcome:{predictedRating:4,probability4Plus:.7,confidence:'high'},text:'a',boundGeneration:'ev-a',fingerprint:RICH('a')}),b=version({outcome:{predictedRating:2,probability4Plus:.2,confidence:'low'},text:'b',boundGeneration:'ev-b',fingerprint:fingerprintFixture({label:'b',supported:1})});
- const stale=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:[holder('tmdb_6950',[{...ok(a),compatible:false}],[GA]),holder('21io',[{...ok(b),compatible:false}],[GB])]},{resolve,assess});
- assert.equal(stale.result.refresh,true);
- const mixed=Rec.reconcileHolders({film:OUTBREAK.filmId,holders:[holder('tmdb_6950',[{...ok(a),compatible:false}],[GA]),holder('21io',[ok(b)],[GB])]},{resolve,assess});
- assert.equal(mixed.result.refresh,false);assert.equal(mixed.records.find(r=>r.holder==='tmdb_6950'&&r.kind==='prediction').classification,'stale_vs_compatible');
+ const hs=holders([holder('tmdb_6950',[a],[GA]),holder('21io',[b],[GB])]);
+ const stale=structuredClone(hs);stale.forEach(h=>{h.versions[0].compatible=false;});
+ assert.equal(run(stale).result.refresh,true);
+ const mixed=structuredClone(hs);mixed[0].versions[0].compatible=false;
+ const out=run(mixed);assert.equal(out.result.refresh,false);assert.equal(classOf(out,'prediction','tmdb_6950'),'stale_vs_compatible');
+}
+{
+ // P1.4: the inventory is taken from the raw input BEFORE normalization; duplicate and conflicting source entries are named and make the Film unavailable
+ const v=version({text:'x',boundGeneration:'ev-a',fingerprint:RICH('x')});
+ const dupGen=holders([holder('tmdb_6950',[v],[GA])]);dupGen[0].generations.push({...dupGen[0].generations[0]});
+ let out=run(dupGen);
+ assert.equal(out.result.outcome,'unavailable');assert.ok(out.inventory.issues.includes('duplicate_generation'));assert.equal(out.accounting.fingerprintGenerations,2,'both source entries are counted');assert.equal(out.records.filter(r=>r.kind==='generation').length,2);
+ const conflict=holders([holder('tmdb_6950',[v],[GA])]);conflict[0].generations.push({...conflict[0].generations[0],schema:2});
+ out=run(conflict);assert.ok(out.inventory.issues.includes('conflicting_generation'));assert.equal(out.result.outcome,'unavailable');
+ const dupHolder=holders([holder('tmdb_6950',[v],[GA]),holder('tmdb_6950',[v],[GA])]);
+ out=run(dupHolder);assert.ok(out.inventory.issues.includes('duplicate_holder_key'));assert.equal(out.result.outcome,'unavailable');
+ const dupVersion=holders([holder('tmdb_6950',[v,{...v,outcome:{...v.outcome,predictedRating:2}}],[GA])]);
+ out=run(dupVersion);assert.ok(out.inventory.issues.includes('conflicting_version'));
+ assert.deepEqual(Rec.inventoryOf({holders:[{key:'k',versions:[{versionId:'a'}],generations:[{eventId:'g'},{eventId:'g'}]}]}),{holders:1,predictionVersions:1,generations:2,issues:['duplicate_generation']});
+ assert.deepEqual(Rec.inventoryOf(null).issues,['holders_unreadable']);
+ assert.doesNotThrow(()=>Rec.inventoryOf({holders:[null,{key:1},{key:'k',versions:5}]}));
 }
 
 // ---- 4. retry or hold, recovery intents and revisions keyed by a historical key -----------------------------------------------------------------------------------------------------------------
@@ -159,7 +227,7 @@ const GB=generation({eventId:'ev-b',content:'c1',generatedAt:'2026-11-01T10:00:0
  const filmOf=n=>({film:OUTBREAK.filmId,holders:holders([holder('tmdb_6950',[version({outcome:{predictedRating:3.5,probability4Plus:.45,confidence:'medium'},text:'t'+n,boundGeneration:'ev-a',fingerprint:RICH('x'+n)})],[GA]),holder('21io',[version({outcome:{predictedRating:3.5,probability4Plus:.45,confidence:'medium'},text:'u'+n,boundGeneration:'ev-b',fingerprint:RICH('y'+n)})],[GB])])});
  const corpus=count=>({[Symbol.iterator]:function*(){for(let n=0;n<count;n++)yield filmOf(n%7);}});
  const small=await Rec.reconcileCorpus(corpus(20),{resolve,assess}),large=await Rec.reconcileCorpus(corpus(2000),{resolve,assess});
- assert.equal(small.films,20);assert.equal(large.films,2000);assert.equal(large.unaccounted,0);
+ assert.equal(small.films,20);assert.equal(large.films,2000);assert.equal(large.unaccounted,0);assert.equal(large.inventoried,large.recorded,'independent inventory equals the recorded rows');
  assert.equal(JSON.stringify(Object.keys(large.classifications).sort()),JSON.stringify(Object.keys(small.classifications).sort()),'the report size does not grow with the number of Films');
  assert.equal(large.classifications['prediction:chosen'],2000);assert.equal(large.classifications['prediction:reconciled_equivalent'],2000);
  assert.equal(large.predictionVersions,4000);assert.equal(large.fingerprintGenerations,4000);
@@ -171,6 +239,21 @@ const GB=generation({eventId:'ev-b',content:'c1',generatedAt:'2026-11-01T10:00:0
  const lazy=(async function*(){for(let n=0;n<50;n++){alive++;peak=Math.max(peak,alive);yield filmOf(n%3);}})();
  await Rec.reconcileCorpus(lazy,{resolve,assess,onFilm:async()=>{alive--;}});
  assert.equal(peak,1,'at most one Film is held at a time');
+ // the manifest binds the evidence: the SAME ref and disposition with a changed generation hash, schema, prompt or source identity changes the digest
+ for(const patch of [g=>{g.contentHash='d'.repeat(64);},g=>{g.schema=3;},g=>{g.prompt=4;},g=>{g.produced='partial';}]){
+  const f=filmOf(1);f.holders[0].generations[0].body=undefined;patch(f.holders[0].generations[0]);
+  const base=filmOf(1);base.holders[0].generations[0].body=undefined;
+  assert.notEqual((await Rec.reconcileCorpus([f],{resolve,assess})).manifestDigest,(await Rec.reconcileCorpus([base],{resolve,assess})).manifestDigest);
+ }
+ { const f=filmOf(1),g=filmOf(1);g.holders[0].versions[0].source={objectKey:'enrichment/x.json',contentHash:'a'.repeat(64)};
+  assert.notEqual((await Rec.reconcileCorpus([f],{resolve,assess})).manifestDigest,(await Rec.reconcileCorpus([g],{resolve,assess})).manifestDigest,'a changed source identity changes the digest'); }
+ // duplicate or conflicting source entries are never read as zero unaccounted
+ { const f=filmOf(1);f.holders[0].generations.push({...f.holders[0].generations[0]});
+  const r=await Rec.reconcileCorpus([f],{resolve,assess});assert.ok(r.unaccounted>0||r.inventoryIssues.duplicate_generation>0);assert.equal(r.inventoryIssues.duplicate_generation,1);assert.equal(r.outcomes.unavailable,1); }
+ // a Film that fails with known source rows reports them as unaccounted, an unreadable inventory as unknown completeness
+ { const f=filmOf(1);f.holders[0].versions[0].outcome=undefined;f.holders.push({key:'zz99',versions:[null],generations:[]});
+  const r=await Rec.reconcileCorpus([f,{film,holders:[{key:'k',versions:5}]}],{resolve,assess});
+  assert.ok(r.errors.unexpected_error>=1);assert.ok(r.unaccounted>0,'known rows of a failed Film are unaccounted');assert.ok(r.unknownCompleteness>=1); }
  // per-Film isolation: a malformed Film is `unavailable` and the others are unaffected
  const mixed=[filmOf(1),{film:OUTBREAK.filmId,holders:[{key:'tmdb_6950'}]},filmOf(2),null];
  const isolated=await Rec.reconcileCorpus(mixed,{resolve,assess});
@@ -195,43 +278,73 @@ const GB=generation({eventId:'ev-b',content:'c1',generatedAt:'2026-11-01T10:00:0
  const fence=()=>({control:{},lease:{runId:'run1',epoch:1,token:'tok'}});
  const basis=label=>({basis_version:BASIS_VERSION,year_state:'present',year_digest:H(label+':year'),year_digest_source:'field_row',runtime_state:'present',runtime_digest:H(label+':runtime'),runtime_digest_source:'field_row',synopsis_state:'present',synopsis_digest:H(label+':synopsis'),synopsis_digest_source:'value',
   genres_state:'missing',genres_digest:null,genres_digest_source:null,original_title_state:'present',original_title:'Original '+label,credits_state:'present',credits_signature:'director:p1|actor:p2',credits_people_version:1});
- const commit=async(label,content,outcome)=>{
-  const fp=R.fingerprintIdentityOf({content,kind:'fixture',fingerprintSchemaVersion:1});
+ // the stored fingerprint: content (features) is the identity, the evidence map is the generation's own stored evidence
+ const commit=async(label,fixture,outcome)=>{
+  const {fingerprintHash:_h,evidence,...features}=fixture;
+  const fp=R.fingerprintIdentityOf(features);
   const payload={...outcome,tasteProfileVersion:1,tasteProfileHash:H('profile'),fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:T,label,filmId:'film:1',fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:1};
   const versionId=R.versionIdOf(payload);
   const current=(await repo.readCurrent(['film:1']))['film:1'];
   const result=await repo.commitVersion({filmId:'film:1',expected:R.expectedFromOutcome(current),
    version:{versionId,payloadJson:canonicalJson(payload),predictedRating:outcome.predictedRating,probability4Plus:outcome.probability4Plus,confidence:outcome.confidence,profileVersion:1,profileHash:H('profile'),predictionPromptVersion:1,runId:'run1',generatedAt:T},
-   generation:{runId:'run1',inputDigest:'d-'+label,discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:T},basis:basis('v:'+label),generationBasis:basis('g:'+label),fence:fence()});
+   generation:{runId:'run1',inputDigest:'d-'+label,discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:T,evidence},basis:basis('v:'+label),generationBasis:basis('g:'+label),fence:fence()});
   assert.equal(result.ok,true,JSON.stringify(result));
-  return {versionId,payload,generationEventId:result.generationEventId,fp};
+  return {versionId,generationEventId:result.generationEventId};
+ };
+ // what a loader (P8) reads back for one version: the stored payload, the exact bound generation row and the stored fingerprint body (features plus the generation's evidence map)
+ const load=(key,f,extra={})=>{
+  const v=sql(file,"SELECT payload_json,predicted_rating r,probability_4plus p,confidence c,bound_fingerprint_generation_id g FROM film_prediction_version WHERE film_id='film:1' AND version_id='"+f.versionId+"'")[0];
+  const g=sql(file,"SELECT g.generation_event_id e,g.fingerprint_hash h,g.schema_version s,g.prompt_version pr,g.produced,g.generated_at,g.invalidated_at,g.evidence_json,c.features_json FROM film_prediction_fingerprint_generation g JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash WHERE g.film_id='film:1' AND g.generation_event_id='"+v.g+"'")[0];
+  const payload=JSON.parse(v.payload_json);
+  return {key,versions:[{versionId:f.versionId,payload,outcome:{predictedRating:v.r,probability4Plus:v.p,confidence:v.c},boundGeneration:v.g,compatible:true,predictionPromptVersion:payload.predictionPromptVersion,tasteProfileHash:payload.tasteProfileHash,
+   source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:H('source:'+key)},...extra}],
+   generations:[{eventId:g.e,contentHash:g.h,schema:g.s,prompt:g.pr,produced:g.produced,basis:'generated_with',generatedAt:g.generated_at,invalidatedAt:g.invalidated_at,body:{...JSON.parse(g.features_json),evidence:g.evidence_json?JSON.parse(g.evidence_json):undefined}}]};
  };
  assert.equal(Rec.versionIdOfPayload({a:1,b:[2]}),R.versionIdOf({a:1,b:[2]}),'the identity formula is the repository formula');
  const high={predictedRating:4,probability4Plus:.7,confidence:'high'},low={predictedRating:2,probability4Plus:.2,confidence:'low'};
- const first=await commit('one','c1',low),second=await commit('two','c2',high);
- // the stored facts become candidates: the integrity is VERIFIED against the stored payload, the generation is the one the version is bound to
- const facts=[['tmdb_6950',first,fingerprintFixture({label:'one',supported:1})],['21io',second,RICH('two')]];
- const holdersOf=facts.map(([key,f,fingerprint])=>({key,versions:[{versionId:f.versionId,outcome:{predictedRating:f.payload.predictedRating,probability4Plus:f.payload.probability4Plus,confidence:f.payload.confidence},boundGeneration:f.generationEventId,fingerprint,compatible:true,
-  integrity:Rec.integrityOf({filmId:'film:1',versionId:f.versionId,payload:f.payload,generation:{eventId:f.generationEventId}}),predictionPromptVersion:1,tasteProfileHash:H('profile')}],
-  generations:[{eventId:f.generationEventId,contentHash:f.fp.fingerprintHash,schema:1,prompt:1,produced:'generated',basis:'generated_with',generatedAt:T,invalidatedAt:null}]}));
- const out=Rec.reconcileHolders({film:'film:1',holders:holdersOf},{resolve:()=>({filmId:'film:1',fence:null}),assess});
- assert.equal(out.result.outcome,'chosen');assert.equal(out.result.pointer.predictionVersion,second.versionId,'the dominating, evidenced version wins');
- const rows=Rec.reconciliationRowsOf(out);
- assert.equal(rows.length,4,'one row per version and per generation occurrence');
- // integrity is verified, not claimed: a tampered body is unproven and cannot win
- assert.equal(Rec.integrityOf({filmId:'film:1',versionId:second.versionId,payload:{...second.payload,predictedRating:5},generation:{}}),'hash_mismatch');
- assert.equal(Rec.integrityOf({filmId:'film:2',versionId:second.versionId,payload:second.payload,generation:{}}),'foreign_film');
- assert.equal(Rec.integrityOf({filmId:'film:1',versionId:second.versionId,payload:second.payload,generation:null}),'missing_generation');
- // the repository accepts every row under the REAL schema constraints (foreign keys, checks); an exact replay writes nothing
+ const first=await commit('one',fingerprintFixture({label:'one',supported:1}),low),second=await commit('two',RICH('two'),high);
+ const allFilm1=key=>({filmId:'film:1',fence:null});
+ const sparse=load('tmdb_6950',first),rich=load('21io',second);
+ // a third spelling whose stored body was altered after the fact (hash mismatch) and whose generation does not exist relationally: unproven evidence with no relational owner
+ const ghostPayload={...rich.versions[0].payload,predictedRating:5};
+ const ghost={key:'ab12',versions:[{...rich.versions[0],versionId:second.versionId,payload:ghostPayload,boundGeneration:'ghost-event',source:{objectKey:'enrichment/predictions/ab12.json',contentHash:H('source:ab12')}}],
+  generations:[{eventId:'ghost-event',contentHash:H('ghost-content'),schema:1,prompt:1,produced:'unknown',basis:'unknown_legacy',generatedAt:null,invalidatedAt:null}]};
+ ghost.versions[0].proof={fingerprintHash:rich.generations[0].contentHash,fingerprintSchemaVersion:1};
+ const out=Rec.reconcileHolders({film:'film:1',holders:[sparse,rich,ghost]},{resolve:allFilm1,assess});
+ assert.equal(out.result.outcome,'chosen');assert.equal(out.result.pointer.predictionVersion,second.versionId,'the evidenced, dominating version wins on its OWN stored evidence');
+ assert.equal(out.records.find(r=>r.holder==='ab12'&&r.kind==='prediction').classification,'unproven');
+ assert.equal(out.records.find(r=>r.holder==='ab12'&&r.kind==='prediction').integrity,'hash_mismatch');
+ // the dry run alone has no relational targets: chosen records are pending, never stored with an invented owner
+ const dry=Rec.reconciliationRowsOf(out);
+ assert.deepEqual(dry.pending.map(p=>p.kind+':'+p.holder).sort(),['generation:21io','prediction:21io']);
+ assert.ok(dry.rows.every(r=>(r.versionId??null)===null&&(r.generationEventId??null)===null),'no row names a target nobody proved');
+ // with the proven targets of the rows that exist relationally, mixed chosen / lineage / unproven evidence persists under the REAL schema, including the absent target
+ const exists=new Map([[second.versionId+'|21io',{versionId:second.versionId}],[first.versionId+'|tmdb_6950',{versionId:first.versionId}],[second.generationEventId,{generationEventId:second.generationEventId}],[first.generationEventId,{generationEventId:first.generationEventId}]]);
+ const targetOf=r=>r.kind==='prediction'?exists.get(r.ref+'|'+r.holder)??null:exists.get(r.ref)??null;
+ const {rows,pending}=Rec.reconciliationRowsOf(out,{targetOf});
+ assert.equal(pending.length,0);assert.equal(rows.length,6,'one row per version and per generation occurrence, the unproven ones included');
+ const unprovenRow=rows.find(r=>r.historicalKey==='ab12'&&r.kind==='prediction');
+ assert.equal(unprovenRow.versionId,null,'an unproven version has no relational owner');assert.equal(unprovenRow.versionRef,second.versionId);assert.equal(unprovenRow.sourceObjectKey,'enrichment/predictions/ab12.json');assert.equal(unprovenRow.contentHash,H('source:ab12'),'the observed source hash, not the reference');
  const expected=R.expectedFromOutcome((await repo.readCurrent(['film:1']))['film:1']);
- const written=await repo.recordReconciliation({filmId:'film:1',expected,rows,fence:fence()});
- assert.equal(written.ok,true,JSON.stringify(written));assert.equal(written.rows,4);
- assert.equal((await repo.recordReconciliation({filmId:'film:1',expected,rows,fence:fence()})).outcome,'replay');
- const stored=sql(file,'SELECT historical_key,kind,classification,reason,comparator_version FROM film_prediction_reconciliation ORDER BY historical_key,kind');
- assert.deepEqual(stored.map(r=>r.historical_key+':'+r.kind+':'+r.classification),['21io:fingerprint:chosen_current','21io:prediction:chosen_current','tmdb_6950:fingerprint:lineage','tmdb_6950:prediction:lineage']);
- assert.ok(stored.every(r=>r.comparator_version===Rec.COMPARATOR_VERSION));
- // pointer, versions and generations are untouched by recording evidence
- assert.equal(sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,2);
+  const written=await repo.recordReconciliation({filmId:'film:1',expected,rows,fence:fence()});
+ assert.equal(written.ok,true,JSON.stringify(written));assert.equal(written.rows,6);
+ assert.equal((await repo.recordReconciliation({filmId:'film:1',expected,rows,fence:fence()})).outcome,'replay','replay writes nothing');
+ const stored=sql(file,'SELECT historical_key,kind,classification,version_id,generation_event_id,source_object_key,content_hash FROM film_prediction_reconciliation ORDER BY historical_key,kind');
+ assert.deepEqual(stored.map(r=>r.historical_key+':'+r.kind+':'+r.classification),['21io:fingerprint:chosen_current','21io:prediction:chosen_current','ab12:fingerprint:lineage','ab12:prediction:unproven','tmdb_6950:fingerprint:lineage','tmdb_6950:prediction:lineage']);
+ assert.equal(stored.find(r=>r.historical_key==='ab12'&&r.kind==='fingerprint').generation_event_id,null);
+ assert.equal(stored.find(r=>r.historical_key==='ab12'&&r.kind==='prediction').version_id,null);
+ assert.equal(sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,2,'recording evidence adds no version');
+ // the exact stored facts: a changed generation hash or schema is detected; contradicting body, hash, schema and occurrence are unproven
+ const tamper=(mutate)=>{const h=structuredClone(rich);mutate(h);return Rec.reconcileHolders({film:'film:1',holders:[h]},{resolve:allFilm1,assess}).records.find(r=>r.kind==='prediction').integrity;};
+ assert.equal(tamper(h=>{h.versions[0].payload.fingerprintHash=H('other');}),'hash_mismatch');
+ assert.equal(tamper(h=>{h.generations[0].schema=2;}),'binding_mismatch');
+ assert.equal(tamper(h=>{h.generations[0].body.fingerprintHash=H('another');}),'fingerprint_mismatch');
+ assert.equal(tamper(h=>{h.versions[0].outcome.predictedRating=3;}),'outcome_mismatch');
+ assert.equal(tamper(h=>{h.versions[0].payload.filmId='film:2';}),'hash_mismatch');
+ assert.equal(tamper(h=>{h.versions[0].proof={fingerprintHash:H('p')};}),'proof_contradiction');
+ assert.equal(tamper(()=>{}),'ok');
+ // a historical spelling in the stored payload is not rewritten and not required to equal the film.id
+ assert.equal(tamper(h=>{const p={...h.versions[0].payload,filmId:'tmdb_6950'};h.versions[0].payload=p;h.versions[0].versionId=Rec.versionIdOfPayload(p);}),'ok');
  // the dry run itself never writes: it holds no database handle
  assert.equal(Object.keys(Rec).some(name=>/write|commit|persist|save|insert/i.test(name)),false);
 }

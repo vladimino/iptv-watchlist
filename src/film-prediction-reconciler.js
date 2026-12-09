@@ -12,6 +12,9 @@
 //    1 integrity, 2 compatible over stale, 3 comparability classes, 4 verified-structure quality vector recomputed with the injected assessor (a stored confidenceAssessment is never input),
 //    5 declared-evidence tie-break only among verified-equal candidates of one class, 6 maxima of the strict partial order, outcome-equivalence by the lowest canonical hash, otherwise C3a.
 //    No timestamp, no raw text length, no predictedRating and no self-reported confidence ever decides a candidate.
+//  * Proof boundary (9 step 1): the reconciler DERIVES integrity itself from the stored facts it is given (`bindingProblem`): the body hash, the payload's fingerprint identity and schema against the
+//    bound generation occurrence, the stored fingerprint body against that occurrence, the outcome against the payload, and the declared class against the generation. The quality evidence is the
+//    bound generation's own stored body, never a fingerprint supplied next to the version. A caller-asserted `integrity: 'ok'` is not accepted. An absent legacy fact is never inferred.
 //  * reconcileHolders (9, attribution first): every holder key is resolved to exactly one proven film.id (redirect-aware) or FENCED with a typed reason; a fenced holder is never reconciled, adopted or
 //    regenerated. Every historical prediction version and every fingerprint generation occurrence receives exactly one record (version-and-generation parity, never by holder or content hash alone).
 //    The pointer names the chosen version with the generation it was ORIGINALLY bound to.
@@ -55,12 +58,22 @@ export function declaredEvidenceOf(assessment){
 // The canonical identity of a prediction body: the same formula as `versionIdOf` of the repository (asserted equal by the test).
 export const versionIdOfPayload=payload=>sha256Hex(canonicalJson(payload));
 
-// Integrity and attribution of one stored version (step 1): the body hash verifies, the body belongs to the proven Film, the bound generation exists. Returns 'ok' or the failing reason.
-export function integrityOf({filmId,versionId,payload,generation}){
- if(!payload||typeof payload!=='object')return 'payload_missing';
- if(versionIdOfPayload(payload)!==versionId)return 'hash_mismatch';
- if(payload.filmId!==undefined&&payload.filmId!==filmId)return 'foreign_film';
- if(!generation)return 'missing_generation';
+// Integrity and provenance binding of one stored version (step 1), derived from the stored facts. Returns 'ok' or the first failing reason:
+//  version: {versionId, payload?, proof?:{fingerprintHash, fingerprintSchemaVersion}, outcome}; generation: {eventId, contentHash, schema, body?}.
+// The binding facts come from the stored payload; a loader that cannot hand the payload hands a `proof` it read from it. Both present must agree. An absent fact is never inferred.
+export function bindingProblem({film,version,generation}){
+ const payload=plain(version?.payload)?version.payload:null,proof=plain(version?.proof)?version.proof:null;
+ if(!payload&&!proof)return 'binding_unverified';
+ if(payload&&versionIdOfPayload(payload)!==version.versionId)return 'hash_mismatch';
+ if(payload&&typeof payload.filmId==='string'&&payload.filmId.startsWith('film:')&&film&&payload.filmId!==film)return 'foreign_film';
+ const hash=payload?.fingerprintHash??proof?.fingerprintHash,schema=payload?.fingerprintSchemaVersion??proof?.fingerprintSchemaVersion;
+ if(payload&&proof&&((proof.fingerprintHash!==undefined&&proof.fingerprintHash!==payload.fingerprintHash)||(proof.fingerprintSchemaVersion!==undefined&&proof.fingerprintSchemaVersion!==payload.fingerprintSchemaVersion)))return 'proof_contradiction';
+ if(typeof hash!=='string'||!hash||!posInt(schema))return 'binding_unverified';
+ if(!plain(generation))return 'missing_generation';
+ if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
+ if(plain(generation.body)&&(generation.body.fingerprintHash!==generation.contentHash||(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)))return 'fingerprint_mismatch';
+ if(!validOutcome(version.outcome))return 'invalid_outcome';
+ if(payload&&(payload.predictedRating!==version.outcome.predictedRating||payload.probability4Plus!==version.outcome.probability4Plus||payload.confidence!==version.outcome.confidence))return 'outcome_mismatch';
  return INTEGRITY_OK;
 }
 
@@ -103,9 +116,13 @@ function dominance(a,b,va,vb){
  return parts.every(part=>part>=0)&&parts.some(part=>part>0)?'verified':null;
 }
 
+const posInt=value=>Number.isInteger(value)&&value>=1;
+const finite=value=>typeof value==='number'&&Number.isFinite(value);
+export const validOutcome=o=>plain(o)&&finite(o.predictedRating)&&o.predictedRating>=0.5&&o.predictedRating<=5&&finite(o.probability4Plus)&&o.probability4Plus>=0&&o.probability4Plus<=1&&Object.hasOwn(LEVEL,o.confidence);
+export const validClass=k=>plain(k)&&posInt(k.fingerprintSchemaVersion)&&posInt(k.fingerprintPromptVersion)&&posInt(k.predictionPromptVersion)&&typeof k.tasteProfileHash==='string'&&k.tasteProfileHash.length>0;
 function validCandidate(c){
  return plain(c)&&typeof c.id==='string'&&c.id&&typeof c.holderKey==='string'&&typeof c.versionId==='string'&&c.versionId&&typeof c.generationId==='string'&&c.generationId
-  &&plain(c.outcome)&&plain(c.klass)&&typeof c.compatible==='boolean'&&plain(c.declared);
+  &&validOutcome(c.outcome)&&validClass(c.klass)&&typeof c.compatible==='boolean'&&plain(c.declared);
 }
 
 // compareCandidates(candidates, {assess}) -> {comparatorVersion, outcome: chosen|unresolvable|unproven, chosen, pointerState: present|conflict|unproven, pointer, tieRule, refresh, maxima, records}
@@ -177,64 +194,107 @@ function resolution(resolve,key){
  if(typeof r.filmId!=='string'||!r.filmId)return {filmId:null,fence:'identity_unproven'};
  return {filmId:r.filmId,fence:null,via:r.via??null};
 }
-const MISSING_FACT='missing_compatibility_verdict';
 
-// reconcileHolders({film, holders}, {resolve, assess}) -> {result, records, accounting, adopted, generated}
-// holders: [{key, versions:[{versionId, outcome, text?, boundGeneration, fingerprint, compatible, integrity, declared?, klass?, predictionPromptVersion?, tasteProfileHash?}], generations:[{eventId, contentHash, schema, prompt, produced, basis, generatedAt, invalidatedAt}]}]
-// A candidate needs the compatibility verdict (ADR 0035, active profile and contract) and its comparability class from the caller: a missing fact makes the Film `unavailable` (typed, nothing chosen), never a guess.
+// ---- inventory (independent of normalization) -----------------------------------------------------------------------------------------------------------------------------------------------
+// The raw counts and identities of what was handed in, taken BEFORE any collapsing, with every duplicate or conflicting source entry named. Never throws on a malformed item.
+export function inventoryOf(item){
+ const inv={holders:0,predictionVersions:0,generations:0,issues:[]};
+ const holders=Array.isArray(item?.holders)?item.holders:null;
+ if(!holders){inv.issues.push('holders_unreadable');return inv;}
+ const keys=new Set(),issue=name=>{if(!inv.issues.includes(name))inv.issues.push(name);};
+ for(const h of holders){
+  inv.holders++;
+  if(!plain(h)||typeof h.key!=='string'){issue('holder_unreadable');continue;}
+  if(keys.has(h.key))issue('duplicate_holder_key');keys.add(h.key);
+  const versions=Array.isArray(h.versions)?h.versions:(issue('versions_unreadable'),[]),gens=Array.isArray(h.generations)?h.generations:(h.generations==null?[]:(issue('generations_unreadable'),[]));
+  inv.predictionVersions+=versions.length;inv.generations+=gens.length;
+  const seenV=new Map(),seenG=new Map();
+  for(const v of versions){const sig=safeJson(v);if(seenV.has(v?.versionId)){issue(seenV.get(v?.versionId)===sig?'duplicate_version':'conflicting_version');}else seenV.set(v?.versionId,sig);}
+  for(const g of gens){const sig=safeJson(g);if(seenG.has(g?.eventId)){issue(seenG.get(g?.eventId)===sig?'duplicate_generation':'conflicting_generation');}else seenG.set(g?.eventId,sig);}
+ }
+ return inv;
+}
+function safeJson(value){try{return canonicalJson(value);}catch{return 'unserializable';}}
+const MISSING='missing_fact';
+
+// reconcileHolders({film, holders}, {resolve, assess}) -> {result, records, accounting, inventory, adopted, generated}
+// holders: [{key, versions:[{versionId, outcome:{predictedRating,probability4Plus,confidence}, payload?|proof?, boundGeneration, compatible, predictionPromptVersion, tasteProfileHash, klass?, declared?, source?:{objectKey,contentHash}}],
+//            generations:[{eventId, contentHash, schema, prompt, produced, basis, generatedAt, invalidatedAt, body?}]}]
+// `body` is the bound generation's stored fingerprint (features plus evidence map) the assessor reads. A missing compatibility verdict, prediction prompt version or taste profile makes the Film
+// `unavailable` (typed, nothing chosen); a contradicting or invalid fact makes that version `unproven`; an inconsistent inventory (duplicate or conflicting source entries) makes the Film `unavailable`.
 export function reconcileHolders({film=null,holders},{resolve,assess}){
  if(!Array.isArray(holders))throw new ReconcilerError('invalid_input','holders');
- const live=[],generationsByHolder=new Map(),records=[],contentHashes=new Set();
- let predictionVersions=0,fingerprintGenerations=0,missing=null;
+ const inventory=inventoryOf({holders});
+ const live=[],info=new Map(),contentHashes=new Set();
+ let missing=null;
  for(const h of holders){
   const r=resolution(resolve,h.key);
   const fence=r.fence?r.fence:(film&&r.filmId===film?null:'other_film');
-  const gens=new Map((h.generations||[]).map(g=>[g.eventId,g]));
-  generationsByHolder.set(h.key,{fence,gens,via:r.via});
-  predictionVersions+=h.versions.length;fingerprintGenerations+=gens.size;
-  for(const g of gens.values())contentHashes.add(g.contentHash);
+  const gens=new Map();for(const g of h.generations||[])if(!gens.has(g.eventId))gens.set(g.eventId,g);
+  info.set(h.key,{fence,gens});
+  for(const g of h.generations||[])contentHashes.add(g.contentHash);
   if(fence)continue;
   h.versions.forEach((v,at)=>{
    const g=gens.get(v.boundGeneration)??null;
-   const klass=v.klass??(g&&v.predictionPromptVersion!==undefined&&v.tasteProfileHash!==undefined?{fingerprintSchemaVersion:g.schema,fingerprintPromptVersion:g.prompt,predictionPromptVersion:v.predictionPromptVersion,tasteProfileHash:v.tasteProfileHash}:null);
-   if(typeof v.compatible!=='boolean'||(!klass&&g))missing=MISSING_FACT;
-   const integrity=v.integrity===INTEGRITY_OK&&g?INTEGRITY_OK:(v.integrity&&v.integrity!==INTEGRITY_OK?v.integrity:(g?'integrity_unverified':'missing_generation'));
-   live.push({id:h.key+'#'+at,holderKey:h.key,versionId:v.versionId,generationId:v.boundGeneration??'none',outcome:v.outcome,klass:klass??{fingerprintSchemaVersion:null,fingerprintPromptVersion:null,predictionPromptVersion:null,tasteProfileHash:null},compatible:v.compatible===true,integrity,fingerprint:v.fingerprint??null,declared:v.declared??{bestAccess:'none',distinctSources:0,assessment:'missing'}});
+   if(typeof v.compatible!=='boolean'||!posInt(v.predictionPromptVersion)||typeof v.tasteProfileHash!=='string'||!v.tasteProfileHash)missing='missing_comparability_fact';
+   const derived={fingerprintSchemaVersion:g?.schema,fingerprintPromptVersion:g?.prompt,predictionPromptVersion:v.predictionPromptVersion,tasteProfileHash:v.tasteProfileHash};
+   let integrity=bindingProblem({film,version:v,generation:g});
+   // a declared class must equal the one the stored facts give; contradiction is unproven, never "same class"
+   if(integrity===INTEGRITY_OK&&v.klass!==undefined&&(!plain(v.klass)||Object.keys(derived).some(key=>v.klass[key]!==derived[key])))integrity='class_mismatch';
+   if(integrity===INTEGRITY_OK&&!validClass(derived))missing='missing_comparability_fact';
+   live.push({id:h.key+'#'+at,holderKey:h.key,versionId:v.versionId,generationId:v.boundGeneration,outcome:v.outcome,klass:derived,compatible:v.compatible===true,integrity,
+    fingerprint:plain(g?.body)?g.body:null,declared:v.declared??{bestAccess:'none',distinctSources:0,assessment:'missing'}});
   });
  }
+ const unavailable=inventory.issues.length?'inconsistent_inventory:'+inventory.issues.join(','):missing;
  let result;
- if(missing){
-  result={comparatorVersion:COMPARATOR_VERSION,outcome:'unavailable',reason:missing,chosen:null,pointerState:'unknown',pointer:null,tieRule:null,refresh:false,maxima:[],records:live.map(c=>({id:c.id,reason:'unavailable',explanation:{step:0,reason:missing}}))};
- }else result=compareCandidates(live,{assess});
- const byId=new Map(result.records.map(r=>[r.id,r]));
+ if(unavailable){
+  result={comparatorVersion:COMPARATOR_VERSION,outcome:'unavailable',reason:unavailable,chosen:null,pointerState:'unknown',pointer:null,tieRule:null,refresh:false,maxima:[],records:live.map(c=>({id:c.id,reason:'unavailable',explanation:{step:0,reason:unavailable}}))};
+ }else{
+  // an unproven candidate keeps its evidence but a malformed fact must not reach the strict comparator input check
+  const comparable=live.map(c=>c.integrity===INTEGRITY_OK?c:{...c,outcome:validOutcome(c.outcome)?c.outcome:{predictedRating:0.5,probability4Plus:0,confidence:'low'},klass:validClass(c.klass)?c.klass:{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,tasteProfileHash:'unproven'}});
+  result=compareCandidates(comparable,{assess});
+ }
+ const byId=new Map(result.records.map(r=>[r.id,r])),records=[];
  for(const h of holders){
-  const info=generationsByHolder.get(h.key);
+  const f=info.get(h.key);
   h.versions.forEach((v,at)=>{
-   const rec=byId.get(h.key+'#'+at);
-   records.push({kind:'prediction',holder:h.key,ref:v.versionId,classification:info.fence?'fenced:'+info.fence:rec.reason,explanation:info.fence?{step:0,fence:info.fence}:rec.explanation});
+   const rec=byId.get(h.key+'#'+at),cand=live.find(c=>c.id===h.key+'#'+at);
+   records.push({kind:'prediction',holder:h.key,ref:v.versionId,classification:f.fence?'fenced:'+f.fence:rec.reason,explanation:f.fence?{step:0,fence:f.fence}:rec.explanation,
+    boundGeneration:v.boundGeneration??null,klass:cand?.klass??null,integrity:cand?.integrity??null,outcome:v.outcome??null,source:v.source??null});
   });
-  for(const g of info.gens.values()){
+  for(const g of h.generations||[]){
    records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,schema:g.schema,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,invalidatedAt:g.invalidatedAt,
-    classification:info.fence?'fenced:'+info.fence:(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
+    classification:f.fence?'fenced:'+f.fence:result.outcome==='unavailable'?'unavailable':(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
   }
  }
- return {result:{...result,pointer:result.pointer?{...result.pointer,filmId:film}:null},records,accounting:{predictionVersions,fingerprintGenerations,contentRows:contentHashes.size},adopted:result.chosen?1:0,generated:0};
+ return {result:{...result,pointer:result.pointer?{...result.pointer,filmId:film}:null},records,inventory,accounting:{predictionVersions:inventory.predictionVersions,fingerprintGenerations:inventory.generations,contentRows:contentHashes.size},adopted:result.chosen?1:0,generated:0};
 }
 
-// The rows a later writer (P8, L3 owner-gated) would hand to `recordReconciliation` of the repository for one Film. Fenced holders have no proven Film and no row (they are reported, not stored).
-// A generation row is `chosen_current` when the pointer binds it. Nothing here is written.
-export function reconciliationRowsOf(out,{sourceKeyOf=()=>null}={}){
- const rows=[];
+// The rows a later writer (P8, L3 owner-gated) would hand to `recordReconciliation`. Nothing is written and no relational owner is fabricated:
+//  * `targetOf(record)` returns the PROVEN relational reference {versionId} or {generationEventId} of a record whose row already exists in the relational store, or null. The default is null for all.
+//  * the source identity stays separate: versionRef/historicalKey are the historical reference, `sourceObjectKey` and `contentHash` are what the loader OBSERVED (record.source), never inferred from the reference.
+//  * a record without a target can be stored as `lineage` or `unproven` evidence (the FK columns are nullable for exactly that); a `chosen_current`/`bound` record needs a target (schema CHECK), so
+//    without one it is returned in `pending` (reason `target_not_imported`), never stored with an invented owner.
+//  * fenced and unavailable records have no proven Film attribution: they are reported, not stored.
+export function reconciliationRowsOf(out,{targetOf=()=>null}={}){
+ const rows=[],pending=[];
  for(const r of out.records){
   if(r.classification.startsWith('fenced:')||r.classification==='unavailable')continue;
-  const classification=r.classification==='chosen'||r.classification==='bound'?'chosen_current':r.classification==='unproven'?'unproven':'lineage';
+  const chosen=r.classification==='chosen'||r.classification==='bound';
+  const target=targetOf(r)||null;
+  const classification=chosen?'chosen_current':r.classification==='unproven'?'unproven':'lineage';
+  const validTarget=target&&(r.kind==='prediction'?typeof target.versionId==='string'&&target.versionId:typeof target.generationEventId==='string'&&target.generationEventId);
+  if(chosen&&!validTarget){pending.push({kind:r.kind,holder:r.holder,ref:r.ref,reason:'target_not_imported'});continue;}
+  const source=plain(r.source)?r.source:{};
+  const hash=r.kind==='prediction'?(source.contentHash??null):(/^[0-9a-f]{64}$/.test(r.contentHash||'')?r.contentHash:null);
+  const base={historicalKey:r.holder,versionRef:r.ref,kind:r.kind==='prediction'?'prediction':'fingerprint',contentHash:/^[0-9a-f]{64}$/.test(hash||'')?hash:null,sourceObjectKey:typeof source.objectKey==='string'&&source.objectKey?source.objectKey:null,classification,reason:r.classification,comparatorVersion:COMPARATOR_VERSION};
   rows.push(r.kind==='prediction'
-   ?{historicalKey:r.holder,versionRef:r.ref,kind:'prediction',contentHash:/^[0-9a-f]{64}$/.test(r.ref)?r.ref:null,sourceObjectKey:sourceKeyOf(r),classification,reason:r.classification,versionId:r.ref,comparatorVersion:COMPARATOR_VERSION,explanation:r.explanation??{step:0}}
-   :{historicalKey:r.holder,versionRef:r.ref,kind:'fingerprint',contentHash:/^[0-9a-f]{64}$/.test(r.contentHash||'')?r.contentHash:null,sourceObjectKey:sourceKeyOf(r),classification,reason:r.classification,generationEventId:r.ref,comparatorVersion:COMPARATOR_VERSION,explanation:{generation:true,schema:r.schema??null,prompt:r.prompt??null,produced:r.produced??null,invalidated:r.invalidatedAt!=null}});
+   ?{...base,versionId:validTarget?target.versionId:null,explanation:{...(r.explanation??{step:0}),integrity:r.integrity??null,boundGeneration:r.boundGeneration??null}}
+   :{...base,generationEventId:validTarget?target.generationEventId:null,explanation:{generation:true,schema:r.schema??null,prompt:r.prompt??null,produced:r.produced??null,invalidated:r.invalidatedAt!=null}});
  }
- return rows;
+ return {rows,pending};
 }
-
 // ---- retry or hold, recovery intents and revision entries keyed by a historical key (8) ------------------------------------------------------------------------------------------------
 // -> {mapped:[{filmId,sourceKeys,record}], ambiguous:[{filmId,sources:[{key,record}]}], fenced:[{key,fence}]}. Equal records of several spellings collapse into one with every source key kept;
 // differing records are reported with every source and mapped to nothing (the retry, backoff and fence rules of the writer decide later; no timestamp-only winner).
@@ -258,37 +318,46 @@ export function mapControlRecords(entries,{resolve}){
 }
 
 // ---- the corpus dry run: isolation, bounded memory, reproducible manifest ---------------------------------------------------------------------------------------------------------------
-// films: an iterable or async iterable of {film, holders}. Per Film failures are isolated. The report holds counters and digests only; `onFilm` (optional) receives each Film outcome so a caller can
-// stream it elsewhere. The manifest digest chains the per-Film digests in input order, so the same inputs give the same digest and a different input changes it.
+// films: an iterable or async iterable of {film, holders}. Per Film failures are isolated. The report holds counters and digests only (never a corpus-wide map); `onFilm` (optional) receives each Film
+// outcome so a caller can stream it elsewhere. Parity is checked against an INDEPENDENT inventory taken from the raw input before any normalization: `inventoried` is what was handed in,
+// `recorded` what received a record, and `unaccounted` their difference plus every key recorded more than once, so a collapsed duplicate, a conflicting entry or a Film that failed with known rows can
+// not read as zero. A Film whose inventory cannot even be read is counted in `unknownCompleteness`. The manifest digest chains per-Film digests in input order; each binds the canonical evidence of every
+// version and generation (hash, schema, prompt, binding, class, integrity, source identity, disposition), sorted within the Film.
 export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
- const report={comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},unaccounted:0,adopted:0,generated:0,
+ const report={comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
   predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null};
- let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION);
+ let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':2');
  const inc=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
  for await(const item of films){
   report.films++;
+  const inv=inventoryOf(item);
+  for(const name of inv.issues)inc(report.inventoryIssues,name);
+  if(inv.issues.includes('holders_unreadable')||inv.issues.includes('holder_unreadable')||inv.issues.includes('versions_unreadable')||inv.issues.includes('generations_unreadable'))report.unknownCompleteness++;
+  report.inventoried+=inv.predictionVersions+inv.generations;
+  report.predictionVersions+=inv.predictionVersions;report.fingerprintGenerations+=inv.generations;
   let out=null;
   try{out=reconcileHolders(item,{resolve,assess});}catch(error){
    const code=error instanceof ReconcilerError?error.code:'unexpected_error';
    inc(report.errors,code);inc(report.outcomes,'unavailable');
-   chain=sha256Hex(chain+'|'+canonicalJson({film:item?.film??null,error:code}));
-   if(onFilm)await onFilm({film:item?.film??null,error:code});
+   report.unaccounted+=inv.predictionVersions+inv.generations; // known rows without a record
+   chain=sha256Hex(chain+'|'+canonicalJson({film:item?.film??null,error:code,inventory:inv}));
+   if(onFilm)await onFilm({film:item?.film??null,error:code,inventory:inv});
    continue;
   }
   inc(report.outcomes,out.result.outcome);
   report.adopted+=out.adopted;report.generated+=out.generated;
-  report.predictionVersions+=out.accounting.predictionVersions;report.fingerprintGenerations+=out.accounting.fingerprintGenerations;
+  report.recorded+=out.records.length;
   const seen=new Map();
   for(const r of out.records){
    inc(report.classifications,r.kind+':'+r.classification);
    if(r.classification.startsWith('fenced:'))inc(report.fenced,r.classification.slice(7));
    const key=r.kind+'|'+r.holder+'|'+r.ref;seen.set(key,(seen.get(key)||0)+1);
    if(r.kind==='generation')inc(report.byGeneration,'schema'+r.schema+'|prompt'+r.prompt+'|'+r.classification);
+   else inc(report.byVersion,r.classification.startsWith('fenced:')?'fenced':r.classification);
   }
-  for(const r of out.records)if(r.kind==='prediction')inc(report.byVersion,(r.classification.startsWith('fenced:')?'fenced':r.classification));
-  const expected=out.accounting.predictionVersions+out.accounting.fingerprintGenerations;
-  report.unaccounted+=Math.abs(expected-out.records.length)+[...seen.values()].filter(n=>n!==1).length;
-  chain=sha256Hex(chain+'|'+canonicalJson({film:item.film??null,outcome:out.result.outcome,chosen:out.result.pointer,records:out.records.map(r=>[r.kind,r.holder,r.ref,r.classification])}));
+  report.unaccounted+=Math.abs(inv.predictionVersions+inv.generations-out.records.length)+[...seen.values()].filter(n=>n!==1).length;
+  const evidence=out.records.map(r=>canonicalJson(r)).sort();
+  chain=sha256Hex(chain+'|'+canonicalJson({film:item.film??null,outcome:out.result.outcome,reason:out.result.reason??null,pointer:out.result.pointer,inventory:inv,evidence:sha256Hex(evidence.join('\n'))}));
   if(onFilm)await onFilm({film:item.film??null,out});
  }
  report.manifestDigest=chain;
