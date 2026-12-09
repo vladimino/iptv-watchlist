@@ -980,7 +980,7 @@ async function saveWatchlistRoot(env,value){
 }
 const saveJSON=async(env,key,value,context=undefined)=>{
  await epgStepGuard(env);
- if(LEGACY_JOURNAL_KEY.test(String(key)))await guardLegacyJournalWrite(env);
+ if(/^events\/(items|pub)\//.test(String(key)))await guardLegacyJournalWrite(env);
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
   if(gate.state==='closed')throw checkpointError('unavailable');
@@ -1153,7 +1153,6 @@ async function guardLegacyJournalWrite(env){
  if(typeof EventAuthority==='undefined'||typeof EventAuthority.guardLegacyEventWrite!=='function')return;
  await EventAuthority.guardLegacyEventWrite(env);
 }
-const LEGACY_JOURNAL_KEY=/^events\/(items|pub)\//;
 async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  await guardLegacyJournalWrite(env);
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
