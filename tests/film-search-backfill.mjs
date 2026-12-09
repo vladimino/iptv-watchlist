@@ -1,10 +1,9 @@
 // AIR-877 / ADR 0243 decision 3 (slice S4 preparation): the minimal backfill operator package
 // (`src/film-search-backfill.js`, MCP `film_search_backfill`) over the reconciler of AIR-663/AIR-876, on real SQLite
 // (the sqlite3-CLI D1 stand-in) over the real migration chain. The maintenance gate is opened ONLY through the
-// offline test slot (imported first); the shipped static gate stays closed. No Worker, production R2 or production
+// real migrations (the AIR-877 stage 1 maintenance is unconditional). No Worker, production R2 or production
 // D1 access: the in-memory bucket below stands in for the private R2 bucket the checkpoint port uses in production,
 // and every page is one handler invocation exactly as an MCP call would be.
-import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,10 +15,15 @@ import {MemoryBucket} from './memory-bucket.mjs';
 
 const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const B=await load('film-search-backfill.js');
-const {FILM_SEARCH_INDEX_MAINTENANCE}=await load('film-search-index-writer.js');
 const {buildFilmSearchRows,planFilmSearchReplace}=await load('domain/film-search-index.js');
 
-assert.equal(FILM_SEARCH_INDEX_MAINTENANCE,false,'the shipped maintenance gate stays closed; this file opens only the offline test slot');
+
+// AIR-877 stage 1: the static dark gate is retired, so the only 'index not maintainable' state left is a genuinely absent 0060 schema. The tests make it by renaming both
+// tables away (and back), which the schema probe (pragma_table_info) sees exactly as a pre-0060 database.
+const hideIndex=file=>exec(file,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
+const hideSort=file=>exec(file,'ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
+const showSort=file=>exec(file,'ALTER TABLE hidden_film_search_sort RENAME TO film_search_sort');
+const showIndex=file=>exec(file,'ALTER TABLE hidden_film_search_term RENAME TO film_search_term;ALTER TABLE hidden_film_search_sort RENAME TO film_search_sort');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-search-backfill-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -258,23 +262,23 @@ const RUN='air877-s4-1';
  assert.equal((await parityOf(env)).zeroDifferences,true);
 }
 
-// ---- 5. Dark gate: with maintenance closed the operator can write nothing (version 1 is refused at the checkpoint) ----
+// ---- 5. Schema absent (pre-0060): the operator can write nothing, whatever the page would classify ----
 {
  const file=database();
  const id='film:tmdb:31';seedFilm(file,id);sourceRow(file,id,'Тридцать один');
  const bucket=new MemoryBucket();
  const env={DB:d1Standin(file),BUCKET:bucket};
- const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
- try{
-  globalThis[slot]=false;
+ {
+  hideIndex(file);
   const dark=await call(env,{mode:'parity'});
-  assert.deepEqual([dark.body.schemaState,dark.body.zeroDifferences,dark.body.examined],[ 'dark',false,0]);
+  assert.deepEqual([dark.body.schemaState,dark.body.zeroDifferences,dark.body.examined],[ 'absent',false,0]);
   const par=dark.body;
   const pins={expectedFilmPersonGeneration:par.pins.start.filmPerson.generation,expectedSchemaVersion:par.pins.start.filmPerson.version,expectedOwnerReviewGeneration:par.pins.start.ownerReview.generation,expectedOwnerReviewWrites:par.pins.start.ownerReview.writes};
   const page=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dark-1',...pins,limit:10,writeCap:10});
-  assert.deepEqual([page.status,page.body.reason,page.body.writes],[409,'film_search_backfill_maintenance_dark',0],'the dark gate refuses before any pass, whatever the page would classify');
-  assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length,storedTerms(file,id).length,dimRow(file,id)],[0,0,0,null],'dark means exactly nothing written');
- }finally{globalThis[slot]=true;}
+  assert.deepEqual([page.status,page.body.reason,page.body.writes],[409,B.BACKFILL_INDEX_SCHEMA_ABSENT,0],'the absent schema refuses before any pass, whatever the page would classify');
+  showIndex(file);
+  assert.deepEqual([bucket.objects.size,receiptsOf(file,id).length,storedTerms(file,id).length,dimRow(file,id)],[0,0,0,null],'an absent schema means exactly nothing written');
+ }
 }
 
 // ---- 6. Partial schema: fail closed in parity and in the apply page, nothing recorded ----
@@ -492,7 +496,7 @@ const RUN='air877-s4-1';
  assert.equal((await parityOf(env)).zeroDifferences,true);
 }
 
-// ---- 12. HOLD P1.3: dark gate — stored v2 restore/resume effects refuse while dark, read-only recovery remains ----
+// ---- 12. HOLD P1.3: schema contract — a stored v2 restore/page refuses while the schema is partial (no maintenance state is left to roll back), read-only recovery remains ----
 {
  const file=database();
  const E='film:tmdb:99';
@@ -504,28 +508,36 @@ const RUN='air877-s4-1';
  assert.equal(applied.body.written.length,1);
  const reqId=applied.body.written[0].requestId;
  const revBefore=revision(file,E),termsBefore=storedTerms(file,E).length,receiptsBefore=receiptsOf(file,E).length;
- const slot=Symbol.for('iptv.film-search-index.offline-test-mode');
- try{
-  globalThis[slot]=false;
+ {
+  hideSort(file);
   const pinsNow=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
   const darkRestore=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsNow});
-  assert.deepEqual([darkRestore.status,darkRestore.body.reason,darkRestore.body.writes],[409,'film_search_backfill_maintenance_dark',0],'a stored v2 restore writes nothing while dark');
-  assert.deepEqual([revision(file,E),storedTerms(file,E).length,receiptsOf(file,E).length],[revBefore,termsBefore,receiptsBefore],'no new receipt, revision or index effect while dark');
+  assert.ok(darkRestore.status>=400&&darkRestore.body.ok===false,'a stored v2 restore is refused while the schema is partial (the index image it would restore cannot be read or proven)');
+  showSort(file);
+  assert.deepEqual([revision(file,E),storedTerms(file,E).length,receiptsOf(file,E).length],[revBefore,termsBefore,receiptsBefore],'no new receipt, revision or index effect while the schema is partial');
+  hideSort(file);
   const darkPage=await call(env,{mode:'apply_page',confirmGo:true,runId:'air877-dark-restore-1',...pinsNow,limit:10,writeCap:10});
-  assert.deepEqual([darkPage.status,darkPage.body.reason,darkPage.body.writes],[409,'film_search_backfill_maintenance_dark',0],'a dark noop page cannot claim it processed a backfill');
+  assert.deepEqual([darkPage.status,darkPage.body.reason,darkPage.body.writes],[503,'film_search_index_schema_inconsistent',0],'a noop page with a partial schema cannot claim it processed a backfill');
   const darkResume=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsNow});
-  assert.deepEqual([darkResume.status,darkResume.body.state,darkResume.body.alreadyApplied,darkResume.body.writes],[200,'applied',true,0],'read-only recovery of the historical applied receipt stays available while dark');
- }finally{globalThis[slot]=true;}
+  assert.ok(darkResume.status===503&&darkResume.body.writes!==1,'resume of an applied receipt is refused (fail closed, no write) while the schema is partial: the index image cannot be proven');
+  showSort(file);
+  const okResume=await call(env,{mode:'resume_intent',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins)});
+  assert.deepEqual([okResume.status,okResume.body.state,okResume.body.alreadyApplied,okResume.body.writes],[200,'applied',true,0],'read-only recovery of the historical applied receipt is idempotent once the schema is whole');
+ }
  const pinsLive=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
  const restored=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsLive});
  assert.deepEqual([restored.status,restored.body.state,restored.body.writes],[200,'restored',1]);
  assert.equal(storedTerms(file,E).length,0);
- try{
-  globalThis[slot]=false;
+ {
+  hideSort(file);
   const pinsDark=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
-  const replay=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsDark});
-  assert.deepEqual([replay.status,replay.body.alreadyApplied,replay.body.writes],[200,true,0],'the already-restored replay is idempotent and read-only while dark');
- }finally{globalThis[slot]=true;}
+  const refused=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsDark});
+  assert.ok(refused.status>=400&&refused.body.writes!==1,'a replay of the restore is refused (fail closed, no write) while the schema is partial');
+  showSort(file);
+  const pinsWhole=pinsFlat((await call(env,{mode:'status',runId:'air877-dark-restore-1'})).body.pins);
+  const replay=await call(env,{mode:'restore',confirmGo:true,runId:'air877-dark-restore-1',requestId:reqId,...pinsWhole});
+  assert.deepEqual([replay.status,replay.body.alreadyApplied,replay.body.writes],[200,true,0],'the already-restored replay is idempotent and read-only once the schema is whole');
+ }
 }
 // ---- 13. Residual P1.1: due abandonment behind a moved image is terminal, exposed and settled — never in_flight ----
 {
