@@ -11,9 +11,10 @@
 // `{phase:'phase1', ids:[...exactly REVERSE_PHASE1_IDS], pinDigest, expiresAt}` for the then-live Phase 0 pins. The serving head SHA is recorded by the operator out of band (it cannot be inside the digest of the code that
 // carries it). A request must name the same phase, the same three ids and the same `pinDigest`, and the digest of the pins read NOW must still equal it; anything else refuses without a request.
 //
-// ONE-SHOT PERMISSION IS NOT THIS CONSTANT. Filling the constant is NOT sufficient to execute: the route (src/admin/letterboxd-reverse-verification.js) additionally requires a durable confirmation/intent/receipt claimed BEFORE the first
-// effect (the existing AdminActions pattern, runbook item 6), which is deliberately NOT delivered here: the Worker supplies no intent mechanism, so a `run` is structurally refused even with a grant. A future, separately
-// reviewed execution delivery must add that durable claim (pre-send, compare-and-swap, never released) and its receipt before any run can happen.
+// NO DURABLE INTENT FOR PHASE 1 (owner decision 2026-12-09, variant A, https://trello.com/c/K4S88IeS#comment-6b19835e52673ca60847f394). Phase 1 is an operator-authorized bounded read/classify verification WITHOUT a new
+// persistent intent/receipt store, migration or R2 operational authority. It therefore does NOT promise crash-safe exactly-once across repeated submissions and makes no durable one-shot or global budget claim: the bound is
+// per invocation (the grant's exact scope and expiry, fresh strict pins, the shared cooldown, Watchlist priority, the physical send boundary and deadline, honest per-invocation accounting). It structurally cannot import
+// (`allowImport:false`, no recognizer), so a repeated or lost-response submission can only read again. Phase 2 (an import) remains forbidden and requires a durable pre-send claim, read-first lost-reply reconciliation and a separate GO.
 //
 // WHAT IS COMPOSED PER ID (sequential, at least REVERSE_SPACING_MS between ids, composition-enforced; neither the adapter nor the transport sleeps): the injected `preflight` (TMDB movie-detail check and the indexed settled-pair read,
 // for the two positive ids), then `transport.readState` and the adapter's `classifyReverseAnswer`. A stop (challenge, 403, 429, priority, cooldown, budget, deadline) or an unverified positive halts the rest as `not_attempted`.
@@ -69,10 +70,10 @@ export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,no
  const int=value=>Number.isInteger(value);
  if(!unreadable.includes('schema_version')&&!(plain(schema)&&int(schema.version)&&schema.version>0))unreadable.push('schema_version');
  if(!unreadable.includes('upstream_mode')&&!(plain(mode)&&typeof mode.mode==='string'&&mode.mode.length>0))unreadable.push('upstream_mode');
- if(!unreadable.includes('cooldown')&&cooldown!==null&&cooldown!==undefined&&!(plain(cooldown)&&typeof cooldown.until_at==='number'&&Number.isFinite(cooldown.until_at)))unreadable.push('cooldown');
- if(!unreadable.includes('admission_marker')&&!(plain(admission)&&typeof admission.state==='string'&&int(admission.generation)))unreadable.push('admission_marker');
- if(!unreadable.includes('sync_mode')&&syncMode!==null&&syncMode!==undefined&&!(plain(syncMode)&&['external','switching','cloudflare'].includes(syncMode.mode)&&int(syncMode.epoch)&&syncMode.epoch>=0))unreadable.push('sync_mode');
- if(!unreadable.includes('watchlist_authority')&&!(plain(watchlist)&&['epg','d1'].includes(watchlist.mode)&&int(watchlist.generation)&&['open','held'].includes(watchlist.writes)))unreadable.push('watchlist_authority');
+ if(!unreadable.includes('cooldown')&&cooldown!==null&&cooldown!==undefined&&!(plain(cooldown)&&Number.isSafeInteger(cooldown.until_at)&&cooldown.until_at>=0))unreadable.push('cooldown');
+ if(!unreadable.includes('admission_marker')&&!(plain(admission)&&['r2','closed','d1'].includes(admission.state)&&int(admission.generation)&&admission.generation>=0))unreadable.push('admission_marker');
+ if(!unreadable.includes('sync_mode')&&syncMode!==null&&syncMode!==undefined&&!(plain(syncMode)&&['external','switching','cloudflare'].includes(syncMode.mode)&&int(syncMode.epoch)&&syncMode.epoch>=0&&(syncMode.quarantine_reason===null||typeof syncMode.quarantine_reason==='string'&&syncMode.quarantine_reason.length>0&&syncMode.quarantine_reason.length<=60)))unreadable.push('sync_mode');
+ if(!unreadable.includes('watchlist_authority')&&!(plain(watchlist)&&['epg','d1'].includes(watchlist.mode)&&int(watchlist.generation)&&watchlist.generation>=0&&['open','held'].includes(watchlist.writes)))unreadable.push('watchlist_authority');
  if(!unreadable.includes('ratings_pipeline')&&!(plain(ratings)&&['blocked','idle','running','isolated'].includes(ratings.pipeline)))unreadable.push('ratings_pipeline');
  if(unreadable.length)return {ok:false,unreadable,pins:null,digest:null};
  const pins={
@@ -83,7 +84,7 @@ export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,no
   syncSlotLive:!!live,
   syncMode:syncMode?syncMode.mode:'external',
   syncEpoch:syncMode?syncMode.epoch:0,
-  syncQuarantine:syncMode&&typeof syncMode.quarantine_reason==='string'&&syncMode.quarantine_reason?syncMode.quarantine_reason:null,
+  syncQuarantine:syncMode?syncMode.quarantine_reason:null,
   watchlistAuthority:{mode:watchlist.mode,generation:watchlist.generation,writes:watchlist.writes},
   ratingsPipeline:ratings.pipeline,
   admission:{state:admission.state,generation:admission.generation},
@@ -91,18 +92,24 @@ export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,no
  return {ok:true,unreadable:[],pins,digest:'P0.'+(await sha256Hex(JSON.stringify(pins))).slice(0,32)};
 }
 
-// The Ratings pipeline as a STRICT run/lease predicate over the authoritative read-only status (`LetterboxdRatings.status`). `idle` only for a supported open storage and either no run record at all or a valid TERMINAL
-// run (finished, error or unknown) with no isolation, no live lease and no stale marker. A running record or a live lease is `running`, an isolated run `isolated`, unsupported storage `blocked`; a malformed record or
-// lease THROWS (the pin read treats it as unreadable), it is never idle. Pure: the status object is the only input.
-export function strictRatingsPipeline(status){
- if(!plain(status)||!plain(status.storage)||typeof status.storage.supported!=='boolean')throw new Error('ratings status malformed');
- if(status.storage.supported!==true||status.storage.authority!=='open')return 'blocked';
- const run=status.run;
+// The Ratings pipeline as a STRICT predicate over the RAW authoritative reads of the Ratings storage port: `storage` is `LetterboxdRatings.storageState(env)` (its `supported`/`authority`) and `run` is
+// `LetterboxdRatings.readRun(env)` (the run record, `null` when ABSENT; an UNAVAILABLE read throws before this predicate and the pin read treats it as unreadable). `idle` only for a supported open storage and either
+// no run record at all or a valid TERMINAL run (finished, error or unknown) with no live lease, a null step, no stale marker; an isolation marker is `isolated`, a running record or a live lease is `running`,
+// unsupported or non-open storage is `blocked`. Anything malformed THROWS (an invalid timestamp, an unknown state or step type, a terminal record that still holds a lease): it is never idle. Pure: `now` is injected.
+const validTime=value=>typeof value==='string'&&value.length>0&&Number.isFinite(Date.parse(value));
+export function strictRatingsPipeline({storage,run}={},now=Date.now()){
+ if(!plain(storage)||typeof storage.supported!=='boolean'||typeof storage.authority!=='string')throw new Error('ratings storage malformed');
+ if(storage.supported!==true||storage.authority!=='open')return 'blocked';
  if(run===null)return 'idle';
- if(!plain(run)||!plain(run.lease)||typeof run.lease.live!=='boolean'||typeof run.state!=='string')throw new Error('ratings run malformed');
+ if(!plain(run)||typeof run.state!=='string'||!['running','finished','error','unknown'].includes(run.state)||!Number.isInteger(run.schemaVersion)||run.schemaVersion<1)throw new Error('ratings run malformed');
+ if(!validTime(run.startedAt)||run.updatedAt!==undefined&&run.updatedAt!==null&&!validTime(run.updatedAt))throw new Error('ratings run malformed');
+ const lease=run.lease;
+ if(!plain(lease)||!(lease.step===null||typeof lease.step==='string'&&lease.step.length>0)||!(lease.expiresAt===null||validTime(lease.expiresAt))||(lease.step===null)!==(lease.expiresAt===null))throw new Error('ratings run lease malformed');
+ if(run.isolation!==undefined&&run.isolation!==null&&!plain(run.isolation))throw new Error('ratings run malformed');
  if(run.isolation)return 'isolated';
- if(run.state==='running'||run.lease.live===true)return 'running';
- if(!['finished','error','unknown'].includes(run.state)||!Number.isInteger(run.schemaVersion)||run.lease.expiresAt!==null&&typeof run.lease.expiresAt!=='string'||run.stale!==null&&run.stale!==undefined)throw new Error('ratings run malformed');
+ if(run.state==='running')return 'running';
+ // a terminal record holds no lease; a leftover one (live or not) contradicts it
+ if(lease.step!==null)throw new Error('ratings terminal run holds a lease');
  return 'idle';
 }
 

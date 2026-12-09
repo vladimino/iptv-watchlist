@@ -1,7 +1,7 @@
 // AIR-825 / ADR 0241 slice S4b, INACTIVE Admin composition: the REAL composition through the ACTUAL route, on the REAL migration chain (a sqlite D1 stand-in), with only the NETWORK faked. Nothing here sends a request:
 // the fake network records every URL and answers from fixtures. Proved: the real preflight (the real identity bridge read and the real TMDB movie-detail port, under the real shared-cooldown coordinator) runs for the
 // two positive ids with split accounting on success and on a stop; a dependency that resumes AFTER the latched composition deadline cannot send (preflight gate and transport gate) and the run stops with a typed
-// stop; the initial pin read and the intent claim are bounded by the same deadline. The recognizer stays disabled and no write other than the shared cooldown row is possible.
+// stop; the initial pin read is bounded by the same deadline. The recognizer stays disabled and no write other than the shared cooldown row is possible.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -83,7 +83,6 @@ async function post(f,body,seamOver={}){
  return {status:response.status,body:await response.json()};
 }
 const run=digest=>({action:'run',phase:'phase1',ids:IDS,pinDigest:digest});
-const intentFor=()=>{const claims=new Set();return {claims,claim:async key=>{if(claims.has(key))return {claimed:false};claims.add(key);return {claimed:true};}};};
 // the digest of the live pins of this fixture, read with the REAL SELECTs through the stand-in
 async function grantFor(f){
  const read=await REVERSE.readPhase0Pins({DB:f.db},{readAdmission:ADMISSION,readRatings:RATINGS});
@@ -97,7 +96,7 @@ const cooldownRows=f=>sqliteSync(['-json','-bail',f.file],{input:'SELECT scope F
  const f=fresh();const {read,grant}=await grantFor(f);
  assert.deepEqual([read.pins.syncMode,read.pins.watchlistAuthority.mode,read.pins.watchlistAuthority.writes,read.pins.ratingsPipeline],['cloudflare','d1','open','idle'],'the real schema yields a healthy, owned, idle world');
  world.calls.length=0;world.tmdb={27205:tmdbDoc(27205),603:tmdbDoc(603)};
- const answer=await post(f,run(grant.pinDigest),{grant,intent:intentFor()});
+ const answer=await post(f,run(grant.pinDigest),{grant});
  assert.equal(answer.status,200,JSON.stringify(answer.body));
  assert.deepEqual(answer.body.outcomes.map(o=>[o.tmdb,o.outcome,o.state]),[['27205','classified','verified'],['603','classified','verified'],['128876','classified','unresolved']]);
  assert.deepEqual(answer.body.requests.preflight,{total:2},'the two positive TMDB detail reads, split from the transport');
@@ -115,7 +114,7 @@ const cooldownRows=f=>sqliteSync(['-json','-bail',f.file],{input:'SELECT scope F
 {
  const f=fresh();const {grant}=await grantFor(f);
  world.calls.length=0;world.tmdb={27205:()=>http(429,'')};
- const answer=await post(f,run(grant.pinDigest),{grant,intent:intentFor()});
+ const answer=await post(f,run(grant.pinDigest),{grant});
  assert.equal(answer.status,200,JSON.stringify(answer.body));
  assert.match(answer.body.stopped.reason,/^preflight_/);
  assert.equal(answer.body.requests.preflight.total,1,'the stopping TMDB read is counted');
@@ -137,7 +136,7 @@ const cooldownRows=f=>sqliteSync(['-json','-bail',f.file],{input:'SELECT scope F
   const f=fresh();const {grant}=await grantFor(f);
   world.calls.length=0;world.tmdb={27205:tmdbDoc(27205),603:tmdbDoc(603)};
   const env={DB:f.db};
-  const answer=await post(f,run(grant.pinDigest),{grant,intent:intentFor(),totalMs:150,coordinator:lateCoordinator(only)(env)});
+  const answer=await post(f,run(grant.pinDigest),{grant,totalMs:150,coordinator:lateCoordinator(only)(env)});
   await wait(700); // the late dependencies have resumed by now
   assert.equal(answer.status,200,name+' '+JSON.stringify(answer.body));
   assert.equal(answer.body.stopped.reason,'composition_deadline_exceeded',name);
@@ -145,16 +144,14 @@ const cooldownRows=f=>sqliteSync(['-json','-bail',f.file],{input:'SELECT scope F
  }
 }
 
-// ===== 4. the initial pin read and the intent claim are bounded by the same deadline =====
+// ===== 4. the initial pin read is bounded by the same deadline =====
 {
  const f=fresh();const {grant}=await grantFor(f);
  world.calls.length=0;
- const slowClaim=await post(f,run(grant.pinDigest),{grant,totalMs:60,intent:{claim:async()=>{await wait(300);return {claimed:true};}}});
- assert.deepEqual([slowClaim.status,slowClaim.body.reason,slowClaim.body.committed],[503,'composition_deadline_exceeded',false]);
- const slowPins=await post(f,run(grant.pinDigest),{grant,totalMs:60,intent:intentFor(),readAdmission:async()=>{await wait(300);return {state:'d1',generation:2};}});
+ const slowPins=await post(f,run(grant.pinDigest),{grant,totalMs:60,readAdmission:async()=>{await wait(300);return {state:'d1',generation:2};}});
  assert.deepEqual([slowPins.status,slowPins.body.reason,slowPins.body.committed],[503,'composition_deadline_exceeded',false]);
  await wait(500);
- assert.equal(world.calls.length,0,'no request after an expired initial read or claim');
+ assert.equal(world.calls.length,0,'no request after an expired initial read');
 }
 
 // ===== 5. the real schema refuses unowned or busy worlds before any request =====
@@ -163,7 +160,7 @@ const cooldownRows=f=>sqliteSync(['-json','-bail',f.file],{input:'SELECT scope F
   const f=fresh();const {grant}=await grantFor(f);
   sqlite(f.file,sql);
   world.calls.length=0;
-  const answer=await post(f,run(grant.pinDigest),{grant,intent:intentFor()});
+  const answer=await post(f,run(grant.pinDigest),{grant});
   assert.deepEqual([answer.body.error,answer.body.reason,answer.body.committed],['execution_not_authorized',reason,false],reason+' '+JSON.stringify(answer.body));
   assert.equal(world.calls.length,0,reason+': no request');
  };

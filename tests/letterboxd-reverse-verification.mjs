@@ -126,21 +126,40 @@ for(const pipeline of ['blocked','running','isolated']){
  assert.equal(decide({pinsRead:read}).reason,'ratings_not_idle',pipeline);
 }
 assert.equal(decide({pinsRead:await withPins({watchlist:{mode:'epg',generation:2,writes:'open'}})}).reason,'watchlist_owner_mismatch','with the Sync on cloudflare the D1 owner must hold the Watchlist marker');
-// the strict Ratings run/lease predicate over the authoritative status: unknown or malformed is never idle
+// the strict Ratings predicate over the RAW storage-port reads (storageState + readRun): absent is idle, unavailable throws upstream, unknown or malformed is never idle
 {
- const ok={storage:{supported:true,authority:'open'}};
- const term=over=>({...ok,run:{schemaVersion:1,state:'finished',lease:{live:false,expiresAt:null},stale:null,...over}});
- assert.equal(V.strictRatingsPipeline({...ok,run:null}),'idle','a valid absent run');
+ const ok={supported:true,authority:'open'};
+ const T0='2026-12-09T09:00:00.000Z';
+ const term=over=>({storage:ok,run:{schemaVersion:1,state:'finished',startedAt:T0,updatedAt:T0,lease:{step:null,expiresAt:null},...over}});
+ assert.equal(V.strictRatingsPipeline({storage:ok,run:null}),'idle','a valid absent run');
  assert.equal(V.strictRatingsPipeline(term({})),'idle');
  for(const state of ['error','unknown'])assert.equal(V.strictRatingsPipeline(term({state})),'idle',state);
  assert.equal(V.strictRatingsPipeline({storage:{supported:false,authority:'open'},run:null}),'blocked');
  assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'held'},run:null}),'blocked');
+ assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'unavailable'},run:null}),'blocked');
  assert.equal(V.strictRatingsPipeline(term({state:'running'})),'running');
- assert.equal(V.strictRatingsPipeline(term({lease:{live:true,expiresAt:'2026-12-09T10:00:00.000Z'}})),'running','a contradictory live lease on a terminal record is running, not idle');
+ assert.equal(V.strictRatingsPipeline(term({state:'running',lease:{step:'diary-1',expiresAt:'2026-12-09T10:00:00.000Z'}})),'running','a live lease');
  assert.equal(V.strictRatingsPipeline(term({isolation:{reason:'x'}})),'isolated');
- for(const [name,status] of [['no status',null],['no storage',{run:null}],['malformed storage',{storage:{supported:'yes',authority:'open'},run:null}],['undefined run',{...ok}],['run not an object',{...ok,run:'finished'}],
-  ['no lease',term({lease:undefined})],['lease live not boolean',term({lease:{live:'no',expiresAt:null}})],['unknown state',term({state:'weird'})],['no schema version',term({schemaVersion:undefined})],
-  ['stale marker',term({stale:'abandoned'})],['bad lease expiry',term({lease:{live:false,expiresAt:5}})]])assert.throws(()=>V.strictRatingsPipeline(status),name);
+ for(const [name,input] of [['no input',undefined],['no storage',{run:null}],['malformed storage',{storage:{supported:'yes',authority:'open'},run:null}],['undefined run',{storage:ok}],['run not an object',{storage:ok,run:'finished'}],
+  ['no lease',term({lease:undefined})],['lease step not a string',term({lease:{step:5,expiresAt:null}})],['empty step',term({lease:{step:'',expiresAt:null}})],['step without expiry',term({lease:{step:'a',expiresAt:null}})],['expiry without step',term({lease:{step:null,expiresAt:T0}})],
+  ['invalid lease timestamp',term({state:'running',lease:{step:'a',expiresAt:'not a time'}})],['invalid startedAt',term({startedAt:'nope'})],['missing startedAt',term({startedAt:undefined})],['invalid updatedAt',term({updatedAt:'nope'})],
+  ['unknown state',term({state:'weird'})],['no schema version',term({schemaVersion:undefined})],['schema version zero',term({schemaVersion:0})],['isolation not an object',term({isolation:'yes'})],
+  ['terminal record still holding an expired lease',term({lease:{step:'a',expiresAt:'2020-01-01T00:00:00.000Z'}})]])assert.throws(()=>V.strictRatingsPipeline(input),name);
+}
+// strict marker shapes in the pin read: out-of-range or non-canonical values are unreadable, never coerced
+{
+ const base={syncMode:CLOUD};
+ for(const [name,over,pin] of [
+  ['negative cooldown',{cooldown:{until_at:-1}},'cooldown'],['fractional cooldown',{cooldown:{until_at:1.5}},'cooldown'],['empty quarantine',{syncMode:{mode:'cloudflare',epoch:1,quarantine_reason:''}},'sync_mode'],
+  ['over-long quarantine',{syncMode:{mode:'cloudflare',epoch:1,quarantine_reason:'x'.repeat(61)}},'sync_mode'],['non-string quarantine',{syncMode:{mode:'cloudflare',epoch:1,quarantine_reason:5}},'sync_mode'],
+  ['negative watchlist generation',{watchlist:{mode:'d1',generation:-1,writes:'open'}},'watchlist_authority']]){
+  const read=await V.readPhase0Pins({DB:fakeDb({...base,...over})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:async()=>({pipeline:'idle'})});
+  assert.deepEqual([read.ok,read.unreadable],[false,[pin]],name);
+ }
+ for(const [name,admission] of [['unknown mode',{state:'weird',generation:1}],['negative generation',{state:'d1',generation:-1}],['fractional generation',{state:'d1',generation:1.5}]]){
+  const read=await V.readPhase0Pins({DB:fakeDb(base)},{now:()=>NOW,readAdmission:async()=>admission,readRatings:async()=>({pipeline:'idle'})});
+  assert.deepEqual([read.ok,read.unreadable],[false,['admission_marker']],name);
+ }
 }
 // withinDeadline: a late-resolving dependency is expired, an expired deadline never starts the work
 {
