@@ -15,7 +15,8 @@ shadow database id is not published.
   `scripts/film-search-w2-adapter.mjs`; every response carried actual numeric `rows_read`, `rows_written`
   and `duration` and `rows_written = 0`. Accumulated over the whole W2 operation including three setup
   attempts: **313,759 rows read, 489.5 ms** provider duration (caps 2,000,000 rows / 120,000 ms; the
-  largest single export read 52,076 rows). The cap check ran before every export.
+  largest single export read 52,076 rows). The cap check ran before every export. The figures are
+  **cumulative from one retained ledger**, split per attempt in [Read accounting](#read-accounting-per-attempt-and-cumulative).
 - **Execution pin.** Production `schema_contract.version` re-read = **71** (≥ 69, not above the highest
   repo migration 0071). Execution commit: main `e9857f5` at the start of the run. The shadow received the
   migration chain prefix to exactly 71, file by file, and read back 71.
@@ -38,6 +39,28 @@ shadow database id is not published.
 
 No production write, R2 write, migration, flag, maintenance enable, backfill, activation, Scheduled Task,
 lease reset or R1/R2 operation was performed.
+
+## Read accounting: per attempt and cumulative
+
+The retained ledger lists every export in order (58 in total). Exports 1–53 (selection, closure and
+authority/baseline reads) were made once, during attempt 1, and **reused** by attempts 2 and 3: each retry
+re-ran only the preflight pair (identity read and a `rows_read` probe) and did not re-export the closure.
+Attempt boundaries are inferred from the ledger order and from the totals each stop report gave on the
+card; the ledger itself carries no attempt tag.
+
+| Attempt | Exports (ledger #) | Incremental rows_read | Incremental provider ms | Cumulative rows_read | Cumulative provider ms |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 54 (#1–54) | 261,312 | ≈ 485.2 | 261,312 | ≈ 485.2 |
+| 2 | 2 (#55–56) | 26,223 | ≈ 1.1 | 287,535 | ≈ 486.3 |
+| 3 | 2 (#57–58) | 26,224 | ≈ 3.2 | 313,759 | 489.5 |
+
+The first two rows equal the totals reported on the card at each stop (they were cumulative at that
+moment); the third is the final cumulative. Nothing beyond the ledger is claimed. Cumulative rows read are
+15.7 % of the 2,000,000 cap and 0.41 % of the 120,000 ms cap, with `rows_written = 0` on every export. Each
+attempt was a separate run started after its own explicit owner decision (reported by the executor, not
+independently witnessed); the stop and cleanup reports and the owner re-authorizations are comments on
+[AIR-878](https://trello.com/c/4GJhyRxo), the shadow of each stopped attempt having been dropped and
+verified gone before the next.
 
 ## Setup attempts (stops, reported as they happened)
 
@@ -81,16 +104,46 @@ is the separate single-statement reads the writer issued around the batch.
 | O2 owner whole-set `commit`, unchanged recommit control | 5 | 22,230 | 45 | 26 | 31 | 1.548 | 136 | 31 / 4,410 |
 
 - No batch was refused or split; the heaviest real unit batch is 37 statements / 25.5 KB, in line with the
-  W1 offline-slope estimate (≈ 37 statements) and an order of magnitude below the fixture anchor of 480
-  aliases. The statement counts and SQL bytes of all six batches equal the offline sqlite stand-in pass over
-  the same exported rows exactly (offline column labelled offline; it is not a provider result).
+  W1 offline-slope estimate (≈ 37 statements). The statement counts, rendered SQL bytes and total binds of
+  all six batches equal the offline sqlite stand-in pass over the same exported rows exactly (offline is not
+  a provider result).
+**Per-batch limit-relevant sizes.** The retained provider summary (307 requests) holds only per-statement
+`rows_read`/`rows_written`/`duration`, status, statement count and wall time; it does **not** keep
+per-statement SQL, binds or bytes, so these were **not recorded from the provider requests**. The columns
+below come from a retrospective offline re-run of the same writers over the same exported rows (no cloud
+call), which reproduces the provider batches' statement counts, rendered SQL bytes and total binds exactly;
+they are offline-derived and labelled so. "Rendered" is the SQL text with literals inlined (as sent in a
+`{batch:[…]}` request); bound bytes are the UTF-8 bytes of the bound values.
+
+| Batch | Max binds per statement | Total binds | Bound bytes (all values) | Max single bound string (B) | Max rendered statement (B) | Rendered SQL total (B) |
+| --- | --- | --- | --- | --- | --- | --- |
+| U1 | 100 | 2,589 | 11,543 | 46 | 989 | 25,107 |
+| U2 | 100 | 2,593 | 11,644 | 46 | 989 | 25,474 |
+| U3 | 100 | 144 | 784 | 29 | 884 | 3,761 |
+| U4 | 100 | 144 | 791 | 29 | 884 | 4,155 |
+| O1 | 100 | 238 | 21,384 | 6,389 | 20,542 | 25,208 |
+| O2 | 42 | 45 | 20,426 | 6,389 | 20,542 | 22,230 |
+
+Unit batches reach exactly 100 binds in their largest statements (batched multi-row inserts), at the
+provider's per-statement bind ceiling; all six succeeded, but this means the ceiling is exercised by the
+writers rather than far from it. Peak statement size is the owner document row (≈ 20.5 KB, a single
+6.4 KB string value inside it). Per-statement binds/bytes on the provider side, and the exact serialized
+request body size, are **unknown** (not retained).
+
 - Index readback after O1: the survivor of the edited entry had 0 term rows before (the production index is
   not populated yet) and 36 after; `film_search_sort` changed; the Film-search readback state is `exact`
   and the new normalized title has its name row. The index moved in the same atomic owner batch.
-- Drift versus edit: W1 predicted zero reclassification drift (3 `unchanged_verified` keys). The offline
-  stand-in over the same exported rows produced index statements for **exactly one Film, the edit
-  target**; the harness did not run a separate pre-commit drift recomputation on the shadow itself (a
-  limitation, below).
+- Drift versus edit impact. **The separate pre-commit shadow reclassification required by the envelope was
+  not run**, so there is no provider-side drift recomputation. What is retained: the pre-image owner export
+  (`O1`, 3 Film and 4 Person entries, all `verified` with a non-null identity link, i.e. no key was
+  unresolved or ambiguous before the edit) and, from an offline re-run of the same `commit` over those exact
+  rows, an edit-affected set of **exactly one Film key (the edit target)**: the owner batch of 13
+  statements (the 14th request item is the revision read) carried 4 index statements, all for that one
+  Film, and 2 owner-row statements. The other two Film keys produced no index statements. W1's zero-drift
+  prediction (3 `unchanged_verified`) therefore stands as the only classification evidence for them. The
+  actual inserted links/states of the provider O1 request are **not retained** (no per-statement SQL), so an
+  exact link-and-state parity of the provider batch with the offline one is **unavailable**; matching
+  statement counts and bytes is consistent with parity but does not prove it.
 
 ## `mergeFilms`: refusal by selection (fixture limit)
 
@@ -102,12 +155,16 @@ was manufactured and no authoritative row omitted. The merge batch is therefore 
 
 ## Disposition (owner decision A)
 
-The measured writer residual is small: the heaviest real unit batch is 37 statements, 25.5 KB, 2,589 binds,
-≈ 114 ms wall, 1,035–1,548 `rows_written` including index writes; the whole-document owner commit is 14
-statements (ordinary edit) and 5 (unchanged). No refusal, no split, no material regression is indicated, so
-**no cap, gate, optimization or new materialization is introduced or proposed** and nothing here is a
-latency or row-count threshold. W2 satisfies the writer-readiness obligation for the Film unit writers and
-the owner commit; the `mergeFilms` batch remains unmeasured on the provider path.
+Measured on the provider path: the heaviest real unit batch by bytes is U2 (`writeFilmFacts` localization
+source): 37 statements, 25,474 B rendered, 2,593 binds, 169 ms wall, 1,548 `rows_written` including index
+writes; U1 is 37 statements, 25,107 B, 2,589 binds, 114 ms wall, 1,035 `rows_written`. The whole-document
+owner commit is 14 statements (ordinary edit, 109 `rows_written`, 193 ms wall) and 5 (unchanged). No
+batch was refused or split. There is no comparable pre-change baseline in this evidence, so **no
+regression ratio is claimed** in either direction. **No cap, gate, optimization or new materialization is
+introduced or proposed** and nothing here is a latency or row-count threshold. Coverage is limited to what
+was run: U2 exercises the localization-source path only, with metadata provenance at the chain default (not
+`enforce`), so metadata-write and enforce-mode batches are **not measured**; `mergeFilms` is not measured.
+W2 supplies provider-path numbers for the four Film unit writers and the owner commit on an empty index.
 
 ## Limitations
 
@@ -115,8 +172,12 @@ the owner commit; the `mergeFilms` batch remains unmeasured on the provider path
   therefore replace a unit that did not exist before, except where noted by the alias rows themselves.
 - Authority, receipt and CAS state are synthetic (U10); no byte-equivalence with production control state
   is claimed. Production `enforce` provenance mode was not reproduced (affects metadata writes and merge).
-- Pre-commit drift was not recomputed separately on the shadow; the drift/edit split rests on W1 (drift 0)
-  and the offline stand-in.
+- The envelope's pre-commit shadow reclassification was not run; the drift/edit split rests on W1 (drift 0),
+  the retained pre-image states and the offline re-run described above. Per-statement binds and bytes are
+  offline-derived, not provider-recorded.
+- Follow-up outside W2 (not a blocker): `migrationStatements` in `scripts/discovery-production.mjs` splits
+  triggers containing `CASE … END` at the inner `END`, and `renderSql` in `scripts/d1-adapter.mjs` treats a
+  literal `?` as a bind; both are shared-tooling defects to be tracked separately.
 - Single run, one real catalog sample (3 owner Film entries); wall milliseconds include the operator host's
   network path and are not a service latency claim.
 - R1/R2 reader measurement remains after the index is populated (AIR-877) on its own authorization.
