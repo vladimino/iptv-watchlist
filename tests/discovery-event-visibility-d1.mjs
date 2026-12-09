@@ -1,10 +1,16 @@
 // AIR-790 / ADR 0240 decisions 5 and 13 over ADR 0239: the Discovery Events visibility adapter (src/discovery-event-visibility-d1.js).
-// Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher, the REAL Events authority marker and the REAL `Authority.writeWorkflow` (generation fence included).
+// Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (`publishEvent` with the record write as its witness), the REAL Events authority marker, the REAL
+// `Authority.planWorkflowWitness` (revision, generation, projector window and EPG pause guards) and the REAL runtime `discoveryTickEvent` (evaluated from src/discovery-workflow.js).
+// The producer seam (the real hourly close, the quiet-hour fence and the episode start) stays covered by tests/discovery-events-d1.mjs on the unchanged runtime path; this adapter is not wired, and the real `legacyEvent` mapping is evaluated here from src/discovery-workflow.js.
 // INERT: nothing here activates a production path; `src/discovery-workflow.js` and the legacy R2 delivery are not touched.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {memorySource,putLegacy,world as importWorld} from './event-history-import-lib.mjs';
+import * as Import from '../src/event-history-import.js';
 import * as Authority from '../src/discovery-authority.js';
 import * as V from '../src/discovery-event-visibility-d1.js';
 import {publishDiscoveryEventD1} from '../src/event-reference-d1.js';
@@ -15,60 +21,69 @@ const hourEvent=(over={})=>({id:hourId(),type:'discovery',kind:'hour',at:AT,from
 const emptyEvent=(over={})=>hourEvent({status:'empty',chunks:0,queueEmpty:true,remaining:0,checked:0,added:0,reused:0,screenedOut:0,touched:0,tmdbCalls:0,...over});
 const startEvent=(over={})=>({id:'discovery-work-'+GEN+'-20261209T145500Z',type:'discovery',kind:'resumed',at:'2026-12-09T14:55:00.000Z',generation:GEN,status:'running',remaining:null,...over});
 const notice=(over={})=>({id:hourId(),type:'discovery',kind:'report_failed',at:AT,generation:GEN,reason:'write_conflict',status:null,...over});
-const legacyTick={id:'legacy-1',settled:{reason:'complete',at:'2026-12-01T00:00:00.000Z'},chunks:1};
 const RECORD={schemaVersion:1,programmeRunId:'prog-1',series:0,instanceId:'inst-1',phase:'stopped',reason:'complete',updatedAt:AT,waitingUntil:null,recovery:null,report:{chunks:0,lastClosedHour:null,lastStatus:null,episodeOpen:null}};
 
-// One scratch database per case. The EPG-priority pause table is not part of what this adapter touches; it is removed here so the real workflow write is not refused by the pause (its own case builds the table back).
-function world({events='d1',discovery='d1',outbox=[]}={}){
+// The REAL runtime converter of the retired per-chain tick, evaluated from the source (the file is a plain script of declarations).
+const runtime=vm.createContext({});
+vm.runInContext(fs.readFileSync('src/discovery-workflow.js','utf8').replace(/^export /gm,''),runtime);
+const tickEvent=vm.runInContext('discoveryTickEvent',runtime);
+const legacyEvent=entry=>JSON.parse(JSON.stringify(tickEvent(entry)));
+const tick=(id='t1',over={})=>({id,startedAt:'2026-12-01T00:00:00.000Z',settled:{reason:'complete',at:'2026-12-01T00:30:00.000Z'},chunks:2,remaining:0,cheapRemaining:0,error:null,waitingRetry:0,checked:5,added:1,reused:0,screenedOut:0,touched:0,tmdbCalls:2,...over});
+
+// One scratch database per case. By default the EPG-priority pause table is removed so an ordinary record write is not refused by the pause; the cases that prove the real gates keep the table or hold the window.
+function world({events='d1',discovery='d1',pause=false}={}){
  const file=migrated();
  if(events==='d1')switchEventsToD1(file);
  if(discovery==='d1')sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
- sql(file,'DROP TABLE discovery_epg_priority');
- const hooks={before:null,after:null,batches:[]};
- const db=d1Standin(file,{onBatch:async list=>{
-  const kind=list.some(item=>/INSERT INTO event_record/i.test(item.text))?(list.some(item=>/UPDATE discovery_workflow/i.test(item.text))?'joint':'event'):list.some(item=>/UPDATE discovery_workflow/i.test(item.text))?'record':'read';
+ if(!pause)sql(file,'DROP TABLE discovery_epg_priority');
+ return wrap(file);
+}
+function wrap(file){
+ const hooks={before:null,after:null,batches:[],reads:0,atRead:null};
+ const db=d1Standin(file,{onQuery:async text=>{
+  // the n-th read of the executor record after `hooks.reads` was reset: the entry list is read once, the settlement re-reads it (the race window)
+  if(/FROM discovery_workflow WHERE id=1/.test(text)&&hooks.atRead&&++hooks.reads===hooks.atRead.n){const fn=hooks.atRead.fn;hooks.atRead=null;await fn();}
+ },onBatch:async list=>{
+  const joint=list.some(item=>/UPDATE discovery_workflow/i.test(item.text))&&list.some(item=>/event_assert|event_record|event_authority_assert/i.test(item.text));
+  const kind=joint?'joint':list.some(item=>/INSERT INTO event_record|UPDATE event_record/i.test(item.text))?'event':list.some(item=>/UPDATE discovery_workflow/i.test(item.text))?'record':'read';
   hooks.batches.push(kind);
-  if(kind!=='read'&&hooks.before){const fn=hooks.before;hooks.before=null;await fn(list,kind);}
+  // a batch issued BY a hook (the racing writer) is not itself hooked
+  if(kind!=='read'&&hooks.before&&!hooks.busy){const fn=hooks.before;hooks.before=null;hooks.busy=true;try{await fn(list,kind);}finally{hooks.busy=false;}}
  }});
- const real=db.batch.bind(db);
- db.batch=async list=>{const out=await real(list);const kind=hooks.batches.at(-1);if(kind!=='read'&&hooks.after){const fn=hooks.after;hooks.after=null;await fn(list,kind);}return out;};
+ const batch=db.batch.bind(db);
+ db.batch=async list=>{const out=await batch(list);const kind=hooks.batches.at(-1);if(kind!=='read'&&hooks.after){const fn=hooks.after;hooks.after=null;await fn(list,kind);}return out;};
  const env={DB:db};
  return {file,db,env,hooks,
-  async seed(entries=outbox){return Authority.writeWorkflow(env,{...RECORD,outbox:entries},null);},
-  rows:()=>sql(file,'SELECT id,seq,phase,rev,occurred_at,details FROM event_record ORDER BY seq'),
+  async seed(entries=[],extra={}){return Authority.writeWorkflow(env,{...RECORD,outbox:entries,...extra},null);},
+  async patch(change){const state=await Authority.readWorkflow(env);return Authority.writeWorkflow(env,change(state.record),state.etag);},
+  rows:()=>sql(file,'SELECT id,seq,origin,phase,rev,occurred_at,sort_key,gen,rev_digest,details FROM event_record ORDER BY seq'),
   record:async()=>(await Authority.readWorkflow(env)).record,
   generation:()=>Number(sql(file,'SELECT generation AS g FROM discovery_authority WHERE id=1')[0].g),
   revision:()=>Number(sql(file,'SELECT revision AS r FROM discovery_workflow WHERE id=1')[0].r)};
 }
 const outcomes=report=>report.results.map(item=>item.outcome);
-const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
+const writes=w=>w.hooks.batches.filter(kind=>kind!=='read');
 
-// 1. normal close: the Event and the dropped outbox entry are ONE batch, one generation step, nothing else is written.
+// 1. normal close: the Event and the dropped outbox entry are ONE batch built by the shared publisher, one generation step, nothing else written.
 {
  const w=world();assert.equal((await w.seed([hourEvent()])).saved,true);
  const before={generation:w.generation(),revision:w.revision()};w.hooks.batches.length=0;
  const report=await V.deliverDiscoveryOutboxD1(w.env);
  assert.deepEqual(outcomes(report),['published']);assert.equal(report.delivered,1);assert.equal(report.pending,0);
- assert.deepEqual(w.hooks.batches.filter(kind=>kind!=='read'),['joint'],'one write batch carries both the Event and the settled record');
+ assert.deepEqual(writes(w),['joint'],'one write batch carries both the Event and the settled record');
  assert.equal(w.generation(),before.generation+1);assert.equal(w.revision(),before.revision+1);
  assert.deepEqual((await w.record()).outbox,[]);
  const [row]=w.rows();assert.equal(row.id,hourId());assert.equal(row.phase,'final');assert.equal(row.occurred_at,AT);
  assert.equal(JSON.parse(row.details).chunks,2);assert.equal(JSON.parse(row.details).kind,'hour');assert.equal(JSON.parse(row.details).id,undefined,'envelope fields are owned by the row');
- // a second delivery has nothing to do and writes nothing
  w.hooks.batches.length=0;const again=await V.deliverDiscoveryOutboxD1(w.env);
- assert.equal(again.delivered,0);assert.equal(again.results.length,0);assert.equal(w.hooks.batches.filter(kind=>kind!=='read').length,0);
+ assert.equal(again.delivered,0);assert.equal(again.results.length,0);assert.equal(writes(w).length,0,'nothing pending, nothing written');
 }
 
-// 2. an Event refusal inside the batch rolls the record back with it: the entry stays pending, the generation does not move, nothing is visible.
+// 2. an Event refusal inside the batch rolls the record back with it: the entry stays pending, the generation does not move, nothing new is visible (identity conflict of the shared publisher).
 {
- const w=world();await w.seed([hourEvent()]);
- // the same id already exists at ANOTHER occurrence: a real identity conflict of the shared publisher, never a silent success
- const first=await publishDiscoveryEventD1(w.env,hourEvent({at:'2026-12-09T15:00:00.000Z'}));assert.equal(first.result,'written');
- sql(w.file,"UPDATE event_record SET occurred_at=occurred_at WHERE 0");
- const other=hourEvent({id:hourId('20261209T160000Z'),at:'2026-12-09T16:00:00.000Z'});
- await publishDiscoveryEventD1(w.env,other);
- // outbox entry claims the 16:00 id at 15:00: occurred_at differs from the stored row -> conflict
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[hourEvent({id:other.id,at:AT})]},'d1:workflow:'+w.revision());
+ const w=world();const other=hourEvent({id:hourId('20261209T160000Z'),at:'2026-12-09T16:00:00.000Z'});
+ await w.seed([]);assert.equal((await publishDiscoveryEventD1(w.env,other)).result,'written');
+ await w.patch(record=>({...record,outbox:[hourEvent({id:other.id,at:AT})]}));
  const before={generation:w.generation(),revision:w.revision(),rows:w.rows().length};
  const report=await V.deliverDiscoveryOutboxD1(w.env);
  assert.deepEqual(outcomes(report),['refused']);assert.equal(report.results[0].code,'event_identity_conflict');assert.equal(report.pending,1);
@@ -76,11 +91,10 @@ const code=async promise=>{try{await promise;return null;}catch(error){return er
  assert.equal((await w.record()).outbox.length,1,'the entry stays pending');
 }
 
-// 3. a legacy-key alias that another Event owns aborts the joint batch whole: no row, no settled record (partial/inconsistent parent cannot appear).
+// 3. a legacy-key alias that another Event owns aborts the whole batch: no row, no settled record (an inconsistent parent cannot appear).
 {
  const w=world();await w.seed([hourEvent()]);
- const squatter=await publishDiscoveryEventD1(w.env,startEvent());assert.equal(squatter.result,'written');
- // another Event's alias squats the deterministic alias of the hour report (an alias row is immutable once written, so it is inserted for the other Event)
+ assert.equal((await publishDiscoveryEventD1(w.env,startEvent())).result,'written');
  const wanted='events/items/'+String(9999999999999-Date.parse(AT)).padStart(13,'0')+'-'+hourId()+'.json';
  sql(w.file,`INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES ('${wanted}','${startEvent().id}',NULL,NULL)`);
  const before={generation:w.generation(),revision:w.revision(),rows:w.rows().length};
@@ -90,7 +104,8 @@ const code=async promise=>{try{await promise;return null;}catch(error){return er
  assert.equal((await w.record()).outbox.length,1);
 }
 
-// 4. genuine concurrent settlement: a twin delivers the same entry between this call's read and its write. The loser's swap is refused, its Event rolls back with it, it re-reads and confirms: one row, one seq, one generation step.
+// 4. genuine concurrent settlement: a twin delivers the same entry between this call's read and its write. The loser's batch is refused whole (its Event rolls back with it), it re-reads, finds the entry gone and the
+// frozen Event PROVEN, and confirms: one row, one seq, one generation step.
 {
  const w=world();await w.seed([hourEvent()]);
  let twin=null;
@@ -105,14 +120,14 @@ const code=async promise=>{try{await promise;return null;}catch(error){return er
 // 5. a concurrent checkpoint (the record moved, the entry is still pending): the swap is refused, the delivery re-reads and the checkpoint's own change survives.
 {
  const w=world();await w.seed([hourEvent()]);
- w.hooks.before=async()=>{const state=await Authority.readWorkflow(w.env);assert.equal((await Authority.writeWorkflow(w.env,{...state.record,report:{...state.record.report,chunks:3}},state.etag)).saved,true);};
+ w.hooks.before=async()=>{assert.equal((await w.patch(record=>({...record,report:{...record.report,chunks:3}}))).saved,true);};
  const report=await V.deliverDiscoveryOutboxD1(w.env);
  assert.deepEqual(outcomes(report),['published']);
  const record=await w.record();assert.equal(record.report.chunks,3,'the concurrent checkpoint is not overwritten');assert.deepEqual(record.outbox,[]);
  assert.equal(w.rows().length,1);
 }
 
-// 6. lost reply: the batch commits and the answer is lost. The retry finds the entry gone and the Event proven: confirmed, nothing written twice.
+// 6. lost reply after the commit: the retry finds the entry gone and the Event proven: confirmed, nothing written twice.
 {
  const w=world();await w.seed([hourEvent()]);
  w.hooks.after=async()=>{throw new Error('D1_ERROR: network connection lost');};
@@ -120,93 +135,185 @@ const code=async promise=>{try{await promise;return null;}catch(error){return er
  assert.deepEqual(outcomes(report),['confirmed']);assert.equal(w.rows().length,1);assert.deepEqual((await w.record()).outbox,[]);
 }
 
-// 7. a notice that became visible first is replaced by the hour's final report (decision 4: report_failed -> final), without a new seq; the entry is settled; a replay is a no-op.
+// 7. P1.1: a witness that disappears is NOT a delivery. The entry is removed by a concurrent writer while the Event is absent, foreign, predecessor-only or parent-inconsistent: nothing is confirmed and nothing is
+// written to manufacture a proof; a changed entry under the same id is never dropped.
+{
+ const gone=async prepare=>{
+  const w=world();await w.seed([hourEvent()]);await prepare(w);
+  const before=JSON.stringify(w.rows());
+  w.hooks.reads=0;w.hooks.atRead={n:2,fn:async()=>{assert.equal((await w.patch(record=>({...record,outbox:[]}))).saved,true);}};
+  const report=await V.deliverDiscoveryOutboxD1(w.env);
+  return {w,report,unchanged:JSON.stringify(w.rows())===before};
+ };
+ let r=await gone(async()=>{});
+ assert.deepEqual([r.report.results[0].outcome,r.report.results[0].code],['unavailable','entry_gone_unproven']);assert.equal(r.w.rows().length,0,'no insert manufactures the proof');
+ r=await gone(async w=>{assert.equal((await publishDiscoveryEventD1(w.env,hourEvent({at:'2026-12-09T15:00:01.000Z'}))).result,'written');});
+ assert.equal(r.report.results[0].outcome,'unavailable');assert.equal(r.unchanged,true,'a foreign occurrence proves nothing');
+ r=await gone(async w=>{assert.equal((await publishDiscoveryEventD1(w.env,notice())).result,'written');});
+ assert.equal(r.report.results[0].outcome,'unavailable');assert.equal(r.unchanged,true);assert.equal(r.w.rows()[0].phase,'report_failed','the predecessor alone is not the final and is not mutated to manufacture proof');
+ r=await gone(async w=>{assert.equal((await publishDiscoveryEventD1(w.env,{id:hourId(),type:'discovery',kind:'resumed',at:AT,generation:GEN,status:'running',remaining:null})).result,'written');});
+ assert.equal(r.report.results[0].outcome,'unavailable');assert.equal(r.unchanged,true,'a non-hour Event under the id proves nothing');
+ r=await gone(async w=>{
+  assert.equal((await publishDiscoveryEventD1(w.env,hourEvent())).result,'written');
+  for(const name of sql(w.file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record'").map(row=>row.name))sql(w.file,`DROP TRIGGER ${name}`);
+  sql(w.file,"UPDATE event_record SET rev_digest='0000000000000000000000000000000000000000000000000000000000000000', gen='0000000000000000000000000000000000000000000000000000000000000000' WHERE id='"+hourId()+"'");
+ });
+ assert.equal(r.report.results[0].outcome,'unavailable');assert.equal(r.unchanged,true,'a count-complete parent whose digest is inconsistent proves nothing');
+ // an accepted already-settled outcome (a stale notice entry under the stored final) IS a proof
+ const settled=world();await settled.seed([notice()]);assert.equal((await publishDiscoveryEventD1(settled.env,hourEvent())).result,'written');
+ settled.hooks.reads=0;settled.hooks.atRead={n:2,fn:async()=>{assert.equal((await settled.patch(record=>({...record,outbox:[]}))).saved,true);}};
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(settled.env)),['confirmed']);
+ // a CHANGED entry under the same id is never dropped
+ const changed=world();await changed.seed([hourEvent()]);
+ changed.hooks.reads=0;changed.hooks.atRead={n:2,fn:async()=>{assert.equal((await changed.patch(record=>({...record,outbox:[hourEvent({chunks:99})]}))).saved,true);}};
+ const answer=await V.deliverDiscoveryOutboxD1(changed.env);
+ assert.deepEqual([answer.results[0].outcome,answer.results[0].code],['refused','entry_changed']);assert.equal((await changed.record()).outbox[0].chunks,99);assert.equal(changed.rows().length,0);
+}
+
+// 8. P1.2: the existing-row lifecycle step and the acknowledgement are the SAME checked transaction. notice -> final: one joint batch, no new seq; a lost swap or a held gate leaves the final INVISIBLE.
 {
  const w=world();await w.seed([]);
  const direct=await V.publishDiscoveryNoticeD1(w.env,notice());
  assert.deepEqual([direct.delivery,direct.outcome],['delivered','published']);
  const seq=w.rows()[0].seq;assert.equal(w.rows()[0].phase,'report_failed');
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[hourEvent()]},'d1:workflow:'+w.revision());
+ await w.patch(record=>({...record,outbox:[hourEvent()]}));
+ // a concurrent writer moves the record between the read and the batch: the final is NOT visible after the refused batch, then the retry commits it with its acknowledgement
+ let phaseAtRetry=null;
+ w.hooks.before=async()=>{
+  assert.equal((await w.patch(record=>({...record,report:{...record.report,chunks:1}}))).saved,true);
+  // the NEXT write batch is the retry: what is visible then is what the refused first attempt left behind
+  w.hooks.before=async()=>{phaseAtRetry=w.rows()[0].phase;};
+ };
+ w.hooks.batches.length=0;
  const report=await V.deliverDiscoveryOutboxD1(w.env);
  assert.deepEqual(outcomes(report),['mutated']);
  const row=w.rows()[0];assert.equal(row.phase,'final');assert.equal(row.seq,seq);assert.equal(Number(row.rev),1);assert.equal(JSON.parse(row.details).chunks,2);
- assert.deepEqual((await w.record()).outbox,[]);
- // the same final reported again by a duplicate entry is a replay
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[hourEvent()]},'d1:workflow:'+w.revision());
+ assert.equal(phaseAtRetry,'report_failed','the refused first attempt left the final INVISIBLE (rolled back with its record write)');
+ assert.equal(writes(w).filter(kind=>kind==='joint').length,2,'two joint attempts: the first refused whole, the second committed the mutation and its acknowledgement together');assert.deepEqual((await w.record()).outbox,[]);assert.equal((await w.record()).report.chunks,1,'the concurrent writer survives');
+ // exact replay of the same final by a duplicate entry: a replay, nothing new visible
+ await w.patch(record=>({...record,outbox:[hourEvent()]}));
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows().length,1);assert.equal(Number(w.rows()[0].rev),1);
+ // the notice entry that started this row is a replay of the ORIGINAL (recognised by `gen`, also after the revision), settled together with its acknowledgement
+ await w.patch(record=>({...record,outbox:[notice()]}));
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows()[0].phase,'final');assert.deepEqual((await w.record()).outbox,[]);
+}
+{
+ // a held projector window refuses the record write inside the SAME batch: the final stays invisible (the notice stays), the entry stays pending, the typed deferral is reported; released, it commits
+ const w=world();await w.seed([]);await V.publishDiscoveryNoticeD1(w.env,notice());await w.patch(record=>({...record,outbox:[hourEvent()]}));
+ sql(w.file,"INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
+ const before={generation:w.generation(),revision:w.revision()};
+ const held=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.deepEqual([held.results[0].outcome,held.results[0].code],['deferred','discovery_window']);
+ assert.equal(w.rows()[0].phase,'report_failed','no half-commit: the final is not visible while the record write is refused');assert.equal((await w.record()).outbox.length,1);
+ assert.equal(w.generation(),before.generation);assert.equal(w.revision(),before.revision);
+ sql(w.file,"UPDATE projector_window SET state='idle',owner=NULL,requested_at=NULL,expires_at=0 WHERE id=1");
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['mutated']);assert.equal(w.rows()[0].phase,'final');
+}
+{
+ // the real EPG-priority pause (the table kept, no published day): a lease-free record write is refused inside its statement; the entry stays pending and nothing becomes visible; the notice is independent of it
+ const w=world({pause:true});
+ sql(w.file,`UPDATE discovery_workflow SET instance_id='inst-1', programme_run_id='prog-1', series=0, payload_json='${JSON.stringify({...RECORD,outbox:[hourEvent()]})}', revision=revision+1 WHERE id=1`);
+ const report=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.deepEqual([report.results[0].outcome,report.results[0].code],['deferred','discovery_epg_priority']);assert.equal(w.rows().length,0);
+ const independent=await V.publishDiscoveryNoticeD1(w.env,notice());
+ assert.equal(independent.delivery,'delivered');assert.equal(w.rows()[0].phase,'report_failed');
+}
+{
+ // an ARCHIVE row (a frozen historical provisional hour imported at r2) is advanced to the final by the owed entry after the marker flips: original sort key, seq, origin and gen preserved, one joint batch
+ const iw=importWorld({source:memorySource({pageSize:5})});
+ putLegacy(iw.source,hourEvent({provisional:true,chunks:1}));
+ const pass=await Import.listingPass(iw.env,iw.source);assert.equal(pass.state,'complete');
+ await Import.readPass(iw.env,iw.source);assert.equal((await Import.applyPass(iw.env,iw.source)).imported,1);
+ const before=sql(iw.file,`SELECT seq,id,origin,phase,sort_key,gen,rev,published_at FROM event_record WHERE id='${hourId()}'`)[0];
+ assert.deepEqual([before.origin,before.phase],['archive','provisional']);
+ sql(iw.file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");sql(iw.file,'DROP TABLE discovery_epg_priority');
+ switchEventsToD1(iw.file);
+ const w=wrap(iw.file);await w.seed([hourEvent()]);
+ w.hooks.batches.length=0;
+ const report=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.deepEqual(outcomes(report),['mutated']);assert.deepEqual(writes(w),['joint']);
+ const after=sql(iw.file,`SELECT seq,id,origin,phase,sort_key,gen,rev,published_at FROM event_record WHERE id='${hourId()}'`)[0];
+ assert.equal(after.phase,'final');assert.equal(Number(after.rev),1);
+ for(const key of ['seq','origin','sort_key','gen','published_at'])assert.equal(after[key],before[key],'the archive '+key+' is preserved');
+ assert.equal(Number(sql(iw.file,'SELECT count(*) AS n FROM event_record')[0].n),1,'no new Event');
+ await w.patch(record=>({...record,outbox:[hourEvent()]}));assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);
 }
 
-// 8. a stale notice over the hour's final report is a settled no-op: the final body stays, nothing new is announced.
+// 9. P1.3: the independent notice. Transient failure before commit, ambiguous committed reply, true full outage, definitive refusal and a persistent failure while D1 answers are all told apart.
 {
- const w=world();await w.seed([hourEvent()]);await V.deliverDiscoveryOutboxD1(w.env);
- const before=JSON.stringify(w.rows());
- const stale=await V.publishDiscoveryNoticeD1(w.env,notice());
- assert.deepEqual([stale.delivery,stale.outcome],['delivered','settled']);assert.equal(JSON.stringify(w.rows()),before);
- // exact replay of an already visible notice
- const second=world();await second.seed([]);
- await V.publishDiscoveryNoticeD1(second.env,notice());const replay=await V.publishDiscoveryNoticeD1(second.env,notice());
- assert.deepEqual([replay.delivery,replay.outcome],['delivered','replayed']);assert.equal(second.rows().length,1);
- // another notice body under the same hour (same id) is not a silent success: a different occurrence conflicts
- const conflict=await V.publishDiscoveryNoticeD1(second.env,notice({at:'2026-12-09T15:00:01.000Z'}));
- assert.equal(conflict.delivery,'lost');assert.equal(conflict.code,'event_identity_conflict');
-}
-
-// 9. the notice is independent of the close: a refused record write does not suppress it (D1 works), and a true full D1 outage is `lost` without a ledger or a backfill.
-{
- const w=world();await w.seed([hourEvent()]);
- // the executor record write is refused (every UPDATE of discovery_workflow fails) while D1 still answers: the close is refused, the notice still becomes visible
- const refuse=world();await refuse.seed([hourEvent()]);
- refuse.hooks.before=async list=>{if(list.some(item=>/UPDATE discovery_workflow/i.test(item.text)))throw new Error('D1_ERROR: record write refused');};
- const deferred=await V.deliverDiscoveryOutboxD1(refuse.env);
- assert.notEqual(deferred.results[0].outcome,'published');assert.equal(refuse.rows().length,0,'a refused close leaves no orphan Event');assert.equal((await refuse.record()).outbox.length,1);
- const independent=await V.publishDiscoveryNoticeD1(refuse.env,notice());
- assert.equal(independent.delivery,'delivered');assert.equal(refuse.rows()[0].phase,'report_failed');
- // true outage: no query reaches D1
+ const transient=world();await transient.seed([]);
+ transient.hooks.before=async()=>{throw new Error('D1_ERROR: temporary failure');};
+ const retried=await V.publishDiscoveryNoticeD1(transient.env,notice());
+ assert.deepEqual([retried.delivery,retried.attempts],['delivered',2]);assert.equal(transient.rows().length,1);
+ const ambiguous=world();await ambiguous.seed([]);
+ ambiguous.hooks.after=async()=>{throw new Error('D1_ERROR: network connection lost');};
+ const confirmed=await V.publishDiscoveryNoticeD1(ambiguous.env,notice());
+ assert.deepEqual([confirmed.delivery,confirmed.outcome],['delivered','confirmed']);assert.equal(ambiguous.rows().length,1,'the committed notice is read back, never written twice');
  const down={DB:{prepare(){throw new Error('D1_ERROR: unreachable');},async batch(){throw new Error('D1_ERROR: unreachable');}}};
  const lost=await V.publishDiscoveryNoticeD1(down,notice());
  assert.equal(lost.delivery,'lost');assert.ok(lost.code);
- const drained=await V.deliverDiscoveryOutboxD1(down);assert.equal(drained.delivered,0);
+ assert.equal((await V.deliverDiscoveryOutboxD1(down)).delivered,0);
+ // D1 answers (reads work) but the publication never lands: a typed `unresolved`, not `lost`
+ const flaky=world();await flaky.seed([]);
+ const real=flaky.db.batch.bind(flaky.db);
+ flaky.db.batch=async list=>{if(list.some(item=>/INSERT INTO event_record/i.test(item.text)))throw new Error('D1_ERROR: persistent write failure');return real(list);};
+ const unresolved=await V.publishDiscoveryNoticeD1(flaky.env,notice());
+ assert.deepEqual([unresolved.delivery,unresolved.attempts],['unresolved',V.NOTICE_ATTEMPTS]);assert.equal(flaky.rows().length,0);
+ // a definitive refusal is never retried and never called lost
+ const w=world();await w.seed([]);assert.equal((await V.publishDiscoveryNoticeD1(w.env,notice())).delivery,'delivered');
+ const conflict=await V.publishDiscoveryNoticeD1(w.env,notice({at:'2026-12-09T15:00:01.000Z'}));
+ assert.deepEqual([conflict.delivery,conflict.code,conflict.attempts],['refused','event_identity_conflict',1]);
+ assert.equal((await V.publishDiscoveryNoticeD1(w.env,notice())).outcome,'replayed');
+ const finalWorld=world();await finalWorld.seed([hourEvent()]);await V.deliverDiscoveryOutboxD1(finalWorld.env);
+ const before=JSON.stringify(finalWorld.rows());
+ const stale=await V.publishDiscoveryNoticeD1(finalWorld.env,notice());
+ assert.deepEqual([stale.delivery,stale.outcome],['delivered','settled']);assert.equal(JSON.stringify(finalWorld.rows()),before);
+ assert.equal((await V.publishDiscoveryNoticeD1(w.env,hourEvent())).delivery,'refused');
+ assert.equal((await V.publishDiscoveryNoticeD1(w.env,notice({at:'not-a-time'}))).delivery,'refused');
+}
+{
+ // a refused CLOSE (the record write is refused by the real projector window) does not suppress the independent notice while D1 works
+ const w=world();await w.seed([hourEvent()]);
+ sql(w.file,"INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
+ const refused=await Authority.writeWorkflow(w.env,{...(await w.record()),report:{...RECORD.report,chunks:1}},'d1:workflow:'+w.revision()).then(()=>'saved',error=>error.code);
+ assert.equal(refused,'discovery_window','the real close gate refuses');
+ const independent=await V.publishDiscoveryNoticeD1(w.env,notice({reason:'projector_window'}));
+ assert.equal(independent.delivery,'delivered');assert.equal(w.rows().length,1);assert.equal(w.rows()[0].phase,'report_failed');
 }
 
-// 10. outbox settlement: a mixed outbox settles exactly the deliverable entries, in order, and keeps the rest untouched (a legacy tick shape, a refused entry).
+// 10. outbox settlement: a mixed outbox settles exactly the deliverable entries, in order, and keeps the rest untouched.
 {
  const w=world();
  const provisional=hourEvent({id:hourId('20261209T140000Z'),at:'2026-12-09T14:00:00.000Z',provisional:true});
- await w.seed([startEvent(),legacyTick,hourEvent(),provisional]);
+ await w.seed([startEvent(),hourEvent(),provisional]);
  const report=await V.deliverDiscoveryOutboxD1(w.env);
- assert.deepEqual(outcomes(report),['published','legacy','published','refused']);assert.equal(report.results[3].code,'discovery_provisional_not_admitted');
- assert.equal(report.delivered,2);assert.equal(report.pending,2);
- const left=(await w.record()).outbox;assert.deepEqual(left.map(item=>item.id),['legacy-1',provisional.id]);
+ assert.deepEqual(outcomes(report),['published','published','refused']);assert.equal(report.results[2].code,'discovery_provisional_not_admitted');
+ assert.equal(report.delivered,2);assert.equal(report.pending,1);
+ assert.deepEqual((await w.record()).outbox.map(item=>item.id),[provisional.id]);
  assert.deepEqual(w.rows().map(row=>row.id),[startEvent().id,hourId()]);
- // the start is one identity per episode: a duplicate wake carrying the same start is a replay, not a second row
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[startEvent()]},'d1:workflow:'+w.revision());
- assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows().length,2);
+ await w.patch(record=>({...record,outbox:[startEvent()]}));
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows().length,2,'a duplicate wake carrying the same start is a replay, not a second row');
 }
 
 // 11. historical provisional compatibility only: a stored provisional is replayed and a provisional over a final is settled; nothing new is admitted as provisional.
 {
- const w=world();await w.seed([]);
- const old=hourEvent({provisional:true});
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[old]},'d1:workflow:'+w.revision());
+ const w=world();await w.seed([hourEvent({provisional:true})]);
  assert.equal((await V.deliverDiscoveryOutboxD1(w.env)).results[0].code,'discovery_provisional_not_admitted');
  await publishDiscoveryEventD1(w.env,hourEvent());
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['settled']);assert.equal(w.rows()[0].phase,'final');assert.deepEqual((await w.record()).outbox,[]);
 }
 
-// 12. duplicate empty silence: the same empty report of an hour delivered twice is one row; a quiet hour reaches no outbox and therefore no Event.
+// 12. duplicate empty: the same empty report of an hour delivered twice is one row (the quiet-hour close at the producer seam publishes no Event: tests/discovery-events-d1.mjs).
 {
  const w=world();await w.seed([emptyEvent()]);
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['published']);
- await Authority.writeWorkflow(w.env,{...(await w.record()),outbox:[emptyEvent()]},'d1:workflow:'+w.revision());
+ await w.patch(record=>({...record,outbox:[emptyEvent()]}));
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows().length,1);
- const quiet=world();await quiet.seed([]);const nothing=await quiet.db.sql('SELECT count(*) AS n FROM event_record');
- assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(quiet.env)),[]);assert.equal(Number(nothing[0].n),0);assert.equal(quiet.rows().length,0);
 }
 
-// 13. authority: an R2 executor record is not handled (no write, the legacy delivery stays); a non-`d1` Events marker refuses the entry and the notice without writing.
+// 13. authority boundary: an installed marker that is not `d1`/`open` is a REFUSED read (ADR 0162), nothing is written or claimed; a non-`d1` Events marker refuses the entry and the notice without writing.
 {
  const r2=world({discovery:'r2'});
- // the marker is not `d1`/`open` (ADR 0162: never read as the R2 objects): the read is refused, nothing is written, nothing is claimed delivered
  const refused0=await V.deliverDiscoveryOutboxD1(r2.env);assert.equal(refused0.delivered,0);assert.equal(refused0.error,'event_visibility_unavailable');assert.equal(r2.rows().length,0);
  const legacy=world({events:'r2'});await legacy.seed([hourEvent()]);
  const refused=await V.deliverDiscoveryOutboxD1(legacy.env);
@@ -214,19 +321,40 @@ const code=async promise=>{try{await promise;return null;}catch(error){return er
  const answer=await V.publishDiscoveryNoticeD1(legacy.env,notice());assert.deepEqual([answer.delivery,answer.code],['unavailable','event_authority_legacy']);
 }
 
-// 14. a malformed entry and a foreign notice shape are refused, never guessed.
+// 14. a malformed entry is refused, never guessed.
 {
  const w=world();await w.seed([{type:'discovery',id:'x',kind:'hour',at:'not-a-time'}]);
  const report=await V.deliverDiscoveryOutboxD1(w.env);assert.equal(report.results[0].outcome,'refused');assert.equal(w.rows().length,0);
- assert.equal((await V.publishDiscoveryNoticeD1(w.env,hourEvent())).delivery,'lost');
 }
 
-// 15. the additive seam of `writeWorkflow` is inert without the option and refuses a malformed one.
+// 15. P1.4: legacy obligations. The runtime still converts a settled tick and a settled legacy entry with `discoveryTickEvent`; the adapter takes that converter, never drops an obligation it cannot convert, and a switch gate
+// sees the residual. An open (never settled) tick is dropped by the record write alone, as the legacy delivery drops it.
+{
+ const w=world();
+ await w.seed([startEvent(),tick('legacy-entry'),hourEvent()],{tick:tick('legacy-tick')});
+ assert.equal(V.residualLegacy(await w.record()),2,'a settled tick and a legacy entry are residual obligations');
+ const blocked=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.deepEqual(outcomes(blocked),['legacy_unconverted','published','legacy_unconverted','published']);assert.equal(blocked.residual,2);
+ const left=await w.record();assert.equal(left.tick.id,'legacy-tick');assert.deepEqual(left.outbox.map(item=>item.id),['legacy-entry']);assert.equal(V.residualLegacy(left),2,'nothing legacy was dropped');
+ w.hooks.batches.length=0;
+ const done=await V.deliverDiscoveryOutboxD1(w.env,{legacyEvent});
+ assert.deepEqual(outcomes(done),['published','published']);assert.equal(done.residual,0);assert.deepEqual(writes(w),['joint','joint']);
+ const final=await w.record();assert.equal(final.tick,undefined);assert.deepEqual(final.outbox,[]);assert.equal(V.residualLegacy(final),0);
+ const ids=w.rows().map(row=>row.id);assert.ok(ids.includes('discovery-legacy-tick')&&ids.includes('discovery-legacy-entry'));
+ const legacyRow=w.rows().find(row=>row.id==='discovery-legacy-tick');assert.equal(JSON.parse(legacyRow.details).kind,'run');assert.equal(legacyRow.phase,null);
+ const open=world();await open.seed([],{tick:{id:'open',startedAt:AT,chunks:1}});
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(open.env)),['dropped']);assert.equal((await open.record()).tick,undefined);assert.equal(open.rows().length,0);
+ const bad=world();await bad.seed([tick('legacy-entry')]);
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(bad.env,{legacyEvent:()=>{throw new Error('boom');}})),['legacy_unconverted']);
+ assert.equal((await bad.record()).outbox.length,1);
+}
+
+// 16. the witness plan is read-only and fail closed: no etag or a malformed etag plans nothing, and planning writes nothing.
 {
  const w=world();await w.seed([]);
- assert.equal((await Authority.writeWorkflow(w.env,{...RECORD,outbox:[]},'d1:workflow:'+w.revision())).saved,true);
- assert.equal((await Authority.writeWorkflow(w.env,{...RECORD,outbox:[]},'d1:workflow:'+w.revision(),{appendStatements:[null]})).saved,false);
- assert.equal((await Authority.writeWorkflow(w.env,{...RECORD,outbox:[]},'d1:workflow:'+w.revision(),{appendStatements:'no'})).saved,false);
+ assert.equal((await Authority.planWorkflowWitness(w.env,RECORD,null)).planned,undefined);
+ assert.equal((await Authority.planWorkflowWitness(w.env,RECORD,'bogus')).planned,undefined);
+ const plan=await Authority.planWorkflowWitness(w.env,{...RECORD,outbox:[]},'d1:workflow:'+w.revision());
+ assert.equal(plan.planned,true);assert.equal(plan.witness.length,2);assert.equal(w.revision(),1,'planning writes nothing');
 }
-void code;
 console.log('discovery-event-visibility-d1: ok');
