@@ -210,6 +210,10 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // the early facts diagnostic is persisted with its code and never turns the outcome into a failure
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[],{facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});
  assert.deepEqual(summaryOf(r).facts,{drained:false,code:'effect_failed'});assert.equal(r.result.status,'finished');
+ // a budget-cut step's cursor reaches the NEXT admission step and is dropped when a step returns none
+ {const seen=[];const cuts=[done({more:true,pending:5,cursor:['a','b']}),done({more:true,resolved:1,pending:3,counts:{moved:1}}),done({more:false,reason:'drained',pending:0})];
+  order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{...wl('committed',[]),continueAdmission:async(c,o)=>{seen.push(o?.cursor??null);return cuts.shift();}},reconcile:mkp('reconcile')});
+  assert.deepEqual(seen,[null,['a','b'],null],'cursor carried one step, then reset');}
  // an unobserved value stays unknown: a failing step leaves `pending` null, records the code and ends the continuation (never reported as drained)
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true,resolved:3,pending:3,counts:{moved:3}}),new Error('d1')]),reconcile:mkp('reconcile')});
  sum=summaryOf(r).admission;assert.equal(r.result.reason,'complete');assert.deepEqual([sum.pending,sum.stop,sum.steps,sum.resolved],[null,'admission_failed',2,6]);assert.ok(order.includes('reconcile'));

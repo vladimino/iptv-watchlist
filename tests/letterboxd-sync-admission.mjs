@@ -342,6 +342,17 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const stop={...identity({}),resolve:async(e,items)=>{calls3.push(items.length);return {labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:true,class:'transport',reason:'rate_limited',retryAt:null,attempts:0,streak:1,terminal:false}]))};}};
  await admissionStep({repository:WatchlistD1,identity:stop,epochGuard})(ctx(env3),{limit:3,now:NOW});
  assert.deepEqual(calls3,[3],'a transport stop is not retried in a loop');
+ // ADR 0252 decision 5: 13 non-moving rows then a healthy one. The step's pass cap cuts the first step (`stopped: budget`) with a cursor; the continuation, given that cursor, reaches the healthy row and never re-offers the carried ids; without the cursor it would starve.
+ {const {db:db5}=open(),env5={DB:db5};await publish(env5,[...Array.from({length:13},(_,i)=>film(i)),film(99)],'s5','2026-11-21T09:40:00.000Z');
+  const calls5=[];const lid13=Array.from({length:14},(_,i)=>'f'+i);
+  const pick={...identity({}),resolve:async(e,items)=>{calls5.push(items.map(i=>i.lid));return items.some(i=>i.lid==='f99')?{labels:new Map([['f99',{}]]),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f99'?{checked:true,class:'settled',reason:'verified',attempts:0}:{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:0,streak:0,terminal:false}]))}:deferred(items.map(i=>i.lid));}};
+  const step5=admissionStep({repository:WatchlistD1,identity:pick,epochGuard});
+  const first=await step5(ctx(env5),{limit:3,now:NOW});
+  assert.equal(first.stopped,'budget','twelve rows in four passes is the cap');assert.equal(first.cursor.length,12,'every offered id is carried');
+  assert.equal(first.resolved,0);assert.ok(!calls5.flat().includes('f99'));
+  const second=await step5(ctx(env5),{limit:3,now:NOW,exclude:first.cursor});
+  assert.equal(second.resolved,1,'the healthy 13th+ row is reached through the cursor');
+    assert.ok(!calls5.slice(4).flat().some(l=>first.cursor.includes(l)),'no carried id is re-offered: '+JSON.stringify(calls5.slice(4)));void lid13;}
  // an exhausted invocation budget ends the step
  const {db:db4}=open(),env4={DB:db4};await publish(env4,[film(0),film(1),film(2),film(3)],'s4','2026-11-21T09:40:00.000Z');
  const calls4=[];
