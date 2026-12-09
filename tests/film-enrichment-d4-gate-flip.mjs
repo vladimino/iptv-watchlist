@@ -8,6 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {D1Error} from '../scripts/d1-adapter.mjs';
 import fs from 'node:fs';
 import {objectFingerprint} from '../scripts/d1-migration-window-production.mjs';
+const refusing=(real,kind='statement')=>({...real,prepare:real.prepare,calls:real.calls,async batch(s){try{await real.batch(s);}catch(e){throw new D1Error(kind,e.message);}}});
 import * as Op from '../scripts/measure-gate-production.mjs';
 import {COUNTER_COLUMNS} from '../src/canonical-receipt-measure.js';
 
@@ -144,15 +145,26 @@ const rejects=(file,text)=>{try{sql(file,text);}catch(error){return String(error
  assert.equal(error.details.request.operator,OP);assert.ok(error.details.before&&error.details.after,'before and after evidence is kept');
  assert.equal(control(file)[0].measure_gate,'off','the gate was not moved');
 }
+// an unclassified post-dispatch error with an unchanged readback is NEVER a proven zero effect
+{
+ const {file}=world();
+ const real=d1Standin(file);
+ const odd={...real,prepare:real.prepare,async batch(){throw new Error('socket hang up');}};
+ const ctx=tracker();
+ const error=await stop(Op.execute('set-gate',{binding:odd,ctx,params:P('require','hold',4,1)}),'write_uncertain');
+ assert.equal(error.details.retry,false);assert.equal(error.details.reason,'write_error_unclassified');assert.deepEqual(ctx.states,['unknown','unknown']);
+ const w=d1Standin(world().file);const wrapped={...w,prepare:w.prepare,async batch(){throw new D1Error('transport','boom');}};
+ await stop(Op.execute('set-gate',{binding:wrapped,ctx:tracker(),params:P('require','hold',4,1)}),'write_uncertain');
+}
 // a rejected statement (the trigger refuses a non-consecutive gate revision via a tampered statement) is also read back and classified, never retried
 {
  const {file}=world();
- const db=d1Standin(file,{rewrite:text=>text.replace('measure_gate_revision=measure_gate_revision+1','measure_gate_revision=measure_gate_revision+5')});
+ const db=refusing(d1Standin(file,{rewrite:text=>text.replace('measure_gate_revision=measure_gate_revision+1','measure_gate_revision=measure_gate_revision+5')}));
  const ctx=tracker();
- const error=await stop(Op.execute('set-gate',{binding:db,ctx,params:{direction:'require',schemaVersion:72,mode:'hold',revision:4,gateRevision:1,operator:OP}}),'not_applied');
+ const error=await stop(Op.execute('set-gate',{binding:db,ctx,params:{direction:'require',schemaVersion:72,mode:'hold',revision:4,gateRevision:1,operator:OP}}),'statement_failed');
  assert.equal(error.details.retry,false);assert.equal(db.calls.batches,1);assert.equal(control(file)[0].measure_gate,'off');
 }
-// a lost response (a D1 write_uncertain error) whose readback shows the exact expected state is a COMMITTED flip proven by the readback; with the state unchanged it is not_applied. Neither is retried.
+// a lost response (a D1 write_uncertain error) whose readback shows the exact expected state is a COMMITTED flip proven by the readback; with the state unchanged it is write_uncertain (the request may still land). Neither is retried.
 {
  const {file}=world();
  const real=d1Standin(file);
@@ -375,7 +387,7 @@ const rejects=(file,text)=>{try{sql(file,text);}catch(error){return String(error
  assert.equal(lost.exit,3);assert.equal(lost.result.reason,'write_uncertain');assert.equal(lost.result.retry,false);assert.equal(lost.result.writes,null,'unproved: writes unknown, never claimed none');assert.equal(lost.result.details.reason,'unexpected_transition');assert.ok(lost.result.evidence.request.operator);
  // a proven zero effect (the rejected statement, state exactly the before image) is the only `not_applied`
  const zero=world();
- const rejected=await Op.runMeasureGateProduction({argv:SET('require','hold',4,1),deps:{binding:d1Standin(zero.file,{rewrite:text=>text.replace('measure_gate_revision=measure_gate_revision+1','measure_gate_revision=measure_gate_revision+5')})}});
- assert.equal(rejected.result.reason,'not_applied');assert.equal(rejected.result.writes,false);assert.equal(rejected.result.retry,false);
+ const rejected=await Op.runMeasureGateProduction({argv:SET('require','hold',4,1),deps:{binding:refusing(d1Standin(zero.file,{rewrite:text=>text.replace('measure_gate_revision=measure_gate_revision+1','measure_gate_revision=measure_gate_revision+5')}))}});
+ assert.equal(rejected.result.reason,'statement_failed');assert.equal(rejected.result.writes,false);assert.equal(rejected.result.retry,false);
 }
 console.log('film-enrichment-d4-gate-flip ok');

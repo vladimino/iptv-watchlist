@@ -161,8 +161,11 @@ async function write(binding,sql,params,ctx){
   throw error instanceof D1Error&&error.kind==='statement'?new OperatorStop('statement_failed',3,{statement:true}):error;
  }
 }
-// A lost or wrapped transport answer: a D1 `write_uncertain` anywhere in the cause chain. The request may still land late.
+// A lost or wrapped transport answer: a D1 `write_uncertain` anywhere in the cause chain. The request may still land late. (It only names a reason; it is NOT what decides zero effect, see `answered`.)
 const lostResponse=error=>{for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause)if(current instanceof D1Error&&current.kind==='write_uncertain')return true;return false;};
+// POSITIVE evidence of a known outcome, the only thing that may qualify an unchanged readback as a zero effect: an ACKNOWLEDGED statement (the batch call returned) or a DEFINITIVE refusal that `write()` itself classified (an OperatorStop:
+// the binding refused before dispatch, or D1 answered with a statement error). Any other exception after dispatch, typed or not, wrapped or not, is unclassified: the request may still land, so it is never a proven zero effect.
+const answered=thrown=>thrown===null||thrown instanceof OperatorStop;
 const KEYS=['id','mode','revision','gate','gateRevision','updatedAt','updatedBy'];
 const sameControl=(a,b)=>Boolean(a&&b)&&KEYS.every(key=>a[key]===b[key]);
 
@@ -185,7 +188,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  let after;
  try{after=await readState(binding);}
  catch{throw uncertain('readback_unreadable');}
- const lost=lostResponse(thrown);
+ const known=answered(thrown);
  const intact=after.schemaVersion===before.schemaVersion&&!after.missing.length&&!after.mismatched.length&&after.controlRows===1;
  if(intact&&sameControl(after.control,expected)){
   // Attributable to this operation (exact row, cardinality one, its own timestamp and token). The append-only counts must not be lower; mutable counts are observed, never asserted.
@@ -194,13 +197,13 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
   ctx.track('committed');
   return {operation:'set-gate',direction,writes:true,writeState:'committed',request,rowsWritten:ROWS_WRITTEN_NOTE,before:view(before),after:view(after)};
  }
- // Proven zero effect: the response was known (no lost transport), the pinned definitions and the whole control row are exactly the before image. A new attempt needs a fresh preflight and a GO that still holds.
- if(intact&&!lost&&sameControl(after.control,before.control)){
+ // Proven zero effect: the outcome was KNOWN by positive evidence (an acknowledged statement or a definitive refusal, `answered`), the pinned definitions and the whole control row are exactly the before image. A new attempt needs a fresh preflight and a GO that still holds.
+ if(intact&&known&&sameControl(after.control,before.control)){
   ctx.track('none');
   throw new OperatorStop(thrown instanceof OperatorStop?thrown.reason:'not_applied',3,{retry:false,request,before:view(before),after:view(after)});
  }
  // Everything else is unproved: a lost response, a control row that moved to something else (including a concurrent change), a missing or unreadable control row, changed definitions. Never `none`, never retried.
- throw uncertain(lost?'response_lost':after.control?'unexpected_transition':'control_unreadable',{after:view(after),...(thrown instanceof OperatorStop&&thrown.reason!=='write_uncertain'?{statementError:thrown.reason}:{})});
+ throw uncertain(!known?(lostResponse(thrown)?'response_lost':'write_error_unclassified'):after.control?'unexpected_transition':'control_unreadable',{after:view(after),...(thrown instanceof OperatorStop&&thrown.reason!=='write_uncertain'?{statementError:thrown.reason}:{})});
 }
 
 export function parseArgs(argv){
