@@ -575,6 +575,9 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "discovery-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
  "taste-profile-event-d1.mjs": {
   "suite": "core"
  },

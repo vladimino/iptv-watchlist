@@ -307,7 +307,7 @@ const sameJSON=(a,b)=>sortedJSON(a)===sortedJSON(b);
 const sameSources=(a,b)=>sameJSON(a.map(sourceOf).sort(sourceOrder),b.map(sourceOf).sort(sourceOrder));
 // The hourly report graph only (ADR 0240 decision 4): both phases known, the same frozen occurrence, no references and no sources. A row
 // with no phase (a non-hour Discovery event: start, resumed, any other body) has no mutation, and a different body is a conflict.
-function discoveryPlan(state,input){
+export function discoveryPlan(state,input){
  const {row}=state,current=rankOf(row.phase),next=rankOf(input.phase);
  // The typed source relationships are frozen identities: unchanged ones are allowed in every phase, a changed set is a conflict.
  if(current===null||next===null||input.occurred!==row.occurred_at||Number(row.child_count)!==0||input.refs.length||!sameSources(state.sources.map(storedSource),input.sources))throw fault('event_identity_conflict');
