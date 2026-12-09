@@ -137,8 +137,9 @@ request body size, are **unknown** (not retained).
   not run**, so there is no provider-side drift recomputation. What is retained: the pre-image owner export
   (`O1`, 3 Film and 4 Person entries, all `verified` with a non-null identity link, i.e. no key was
   unresolved or ambiguous before the edit) and, from an offline re-run of the same `commit` over those exact
-  rows, an edit-affected set of **exactly one Film key (the edit target)**: the owner batch of 13
-  statements (the 14th request item is the revision read) carried 4 index statements, all for that one
+  rows, an edit-affected set of **exactly one Film key (the edit target)**: the owner write batch
+  (13 statements in that re-run, against 14 in the measured request; the one-statement difference is not
+  explained from retained records) carried 4 index statements, all for that one
   Film, and 2 owner-row statements. The other two Film keys produced no index statements. W1's zero-drift
   prediction (3 `unchanged_verified`) therefore stands as the only classification evidence for them. The
   actual inserted links/states of the provider O1 request are **not retained** (no per-statement SQL), so an
