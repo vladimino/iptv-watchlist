@@ -1406,6 +1406,10 @@ export const FILES={
  "epg-workflow-rollover.mjs": {
   "suite": "core"
  },
+ "epg-seal-retention.mjs": {
+  "suite": "core",
+  "note": "AIR-917: a WeakRef and forced-GC proof that dead mirrors, scan result and catalog are released before seal_stage."
+ },
  "epg-path-a-feasibility.mjs": {
   "suite": "core",
   "note": "The tiny-scale replay must be exact and must refuse bad paths. heapUsed>0 only proves a sample was recorded."
