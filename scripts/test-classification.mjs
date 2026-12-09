@@ -698,6 +698,9 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-credits-namespace.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },
