@@ -278,6 +278,9 @@ export const FILES={
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-wiring.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -545,6 +548,9 @@ export const FILES={
  "canonical-person-o2-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-parity.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -666,6 +672,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-universal.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-universal-production.mjs": {
   "suite": "core"
  },
  "personal-facts-support.mjs": {
