@@ -56,6 +56,10 @@ Every write takes a structured `fence`, and the repository **builds** the guard 
 
 `invalid_input`, `fence_required`, `fence_run_mismatch`, `stale_owner`, `pointer_moved`, `fence_lost`, `idempotency_collision`, `payload_digest_mismatch`, `version_identity_mismatch`, `stage_changed`, `payload_too_large`, `binding_mismatch`, `version_exists_not_current`, `generation_not_found`, `concurrent_commit` (a unique key was taken between read and commit: re-read and retry), `constraint_violation`, `unavailable`. A refusal is a returned value `{ok: false, refusal, detail}` and never leaves a partial write.
 
+## First consumer: the read facade (P17, in progress)
+
+`src/film-prediction-read-facade.js` is the shared read facade by `film.id` with authority routing (route `legacy` or `film_id`, injected; the default always answers `legacy`). It receives this repository by injection and imports none, so the inertness assertions above still hold: no runtime file imports the repository or names the 0064 tables, and the Worker bundle does not contain it. The first reader on the facade is the `film_id` branch of the Film aggregate predictions section (`src/film-aggregate.js`). The reader inventory and the dispositions of the others are in the [AIR-887 evidence](../../evidence/prediction/air-887-p17-reader-inventory-2026-12-09.md). Wiring the repository into the Worker is an activation step with its own evidence and is not part of P17.
+
 ## Retirement and what is not delivered
 
 This node adds no compatibility layer and retires nothing yet: the legacy readers and writers keep their authority until P11, and each one is retired by its own card (ADR 0245 decision 12). Not delivered here: the comparator and reconciler (P4), the selection planner (P5), the runner and submit contract (P6), the read facade and reader migration (P17), the shadow backfill and baseline (P8, P10), the cutover (P11). The schema is applied inertly in production (AIR-873); this repository has no live caller, so no production row is written or read through it, and this document claims offline and dormant conformance only.
