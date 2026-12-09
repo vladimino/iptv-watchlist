@@ -563,6 +563,9 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "taste-profile-event-d1.mjs": {
+  "suite": "core"
+ },
  "event-authority.mjs": {
   "suite": "core"
  },
