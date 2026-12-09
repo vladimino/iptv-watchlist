@@ -30,3 +30,10 @@ export const SECTION_NAMES=marks.map(match=>match[1].split('/').at(-1));
 export const ALL_ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 export const PREDECESSOR_CHAIN=ALL_ACTIVE.filter(name=>name<G1_BASENAME);
 export const predecessorSql=()=>PREDECESSOR_CHAIN.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+
+// The state of a database AFTER the G1 batch: the numbered file installs the listing-evidence objects and the same atomic batch inserts the one
+// `watchlist_listing_capability` row (capture, generation 0, `captured_through` = the pointer version; a fresh scratch chain has pointer version 0).
+// A test that runs the REAL Watchlist publisher on the whole active chain models production after G1 with this row; without it the schema holds the
+// evidence objects but no marker and the publisher refuses `unavailable` BY CONTRACT (the window between 0073 and its capture row never exists in production).
+export const postG1CaptureSql=(pointerVersion=0)=>"INSERT INTO watchlist_listing_capability (id, mode, generation, captured_through, updated_at) VALUES (1, 'capture', 0, "+pointerVersion+", '2026-12-09T00:00:00.000Z');";
+export const POST_G1_CAPTURE_SQL=postG1CaptureSql(0);
