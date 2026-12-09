@@ -11,6 +11,8 @@
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
 import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
 import {lineageProvenanceSql} from './canonical-receipt-measure.js';
+import {publishEvent} from './event-record-store.js';
+import {readEventAuthority,eventRoute,guardLegacyEventWrite} from './event-authority.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -206,15 +208,44 @@ async function putEvent(env,event){
  }
  return false;
 }
+// AIR-785 / ADR 0240 decision 5 (class (b)): the D1 form of the delivery. Used ONLY when the Events authority proves `d1`; on `r2` (or no marker) the legacy R2 put above is unchanged. The Event is the same frozen
+// `outcomeEvent` of the immutable columns; `pub` is the retired legacy transport marker and is not part of it. The Event insert and the marker flip are ONE D1 batch (the publisher's witness): the flip is the exact
+// compare-and-swap of the legacy path (`state='pending'` at the `attempts` the row was read with) and must change exactly one row, or change none only while the marker already reads `delivered` (a replay by another
+// tick or after a lost reply). A zero-row flip over a still pending, moved or missing marker aborts the whole batch, Event included: visibility and `delivered_at` can never disagree, and a wrong witness is never success.
+export const producerEventInput=event=>{
+ const {id,type,at,pub,...details}=event;
+ void pub;
+ return {id,type,occurredAt:at,details,refs:[],sources:[]};
+};
+const OUTCOME_DELIVERED="SELECT state='delivered' FROM canonical_producer_outcome WHERE id=?";
+async function publishOutcomeD1(env,row,event,now){
+ const ack=env.DB.prepare("UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?").bind(now,row.id,row.attempts);
+ try{await publishEvent(env,producerEventInput(event),{witness:[{statement:ack,settled:{sql:OUTCOME_DELIVERED,binds:[row.id]}}]});return true;}
+ catch{
+  // An ambiguous result (the batch may have committed and only its reply been lost): the durable marker is the truth. Delivered means the Event and the marker are both there; anything else backs off.
+  try{const marked=await env.DB.prepare(OUTCOME_DELIVERED).bind(row.id).first();return Object.values(marked||{})[0]===1;}catch{return false;}
+ }
+}
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
- if(typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
+ const hasBucket=typeof env?.BUCKET?.put==='function';
+ let route;
+ try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:hasBucket?'authority_unavailable':'bucket_unavailable'};}
+ if(route==='legacy'&&!hasBucket)return {...stats,skipped:'bucket_unavailable'};
  const now=iso(nowMs),cap=Math.max(1,Math.min(OUTCOME_DRAIN_MAX,Number(limit)||OUTCOME_DRAIN_MAX));
  const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,at,id LIMIT ?").bind(now,cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
   const event=outcomeEvent(row);
-  const ok=event?await putEvent(env,event):false;
+  let ok=false;
+  if(route==='d1'){
+   ok=event?await publishOutcomeD1(env,row,event,now):false;
+   if(ok){stats.delivered++;continue;}
+  }else if(event){
+   // The legacy effect is an R2 put: a FRESH precheck right before it, so a switch that landed during this pass stops the pass (the cross-store guarantee is the quiescence proof, not this check).
+   try{await guardLegacyEventWrite(env);}catch(error){stats.failed++;return {...stats,skipped:error?.code==='event_authority_unavailable'?'authority_unavailable':'authority_d1'};}
+   ok=await putEvent(env,event);
+  }
   const update=ok
    ?["UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=? RETURNING id",[now,row.id,row.attempts]]
    :["UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=? WHERE id=? AND state='pending' AND attempts=? RETURNING id",[iso(nowMs+OUTCOME_RETRY_MS),row.id,row.attempts]];

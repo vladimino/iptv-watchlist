@@ -1,0 +1,253 @@
+// AIR-785 / ADR 0240 decision 5, class (b): the Canonical Producer outcome Events are published to D1 by the EXISTING hourly drain, through the shared publisher, with the
+// `canonical_producer_outcome` marker flip in the SAME batch. Offline: the REAL migrations on scratch sqlite, the REAL publisher (src/event-record-store.js), the REAL authority
+// marker and the REAL `drainOutcomes`. INERT: the route is `d1` only after the Events marker switch (an owner L3 operation); with the marker on `r2` the legacy R2 delivery is
+// asserted unchanged first. No production binding is read or written.
+import assert from 'node:assert/strict';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {switchEventsToD1} from './event-authority-lib.mjs';
+import * as Events from '../src/canonical-producer-events.js';
+import * as Store from '../src/event-record-store.js';
+
+const H=3600000,iso=ms=>new Date(ms).toISOString();
+const AT='2026-12-09T08:00:00.000Z',T0=Date.parse(AT),NOW=T0+H;
+const P='run-p';
+const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
+const row=(file,id)=>sql(file,`SELECT * FROM canonical_producer_outcome WHERE id='${id}'`)[0];
+const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
+
+function bucket(){
+ const objects=new Map(),puts=[];
+ return {objects,puts,async put(key,value,options={}){if(options.onlyIf?.etagDoesNotMatch==='*'&&objects.has(key))throw new Error('412 precondition');puts.push(key);objects.set(key,JSON.parse(value));return {};}};
+}
+// A scratch database with the real migrations, the Film/Person marker open (the producer tables write only then) and, when asked, the Events marker switched to d1.
+function world({d1=true,withBucket=false}={}){
+ const file=migrated();
+ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ if(d1)switchEventsToD1(file);
+ const store=bucket();
+ const env={DB:d1Standin(file),...(withBucket?{BUCKET:store}:{})};
+ return {file,env,store};
+}
+let serial=0;
+// An outcome row as the terminal batch writes it: born pending, never attempted, due at `due`.
+function seed(file,{outcome='passed',n=null,at=AT,due=AT,extra=''}={}){
+ const epoch=n??(++serial);
+ const id=Events.outcomeId(P+serial,outcome,epoch);
+ const stop=outcome==='stopped'||outcome==='held';
+ const columns=['id','programme_run_id','input_generation','outcome','owner_epoch','at','run_recorded','state','attempts','next_attempt_at','created_at'];
+ const values=[`'${id}'`,`'${P+serial}'`,'10',`'${outcome}'`,String(epoch),`'${at}'`,'0',"'pending'",'0',`'${due}'`,`'${at}'`];
+ if(outcome==='superseded'){columns.push('prior_state');values.push("'active'");}
+ if(stop){columns.push('stopped_by','recovery_class','recovery');values.push("'receipt_stale'","'receipt'","'eligible'");}
+ sql(file,`INSERT INTO canonical_producer_outcome (${columns.join(',')}) VALUES (${values.join(',')})`+extra);
+ return id;
+}
+const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,source_count,seq,details FROM event_record ORDER BY id');
+
+// ---- the legacy route (marker r2) is unchanged: one R2 object, no D1 Event --------------------------------------------------------
+{
+ const {file,env,store}=world({d1:false,withBucket:true});
+ const id=seed(file);
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0},'legacy: the same stats shape as before');
+ assert.equal(store.puts.length,1,'legacy: one create-only R2 put');
+ assert.ok(store.puts[0].startsWith('events/items/')&&store.puts[0].endsWith(id+'.json'),'legacy: the events/items key');
+ assert.equal(count(file,'event_record'),0,'legacy: no D1 Event');
+ const marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.delivered_at],['delivered',1,iso(NOW)],'legacy: the marker flip by compare-and-swap');
+ // no bucket on the legacy route: nothing is delivered and the row stays owed
+ const second=world({d1:false});seed(second.file);
+ assert.deepEqual(await Events.drainOutcomes(second.env,{nowMs:NOW}),{taken:0,delivered:0,failed:0,conflicts:0,skipped:'bucket_unavailable'});
+ assert.equal(count(second.file,'canonical_producer_outcome',"state='pending'"),1);
+}
+
+// ---- legacy race: the switch lands while a legacy pass is running -> the pass stops before the next R2 write ------------------------
+{
+ const {file,env,store}=world({d1:false,withBucket:true});
+ const a=seed(file,{due:AT}),b=seed(file,{due:iso(T0+1000)});
+ const put=store.put.bind(store);
+ store.put=async(...args)=>{const result=await put(...args);switchEventsToD1(file);return result;};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual([stats.taken,stats.delivered,stats.failed,stats.skipped],[2,1,1,'authority_d1'],'the second legacy write is refused once the marker reads d1');
+ assert.equal(store.puts.length,1,'no R2 object after the switch');
+ assert.equal(row(file,a).state,'delivered');
+ assert.deepEqual([row(file,b).state,row(file,b).attempts],['pending',0],'the refused row is untouched and still owed');
+}
+
+// ---- an unprovable marker never guesses a route -----------------------------------------------------------------------------------
+{
+ const {file,env}=world({d1:false,withBucket:true});
+ const id=seed(file);
+ sql(file,'DROP TRIGGER event_authority_one_way');
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:0,delivered:0,failed:0,conflicts:0,skipped:'authority_unavailable'});
+ assert.equal(count(file,'event_record'),0);assert.equal(row(file,id).state,'pending');
+ const noBucket=world({d1:false});sql(noBucket.file,'DROP TRIGGER event_authority_one_way');
+ assert.equal((await Events.drainOutcomes(noBucket.env,{nowMs:NOW})).skipped,'bucket_unavailable','without R2 the legacy answer is kept');
+}
+
+// ---- the d1 route: Event + marker flip in ONE batch, no R2 -------------------------------------------------------------------------
+{
+ const {file,env}=world();
+ const id=seed(file,{outcome:'stopped'});
+ const batches=[];
+ const real=env.DB.batch.bind(env.DB);
+ env.DB.batch=async statements=>{batches.push(statements.map(item=>item.text));return real(statements);};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0});
+ const writers=batches.filter(statements=>statements.some(item=>/^\s*(INSERT|UPDATE)/i.test(item)));
+ assert.equal(writers.length,1,'exactly ONE write batch: the Event and the marker flip (the snapshot and readback batches are SELECT-only)');
+ assert.ok(batches.filter(statements=>!writers.includes(statements)).every(statements=>statements.every(item=>/^\s*SELECT/i.test(item))),'every other batch is a read');
+ const text=writers[0];
+ const insert=text.findIndex(item=>/INSERT INTO event_record /.test(item)),flip=text.findIndex(item=>/UPDATE canonical_producer_outcome SET state='delivered'/.test(item));
+ assert.ok(insert>=0&&flip>insert,'the marker flip follows the Event insert in the same batch');
+ assert.ok(text.some(item=>/event_authority/.test(item)),'the d1 fence is in the batch');
+ const stored=events(file);
+ assert.deepEqual(stored.map(r=>[r.id,r.type,r.origin,r.occurred_at,r.child_count,r.source_count]),[[id,'canonical_producer','live',AT,0,0]]);
+ const details=JSON.parse(stored[0].details);
+ for(const key of ['id','type','at','pub'])assert.ok(!(key in details),key+' is a column or the retired marker, not details');
+ assert.deepEqual([details.outcome,details.reason,details.recoveryClass,details.recovery,details.runRecorded],['stopped','receipt_stale','receipt','eligible',false]);
+ const marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.delivered_at],['delivered',1,iso(NOW)]);
+ assert.deepEqual(await Events.drainOutcomes(env,{nowMs:NOW+H}),{taken:0,delivered:0,failed:0,conflicts:0},'a delivered row is never taken again');
+ assert.equal(count(file,'event_record'),1);
+ assert.deepEqual(await Events.readOutcomeDelivery(env),{active:true,readable:true,pending:0,oldestPendingAt:null},'the Monitor fact reads the marker, not R2');
+ // the legacy alias is registered with the Event, so an old events/items reference resolves to it
+ assert.equal(count(file,'event_legacy_key',`event_id='${id}'`),1);
+}
+
+// ---- every terminal disposition becomes its Event, and only its own marker moves -------------------------------------------------
+{
+ const {file,env}=world();
+ const ids={passed:seed(file,{outcome:'passed'}),stopped:seed(file,{outcome:'stopped'}),superseded:seed(file,{outcome:'superseded'}),held:seed(file,{outcome:'held'})};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:4,delivered:4,failed:0,conflicts:0});
+ for(const [outcome,id] of Object.entries(ids)){
+  const stored=await Store.readEvent(env,id);
+  assert.equal(JSON.parse(stored.row.details).outcome,outcome);
+  assert.equal(row(file,id).state,'delivered');
+ }
+ assert.equal(JSON.parse((await Store.readEvent(env,ids.superseded)).row.details).reason,'newer_publication');
+ assert.equal(JSON.parse((await Store.readEvent(env,ids.superseded)).row.details).priorState,'active');
+ assert.equal(JSON.parse((await Store.readEvent(env,ids.passed)).row.details).openResults,null,'an unrecorded run reports no counters, never zeros');
+}
+
+// ---- zero-row flip (the marker moved under the batch): nothing becomes visible, no unchecked success -------------------------------
+{
+ const {file,env}=world();
+ const id=seed(file);
+ const real=env.DB.batch.bind(env.DB);
+ let moved=false;
+ env.DB.batch=async statements=>{
+  // another tick backed the row off between the read and the write batch: attempts moved once, the row is still pending
+  if(!moved&&statements.some(item=>/^\s*(INSERT|UPDATE)/i.test(item.text))){moved=true;sql(file,`UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at='${iso(NOW+H)}' WHERE id='${id}'`);}
+  return real(statements);
+ };
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:0,failed:1,conflicts:1},'a flip that changes no row over a moved pending marker is a failure and a lost compare-and-swap');
+ assert.equal(count(file,'event_record'),0,'the Event rolled back with the failed witness');
+ assert.equal(count(file,'event_legacy_key'),0);
+ const marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.next_attempt_at],['pending',1,iso(NOW+H)],'the other writer\'s state is kept');
+}
+
+// ---- concurrent replay: two ticks on the same row publish ONE Event and ONE flip ---------------------------------------------------
+{
+ const {file,env}=world();
+ const id=seed(file);
+ const [a,b]=await Promise.all([Events.drainOutcomes(env,{nowMs:NOW}),Events.drainOutcomes(env,{nowMs:NOW})]);
+ assert.equal(count(file,'event_record'),1,'one Event');
+ assert.equal(Number(sql(file,'SELECT COUNT(*) AS n FROM event_record WHERE seq IS NOT NULL')[0].n),1,'one sequence number consumed');
+ const marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.delivered_at],['delivered',1,iso(NOW)],'one flip: attempts moved once');
+ assert.equal(a.delivered+b.delivered>=1,true);
+ assert.equal(a.failed+b.failed,0,'a replay is delivered, never a failure');
+}
+
+// ---- a peer already delivered it (settled): the zero-row flip is accepted ONLY because the marker proves it -----------------------
+{
+ const {file,env}=world();
+ const id=seed(file);
+ const peer=iso(NOW-60000);
+ // the peer published the same Event and flipped the marker; this tick had read the row as pending
+ const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
+ await Store.publishEvent(env,Events.producerEventInput(Events.outcomeEvent(rows[0])));
+ sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${peer}',attempts=attempts+1 WHERE id='${id}'`);
+ const real=env.DB.prepare.bind(env.DB);
+ let served=false;
+ env.DB.prepare=text=>{
+  if(!served&&/FROM canonical_producer_outcome WHERE state='pending'/.test(text)){served=true;return {bind:()=>({all:async()=>({results:rows})})};}
+  return real(text);
+ };
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats.failed,0);assert.equal(stats.delivered,1);
+ assert.equal(count(file,'event_record'),1,'still one Event: the replay inserted nothing');
+ const marker=row(file,id);
+ assert.deepEqual([marker.state,marker.delivered_at,marker.attempts],['delivered',peer,1],'the peer\'s delivery time is untouched');
+}
+
+// ---- ambiguous commit: the batch committed and only its reply was lost -------------------------------------------------------------
+{
+ const {file,env}=world();
+ const id=seed(file);
+ const real=env.DB.batch.bind(env.DB);
+ let lost=true;
+ env.DB.batch=async statements=>{const result=await real(statements);if(lost&&statements.some(item=>/^\s*(INSERT|UPDATE)/i.test(item.text))){lost=false;throw new Error('D1_ERROR: network connection lost');}return result;};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0},'the durable marker is the truth: delivered, not retried');
+ assert.equal(count(file,'event_record'),1);
+ assert.deepEqual([row(file,id).state,row(file,id).attempts],['delivered',1],'no second flip, no backoff');
+ assert.deepEqual(await Events.drainOutcomes(env,{nowMs:NOW+H}),{taken:0,delivered:0,failed:0,conflicts:0});
+}
+
+// ---- a batch that never ran: the row backs off one hour, no Event, nothing lost ----------------------------------------------------
+{
+ const {file,env}=world();
+ const id=seed(file);
+ const real=env.DB.batch.bind(env.DB);
+ let down=true;
+ env.DB.batch=async statements=>{if(down)throw new Error('D1_ERROR: unavailable');return real(statements);};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:0,failed:1,conflicts:0});
+ assert.equal(count(file,'event_record'),0);
+ let marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.next_attempt_at],['pending',1,iso(NOW+H)]);
+ down=false;
+ assert.equal((await Events.drainOutcomes(env,{nowMs:NOW+30*60000})).taken,0,'not due before the hour');
+ assert.deepEqual(await Events.drainOutcomes(env,{nowMs:NOW+H}),{taken:1,delivered:1,failed:0,conflicts:0},'delivered when due again');
+ marker=row(file,id);
+ assert.deepEqual([marker.state,marker.attempts],['delivered',2]);
+}
+
+// ---- a foreign Event holding the id is a refusal, never an overwrite; fairness: it cannot starve the others -----------------------
+{
+ const {file,env}=world();
+ const ids=[];
+ for(let i=0;i<9;i++)ids.push(seed(file,{outcome:'passed',due:iso(T0+i*1000)}));
+ // the oldest row's identity is already held by a different body
+ await Store.publishEvent(env,{id:ids[0],type:'canonical_producer',occurredAt:AT,details:{outcome:'passed',foreign:true},refs:[],sources:[]});
+ const before=events(file).find(r=>r.id===ids[0]).details;
+ let stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:8,delivered:7,failed:1,conflicts:0},'the bound is 8 a tick; the refused row fails alone');
+ assert.equal(events(file).find(r=>r.id===ids[0]).details,before,'the foreign Event is untouched');
+ assert.deepEqual([row(file,ids[0]).state,row(file,ids[0]).attempts,row(file,ids[0]).next_attempt_at],['pending',1,iso(NOW+H)],'the refused row moved one hour back');
+ stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0},'the next tick reaches the row behind it');
+ stats=await Events.drainOutcomes(env,{nowMs:NOW+H});
+ assert.deepEqual([stats.taken,stats.failed],[1,1],'the refused row is retried only when due, and stays refused and visible');
+ assert.equal(count(file,'canonical_producer_outcome',"state='pending'"),1);
+}
+
+// ---- the Producer paths are not touched --------------------------------------------------------------------------------------------
+{
+ const {file}=world();
+ const id=seed(file);
+ // The outcome insert and the schema contract of the terminal batch are unchanged: the row is born pending, never attempted, not delivered, and the D1 route adds no column or table.
+ const born=row(file,id);
+ assert.deepEqual([born.state,born.attempts,born.delivered_at],['pending',0,null]);
+ const before=sql(file,"SELECT name FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%' ORDER BY name").map(r=>r.name);
+ assert.equal(before.length,8,'the outbox is exactly the migration 0038 table, its pending index and six triggers (+ the staged payload ones when applied): no new object');
+}
+assert.equal(await code(Promise.resolve(Events.producerEventInput({id:'x',type:'canonical_producer',at:AT}))),null);
+
+console.log('canonical-producer-outcome-d1-events: the outcome Event and its delivered marker are one D1 batch on the d1 route (terminal dispositions, zero-row flip, concurrent replay, peer-settled, lost reply, retry, foreign identity, fairness), the r2 route is unchanged, and an unprovable marker never guesses');
