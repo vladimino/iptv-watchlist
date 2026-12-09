@@ -393,7 +393,10 @@ function frozenDay(run){
   // Read-after-unknown: a proven run of this Madrid date is the success, whoever drove it — unless an event or Ratings hand-over is still owed.
   if(done.state==='proven'&&!owed&&!handover)return {finished:true,runId:run.runId,run,published:run.runId,note:done.recovered?'recovered_complete':null};
   const fresh=run&&['metadata','epg'].includes(run.stage)&&Number.isFinite(Date.parse(run.updatedAt||''))&&now-Date.parse(run.updatedAt)<EXTERNAL_FRESH_MS;
-  const usable=run&&(run.stage==='seal'||fresh||await publishedEpgRun(fe,run)||(done.state==='proven'&&(owed||handover))||(run.stage==='complete'&&started!==runKey&&!run.error&&owed));
+  // AIR-917: after a confirmed interrupted attempt the same run of this Madrid day is resumed, whatever its `updatedAt` age. A step that dies leaves no durable progress, so
+  // the 15-minute stale rule alone would replace the run (and its checkpoint) on every retry; the failure budget, not the clock, now bounds the retries.
+  const resuming=run&&['metadata','epg'].includes(run.stage)&&started===runKey&&control.failure?.code==='step_interrupted'&&(!control.checkpoint?.runId||control.checkpoint.runId===run.runId);
+  const usable=run&&(run.stage==='seal'||fresh||resuming||await publishedEpgRun(fe,run)||(done.state==='proven'&&(owed||handover))||(run.stage==='complete'&&started!==runKey&&!run.error&&owed));
   if(!usable){
    const reply=await body(await postSync(fe,null,'/api/sync/start',{},'internal'));
    if(!reply.runId)return {failure:{code:'evidence_contradictory'}};
@@ -452,6 +455,23 @@ function frozenDay(run){
   const clock=ctx.clock||(()=>Date.now()),began=clock();
   // The action takes the step lease first: a step of another holder that is still live (a previous instance, an external step admitted
   // before the switch) is waited for, never raced.
+  // AIR-917: a confirmed interrupted attempt: the previous executor step took the lease and the lease ran out unreleased (the isolate was killed, for example by the 128 MB
+  // limit, which throws nothing the step could classify). It is counted under the failure budget exactly once, keyed by the dead lease's holder id. The dead lease is read
+  // BEFORE this action takes the lease and stays in place until the count is committed to the control record, so a replayed or conflicted action finds the same holder and
+  // either counts it (nothing was committed) or skips it (already committed). It is a transient failure under its own code (the cause is unknown, never labelled as memory),
+  // spends a cooldown, and the budget caps turn a repeating interruption into a visible `budget_exhausted` quarantine instead of an endless silent retry. The run, its day,
+  // checkpoint and receipt are untouched; `drive` resumes the same run.
+  const lease=await readLease(env).catch(()=>null),dead=lease&&!lease.malformed&&lease.record&&lease.record.released!==true&&lease.record.kind==='executor'&&!leaseLive(lease.record,now)?lease.record:null;
+  if(dead&&control.interrupted?.holder!==dead.holder){
+   const applied=policy().applyFailure(control.budget,{code:'step_interrupted'},{now,phase:control.checkpoint?.phase??null,checkpoint:control.checkpoint?.key??null,random:ctx.random});
+   const next={...control,updatedAt:iso(now),budget:applied.budget,cooldownUntil:applied.cooldownUntil,failure:{class:'transient',code:'step_interrupted'},interrupted:{holder:dead.holder,acquiredAt:dead.acquiredAt||null,expiredAt:dead.expiresAt,countedAt:iso(now),phase:control.checkpoint?.phase??null,count:(control.interrupted?.count??0)+1},...(applied.quarantine?{quarantine:{...applied.quarantine,at:iso(now)}}:{})};
+   let counted;
+   try{counted=await writeControl(env,adm,next);}catch{return {kind:'sleep',until:now+policy().cooldownMs(1,ctx.random),reason:'d1_unavailable'};}
+   if(!counted)return {kind:'sleep',until:now+SLEEP_FLOOR_MS,reason:'write_conflict'};
+   // Sanitized and bounded: ids, times, counts and the last durable checkpoint phase only; the cause is unknown and is reported as such.
+   try{console.log(JSON.stringify({event:'epg_step_interrupted',at:iso(now),runKey:/^\d{4}-\d{2}-\d{2}$/.test(String(runKey))?runKey:null,instanceId:id,cause:'unknown',lastPhase:String(next.interrupted.phase||'').slice(0,32)||null,count:next.interrupted.count,consecutive:applied.budget.consecutive,total:applied.budget.total,quarantined:!!applied.quarantine,leaseAgeMs:Math.max(0,Date.parse(dead.expiresAt)-Date.parse(dead.acquiredAt||dead.expiresAt))}));}catch{}
+   return applied.quarantine?{kind:'stop',reason:applied.quarantine.reason}:{kind:'sleep',until:Date.parse(applied.cooldownUntil),reason:'cooldown'};
+  }
   const taken=await acquireStep(env,{kind:'executor',modeRevision:adm.modeRevision,now}).catch(()=>({busy:true,until:now+policy().COOLDOWNS_MS[0]}));
   if(taken.reason)return {kind:'stop',reason:taken.reason};
   if(taken.busy)return {kind:'sleep',until:Math.max(taken.until,now+SLEEP_FLOOR_MS),reason:'step_lease_held'};

@@ -1646,4 +1646,62 @@ for(const stage of ['epg','seal']){
   const c=await control(h);assert.equal(c.doneAt,null);assert.equal(c.publishedRunId,null);
  }
 }
+// 8. AIR-917: an interrupted executor step (its lease ran out unreleased, as when the isolate is killed by the memory limit) is counted under the failure budget
+// exactly once, spends a cooldown, never recreates the run of the day while the budget lasts, and ends in a bounded `budget_exhausted` quarantine when it repeats.
+{
+ const day='2026-11-07',due=Date.parse('2026-11-07T16:00:00Z');
+ const setup=()=>{
+  const h=cloudflare({pipeline:pipeline({metadataSteps:0})});
+  return h;
+ };
+ const ctxAt=(now,extra={})=>({runKey:day,series:0,epoch:1,id:'epg_20261107_0',now:()=>now,clock:()=>now,random:()=>0.5,...extra});
+ const kill=async(h,now)=>{// a step takes the lease and never ends it
+  const taken=await h.epg.acquireStep(h.env,{kind:'executor',modeRevision:1,now});assert.ok(taken.step);return taken.step.holder;
+ };
+ {// counted once, the run of the day is resumed, not replaced, and a replayed action does not count it again
+  const h=setup();
+  await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'stuck',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due),cursor:0,remaining:0};
+  const holder=await kill(h,due+MIN);
+  const after=due+30*MIN;// the lease ran out long ago and the run is older than the 15-minute freshness window
+  const first=await h.epg.act(h.env,ctxAt(after));
+  assert.equal(first.kind,'sleep');assert.equal(first.reason,'cooldown');assert.equal(h.state.calls.length,0,'an interrupted attempt is not retried in the same action');
+  let c=await control(h);
+  assert.equal(c.budget.consecutive,1);assert.equal(c.budget.total,1);eq(c.failure,{class:'transient',code:'step_interrupted'});
+  assert.equal(c.interrupted.holder,holder);assert.equal(c.interrupted.count,1);assert.ok(Date.parse(c.cooldownUntil)>after);
+  assert.equal(JSON.stringify(c).includes('exceeded_memory'),false,'an unknown cause is never labelled as memory');
+  const replay=await h.epg.act(h.env,ctxAt(after+1000));
+  assert.equal(replay.reason,'cooldown');c=await control(h);assert.equal(c.budget.consecutive,1,'a replayed action does not count the same interruption twice');assert.equal(c.interrupted.count,1);
+  const resumeAt=Date.parse(c.cooldownUntil)+1000;h.state.now=()=>resumeAt;
+  const resumed=await h.epg.act(h.env,ctxAt(resumeAt));
+  assert.ok(h.state.calls.length>=1);assert.ok(h.state.calls.every(call=>call.pathname!=='/api/sync/start'),'the stale run of the day is resumed, never replaced');
+  assert.equal(h.state.sync.runId,'stuck');
+  c=await control(h);assert.equal(c.budget.consecutive,1,'the resumed step spends no further budget');assert.equal(c.checkpoint.runId,'stuck','the checkpoint names the resumed run');assert.equal(c.interrupted.count,1);
+  assert.notEqual(resumed.reason,'cooldown');
+ }
+ {// a healthy step and a busy answer are not interruptions
+  const h=setup();
+  await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'ok',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due+MIN),cursor:0,remaining:0};
+  const live=await h.epg.acquireStep(h.env,{kind:'executor',modeRevision:1,now:due+MIN});assert.ok(live.step);
+  const waited=await h.epg.act(h.env,ctxAt(due+2*MIN));
+  assert.equal(waited.reason,'step_lease_held');assert.equal((await control(h)).budget.total,0,'a live step is a wait, not a failure');
+  await h.epg.endStep(h.env,live.step);
+  h.state.now=()=>due+3*MIN;await h.epg.act(h.env,ctxAt(due+3*MIN));
+  const c=await control(h);assert.equal(c.budget.total,0,'a healthy step spends no budget');assert.equal(c.interrupted??null,null);
+ }
+ {// repeated interruptions are bounded: the fifth consecutive one quarantines the run visibly, and nothing further runs
+  const h=setup();
+  await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'stuck',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due),cursor:0,remaining:0};
+  let now=due;let last=null;
+  for(let n=0;n<Policy.BUDGET_CAPS.consecutive;n++){
+   now+=10*MIN;await kill(h,now);now+=61*MIN;last=await h.epg.act(h.env,ctxAt(now));
+  }
+  assert.equal(last.kind,'stop');assert.equal(last.reason,'budget_exhausted');
+  const c=await control(h);assert.equal(c.quarantine.reason,'budget_exhausted');assert.equal(c.interrupted.count,Policy.BUDGET_CAPS.consecutive);
+  assert.equal(h.state.calls.length,0,'the interrupted attempts were never retried blind');
+  const stopped=await h.epg.act(h.env,ctxAt(now+H));assert.equal(stopped.reason,'quarantined');
+ }
+}
 console.log('epg-orchestration: ok');
