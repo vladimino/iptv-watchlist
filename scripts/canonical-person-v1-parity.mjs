@@ -179,6 +179,10 @@ export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
  const markers={};
  for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ // Defense in depth for the writers that carry no revision bump (the O2 seed statements, owner-review entry replacement, offline operator scripts): the row
+ // count of every captured table. A bump-less INSERT/DELETE moves it; an in-place UPDATE by such a writer is not detectable here (see the runbook limits).
+ const counts={};
+ for(const spec of EXTRACT_TABLES)counts[spec.name]=await countOf(binding,'SELECT COUNT(*) AS n FROM '+spec.name+(spec.where?' WHERE '+spec.where:''));
  const revisions={person:{},film:{}};
  let cursor=null;
  for(;;){
@@ -189,23 +193,28 @@ export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
   cursor=[last.kind,last.id];
  }
  const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
- return {at:now(),markers,markersDigest:sha256(stableJson(markers)),revisions,
+ return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,countsDigest:sha256(stableJson(counts)),revisions,
   personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film)};
 }
 export function fenceDiff(before,after){
  const moved={persons:[],films:[]};
  for(const kind of ['person','film']){
   const ids=new Set([...Object.keys(before.revisions[kind]),...Object.keys(after.revisions[kind])]);
-  for(const id of [...ids].sort())if((before.revisions[kind][id]??0)!==(after.revisions[kind][id]??0))moved[kind==='person'?'persons':'films'].push(id);
+  // presence is part of the comparison: a row that appears or disappears is a movement, never equal to a missing/zero value
+  for(const id of [...ids].sort()){
+   const a=Object.hasOwn(before.revisions[kind],id)?before.revisions[kind][id]:null,b=Object.hasOwn(after.revisions[kind],id)?after.revisions[kind][id]:null;
+   if(a!==b)moved[kind==='person'?'persons':'films'].push(id);
+  }
  }
- return {markersMoved:before.markersDigest!==after.markersDigest,movedPersons:moved.persons,movedFilms:moved.films,
-  moved:before.markersDigest!==after.markersDigest||moved.persons.length>0||moved.films.length>0};
+ const countsMoved=Object.keys(before.counts).filter(name=>before.counts[name]!==after.counts[name]);
+ return {markersMoved:before.markersDigest!==after.markersDigest,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
+  moved:before.markersDigest!==after.markersDigest||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
 }
 const assertSameFence=(before,after,reason)=>{
  const diff=fenceDiff(before,after);
- if(diff.moved)throw stop(reason,{markersMoved:diff.markersMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,persons:diff.movedPersons.slice(0,50),films:diff.movedFilms.slice(0,50)});
+ if(diff.moved)throw stop(reason,{markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,persons:diff.movedPersons.slice(0,50),films:diff.movedFilms.slice(0,50)});
 };
-const fenceSummary=fence=>({at:fence.at,personRows:fence.personRows,filmRows:fence.filmRows,personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest});
+const fenceSummary=fence=>({at:fence.at,personRows:fence.personRows,filmRows:fence.filmRows,personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest});
 
 // ---- the local replica ----
 const literal=value=>{
@@ -246,7 +255,14 @@ export async function createReplica(dir,{migrationsDir}={}){
 // Loads the extracted rows: triggers off (their guards belong to production writers), the singleton marker rows replaced by the live ones, triggers back on after the load.
 export function replicaSink(replica){
  return {
-  prepare(){sqliteScript(replica.file,replica.triggers.map(item=>'DROP TRIGGER IF EXISTS '+item.name+';').join('\n')+'\n'+SINGLETON_TABLES.map(name=>'DELETE FROM '+name+';').join('\n'));},
+  prepare(){sqliteScript(replica.file,replica.triggers.map(item=>'DROP TRIGGER IF EXISTS '+item.name+';').join('\n')+'\n'+SINGLETON_TABLES.map(name=>'DELETE FROM '+name+';').join('\n')+'\nDELETE FROM canonical_revision;');},
+  // the captured fence rows themselves (kind, id, revision as read live; updated_at is the fence time): the replica reader and the S8 manifest see the REAL revisions
+  revisions(fence){
+   const rows=[];
+   for(const kind of ['person','film'])for(const [id,revision] of Object.entries(fence.revisions[kind]))rows.push({kind,id,revision,updated_at:fence.at});
+   for(let at=0;at<rows.length;at+=PAGE_SIZE)this.rows('canonical_revision',rows.slice(at,at+PAGE_SIZE));
+   return rows.length;
+  },
   rows(table,rows){sqliteScript(replica.file,'BEGIN;\n'+insertSql(table,rows)+'COMMIT;');},
   finish(){sqliteScript(replica.file,replica.triggers.map(item=>item.sql+';').join('\n'));},
  };
@@ -353,34 +369,44 @@ export function groundingCalls(witness,{films=0,aliases=0}={}){
  }
  return calls;
 }
-const answerOf=async fn=>{try{return {ok:fn===undefined?null:await fn()};}catch(error){return {error:error?.code??error?.message??'error'};}};
-// Runs one call (following nextCursor pages) on an env and returns the list of page answers, errors as data (so a failure that BOTH readers raise compares equal).
-async function runCall(call,env,{sleep,retry}){
+export const GROUND_PAGE_CAP=1000;
+const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){return {error:error?.code??error?.message??'error'};}};
+// Runs one call (following nextCursor pages) on an env; errors are data, but a call only counts as OBSERVED when every page answered and the traversal ended
+// (no nextCursor left). A page cap reached, an error, a stalled cursor are all `observed:false`.
+export async function runCall(call,env,{sleep,retry}){
  const answers=[];
- let cursor=null;
- for(let page=0;page<1000;page++){
+ let cursor=null,finished=false,stalled=false;
+ for(let page=0;page<GROUND_PAGE_CAP;page++){
   const out=await answerOf(()=>retry?retried(()=>call.run(env,cursor),{sleep}):call.run(env,cursor));
   answers.push(out);
+  if(out.error){finished=true;break;}
   const next=out.ok?.nextCursor??null;
-  if(!call.paged||!next||out.error)break;
+  if(!call.paged||!next){finished=true;break;}
+  if(next===cursor){stalled=true;break;}
   cursor=next;
  }
- return answers;
+ return {answers,finished,stalled,errored:answers.some(item=>item.error),observed:finished&&!stalled&&!answers.some(item=>item.error)};
 }
+// A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
+// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed.
 export async function ground({live,replica,witnesses,counts,sleep,progress=()=>{}}){
- const mismatches=[];
- const observed={byClass:{},calls:0,pages:0};
+ const failures=[];
+ const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{}};
  for(const witness of witnesses){
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   const [liveAnswers,replicaAnswers]=[await runCall(call,{DB:live},{sleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
-   observed.calls++;observed.pages+=liveAnswers.length;
+   const [l,r]=[await runCall(call,{DB:live},{sleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
+   observed.attempted++;observed.pages+=l.answers.length;
    observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
-   if(stableJson(liveAnswers)!==stableJson(replicaAnswers))mismatches.push({class:witness.class,id:witness.id,call:call.name,livePages:liveAnswers.length,replicaPages:replicaAnswers.length,liveDigest:sha256(stableJson(liveAnswers)),replicaDigest:sha256(stableJson(replicaAnswers))});
+   const base={class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
+   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers))});
+   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?.error??null,replicaError:r.answers.find(item=>item.error)?.error??null});
+   else if(!l.observed||!r.observed)failures.push({...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal'});
+   else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;}
   }
   progress({witness:witness.class});
  }
- return {observed,mismatches};
+ return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch')};
 }
 
 // ---- the O2 state (read only; never rewritten) ----
@@ -438,6 +464,9 @@ async function readLegacyInput(replica,snap){
 }
 
 // ---- estimate ----
+// Requests one live reader call costs, measured against the real reader by the offline test (a Person above the caps costs more pages, never more per page).
+export const READER_REQUESTS=Object.freeze({person:16,filmographyPage:11,aliasPage:8,key:9});
+export const pagesOf=rows=>Math.floor(rows/PAGE_SIZE)+1; // keyset paging stops on a short page, so an exact multiple costs one more (empty) read
 export async function estimate(binding){
  const counts={};
  for(const spec of EXTRACT_TABLES)counts[spec.name]=await countOf(binding,'SELECT COUNT(*) AS n FROM '+spec.name+(spec.where?' WHERE '+spec.where:''));
@@ -445,21 +474,36 @@ export async function estimate(binding){
  counts.canonical_revision_film=await countOf(binding,"SELECT COUNT(*) AS n FROM canonical_revision WHERE kind='film'");
  counts.holders=await countOf(binding,'SELECT COUNT(DISTINCT person_id) AS n FROM person_record');
  counts.multiRecordHolders=await countOf(binding,'SELECT COUNT(*) AS n FROM (SELECT person_id FROM person_record GROUP BY person_id HAVING COUNT(*)>1)');
- const pages=rows=>Math.max(1,Math.ceil(rows/PAGE_SIZE));
- const capturePages=EXTRACT_TABLES.reduce((sum,spec)=>sum+pages(counts[spec.name]),0);
- const fenceReads=pages(counts.canonical_revision_person+counts.canonical_revision_film)+Object.keys(MARKER_SQL).length+2; // + the schema check (two reads)
+ counts.maxCreditsPerHolder=await countOf(binding,'SELECT COALESCE(MAX(c),0) AS n FROM (SELECT COUNT(*) AS c FROM film_person_credit_record GROUP BY person_id)');
+ counts.maxAliasesPerHolder=await countOf(binding,'SELECT COALESCE(MAX(c),0) AS n FROM (SELECT COUNT(*) AS c FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id GROUP BY r.person_id)');
+ const capturePages=EXTRACT_TABLES.reduce((sum,spec)=>sum+pagesOf(counts[spec.name]),0);
+ // one fence = the schema check (2 reads) + every marker table + the paged canonical_revision rows of both kinds
+ const fenceReads=2+Object.keys(MARKER_SQL).length+EXTRACT_TABLES.length+pagesOf(counts.canonical_revision_person+counts.canonical_revision_film);
  const fences=3; // before the capture, after it, after the grounding
- const filmographyRows=counts.film_person_credit_record;
- const groundingHolders=WITNESS_CLASSES.length*DEFAULT_WITNESSES_PER_CLASS;
- const snapshotRows=EXTRACT_TABLES.reduce((sum,spec)=>sum+counts[spec.name],0);
+ const singletonReads=SINGLETON_TABLES.length;
+ const schemaReads=1;
+ // grounding: an upper bound, not an expected value. Holder witnesses (six classes) run readCanonicalPerson plus a filmography and an alias traversal; a holder
+ // witness of a multi-page class is limited to three pages, any other holder to the page count its largest possible collection needs. Key witnesses (four classes, one unknown key) run one resolution each.
+ const perClass=DEFAULT_WITNESSES_PER_CLASS;
+ const holderClasses=6,keyClasses=3,unknownKeys=1;
+ const filmPages=Math.max(3,Math.ceil(counts.maxCreditsPerHolder/FILMOGRAPHY_MAX_LIMIT)),aliasPages=Math.max(3,Math.ceil(counts.maxAliasesPerHolder/FILMOGRAPHY_MAX_LIMIT));
+ const perHolderWitness=READER_REQUESTS.person+READER_REQUESTS.filmographyPage*filmPages+READER_REQUESTS.aliasPage*aliasPages;
+ const holderWitnessesMax=holderClasses*perClass,keyWitnessesMax=keyClasses*perClass+unknownKeys;
+ const groundingReadsMax=holderWitnessesMax*perHolderWitness+keyWitnessesMax*READER_REQUESTS.key;
+ const retryFactor=1+READ_RETRY_DELAYS.length; // every request may be retried at the transport layer up to this many times in total
+ const captureReads=capturePages+singletonReads+schemaReads;
+ const fenceReadsTotal=fenceReads*fences;
+ const productionReadsTotal=captureReads+fenceReadsTotal+groundingReadsMax;
  return {
   counts,
-  capture:{tables:EXTRACT_TABLES.length,keysetPages:capturePages,rowsExtracted:snapshotRows,schemaObjectsRead:1,singletonReads:SINGLETON_TABLES.length},
-  fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReads*fences},
-  productionReadsTotal:capturePages+SINGLETON_TABLES.length+1+fenceReads*fences,
+  capture:{tables:EXTRACT_TABLES.length,keysetPages:capturePages,rowsExtracted:EXTRACT_TABLES.reduce((sum,spec)=>sum+counts[spec.name],0),schemaObjectsRead:schemaReads,singletonReads,readsTotal:captureReads},
+  fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReadsTotal},
+  grounding:{witnessesPerClassDefault:perClass,holderWitnessesMax,keyWitnessesMax,requestsPerHolderWitnessMax:perHolderWitness,filmographyPagesBound:filmPages,aliasPagesBound:aliasPages,readsMax:groundingReadsMax,note:'an upper bound (every witness class populated); the exact attempted/observed call counts are reported with the run'},
+  productionReadsTotal,
+  productionReadsWithRetriesMax:productionReadsTotal*retryFactor,
+  paced:{minIntervalMs:PACING_MIN_INTERVAL_MS,minSecondsAtPacing:Math.ceil(productionReadsTotal*PACING_MIN_INTERVAL_MS/1000)},
   replay:{holders:counts.holders,note:'local sqlite replica, no production request; cost is local CPU and disk (the replica holds the extracted rows)'},
-  grounding:{classes:WITNESS_CLASSES.length,witnessesPerClassDefault:DEFAULT_WITNESSES_PER_CLASS,holdersMax:groundingHolders,note:'a few dozen live reader requests per witness (each live call is compared with the replica); the exact count is reported with the run'},
-  filmographyCreditRows:filmographyRows,
+  filmographyCreditRows:counts.film_person_credit_record,
   pacingMinIntervalMs:PACING_MIN_INTERVAL_MS,
  };
 }
@@ -496,6 +540,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const fence0=await readFence(live.binding,{now});
   const sink=replicaSink(replica);
   sink.prepare();
+  const revisionRowsLoaded=sink.revisions(fence0);
   const manifest={};
   const captureStart=now();
   for(const spec of EXTRACT_TABLES){manifest[spec.name]=await extractTable(live.binding,spec,rows=>sink.rows(spec.name,rows));progress({table:spec.name,rows:manifest[spec.name].rows});}
@@ -510,30 +555,17 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const fence1=await readFence(live.binding,{now});
   assertSameFence(fence0,fence1,'snapshot_moved_during_capture');
   const captured=counted(replica.db);
-  // 3. the offline replay over the replica
+  // 3. the replica's own view of the captured facts: its revisions must be the captured fence rows (the reader and the S8 manifest see the REAL revisions,
+  // never synthetic zeros) and every Person must have one; then everything the grounding needs is derived from these captured facts, BEFORE the live phase
   const snap=await readSnapshot(captured.binding,{now});
   if(snap.diagnostics.missingRecords>0)throw stop('seed_incomplete',{missingRecords:snap.diagnostics.missingRecords});
-  const legacyInput=await readLegacyInput(captured.binding,snap);
+  const replicaPersonRevisions=Object.fromEntries(snap.revRows.map(row=>[row.id,row.revision]));
+  if(stableJson(replicaPersonRevisions)!==stableJson(Object.fromEntries(Object.entries(fence0.revisions.person).sort(([x],[y])=>(x<y?-1:x>y?1:0)))))throw stop('replica_revisions_disagree');
+  const missingRevision=await rowsOf(captured.binding,"SELECT p.id AS id FROM person p WHERE NOT EXISTS (SELECT 1 FROM canonical_revision r WHERE r.kind='person' AND r.id=p.id) ORDER BY p.id LIMIT 50");
+  if(missingRevision.length)throw stop('revision_row_missing',{persons:missingRevision.map(row=>row.id),note:'a Person without a canonical_revision row cannot be fenced or compared with the baseline manifest'});
   const redirects=(await rowsOf(captured.binding,'SELECT from_id,to_person_id FROM person_redirect ORDER BY from_id')).map(row=>({fromId:row.from_id,toId:row.to_person_id}));
-  const factsAfter=await readFacts(captured.binding);
-  const digest={digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)};
   const cohort=holdersOf(snap.membership);
-  const env={DB:captured.binding};
-  const persons=[],unserved=[];
-  let aliasPages=0,filmographyPages=0;
-  for(const [index,personId] of cohort.all.entries()){
-   const out=await replayHolder(env,personId);
-   if(out.unserved)unserved.push(out.unserved);else{persons.push(out.snapshot);aliasPages+=out.aliasPages;filmographyPages+=out.filmographyPages;}
-   if((index+1)%2000===0)progress({replayed:index+1,of:cohort.all.length});
-  }
   const competing=deriveClaims(snap.input,snap.membership).competing;
-  const probes=[];let skippedKeys=0;
-  for(const key of probeKeysOf({claims:snap.storedClaims,competing,scope:keyProbes})){
-   if(!validKey(key.scheme,key.value)){skippedKeys++;continue;}
-   probes.push(await resolvePersonByKey(env,key));
-  }
-  const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes},snapshot:digest,baseline:o2.baselinePlan,revisions:snap.revisions});
-  // 4. live grounding of the replica, bracketed by the same fence
   const filmCounts=new Map(),aliasCounts=new Map(),capped=[];
   {
    const perHolder=new Map();
@@ -549,11 +581,32 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const countsOf=new Map();
   for(const id of cohort.all)countsOf.set(id,{films:filmCounts.get(id)??0,aliases:aliasCounts.get(id)??0});
   for(const row of redirects)countsOf.set(row.fromId,countsOf.get(row.toId)??{});
+  // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
   const groundingStart=now();
-  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{byClass:{},calls:0,pages:0},mismatches:[]};
+  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{}},failures:[],mismatches:[]};
   const fence2=await readFence(live.binding,{now});
   assertSameFence(fence0,fence2,'snapshot_moved_during_grounding');
   const groundingEnd=now();
+  // 5. the offline replay and comparison over the replica
+  const legacyInput=await readLegacyInput(captured.binding,snap);
+  const factsAfter=await readFacts(captured.binding);
+  const digest={digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)};
+  const env={DB:captured.binding};
+  const persons=[],unserved=[];
+  let aliasPages=0,filmographyPages=0;
+  for(const [index,personId] of cohort.all.entries()){
+   const out=await replayHolder(env,personId);
+   if(out.unserved)unserved.push(out.unserved);else{persons.push(out.snapshot);aliasPages+=out.aliasPages;filmographyPages+=out.filmographyPages;}
+   if((index+1)%2000===0)progress({replayed:index+1,of:cohort.all.length});
+  }
+  const probes=[];let skippedKeys=0;
+  for(const key of probeKeysOf({claims:snap.storedClaims,competing,scope:keyProbes})){
+   if(!validKey(key.scheme,key.value)){skippedKeys++;continue;}
+   probes.push(await resolvePersonByKey(env,key));
+  }
+  const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes},snapshot:digest,baseline:o2.baselinePlan,revisions:snap.revisions});
+  const holderRevisions=snap.revisions;
+  const moved=report.manifest?.movedPersons??null;
   // 5. the report
   const limitations={partialRecords:persons.filter(item=>item.partial.records).length,partialExternalIds:persons.filter(item=>item.partial.externalIds).length,partialFormerIds:persons.filter(item=>item.partial.formerIds).length,unserved:unserved.length,keysSkippedInvalid:skippedKeys};
   const evidence={
@@ -566,13 +619,17 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    fences:{before:fenceSummary(fence0),afterCapture:fenceSummary(fence1),afterGrounding:fenceSummary(fence2)},
    intervals:{runStartedAt:startedAt,captureStartedAt:captureStart,captureEndedAt:captureEnd,groundingStartedAt:groundingStart,groundingEndedAt:groundingEnd},
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
+   revisions:{loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,holdersCompared:Object.keys(holderRevisions).length,
+    baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
+   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length},
   };
+  const groundingComplete=witnessesPerClass>0&&grounded.observed.attempted>0&&grounded.observed.observed===grounded.observed.attempted&&grounded.failures.length===0;
   const result={
    operation:'verify',writes:false,writeState:'none',operatorSha256:operatorSha256(),harnessVersion:PARITY_VERSION,reportVersion:REPORT_VERSION,
-   ok:report.ok&&grounded.mismatches.length===0,
-   passed:report.passed&&unserved.length===0&&witnessesPerClass>0&&grounded.mismatches.length===0,
+   ok:report.ok&&grounded.failures.length===0,
+   passed:report.passed&&unserved.length===0&&groundingComplete,
    replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
-   liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,calls:grounded.observed.calls,pages:grounded.observed.pages,byClass:grounded.observed.byClass,mismatches:grounded.mismatches,missingShapes:plan.missingShapes},
+   liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
    production:{statements:live.counts.statements,rowsRead:live.counts.rows,writes:0},
    consistency:{guarantee:'equal full (kind,id,revision) row sets of canonical_revision for kinds person and film and equal authority/owner markers before the capture, after it and after the grounding',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries and the snapshot/membership digests in evidence; a later O3 must re-read the same fence and refuse any difference, or run the existing delta/recheck path'},
    replica:{file:keepReplica?replica.file:null,kept:keepReplica,deleted:!keepReplica,migrationsApplied:replica.applied.files},

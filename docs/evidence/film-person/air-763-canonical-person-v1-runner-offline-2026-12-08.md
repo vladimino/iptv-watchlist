@@ -17,10 +17,13 @@ The first version drove the S7 reader once per holder over production REST (abou
 | Full replay | `passed` true on a world reconciled by the real O2 operator; every holder went through the real S7 on the replica; digests match; facts lossless vs the O2 baseline; witnesses grounded with zero mismatches; shapes the fixture lacks are reported as missing |
 | Bounded production reads | A bulk capture, under 400 production statements on the fixture; every statement a `SELECT`/`WITH`; zero batches; the database dump and O2 `baseline.json`/`facts.json` bytes identical before and after; the replica is deleted at the end |
 | Replica fidelity | A dropped live index stops the run (`schema_definition_mismatch`); a live-only change with no fence movement is a grounding mismatch and cannot pass |
-| Fence | A Person revision, a Film-only `canonical_revision` row and an owner marker moving during the capture stop it; a Person moving during the grounding stops it |
+| Fence | A Person revision, a Film-only `canonical_revision` row and an owner marker moving during the capture stop it; a Person moving during the grounding stops it; REAL writers (`splitPerson`, `mutateFilm`, `recordPersonState`) moving the data mid-capture are caught; a bump-less delete is caught by the per-table row counts; a revision row that appears or disappears is a movement (presence is compared exactly) |
+| Real revisions | The replica holds the captured `canonical_revision` rows; `baseline.manifest.movedPersons` equals an independent computation from the live rows with both moved and unchanged holders; a missing live Person revision row stops the run (`revision_row_missing`) |
+| Grounding completeness | Identical errors on both sides, an exhausted page cap and a stalled cursor are failures; attempted and observed calls are reported separately; a multi-page alias holder and a capped holder are replayed (alias continuation) and observed |
+| Writer map | Every `src/` writer of a captured table is pinned with its guard (revision bump in the same batch, or the owner-review marker); a new writer breaks the test until traced |
+| Estimate | The planning envelope includes capture, three fences and the grounding bound; a keyset scan over an exact multiple of the page size counts the extra terminal read |
 | Pagination | A holder with 251 credits is replayed over several filmography pages, complete |
 | Witness selection | Deterministic, per class, smallest multi-page shapes first, missing shapes listed |
-| Fence premise | Every `src/` file that writes a captured table references `canonical_revision` (static pin) |
 | Other | no witnesses means no pass; loss/regression reported; one bounded overload retry on a live grounding read; pin/tree/dirty-tree/state refusals; new report file never overwritten; dormancy |
 
 Measured offline: replaying the real reader costs about 5.5 ms and 27 statements per holder on a 3,000-person scratch replica (about five minutes projected for 56,000 holders).

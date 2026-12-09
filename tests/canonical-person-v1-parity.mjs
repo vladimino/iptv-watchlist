@@ -12,6 +12,9 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as O2 from '../scripts/canonical-person-o2-production.mjs';
 import * as V1 from '../scripts/canonical-person-v1-parity.mjs';
 import * as Reader from '../src/canonical-person-reader.js';
+import * as Members from '../src/canonical-person-membership.js';
+import {mutateFilm} from '../src/canonical-mutations.js';
+import {recordPersonState} from '../src/canonical-person-state.js';
 
 const AT = '2026-12-08T10:00:00.000Z';
 const now = () => AT;
@@ -131,7 +134,10 @@ const firstRecursive = (copy, effect) => { let done = false; return d1Standin(co
   assert.equal(est.capture.tables, V1.EXTRACT_TABLES.length);
   assert.ok(est.capture.keysetPages >= V1.EXTRACT_TABLES.length);
   assert.equal(est.fence.fences, 3);
-  assert.ok(est.productionReadsTotal < 200, 'a bulk capture, not a per-holder census: ' + est.productionReadsTotal);
+  assert.equal(est.productionReadsTotal, est.capture.readsTotal + est.fence.readsTotal + est.grounding.readsMax, 'the planning envelope includes the capture, the three fences AND the grounding');
+  assert.ok(est.productionReadsTotal < 3000 && est.productionReadsWithRetriesMax >= est.productionReadsTotal, 'a bulk capture plus bounded grounding, not a per-holder census: ' + est.productionReadsTotal);
+  assert.equal(est.grounding.holderWitnessesMax, 18);
+  assert.deepEqual([V1.pagesOf(0), V1.pagesOf(1999), V1.pagesOf(2000), V1.pagesOf(4000), V1.pagesOf(4001)], [1, 1, 2, 3, 3], 'a keyset scan ends on a short page: an exact multiple costs one more read');
   assert.equal(db.calls.batches, batches, 'status/estimate send no batch');
 }
 
@@ -154,10 +160,10 @@ assert.deepEqual(report.readerUnserved, []);
 assert.equal(report.liveObservation.source, 'live_observation');
 assert.match(report.liveObservation.scope, /not a census/);
 assert.deepEqual(report.liveObservation.mismatches, []);
-assert.ok(report.liveObservation.calls > 0, 'the replica was grounded in the live reader');
+assert.ok(report.liveObservation.attempted > 0, 'the replica was grounded in the live reader');
 assert.ok(report.liveObservation.missingShapes.includes('multi_page_filmography'), 'a shape the data lacks is reported missing, never faked');
 assert.equal(report.production.writes, 0);
-assert.ok(report.production.statements > 0 && report.production.statements < 400, 'a bounded number of production reads: ' + report.production.statements);
+assert.ok(report.production.statements > 0 && report.production.statements < 1000, 'a bounded number of production reads: ' + report.production.statements);
 assert.ok(report.replay.statements > holders * 5, 'the replay statements ran on the replica, not production');
 assert.equal(report.operatorSha256, sha);
 assert.equal(report.evidence.pins.tree, TREE);
@@ -198,19 +204,19 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
 // ---- consistency fence: Person movement, Film-only movement and marker movement stop the run ----
 {
   const copy = copyWorld('move-person'); let moved = false;
-  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); } }});
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); } }});
   const error = await stop(run(live), 'snapshot_moved_during_capture');
   assert.equal(moved, true); assert.ok(error.details.persons.includes(TA(600)));
 }
 {
   const copy = copyWorld('move-film'); let moved = false;
-  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}');`); } }});
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}');`); } }});
   const error = await stop(run(live), 'snapshot_moved_during_capture');
   assert.equal(error.details.movedFilms, 1, 'a Film-only revision movement is a stop');
 }
 {
   const copy = copyWorld('move-redirect'); let moved = false;
-  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `UPDATE owner_review_authority SET writes='held' WHERE id=1;`); } }});
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { moved = true; exec(copy, `UPDATE owner_review_authority SET writes='held' WHERE id=1;`); } }});
   const error = await stop(run(live), 'snapshot_moved_during_capture');
   assert.equal(error.details.markersMoved, true, 'an authority/owner marker movement is a stop');
 }
@@ -218,6 +224,44 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   const copy = copyWorld('move-ground');
   const live = firstRecursive(copy, () => exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(190)}';`));
   await stop(run(live), 'snapshot_moved_during_grounding');
+}
+
+// ---- REAL writers moving the data during the capture: the fence catches what the production writers actually do (not artificial counter edits) ----
+{
+  const during = async (tag, effect, expectReason = 'snapshot_moved_during_capture') => {
+    const copy = copyWorld(tag); let fired = false;
+    const live = d1Standin(copy, {onQuery: text => { if (!fired && /^SELECT \* FROM film_person_credit_record ORDER BY/.test(text)) { fired = true; return effect(copy); } }});
+    const error = await stop(run(live), expectReason);
+    assert.equal(fired, true, tag);
+    return error;
+  };
+  const envOf = copy => ({DB: d1Standin(copy)});
+  const revOf = (copy, id) => sql(copy, `SELECT revision FROM canonical_revision WHERE kind='person' AND id='${id}'`)[0]?.revision ?? 0;
+  // splitPerson (a real membership writer: person revisions of the holder and the created Person, membership rows, redirects)
+  {
+    const holder = membership[TA(190)];
+    const error = await during('w-split', copy => Members.splitPerson(envOf(copy), {splitId: 'v1:split', personId: holder, expectedRevision: revOf(copy, holder), separate: [TA(190), TD(190)], at: AT}));
+    assert.ok(error.details.persons.includes(holder), 'the split moved the holder: ' + JSON.stringify(error.details));
+    assert.ok(error.details.movedPersons >= 2, 'and the Person it created: ' + JSON.stringify(error.details));
+  }
+  // mutateFilm (film kind: a Film-only writer, no Person revision at all)
+  {
+    const error = await during('w-film', copy => mutateFilm(envOf(copy), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Moved', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}));
+    assert.equal(error.details.movedFilms, 1, 'a real Film writer moves only the film fence: ' + JSON.stringify(error.details));
+    assert.equal(error.details.movedPersons, 0);
+  }
+  // recordPersonState (localization of a Person)
+  {
+    const id = TA(600);
+    const error = await during('w-state', copy => recordPersonState(envOf(copy), {id, expectedRevision: revOf(copy, id), at: AT, requestId: 'v1-r', person: {identity: {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'tmdb', sourceVersion: 'x', provenance: {scope: 'role'}, nextAction: 'stop'}, localization: {dimension: 'localization', status: 'provisional', updatedAt: AT, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Новое'}, value: 'Новое', nextAction: 'keep_provisional'}}}));
+    assert.ok(error.details.persons.includes(id), JSON.stringify(error.details));
+  }
+  // a write path with NO revision bump (as the O2 seed statements): the per-table row counts of the fence catch an insert/delete
+  {
+    const error = await during('w-nobump', copy => exec(copy, "DELETE FROM person_key_claim WHERE rowid=(SELECT MIN(rowid) FROM person_key_claim);"));
+    assert.deepEqual(error.details.countsMoved, ['person_key_claim'], JSON.stringify(error.details));
+    assert.equal(error.details.persons.length + error.details.films.length, 0, 'no revision moved: only the count fence saw it');
+  }
 }
 
 // ---- grounding: a replica that differs from the live reader without any fence movement is a mismatch, never a pass ----
@@ -269,6 +313,48 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   assert.equal(out.snapshot.filmographyComplete, true);
 }
 
+// ---- grounding completeness: only successful, complete, equal observations count ----
+{
+  const stubEnv = answers => ({prepare: () => { throw new Error('unused'); }, answers});
+  const mk = (name, run, paged = false) => ({name, paged, run});
+  const witnessOf = (call) => ({class: 'singleton', id: 'person:x'});
+  // identical errors on both sides are a failure, not agreement
+  const boom = mk('readCanonicalPerson', async () => { const e = new Error('x'); e.code = 'person_read_invalid'; throw e; });
+  const same = await V1.runCall(boom, {}, {retry: false});
+  assert.equal(same.observed, false); assert.equal(same.errored, true);
+  // a cursor that never ends exhausts the page cap and is incomplete, a repeated cursor is stalled
+  let n = 0;
+  const endless = await V1.runCall(mk('readPersonFilmography', async () => ({nextCursor: 'c' + (n++)}), true), {}, {retry: false});
+  assert.equal(endless.observed, false); assert.equal(endless.finished, false); assert.equal(endless.answers.length, V1.GROUND_PAGE_CAP);
+  const stalled = await V1.runCall(mk('readPersonFilmography', async () => ({nextCursor: 'same'}), true), {}, {retry: false});
+  assert.equal(stalled.stalled, true); assert.equal(stalled.observed, false);
+  const fine = await V1.runCall(mk('readCanonicalPerson', async () => ({found: true})), {}, {retry: false});
+  assert.equal(fine.observed, true);
+}
+{
+  // through the real runner: a witness whose live AND replica reads both raise the same domain error is a failure and blocks the pass
+  const copy = copyWorld('both-error');
+  const hit = d1Standin(copy, {onQuery: text => { if (/^\s*WITH RECURSIVE/i.test(text)) throw new Error('D1_ERROR: syntax error in the live reader'); }});
+  const out = await run(hit);
+  assert.equal(out.passed, false);
+  assert.ok(out.liveObservation.failures.some(item => item.reason === 'error' || item.reason === 'mismatch'), JSON.stringify(out.liveObservation.failures).slice(0, 300));
+  assert.equal(out.liveObservation.observed < out.liveObservation.attempted, true, 'attempted and observed are reported separately');
+}
+
+// ---- multi-page aliases and a capped holder are exercised, replayed and grounded ----
+{
+  const copy = copyWorld('aliases');
+  const target = TA(190), holder = membership[target];
+  exec(copy, `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ${Array.from({length: 450}, (_, i) => `('${target}','${holder}','name','Alias ${String(i).padStart(4, '0')}','tmdb','alternative','${AT}')`).join(',')};`);
+  const out = await V1.replayHolder({DB: d1Standin(copy)}, holder);
+  assert.ok(out.snapshot, JSON.stringify(out));
+  assert.ok(out.aliasPages > 1, 'the alias continuation is followed: ' + out.aliasPages);
+  const result = await run(d1Standin(copy));
+  assert.ok(result.liveObservation.byClass.multi_page_aliases > 0 || result.liveObservation.byClass.capped_collection > 0, 'a multi-page/capped holder is selected: ' + JSON.stringify(result.liveObservation.byClass));
+  assert.ok((result.liveObservation.observedByClass.multi_page_aliases ?? 0) + (result.liveObservation.observedByClass.capped_collection ?? 0) > 0, 'and actually observed');
+  assert.deepEqual(result.liveObservation.mismatches, []);
+}
+
 // ---- witness selection: deterministic, per class, missing shapes reported ----
 {
   const membershipX = {'a': 'p1', 'b': 'p2', 'c': 'p2', 'd': 'p3'};
@@ -284,12 +370,43 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   assert.equal(lowest.find(call => call.name === 'readPersonFilmography').paged, true);
 }
 
-// ---- static pin: every src writer of the captured tables bumps canonical_revision (the fence premise) ----
+// ---- static pin: the traced writer map. EVERY src/ file that writes a captured table is listed with its tables and the guard the fence relies on; a new or changed
+// writer breaks this test until it is traced. `revision` = the same batch bumps canonical_revision (person or film kind) for the entity it changes; `marker` =
+// covered by an authority/owner marker generation instead (owner-review entry replacement). The runtime movement of the main paths is proven by the real-writer tests above.
 {
-  const tables = V1.EXTRACT_TABLES.map(spec => spec.name).filter(name => !['film', 'owner_review_entry'].includes(name));
-  const writers = new RegExp('(INSERT( OR [A-Z]+)? INTO|UPDATE|DELETE FROM)\\s+(' + tables.join('|') + ')\\b');
-  const bare = fs.readdirSync('src', {recursive: true}).map(String).filter(name => name.endsWith('.js')).filter(name => { const text = fs.readFileSync(path.join('src', name), 'utf8'); return writers.test(text) && !/canonical_revision/.test(text); });
-  assert.deepEqual(bare, [], 'a writer of a captured table that never mentions canonical_revision would defeat the fence');
+  const WRITERS = {
+    'canonical-film-writers.js': {tables: ['film'], guard: 'revision'},
+    'canonical-mutations.js': {tables: ['film', 'film_external_id', 'film_person_credit', 'film_redirect', 'localization_conflict', 'person', 'person_alias', 'person_external_id'], guard: 'revision'},
+    'canonical-person-key.js': {tables: ['film_person_credit_record', 'person_key_claim', 'person_record', 'person_record_alias', 'person_record_external_id'], guard: 'revision'},
+    'canonical-person-membership.js': {tables: ['person', 'person_key_claim', 'person_record', 'person_record_external_id', 'person_redirect'], guard: 'revision'},
+    'canonical-person-shadow.js': {tables: ['film_person_credit_record', 'person_record', 'person_record_alias', 'person_redirect'], guard: 'revision'},
+    'canonical-person-state.js': {tables: ['localization_conflict', 'person_alias', 'person_dimension'], guard: 'revision'},
+    'film-admission-unified.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
+    'film-admission.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
+    'letterboxd-lid-attach.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
+    'person-enrichment-writer.js': {tables: ['person_localization_source', 'person_record_alias'], guard: 'revision'},
+    // writes through a dynamic table name (`${spec.table}`), so the scan below cannot see it; pinned by name
+    'localization-sources.js': {tables: ['person_localization_source'], guard: 'revision', dynamic: true},
+    'owner-review-d1.js': {tables: ['owner_review_entry'], guard: 'marker'},
+  };
+  const names = V1.EXTRACT_TABLES.map(spec => spec.name);
+  const writes = new RegExp('(?:INSERT(?: OR [A-Z]+)? INTO|UPDATE|DELETE FROM)\\s+(' + names.join('|') + ')\\b', 'g');
+  const found = {};
+  for (const name of fs.readdirSync('src', {recursive: true}).map(String).filter(item => item.endsWith('.js'))) {
+    const text = fs.readFileSync(path.join('src', name), 'utf8');
+    const set = new Set([...text.matchAll(writes)].map(match => match[1]));
+    if (set.size) found[name] = [...set].sort();
+  }
+  const scanned = Object.fromEntries(Object.entries(WRITERS).filter(([, entry]) => !entry.dynamic).map(([name, entry]) => [name, [...entry.tables].sort()]));
+  assert.deepEqual(found, scanned, 'the set of src/ writers of the captured tables (and the tables each writes) is exactly the traced map; trace a new writer before extending it');
+  const bump = /canonical_revision/;
+  for (const [name, entry] of Object.entries(WRITERS)) {
+    const file = path.join('src', name);
+    assert.ok(fs.existsSync(file), name + ' exists');
+    const text = fs.readFileSync(file, 'utf8');
+    if (entry.guard === 'revision') assert.ok(bump.test(text) || /\bBUMP\b|bumpFor|bumpStatement|WITNESS_BUMP/.test(text), name + ' bumps canonical_revision in the writing batch');
+    else assert.ok(/owner_review_authority/.test(text) && /generation/.test(text), name + ' is fenced by the owner-review marker generation');
+  }
 }
 
 // ---- refusals: pin, tree, missing O2 state ----
