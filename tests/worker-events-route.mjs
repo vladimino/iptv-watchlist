@@ -7,9 +7,12 @@ import {d1Standin} from './d1-standin.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import * as EventAuthority from '../src/event-authority.js';
+import * as EventRecordReader from '../src/event-record-reader.js';
+import * as EventRecordStore from '../src/event-record-store.js';
 
 const context=loadWorker();
 context.EventAuthority=EventAuthority;
+context.EventRecordReader=EventRecordReader;
 const calls=[];
 context.RunRecordEventVisibilityD1={
  async flushEpgRunEventD1(env,run){calls.push('epg');return {outcome:'acknowledged'};},
@@ -60,5 +63,22 @@ const guard=async env=>{context.__env=env;try{await call('guardLegacyJournalWrit
  assert.equal(await guard(env),'event_authority_unavailable');
  const wl={runId:'r1',stage:'complete',watchlistEventFixed:true,events:[{type:'watchlist',id:'w1',at:'2026-12-09T10:00:00.000Z'}]};
  assert.equal(await flushWl(env,wl),false);assert.equal(wl.watchlistEventPending,true);assert.equal(puts.length,0);
+}
+// reader: d1 serves the D1 feed (live row, one page shape), r2 never serves D1 rows, an unreadable marker is an explicit degraded error and never a legacy page
+{
+ const page=async(env,cursor=null,after=null)=>{context.__env=env;context.__cursor=cursor;context.__after=after;try{return await call('eventPage(__env,__cursor,__after)');}catch(error){return {error:error.code||error.message};}};
+ const env=world({d1:true});
+ await EventRecordStore.publishEvent(env,{id:'evt-1',type:'epg',occurredAt:'2026-12-09T10:00:00.000Z',details:{films:1},refs:[],sources:[]});
+ const served=await page(env);
+ assert.ok(!served.error,String(served.error));
+ assert.deepEqual(served.events.map(e=>e.id),['evt-1']);
+ assert.equal(typeof served.head.seq,'number');
+ const after=await page(env,null,'0');
+ assert.deepEqual(after.events.map(e=>e.id),['evt-1'],'?after is served by the D1 live feed');
+ assert.equal((await page(env,'not-a-cursor')).error,'invalid_cursor');
+ const legacy=await page(world());
+ assert.ok(!legacy.error||legacy.error!=='event_publication_unavailable','r2: the legacy reader answers');
+ assert.equal((legacy.events||[]).length,0,'r2: no D1 row is served');
+ assert.equal((await page(world({broken:true}))).error,'event_publication_unavailable');
 }
 console.log('worker events route: ok');

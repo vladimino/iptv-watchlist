@@ -1261,6 +1261,19 @@ async function presentEventFilmTitles(env,events){
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
 async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);await presentEventFilmTitles(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
 async function eventPage(env,cursor,after){
+ // AIR-720 (ADR 0240 decision 8): after the switch the D1 feed is the ONE reader. The marker is read per request; `d1` never falls back to the legacy journal, and an unreadable marker or
+ // store is an explicit degraded answer (the route's 503), not a legacy page. Before the switch this branch is not taken and the merged reader below is unchanged.
+ if(env?.DB&&typeof EventAuthority!=='undefined'&&typeof EventRecordReader!=='undefined'){
+  const route=await eventsRoute(env);
+  if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+  if(route==='d1'){
+   let page;
+   try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
+   catch(error){if(error?.code==='invalid_cursor')throw error;const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';throw wrapped;}
+   await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+   return page;
+  }
+ }
  // No D1 binding is the legacy-only fixture environment. Production always binds DB. A bound database that cannot be read is not this path: the merged reader answers 503.
  if(typeof readMergedEventPage==='function'&&env?.DB){
   const merged=await readMergedEventPage(env,{cursor,after,shape:shapeListedEvents});
