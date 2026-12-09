@@ -134,9 +134,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       // (an unchecked deferral, a not-now) must not leave it due in every slot or erase its class: it keeps the unknown reason and waits at the last tier, strictly after the settlement clock (a durable future retry,
       // not an invented movement).
       const undecided = !(outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite' || outcome.class === 'settled'));
-      const unknownLegacy = row.attempts >= identity.MAX_ATTEMPTS && typeof repository.classifyLegacyTerminal === 'function' && repository.classifyLegacyTerminal(row.lastReason, row.attempts) === 'unknown' && row.lastReason != null;
+      // Unknown = a worn row (attempts > 0) whose stored reason is in NO known class (judged by reason alone: a known-vocabulary reason below the former cap is an ordinary row), a NULL reason only at or above the former cap (a fresh NULL-reason row is ordinary).
+      const unknownLegacy = (row.lastReason != null ? row.attempts > 0 : row.attempts >= identity.MAX_ATTEMPTS) && typeof repository.classifyLegacyTerminal === 'function' && repository.classifyLegacyTerminal(row.lastReason, Infinity) === 'unknown';
       if (unknownLegacy && undecided) {
-        reason = row.lastReason;
+        if (row.lastReason != null) reason = row.lastReason;
         if (retryAt === null && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
       }
       const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);

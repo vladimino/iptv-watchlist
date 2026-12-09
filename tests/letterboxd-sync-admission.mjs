@@ -360,10 +360,22 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  await admissionStep({repository:WatchlistD1,identity:spent,epochGuard})({env:env4,epoch:1,now:()=>NOW,deadline:NOW},{limit:3,now:NOW});
  assert.deepEqual(calls4,[3],'no second pass past the deadline');
 }
+// 7d6c. ADR 0252 decision 10 (review): an unknown legacy row below the former cap keeps its reason and waits at the last tier on an undecided answer; reopening an unknown row clears a preexisting future retry so the one reconciliation check is not blocked.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0)],'s6c','2026-11-21T09:40:00.000Z');
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=2, last_reason='mystery_reason' WHERE lid='f0'").run();
+ const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:false,class:'not_now',reason:'deferred',attempts:2,retryAt:null,streak:0,terminal:false}]))})};
+ await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
+ const row=ledger(db).f0;assert.equal(row.last_reason,'mystery_reason','the unknown reason survives an undecided answer');assert.ok(row.next_retry_at&&Date.parse(row.next_retry_at)>NOW,'waits at the last tier');
+ const {db:d2}=open(),e2={DB:d2};await publish(e2,[film(1)],'s6d','2026-11-21T09:40:00.000Z');
+ await d2.prepare("UPDATE watchlist_admission_pending SET state='terminal', attempts=3, last_reason=NULL, next_retry_at='2099-01-01T00:00:00.000Z', updated_at='2026-11-01T00:00:00.000Z' WHERE lid='f1'").run();
+ const r=await WatchlistD1.reopenLegacyTerminal(e2,{now:NOW,limit:1},ctx(e2));
+ assert.equal(r.classes.unknown,1);assert.equal(ledger(d2).f1.state,'pending');assert.equal(ledger(d2).f1.next_retry_at,null,'a future retry no longer blocks the reconciliation');
+}
 // 7d9. ADR 0252 decision 5: the last-tier delay is a RESULT of a real charged check, never a fallback for an unchecked row: an old row whose outcome carries a count but no check gains no delay and no movement.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'s9','2026-11-21T09:40:00.000Z');
- await db.prepare("UPDATE watchlist_admission_pending SET attempts=8 WHERE lid IN ('f0','f1')").run();
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=8, last_reason='redirect_loop' WHERE lid IN ('f0','f1')").run();
  const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f0'?{checked:false,class:'definite',reason:'redirect_loop',attempts:8,retryAt:null,streak:0,terminal:false}:{checked:true,class:'definite',reason:'redirect_loop',attempts:9,retryAt:null,streak:0,terminal:false}]))})};
  const out=await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
  assert.equal(ledger(db).f0.next_retry_at,null,'an unchecked old row gains no delay');

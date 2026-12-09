@@ -706,7 +706,7 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
   // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
   if(kind==='unknown'&&reopened>0)continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=? WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);
   if(outcome==='ok'){reopened++;classes[kind]++;}
   else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};

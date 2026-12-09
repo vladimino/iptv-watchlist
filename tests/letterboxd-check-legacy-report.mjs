@@ -38,4 +38,24 @@ fs.writeFileSync(path.join(dir, 'ledger.json'), JSON.stringify(ledger.map(row =>
 const cli = spawnSync(process.execPath, ['scripts/letterboxd-check-legacy-report.mjs', '--diary', path.join(dir, 'diary.json'), '--ledger', path.join(dir, 'ledger.json')], {encoding: 'utf8'});
 assert.equal(cli.status, 0, cli.stderr); assert.deepEqual(JSON.parse(cli.stdout), report);
 fs.rmSync(dir, {recursive: true, force: true});
+// ADR 0252 decision 10: with the recovery's own classifier the report counts exactly the class-5 rows (reason AND attempts, on the list); a known reason below the former cap is unknown, an off-list row is not reopened (class 1).
+{
+ const {classifyLegacyTerminal}=await import('../src/watchlist-d1.js');
+ const rows=[
+  {lid:'a',state:'terminal',attempts:6,lastReason:'transport_x',onWatchlist:true},
+  {lid:'b',state:'terminal',attempts:2,lastReason:'deferred',onWatchlist:true},
+  {lid:'c',state:'terminal',attempts:7,lastReason:'deferred',onWatchlist:true},
+  {lid:'d',state:'terminal',attempts:6,lastReason:null,onWatchlist:true},
+  {lid:'e',state:'terminal',attempts:6,lastReason:'mystery',onWatchlist:false},
+  {lid:'f',state:'terminal',attempts:1,lastReason:'owner_dismissed',onWatchlist:true}];
+ const r=legacyReport({diary:{films:{}},ledger:rows,classify:classifyLegacyTerminal});
+ assert.equal(r.ledgerUnknownTerminal.count,3,'a (unknown reason), b (below the cap) and d (NULL) are class 5; c is exhaustion, e is off the list, f is the owner');
+}
+// a static inventory of the Watchlist ledger terminal writers: the ONLY business terminal the admission writer records is the owner dismissal (the attempt cap no longer writes one), so no semantic terminal needs a stored-evidence distinction.
+{
+ const src=fs.readFileSync('src/letterboxd-sync-admission.js','utf8');
+ const writers=[...src.matchAll(/state: 'terminal'[^}]*}/g)].map(m=>m[0]);
+ assert.equal(writers.length,1,'one terminal settlement in the admission step: '+writers.join(' | '));
+ assert.match(writers[0],/reason: 'owner_dismissed'/);
+}
 console.log('letterboxd-check-legacy-report: ok');

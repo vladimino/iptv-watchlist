@@ -10,6 +10,7 @@
 // The printed JSON is aggregate by default: counts by last reason and the size of the bounded recovery. Dated evidence records it with the read time and source identity.
 import fs from 'node:fs';
 import {legacyReport} from '../src/domain/letterboxd-check-report.js';
+import {classifyLegacyTerminal} from '../src/watchlist-d1.js';
 
 const args = process.argv.slice(2);
 const value = name => {const at = args.indexOf(name); return at >= 0 ? args[at + 1] : null;};
@@ -17,4 +18,4 @@ const diaryFile = value('--diary'), ledgerFile = value('--ledger');
 if (!diaryFile || !ledgerFile) {console.error('usage: letterboxd-check-legacy-report.mjs --diary <file> --ledger <file> [--ids]'); process.exit(2);}
 const diary = JSON.parse(fs.readFileSync(diaryFile, 'utf8'));
 const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).map(row => ({...row, onWatchlist: row.onWatchlist === 1 || row.onWatchlist === true ? true : row.onWatchlist === 0 || row.onWatchlist === false ? false : null}));
-process.stdout.write(JSON.stringify(legacyReport({diary, ledger, withIds: args.includes('--ids')}), null, 2) + '\n');
+process.stdout.write(JSON.stringify(legacyReport({diary, ledger, withIds: args.includes('--ids'), classify: classifyLegacyTerminal}), null, 2) + '\n');
