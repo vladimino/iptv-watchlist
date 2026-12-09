@@ -95,6 +95,13 @@ const sha=text=>crypto.createHash('sha256').update(String(text)).digest('hex');
  await stop({kind:'pending'},['unresolved','import_pending','transport',false]);
  await stop({kind:'failure',cause:'timeout'},['unresolved','timeout','transport',false]);
  await stop({kind:'failure',cause:'network'},['unresolved','transport','transport',false]);
+ // a transport-declared typed stop keeps stop/until/reason through classification (AIR-825 round 2); a plain failure stays a non-stop unresolved
+ {
+  const typed=await classify({kind:'failure',cause:'network',stop:true,until:1893456000000,reason:'yield_to_watchlist',retry:'not_now'});
+  assert.deepEqual([typed.state,typed.reason,typed.retry,typed.stop,typed.until],['unresolved','yield_to_watchlist','not_now',true,1893456000000]);
+  const bare=await classify({kind:'failure',cause:'network',stop:true});
+  assert.deepEqual([bare.retry,bare.stop,bare.until],['transport',true,null]);
+ }
  // a generic 404 and every non-verified class carry no absence and no Film signal
  for(const answer of [status(404),status(500),{kind:'pending'},{kind:'failure',cause:'timeout'}]){const out=await classify(answer);assert.equal('proven_absent' in out||out.state==='verified'||out.state==='refused',false,JSON.stringify(out));}
  // ONLY the transport's own named policy refusal is a typed refusal, whatever the body says
