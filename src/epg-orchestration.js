@@ -133,9 +133,11 @@ const EpgOrchestration=(()=>{
   return {record:doc.value==null?null:ok?v:null,revision:doc.revision,stored:doc.stored,malformed:!ok};
  }
  // The step takes the lease under the mode revision it was admitted with. Busy while another holder is live; a lost race is busy too.
- async function acquireStep(env,{kind,modeRevision,now=Date.now(),bind=null}){
+ async function acquireStep(env,{kind,modeRevision,now=Date.now(),bind=null,expectLeaseRevision}){
   const held=await readLease(env);
   if(held.malformed)return {busy:false,reason:'evidence_unreadable'};
+  // AIR-917: a caller that reconciled the lease it observed pins that revision; a lease that moved since is neither replaced nor erased, the caller retries.
+  if(expectLeaseRevision!==undefined&&(held.stored?held.revision:null)!==expectLeaseRevision)return {busy:true,until:now+SLEEP_FLOOR_MS};
   if(leaseLive(held.record,now))return {busy:true,until:Date.parse(held.record.expiresAt)+BOUNDARY_MARGIN_MS};
   const holder=crypto.randomUUID();
   const record={schemaVersion:1,holder,kind,modeRevision,acquiredAt:iso(now),expiresAt:iso(now+LEASE_MS),released:false,...(bind?{runKey:bind.runKey,series:bind.series}:{})};
@@ -378,6 +380,16 @@ function frozenDay(run){
  }
 
  // The EPG work of one action: a start, or one existing step. Returns what happened and never swallows a write it may have made.
+ // AIR-917: the run of this Madrid day that an interruption belongs to, read once from the durable evidence. `unreadable` (a failed read) and `malformed` are never
+ // treated as absence; `absent` is a verified empty `sync.json`; `other` is a run of another day or stage that is not pinned for resume.
+ async function pinRun(env,runKey){
+  let run;
+  try{run=await loadJSON(env,'sync.json');}catch{return {state:'unreadable',run:null,resume:null};}
+  if(run===null||run===undefined)return {state:'absent',run:null,resume:null};
+  if(typeof run!=='object'||Array.isArray(run)||typeof run.runId!=='string')return {state:'unreadable',run:null,resume:null};
+  if(['metadata','epg'].includes(run.stage)&&frozenDay(run)===runKey)return {state:'pinned',run,resume:{runKey,runId:run.runId}};
+  return {state:'other',run,resume:null};
+ }
  async function drive(fe,control,{now}){
   const runKey=control.runKey;
   let run=await loadJSON(fe,'sync.json');
@@ -467,19 +479,24 @@ function frozenDay(run){
   const deadLease=observed.record&&!observed.malformed&&observed.record.released!==true&&!leaseLive(observed.record,now)?observed.record:null;
   const dead=deadLease&&deadLease.kind==='executor'&&deadLease.modeRevision===adm.modeRevision&&deadLease.runKey===control.runKey&&deadLease.series===control.series&&control.lastStep?.holder!==deadLease.holder?deadLease:null;
   if(dead&&control.interrupted?.holder!==dead.holder){
-   const applied=policy().applyFailure(control.budget,{code:'step_interrupted'},{now,phase:control.checkpoint?.phase??null,checkpoint:control.checkpoint?.key??null,random:ctx.random});
-   // The run this interruption belongs to, read once from the durable evidence: resume identity survives later failure labels and recovery transitions.
-   let resume=control.resume??null;
-   try{const run=await loadJSON(env,'sync.json');if(run&&['metadata','epg'].includes(run.stage)&&frozenDay(run)===runKey&&typeof run.runId==='string')resume={runKey,runId:run.runId};}catch{}
-   const next={...control,updatedAt:iso(now),budget:applied.budget,cooldownUntil:applied.cooldownUntil,failure:{class:'transient',code:'step_interrupted'},resume,interrupted:{holder:dead.holder,series,acquiredAt:dead.acquiredAt||null,expiredAt:dead.expiresAt,countedAt:iso(now),phase:control.checkpoint?.phase??null,count:(control.interrupted?.count??0)+1},...(applied.quarantine?{quarantine:{...applied.quarantine,at:iso(now)}}:{})};
-   let counted;
-   try{counted=await writeControl(env,adm,next,observed.stored?observed.revision:null);}catch{return {kind:'sleep',until:now+policy().cooldownMs(1,ctx.random),reason:'d1_unavailable'};}
-   if(!counted)return {kind:'sleep',until:now+SLEEP_FLOOR_MS,reason:'write_conflict'};
-   // Sanitized and bounded: ids, times, counts and the last durable checkpoint phase only; the cause is unknown and is reported as such.
-   try{console.log(JSON.stringify({event:'epg_step_interrupted',at:iso(now),runKey:/^\d{4}-\d{2}-\d{2}$/.test(String(runKey))?runKey:null,instanceId:id,cause:'unknown',lastPhase:String(next.interrupted.phase||'').slice(0,32)||null,count:next.interrupted.count,consecutive:applied.budget.consecutive,total:applied.budget.total,quarantined:!!applied.quarantine,leaseAgeMs:Math.max(0,Date.parse(dead.expiresAt)-Date.parse(dead.acquiredAt||dead.expiresAt))}));}catch{}
-   return applied.quarantine?{kind:'stop',reason:applied.quarantine.reason}:{kind:'sleep',until:Date.parse(applied.cooldownUntil),reason:'cooldown'};
+   // Reconcile the durable outcome BEFORE spending any allowance: the dead step may have advanced the checkpoint, or completed or sealed the run, before it died (the control
+   // commit that would show it never happened). Only a run that did neither is a failed attempt. An unreadable run keeps the evidence unconsumed (nothing charged, nothing
+   // started); a complete, sealed or advanced run is left to `drive`, whose read-after-unknown and completion-proof rules certify or fail it, and progress is accounted there.
+   const evidence=await pinRun(env,runKey);
+   if(evidence.state==='unreadable')return {kind:'sleep',until:now+policy().cooldownMs(1,ctx.random),reason:'evidence_unreadable'};
+   const durable=evidence.run&&(['seal','complete'].includes(evidence.run.stage)||(control.checkpoint?.runId===evidence.run.runId&&advanced(evidence.run,control.checkpoint)));
+   if(!durable){
+    const applied=policy().applyFailure(control.budget,{code:'step_interrupted'},{now,phase:control.checkpoint?.phase??null,checkpoint:control.checkpoint?.key??null,random:ctx.random});
+    const next={...control,updatedAt:iso(now),budget:applied.budget,cooldownUntil:applied.cooldownUntil,failure:{class:'transient',code:'step_interrupted'},resume:evidence.resume??control.resume??null,interrupted:{holder:dead.holder,series,acquiredAt:dead.acquiredAt||null,expiredAt:dead.expiresAt,countedAt:iso(now),phase:control.checkpoint?.phase??null,count:(control.interrupted?.count??0)+1},...(applied.quarantine?{quarantine:{...applied.quarantine,at:iso(now)}}:{})};
+    let counted;
+    try{counted=await writeControl(env,adm,next,observed.stored?observed.revision:null);}catch{return {kind:'sleep',until:now+policy().cooldownMs(1,ctx.random),reason:'d1_unavailable'};}
+    if(!counted)return {kind:'sleep',until:now+SLEEP_FLOOR_MS,reason:'write_conflict'};
+    // Sanitized and bounded: ids, times, counts and the last durable checkpoint phase only; the cause is unknown and is reported as such.
+    try{console.log(JSON.stringify({event:'epg_step_interrupted',at:iso(now),runKey:/^\d{4}-\d{2}-\d{2}$/.test(String(runKey))?runKey:null,instanceId:id,cause:'unknown',lastPhase:String(next.interrupted.phase||'').slice(0,32)||null,count:next.interrupted.count,consecutive:applied.budget.consecutive,total:applied.budget.total,quarantined:!!applied.quarantine,leaseAgeMs:Math.max(0,Date.parse(dead.expiresAt)-Date.parse(dead.acquiredAt||dead.expiresAt))}));}catch{}
+    return applied.quarantine?{kind:'stop',reason:applied.quarantine.reason}:{kind:'sleep',until:Date.parse(applied.cooldownUntil),reason:'cooldown'};
+   }
   }
-  const taken=await acquireStep(env,{kind:'executor',modeRevision:adm.modeRevision,now,bind:{runKey,series}}).catch(()=>({busy:true,until:now+policy().COOLDOWNS_MS[0]}));
+  const taken=await acquireStep(env,{kind:'executor',modeRevision:adm.modeRevision,now,bind:{runKey,series},expectLeaseRevision:observed.stored?observed.revision:null}).catch(()=>({busy:true,until:now+policy().COOLDOWNS_MS[0]}));
   if(taken.reason)return {kind:'stop',reason:taken.reason};
   if(taken.busy)return {kind:'sleep',until:Math.max(taken.until,now+SLEEP_FLOOR_MS),reason:'step_lease_held'};
   const fe=fencedEnv(env,adm.modeRevision,taken.step,ctx.trace||null);
@@ -490,7 +507,7 @@ function frozenDay(run){
   if(outcome.failure?.code==='epoch_mismatch'||outcome.failure?.code==='step_lease_expired')return {kind:'stop',reason:outcome.failure.code};
   // Commit. A thrown commit is not retried blind: the next action reads the control record and sync.json first.
   const key=outcome.run?checkpointKey(outcome.run):control.checkpoint?.key??null;
-  const next={...control,runId:outcome.runId??control.runId,updatedAt:iso(now),...(workerVersion(env)?{versionId:workerVersion(env)}:{}),nextWakeAt:outcome.wake?iso(outcome.wake):null,lastStep:{latencyMs:Math.max(0,clock()-began),started:outcome.started===true,note:outcome.note||null,holder:taken.step.holder}};
+  const next={...control,runId:outcome.runId??control.runId,updatedAt:iso(now),...(workerVersion(env)?{versionId:workerVersion(env)}:{}),nextWakeAt:outcome.wake?iso(outcome.wake):null,lastStep:{latencyMs:Math.max(0,clock()-began),started:outcome.started===true,note:outcome.note||null,holder:taken.step.holder,at:iso(now)}};
   if(outcome.started===true||outcome.finished===true)next.resume=null;
   let result;
   if(outcome.failure){
@@ -797,10 +814,13 @@ function frozenDay(run){
     const code=claim&&status==='complete'?'evidence_contradictory':status==='errored'?'instance_errored':status==='absent'?'create_uncertain':'instance_terminated';
     if(claim&&status==='absent'&&Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
     // AIR-917: the instance of a series whose interrupted step was already counted ends: one fault, one charge (the interruption keeps its failure label and budget).
-    const counted=control.failure?.code==='step_interrupted'&&control.interrupted?.series===control.series;
+    // Unsafe outcomes (a contradictory claimed seal, for example) are never deduplicated. A terminal outcome is the same already-counted attempt only while no step has committed
+    // since the interruption was counted (`lastStep.at` is older than `interrupted.countedAt`); a later step that ended busy or without progress is a distinct attempt.
+    const counted=code!=='evidence_contradictory'&&control.failure?.code==='step_interrupted'&&control.interrupted?.series===control.series&&!(Date.parse(control.lastStep?.at||'')>=Date.parse(control.interrupted?.countedAt||''));
     const applied=counted?{budget:control.budget,cooldownUntil:control.cooldownUntil,quarantine:null}:policy().applyFailure(control.budget,{code},{now,phase:control.checkpoint?.phase??null,checkpoint:control.checkpoint?.key??null,random});
     const keepStarting=claim&&status==='absent';
-    control={...control,budget:applied.budget,cooldownUntil:applied.cooldownUntil,failure:counted?control.failure:{class:policy().failureClass(code),code},quarantine:applied.quarantine?{...applied.quarantine,at:iso(now)}:null,phase:keepStarting?'starting':'stopped',stopReason:code,updatedAt:iso(now)};
+    const pinned=!claim&&(code==='instance_errored'||code==='instance_terminated')?await pinRun(env,control.runKey):null;
+    control={...control,...(pinned?.resume?{resume:pinned.resume}:{}),budget:applied.budget,cooldownUntil:applied.cooldownUntil,failure:counted?control.failure:{class:policy().failureClass(code),code},quarantine:applied.quarantine?{...applied.quarantine,at:iso(now)}:null,phase:keepStarting?'starting':'stopped',stopReason:code,updatedAt:iso(now)};
     if(!await write(control))return {started:false,reason:'write_conflict'};
     if(code==='evidence_contradictory')return {started:false,reason:'evidence_contradictory',instanceId:control.instanceId};
     if(applied.quarantine)return {started:false,reason:'quarantined',scope:'run'};

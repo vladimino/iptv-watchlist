@@ -1746,6 +1746,77 @@ for(const stage of ['epg','seal']){
   await h.epg.ensure(h.env,{now:Date.parse(c.cooldownUntil)+20*MIN});
   const after=await control(h);assert.equal(after.budget.total,1,'one fault, one charge');assert.equal(after.interrupted.holder,c.interrupted.holder,'the receipt survives');
  }
+ // Round 2 (AIR-917): unsafe outcomes are never deduplicated, an unreadable run keeps the evidence, and a durable outcome is reconciled before any allowance is spent.
+ const setControl=(h,patch)=>h.epg.readControl(h.env).then(r=>h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...r.record,...patch})+"', revision=revision+1 WHERE key='control'"));
+ {// an unreadable sync.json is never absence: nothing is charged and the lease is kept; then the run is pinned and resumed after the freshness window
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  const real=h.env.DB;
+  const broken=JSON.parse(JSON.stringify({}));void broken;
+  const saved=h.state.sync;h.state.sync='not-json-object';
+  const first=await h.epg.act(h.env,ctxAt(due+30*MIN));
+  assert.equal(first.reason,'evidence_unreadable');assert.equal((await control(h)).budget.total,0,'nothing charged');assert.equal((await h.epg.readLease(h.env)).record.holder,'dead-a','the lease is kept');
+  h.state.sync=saved;
+  await h.epg.act(h.env,ctxAt(due+30*MIN+1000));
+  const c=await control(h);assert.equal(c.budget.total,1);assert.equal(c.resume.runId,'stuck');void real;
+  const at2=Date.parse(c.cooldownUntil)+1000;h.state.now=()=>at2;
+  await h.epg.act(h.env,ctxAt(at2));
+  assert.ok(h.state.calls.every(call=>call.pathname!=='/api/sync/start'),'the pinned run is resumed beyond the freshness window');
+ }
+ {// an interrupted start that durably created a run, with an old non-matching checkpoint, still pins that run
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  await setControl(h,{checkpoint:{key:'old|epg|0|0|',phase:'epg',runId:'older-run',count:5}});
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  assert.equal((await control(h)).resume.runId,'stuck','the identity comes from the durable run, not from the checkpoint');
+ }
+ {// the dead step advanced the durable checkpoint before it died: no charge and no quarantine at the cap boundary; drive accounts the progress
+  const h=setup();await h.epg.ensure(h.env,{now:due});
+  const run={runId:'adv',stage:'epg',runKey:day,startedAt:at(due),updatedAt:at(due),cursor:50,remaining:0};h.state.sync=run;
+  await setControl(h,{budget:{consecutive:Policy.BUDGET_CAPS.consecutive-1,total:Policy.BUDGET_CAPS.total-1,fingerprint:null,lastFailureAt:null},checkpoint:{key:'k',phase:'epg',runId:'adv',count:0}});
+  plant(h);h.state.now=()=>due+30*MIN;
+  const r=await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);assert.equal(c.quarantine,null,'not quarantined');assert.notEqual(r.reason,'budget_exhausted');assert.equal(c.interrupted??null,null,'no interruption was consumed');
+  assert.ok(h.state.calls.length>=1,'drive ran');
+ }
+ {// the dead step completed the run with a valid proof: the control is certified, not quarantined, even at the cap boundary
+  const h=setup();await h.epg.ensure(h.env,{now:due});
+  h.state.sync={runId:'fin',stage:'complete',runKey:day,startedAt:at(due),updatedAt:at(due+MIN),completedAt:at(due+MIN)};h.state.authority={ready:true,programmeRunId:'fin'};
+  await setControl(h,{budget:{consecutive:Policy.BUDGET_CAPS.consecutive-1,total:Policy.BUDGET_CAPS.total-1,fingerprint:null,lastFailureAt:null}});
+  plant(h);h.state.now=()=>due+30*MIN;
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);assert.equal(c.quarantine,null);assert.notEqual(c.failure?.code,'step_interrupted');
+ }
+ {// a lost acknowledgement of the accounting write: it committed, the action saw an error; the replay does not charge again
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  const real=h.env.DB;let thrown=false;
+  const lossy={...h.env,DB:{prepare:sql=>{const st=real.prepare(sql);if(!thrown&&/^UPDATE/.test(sql)&&sql.includes('SET body=?')){return {bind:(...a)=>{const b=st.bind(...a);return {run:async()=>{await b.run();if(String(a[2])==='control'){thrown=true;throw new Error('lost ack');}},first:b.first?.bind(b)};}};}return st;}}};
+  const first=await h.epg.act(lossy,ctxAt(due+30*MIN));
+  assert.equal(first.reason,'d1_unavailable');assert.equal((await control(h)).budget.total,1,'the write committed');
+  await h.epg.act(h.env,ctxAt(due+30*MIN+1000));
+  assert.equal((await control(h)).budget.total,1,'the replay finds the receipt and does not charge again');
+ }
+ {// a later distinct attempt that ends terminal after a step that committed without progress is charged; the same attempt is not
+  const h=setup();await h.epg.ensure(h.env,{now:due});stale(h);plant(h);
+  await h.epg.act(h.env,ctxAt(due+30*MIN));
+  const c=await control(h);assert.equal(c.budget.total,1);
+  await setControl(h,{lastStep:{...(c.lastStep||{}),holder:'later',at:at(Date.parse(c.interrupted.countedAt)+MIN)}});
+  h.wf.instances.set('epg_20261107_0','errored');
+  await h.epg.ensure(h.env,{now:Date.parse(c.cooldownUntil)+20*MIN});
+  assert.equal((await control(h)).budget.total,2,'a distinct later attempt is charged according to the contract');
+ }
+ {// a claimed seal reports complete while sync.json still says seal, after a counted interruption of that series: the unsafe disposition is not deduplicated
+  const h=cloudflare({pipeline:pipeline({metadataSteps:1})});
+  const r=runner(h,{startAt:due});
+  await h.epg.ensure(h.env,{now:due});
+  await h.epg.run(h.env,{runKey:day,series:0,epoch:1},r.step,{now:r.clock,clock:r.clock,random:()=>0.5});
+  const c0=await control(h);assert.equal(c0.series,1);assert.equal(h.state.sync.stage,'seal');
+  await setControl(h,{failure:{class:'transient',code:'step_interrupted'},interrupted:{holder:'x',series:1,countedAt:at(r.clock()-H),count:1},lastStep:{holder:'y',at:at(r.clock()-2*H)}});
+  const creates=h.wf.creates.length;
+  h.wf.instances.set('epg_20261107_1','complete');
+  await h.epg.ensure(h.env,{now:r.clock()+MIN});
+  const c=await control(h);
+  assert.ok(c.quarantine,'a durable quarantine, as the existing unsafe contract requires');assert.equal(c.failure.code,'evidence_contradictory');
+  assert.equal(h.wf.creates.length,creates,'no successor is created');
+ }
  {// repeated interruptions are bounded: the fifth consecutive one quarantines the run visibly, and nothing further runs
   const h=setup();
   await h.epg.ensure(h.env,{now:due});
