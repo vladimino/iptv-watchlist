@@ -389,13 +389,14 @@ export async function runCall(call,env,{sleep,retry}){
 }
 // A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
 // their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed.
-export async function ground({live,replica,witnesses,counts,sleep,progress=()=>{}}){
+export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{}}){
  const failures=[];
- const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{}};
+ const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0};
+ const countedSleep=async ms=>{observed.readerRetries++;await sleep(ms);};
  for(const witness of witnesses){
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   const [l,r]=[await runCall(call,{DB:live},{sleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
+   const [l,r]=[await runCall(call,{DB:live},{sleep:countedSleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
    observed.attempted++;observed.pages+=l.answers.length;
    observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
    const base={class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
@@ -490,7 +491,7 @@ export async function estimate(binding){
  const perHolderWitness=READER_REQUESTS.person+READER_REQUESTS.filmographyPage*filmPages+READER_REQUESTS.aliasPage*aliasPages;
  const holderWitnessesMax=holderClasses*perClass,keyWitnessesMax=keyClasses*perClass+unknownKeys;
  const groundingReadsMax=holderWitnessesMax*perHolderWitness+keyWitnessesMax*READER_REQUESTS.key;
- const retryFactor=1+READ_RETRY_DELAYS.length; // every request may be retried at the transport layer up to this many times in total
+ const retryFactor=1+READ_RETRY_DELAYS.length; // one request: the first attempt plus at most this many transport retries
  const captureReads=capturePages+singletonReads+schemaReads;
  const fenceReadsTotal=fenceReads*fences;
  const productionReadsTotal=captureReads+fenceReadsTotal+groundingReadsMax;
@@ -500,7 +501,19 @@ export async function estimate(binding){
   fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReadsTotal},
   grounding:{witnessesPerClassDefault:perClass,holderWitnessesMax,keyWitnessesMax,requestsPerHolderWitnessMax:perHolderWitness,filmographyPagesBound:filmPages,aliasPagesBound:aliasPages,readsMax:groundingReadsMax,note:'an upper bound (every witness class populated); the exact attempted/observed call counts are reported with the run'},
   productionReadsTotal,
-  productionReadsWithRetriesMax:productionReadsTotal*retryFactor,
+  // LOGICAL reads are the statements the runner issues (what `productionReadsTotal` and the run's `production.logicalStatements` count). PHYSICAL requests add the
+  // retries: every request may be retried by the transport layer (up to READ_RETRY_DELAYS.length times) and a grounding reader call that meets an explicit overload
+  // is re-run by the runner (up to the same bound), whose requests may in turn be transport-retried: the nested worst case is retryFactor squared for grounding.
+  // This is an arithmetic worst case, not an expectation and not a cap; no retry bound is added by it.
+  physicalRequests:{
+   logicalTotal:productionReadsTotal,
+   transportRetriesPerRequestMax:READ_RETRY_DELAYS.length,
+   readerRetriesPerCallMax:READ_RETRY_DELAYS.length,
+   captureAndFenceWorstCase:(captureReads+fenceReadsTotal)*retryFactor,
+   groundingNestedWorstCase:groundingReadsMax*retryFactor*retryFactor,
+   worstCaseTotal:(captureReads+fenceReadsTotal)*retryFactor+groundingReadsMax*retryFactor*retryFactor,
+   note:'worst case only (transport retries below the binding and reader-level retries above it, nested); the run reports the observed logical statements and reader-level retries',
+  },
   paced:{minIntervalMs:PACING_MIN_INTERVAL_MS,minSecondsAtPacing:Math.ceil(productionReadsTotal*PACING_MIN_INTERVAL_MS/1000)},
   replay:{holders:counts.holders,note:'local sqlite replica, no production request; cost is local CPU and disk (the replica holds the extracted rows)'},
   filmographyCreditRows:counts.film_person_credit_record,
@@ -561,8 +574,25 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   if(snap.diagnostics.missingRecords>0)throw stop('seed_incomplete',{missingRecords:snap.diagnostics.missingRecords});
   const replicaPersonRevisions=Object.fromEntries(snap.revRows.map(row=>[row.id,row.revision]));
   if(stableJson(replicaPersonRevisions)!==stableJson(Object.fromEntries(Object.entries(fence0.revisions.person).sort(([x],[y])=>(x<y?-1:x>y?1:0)))))throw stop('replica_revisions_disagree');
-  const missingRevision=await rowsOf(captured.binding,"SELECT p.id AS id FROM person p WHERE NOT EXISTS (SELECT 1 FROM canonical_revision r WHERE r.kind='person' AND r.id=p.id) ORDER BY p.id LIMIT 50");
-  if(missingRevision.length)throw stop('revision_row_missing',{persons:missingRevision.map(row=>row.id),note:'a Person without a canonical_revision row cannot be fenced or compared with the baseline manifest'});
+  // SPARSE revision contract (the one the writers and O2 already use: canonical-mutations.js REVISION is COALESCE(revision,0), BUMP inserts 1, O2 buildInput and the
+  // shadow reader map a missing row to 0). A Person without a physical row is revision 0, not an error; no row is ever created and nothing is backfilled. The raw fence
+  // above keeps presence exactly (a missing row is not a physical zero), and buildInput's effective map uses 0 ONLY where the captured row is absent.
+  const personsWithoutRow=(await rowsOf(captured.binding,"SELECT COUNT(*) AS n FROM person p WHERE NOT EXISTS (SELECT 1 FROM canonical_revision r WHERE r.kind='person' AND r.id=p.id)"))[0].n;
+  // A typed legacy key a shadowed record lacks would make the plan and the writers judge different evidence: a real gap stops the run (as O2 does); the counts are reported either way.
+  const typedLegacy={keysUnshadowed:snap.diagnostics.typedLegacyKeysUnshadowed,missingForShadowed:snap.diagnostics.typedLegacyMissingForShadowed,recordExternalIds:manifest.person_record_external_id.rows};
+  if(typedLegacy.missingForShadowed.keys>0)throw stop('typed_legacy_gap_for_shadowed',typedLegacy.missingForShadowed);
+  // Monotonicity against the saved O2 baseline: a still-existing holder's previously known positive revision must not silently disappear or decrease. Holders that
+  // retired since (merged away, split) legitimately leave the holder set and are only counted; no revision row is required for every record.
+  const baselineRevisions=o2.baselinePlan.manifest?.revisions??o2.baselinePlan.revisions??{};
+  const effective=snap.revisions;
+  const regressed=[];let retiredBaselineHolders=0,baselinePositive=0;
+  for(const [id,value] of Object.entries(baselineRevisions)){
+   if(!(value>0))continue;
+   baselinePositive++;
+   if(!Object.hasOwn(effective,id)){retiredBaselineHolders++;continue;}
+   if((effective[id]??0)<value)regressed.push({id,baseline:value,current:effective[id]??0});
+  }
+  if(regressed.length)throw stop('baseline_revision_regressed',{count:regressed.length,sample:regressed.slice(0,50)});
   const redirects=(await rowsOf(captured.binding,'SELECT from_id,to_person_id FROM person_redirect ORDER BY from_id')).map(row=>({fromId:row.from_id,toId:row.to_person_id}));
   const cohort=holdersOf(snap.membership);
   const competing=deriveClaims(snap.input,snap.membership).competing;
@@ -583,7 +613,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   for(const row of redirects)countsOf.set(row.fromId,countsOf.get(row.toId)??{});
   // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
   const groundingStart=now();
-  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{}},failures:[],mismatches:[]};
+  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[]};
   const fence2=await readFence(live.binding,{now});
   assertSameFence(fence0,fence2,'snapshot_moved_during_grounding');
   const groundingEnd=now();
@@ -619,9 +649,10 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    fences:{before:fenceSummary(fence0),afterCapture:fenceSummary(fence1),afterGrounding:fenceSummary(fence2)},
    intervals:{runStartedAt:startedAt,captureStartedAt:captureStart,captureEndedAt:captureEnd,groundingStartedAt:groundingStart,groundingEndedAt:groundingEnd},
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
-   revisions:{loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,holdersCompared:Object.keys(holderRevisions).length,
+   revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence0.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
     baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
-   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length},
+   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries},
+   typedLegacy,
   };
   const groundingComplete=witnessesPerClass>0&&grounded.observed.attempted>0&&grounded.observed.observed===grounded.observed.attempted&&grounded.failures.length===0;
   const result={
@@ -630,10 +661,10 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    passed:report.passed&&unserved.length===0&&groundingComplete,
    replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
    liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
-   production:{statements:live.counts.statements,rowsRead:live.counts.rows,writes:0},
+   production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:grounded.observed.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
    consistency:{guarantee:'equal full (kind,id,revision) row sets of canonical_revision for kinds person and film and equal authority/owner markers before the capture, after it and after the grounding',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries and the snapshot/membership digests in evidence; a later O3 must re-read the same fence and refuse any difference, or run the existing delta/recheck path'},
    replica:{file:keepReplica?replica.file:null,kept:keepReplica,deleted:!keepReplica,migrationsApplied:replica.applied.files},
-   limitations,readerUnserved:unserved,
+   typedLegacy,limitations,readerUnserved:unserved,
    baseline:{manifest:report.manifest,watermark:o2.baselineWatermark},
    snapshot:report.snapshot,diagnostics:snap.diagnostics,
    summary:report.summary,groups:report.groups,credits:report.credits,claims:report.claims,facts:report.facts,validation:report.validation,reader:report.reader,candidates:report.candidates,issues:report.issues,ownerSamePending:report.ownerSamePending,findings:report.findings,
