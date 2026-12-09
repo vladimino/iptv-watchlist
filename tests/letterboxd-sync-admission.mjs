@@ -33,7 +33,7 @@ function identity({labels=[],entries={},links={},max=3,throws=false,counts={}}={
  const calls={resolve:[],links:0,routes:[]};
  return {calls,MAX_ATTEMPTS:max,
   resolve:async(env,items,opts)=>{calls.resolve.push(items.map(i=>i.lid+':'+i.slug));calls.routes.push(opts.route);calls.items=items;if(throws)throw new Error('x');
-   const outcomes=new Map();for(const item of items){const e=entries[item.lid];if(e)outcomes.set(item.lid,{checked:true,class:e.class||CLASS[e.reason]||'definite',reason:e.reason,retryAt:e.nextAttemptAt??null,attempts:e.attempts,streak:e.streak||0,terminal:e.attempts>=max});}
+   const outcomes=new Map();for(const item of items){const e=entries[item.lid];if(e)outcomes.set(item.lid,{checked:true,class:e.class||CLASS[e.reason]||'definite',reason:e.reason,retryAt:e.nextAttemptAt??null,attempts:e.attempts,streak:e.streak||0,terminal:e.attempts>=max,...(e.envelopePending!==undefined?{envelopePending:e.envelopePending}:{})});}
    return {labels:new Map(labels.map(l=>[l,{}])),counts,outcomes};},
   diaryLinks:async(env,lids)=>{calls.links++;return new Map(lids.filter(l=>links[l]).map(l=>[l,{tmdb:links[l]}]));}};
 }
@@ -105,7 +105,38 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
  const id=identity({links:{f0:'603'}});await step(env,id);
- assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603']);
+ // AIR-826: NO outcome at all is unknown completion too — an inferred Personal link alone never settles it (an owed tagged proof could still be retained); the row stays due.
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['pending',null]);
+}
+// 2b. (AIR-826 residual) Completion unknown fails closed: an outcome carrying NO positively-proven absence
+// of an owed tagged proof never settles on an inferred link; the same link settles only when the outcome
+// positively proves no obligation (`envelopePending:false`, the final-entry sweep's explicit absence).
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const unknown=identity({entries:{f0:{reason:'upstream_5xx',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z'}},links:{f0:'603'}});await step(env,unknown);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['pending',null],'missing envelopePending on an existing outcome is unknown completion: no settlement on the inferred link');
+}
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');
+ const known=identity({entries:{f0:{reason:'upstream_5xx',attempts:0,streak:1,nextAttemptAt:'2026-11-21T14:00:00.000Z',envelopePending:false}},links:{f0:'603'}});await step(env,known);
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f0.resolved_by],['resolved','identity:603'],'positively proven absence keeps the legacy non-owed link settlement');
+}
+// 2c. (AIR-826 residual) A `settled/linked` outcome that rests only on a pre-existing Personal link obeys the same obligation predicate:
+// owed/unknown (failed clear, refused reservation) keeps the row due; explicit absence settles; a genuinely verified settlement stays distinct.
+{
+ const run=async(entry)=>{const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');const id=identity({entries:{f0:entry},links:{f0:'603'}});await step(env,id);return [ledger(db).f0.state,ledger(db).f0.resolved_by];};
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:true}),['pending',null],'owed: settled/linked on an inferred link does not resolve the row');
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0}),['pending',null],'unknown (no flag): fails closed');
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:false}),['resolved','identity:603'],'positively proven absence resolves');
+ assert.deepEqual(await run({class:'settled',reason:'verified',attempts:0,envelopePending:true}),['resolved','identity:603'],'an actually verified settlement stays distinct and resolves');
+}
+// 2d. (AIR-826 residual) Ambiguous completion never becomes terminal through a capped shared count; charged outcomes still do.
+{
+ const run=async(entry)=>{const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');const id=identity({entries:{f0:entry},links:{f0:'603'}});const out=await step(env,id);return [ledger(db).f0.state,out.terminal];};
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:3,envelopePending:true}),['pending',0],'rejected settled/linked + capped shared count stays pending');
+ assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3,envelopePending:true}),['pending',0],'in-flight owed outcome with a capped count stays pending');
+ assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3}),['pending',0],'in-flight unknown (no flag) with a capped count stays pending');
+ assert.deepEqual(await run({class:'definite',reason:'review',attempts:3,envelopePending:true}),['terminal',1],'an actual charged definite outcome at the cap keeps normal terminal behavior');
 }
 // 3. Terminal after the bounded attempts, and then never retried automatically.
 {
