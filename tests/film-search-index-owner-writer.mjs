@@ -1,10 +1,9 @@
 // AIR-808 S3.6 (ADR 0243 decision 3): the owner apply, revoke and conflict path (src/owner-review-d1.js commit) maintains the derived Film search index in its OWN atomic batch, on the sqlite3-CLI D1 stand-in
-// over the real migration chain. No Worker, R2, TMDB or production access (the mirror bucket is the in-memory one). The explicit offline mode of the maintenance gate is on; the closed gate is proved in
-// tests/film-search-index-dark-gate.mjs.
+// over the real migration chain. No Worker, R2, TMDB or production access (the mirror bucket is the in-memory one). Index maintenance is unconditional once the 0060 tables are present (AIR-877 stage 1); the absent and partial schema
+// states are proved in tests/film-search-index-schema-states.mjs.
 // Covered: affected-Film detection (apply, revoke, conflict, removed, held to verified, relinked and redirected links; Person-only and unchanged Film evidence touch no Film), the title from the rows the
 // batch writes (never the stale projection, never an owner conflict winner), exact readback of term and sort, the order (proofs before the first mutation, units after the rows), an actual late failure
 // and the three races (owner, Film revision, redirect closure) that roll the whole commit back, the pinned canonical fence text and the budget of a large owner edit.
-import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
