@@ -1,43 +1,46 @@
 # Events C2 switch: writer, reader and mutation path matrix (AIR-720, offline draft)
 
-Status: **work in progress, offline L0/L1 only.** It is a reading of `main` at `b8726e7` and proves nothing about production. It authorizes no switch, quiescence, import, flag, Task or data write. [ADR 0240 decision 8](../adr/0240-events-are-d1-owned-relational-facts.md) is the contract; this page records what the code actually does today so the wiring and the L3 plan are built from it, not from memory.
+Status: **work in progress, offline L0/L1 only.** Read against `main` at `b8726e7` plus the AIR-720 wiring on this branch and proves nothing about production. It authorizes no switch, quiescence, import, flag, Task or data write. [ADR 0240 decision 8](../adr/0240-events-are-d1-owned-relational-facts.md) is the contract; this page records what the code actually does today so the wiring and the L3 plan are built from it, not from memory.
 
-## Finding 1: the Worker is not wired to the Events authority
+## Wiring state (this branch, offline)
 
-`src/worker.js` imports none of `event-authority.js`, `event-record-store.js` or `event-record-reader.js`. Its writers still call the local legacy `writeEvent` (R2 `events/items/`), and `GET /api/events` still serves `readMergedEventPage` (legacy R2 plus 0057 index). The delivered D1 adapters below are inert: nothing outside their own tests calls them.
+Every writer, reader and mutation below now takes its route from the ONE Events authority marker (`src/event-authority.js`), read fresh per delivery: `r2`/not installed -> the unchanged legacy path, `d1` -> the delivered D1 adapter, unreadable or inconsistent marker -> nothing is delivered and nothing falls back to legacy. While the marker is `r2` (production today) the legacy behaviour is unchanged. The adapters are reached through the Worker bundle scope (`build.mjs`), not through ES imports.
+
+Every legacy write to the R2 journal also takes a fresh precheck (`guardLegacyJournalWrite` in `src/worker.js`, `guardLegacyEventWrite` elsewhere). It is a precheck, not a transaction with the R2 put: after the switch the guarantee that no old invocation writes R2 is the C2 drain proof, and the D1 side is fenced inside the publisher's own batch.
 
 ## Writers (admission)
 
-| Family | Legacy call site (today) | D1 adapter (delivered, inert) | Marker dispatch in the call site today |
+| Family | Call site | `d1` route | Test that drives the call site |
 | --- | --- | --- | --- |
-| EPG completion, Watchlist flush | `src/worker.js` `persistEvents`, `flushEpgEvent`, `flushWatchlistEvent`, completion at 1737-1741, 2547, 2614-2615, 2791 | `src/run-record-event-visibility-d1.js` | none (adapter not imported) |
-| Ratings run-record reconcile | `src/letterboxd-ratings.js` `reconcileEvent` (169, 213, 235, 270) | `src/run-record-event-visibility-d1.js` | none |
-| Letterboxd slot close and drainer | `src/letterboxd-sync.js` `putEvent` / `deliverEvents` (328-358; called at 696 and 877) | shared `planEventInsert` through the `d1Events` port | none: `d1Events` is accepted but no caller passes it |
-| Canonical Producer outcome | `src/canonical-producer-events.js` drain (245-259) | `publishEvent` in the same file | **yes**: `eventRoute(readEventAuthority)` and `guardLegacyEventWrite` before each R2 put |
-| Catalog Enrichment tick, episode | `src/catalog-enrichment-store.js` (709-731), `src/catalog-enrichment-episode-d1.js` (164, 218) | `publishEvent` | **yes** |
-| Predictions (batch v2 outbox, stop/partial) | `src/enrichment.js` `auxFlushRow` (1097-1138), `parkAndFlushRunEvent`; direct `writeEvent` at 3814, 4291, 4342 for non-batch runs | `src/prediction-event-visibility-d1.js` | none |
-| Taste profile | `src/enrichment.js` `ensureTasteProfileEvent` (81-93), `publishProfile` (102-138) | `src/taste-profile-event-d1.js` | none |
-| Catalog posters (weekly) | `src/catalog-poster-weekly.js` `eventKey` and its legacy deliver | `src/catalog-poster-events-d1.js` | none (adapter not imported) |
-| Discovery notice, ordinary, `report_failed`, provisional | `src/discovery*.js`, fault ledgers `discovery-report-faults*.json` | `src/discovery-event-visibility-d1.js`, `src/discovery-authority.js` witness (2689) | none |
-| `started` / `unstarted` (owner and direct) | `src/worker.js` 1307-1332 | `src/started-events-d1.js` | none |
-| Baseline bootstrap | `src/worker.js` `bootstrapEvents` (1261), `POST /api/events/bootstrap` (3046) | none, by design (ADR 0240 decision 8 supersedes ADR 0230 bootstrap) | n/a: legacy-only, to be retired |
+| EPG completion, Watchlist flush | `src/worker.js` `flushEpgEvent`, `flushWatchlistEvent`, `persistEvents` | `run-record-event-visibility-d1.js`, acknowledged in the same checkpoint batch (`runRecordSaveWith`) | `tests/worker-events-route.mjs` (route), `tests/run-record-event-visibility-d1.mjs` (adapter) |
+| Ratings run-record | `src/worker.js` `writeRatingsEvent` (the carrier's one seam) | `writeRatingsEventD1` | `tests/worker-events-route.mjs`, `tests/ratings-event.mjs` |
+| Letterboxd slot close and drainer | `src/letterboxd-sync.js` `closeSlot`, `deliverEvents` | shared publisher in the close batch; a carrier pending at the switch is published by the drainer with its delivered marker as witness | `tests/letterboxd-slot-event-route.mjs`, `tests/letterboxd-slot-close-d1-events.mjs` |
+| Canonical Producer outcome | `src/canonical-producer-events.js` | `publishEvent` (already marker-routed) | existing tests |
+| Catalog Enrichment tick, episode | `src/catalog-enrichment-store.js`, `src/catalog-enrichment-episode-d1.js` | `publishEvent` (already marker-routed) | existing tests |
+| Predictions outbox | `src/enrichment.js` `auxFlushRow` | `prediction-event-visibility-d1.js` (`publishOutboxRow`), three attempts as before | `tests/prediction-event-visibility-d1.mjs` (adapter and wiring assertion) |
+| Taste profile | `src/enrichment.js` `ensureTasteProfileEvent` | `taste-profile-event-d1.js` | `tests/taste-profile-event-d1.mjs` |
+| Catalog posters (weekly) | `src/catalog-poster-weekly.js` `deliver`, handed the adapter by the cron call in `src/worker.js` | `deliverOwedPosterEvents` | `tests/catalog-poster-events-d1.mjs` |
+| Discovery outbox and `report_failed` notice | `src/discovery-workflow.js` `deliverDiscoveryOutbox`, `deliverDiscoveryReportFailure` | `deliverDiscoveryOutboxD1`, `publishDiscoveryNoticeD1` (direct insert, owner direction 13(a)); the fault-ledger drain is off on `d1` | `tests/discovery-events-d1.mjs`, `tests/discovery-event-visibility-d1.mjs` |
+| `started` / `unstarted` | `src/worker.js` `repeatStartedEvent`, `commitStartedMark` | `started-events-d1.js` (`commitMarkVisible`, `repeatMark`); an Events marker that cannot be read refuses with a retryable 503 BEFORE anything is committed | `tests/started-events-d1.mjs`, `tests/started.mjs` |
+| Baseline bootstrap | `src/worker.js` `bootstrapEvents` | none, by design (retired by ADR 0240 decision 8) | n/a |
+
+Non-batch-v2 Prediction runs still call `writeEvent` directly (`src/enrichment.js` 3814, 4291, 4342); the legacy runner is retired (ADR 0167), so these are legacy-only paths that fail closed after the switch (the precheck refuses them) and need no D1 form.
 
 ## Mutation paths
 
-| Path | Legacy site | D1 route | Note |
-| --- | --- | --- | --- |
-| `enrichRecentRemovalRatings` | `src/worker.js` 1069-1097 (best effort, iterates newest R2 objects of a rating snapshot) | `src/event-reference-d1.js` / lifecycle mutation of `event-record-store.js` | no durable witness; not run in the window (decision 8 H2 step 2) |
-| `linkLegacyRemovalRefs` | `src/enrichment.js` 646, called from `src/letterboxd-ratings.js` 460 | `src/event-reference-d1.js` | needs its legacy obligations settled or listed (AIR-791 coordination note) |
-| Discovery report replacement | `src/discovery*.js` | `src/discovery-event-visibility-d1.js` | single current version; not invoked in the window |
-| Taste profile republish | `src/enrichment.js` `publishProfile` | `src/taste-profile-event-d1.js` | single current version; not invoked in the window |
+| Path | `d1` route |
+| --- | --- |
+| `enrichRecentRemovalRatings` (`src/worker.js`) | `enrichRecentRemovalRatingsD1`; best effort, no durable witness, so it is not run inside the window |
+| `settleRemovalRefs` (`src/enrichment.js`) | `settleRemovalRefD1` per reference |
+| `linkLegacyRemovalRefs` (`src/enrichment.js`) | does nothing off the legacy route (it scans `events/items/`); open `legacy` candidates need their disposition BEFORE the switch |
+| Discovery report replacement, taste profile republish | single current version; not invoked in the window |
 
 ## Readers
 
-| Reader | Today | After the switch |
+| Reader | Before the switch | After |
 | --- | --- | --- |
-| `GET /api/events` | `src/worker.js` 1251-1259: `readMergedEventPage` when `env.DB`, else `legacyEventPage` | `src/event-record-reader.js` only; legacy reader off; D1 failure is an explicit degraded answer, never a fallback |
-| `POST /api/events/bootstrap` | writes `events/bootstrap.json` | retired |
-| Monitor | `src/event-publication.js` `readPublicationMonitorFacts` | must stay unaffected (acceptance item) |
+| `GET /api/events` (`eventPage`) | merged reader (R2 plus 0057 index), archive rows hidden | `src/event-record-reader.js` only (`readEventFeed`, `readEventsAfter`); an unreadable marker or store answers the route's explicit 503; no legacy fallback |
+| `POST /api/events/bootstrap` | legacy | to be retired with the switch |
 
 ## What is still unproven (named, not assumed)
 

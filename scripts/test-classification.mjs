@@ -655,6 +655,12 @@ export const FILES={
  "letterboxd-slot-close-d1-events.mjs": {
   "suite": "core"
  },
+ "letterboxd-slot-event-route.mjs": {
+  "suite": "core"
+ },
+ "worker-events-route.mjs": {
+  "suite": "core"
+ },
  "started-events-d1.mjs": {
   "suite": "core"
  },
