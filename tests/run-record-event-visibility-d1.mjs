@@ -483,6 +483,49 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  assert.equal(await code(V.publishRunRecordJournalD1(r2.env,run7,{saveWith:saveWith(r2)})),'event_authority_legacy');assert.equal(count(r2.file,'event_record'),0);
 }
 
+// ---- P1.2b (fourth review): an older occurrence already visible after the removal handover consumed the references -------------------------------------------------------------------------------------------------
+{
+ const old=watchlistEvent({at:'2026-12-01T08:00:00.000Z'});
+ const seqOf=file=>sql(file,"SELECT seq,occurred_at,rev FROM event_record WHERE id='run-1-watchlist'")[0];
+ // a real completed record, the old frozen occurrence, NO removalRefs (the handover consumed them); the exact Event is already visible
+ const w=world();await V.publishRunRecordEvent(w.env,old);
+ const run=await completed(w,{events:[epgEvent(),old],marks:false});
+ assert.equal(run.removalRefs,undefined);
+ const before=seqOf(w.file),revision=revisionOf(w.file);
+ assert.equal(await V.watchlistEventOwedD1(w.env,run),false,'read-only owed check: exactly visible, nothing owed');
+ assert.deepEqual((await V.publishRunRecordJournalD1(w.env,run)).map(i=>i.outcome),['replayed'],'journal replay needs no save');
+ assert.deepEqual(await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w)}),{outcome:'visible'});
+ assert.deepEqual(seqOf(w.file),before);assert.equal(revisionOf(w.file),revision,'a replay writes nothing');
+ // a late rating plus the removal accounting: one composed batch, the occurrence and seq unchanged
+ const rated=JSON.parse(JSON.stringify(old));rated.removed[0]={...rated.removed[0],rating:4.5,ratingObservedAt:old.at};
+ assert.equal(await V.watchlistEventOwedD1(w.env,run),false);
+ const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich:async()=>({event:rated,probed:1,rated:1})});
+ assert.deepEqual(out,{outcome:'acknowledged',published:'mutated'});
+ const after=seqOf(w.file);assert.equal(after.seq,before.seq);assert.equal(after.occurred_at,old.at,'never retimed');assert.equal(Number(after.rev),Number(before.rev)+1);
+ assert.equal((await stored(w)).removalPublication.rated,1);
+ // negatives: an absent Event is not inserted on an unanchored historical stamp; a different body under the id is a conflict; a foreign identity and a non-d1 marker are refused
+ const wa=world();const absent=await completed(wa,{events:[epgEvent(),old],marks:false});
+ assert.equal(await code(V.publishRunRecordJournalD1(wa.env,absent,{saveWith:saveWith(wa)})),'run_record_witness_unconfirmed');
+ assert.equal((await V.flushWatchlistRunEventD1(wa.env,absent,{saveWith:saveWith(wa)})).code,'run_record_witness_unconfirmed');
+ assert.equal(count(wa.file,'event_record'),0,'nothing is inserted without an anchor or a visible Event');
+ const wc=world();await V.publishRunRecordEvent(wc.env,watchlistEvent({at:old.at,added:[film(7)]}));
+ const conflicting=await completed(wc,{events:[epgEvent(),old],marks:false});
+ assert.equal(await code(V.publishRunRecordJournalD1(wc.env,conflicting,{saveWith:saveWith(wc)})),'event_identity_conflict');
+ const wf=world();const foreign=await completed(wf,{events:[epgEvent(),watchlistEvent({runId:'run-9',at:old.at})],marks:false});
+ assert.equal(await code(V.publishRunRecordJournalD1(wf.env,foreign,{saveWith:saveWith(wf)})),'run_record_witness_mismatch');
+ const wr=world({events:'r2'});const legacy=await completed(wr,{events:[epgEvent(),old],marks:false});
+ assert.equal(await code(V.publishRunRecordJournalD1(wr.env,legacy,{saveWith:saveWith(wr)})),'event_authority_legacy');assert.equal(count(wr.file,'event_record'),0);
+ // an anchor authorizing a FIRST publication names ACTUAL removed films of the Event
+ const wm=world();
+ const mk=async films=>{const made={runId:'run-1',startedAt:T0,runKey:'2026-11-20',updatedAt:T0,stage:'metadata',watchlist:[{id:'f0',title:'F',peopleVersion:1,metadata:{}}],pending:[],cursor:0,remaining:0,pages:1,failures:[]};
+  assert.equal((await Checkpoint.createRun(wm.env.DB,made,{...ctx(),attempt:{id:'a1',startedAt:T0}})).ok,true);
+  const loaded=(await Checkpoint.loadRun(wm.env.DB)).run;Object.assign(loaded,{events:[epgEvent(),old],watchlistEventFixed:true,removalRefs:{ref:{eventKey:Store.legacyKeyOf(old.id,old.at),sourceRunId:'run-1',at:old.at},films}});
+  assert.equal((await Checkpoint.saveRun(wm.env.DB,loaded,ctx({now:NOW+500}))).ok,true);return stored(wm);};
+ const bad=await mk([{id:'not-removed'}]);
+ assert.equal(await code(V.publishRunRecordJournalD1(wm.env,bad,{saveWith:saveWith(wm)})),'run_record_witness_unconfirmed','a non-empty membership of films the Event did not remove is not an anchor');
+ assert.equal(count(wm.file,'event_record'),0);
+}
+
 // ---- P1.3a: recent-window and explicit handover share ONE typed EPG-occurrence eligibility --------------------------------------------------------------------------------------------------------------------
 {
  const row=(id,details,type='watchlist')=>({row:{id,type,details:JSON.stringify(details)}});

@@ -140,7 +140,9 @@ const finite=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 function removalAnchored(run,event){
  const key=legacyKeyOf(event.id,event.at),pubKey='events/pub/'+event.id+'.json';
  const value=run?.removalRefs,items=Array.isArray(value)?value:value?[value]:[];
- return items.some(item=>Array.isArray(item?.films)&&item.films.length&&item.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey)&&item.ref.sourceRunId===run.runId&&item.ref.at===event.at);
+ const removed=new Set((Array.isArray(event.removed)?event.removed:[]).map(film=>String(film?.id??'')).filter(Boolean));
+ // The membership names ACTUAL removed films of this very Event: a non-empty array of anything else is not an anchor.
+ return items.some(item=>Array.isArray(item?.films)&&item.films.length&&item.films.every(film=>removed.has(String(film?.id??'')))&&item.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey)&&item.ref.sourceRunId===run.runId&&item.ref.at===event.at);
 }
 function watchlistWitness(run){
  const index=(run?.events||[]).findIndex(item=>item?.type==='watchlist');
@@ -169,8 +171,8 @@ export function fillOnceSuccessor(frozen,enriched){
 // rows and the cleared pending mark are ONE batch. The completion (certificate, `completedAt`) stays independently committed first; this acknowledgement is a LATER checked save of the same run record. `saveWith(run, compose)` is the caller's
 // existing checked save with the statements of this module appended to its batch (`EpgCheckpointD1.saveRun(source, run, {...step, compose})`): its generation, step, lease, revision, identity and body guards run first, and any failing guard or
 // statement rolls the Event rows back with the save. `{ok:false}` (stale revision, generation or step, or an unknown outcome the write receipt could not prove) leaves the mark and no Event.
-// The statements: an Event not yet visible is inserted by the shared publisher's first-visibility plan; an Event already visible is only ASSERTED at commit (same row, same revision and digest as read), so a mark is never cleared on an
-// Event that is not exactly there. A permitted fill-once successor is first published by the publisher's own mutation batch (idempotent), then acknowledged.
+// The statements come from ONE shared plan (below): an Event not yet visible is inserted by the first-visibility plan, an already visible Event is asserted at commit, and a permitted fill-once successor is a mutation planned into the SAME
+// checkpoint batch (there is no separate mutation batch), so a mark is never cleared on an Event that is not exactly there.
 // ONE shared plan for every state of the Event (`planEventPublication`): first visibility inserts; an already visible Event is replayed (premise of the original or current revision), settled or MUTATED (the permitted fill-once), each with the
 // commit-time complete-generation assertion. The plan joins the checkpoint save, so a permitted mutation of an existing row commits or rolls back WITH the pending-mark clear: a stale revision, generation, step or lease, a competing writer or a
 // failing statement leaves the prior revision, digest, rating and the mark exactly as they were.
@@ -243,6 +245,16 @@ export async function watchlistWitnessVerdict(env,run,{requireComplete=false}={}
  if(requireComplete&&!(fresh.stage==='complete'&&finite(fresh.completedAt)))return {ok:false,code:'run_record_witness_unconfirmed'};
  const complete=fresh.stage==='complete'&&finite(fresh.completedAt)&&persisted.event.at===fresh.completedAt;
  if(complete||removalAnchored(fresh,persisted.event))return {ok:true,found,persisted:persisted.event};
+ // A COMPLETED record whose older occurrence is already in the store (the normal state after the removal handover consumed the references, as `stampWatchlistCompletion` accepts an already delivered key): proven by the shared classifier
+ // against the persisted frozen body, exactly visible or a permitted lifecycle successor still owed. This proves the historical occurrence only: an absent Event is never inserted on this proof, and a conflicting, corrupt or unreadable
+ // store is its typed finding, never "unconfirmed".
+ if(fresh.stage==='complete'&&finite(fresh.completedAt)){
+  const state=await runRecordEventState(env,persisted.event);
+  if(state.state==='visible'||state.state==='owed')return {ok:true,found,persisted:persisted.event,alreadyVisible:true};
+  if(state.state==='conflict')return {ok:false,code:'event_identity_conflict'};
+  if(state.state==='corrupt')return {ok:false,code:'event_record_inconsistent'};
+  if(state.state==='unreadable')return {ok:false,code:state.code||'event_record_unavailable'};
+ }
  return {ok:false,code:'run_record_witness_unconfirmed'};
 }
 // The occurrence is proven by the committed witness above; an event stamped before the run's completion is also proven by being VISIBLE (or owed) already. Store errors are typed and propagate; only a genuinely absent event is untimed.
