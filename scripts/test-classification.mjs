@@ -708,6 +708,9 @@ export const FILES={
  "personal-g1-candidate.mjs": {
   "suite": "core"
  },
+ "personal-g1-admitted-tree.mjs": {
+  "suite": "core"
+ },
  "personal-facts-reader.mjs": {
   "suite": "core"
  },

@@ -9,12 +9,13 @@
 //   * PRODUCTION CONSUMES THE ADMITTED FILE ONLY. `apply` reads `migrations/<G1_ITEM.file>` from the tree, verifies its SHA-256 and git blob against the pins and sends exactly
 //     those statements. There is no generator and no staged carrier on the production path: before admission (no numbered file) `apply` refuses `not_admitted` with zero
 //     writes; `--status` still reports. The tentative number and its pins are replaced by the owner-assigned ones at admission (runbook section 11).
-//   * ONE ATOMIC BATCH, NO HOLD. The batch is: a guard that aborts the whole batch unless the Watchlist authority marker is `d1`/`open` at the pinned generation and the pointer
-//     is at the pinned version; the admitted file's statements verbatim (predecessor guard, 64 objects, two initial rows, the version bump); and the capability INSERT in mode
-//     `capture`, `generation` 0, `captured_through` = the pinned pointer version. Schema and capture commit together or not at all, so the "schema installed, capability empty"
-//     state (where every publication refuses `unavailable`) cannot arise, and no Watchlist hold, 503 or new authority transition is involved. An old-code publication that
-//     commits before the batch moves the pointer and aborts it (clean refusal); one after it leaves `captured_through` behind, which ADR 0246 7.1 step 4 (catch-up, AIR-901) is
-//     defined to close. The old-writer DRAIN of ADR 0246 6.4 belongs to the G3 flip, not to G1.
+//   * ONE ATOMIC BATCH, NO PERSISTENT HOLD, THE ADR 0246 6.4 DRAIN/FENCE HONORED BY CONSTRUCTION AND PREFLIGHT (7.1 step 2). The batch is: a guard that aborts the whole batch unless the Watchlist
+//     authority marker is `d1`/`open` at the pinned generation and the pointer is at the pinned version; the admitted file's statements verbatim (predecessor guard, 64 objects, two initial rows,
+//     the version bump); and the capability INSERT in mode `capture`, `generation` 0, `captured_through` = the pinned pointer version. Schema and capture commit together or not at all, so
+//     the "schema installed, capability empty" state cannot arise. The old-writer fence is the compatible publisher's own: every promotion batch of the deployed publisher re-asserts
+//     `LISTING_ABSENT_GUARD` (no I7 object exists) inside the batch, so a publication PLANNED before the schema aborts whole if the batch lands first, and a promotion that commits first moves
+//     the pointer and makes this batch refuse (both proven on the real schema with the real publisher). The drain is the verified compatible serving floor plus no nonterminal writer on an
+//     older version (runbook section 5.3, recorded by the Controller): a KNOWN incompatible writer is not made acceptable by catch-up. Contention may still produce a typed refusal.
 //   * A lost reply, a mismatch or an unreadable readback STOPS: nothing is retried, replayed or hand-repaired; the state is reconciled read-only first. Only two states are in
 //     protocol: v72 untouched, or v73 with a valid capability. Anything else is reported, never "repaired" by this operator.
 //   * No seed, no catch-up, no seal, no Personal stage row or marker, no flag, Task or Access change, no R2 write, no Watchlist hold.
@@ -43,9 +44,26 @@ export const G1_ITEM={version:G1_NUMBER,from:G1_BASE,to:G1_NUMBER,file:'migratio
  blob:'5623962054a8bdd3bd1f2904417e404a4b5b7dca',sha256:'a65350a9811c03cf03a3d167f8c721dc5ba54fc594e7b41b74ae352d1bef298a',scope:'AIR-900 G1'};
 export const referenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,G1_REFERENCE_FILE));
 export const referenceSha256=(root=ROOT)=>sha256(referenceBytes(root));
-// The code the capability row semantics depend on is pinned too: a changed dependency changes the manifest digest, so the approved digest no longer matches and `apply` refuses with zero writes.
-export const DEPENDENCIES=['src/watchlist-listing-evidence.js','src/watchlist-d1.js'];
-export const dependencyPins=(root=ROOT)=>DEPENDENCIES.map(file=>file+' '+sha256(fs.readFileSync(path.join(root,file))));
+// What the approval binds is the exact executable artifact, not two modules: the capability semantics (`src/watchlist-listing-evidence.js`, `src/watchlist-d1.js`) AND the transitive
+// closure of the operator's own relative imports (statement parser and window helper, D1 adapter, production binding, ...), each by SHA-256, so the bytes reviewed at admission are the
+// bytes that execute. The closure is computed from the tree under `root` by following static `import ... from './x'` / `'../x'` edges; Node built-ins are not files.
+export const EXTRA_DEPENDENCIES=['src/watchlist-listing-evidence.js','src/watchlist-d1.js'];
+const importsOf=text=>[...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n;]*?\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g)].map(match=>match[1]||match[2]);
+export function executionClosure(root=ROOT){
+ const rootDir=path.resolve(root),seen=new Map();
+ const visit=file=>{
+  const relative=path.relative(rootDir,file).split(path.sep).join('/');
+  if(seen.has(relative))return;
+  let bytes;try{bytes=fs.readFileSync(file);}catch{throw new OperatorStop('dependency_missing',3,{file:relative,applied:[]});}
+  seen.set(relative,sha256(bytes));
+  if(!/\.(?:m?js)$/.test(file))return;
+  for(const target of importsOf(bytes.toString('utf8')))visit(path.resolve(path.dirname(file),target));
+ };
+ visit(path.join(rootDir,'scripts/personal-g1-window-production.mjs'));
+ for(const file of EXTRA_DEPENDENCIES)visit(path.join(rootDir,file));
+ return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
+}
+export const dependencyPins=(root=ROOT)=>executionClosure(root);
 export const manifestText=(root=ROOT)=>G1_ITEM.version+' '+G1_ITEM.file+' '+G1_ITEM.sha256+' '+G1_ITEM.blob+'\nv72-reference '+referenceSha256(root)+'\n'+dependencyPins(root).map(line=>'dep '+line+'\n').join('');
 export const manifestSha256=(root=ROOT)=>sha256(manifestText(root));
 
@@ -129,7 +147,7 @@ const oneOf=async(binding,sql,...keys)=>{
 };
 const q=names=>names.map(name=>"'"+name+"'").join(', ');
 const WATCHLIST_COUNTED=['watchlist_snapshot','watchlist_member','watchlist_change','watchlist_effect','watchlist_admission_pending','watchlist_staging'];
-// The facts of the window: what the drained Watchlist stream must keep (pointer row, retained-row counts, the hold marker) and what must be absent/empty before
+// The facts of the window: what the Watchlist stream is observed to keep around the batch (pointer row, retained-row counts, the authority marker) and what must be absent/empty before
 // and exactly present/empty after (the 64 objects, the stage marker, the capability, the evidence). Counts, digests and codes only.
 export async function windowFacts(binding,state,{root=ROOT}={}){
  const objectNames=g1Objects(root);
@@ -154,7 +172,8 @@ export async function windowFacts(binding,state,{root=ROOT}={}){
  const after=name=>tables.has(name);
  facts.stageRows=after('personal_stage')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_stage','n')).n:null;
  facts.capabilityRows=after('watchlist_listing_capability')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM watchlist_listing_capability','n')).n:null;
- if(facts.capabilityRows===1)facts.capability=(await rowsOf(binding,'SELECT mode, generation, captured_through FROM watchlist_listing_capability'))[0];
+ // ONE statement reads the capability together with the pointer, so the prefix is judged against a coherent observation, never against two reads a publication may fall between.
+ if(facts.capabilityRows===1&&tables.has('watchlist_current')){const joined=await rowsOf(binding,'SELECT c.mode AS mode, c.generation AS generation, c.captured_through AS captured_through, p.version AS pointer_version FROM watchlist_listing_capability c JOIN watchlist_current p ON p.id = 1');facts.capability=joined.length===1?{mode:String(joined[0].mode),generation:num(joined[0].generation),capturedThrough:num(joined[0].captured_through),pointerVersion:num(joined[0].pointer_version)}:null;}
  facts.evidenceRows=after('watchlist_listing_evidence')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM watchlist_listing_evidence','n')).n:null;
  facts.guardRows=after('personal_guard')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_guard','n')).n:null;
  facts.removalControlRows=after('personal_removal_control')?(await oneOf(binding,'SELECT COUNT(*) AS n FROM personal_removal_control','n')).n:null;
@@ -209,8 +228,23 @@ export function inertProblems(state,{phase,root=ROOT}){
  if(facts.evidenceRows!==0)problems.push('evidence:not_empty');
  return problems;
 }
-// A completed capture: one row, a known mode, integer generation and captured_through. AIR-901 later moves these legitimately (catch-up, seal), so the operator does not pin their values at rest.
-export const capabilityValid=facts=>facts?.capabilityRows===1&&facts.capability&&['capture','sealed'].includes(facts.capability.mode)&&Number.isInteger(num(facts.capability.generation))&&Number.isInteger(num(facts.capability.captured_through));
+// The lifecycle contract of the capability against the pointer, from ONE coherent observation. `pin` is the ORIGINAL operation pin V (the pointer version the batch captured at); without it
+// the answer is only structural and never G1 acceptance.
+//   capture: generation 0, V <= captured_through <= pointer.version. Lag behind the pointer is legitimate (an old-code publication, or a natural one before the next capture); a prefix AHEAD
+//            of the pointer or below the pin is impossible and fails closed.
+//   sealed (a later AIR-901 state): generation >= 1 and captured_through = pointer.version; reported as `sealed_after_g1`, never as G1 completion.
+export function capabilityVerdict(facts,{pin=null}={}){
+ if(!facts)return {verdict:'state_unreadable'};
+ if(facts.capabilityRows===0)return {verdict:'schema_without_capture'};
+ const cap=facts.capability;
+ if(facts.capabilityRows!==1||!cap||!['capture','sealed'].includes(cap.mode)||![cap.generation,cap.capturedThrough,cap.pointerVersion].every(Number.isInteger)||cap.generation<0||cap.capturedThrough<0)return {verdict:'capability_invalid',detail:'malformed'};
+ if(cap.capturedThrough>cap.pointerVersion)return {verdict:'capability_invalid',detail:'prefix_ahead_of_pointer'};
+ if(cap.mode==='sealed')return cap.generation>=1&&cap.capturedThrough===cap.pointerVersion?{verdict:'sealed_after_g1'}:{verdict:'capability_invalid',detail:'sealed_state'};
+ if(cap.generation!==0)return {verdict:'capability_invalid',detail:'capture_generation'};
+ if(pin===null||pin===undefined)return {verdict:'installed_unverified',detail:'no_original_pin'};
+ if(!Number.isInteger(pin)||cap.capturedThrough<pin||pin>cap.pointerVersion)return {verdict:'capability_invalid',detail:'prefix_before_pin'};
+ return {verdict:'already_at_target'};
+}
 export function decide(state,{through,start=null,apply=false,pointerVersion=null,watchlistGeneration=null}={}){
  if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
  const version=state.schemaVersion;
@@ -220,12 +254,10 @@ export function decide(state,{through,start=null,apply=false,pointerVersion=null
  if(apply&&start!==version)return {decision:'start_mismatch'};
  const facts=state.windowFacts;
  if(version===through){
-  // At the target the schema alone is not completion: the capability must be a valid completed capture. Schema-only or a malformed capability is out of protocol and never
-  // adopted as success; the operator offers no repair path for it (runbook section 7).
-  if(!facts)return {decision:'state_unreadable'};
-  if(facts.capabilityRows===0)return {decision:'schema_without_capture'};
-  if(!capabilityValid(facts))return {decision:'capability_invalid'};
-  return {decision:'already_at_target'};
+  // At the target the schema alone is never completion: the capability must satisfy the lifecycle contract against the pointer and the ORIGINAL pin. Without the pin the answer is
+  // structural (`installed_unverified`); out-of-protocol states are reported and never adopted (no repair operator exists).
+  const verdict=capabilityVerdict(facts,{pin:pointerVersion});
+  return {decision:verdict.verdict==='already_at_target'?'already_at_target':verdict.verdict,...(verdict.detail?{detail:verdict.detail}:{})};
  }
  if(!facts||facts.marker===null||facts.pointer===null)return {decision:'state_unreadable'};
  const inert=inertProblems(state,{phase:'before'});
@@ -251,9 +283,9 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
   return {operation:'status',window:'v72',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:referenceSha256(root),dependencies:dependencyPins(root),
    admitted:Boolean(admitted),candidate:{number:G1_NUMBER,tentative:true,file:G1_ITEM.file,pinnedSha256:G1_ITEM.sha256,pinnedGitBlob:G1_ITEM.blob,objects:g1Objects(root).length,...(admitted?{statements:admitted.statements}:{})},
    at:new Date(clock()).toISOString(),...view(current),
-   plan:{[G1_NUMBER]:{...decide(current,{through:G1_NUMBER})}},
+   plan:{[G1_NUMBER]:{...decide(current,{through:G1_NUMBER,pointerVersion:Number.isInteger(params.pointerVersion)?params.pointerVersion:null})}},
    unobservable:['Workflow instances and the Letterboxd Sync mode document','Scheduled Tasks','deployed Worker version, traffic routing and the rollout floor (old-code instances)','D1 account and UUID, checked by the transport'],
-   externalValidity:'No hold and no drain: the batch is guarded by the Watchlist authority (d1/open at the pinned generation) and the pointer version, so a publication that commits first aborts it cleanly. Natural activity of every other stream is not compared except the authority markers.'};
+   externalValidity:'No hold: the batch is guarded by the Watchlist authority (d1/open at the pinned generation) and the pointer version, and the deployed publisher fences itself with LISTING_ABSENT_GUARD inside its promotion batch, so a publication that commits first aborts G1 cleanly and a planned one aborts whole if G1 lands first. The natural drain (one compatible Worker version, no nonterminal incompatible writer) is a Controller record, not an operator input.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
@@ -296,20 +328,22 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  let after;
  try{after=await read(binding,{root});}
  catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema+capture',fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
- // Nothing is drained, so natural activity may legitimately run between the commit and this readback: the pointer may have moved on and a publication of the new code may have
- // written evidence. What must hold regardless: the schema at the target, the chain, the authority markers untouched (no hold placed or lifted by anyone), the pinned pointer not
- // moved BACKWARDS, and a valid capture whose captured_through is at least the pin. While the pointer is still exactly the pinned one the strict checks apply: no evidence, capture at the pin.
+ // No persistent hold: natural activity may legitimately run between the commit and this readback. What must hold regardless: the schema at the target, the chain, the authority markers
+ // untouched, and a capability that satisfies the lifecycle contract against the pointer read in the SAME observation and the original pin V. While the pointer VERSION is still V
+ // (a revision-only change is not a publication) the strict checks apply: captured_through = V and no evidence. After a publication moved the version, V <= captured_through <= pointer.
  const problems=[];
  if(after.schemaVersion!==G1_NUMBER||after.contract.length!==1)problems.push('schema_version');
  if(!after.chain.verified)problems.push('chain');
  const before=ctx.beforeImage,facts=after.windowFacts;
  if(stable(before.marker)!==stable(facts.marker))problems.push('marker');
  if(before.markersDigest!==facts.markersDigest)problems.push('markersDigest');
- const quiet=stable(before.pointer)===stable(facts.pointer);
- if(!facts.pointer||facts.pointer.version<pointerVersion)problems.push('pointer_regressed');
- problems.push(...inertProblems(after,{phase:'capture',root}).filter(name=>quiet||name!=='evidence:not_empty').map(name=>'inert:'+name));
  const cap=facts.capability;
- if(facts.capabilityRows!==1||!cap||cap.mode!=='capture'||num(cap.generation)!==0||(quiet?num(cap.captured_through)!==pointerVersion:!(num(cap.captured_through)>=pointerVersion)))problems.push('capability:value');
+ const capCheck=capabilityVerdict(facts,{pin:pointerVersion});
+ if(capCheck.verdict!=='already_at_target')problems.push('capability:'+capCheck.verdict+(capCheck.detail?':'+capCheck.detail:''));
+ const quiet=Boolean(cap)&&cap.pointerVersion===pointerVersion;
+ if(quiet&&cap.capturedThrough!==pointerVersion)problems.push('capability:prefix_not_pin');
+ problems.push(...inertProblems(after,{phase:'capture',root}).filter(name=>quiet||name!=='evidence:not_empty').map(name=>'inert:'+name));
+ if(cap&&cap.mode!=='capture')problems.push('capability:mode');
  if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:'schema+capture',fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:view(after)});}
  ctx.track('committed');
  ctx.applied.push({version:G1_NUMBER,step:'schema+capture',sha256:candidate.sha256,capturedThrough:pointerVersion,at:new Date(clock()).toISOString()});
@@ -338,7 +372,8 @@ export function parseArgs(argv){
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'))throw new OperatorStop('usage',2);return {command,params:{}};}
+ // `--status` may carry the ORIGINAL operation pin so a reconciliation can judge the capability against it; without it a target-state answer is only structural.
+ if(command==='status'){if(Object.keys(parsed).some(key=>!['target','pointerVersion'].includes(key)))throw new OperatorStop('usage',2);if(parsed.pointerVersion!==undefined&&!/^\d+$/.test(parsed.pointerVersion))throw new OperatorStop('usage',2);return {command,params:parsed.pointerVersion===undefined?{}:{pointerVersion:Number(parsed.pointerVersion)}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const digits=value=>/^\d+$/.test(value||'');
  if(!digits(parsed.through)||Number(parsed.through)!==G1_NUMBER||!digits(parsed.start)||Number(parsed.start)!==G1_BASE||!digits(parsed.pointerVersion)||!digits(parsed.watchlistGeneration))throw new OperatorStop('usage',2);
