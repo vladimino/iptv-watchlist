@@ -41,9 +41,9 @@ const sqlOf=names=>names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).j
 const chainFiles=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 const templatePre63=path.join(root,'template-pre63.sqlite');
-// AIR-727 preparation (review P1.4): the staged payload proof (§8/§13) runs on an explicitly PINNED v71 predecessor fixture — the staged
-// file guards complete v71 -> provisional 72 (re-pinned to the then-actual predecessor at Controller admission; it reserves no number and
-// cannot collide with the numbered chain head). Ordinary writer/legacy sections keep the actual chain head template above.
+// AIR-727 (review P1.4): the payload proof (§8/§13) runs on an explicitly PINNED v71 predecessor fixture plus the numbered 0072 file — the file
+// guards complete v71 -> 72 (the admitted number re-pins to the then-actual predecessor at Controller admission and the fixture stays pinned to
+// the predecessor). Ordinary writer sections keep the actual chain head template above, which now includes 0072.
 const template71=path.join(root,'template-v71.sqlite');
 assert.equal(sqlite(template,sqlOf(chainFiles)).status,0,'the real chain applies');
 assert.equal(sqlite(templatePre63,sqlOf(chainFiles.filter(name=>name<'0063_receipt_effect_measurement.sql'))).status,0,'the pre-0063 prefix applies');
@@ -263,9 +263,9 @@ const seedChain=file=>{
 
 // ---- 8. EPG lineage reports: stored freezes from the REAL outcome paths (workflow pass, stop/held), late pre-bound residual, replay refusal ----
 {
- const STAGED8=fs.readFileSync('migrations/staged/canonical-producer-outcome-provenance.sql','utf8');
+ const STAGED8=fs.readFileSync('migrations/0072_canonical_producer_outcome_provenance.sql','utf8');
  const file=world(template71);
- assert.equal(sqlite(file,STAGED8).status,0,'the staged outcome payload applies on the current chain');
+ assert.equal(sqlite(file,STAGED8).status,0,'the numbered outcome payload (0072) applies on the pinned predecessor');
  setMode(file,'enforce');
  const SHA8='a'.repeat(64);
  const publishRun=(P,g)=>assert.equal(sqlite(file,"INSERT OR IGNORE INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('"+P+"','published','"+T+"','"+SHA8+"','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+P+"',generation="+g+" WHERE id=1").status,0);
@@ -476,14 +476,14 @@ const seedChain=file=>{
  assert.deepEqual([ep.measured,ep.counts.agreed,ep.coverage],[1000,2000,'attributed_subset']);
  const payload=JSON.stringify({v:1,cumulative:{receipts:2000,measured:2000,attributed:2000,unattributed:0,settled:0,unmeasured:0,unknown:0,counts:{fills:2000,adoptions:0,replacements:0,agreed:0,refusals:{owner_kept:0,stored_differs:0,disagreement:0,anchor_changed:0,attributed_kept:0,hold:0,language_kept:0},source_absent:0,same_rank_conflict:0,agreement_stale:0,provenance_mismatch:0,history:0,owner_actions:0}},previous:null});
  assert.equal(sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-bulkrun7-passed','bulk-run',7,'passed',1,'"+T+"',0,'pending',0,'"+T+"','"+T+"')").status,0);
- // the payload column is staged-only: on this unstaged fixture the lineage report reads frozen as unknown, live exact
- const rep=await timed('epgLineageReport(2000 live, no payload column)',()=>M.epgLineageReport(db,{programmeRunId:'bulk-run',inputGeneration:7}));
- assert.deepEqual([rep.payloadPresent,rep.frozen,rep.live.measured],[false,null,2000]);
+ // the numbered chain head carries the payload column (0072) and this row was inserted without a payload: the stored freeze reads unknown, live exact (the no-column shape is proven on the pinned v71 fixture in section 13)
+ const rep=await timed('epgLineageReport(2000 live, payload column present, NULL payload)',()=>M.epgLineageReport(db,{programmeRunId:'bulk-run',inputGeneration:7}));
+ assert.deepEqual([rep.payloadPresent,rep.frozen,rep.live.measured],[true,null,2000]);
 }
 
 // ---- 13. Staged outcome payload schema: additive, guarded, probe-verdict shapes (legacy and payload both active, partial invalid) ----
 {
- const STAGED=fs.readFileSync('migrations/staged/canonical-producer-outcome-provenance.sql','utf8');
+ const STAGED=fs.readFileSync('migrations/0072_canonical_producer_outcome_provenance.sql','utf8');
  const file=world(template71);
  assert.equal(sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,state,attempts,next_attempt_at,created_at) VALUES ('canonical_producer-old-e1-stopped','run-old',7,'stopped',1,'"+T+"',0,'pending',0,'"+T+"','"+T+"')").status,0);
  // populated predecessor proof (AIR-727 preparation): 5,000 pre-existing outcome rows must survive the additive apply
@@ -502,9 +502,11 @@ const seedChain=file=>{
  // 8 (table, pending index, six triggers); any other count is the verdict `invalid`, which stops the EPG Producer chain (canonical-producer-workflow.js:855-859).
  const legacyObjectCount=()=>Number(rows(file,"SELECT COUNT(*) n FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%'")[0].n);
  assert.equal(legacyObjectCount(),8,'the predecessor carries exactly the 8 objects the pre-#1364 probe requires');
- assert.deepEqual(await EV.readOutcomeSchemaDetail({DB:d1Standin(file)}),{verdict:'active',payload:false},'unstaged schema: active without payload');
+ assert.deepEqual(await EV.readOutcomeSchemaDetail({DB:d1Standin(file)}),{verdict:'active',payload:false},'pinned v71 predecessor: active without payload');
+ const legacyReport=await M.epgLineageReport(d1Standin(file),{programmeRunId:'bulk0',inputGeneration:7});
+ assert.equal(legacyReport.payloadPresent,false,'no payload column: the report says so');assert.equal(legacyReport.frozen,null,'no payload column: the stored freeze reads unknown, never recomputed');
  const applyT0=performance.now();
- assert.equal(sqlite(file,STAGED).status,0,'the staged payload applies on the populated pinned v71 predecessor');
+ assert.equal(sqlite(file,STAGED).status,0,'the numbered payload (0072) applies on the populated pinned v71 predecessor');
  const applyMs=Math.round(performance.now()-applyT0);
  process.stdout.write('COST staged payload apply on 5,001 outcome rows '+applyMs+'ms\n');
  assert.equal(rows(file,"SELECT version FROM schema_contract WHERE id=1")[0].version,72);
