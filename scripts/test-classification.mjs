@@ -1450,6 +1450,9 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-film-titles.mjs": {
+  "suite": "core"
+ },
  "event-reference-d1.mjs": {
   "suite": "core"
  },

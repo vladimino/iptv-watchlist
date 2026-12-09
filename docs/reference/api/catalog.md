@@ -327,6 +327,10 @@ Two automatic paths use the rules above without the owner route ([ADR 0179](../.
 
 The manual route keeps its owner gate, dry run, `recheck`, cursor and receipts. One rule of the shared core now applies to it too: only an explicit `poster_path: null` in a 200 detail whose id matches is `no_poster_on_tmdb`; a missing key, an empty value or a malformed path is a retryable `tmdb_failed` and is never remembered. The weekly state, its outbox and the event ids are described in the [events reference](../domain/events.md#catalog-poster-weekly-report-catalog_posters).
 
+## Event film titles (AIR-721)
+
+`catalogEventFilmTitles(env, refs)` is a read-only reader of the same canonical authority, not a route: for references `{scheme: 'tmdb'|'letterboxd', value, tmdb?}` it returns the current localized title (reviewed, else provisional) of the Film that is the one trusted, non-conflicting owner of the claim, after the bulk identity proof and a same-claim check, as a `Map` keyed by `eventFilmKey`; every other reference is absent. It is called only at an `open` marker, refuses more than 400 distinct references, re-reads the marker after its reads, and is consumed only by `GET /api/events` presentation ([events reference](../domain/events.md)). It adds no stored state, route or authority.
+
 ## Film search contract (dark, no route registered)
 
 The ADR 0243 search request and response (`film-search/1`) is implemented offline in `src/film-search-reader.js` and specified in [Film search](../domain/film-search.md#dark-search-reader-s5a-not-reachable). **Current state:** no route is registered, nothing emits a permalink and no existing endpoint changes; `/api/catalog/film/<tmdbId>` and the Admin search above are unaffected. A later card registers the route and must then update [read side effects](read-side-effects.md).
