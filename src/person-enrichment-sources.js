@@ -141,12 +141,14 @@ export function parseWikidataP18(body,qid){
 
 // The machine-readable Commons license verdict from the extmetadata `LicenseShortName` (Extension:CommonsMetadata). The match is EXACT, never a prefix or shape guess: CC0 1.0 (with or without its long
 // dedication suffix), the exact `Public domain`, and CC BY / CC BY-SA at a version Creative Commons actually published (1.0, 2.0, 2.5, 3.0, 4.0). A suffix is accepted only where that version really has it:
-// `Unported` for 3.0 only, and a two-letter jurisdiction port only for the ported generations 2.0, 2.5 and 3.0 with a known CC jurisdiction code (4.0 is international; 1.0 is not accepted ported).
+// `Unported` for 3.0 only, and a two-letter jurisdiction port only for a (version, jurisdiction) pair on the explicit `CC_PORTS` allowlist (4.0 is international; 1.0 is not accepted ported).
 // Anything else - NC/ND variants, a version CC never published, an invented jurisdiction, GFDL, unknown text - is unsupported and the candidate is stored `unusable`. CC BY / CC BY-SA additionally require
 // captured attribution AND a license link whose canonical identity (family, version, jurisdiction) equals the license named (see `licenseLinkMatches`); CC0 / public domain require neither.
 const CC_VERSIONS=new Set(['1.0','2.0','2.5','3.0','4.0']);
-const CC_PORTED_VERSIONS=new Set(['2.0','2.5','3.0']);
-const CC_JURISDICTIONS=new Set(['ar','at','au','be','bg','br','ca','ch','cl','cn','co','cr','cz','de','dk','ec','ee','es','fi','fr','gr','gt','hk','hr','hu','ie','il','in','it','jp','kr','lu','mk','mt','mx','my','nl','no','nz','pe','ph','pl','pr','pt','ro','rs','se','sg','si','th','tw','ua','uk','us','ve','vn','za']);
+// The EXPLICIT allowlist of published ported identities (jurisdiction code -> the BY / BY-SA versions Creative Commons published for it), never a product of "ported versions" x "known codes": a port
+// exists for specific generations only (Germany: 2.0 and 3.0, not 2.5). It is a deliberately conservative supported subset; any (version, jurisdiction) pair not listed stays `unusable`.
+// Unverified against the live CC port registry at implementation time (wiki.creativecommons.org was unreachable from the build session): a reviewer checks it against https://wiki.creativecommons.org/wiki/CC_Ports_by_Jurisdiction.
+const CC_PORTS=new Map([['de',['2.0','3.0']],['fr',['2.0','3.0']],['nl',['2.0','2.5','3.0']],['es',['2.0','2.5','3.0']],['it',['2.0','2.5','3.0']],['uk',['2.0','2.5','3.0']],['au',['2.0','2.5','3.0']],['at',['2.0','3.0']],['pl',['2.5','3.0']],['us',['3.0']]]);
 export function commonsLicense(shortName){
  const name=clean(typeof shortName==='string'?shortName:'');
  if(/^CC0 1\.0(?: Universal \(CC0 1\.0\) Public Domain Dedication)?$/.test(name))return {acceptable:true,requiresAttribution:false,requiresLink:false,family:'cc0',shortName:name};
@@ -154,7 +156,7 @@ export function commonsLicense(shortName){
  const match=/^CC (BY|BY-SA) ([0-9]\.[0-9])(?: (Unported)| ([a-z]{2}))?$/.exec(name);
  if(match){
   const [,kind,version,unported,jurisdiction]=match;
-  const valid=CC_VERSIONS.has(version)&&(!unported||version==='3.0')&&(!jurisdiction||(CC_PORTED_VERSIONS.has(version)&&CC_JURISDICTIONS.has(jurisdiction)));
+  const valid=CC_VERSIONS.has(version)&&(!unported||version==='3.0')&&(!jurisdiction||(CC_PORTS.get(jurisdiction)?.includes(version)??false));
   if(valid)return {acceptable:true,requiresAttribution:true,requiresLink:true,family:kind==='BY'?'cc-by':'cc-by-sa',version,...(jurisdiction?{jurisdiction}:{}),shortName:name};
  }
  return {acceptable:false,requiresAttribution:false,requiresLink:false,family:null,shortName:name||null};

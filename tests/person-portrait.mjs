@@ -86,8 +86,8 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   assert.equal(commonsLicense('CC BY-NC-SA 4.0').acceptable, false);
   assert.equal(commonsLicense('CC BY-SA 4.0 XYZ').acceptable, false, 'an unknown suffix is not a supported license');
   assert.equal(commonsLicense('CC BY-SA 9.9').acceptable, false, 'an unreal version is not a supported license');
-  for (const bogus of ['CC BY 4.9', 'CC BY-SA 1.1', 'CC BY 2.1', 'CC BY-SA 0.0', 'CC BY 4.0 Unported', 'CC BY 4.0 de', 'CC BY-SA 1.0 de', 'CC BY 3.0 zz', 'CC BY-SA 2.5 xx', 'CC BY 2.0 Unported', 'CC BY-SA 3.0 de extra']) assert.equal(commonsLicense(bogus).acceptable, false, bogus + ' is an in-range or invented license that Creative Commons never published');
-  for (const real of ['CC BY 1.0', 'CC BY 2.0', 'CC BY 2.5', 'CC BY 3.0', 'CC BY 4.0', 'CC BY-SA 1.0', 'CC BY-SA 2.0', 'CC BY-SA 2.5', 'CC BY-SA 3.0', 'CC BY-SA 4.0', 'CC BY-SA 3.0 Unported', 'CC BY 3.0 de', 'CC BY-SA 2.5 fr']) assert.equal(commonsLicense(real).acceptable, true, real + ' is a published license');
+  for (const bogus of ['CC BY 4.9', 'CC BY-SA 1.1', 'CC BY 2.1', 'CC BY-SA 0.0', 'CC BY 4.0 Unported', 'CC BY 4.0 de', 'CC BY-SA 1.0 de', 'CC BY 3.0 zz', 'CC BY-SA 2.5 xx', 'CC BY 2.5 de', 'CC BY-SA 2.5 de', 'CC BY-SA 2.5 fr', 'CC BY 2.0 Unported', 'CC BY-SA 3.0 de extra']) assert.equal(commonsLicense(bogus).acceptable, false, bogus + ' is an in-range or invented license that Creative Commons never published');
+  for (const real of ['CC BY 1.0', 'CC BY 2.0', 'CC BY 2.5', 'CC BY 3.0', 'CC BY 4.0', 'CC BY-SA 1.0', 'CC BY-SA 2.0', 'CC BY-SA 2.5', 'CC BY-SA 3.0', 'CC BY-SA 4.0', 'CC BY-SA 3.0 Unported', 'CC BY 3.0 de', 'CC BY-SA 2.0 fr', 'CC BY 2.0 de', 'CC BY-SA 3.0 de']) assert.equal(commonsLicense(real).acceptable, true, real + ' is a published license');
   assert.deepEqual([commonsLicense('CC BY-SA 3.0 de').jurisdiction, commonsLicense('CC BY-SA 3.0').jurisdiction], ['de', undefined], 'the jurisdiction is part of the verdict identity');
   assert.equal(commonsLicense('Public domain nonsense').acceptable, false, 'public domain must be exact, not a prefix');
   assert.equal(commonsLicense('').acceptable, false); assert.equal(commonsLicense(null).shortName, null);
@@ -116,6 +116,9 @@ const seedPortrait = (file, recordId, personId, source, status, reference, extra
   const linked = (short, url) => parseCommonsImage(commons(short, {Attribution: {value: 'Jane'}, LicenseUrl: {value: url}}), 'X.jpg');
   assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/deed.en').status, 'present', 'the canonical deed link of the same family and version is accepted');
   assert.equal(linked('CC BY-SA 3.0 de', 'https://creativecommons.org/licenses/by-sa/3.0/de/').status, 'present', 'a ported license needs its own jurisdiction link');
+  assert.equal(linked('CC BY 2.5 de', 'https://creativecommons.org/licenses/by/2.5/de/').reason, 'license_unsupported', 'a pair CC never published (German 2.5) is unusable even with a syntactically matching canonical URL');
+  assert.equal(linked('CC BY 2.0 de', 'https://creativecommons.org/licenses/by/2.0/de/').status, 'present', 'the real German 2.0 port with its matching link is present');
+  assert.equal(linked('CC BY-SA 3.0 de', 'https://creativecommons.org/licenses/by-sa/3.0/de/deed.de').status, 'present', 'the real German 3.0 port with its matching link is present');
   assert.equal(linked('CC BY 4.0', 'https://example.com/licenses/by/4.0/').reason, 'license_link_unusable', 'an arbitrary https site is not a license link');
   assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by-nc/4.0/').reason, 'license_link_unusable', 'a link to a different (BY-NC) license conflicts with the named license');
   assert.equal(linked('CC BY 4.0', 'https://creativecommons.org/licenses/by/3.0/').reason, 'license_link_unusable', 'a link of another version conflicts');
