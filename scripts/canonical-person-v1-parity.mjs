@@ -210,10 +210,55 @@ export function fenceDiff(before,after){
  return {markersMoved:before.markersDigest!==after.markersDigest,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
   moved:before.markersDigest!==after.markersDigest||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
 }
-const assertSameFence=(before,after,reason)=>{
+// ---- Film-only movement: recheck the projection the replay actually consumes, never "any Film revision moved" ----
+// What a Film contributes to V1 (traced in docs/runbooks/canonical-person-reconciliation.md and pinned by tests/canonical-person-v1-parity.mjs against the consumer sources):
+// S7 (readPersonFilmography) reads film_redirect (from_id,to_film_id) and the credit tables; O2 readSnapshot/verifiedFilms (the S8 `films` input) reads film.id,
+// film.canonical_identity and film_external_id (tmdb/tmdb_tv: scheme,value,trusted,conflicting); the credit rows are compared whole. Everything else on a Film row
+// (titles, poster, metadata, dimensions) is not consumed, so a Film revision bump that leaves this projection equal to the replica is a proven irrelevant update.
+// Admission/deletion (row counts), a changed identity/trust/conflict/redirect/credit (same-count UPDATE included), any Person, marker or count movement stay a stop.
+export const FILM_PROJECTION=Object.freeze([
+ {name:'film',select:'id,canonical_identity',ids:['id'],order:'id'},
+ {name:'film_external_id',select:'film_id,scheme,value,trusted,conflicting',where:"scheme IN ('tmdb','tmdb_tv') AND ",ids:['film_id'],order:'film_id,scheme,value'},
+ {name:'film_redirect',select:'from_id,to_film_id',ids:['from_id','to_film_id'],order:'from_id,to_film_id'},
+ {name:'film_person_credit',select:'*',ids:['film_id'],order:'film_id,person_id,role'},
+ {name:'film_person_credit_record',select:'*',ids:['film_id'],order:'film_id,record_id,role,source,source_ordinal'},
+]);
+export const FILM_RECHECK_CHUNK=500;
+const projectionSql=spec=>'SELECT '+spec.select+' FROM '+spec.name+' WHERE '+(spec.where??'')+'('+spec.ids.map(column=>column+' IN (SELECT value FROM json_each(?))').join(' OR ')+') ORDER BY '+spec.order;
+const filmsOfRow=row=>[row.id,row.film_id,row.from_id,row.to_film_id].filter(value=>typeof value==='string');
+// Judges a fence movement. Anything but Film revisions that appeared or increased is a stop with the caller's reason. A Film-only movement is accepted only when the
+// consumed projection of exactly the moved Films, read live, equals the replica, and a second full fence read after that recheck equals the one it was judged on (so
+// nothing covered moved while the recheck read; a racing recheck is a stop, never retried silently). No new state, no cap: the recheck is bounded by the moved set.
+export async function adjudicateFence({live,replica,before,after,reason,now=()=>new Date().toISOString()}){
  const diff=fenceDiff(before,after);
- if(diff.moved)throw stop(reason,{markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,persons:diff.movedPersons.slice(0,50),films:diff.movedFilms.slice(0,50)});
-};
+ if(!diff.moved)return {fence:after,recheck:null};
+ const detail={markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,persons:diff.movedPersons.slice(0,50),films:diff.movedFilms.slice(0,50)};
+ if(diff.markersMoved||diff.countsMoved.length||diff.movedPersons.length)throw stop(reason,detail);
+ const regressed=diff.movedFilms.filter(id=>{const a=before.revisions.film[id],b=after.revisions.film[id];return b===undefined||(a!==undefined&&b<=a);});
+ if(regressed.length)throw stop(reason,{...detail,filmRevisionRegressed:regressed.length});
+ const ids=[...diff.movedFilms].sort();
+ const tables={},changed=new Set();
+ let statements=0;
+ for(const spec of FILM_PROJECTION){
+  const sql=projectionSql(spec);
+  let liveRows=0,replicaRows=0,differing=0;
+  for(let at=0;at<ids.length;at+=FILM_RECHECK_CHUNK){
+   const list=JSON.stringify(ids.slice(at,at+FILM_RECHECK_CHUNK)),params=spec.ids.map(()=>list);
+   const fromLive=await rowsOf(live,sql,params),fromReplica=await rowsOf(replica,sql,params);
+   statements++;
+   liveRows+=fromLive.length;replicaRows+=fromReplica.length;
+   const liveSet=new Set(fromLive.map(stableJson)),replicaSet=new Set(fromReplica.map(stableJson));
+   for(const row of fromLive)if(!replicaSet.has(stableJson(row))){differing++;for(const id of filmsOfRow(row))changed.add(id);}
+   for(const row of fromReplica)if(!liveSet.has(stableJson(row))){differing++;for(const id of filmsOfRow(row))changed.add(id);}
+  }
+  tables[spec.name]={live:liveRows,replica:replicaRows,differing};
+ }
+ if(changed.size)throw stop(reason,{...detail,relevantProjectionChanged:true,projection:tables,changedFilms:[...changed].sort().slice(0,50),changedFilmCount:changed.size});
+ const again=await readFence(live,{now});
+ const second=fenceDiff(after,again);
+ if(second.moved)throw stop('snapshot_moved_during_film_recheck',{markersMoved:second.markersMoved,countsMoved:second.countsMoved,movedPersons:second.movedPersons.length,movedFilms:second.movedFilms.length,films:second.movedFilms.slice(0,50)});
+ return {fence:again,recheck:{reason,movedFilms:ids.length,tables,projectionStatements:statements,judgedFenceAt:after.at,confirmedFenceAt:again.at}};
+}
 const fenceSummary=fence=>({at:fence.at,personRows:fence.personRows,filmRows:fence.filmRows,personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest});
 
 // ---- the local replica ----
@@ -498,7 +543,7 @@ export async function estimate(binding){
  return {
   counts,
   capture:{tables:EXTRACT_TABLES.length,keysetPages:capturePages,rowsExtracted:EXTRACT_TABLES.reduce((sum,spec)=>sum+counts[spec.name],0),schemaObjectsRead:schemaReads,singletonReads,readsTotal:captureReads},
-  fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReadsTotal},
+  fence:{readsPerFence:fenceReads,fences,readsTotal:fenceReadsTotal,filmRecheck:{note:'only when a fence sees Film revisions that appeared or increased and nothing else moved: per recheck, '+FILM_PROJECTION.length+' live statements and '+FILM_PROJECTION.length+' replica statements per chunk of '+FILM_RECHECK_CHUNK+' moved Films, plus one more full fence read ('+fenceReads+' statements); not in the totals below, bounded by the moved set, not a cap',projectionStatementsPerChunk:FILM_PROJECTION.length,fenceRereadStatements:fenceReads}},
   grounding:{witnessesPerClassDefault:perClass,holderWitnessesMax,keyWitnessesMax,requestsPerHolderWitnessMax:perHolderWitness,filmographyPagesBound:filmPages,aliasPagesBound:aliasPages,readsMax:groundingReadsMax,note:'an upper bound (every witness class populated); the exact attempted/observed call counts are reported with the run'},
   productionReadsTotal,
   // LOGICAL reads are the statements the runner issues (what `productionReadsTotal` and the run's `production.logicalStatements` count). PHYSICAL requests add the
@@ -542,6 +587,8 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
  fs.mkdirSync(workDir,{recursive:true,mode:0o700});
  if(fs.readdirSync(workDir).length)throw stop('work_dir_not_empty');
  let replica;
+ // what a STOP keeps even without a full report: sanitized phase/interval/accounting evidence (no rows, no values)
+ const trail={phase:'schema',intervals:{runStartedAt:startedAt},fences:{}};
  try{
   // 1. the replica schema and its comparison with the live definitions (production is only read)
   replica=await createReplica(workDir,{migrationsDir});
@@ -550,12 +597,16 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const schemaComparison=compareSchema(liveSchema,replicaSchema);
   if(schemaComparison.differing.length)throw stop('schema_definition_mismatch',{differing:schemaComparison.differing.slice(0,50),objects:schemaComparison.objects});
   // 2. the capture, bracketed by the fence
+  trail.phase='fence_before';
   const fence0=await readFence(live.binding,{now});
+  trail.fences.before=fenceSummary(fence0);
+  trail.phase='capture';
   const sink=replicaSink(replica);
   sink.prepare();
   const revisionRowsLoaded=sink.revisions(fence0);
   const manifest={};
   const captureStart=now();
+  trail.intervals.captureStartedAt=captureStart;trail.manifest=manifest;
   for(const spec of EXTRACT_TABLES){manifest[spec.name]=await extractTable(live.binding,spec,rows=>sink.rows(spec.name,rows));progress({table:spec.name,rows:manifest[spec.name].rows});}
   const singletons={};
   for(const name of SINGLETON_TABLES){
@@ -565,8 +616,10 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   }
   sink.finish();
   const captureEnd=now();
-  const fence1=await readFence(live.binding,{now});
-  assertSameFence(fence0,fence1,'snapshot_moved_during_capture');
+  trail.intervals.captureEndedAt=captureEnd;trail.phase='fence_after_capture';
+  const adjudged1=await adjudicateFence({live:live.binding,replica:replica.db,before:fence0,after:await readFence(live.binding,{now}),reason:'snapshot_moved_during_capture',now});
+  const fence1=adjudged1.fence;
+  trail.fences.afterCapture=fenceSummary(fence1);trail.filmRecheckAfterCapture=adjudged1.recheck;trail.phase='analysis';
   const captured=counted(replica.db);
   // 3. the replica's own view of the captured facts: its revisions must be the captured fence rows (the reader and the S8 manifest see the REAL revisions,
   // never synthetic zeros) and every Person must have one; then everything the grounding needs is derived from these captured facts, BEFORE the live phase
@@ -613,9 +666,11 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   for(const row of redirects)countsOf.set(row.fromId,countsOf.get(row.toId)??{});
   // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
   const groundingStart=now();
+  trail.intervals.groundingStartedAt=groundingStart;trail.phase='grounding';
   const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[]};
-  const fence2=await readFence(live.binding,{now});
-  assertSameFence(fence0,fence2,'snapshot_moved_during_grounding');
+  const adjudged2=await adjudicateFence({live:live.binding,replica:replica.db,before:fence1,after:await readFence(live.binding,{now}),reason:'snapshot_moved_during_grounding',now});
+  const fence2=adjudged2.fence;
+  trail.fences.afterGrounding=fenceSummary(fence2);trail.filmRecheckAfterGrounding=adjudged2.recheck;trail.phase='replay';
   const groundingEnd=now();
   // 5. the offline replay and comparison over the replica
   const legacyInput=await readLegacyInput(captured.binding,snap);
@@ -646,7 +701,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    schema:schemaComparison,
    tables:manifest,singletons,
    snapshot:digest,
-   fences:{before:fenceSummary(fence0),afterCapture:fenceSummary(fence1),afterGrounding:fenceSummary(fence2)},
+   fences:{before:fenceSummary(fence0),afterCapture:fenceSummary(fence1),afterGrounding:fenceSummary(fence2),filmRechecks:{afterCapture:adjudged1.recheck,afterGrounding:adjudged2.recheck}},
    intervals:{runStartedAt:startedAt,captureStartedAt:captureStart,captureEndedAt:captureEnd,groundingStartedAt:groundingStart,groundingEndedAt:groundingEnd},
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
    revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence0.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
@@ -662,7 +717,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
    liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
    production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:grounded.observed.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
-   consistency:{guarantee:'equal full (kind,id,revision) row sets of canonical_revision for kinds person and film and equal authority/owner markers before the capture, after it and after the grounding',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries and the snapshot/membership digests in evidence; a later O3 must re-read the same fence and refuse any difference, or run the existing delta/recheck path'},
+   consistency:{guarantee:'equal full (kind,id,revision) row sets of canonical_revision for kind person, equal authority/owner markers and equal per-table row counts before the capture, after it and after the grounding; a Film revision that only appeared or increased is accepted only when the consumed Film projection (film id/canonical_identity, tmdb/tmdb_tv external ids, film_redirect, both credit tables) of exactly the moved Films equals the replica and a second full fence read after that recheck is equal to the one judged',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries and the snapshot/membership digests in evidence; a later O3 must re-read the same fence and apply the same adjudication (any Person/marker/count movement refused, a Film movement only with the same projection recheck), or run the existing delta/recheck path'},
    replica:{file:keepReplica?replica.file:null,kept:keepReplica,deleted:!keepReplica,migrationsApplied:replica.applied.files},
    typedLegacy,limitations,readerUnserved:unserved,
    baseline:{manifest:report.manifest,watermark:o2.baselineWatermark},
@@ -671,6 +726,16 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    evidence,evidenceSha256:evidenceSha256(evidence),
   };
   return result;
+ }catch(error){
+  // the sanitized STOP evidence: where it stopped, the intervals, the fences read so far, the per-table manifest, the logical statements and rows read, and that the work files are removed
+  if(error&&typeof error==='object'&&error.name==='OperatorStop')error.stopEvidence={
+   operation:'verify',outcome:'stopped',reason:error.reason,phase:trail.phase,runStartedAt:startedAt,stoppedAt:now(),intervals:trail.intervals,fences:trail.fences,
+   filmRechecks:{afterCapture:trail.filmRecheckAfterCapture??null,afterGrounding:trail.filmRecheckAfterGrounding??null},tables:trail.manifest??null,
+   o2:{baselineSnapshot:o2.baselinePlan.snapshot,baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256,note:'only read'},
+   pins:{operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null},
+   production:{logicalStatements:live.counts.statements,rowsRead:live.counts.rows,writes:0},replica:{kept:keepReplica,deletedAfterStop:!keepReplica},
+  };
+  throw error;
  }finally{
   if(!keepReplica)fs.rmSync(workDir,{recursive:true,force:true});
  }
@@ -740,8 +805,10 @@ export function parseArgs(argv){
 }
 
 export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,deps=null}={}){
+ let parsedFile=null;
  try{
   const parsed=parseArgs(argv);
+  parsedFile=parsed.params?.reportFile??null;
   if(parsed.report)return {exit:0,result:parsed.report};
   let binding;
   if(deps)({binding}=deps);
@@ -763,7 +830,11 @@ export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.
   return {exit:0,result};
  }catch(error){
   const stopError=normalize(error);
-  return {exit:stopError.exit,result:{reason:stopError.reason,writes:false,writeState:'none',...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{})}};
+  const stopEvidence=error?.stopEvidence??stopError.stopEvidence;
+  const result={reason:stopError.reason,writes:false,writeState:'none',...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{}),...(stopEvidence?{stopEvidence}:{})};
+  // the STOP evidence is kept in the report file too (when one was given and does not exist yet), so a stop leaves its sanitized record without a full report
+  if(stopEvidence&&parsedFile){try{fs.mkdirSync(path.dirname(parsedFile),{recursive:true});fs.writeFileSync(parsedFile,JSON.stringify(result),{flag:'wx',mode:0o600});}catch{}}
+  return {exit:stopError.exit,result};
  }
 }
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
