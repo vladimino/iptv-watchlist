@@ -42,7 +42,7 @@ async function jwt({claims={}}={}){
  return input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input))).toString('base64url');
 }
 // a fake D1 that records every statement; the pins and the transport's strict cooldown read are answered from `state`
-const RESET={mode:{mode:'enforce'},cooldown:null,due:null,schema:{version:67},fail:null,live:null,syncMode:null};
+const RESET={mode:{mode:'enforce'},cooldown:null,due:null,schema:{version:67},fail:null,live:null,syncMode:{mode:'cloudflare',epoch:1,quarantine_reason:null},watchlist:{mode:'d1',generation:2,writes:'open'}};
 const state={...RESET};
 const statements=[],writes=[];
 const db={prepare:sql=>{
@@ -55,12 +55,15 @@ const db={prepare:sql=>{
   if(/watchlist_admission_pending/.test(sql))return state.due;
   if(/letterboxd_slot/.test(sql))return state.live;
   if(/letterboxd_sync_mode/.test(sql))return state.syncMode;
+  if(/watchlist_authority/.test(sql))return state.watchlist;
   return null;
  };
  const run=async()=>{statements.push(sql);writes.push(sql);return {meta:{changes:1}};};
  return {first,run,bind:()=>({first,run})};
 }};
 const ADMISSION=async()=>({state:'d1',generation:2});
+let ratingsPipeline='idle';
+const RATINGS=async()=>({pipeline:ratingsPipeline});
 const env={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:MCP_AUD,ADMIN_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',DB:db};
 const good=await jwt();
 async function post(payload,{headers={},environment=env,token=good,method='POST',seam}={}){
@@ -122,30 +125,30 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
 {
  const before=effects();
- const answer=await post(preview,{seam:{readAdmission:ADMISSION}});
+ const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
  assert.equal(answer.status,200,JSON.stringify(answer));
  assert.deepEqual([answer.body.executable,answer.body.refusal,answer.body.committed,answer.body.by],[false,'no_grant',false,'owner@example.test']);
- assert.deepEqual(answer.body.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'external',syncEpoch:0,syncQuarantine:null,admission:{state:'d1',generation:2}});
+ assert.deepEqual(answer.body.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'cloudflare',syncEpoch:1,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:2,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}});
  assert.match(answer.body.pinDigest,/^P0\.[0-9a-f]{32}$/);
- assert.equal(statements.length-before.statements,6);
+ assert.equal(statements.length-before.statements,7);
  assert.ok(statements.every(sql=>/^SELECT /.test(sql)),'SELECT only');
  assert.equal(world.calls.length,before.calls,'no source request');
  assert.equal(writes.length,0);
  // the delivered Worker has no admission seam here: an unreadable marker is reported, never guessed
  const noAdmission=await post(preview);
- assert.deepEqual([noAdmission.status,noAdmission.body.unreadable,noAdmission.body.pins],[200,['admission_marker'],null]);
+ assert.deepEqual([noAdmission.status,noAdmission.body.unreadable,noAdmission.body.pins],[200,['admission_marker','ratings_pipeline'],null]);
  state.fail=/upstream_cooldown/;
- const broken=await post(preview,{seam:{readAdmission:ADMISSION}});
+ const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
  assert.deepEqual([broken.status,broken.body.unreadable,broken.body.pins],[200,['cooldown'],null]);
  state.fail=null;
  // with a grant but no intent mechanism the preview says so (a grant constant is not sufficient)
- const live0=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION});
- const withGrant=await post({...preview,pinDigest:live0.digest},{seam:{readAdmission:ADMISSION,grant:{phase:'phase1',ids:[...IDS],pinDigest:live0.digest,expiresAt:new Date(Date.now()+3600000).toISOString()}}});
+ const live0=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION,readRatings:RATINGS});
+ const withGrant=await post({...preview,pinDigest:live0.digest},{seam:{readAdmission:ADMISSION,readRatings:RATINGS,grant:{phase:'phase1',ids:[...IDS],pinDigest:live0.digest,expiresAt:new Date(Date.now()+3600000).toISOString()}}});
  assert.deepEqual([withGrant.body.executable,withGrant.body.refusal],[false,'intent_mechanism_absent']);
 }
 
 // ===== 4. a grant never widens: scope, pins and the one-shot intent are checked before any request =====
-const live=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION});
+const live=await REVERSE.readPhase0Pins(env,{readAdmission:ADMISSION,readRatings:RATINGS});
 const grant={phase:'phase1',ids:[...IDS],pinDigest:live.digest,expiresAt:new Date(Date.now()+3600000).toISOString()};
 const coordinatorFor=()=>{
  const recorded=[];
@@ -153,7 +156,7 @@ const coordinatorFor=()=>{
 };
 // a durable one-shot claim double with compare-and-swap semantics: the first claim of a key wins, it is never released
 const intentFor=()=>{const claims=new Set();return {claims,claim:async key=>{if(claims.has(key))return {claimed:false};claims.add(key);return {claimed:true};}};};
-const seamFor=over=>({grant,readAdmission:ADMISSION,intent:intentFor(),fetchImpl,coordinator:coordinatorFor(),preflight:async()=>({ok:true}),yieldToWatchlist:async()=>false,sleep:async()=>{},...over});
+const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,intent:intentFor(),fetchImpl,coordinator:coordinatorFor(),preflight:async()=>({ok:true}),yieldToWatchlist:async()=>false,sleep:async()=>{},...over});
 {
  const refused=async(body,why,{set,seam}={})=>{
   if(set)Object.assign(state,set);
@@ -174,6 +177,13 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,intent:intentFor(),fetchImpl
  await refused({...run,pinDigest:live.digest},'sync_quarantined',{set:{syncMode:{mode:'cloudflare',epoch:2,quarantine_reason:'blocked'}}});
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{fail:/watchlist_admission_pending/}});
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{schema:null}});
+ await refused({...run,pinDigest:live.digest},'sync_not_cloudflare',{set:{syncMode:null}});
+ await refused({...run,pinDigest:live.digest},'watchlist_writes_held',{set:{watchlist:{mode:'d1',generation:2,writes:'held'}}});
+ await refused({...run,pinDigest:live.digest},'pins_unreadable',{set:{watchlist:null}});
+ for(const pipeline of ['blocked','running','isolated']){ratingsPipeline=pipeline;await refused({...run,pinDigest:live.digest},'ratings_not_idle');ratingsPipeline='idle';}
+ await refused({...run,pinDigest:live.digest},'pins_unreadable',{seam:{readRatings:async()=>{throw new Error('x');}}});
+ // a dependency that resolves after the composition deadline is a typed stop before any request, and the claim is made at most once
+ await refused({...run,pinDigest:live.digest},'composition_deadline_exceeded',{seam:{totalMs:30,readRatings:()=>new Promise(resolve=>setTimeout(()=>resolve({pipeline:'idle'}),300))}});
  await refused({...run,pinDigest:live.digest},'pins_unreadable',{seam:{readAdmission:async()=>null}});
  await refused({...run,pinDigest:live.digest},'grant_expired',{seam:{grant:{...grant,expiresAt:new Date(Date.now()-1000).toISOString()}}});
  await refused({...run,pinDigest:live.digest},'grant_invalid',{seam:{grant:{...grant,phase:'phase2'}}});
@@ -195,7 +205,7 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,intent:intentFor(),fetchImpl
  assert.deepEqual(slept,[60000,60000]);
  assert.equal(world.calls.filter(url=>url.includes('/tmdb/')).length,0,'no /tmdb/ request: Phase 1 cannot import');
  assert.equal(world.calls.length-before.calls,5,'three searches and two landings, nothing else');
- assert.deepEqual(answer.body.requests,{total:5,search:3,shortlink:0,film:2,tmdb_import:0,other:0});
+ assert.deepEqual(answer.body.requests,{preflight:{total:0},transport:{total:5,search:3,shortlink:0,film:2,tmdb_import:0,other:0}});
  assert.equal(answer.body.control.zeroResult,'complete_zero_result');
  assert.match(answer.body.outcomes[0].evidence.proofDigest,/^[0-9a-f]{64}$/);
  assert.equal(JSON.stringify(answer.body).includes('data-item-link'),false,'no raw response text in the answer');

@@ -17,7 +17,7 @@
 //
 // WHAT IS COMPOSED PER ID (sequential, at least REVERSE_SPACING_MS between ids, composition-enforced; neither the adapter nor the transport sleeps): the injected `preflight` (TMDB movie-detail check and the indexed settled-pair read,
 // for the two positive ids), then `transport.readState` and the adapter's `classifyReverseAnswer`. A stop (challenge, 403, 429, priority, cooldown, budget, deadline) or an unverified positive halts the rest as `not_attempted`.
-import {createReverseTransport} from './letterboxd-reverse-transport.js';
+import {createReverseTransport,searchFilmPaths,REVERSE_TRANSPORT_OPERATION_MS} from './letterboxd-reverse-transport.js';
 import {classifyReverseAnswer} from './letterboxd-reverse-resolve.js';
 
 export const REVERSE_VERIFICATION_ACTION='letterboxd_reverse_verification';
@@ -42,7 +42,7 @@ async function sha256Hex(text){
 
 // Phase 0 pins, re-read at execution time: indexed single-row SELECTs, no write, no external request. A read that fails is `unreadable` and refuses; nothing is guessed.
 // `readAdmission` is an optional injected read of the admission marker (state and generation).
-export async function readPhase0Pins(env,{readAdmission=null,now=Date.now}={}){
+export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,now=Date.now}={}){
  const db=env?.DB;
  if(!db||typeof db.prepare!=='function')return {ok:false,unreadable:['database'],pins:null,digest:null};
  const unreadable=[];
@@ -50,30 +50,42 @@ export async function readPhase0Pins(env,{readAdmission=null,now=Date.now}={}){
  const schema=await first('schema_version','SELECT version FROM schema_contract WHERE id = 1');
  const mode=await first('upstream_mode','SELECT mode FROM upstream_coordination WHERE id = 1');
  const cooldown=await first('cooldown','SELECT until_at FROM upstream_cooldown WHERE scope = ?','letterboxd');
- // Watchlist priority as one indexed read: any pending admission row that is due (the same shared Letterboxd check) means Watchlist work has priority. It is a priority component, not proof of an idle pipeline.
+ // Watchlist priority as one indexed read: any pending admission row that is due (the same shared Letterboxd check) means Watchlist work has priority. It is a priority component, not proof of an idle source pipeline.
  const due=await first('watchlist_due','SELECT 1 AS due FROM watchlist_admission_pending WHERE state = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) LIMIT 1','pending',iso(now()));
- // The Letterboxd Sync Workflow (Ratings and Watchlist): a claimed or running slot is a live run; the executor mode row carries the domain quarantine (no row means external, epoch 0 per the schema contract).
+ // The Letterboxd Sync Workflow: an unclosed slot (claimed or running) is a live run of its Ratings/Watchlist phases (the slot table's own CHECK ties `closed_at` to the terminal statuses); the executor mode row carries
+ // the domain quarantine. Without a row the mode is `external`, whose writers leave no run record to observe, so it never proves idleness (see evaluateAuthorization).
  const live=await first('sync_slot','SELECT 1 AS live FROM letterboxd_slot WHERE status IN (?, ?) LIMIT 1','claimed','running');
  const syncMode=await first('sync_mode','SELECT mode, epoch, quarantine_reason FROM letterboxd_sync_mode WHERE id = 1');
+ // The Watchlist domain marker: `writes` is `held` while an import detains the domain's writers.
+ const watchlist=await first('watchlist_authority','SELECT mode, generation, writes FROM watchlist_authority WHERE id = 1');
  let admission=null;
  if(typeof readAdmission!=='function')unreadable.push('admission_marker');
  else{try{admission=await readAdmission();}catch{unreadable.push('admission_marker');}}
- // mandatory values: a missing or malformed one is unknown state, never an ordinary null
- if(!unreadable.includes('schema_version')&&!(schema&&Number.isInteger(Number(schema.version))))unreadable.push('schema_version');
- if(!unreadable.includes('upstream_mode')&&!(mode&&typeof mode.mode==='string'))unreadable.push('upstream_mode');
- if(!unreadable.includes('cooldown')&&cooldown&&!Number.isFinite(Number(cooldown.until_at)))unreadable.push('cooldown');
- if(!unreadable.includes('admission_marker')&&!(plain(admission)&&admission.state!=null&&admission.generation!=null))unreadable.push('admission_marker');
- if(!unreadable.includes('sync_mode')&&syncMode&&!(typeof syncMode.mode==='string'&&Number.isInteger(Number(syncMode.epoch))))unreadable.push('sync_mode');
+ // The Ratings pipeline from its own authoritative status reader (the leased, checkpointed run record): `idle` is the only proof of no live Ratings run.
+ let ratings=null;
+ if(typeof readRatings!=='function')unreadable.push('ratings_pipeline');
+ else{try{ratings=await readRatings();}catch{unreadable.push('ratings_pipeline');}}
+ // mandatory values are validated by type and range, never coerced: a missing or malformed one is unknown state
+ const int=value=>Number.isInteger(value);
+ if(!unreadable.includes('schema_version')&&!(plain(schema)&&int(schema.version)&&schema.version>0))unreadable.push('schema_version');
+ if(!unreadable.includes('upstream_mode')&&!(plain(mode)&&typeof mode.mode==='string'&&mode.mode.length>0))unreadable.push('upstream_mode');
+ if(!unreadable.includes('cooldown')&&cooldown!==null&&cooldown!==undefined&&!(plain(cooldown)&&typeof cooldown.until_at==='number'&&Number.isFinite(cooldown.until_at)))unreadable.push('cooldown');
+ if(!unreadable.includes('admission_marker')&&!(plain(admission)&&typeof admission.state==='string'&&int(admission.generation)))unreadable.push('admission_marker');
+ if(!unreadable.includes('sync_mode')&&syncMode!==null&&syncMode!==undefined&&!(plain(syncMode)&&['external','switching','cloudflare'].includes(syncMode.mode)&&int(syncMode.epoch)&&syncMode.epoch>=0))unreadable.push('sync_mode');
+ if(!unreadable.includes('watchlist_authority')&&!(plain(watchlist)&&['epg','d1'].includes(watchlist.mode)&&int(watchlist.generation)&&['open','held'].includes(watchlist.writes)))unreadable.push('watchlist_authority');
+ if(!unreadable.includes('ratings_pipeline')&&!(plain(ratings)&&['blocked','idle','running','isolated'].includes(ratings.pipeline)))unreadable.push('ratings_pipeline');
  if(unreadable.length)return {ok:false,unreadable,pins:null,digest:null};
  const pins={
-  schemaVersion:Number(schema.version),
+  schemaVersion:schema.version,
   upstreamMode:mode.mode,
-  cooldownUntil:cooldown?Number(cooldown.until_at):null,
+  cooldownUntil:cooldown?cooldown.until_at:null,
   watchlistDue:!!due,
   syncSlotLive:!!live,
   syncMode:syncMode?syncMode.mode:'external',
-  syncEpoch:syncMode?Number(syncMode.epoch):0,
-  syncQuarantine:syncMode&&syncMode.quarantine_reason?String(syncMode.quarantine_reason):null,
+  syncEpoch:syncMode?syncMode.epoch:0,
+  syncQuarantine:syncMode&&typeof syncMode.quarantine_reason==='string'&&syncMode.quarantine_reason?syncMode.quarantine_reason:null,
+  watchlistAuthority:{mode:watchlist.mode,generation:watchlist.generation,writes:watchlist.writes},
+  ratingsPipeline:ratings.pipeline,
   admission:{state:admission.state,generation:admission.generation},
  };
  return {ok:true,unreadable:[],pins,digest:'P0.'+(await sha256Hex(JSON.stringify(pins))).slice(0,32)};
@@ -93,30 +105,56 @@ export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,
  if(pins.watchlistDue!==false)return denial('yield_to_watchlist');
  if(pins.syncSlotLive!==false)return denial('sync_busy');
  if(pins.syncQuarantine!==null)return denial('sync_quarantined');
+ // an `external` or `switching` executor leaves no run record for the Watchlist writer to observe: not provable idle, so it refuses (unknown is not idle)
+ if(pins.syncMode!=='cloudflare')return denial('sync_not_cloudflare');
+ if(pins.watchlistAuthority?.writes!=='open')return denial('watchlist_writes_held');
+ if(pins.ratingsPipeline!=='idle')return denial('ratings_not_idle');
  if(typeof request.pinDigest!=='string'||request.pinDigest!==pinsRead.digest||grant.pinDigest!==pinsRead.digest)return denial('pin_mismatch');
  return {ok:true};
 }
 
-// Sanitized structural observation of one readState answer: classes and counts only, never response text. A zero-result control is `complete_zero_result` ONLY for a complete 200 search page with no candidate,
-// no next page and no challenge; anything else says why it is not (unreadable, ambiguous, other page, failure), and is never reported as a successful control.
-function observe(answer){
- if(!plain(answer))return {answerKind:'unknown',zeroResult:'unavailable'};
- if(answer.kind!=='response')return {answerKind:String(answer.kind||'unknown'),cause:answer.cause??null,reason:answer.reason??null,stop:answer.stop===true,zeroResult:'unavailable'};
+// Sanitized structural observation of one readState answer: classes, counts and typed capture facts only, never response text. It uses the SAME structural predicates as the transport's `readState` (the exact search URL for this
+// id, complete markup, the candidate paths, the next-page marker): a page that does not satisfy them is an incomplete capture and never proof of absence. The recognizer stays separate and disabled.
+const NEXT_PAGE=/<a\b[^>]*class="[^"]*\bnext\b[^"]*"/i; // identical to the transport's own marker
+const COMPLETE_MARKUP=/<\/html\s*>\s*$/i;                // identical to the transport's completeness check
+function observe(answer,tmdb){
+ if(!plain(answer))return {answerKind:'unknown',capture:'unavailable',why:'no_answer'};
+ if(answer.kind!=='response')return {answerKind:String(answer.kind||'unknown'),capture:'unavailable',why:'failure',cause:answer.cause??null,reason:answer.reason??null,stop:answer.stop===true};
  const html=typeof answer.html==='string'?answer.html:'';
- let path='';try{path=new URL(String(answer.finalUrl)).pathname;}catch{}
- const urlClass=/^\/search\/tmdb%3A\d+\/?$/.test(path)||/^\/search\/tmdb:\d+\/?$/.test(path)?'search':/^\/film\/[^/]+\/?$/.test(path)?'film':'other';
- const candidateCount=(html.match(/data-item-link=/g)||[]).length;
- const nextPage=/class="[^"]*\bnext\b[^"]*"/.test(html);
- const out={answerKind:'response',status:answer.status,urlClass,bodyBytes:html.length,candidateCount,nextPage};
- out.zeroResult=answer.status===403||answer.status===429?'unavailable':answer.status===200&&urlClass==='search'&&candidateCount===0&&!nextPage&&html.length>0?'complete_zero_result':'not_observed';
+ let url=null;try{url=new URL(String(answer.finalUrl));}catch{/* unreadable final URL */}
+ const exactSearch=!!url&&url.origin==='https://letterboxd.com'&&!url.search&&url.pathname==='/search/'+encodeURIComponent('tmdb:'+tmdb)+'/';
+ const filmLanding=!!url&&url.origin==='https://letterboxd.com'&&/^\/film\/[^/]+\/$/.test(url.pathname);
+ const complete=COMPLETE_MARKUP.test(html);
+ const candidateCount=searchFilmPaths(html).length;
+ const nextPage=NEXT_PAGE.test(html);
+ const out={answerKind:'response',status:answer.status,urlClass:exactSearch?'exact_search':filmLanding?'film':'other',bodyBytes:html.length,completeMarkup:complete,candidateCount,nextPage};
+ if(answer.status===403||answer.status===429){out.capture='unavailable';out.why='signal';}
+ else if(answer.status!==200){out.capture='incomplete';out.why='status_'+answer.status;}
+ else if(!exactSearch){out.capture='incomplete';out.why=filmLanding?'film_page':'not_exact_search';}
+ else if(!complete){out.capture='incomplete';out.why='incomplete_markup';}
+ else{out.capture='complete';out.why=null;}
  return out;
 }
+// the control reads `complete_zero_result` ONLY for a complete capture of the exact search page with no candidate and no next page that the adapter did not classify as a stop (a challenge page behind a 200 is a stop)
+const zeroResultOf=(observation,verdict)=>observation.capture==='unavailable'?'unavailable':observation.capture==='complete'&&observation.candidateCount===0&&!observation.nextPage&&verdict?.stop!==true?'complete_zero_result':'not_observed';
 const classifyFetch=url=>{url=String(url);return /\/tmdb\/\d+/.test(url)?'tmdb_import':/\/search\//.test(url)?'search':/boxd\.it\//.test(url)?'shortlink':/\/film\//.test(url)?'film':'other';};
 const STOP=Symbol('composition_deadline');
+const deadlineError=()=>Object.assign(new Error('composition deadline'),{code:'composition_deadline'});
+// One deadline for a bounded unit of work, usable by the route for the awaits that precede runPhase1 (the initial pin read and the one-shot claim): resolves `{expired:true}` when the budget ends first.
+export async function withinDeadline(endsAt,work){
+ const remaining=endsAt-Date.now();
+ if(!(remaining>0))return {expired:true};
+ let timer;
+ try{return await Promise.race([Promise.resolve().then(work).then(value=>({value})),new Promise(resolve=>{timer=setTimeout(()=>resolve({expired:true}),remaining);})]);}
+ finally{clearTimeout(timer);}
+}
 
 // Composition of one Phase 1 run. Every dependency is injected; an incomplete composition refuses before the first effect.
-// ONE deadline (`totalMs`) bounds every await of the composition (pin re-read, preflight, spacing, transport read, classification); its exhaustion is the typed stop `composition_deadline_exceeded` and nothing is sent after it.
-// -> {ok:false, reason} | {ok:true, outcomes:[{tmdb, outcome, state?, reason?, stop?, evidence?, observation?, requests}], stopped:null|{tmdb, reason}, control:{tmdb, zeroResult, ...}}
+// ONE deadline bounds the whole composition (the route starts it before the initial pin read and passes `endsAt`): every await races it, and it is LATCHED and re-read at every PHYSICAL send of both the preflight and the transport,
+// so late-resolving work (a delayed guard, lookup or preflight that wins no race) can never start another request; the remaining time also caps the transport's own operation deadline. Exhaustion is the typed stop
+// `composition_deadline_exceeded`.
+// -> {ok:false, reason} | {ok:true, outcomes:[{tmdb, outcome, state?, reason?, stop?, evidence?, observation?, requests}], stopped:null|{tmdb, reason}, control:{...}, requests}
+// `requests` per outcome is THIS operation's own accounting `{preflight:{total}, transport:{total, search, shortlink, film, tmdb_import, other}}`; the top-level `requests` is the cumulative total of the run, including stopped operations.
 export async function runPhase1(deps={}){
  const required=['env','fetchImpl','coordinator','tools','preflight','yieldToWatchlist','recheckPins','sleep'];
  const missing=required.filter(name=>deps[name]===undefined||deps[name]===null);
@@ -127,26 +165,30 @@ export async function runPhase1(deps={}){
  const clock=typeof deps.now==='function'?deps.now:Date.now;
  const spacingMs=Number.isFinite(deps.spacingMs)&&deps.spacingMs>=0?deps.spacingMs:REVERSE_SPACING_MS;
  const totalMs=Number.isFinite(deps.totalMs)&&deps.totalMs>0?deps.totalMs:REVERSE_TOTAL_MS;
- const endsAt=Date.now()+totalMs;
- // every await of the composition races the remaining budget; a late result of a lost race is dropped
+ const endsAt=Number.isFinite(deps.endsAt)?deps.endsAt:Date.now()+totalMs;
+ const latch={expired:false};
+ const over=()=>latch.expired||!(endsAt-Date.now()>0);
  const within=async work=>{
-  const remaining=endsAt-Date.now();
-  if(remaining<=0)return STOP;
-  let timer;
-  try{return await Promise.race([Promise.resolve().then(work),new Promise(resolve=>{timer=setTimeout(()=>resolve(STOP),remaining);})]);}
-  finally{clearTimeout(timer);}
+  const result=await withinDeadline(endsAt,work);
+  if(result.expired){latch.expired=true;return STOP;}
+  if(over()){latch.expired=true;return STOP;}
+  return result.value;
  };
- const counts={total:0,search:0,shortlink:0,film:0,tmdb_import:0,other:0};
- const counted=async(...args)=>{counts.total++;counts[classifyFetch(args[0])]++;return fetchImpl(...args);};
- // read/classify only: allowImport is false and no recognizer is given, so no /tmdb/ request and no not_imported answer are reachable from this composition.
- const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:counted,coordinator,env,knownLanding:deps.knownLanding,yieldToWatchlist});
+ const counts={preflight:{total:0},transport:{total:0,search:0,shortlink:0,film:0,tmdb_import:0,other:0}};
+ // the PHYSICAL send boundary: nothing starts after the outer deadline, whatever delayed guard or lookup resumes late
+ const physicalTransport=(...args)=>{if(over()){latch.expired=true;throw deadlineError();}counts.transport.total++;counts.transport[classifyFetch(args[0])]++;return fetchImpl(...args);};
+ const physicalPreflight=(...args)=>{if(over()){latch.expired=true;throw deadlineError();}counts.preflight.total++;return fetchImpl(...args);};
+ const snapshot=()=>({preflight:{...counts.preflight},transport:{...counts.transport}});
+ const delta=from=>({preflight:{total:counts.preflight.total-from.preflight.total},transport:Object.fromEntries(Object.keys(counts.transport).map(key=>[key,counts.transport[key]-from.transport[key]]))});
  const outcomes=[];
  let stopped=null;
  let control=null;
- const halt=(tmdb,reason,entry)=>{stopped={tmdb,reason};outcomes.push({tmdb,...entry,reason,requests:{...counts}});};
+ let opStart=snapshot();
+ const halt=(tmdb,reason,entry)=>{stopped={tmdb,reason};outcomes.push({tmdb,...entry,reason,requests:delta(opStart)});};
  for(let index=0;index<REVERSE_PHASE1_IDS.length;index++){
   const tmdb=REVERSE_PHASE1_IDS[index];
-  if(stopped){outcomes.push({tmdb,outcome:'not_attempted',reason:'after_stop'});continue;}
+  if(stopped){outcomes.push({tmdb,outcome:'not_attempted',reason:'after_stop',requests:delta(snapshot())});continue;}
+  opStart=snapshot();
   const isControl=tmdb===REVERSE_PHASE1_CONTROL;
   if(index>0){
    let slept;try{slept=await within(()=>sleep(spacingMs));}catch{halt(tmdb,'spacing_failed',{outcome:'not_attempted'});continue;}
@@ -157,14 +199,18 @@ export async function runPhase1(deps={}){
   if(pinCheck===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
   if(!plain(pinCheck)||pinCheck.ok!==true){halt(tmdb,'pins_changed:'+(plain(pinCheck)&&typeof pinCheck.reason==='string'?pinCheck.reason:'unknown'),{outcome:'not_attempted'});continue;}
   if(!isControl){
-   // only an AFFIRMATIVE ineligibility (kind:'ineligible') leaves the set; an uncertain or stopped preflight is not an answer and halts
-   let pre;try{pre=await within(()=>preflight(tmdb));}catch{pre={ok:false,kind:'uncertain',reason:'preflight_unavailable'};}
+   // only an AFFIRMATIVE ineligibility (kind:'ineligible') leaves the set; an uncertain or stopped preflight is not an answer and halts. Its sends go through the latched physical boundary.
+   let pre;try{pre=await within(()=>preflight(tmdb,{fetchImpl:physicalPreflight}));}catch{pre={ok:false,kind:'uncertain',reason:'preflight_unavailable'};}
    if(pre===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
    if(plain(pre)&&pre.ok===true){/* eligible */}
-   else if(plain(pre)&&pre.kind==='ineligible'){outcomes.push({tmdb,outcome:'left_set',reason:typeof pre.reason==='string'?pre.reason:'ineligible',requests:{...counts}});continue;}
+   else if(plain(pre)&&pre.kind==='ineligible'){outcomes.push({tmdb,outcome:'left_set',reason:typeof pre.reason==='string'?pre.reason:'ineligible',requests:delta(opStart)});continue;}
    else{halt(tmdb,'preflight_'+(plain(pre)&&pre.kind==='stop'?'stop':'uncertain')+(plain(pre)&&typeof pre.reason==='string'?':'+pre.reason:''),{outcome:'not_attempted'});continue;}
   }
-  const before={...counts};
+  // the transport's own operation deadline is capped by what is left of the outer one
+  const left=endsAt-Date.now();
+  if(!(left>0)){latch.expired=true;halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+  // read/classify only: allowImport is false and no recognizer is given, so no /tmdb/ request and no not_imported answer are reachable from this composition.
+  const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:physicalTransport,coordinator,env,knownLanding:deps.knownLanding,yieldToWatchlist,operationMs:Math.min(REVERSE_TRANSPORT_OPERATION_MS,left)});
   let answer;
   try{answer=await within(()=>transport.readState({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
   if(answer===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
@@ -172,15 +218,14 @@ export async function runPhase1(deps={}){
   try{verdict=await within(()=>classifyReverseAnswer(answer,{tmdb,tools,now:iso(clock())}));}
   catch{verdict={state:'unresolved',reason:'classification_failed'};}
   if(verdict===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'classified',state:'unresolved'});continue;}
-  const observation=observe(answer);
-  const entry={tmdb,outcome:'classified',state:verdict.state,reason:verdict.reason??null,stop:verdict.stop===true,
-   requests:Object.fromEntries(Object.keys(counts).map(key=>[key,counts[key]-before[key]])),observation};
+  const observation=observe(answer,tmdb);
+  const entry={tmdb,outcome:'classified',state:verdict.state,reason:verdict.reason??null,stop:verdict.stop===true,requests:delta(opStart),observation};
   // the verified relation facts and the proof digest, sanitized (no response text)
   if(verdict.state==='verified')entry.evidence={lid:verdict.lid,slug:verdict.slug,path:verdict.path,title:verdict.title,year:verdict.year,proofDigest:verdict.proofDigest,observedAt:verdict.observedAt};
   outcomes.push(entry);
-  if(isControl)control={tmdb,zeroResult:observation.zeroResult,state:verdict.state,reason:verdict.reason??null,observation};
+  if(isControl)control={tmdb,zeroResult:zeroResultOf(observation,verdict),capture:observation.capture,why:observation.why,state:verdict.state,reason:verdict.reason??null,observation};
   // stop conditions of the runbook: a transport stop, or an unverified positive (the control id is expected to be unresolved: it only captures the zero-result shape read-only)
   if(verdict.stop===true||(!isControl&&verdict.state!=='verified'))stopped={tmdb,reason:verdict.reason??verdict.state};
  }
- return {ok:true,outcomes,stopped,control:control||{tmdb:REVERSE_PHASE1_CONTROL,zeroResult:'unavailable',state:null,reason:'control_not_attempted',observation:null},requests:{...counts}};
+ return {ok:true,outcomes,stopped,control:control||{tmdb:REVERSE_PHASE1_CONTROL,zeroResult:'unavailable',capture:'unavailable',why:'control_not_attempted',state:null,reason:'control_not_attempted',observation:null},requests:snapshot()};
 }

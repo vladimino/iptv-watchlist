@@ -19,7 +19,7 @@ const NOW=Date.parse('2026-12-09T10:00:00.000Z');
 assert.equal(V.REVERSE_VERIFICATION_GRANT,null,'no grant exists at delivery');
 assert.deepEqual(V.REVERSE_PHASE1_IDS,['27205','603','128876']);
 assert.equal(V.REVERSE_SPACING_MS,60000);
-assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','evaluateAuthorization','readPhase0Pins','runPhase1'].sort());
+assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','evaluateAuthorization','readPhase0Pins','runPhase1','withinDeadline'].sort());
 const source=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
 assert.equal(/\bfetch\s*\(|setInterval|INSERT|UPDATE|DELETE|REPLACE/.test(source),false,'the composition makes no request of its own, starts no repeating timer and writes nothing itself (the only timer is the one deadline race)');
 
@@ -35,36 +35,49 @@ const fakeDb=(over={})=>{
   if(/watchlist_admission_pending/.test(sql))return over.due??null;
   if(/letterboxd_slot/.test(sql))return over.live??null;
   if(/letterboxd_sync_mode/.test(sql))return over.syncMode===undefined?null:over.syncMode;
+  if(/watchlist_authority/.test(sql))return over.watchlist===undefined?{mode:'d1',generation:2,writes:'open'}:over.watchlist;
   return null;
  }})})};
 };
 const ADMISSION=async()=>({state:'d1',generation:2});
+const RATINGS=async()=>({pipeline:'idle'});
 {
  const db=fakeDb();
- const read=await V.readPhase0Pins({DB:db},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2})});
+ const read=await V.readPhase0Pins({DB:db},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2}),readRatings:RATINGS});
  assert.equal(read.ok,true);
- assert.deepEqual(read.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'external',syncEpoch:0,syncQuarantine:null,admission:{state:'d1',generation:2}});
+ assert.deepEqual(read.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'external',syncEpoch:0,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:2,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}});
  assert.match(read.digest,/^P0\.[0-9a-f]{32}$/);
- assert.ok(db.statements.length===6&&db.statements.every(sql=>/^SELECT /.test(sql)),'indexed SELECTs only');
- const again=await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2})});
+ assert.ok(db.statements.length===7&&db.statements.every(sql=>/^SELECT /.test(sql)),'indexed SELECTs only');
+ const again=await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2}),readRatings:RATINGS});
  assert.equal(again.digest,read.digest,'the digest is a pure function of the pins');
- const moved=await V.readPhase0Pins({DB:fakeDb({mode:{mode:'observe'}})},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2})});
+ const moved=await V.readPhase0Pins({DB:fakeDb({mode:{mode:'observe'}})},{now:()=>NOW,readAdmission:async()=>({state:'d1',generation:2}),readRatings:RATINGS});
  assert.notEqual(moved.digest,read.digest,'a moved pin changes the digest');
- for(const fail of [/schema_contract/,/upstream_coordination/,/upstream_cooldown/,/watchlist_admission_pending/,/letterboxd_slot/,/letterboxd_sync_mode/]){
-  const broken=await V.readPhase0Pins({DB:fakeDb({fail})},{now:()=>NOW,readAdmission:ADMISSION});
+ for(const fail of [/schema_contract/,/upstream_coordination/,/upstream_cooldown/,/watchlist_admission_pending/,/letterboxd_slot/,/letterboxd_sync_mode/,/watchlist_authority/]){
+  const broken=await V.readPhase0Pins({DB:fakeDb({fail})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:RATINGS});
   assert.deepEqual([broken.ok,broken.pins,broken.digest],[false,null,null],String(fail)+': an unreadable pin refuses');
  }
  assert.equal((await V.readPhase0Pins({},{now:()=>NOW})).ok,false,'no database');
  // mandatory pins: a missing or malformed value is unknown state, never an ordinary null
- const missing=async(over,admission=ADMISSION)=>V.readPhase0Pins({DB:fakeDb(over)},{now:()=>NOW,readAdmission:admission});
+ const missing=async(over,admission=ADMISSION)=>V.readPhase0Pins({DB:fakeDb(over)},{now:()=>NOW,readAdmission:admission,readRatings:RATINGS});
  assert.deepEqual((await missing({})).ok,true);
- assert.deepEqual((await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW})).unreadable,['admission_marker'],'an absent admission reader refuses');
+ assert.deepEqual((await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readRatings:RATINGS})).unreadable,['admission_marker'],'an absent admission reader refuses');
  for(const [name,read,why] of [
   ['no schema row',await missing({schema:null}),'schema_version'],['malformed schema',await missing({schema:{version:'x'}}),'schema_version'],
   ['no mode row',await missing({mode:null}),'upstream_mode'],['malformed mode',await missing({mode:{mode:5}}),'upstream_mode'],
   ['malformed cooldown',await missing({cooldown:{until_at:'soon'}}),'cooldown'],['malformed sync mode',await missing({syncMode:{mode:'cloudflare',epoch:'x'}}),'sync_mode'],
   ['null admission',await missing({},async()=>null),'admission_marker'],['stateless admission',await missing({},async()=>({generation:1})),'admission_marker'],
  ])assert.deepEqual([read.ok,read.pins,read.unreadable.includes(why)],[false,null,true],name);
+ assert.deepEqual((await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readAdmission:ADMISSION})).unreadable,['ratings_pipeline'],'an absent Ratings reader refuses');
+ for(const [name,over,ratings,why] of [['no watchlist row',{watchlist:null},RATINGS,'watchlist_authority'],['bad watchlist mode',{watchlist:{mode:'x',generation:1,writes:'open'}},RATINGS,'watchlist_authority'],
+  ['bad writes',{watchlist:{mode:'d1',generation:1,writes:'maybe'}},RATINGS,'watchlist_authority'],['no ratings answer',{},async()=>null,'ratings_pipeline'],['unknown pipeline',{},async()=>({pipeline:'weird'}),'ratings_pipeline'],
+  ['ratings throws',{},async()=>{throw new Error('x');},'ratings_pipeline']]){
+  const read=await V.readPhase0Pins({DB:fakeDb(over)},{now:()=>NOW,readAdmission:ADMISSION,readRatings:ratings});
+  assert.deepEqual([read.ok,read.pins,read.unreadable.includes(why)],[false,null,true],name);
+ }
+ for(const pipeline of ['blocked','running','isolated']){
+  const read=await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readAdmission:ADMISSION,readRatings:async()=>({pipeline})});
+  assert.equal(read.pins.ratingsPipeline,pipeline);
+ }
  const live=await missing({live:{live:1}});
  assert.deepEqual([live.pins.syncSlotLive,live.pins.watchlistDue],[true,false],'a claimed or running Letterboxd Sync slot is a live run pin');
  const cloud=await missing({syncMode:{mode:'cloudflare',epoch:3,quarantine_reason:'blocked'}});
@@ -73,7 +86,8 @@ const ADMISSION=async()=>({state:'d1',generation:2});
 }
 
 // ===== 3. the authorization decision, pure, ordered =====
-const pinsRead=await V.readPhase0Pins({DB:fakeDb()},{now:()=>NOW,readAdmission:ADMISSION});
+const CLOUD={mode:'cloudflare',epoch:1,quarantine_reason:null};
+const pinsRead=await V.readPhase0Pins({DB:fakeDb({syncMode:CLOUD})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:RATINGS});
 const grant={phase:'phase1',ids:[...V.REVERSE_PHASE1_IDS],pinDigest:pinsRead.digest,expiresAt:'2026-12-09T12:00:00.000Z'};
 const request={phase:'phase1',ids:[...V.REVERSE_PHASE1_IDS],pinDigest:pinsRead.digest};
 const decide=(over={})=>V.evaluateAuthorization({grant,request,pinsRead,now:NOW,...over});
@@ -95,13 +109,31 @@ assert.equal(decide({request:{...request,ids:[...request.ids,'1']}}).reason,'ids
 assert.equal(decide({request:{...request,pinDigest:'P0.'+'1'.repeat(32)}}).reason,'pin_mismatch','a request naming other pins');
 assert.equal(decide({pinsRead:null}).reason,'pins_unreadable');
 assert.equal(decide({pinsRead:{ok:false,unreadable:['cooldown']}}).reason,'pins_unreadable');
-const withPins=async over=>V.readPhase0Pins({DB:fakeDb(over)},{now:()=>NOW,readAdmission:ADMISSION});
+const withPins=async over=>V.readPhase0Pins({DB:fakeDb({syncMode:CLOUD,...over})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:RATINGS});
 assert.equal(decide({pinsRead:await withPins({mode:{mode:'observe'}})}).reason,'cooldown_not_enforced');
 assert.equal(decide({pinsRead:await withPins({mode:null})}).reason,'pins_unreadable','a missing mode row is unknown state, not an ordinary null');
 assert.deepEqual([decide({pinsRead:await withPins({cooldown:{until_at:NOW+5000}})}).reason,decide({pinsRead:await withPins({cooldown:{until_at:NOW+5000}})}).until],['upstream_cooldown',NOW+5000]);
 assert.equal(decide({pinsRead:await withPins({due:{due:1}})}).reason,'yield_to_watchlist');
 assert.equal(decide({pinsRead:await withPins({live:{live:1}})}).reason,'sync_busy','a live Ratings/Watchlist run refuses');
 assert.equal(decide({pinsRead:await withPins({syncMode:{mode:'cloudflare',epoch:1,quarantine_reason:'blocked'}})}).reason,'sync_quarantined');
+assert.equal(decide({pinsRead:await withPins({syncMode:null})}).reason,'sync_not_cloudflare','no executor row is external: not provable idle');
+assert.equal(decide({pinsRead:await withPins({syncMode:{mode:'switching',epoch:1,quarantine_reason:null}})}).reason,'sync_not_cloudflare');
+assert.equal(decide({pinsRead:await withPins({watchlist:{mode:'d1',generation:2,writes:'held'}})}).reason,'watchlist_writes_held');
+for(const pipeline of ['blocked','running','isolated']){
+ const read=await V.readPhase0Pins({DB:fakeDb({syncMode:CLOUD})},{now:()=>NOW,readAdmission:ADMISSION,readRatings:async()=>({pipeline})});
+ assert.equal(decide({pinsRead:read}).reason,'ratings_not_idle',pipeline);
+}
+// withinDeadline: a late-resolving dependency is expired, an expired deadline never starts the work
+{
+ let started=false;
+ const realNow=Date.now;Date.now=()=>1000;
+ try{
+  assert.deepEqual(await V.withinDeadline(1000,()=>{started=true;return 1;}),{expired:true});
+  assert.equal(started,false,'an expired deadline never starts the work');
+  assert.deepEqual(await V.withinDeadline(1020,()=>new Promise(()=>{})),{expired:true},'a dependency that never resolves is expired by the deadline');
+  assert.deepEqual(await V.withinDeadline(1000000,async()=>'ok'),{value:'ok'});
+ }finally{Date.now=realNow;}
+}
 
 // ===== 4. the read/classify-only composition =====
 function coordinatorStub({mode='enforce',cooling=false}={}){
@@ -245,11 +277,11 @@ const searchOf=id=>'/search/tmdb%3A'+id+'/';
  assert.match(first.evidence.proofDigest,/^[0-9a-f]{64}$/);
  assert.equal(first.evidence.path,'/film/toy-soldiers/');
  assert.notEqual(first.evidence.proofDigest,second.evidence.proofDigest,'each id has its own proof');
- assert.deepEqual(first.requests,{total:2,search:1,shortlink:0,film:1,tmdb_import:0,other:0});
- assert.deepEqual(controlOutcome.requests,{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0},'request accounting is per operation');
- assert.deepEqual(out.requests,{total:5,search:3,shortlink:0,film:2,tmdb_import:0,other:0});
+ assert.deepEqual(first.requests,{preflight:{total:0},transport:{total:2,search:1,shortlink:0,film:1,tmdb_import:0,other:0}});
+ assert.deepEqual(controlOutcome.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}},'request accounting is per operation');
+ assert.deepEqual(out.requests,{preflight:{total:0},transport:{total:5,search:3,shortlink:0,film:2,tmdb_import:0,other:0}});
  assert.equal(out.control.zeroResult,'complete_zero_result','a complete 200 search page with no candidate and no next page is an observed zero result');
- assert.deepEqual(Object.keys(controlOutcome.observation).sort(),['answerKind','bodyBytes','candidateCount','nextPage','status','urlClass','zeroResult']);
+ assert.deepEqual(Object.keys(controlOutcome.observation).sort(),['answerKind','bodyBytes','candidateCount','capture','completeMarkup','nextPage','status','urlClass','why']);
  const text=JSON.stringify(out);
  assert.equal(text.includes('<div')||text.includes('<html')||text.includes('data-item-link'),false,'no raw response HTML in the evidence');
 }
