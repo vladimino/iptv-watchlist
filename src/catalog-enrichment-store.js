@@ -646,8 +646,11 @@ function personCounts(counts){
  const ai={tokens:whole(counts.personAiTokens)??0,microUsd:whole(counts.personAiMicroUsd)??0,unknownUsage:whole(counts.personAiUnknown)??0};
  // the coverage of the Person state as read once at the start of the run (the existing `metrics` read): finished units, backlog and recorded retries; a run that did not measure reports none of it
  const state=whole(counts.personTotal)===null?null:{total:whole(counts.personTotal)??0,complete:whole(counts.personComplete)??0,backlog:whole(counts.personBacklog)??0,retries:whole(counts.personRetries)??0};
+ // AIR-757: the portrait coverage of its own at two labelled levels - `portrait` is the EFFECTIVE per-Person coverage (ADR 0236 decision 8: present if any source row is present, else unusable, else absent),
+ // `sources` is the raw per-source-row count kept separately so one Person holding several rows is never double-counted as coverage; `failing` counts backed-off portrait rows. Reported whenever the run measured it.
+ const portrait=state&&state.total>0?{present:whole(counts.personPortraitPresent)??0,absent:whole(counts.personPortraitAbsent)??0,unusable:whole(counts.personPortraitUnusable)??0,failing:whole(counts.personPortraitFailing)??0,sources:{present:whole(counts.personPortraitSourcesPresent)??0,absent:whole(counts.personPortraitSourcesAbsent)??0,unusable:whole(counts.personPortraitSourcesUnusable)??0}}:null;
  if(!Object.values(out).some(value=>value>0)&&!Object.values(ai).some(value=>value>0)&&!(state&&state.total>0))return null;
- return {...out,...(Object.values(ai).some(value=>value>0)?{aiUsage:ai}:{}),...(state&&state.total>0?{state}:{})};
+ return {...out,...(Object.values(ai).some(value=>value>0)?{aiUsage:ai}:{}),...(state&&state.total>0?{state}:{}),...(portrait?{portrait}:{})};
 }
 async function putTickEvent(env,event){
  if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
