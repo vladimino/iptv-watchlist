@@ -842,50 +842,159 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
   assert.equal(cls('too many SQL variables'), 'statement_limit');
   assert.equal(cls('near "x": syntax error'), 'sql_syntax');
   assert.equal(cls('boom'), 'other');
-  // the statement tracker counts by phase, fingerprint and outcome; no SQL text, no values
-  const tracker = V1.createStatementTracker({cap: 3});
-  const db = {prepare: sql => { const stmt = {bind: (...p) => stmt, all: async () => { if (/missing/.test(sql)) throw Object.assign(new Error('no such table: missing'), {kind: 'request', details: {status: 400}}); return {results: []}; }, first: async () => null}; return stmt; }};
+  // the statement tracker: EXACT aggregates never drop; bounded failure detail is correlated to the witness ordinal, page and attempt; overflow is disclosed
+  const tracker = V1.createStatementTracker({detailCap: 2});
+  const db = {prepare: sql => { const stmt = {bind: (...p) => stmt, all: async () => { if (/missing/.test(sql)) throw Object.assign(new Error('no such table: missing'), {kind: 'request', details: {status: 400}}); if (/boom/.test(sql)) throw Object.assign(new Error('opaque provider text secret-token-xyz'), {kind: 'request', details: {status: 400}}); return {results: []}; }, first: async () => null}; return stmt; }};
   const wrapped = tracker.wrap(db);
-  tracker.setPhase({class: 'singleton', call: 'readCanonicalPerson'});
+  tracker.setPhase({witness: 0, class: 'former_id', call: 'readCanonicalPerson'});
   await wrapped.prepare('SELECT 1 FROM t WHERE a=?').bind('secret-value').all();
   await wrapped.prepare('SELECT 1 FROM t WHERE a=?').bind('other-value').all();
   await assert.rejects(wrapped.prepare('SELECT * FROM missing').bind().all());
+  for (const [witness, page, attempt] of [[0, 0, 0], [1, 0, 0], [1, 1, 2], [2, 0, 0], [2, 0, 1]]) {
+    tracker.setPhase({witness, class: 'former_id', call: 'readPersonFilmography', page, attempt});
+    await assert.rejects(wrapped.prepare('SELECT boom FROM film_redirect WHERE from_id IN (' + Array(witness + 2).fill('?').join(',') + ')').bind().all());
+  }
+  tracker.setPhase({witness: 3, class: 'singleton', call: 'readPersonFilmography', page: 0, attempt: 0});
+  await wrapped.prepare('SELECT 9 FROM late').bind().all();
   const sum = tracker.summary();
-  assert.deepEqual(sum.byOutcome, {ok: 2, 'error:absent_table:http400': 1});
-  assert.equal(sum.statements.length, 2); assert.equal(JSON.stringify(sum).includes('secret-value'), false); assert.equal(JSON.stringify(sum).includes('SELECT'), false);
+  assert.equal(sum.logicalStatements, 9);
+  assert.deepEqual(sum.byOutcome, {ok: 3, 'error:absent_table:http400': 1, 'error:rejected_statement:http400': 5}, 'exact counters, independent of the detail bound');
+  assert.equal(sum.failureDetail.length, 2); assert.equal(sum.failureDetailDropped, 3, 'overflow disclosed, never silent');
+  assert.deepEqual(sum.failureDetail.map(item => [item.witness, item.page, item.attempt]), [[0, 0, 0], [1, 0, 0]], 'detail correlated to witness ordinal, page and attempt');
+  assert.equal(sum.failureDetail.some(item => /absent/.test(item.outcome)), false, 'the expected optional absence is aggregated only');
+  const text = JSON.stringify(sum);
+  for (const leak of ['secret-value', 'secret-token-xyz', 'SELECT', 'other-value']) assert.equal(text.includes(leak), false, leak);
   assert.equal(V1.statementFingerprint('SELECT   1 FROM t WHERE a=?'), V1.statementFingerprint('SELECT 1 FROM t WHERE a=?'));
-  await wrapped.prepare('SELECT 2 FROM u').bind().all(); await wrapped.prepare('SELECT 3 FROM v').bind().all();
-  assert.equal(tracker.summary().truncated, true, 'the table is bounded');
+  assert.equal(V1.statementFingerprint('SELECT p.film_id FROM (SELECT ? AS film_id UNION ALL SELECT ? AS film_id) p'), V1.statementFingerprint('SELECT p.film_id FROM (SELECT ? AS film_id UNION ALL SELECT ? AS film_id UNION ALL SELECT ? AS film_id) p'), 'a page size does not multiply fingerprints');
+  assert.equal(V1.statementFingerprint('SELECT 1 WHERE id IN (?,?)'), V1.statementFingerprint('SELECT 1 WHERE id IN (?,?,?,?)'));
 }
 {
-  // through the real runner: the optional portrait table is absent in this schema, so a live read of it is an EXPECTED, accounted absence and not a failure
-  const out = await run(d1Standin(copyWorld('diag-normal')));
-  assert.deepEqual(out.liveObservation.failures, []);
-  const stmts = out.evidence.grounding.liveStatements;
-  assert.ok(stmts.byOutcome.ok > 0, JSON.stringify(stmts.byOutcome));
-  assert.equal(out.production.writes, 0); assert.equal(out.writes, false);
-  assert.equal(out.evidence.grounding.failureKinds && Object.keys(out.evidence.grounding.failureKinds).length, 0);
+  // error sanitization is an ALLOWLIST: an unknown code, kind or message never survives; the status is a valid HTTP code only
+  const evil = Object.assign(new Error('provider says: secret-token-xyz'), {code: 'opaque_token_abc', kind: 'secret_kind', details: {status: 99999}});
+  const info = V1.classifyFailure(evil);
+  assert.deepEqual(info, {category: 'other', code: null, status: null, kind: null});
+  const known = V1.classifyFailure(Object.assign(new Error('x'), {code: 'person_cursor_stale', kind: 'request', details: {status: 400}}));
+  assert.deepEqual(known, {category: 'rejected_statement', code: 'person_cursor_stale', status: 400, kind: 'request'});
+  const nested = V1.classifyFailure(Object.assign(new Error('film_person_unavailable'), {code: 'film_person_unavailable', cause: evil}));
+  assert.equal(nested.code, 'film_person_unavailable'); assert.equal(nested.kind, null);
+  const side = async error => V1.runCall({name: 'x', paged: false, run: async () => { throw error; }}, {}, {retry: false});
+  const okSide = await V1.runCall({name: 'x', paged: false, run: async () => ({found: true, films: [], complete: true, nextCursor: null})}, {}, {retry: false});
+  const bothSame = V1.mismatchDiagnosis(await side(evil), await side(evil));
+  const unequal = V1.mismatchDiagnosis(await side(evil), await side(Object.assign(new Error('other secret-token-xyz'), {code: 'another_opaque'})));
+  const oneSide = V1.mismatchDiagnosis(await side(evil), okSide);
+  for (const d of [bothSame, unequal, oneSide]) { const s = JSON.stringify(d); for (const leak of ['secret-token-xyz', 'opaque_token_abc', 'secret_kind', 'another_opaque', '99999']) assert.equal(s.includes(leak), false, leak + ' in ' + s); }
+  assert.equal(bothSame.kind, 'error_both_sides'); assert.equal(oneSide.live.errors[0].error, 'other');
+  // the allowlist is pinned to the reader modules: every failed('code') they define is known, so a new reader code cannot silently degrade to "other"
+  const defined = new Set();
+  for (const file of ['src/canonical-person-reader.js', 'src/film-person-authority.js', 'src/canonical-person-key.js', 'src/domain/canonical-person-read-model.js', 'src/canonical-person-membership.js']) {
+    if (!fs.existsSync(file)) continue;
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(/failed\('([a-z_0-9]+)'/g)) defined.add(match[1]);
+  }
+  assert.deepEqual([...defined].filter(code => !V1.KNOWN_READER_CODES.includes(code)), [], 'every reader failure code is on the allowlist');
+  // stalled and incomplete traversals carry their side diagnosis too
+  const stalledSide = await V1.runCall({name: 'x', paged: true, run: async () => ({found: true, films: [], complete: false, nextCursor: 'same'})}, {}, {retry: false});
+  assert.equal(V1.mismatchDiagnosis(stalledSide, okSide).kind, 'cursor_stalled');
+  assert.equal(V1.mismatchDiagnosis(stalledSide, okSide).live.state, 'cursor_stalled');
+  let n = 0;
+  const endless = await V1.runCall({name: 'x', paged: true, run: async () => ({found: true, films: [], complete: false, nextCursor: 'c' + (n++)})}, {}, {retry: false});
+  assert.equal(V1.mismatchDiagnosis(endless, okSide).kind, 'incomplete_traversal');
 }
 {
-  // a live-only HTTP 400 on the redirect check of a filmography: named as an error on the live side with its HTTP status, a closed category, the phase and the
-  // statement fingerprint; the report carries no provider text, and the verdict stays a failure
-  const copy = copyWorld('diag-400');
-  let hits = 0;
-  const hit = d1Standin(copy, {onQuery: text => { if (/FROM film_redirect WHERE from_id IN \(/.test(text) && hits++ === 0) throw Object.assign(new Error('D1 request failed with HTTP 400 secret-token-xyz'), {kind: 'request', details: {status: 400}}); }});
+  // through the real runner and one realistic transport shape: the optional portrait table is rejected as an HTTP 400 on every readCanonicalPerson (EXPECTED, absorbed by the
+  // reader, aggregated), and ONE statement of the SECOND former-id witness is rejected as an unexpected HTTP 400 (a failure). Both counts and the attribution are exact.
+  const copy = copyWorld('diag-both');
+  const former = JSON.parse(sqliteSync(['-json', copy, 'SELECT from_id FROM person_redirect ORDER BY from_id'], {encoding: 'utf8'}).stdout || '[]').map(row => row.from_id);
+  assert.ok(former.length >= 2, 'the fixture has former ids');
+  const seen = [];
+  let injected = false, portraitHits = 0;
+  const http400 = message => Object.assign(new Error(message), {kind: 'request', details: {status: 400}});
+  const hit = d1Standin(copy, {onQuery: text => {
+    if (/person_portrait_source/.test(text)) { portraitHits++; throw http400('no such table: person_portrait_source: SQLITE_ERROR'); }
+    const m = /FROM person_redirect WHERE from_id='([^']+)'/.exec(text);
+    if (m && former.includes(m[1]) && !seen.includes(m[1])) seen.push(m[1]);
+    if (!injected && seen.length === 2 && /FROM film_redirect WHERE from_id IN \(/.test(text)) { injected = true; throw http400('D1 request failed with HTTP 400 secret-token-xyz'); }
+  }});
   const out = await run(hit);
-  assert.equal(out.passed, false); assert.equal(out.evidence.eligibility.groundingComplete, false);
+  assert.equal(injected, true);
+  const stmts = out.evidence.grounding.liveStatements;
+  assert.equal(stmts.byOutcome['error:absent_table:http400'], portraitHits, 'every optional portrait rejection is accounted: ' + JSON.stringify(stmts.byOutcome));
+  assert.equal(portraitHits, out.liveObservation.witnessHolders, 'one optional portrait read per holder witness (readCanonicalPerson)');
+  assert.equal(stmts.byOutcome['error:rejected_statement:http400'], 1);
+  assert.equal(stmts.failureDetail.length, 1);
   const failure = out.liveObservation.failures.find(item => item.diagnosis);
   assert.ok(failure, JSON.stringify(out.liveObservation.failures).slice(0, 300));
-  assert.equal(failure.call, 'readPersonFilmography');
+  assert.equal(failure.id, seen[1], 'the failure is attributed to the SECOND former-id witness');
+  assert.equal(failure.call, 'readPersonFilmography'); assert.equal(failure.class, 'former_id');
   assert.equal(failure.diagnosis.kind, 'error_live_only');
   assert.equal(failure.diagnosis.live.errors[0].category, 'rejected_statement'); assert.equal(failure.diagnosis.live.errors[0].status, 400);
-  assert.equal(failure.diagnosis.replica.state, 'complete');
-  assert.equal(out.evidence.grounding.liveStatements.byOutcome['error:rejected_statement:http400'], 1);
-  const bad = out.evidence.grounding.liveStatements.statements.find(item => item.outcome === 'error:rejected_statement:http400');
-  assert.equal(bad.call, 'readPersonFilmography'); assert.match(bad.fingerprint, /^[0-9a-f]{12}$/); assert.equal(bad.verb, 'select');
+  assert.deepEqual({witness: stmts.failureDetail[0].witness, class: stmts.failureDetail[0].class, call: stmts.failureDetail[0].call, page: stmts.failureDetail[0].page, attempt: stmts.failureDetail[0].attempt}, {witness: failure.witness, class: 'former_id', call: 'readPersonFilmography', page: 0, attempt: 0});
+  assert.equal(out.liveObservation.failures.filter(item => item.id === seen[0]).length, 0, 'the first former-id witness is clean');
+  assert.equal(out.passed, false); assert.equal(out.evidence.eligibility.groundingComplete, false);
   assert.equal(JSON.stringify(out).includes('secret-token-xyz'), false, 'no provider text anywhere in the report');
-  assert.equal(out.production.writes, 0);
-  assert.equal(out.filmProof, undefined, 'a failed run still yields no proof');
+  assert.equal(out.production.writes, 0); assert.equal(out.writes, false); assert.equal(out.filmProof, undefined);
+}
+// ---- the scoped filmography diagnostic (AIR-763): decision-capable, offline-reviewed, read-only ----
+{
+  const sql = (copy, text) => JSON.parse(sqliteSync(['-json', copy, text], {encoding: 'utf8'}).stdout || '[]');
+  const diagArgs = (personId, extra = {}) => ({operatorSha256: sha, tree: TREE, workDir: work(), personId, ...extra});
+  const diagnose = (binding, personId, extra = {}) => V1.execute('diagnose', {binding, params: diagArgs(personId, extra), now, gitProbe});
+  const holder = sql(file, 'SELECT person_id FROM film_person_credit_record ORDER BY film_id LIMIT 1')[0].person_id;
+  // 1. no reproduction: live == replica == independent projection; the measured logical statements EQUAL the envelope; nothing was written; the replica is gone
+  const copy = copyWorld('diag-1');
+  const before = fs.readFileSync(copy);
+  const ok = await diagnose(d1Standin(copy), holder);
+  assert.equal(ok.verdict, 'non_reproduction'); assert.equal(ok.writes, false); assert.equal(ok.replica.deleted, true);
+  assert.equal(ok.accounting.logicalStatements, ok.accounting.envelope.logicalStatements, 'the envelope is exact: ' + JSON.stringify(ok.accounting.byPhase) + ' vs ' + JSON.stringify(ok.accounting.envelope.phases));
+  assert.deepEqual(ok.accounting.byPhase, {scope: ok.shape.hops + 2, fenceBefore: ok.accounting.envelope.phases.fenceBefore, capture: ok.accounting.envelope.phases.capture - (ok.shape.hops + 2), fenceAfterCapture: ok.accounting.envelope.phases.fenceAfterCapture, live: ok.accounting.envelope.phases.live, fenceAfterLive: ok.accounting.envelope.phases.fenceAfterLive});
+  assert.ok(ok.accounting.envelope.physicalWorstCase >= ok.accounting.envelope.logicalWorstCase && ok.accounting.envelope.logicalWorstCase >= ok.accounting.logicalStatements);
+  assert.ok(ok.shape.creditRecords > 0 && ok.sides.live.films === ok.sides.expected.films && ok.sides.live.films === ok.sides.replica.films, JSON.stringify(ok.shape));
+  assert.deepEqual(ok.comparison.liveVsExpected && [ok.comparison.liveVsExpected.onlyFirst, ok.comparison.liveVsExpected.onlySecond, ok.comparison.liveVsExpected.rolesDiffer], [0, 0, 0]);
+  assert.ok(Buffer.compare(before, fs.readFileSync(copy)) === 0, 'the database is byte-identical: the diagnostic wrote nothing');
+  assert.equal(fs.existsSync(ok.workDir ?? '/nonexistent'), false);
+  assert.equal(ok.evidenceSha256, V1.evidenceSha256(Object.fromEntries(Object.entries(ok).filter(([k]) => !['operation', 'writes', 'writeState', 'operatorSha256', 'evidenceSha256', 'replica'].includes(k)))));
+  assert.equal(ok.verdict === 'non_reproduction' && JSON.stringify(ok).includes('historical'), true, 'the limits say it does not decide the historical cause');
+  // 2. a live transport error (an HTTP 400 on one reader statement) while the replica answers: named, classified, attributed to the diagnostic phase
+  const hit = d1Standin(copyWorld('diag-2'), {onQuery: text => { if (/^\s*WITH RECURSIVE f\(id\)/.test(text)) throw Object.assign(new Error('D1 request failed with HTTP 400 secret-token-xyz'), {kind: 'request', details: {status: 400}}); }});
+  const live400 = await diagnose(hit, holder);
+  assert.equal(live400.verdict, 'live_transport_error'); assert.equal(live400.sides.live.state, 'error'); assert.equal(live400.sides.replica.state, 'complete');
+  assert.equal(live400.comparison.mismatch.kind, 'error_live_only'); assert.equal(live400.comparison.mismatch.live.errors[0].category, 'rejected_statement');
+  assert.equal(live400.accounting.liveStatements.byOutcome['error:rejected_statement:http400'] >= 1, true);
+  assert.equal(JSON.stringify(live400).includes('secret-token-xyz'), false);
+  // 3. a live READER difference (the reader computes something other than the captured rows say, on the live side only): the replica equals the independent projection, the live side does not
+  const mismatched = d1Standin(copyWorld('diag-3'), {rewrite: text => text.replace('AND film_id>?)', 'AND film_id>? AND film_id<>(SELECT MIN(film_id) FROM film_person_credit_record))').replace('AND film_id>f.id)', 'AND film_id>f.id AND film_id<>(SELECT MIN(film_id) FROM film_person_credit_record))')});
+  const diverged = await diagnose(mismatched, holder);
+  assert.equal(['live_reader_mismatch', 'three_way_disagreement'].includes(diverged.verdict), true, diverged.verdict);
+  assert.equal(diverged.verdict, 'live_reader_mismatch'); assert.equal(diverged.comparison.answersEqual, false);
+  assert.equal(diverged.comparison.replicaVsExpected.onlyFirst + diverged.comparison.replicaVsExpected.onlySecond, 0);
+  assert.ok(diverged.comparison.liveVsExpected.onlySecond >= 1, 'the live side lost a Film the captured rows (and the replica) have: ' + JSON.stringify(diverged.comparison.liveVsExpected));
+  // 4. a covered write while the live call runs: the scoped fence stops the diagnostic (no verdict)
+  const copy4 = copyWorld('diag-4');
+  let moved = false;
+  const racing = d1Standin(copy4, {onQuery: text => { if (!moved && /^\s*WITH RECURSIVE f\(id\)/.test(text)) { moved = true; exec(copy4, "INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','" + holder.replace(/'/g, "''") + "',77,'2026-12-09T00:00:00.000Z') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;"); } }});
+  const stopped = await V1.runCanonicalPersonV1Parity({argv: ['node', 'v1', '--target', 'iptv', '--diagnose-filmography', '--operator-sha256', sha, '--tree', TREE, '--work-dir', work(), '--person-id', holder], deps: {binding: racing, now, gitProbe}});
+  assert.equal(stopped.result.reason, 'snapshot_moved_during_diagnostic'); assert.equal(stopped.result.stopEvidence.replicaRemoved, true);
+  assert.equal(stopped.result.verdict, undefined, 'a moved scope yields no verdict');
+  // 5. arguments: strict, no state dir, private capsule outside the repository and the work dir, no other command mixed in
+  const A = (...extra) => ['node', 'v1', '--target', 'iptv', '--diagnose-filmography', '--operator-sha256', sha, '--tree', TREE, '--work-dir', '/tmp/diag-w', '--person-id', 'person:director/x', ...extra];
+  assert.equal(V1.parseArgs(A()).command, 'diagnose');
+  for (const bad of [A('--state-dir', '/tmp/o2'), A('--keep-replica'), A('--witnesses-per-class', '3'), A('--verify'), ['node', 'v1', '--target', 'iptv', '--diagnose-filmography', '--operator-sha256', sha, '--tree', TREE, '--work-dir', '/tmp/diag-w', '--person-id', 'not a person'], A('--report-file', '/tmp/diag-w/report.json'), A('--capsule-file', path.resolve('capsule.json')), ['node', 'v1', '--target', 'iptv', '--status', '--person-id', 'person:director/x']]) assert.throws(() => V1.parseArgs(bad), error => error.name === 'OperatorStop', JSON.stringify(bad));
+  // 6. the verdict function distinguishes every case from synthetic runs (pure, exact equality)
+  const runOf = answers => ({answers, finished: true, stalled: false, errored: answers.some(item => item.error !== undefined), observed: !answers.some(item => item.error !== undefined)});
+  const page = films => ({ok: {found: true, films, complete: true, nextCursor: null}});
+  const f = (filmId, roles = ['director']) => ({filmId, roles});
+  const expected = films => ({films, expectError: null});
+  const A1 = [f('a'), f('b')], A2 = [f('a')];
+  const verdict = (l, r, e) => V1.diagnoseVerdict({live: runOf(l), replica: runOf(r), expected: expected(e)}).verdict;
+  assert.equal(verdict([page(A1)], [page(A1)], A1), 'non_reproduction');
+  assert.equal(verdict([page(A1)], [page(A1)], A2), 'projection_disagreement');
+  assert.equal(verdict([page(A1)], [page(A2)], A2), 'live_reader_mismatch');
+  assert.equal(verdict([page(A1)], [page(A2)], A1), 'capture_or_replica_discrepancy');
+  assert.equal(verdict([page(A1)], [page(A2)], [f('c')]), 'three_way_disagreement');
+  const transport = {error: 'x'}, errA = (() => { const out = {error: 'person_cursor_stale'}; return out; })();
+  assert.equal(verdict([transport], [page(A1)], A1), 'live_transport_error');
+  assert.equal(verdict([page(A1)], [transport], A1), 'replica_error');
+  assert.equal(verdict([transport], [transport], A1), 'reader_error_both_sides');
+  assert.equal(V1.DIAGNOSTIC_VERDICTS.length, 10);
 }
 
 console.log('canonical-person-v1-parity: ok');
