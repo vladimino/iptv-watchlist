@@ -8,6 +8,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import * as Events from '../src/canonical-producer-events.js';
 import * as Store from '../src/event-record-store.js';
+import * as Import from '../src/event-history-import.js';
+import {memorySource,putLegacy,world as importWorld} from './event-history-import-lib.mjs';
 
 const H=3600000,iso=ms=>new Date(ms).toISOString();
 const AT='2026-12-09T08:00:00.000Z',T0=Date.parse(AT),NOW=T0+H;
@@ -31,12 +33,13 @@ function world({d1=true,withBucket=false}={}){
 }
 let serial=0;
 // An outcome row as the terminal batch writes it: born pending, never attempted, due at `due`.
-function seed(file,{outcome='passed',n=null,at=AT,due=AT,extra=''}={}){
+function seed(file,{outcome='passed',n=null,at=AT,due=AT,extra='',pubMode=null}={}){
  const epoch=n??(++serial);
  const id=Events.outcomeId(P+serial,outcome,epoch);
  const stop=outcome==='stopped'||outcome==='held';
  const columns=['id','programme_run_id','input_generation','outcome','owner_epoch','at','run_recorded','state','attempts','next_attempt_at','created_at'];
  const values=[`'${id}'`,`'${P+serial}'`,'10',`'${outcome}'`,String(epoch),`'${at}'`,'0',"'pending'",'0',`'${due}'`,`'${at}'`];
+ if(pubMode){columns.push('pub_mode');values.push(String(pubMode));}
  if(outcome==='superseded'){columns.push('prior_state');values.push("'active'");}
  if(stop){columns.push('stopped_by','recovery_class','recovery');values.push("'receipt_stale'","'receipt'","'eligible'");}
  sql(file,`INSERT INTO canonical_producer_outcome (${columns.join(',')}) VALUES (${values.join(',')})`+extra);
@@ -293,8 +296,15 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
  const id=seed(file);
  const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
  await Store.publishEvent(env,Events.producerEventInput(Events.outcomeEvent(rows[0])));
- for(const name of sql(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record'").map(r=>r.name))sql(file,'DROP TRIGGER '+name);
+ // Corrupt the stored body the way a faulty writer would, then put the EXACT trigger definitions back: the schema is intact again, so the publisher must reach the digest refusal itself.
+ const triggers=sql(file,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record' ORDER BY name");
+ assert.ok(triggers.length>0);
+ for(const trigger of triggers)sql(file,'DROP TRIGGER '+trigger.name);
  sql(file,`UPDATE event_record SET details='{"tampered":true}' WHERE id='${id}'`);
+ for(const trigger of triggers)sql(file,trigger.sql);
+ assert.deepEqual(sql(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record' ORDER BY name").map(r=>r.name),triggers.map(r=>r.name),'every trigger is back');
+ assert.equal(await code(Store.readEvent(env,id)),'event_record_inconsistent','the publisher itself refuses the stored body on its digest (not the schema)');
+ assert.equal(await code(Store.publishEvent(env,Events.producerEventInput(Events.outcomeEvent(rows[0])))),'event_record_inconsistent','and refuses a replay of it');
  sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${iso(NOW-60000)}',attempts=attempts+1 WHERE id='${id}'`);
  const real=env.DB.prepare.bind(env.DB);
  let served=false;
@@ -304,6 +314,57 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
  };
  const stats=await Events.drainOutcomes(env,{nowMs:NOW});
  assert.deepEqual([stats.delivered,stats.failed],[0,1],'a stored Event that fails verification is never delivered');
+}
+
+// ---- review: archive replay across the cutover (the real lost-legacy-ack window) ---------------------------------------------------
+{
+ // The legacy put succeeded and the marker flip was lost; the history import (marker r2) imported that exact object as an ARCHIVE Event; then the marker switched to d1.
+ const w=importWorld({source:memorySource({pageSize:5})});
+ sql(w.file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ const id=seed(w.file);
+ const frozen=Events.outcomeEvent(row(w.file,id));
+ putLegacy(w.source,frozen);
+ await Import.listingPass(w.env,w.source);await Import.readPass(w.env,w.source);
+ const applied=await Import.applyPass(w.env,w.source);
+ assert.deepEqual([applied.imported,applied.exceptions],[1,0]);
+ const imported=sql(w.file,`SELECT origin,seq,sort_key,gen,rev,rev_digest,published_at FROM event_record WHERE id='${id}'`)[0];
+ assert.equal(imported.origin,'archive');
+ assert.equal(row(w.file,id).state,'pending','the marker is still owed (the legacy acknowledgement was lost)');
+ switchEventsToD1(w.file);
+ const stats=await Events.drainOutcomes(w.env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:1,delivered:1,failed:0,conflicts:0});
+ assert.equal(count(w.file,'event_record'),1,'no new Event');
+ assert.deepEqual(sql(w.file,`SELECT origin,seq,sort_key,gen,rev,rev_digest,published_at FROM event_record WHERE id='${id}'`)[0],imported,'archive origin, sequence, sort key, generation and revision are all retained');
+ const marker=row(w.file,id);
+ assert.deepEqual([marker.state,marker.attempts,marker.delivered_at],['delivered',1,iso(NOW)],'one marker flip');
+}
+
+// ---- review: the retained pub:2 payload path (pub_mode is in the applied schema, 0057; the old route is dormant by its dated off/empty admission evidence) ----
+{
+ const spy=[];
+ globalThis.commitPublishedPayload=async(environment,event)=>{spy.push(event.id);};
+ try{
+  // marker still r2: the guard passes and the retained commit runs once
+  const open=world({d1:false,withBucket:true});
+  const id=seed(open.file,{pubMode:2});
+  assert.deepEqual(await Events.drainOutcomes(open.env,{nowMs:NOW}),{taken:1,delivered:1,failed:0,conflicts:0});
+  assert.deepEqual(spy,[id],'the retained pub:2 commit ran once under an r2 marker');
+  assert.equal(open.store.puts.length,0,'no R2 put on the pub:2 path');
+  // the switch lands between the due read and the effect: refusal BEFORE the pub:2 commit, row untouched
+  spy.length=0;
+  const {file,env}=world({d1:false,withBucket:true});
+  const held=seed(file,{pubMode:2});
+  const real=env.DB.prepare.bind(env.DB);
+  env.DB.prepare=text=>{
+   const statement=real(text);
+   if(!/FROM canonical_producer_outcome WHERE state='pending'/.test(text))return statement;
+   return {bind:(...args)=>{const bound=statement.bind(...args);return {all:async()=>{const result=await bound.all();switchEventsToD1(file);return result;}};}};
+  };
+  const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+  assert.deepEqual([stats.taken,stats.delivered,stats.failed,stats.skipped],[1,0,1,'authority_d1']);
+  assert.deepEqual(spy,[],'the pub:2 commit is never invoked once the switch is observable');
+  assert.deepEqual([row(file,held).state,row(file,held).attempts],['pending',0]);
+ }finally{delete globalThis.commitPublishedPayload;}
 }
 
 // ---- review P1.2: the legacy guard runs before EVERY effect attempt ----------------------------------------------------------------
