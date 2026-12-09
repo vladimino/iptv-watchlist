@@ -1,6 +1,6 @@
 # EPG seal step interruption and run recreation (AIR-917), 9 December 2026
 
-Status: evidence for the AIR-917 fix (parts A and B). Sanitized: no payloads, keys or tokens. The three read-only RCA handoffs are comments on the AIR-917 Trello card.
+Status: evidence for the AIR-917 fix (parts A and B). Sanitized: no payloads, keys or tokens. The three read-only RCA handoffs are comments on the AIR-917 Trello card: [Handoff 1, L0 RCA](https://trello.com/c/qqnEgY8d#comment-6b198d555941a153c0dde9c2), [Handoff 2, diagnostics](https://trello.com/c/qqnEgY8d#comment-6b198f589204beeda6b044d4) and [Handoff 3, offline memory measurement](https://trello.com/c/qqnEgY8d#comment-6b19911e47ba2c1365a86efd). Serving evidence: Cloudflare Workers observability (read-only telemetry query, service `iptv`) and IPTV MCP L0 reads of 9 December 2026 (counts only: `Worker exceeded memory limit.` 0 on 7 Dec, 4 on 8 Dec, 22+ on 9 Dec).
 
 ## Proven mechanism
 
