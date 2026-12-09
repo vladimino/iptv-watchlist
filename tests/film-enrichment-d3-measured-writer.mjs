@@ -202,6 +202,7 @@ const seedChain=file=>{
  // staged schema: the same lease now attributes by generation
  const stagedFile=(()=>{const src=migratedEpisodeD1();const copy=path.join(root,'db-staged-'+(n++)+'.sqlite');fs.copyFileSync(src,copy);
   assert.equal(sqlite(copy,VERIFY).status,0);
+  assert.equal(sqlite(copy,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
   assert.equal(sqlite(copy,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
   assert.equal(sqlite(copy,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
   assert.equal(sqlite(copy,BASELINE).status,0);return copy;})();
@@ -218,6 +219,7 @@ const seedChain=file=>{
  const src=migratedEpisodeD1();
  const file=path.join(root,'db-episode-'+(n++)+'.sqlite');fs.copyFileSync(src,file);
  assert.equal(sqlite(file,VERIFY).status,0);
+ assert.equal(sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  assert.equal(sqlite(file,BASELINE).status,0);

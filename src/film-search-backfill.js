@@ -2,7 +2,7 @@
 // derived Film search index through the EXISTING bounded localization reconciler (AIR-663/AIR-876): no second queue, no
 // second authority, no recurring process. This module is the body of the owner-only MCP tool `film_search_backfill`; it
 // adds no route, binding, migration, table, Cron, Task or Workflow. The order it exists for is fixed by the runbook:
-// writer maintenance enabled first (a separately reviewed deploy of the static gate, after the AIR-878 writer-readiness
+// writer maintenance enabled first (AIR-877 stage 1: the static AIR-808 gate was retired by a separately reviewed deploy, after the AIR-878 writer-readiness
 // evidence), THEN bounded resumable apply pages, THEN a complete pin-stable parity walk — never a parity claim while
 // index writes are still uncaptured, and never a reader in this card.
 // - ONE MECHANISM: every Film write is the reconciler's own version 2 intent (index-only or combined), its own receipt
@@ -12,10 +12,9 @@
 //   full readback, exactly the AIR-664 storage contract), page-sized invocations behind the enforcing D1 counting
 //   meter, page-scoped approval pins asserted inside every batch, and read-only classification/recovery over the
 //   recorded intents. The AIR-664 repair stays narrow (version 1, fixed cohort) and is not reused or broadened.
-// - VERSION 2 ONLY: while maintenance is active the apply pass plans version 2 intents; a version 1 intent binds no
+// - VERSION 2 ONLY: with the 0060 tables present the apply pass plans version 2 intents; a version 1 intent binds no
 //   index image and is refused here (`film_search_backfill_v1_out_of_scope` at record/settle/read time), so this
-//   operator can never become a bypass writer. With the maintenance gate closed the apply pass plans version 1 and the
-//   first record refuses — the page stops having written nothing (the typed checkpoint failure of the pass).
+//   operator can never become a bypass writer. With the tables absent a new effect is refused before any plan (`..._index_schema_absent`).
 // - PINS ARE PAGE-SCOPED: an apply page is approved against the pins read at its start (Film/Person generation, schema
 //   version, owner-review generation and writes) and asserts them inside every receipt reservation and domain batch
 //   (`approvedPins` pass-through of `applyLocalizationReconcile`). A legitimate owner write between pages moves the
@@ -32,10 +31,10 @@
 //   actual receipt before appending any event, so a retryable refusal behind a live `failed` receipt is recorded
 //   `unknown` (never a terminal `not_applied` a fresh intent could overtake), while terminal abandonment and
 //   never-reserved intents are definite `not_applied` — a moved intent with no receipt settles without opening one.
-// - DARK GATE FOR EVERY NEW EFFECT: apply_page, resume_intent and restore require the static maintenance gate open
-//   and both 0060 tables present before any new D1 effect (`film_search_backfill_maintenance_dark` /
-//   `..._index_schema_absent` / `film_search_index_schema_inconsistent`, always `writes: 0`). Read-only recovery of
-//   historical receipts and the idempotent already-restored replay write nothing and stay available while dark.
+// - SCHEMA CONTRACT FOR EVERY NEW EFFECT: apply_page, resume_intent and restore require both 0060 tables present before
+//   any new D1 effect (`film_search_backfill_index_schema_absent` / `film_search_index_schema_inconsistent`, always
+//   `writes: 0`). Read-only recovery of historical receipts and the idempotent already-restored replay write nothing
+//   and stay available with the schema absent. (The static maintenance gate and its `..._maintenance_dark` refusal were retired by AIR-877 stage 1.)
 // - BUDGET: one invocation counts its own D1 queries with the existing enforcing meter (1,000 per Worker invocation on
 //   Paid, a batch counting once). The meter refuses locally before the binding, so an invocation never sends more; a
 //   page the budget cuts stops at the last settled Film, and the budget code is preserved through the cause chain
@@ -50,7 +49,7 @@
 import {createGateReuse,failed,one,readAuthority} from './film-person-authority.js';
 import {canonicalJson,readReceipt} from './canonical-receipts.js';
 import {DIAGNOSE_D1_QUERY_LIMIT,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX,RECONCILE_OPERATION,RECONCILE_ORIGIN,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX,applyLocalizationReconcile,checkIntent,countedEnv,diagnoseFilmSearchParity,proveRecoveryNow,recoverLocalizationReconcile,recoverRestoreLocalization,restoreLocalizationReconcile,resumeLocalizationReconcile} from './film-localization-reconciler.js';
-import {filmSearchIndexMaintenanceActive,filmSearchIndexSchemaState} from './film-search-index-writer.js';
+import {filmSearchIndexSchemaState} from './film-search-index-writer.js';
 
 export const BACKFILL_MODES=Object.freeze(['parity','status','apply_page','recover','resume_intent','restore']);
 export const BACKFILL_RESTORE_RUN_ID='air877-film-search-backfill-restore-1';
@@ -59,7 +58,6 @@ export const BACKFILL_D1_QUERY_LIMIT=DIAGNOSE_D1_QUERY_LIMIT;
 export const BACKFILL_STATUS_PAGE=25;
 export const BACKFILL_V1_OUT_OF_SCOPE='film_search_backfill_v1_out_of_scope';
 export const BACKFILL_UNSETTLED_INTENT='film_search_backfill_unsettled_intent';
-export const BACKFILL_MAINTENANCE_DARK='film_search_backfill_maintenance_dark';
 export const BACKFILL_INDEX_SCHEMA_ABSENT='film_search_backfill_index_schema_absent';
 const HEX64=/^[0-9a-f]{64}$/;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -297,11 +295,10 @@ const pinArgsError=args=>{
 };
 const wantedPins=args=>({filmPersonGeneration:args.expectedFilmPersonGeneration,schemaVersion:args.expectedSchemaVersion,ownerReviewGeneration:args.expectedOwnerReviewGeneration,ownerReviewWrites:args.expectedOwnerReviewWrites});
 const pinMismatch=(pins,args)=>{const wanted=wantedPins(args);return Object.keys(wanted).filter(name=>approvedOf(pins)[name]!==wanted[name]);};
-// The dark contract for every NEW S4 D1 effect (apply_page, resume_intent, restore): the static maintenance gate
-// must be open and both 0060 tables present, reusing the reconciler's own static/schema checks. Read-only recovery
+// The schema contract for every NEW S4 D1 effect (apply_page, resume_intent, restore): both 0060 tables must be present
+// (the static AIR-808 maintenance gate was retired by AIR-877 stage 1), reusing the reconciler's own schema check. Read-only recovery
 // of historical receipts and the idempotent already-restored replay never pass through here — they write nothing.
 async function assertEffectGate(env){
- if(!filmSearchIndexMaintenanceActive())throw failed(BACKFILL_MAINTENANCE_DARK);
  const state=await filmSearchIndexSchemaState(requireDb(env));
  if(state==='absent')throw failed(BACKFILL_INDEX_SCHEMA_ABSENT);
  if(state==='inconsistent')throw failed('film_search_index_schema_inconsistent');
@@ -542,8 +539,8 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   const settleError=entry.state==='restored'?null:await settleRestored();
   return {status:200,body:{ok:settleError===null,mode,...brief,state:'restored',alreadyApplied:true,writes:0,settleError,pins:publicPins(pins),...meter()}};
  }
- // A NEW restore effect needs active maintenance and the present schema, exactly as apply_page does; the
- // already-restored replay above is read-only recovery and stays available while dark.
+ // A NEW restore effect needs the present schema, exactly as apply_page does; the
+ // already-restored replay above is read-only recovery and stays available with the schema absent.
  try{await assertEffectGate(meteredEnv);}catch(error){return gateErrorReply(error,mode,meter);}
  if(inFlightOf(restore,clock()))return {status:409,body:{ok:false,mode,reason:'restore_in_flight',writes:null,...brief,pins:publicPins(pins),...meter()}};
  const eligible=apply.state==='applied'&&apply.revision===intent.postRevision&&apply.rowIsPostImage===true&&apply.indexIsPostImage===true&&restore.state==='not_applied';

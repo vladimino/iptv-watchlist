@@ -1560,10 +1560,7 @@ export const FILES={
  "film-search-index-owner-writer.mjs": {
   "suite": "core"
  },
- "film-search-index-offline-mode.mjs": {
-  "suite": "core"
- },
- "film-search-index-dark-gate.mjs": {
+ "film-search-index-schema-states.mjs": {
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
