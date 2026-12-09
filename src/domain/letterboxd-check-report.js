@@ -21,7 +21,9 @@ const chunks = ids => {
   return out;
 };
 
-export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = false} = {}) {
+// `knownTerminalReasons` (optional): the reasons the ledger's own classifier (watchlist-d1 `classifyLegacyTerminal`: owner, age, exhaustion at or above the cap) recognises; every other terminal row is the UNKNOWN bucket of ADR 0252
+// decision 10 (class 5), reported explicitly (never folded into another bucket) because it is reconciled by a scheduled check, not reopened in bulk. Without it only the report's own legacy sets count as known.
+export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = false, knownTerminalReasons = []} = {}) {
   const films = diary && typeof diary.films === 'object' && diary.films ? diary.films : {};
   const atCap = Object.entries(films).filter(([, entry]) => entry && entry.reason !== 'owner_dismissed' && (Number(entry.attempts) || 0) >= maxAttempts).map(([lid, entry]) => ({lid, reason: String(entry.reason || 'unknown')}));
   const rows = (Array.isArray(ledger) ? ledger : []).filter(row => row && typeof row.lid === 'string');
@@ -29,6 +31,8 @@ export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = fal
   const exhaustedTransport = rows.filter(row => row.state === 'terminal' && LEGACY_TRANSPORT.includes(row.lastReason));
   const exhaustedAmbiguous = rows.filter(row => row.state === 'terminal' && LEGACY_AMBIGUOUS.includes(row.lastReason));
   // The bounded recovery set: `age_exceeded` rows whose id is still on the Watchlist, and entries and rows whose last reason is transport. Everything else stays for owner review, one at a time.
+  const knownReasons = new Set(['owner_dismissed', 'age_exceeded', ...LEGACY_TRANSPORT, ...LEGACY_AMBIGUOUS, ...knownTerminalReasons]);
+  const unknownTerminal = rows.filter(row => row.state === 'terminal' && (row.lastReason == null || !knownReasons.has(row.lastReason)));
   const recoverEntries = atCap.filter(item => LEGACY_TRANSPORT.includes(item.reason)).map(item => item.lid).sort();
   const recoverRows = [...new Set([...aged.filter(row => row.onWatchlist === true).map(row => row.lid), ...exhaustedTransport.map(row => row.lid)])].sort();
   const report = {
@@ -36,6 +40,7 @@ export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = fal
     diaryAtCap: {count: atCap.length, byLastReason: countBy(atCap, item => item.reason)},
     ledgerAgeExceeded: {count: aged.length, onWatchlist: aged.filter(row => row.onWatchlist === true).length, offWatchlist: aged.filter(row => row.onWatchlist === false).length, unknown: aged.filter(row => typeof row.onWatchlist !== 'boolean').length},
     ledgerExhaustedTransport: {count: exhaustedTransport.length, byLastReason: countBy(exhaustedTransport, row => row.lastReason)},
+    ledgerUnknownTerminal: {count: unknownTerminal.length, onWatchlist: unknownTerminal.filter(row => row.onWatchlist === true).length, byLastReason: countBy(unknownTerminal, row => String(row.lastReason ?? 'null'))},
     ledgerExhaustedAmbiguous: {count: exhaustedAmbiguous.length, byLastReason: countBy(exhaustedAmbiguous, row => row.lastReason)},
     recovery: {entries: recoverEntries.length, rows: recoverRows.length, batches: chunks(recoverEntries).length + chunks(recoverRows).length, batchLimit: BATCH},
   };

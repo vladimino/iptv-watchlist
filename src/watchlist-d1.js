@@ -662,19 +662,20 @@ export const LEGACY_EXHAUSTION_REASONS=Object.freeze([
  // gone
  'not_found',
  // charged definite reasons
- 'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','tmdb_multiple','title_missing','slug_missing','slug_mismatch','shortlink_mismatch','page_missing',
- 'other_tmdb_claim','other_code_on_film','code_on_other_film','lid_claim_conflict','canonical_mismatch','film_id_taken','identity_not_tmdb','invalid_lid','lid_unverified','film_missing','evidence_unrecorded','link_interrupted',
+ 'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','title_missing','slug_missing','page_missing',
+ 'invalid_lid','lid_unverified','film_missing','evidence_unrecorded','link_interrupted',
  'settled_unexpected','attach_not_recorded','attach_root_invalid','admission_missing','lid_only_present','lid_only_page','lid_only_ownership_incomplete','lid_only_intent','ratings_tmdb_link','linking','check_failed','intent_moved',
- 'source_changed','unresolved','acquire_failed','cooldown_invalid','page_tools_missing',
+ 'unresolved','acquire_failed','cooldown_invalid','page_tools_missing',
  // the receipt-history exhaustion of ADR 0219/0207 (the refusal this record removes)
  'history_exhausted','operation_key_history_exhausted','operation_key_history_oversized',
 ]);
 export const UNKNOWN_RECHECK_MS=48*3600000;
-export function classifyLegacyTerminal(reason){
+// `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
+export function classifyLegacyTerminal(reason,attempts=Infinity){
  const r=reason==null?null:String(reason);
  if(r!==null&&LEGACY_OWNER_TERMINAL_REASONS.includes(r))return 'owner';
  if(r!==null&&LEGACY_AGE_REASONS.includes(r))return 'age';
- if(r!==null&&LEGACY_EXHAUSTION_REASONS.includes(r))return 'exhaustion';
+ if(r!==null&&LEGACY_EXHAUSTION_REASONS.includes(r)&&Number(attempts)>=LEGACY_ATTEMPTS)return 'exhaustion';
  return 'unknown';
 }
 export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={}){
@@ -691,17 +692,19 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
  const onListOf=ref=>onList.replace('lid_ref',ref);
  const quoted=list=>list.map(reason=>"'"+reason+"'").join(',');
  let rows;
- // known classes first (3, 4), then unknown (5); never the owner class; the id must be on the current list
- try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" ORDER BY CASE WHEN a.last_reason IN ("+quoted([...LEGACY_AGE_REASONS,...LEGACY_EXHAUSTION_REASONS])+") THEN 0 ELSE 1 END, a.first_seen_version, a.lid LIMIT ?",[size+1]);}
+ // known classes first (3, 4), then unknown (5) ONLY when its last write is older than the last tier (the eligibility is part of the query, so ineligible rows never mask an eligible one); never the owner class; the id must be on the current list
+ const knownSql="(a.last_reason IN ("+quoted(LEGACY_AGE_REASONS)+") OR (a.attempts>="+LEGACY_ATTEMPTS+" AND a.last_reason IN ("+quoted(LEGACY_EXHAUSTION_REASONS)+")))";
+ const recheckBefore=iso(now-UNKNOWN_RECHECK_MS);
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" AND ("+knownSql+" OR a.updated_at<=?) ORDER BY CASE WHEN "+knownSql+" THEN 0 ELSE 1 END, a.updated_at, a.first_seen_version, a.lid LIMIT ?",[recheckBefore,size]);}
  catch{return {ok:false,reason:'unavailable'};}
  const classes={age:0,exhaustion:0,unknown:0,owner:0};
  let reopened=0;
  for(const row of rows){
-  const kind=classifyLegacyTerminal(row.last_reason);
+  const kind=classifyLegacyTerminal(row.last_reason,row.attempts);
   if(kind==='owner')continue;
   if(reopened>=size)break;
   // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
-  if(kind==='unknown'&&(reopened>0||!(Date.parse(row.updated_at)<=now-UNKNOWN_RECHECK_MS)))continue;
+  if(kind==='unknown'&&reopened>0)continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
    ["UPDATE watchlist_admission_pending SET state='pending', updated_at=? WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);

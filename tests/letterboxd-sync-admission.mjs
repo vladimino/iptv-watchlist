@@ -270,8 +270,11 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
 }
 // 7d6. ADR 0252 decision 10: the mutually exclusive classes, the unknown cadence, and the membership fence INSIDE the reopening statement.
 {
- assert.deepEqual(['owner_dismissed','age_exceeded','fetch_failed','not_found','history_exhausted','source_unavailable',null,'something_new'].map(WatchlistD1.classifyLegacyTerminal),['owner','age','exhaustion','exhaustion','exhaustion','exhaustion','unknown','unknown']);
- for(const reason of WatchlistD1.LEGACY_EXHAUSTION_REASONS)assert.equal(WatchlistD1.classifyLegacyTerminal(reason),'exhaustion',reason);
+ assert.deepEqual(['owner_dismissed','age_exceeded','fetch_failed','not_found','history_exhausted','source_unavailable',null,'something_new'].map(reason=>WatchlistD1.classifyLegacyTerminal(reason,6)),['owner','age','exhaustion','exhaustion','exhaustion','exhaustion','unknown','unknown']);
+ for(const reason of WatchlistD1.LEGACY_EXHAUSTION_REASONS)assert.equal(WatchlistD1.classifyLegacyTerminal(reason,6),'exhaustion',reason);
+ assert.equal(WatchlistD1.classifyLegacyTerminal('fetch_failed',5),'unknown','class 4 is the cap at or above the cap only: below it the row was not ended by the cap');
+ assert.equal(WatchlistD1.classifyLegacyTerminal('age_exceeded',1),'age','class 3 irrespective of attempts');
+ for(const conflict of ['lid_claim_conflict','other_code_on_film','canonical_mismatch','source_changed'])assert.equal(WatchlistD1.classifyLegacyTerminal(conflict,9),'unknown',conflict+' is not an exhaustion reason: a conflict-shaped terminal is reconciled by its check, never reopened in bulk');
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
  const set=(lid,state,reason,attempts,at)=>db.prepare("UPDATE watchlist_admission_pending SET state=?, last_reason=?, attempts=?, next_retry_at=NULL, resolved_by='kept-proof', updated_at=? WHERE lid=?").bind(state,reason,attempts,at,lid).run();
  const fresh=new Date(NOW-3600000).toISOString(),old=new Date(NOW-49*3600000).toISOString();
@@ -287,11 +290,36 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.equal(ledger(db).f1.last_reason,'mystery_reason');assert.equal(ledger(db).f1.attempts,9);
  assert.equal(db.sql("SELECT resolved_by FROM watchlist_admission_pending WHERE lid='f1'")[0].resolved_by,'kept-proof','proof and reason are preserved');
  assert.equal(ledger(db).f0.state,'terminal');void second;
+ // ineligible unknown rows never mask an eligible older one: two fresh unknown rows and one aged unknown row at limit 1 -> the aged one is reconciled
+ {
+  const {db:dbm}=open(),envm={DB:dbm};await publish(envm,[film(0),film(1),film(2)],'sm','2026-11-21T09:40:00.000Z');
+  const setm=(lid,at)=>dbm.prepare("UPDATE watchlist_admission_pending SET state='terminal', last_reason='mystery_reason', attempts=9, next_retry_at=NULL, updated_at=? WHERE lid=?").bind(at,lid).run();
+  await setm('f0',fresh);await setm('f1',fresh);await setm('f2',old);
+  await WatchlistD1.reopenLegacyTerminal(envm,{now:NOW,limit:1},ctx);
+  assert.deepEqual([ledger(dbm).f0.state,ledger(dbm).f1.state,ledger(dbm).f2.state],['terminal','terminal','pending'],'the eligible unknown row is reached behind two ineligible ones');
+  // a known reason below the cap is not the cap's write
+  await dbm.prepare("UPDATE watchlist_admission_pending SET state='terminal', last_reason='fetch_failed', attempts=3, updated_at=? WHERE lid='f0'").bind(fresh).run();
+  await WatchlistD1.reopenLegacyTerminal(envm,{now:NOW,limit:3},ctx);
+  assert.equal(ledger(dbm).f0.state,'terminal','below the cap it is unknown, and not yet aged: not reopened');
+ }
  // the id leaves the Watchlist between the read and the write: the on-list predicate is part of the UPDATE, so it matches nothing
  await set('f2','terminal','fetch_failed',9,fresh);
  const racing={DB:{...db,prepare:(...a)=>db.prepare(...a),batch:async list=>{await db.prepare("DELETE FROM watchlist_member WHERE lid='f2'").run();return db.batch(list);}}};
  const raced=await WatchlistD1.reopenLegacyTerminal(racing,{now:NOW,limit:1},ctx);
  assert.equal(ledger(db).f2.state,'terminal','membership changed inside the transition: never reopened');void raced;
+}
+// 7d6b. ADR 0252 decision 10, class 5: the unknown row's one reconciliation. An undecided answer keeps the unknown reason and waits at the last tier; a decided (charged) answer replaces it.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'su','2026-11-21T09:40:00.000Z');
+ const old=new Date(NOW-49*3600000).toISOString();
+ await db.prepare("UPDATE watchlist_admission_pending SET state='pending', last_reason='mystery_reason', attempts=9, next_retry_at=NULL, updated_at=? WHERE lid IN ('f0','f1')").bind(old).run();
+ const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f0'?{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:9,streak:0,terminal:false}:{checked:true,class:'definite',reason:'redirect_loop',retryAt:null,attempts:10,streak:0,terminal:false}]))})};
+ await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.equal(ledger(db).f0.last_reason,'mystery_reason','an undecided answer keeps the unknown reason (the classification is retained)');
+ assert.ok(Date.parse(ledger(db).f0.next_retry_at)>NOW,'and waits at the last tier');
+ assert.equal(ledger(db).f1.last_reason,'redirect_loop','a decided answer replaces it');
+ const again=await admissionStep({repository:WatchlistD1,identity:{...id,resolve:async()=>{throw new Error('must not be offered')}},epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.equal(again.error,undefined,'neither row is due again in the same slot: nothing is offered');
 }
 // 7d7. ADR 0252 decision 5: `no_progress` is aggregate. A healthy row behind a whole non-moving batch is still offered in the same step; an all-non-moving pass ends; a transport stop is kept (no loop).
 {
@@ -330,6 +358,28 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.equal(ledger(db).f0.next_retry_at,null,'an unchecked old row gains no delay');
  assert.ok(ledger(db).f1.next_retry_at&&Date.parse(ledger(db).f1.next_retry_at)>NOW,'a charged check past the cap gets the last tier, strictly after the settlement clock');
  assert.equal(out.counts.moved,1,'only the charged row moved');
+}
+// 7d7b. ADR 0252 decision 5, the early exits: a later pass that fails keeps its typed error (never `no_progress`, never a stale pending count); the step's resource envelope is a small multiple of the step limit and
+// says `budget`, which is not a completed non-moving pass.
+{
+ const deferred=ids=>({labels:new Map(),counts:{},outcomes:new Map(ids.map(lid=>[lid,{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:0,streak:0,terminal:false}]))});
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2),film(3),film(4)],'s7b','2026-11-21T09:40:00.000Z');
+ let reads=0;
+ const failing={...WatchlistD1,dueAdmissions:async(...args)=>{reads++;return reads>=2?{ok:false,reason:'unavailable'}:WatchlistD1.dueAdmissions(...args);}};
+ const idle={...identity({}),resolve:async(e,items)=>deferred(items.map(i=>i.lid))};
+ const out=await admissionStep({repository:failing,identity:idle,epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.equal(out.error,'ledger_unreadable','the second pass failed: the typed error is kept');assert.equal(out.stopped,'error');assert.equal(out.pending,null,'unknown, never the stale previous count');assert.equal(out.counts.moved,0);
+ // a large non-moving backlog: the envelope ends the step with `budget`; nothing is invented
+ const {db:big}=open(),envBig={DB:big};await publish(envBig,Array.from({length:30},(_,i)=>film(i)),'s7c','2026-11-21T09:40:00.000Z');
+ const seen=[];
+ const wide={...identity({}),resolve:async(e,items)=>{seen.push(...items.map(i=>i.lid));return deferred(items.map(i=>i.lid));}};
+ const wideOut=await admissionStep({repository:WatchlistD1,identity:wide,epochGuard})(ctx(envBig),{limit:3,now:NOW});
+ assert.equal(wideOut.stopped,'budget');assert.ok(seen.length<=12&&new Set(seen).size===seen.length,'bounded rows, each offered once: '+seen.length);assert.equal(wideOut.counts.moved,0);
+ // the invocation budget reserve of the identity check ends the step before a second pass
+ const {db:db3}=open(),env3={DB:db3};await publish(env3,[film(0),film(1),film(2),film(3)],'s7d','2026-11-21T09:40:00.000Z');
+ const tight={...identity({}),STEP_BUDGET_MS:300000,WRITE_RESERVE_MS:400000,resolve:async(e,items)=>deferred(items.map(i=>i.lid))};
+ const tightOut=await admissionStep({repository:WatchlistD1,identity:tight,epochGuard})(ctx(env3),{limit:3,now:NOW});
+ assert.deepEqual([tightOut.stopped,tightOut.passes],['budget',1]);
 }
 // 7d8. The real Worker wiring supplies the identity members the step relies on (the last-tier delay for a positive future retry), not only the test double.
 {

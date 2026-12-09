@@ -67,7 +67,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     }
     const offered = items.filter(item => unreadable[item.lid] !== true);
     counts.notNow += items.length - offered.length;
-    if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts};
+    if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
     let out;
     try { out = await identity.resolve(fenceEnv(ctx.env, ctx.epoch), offered, {clock: ctx.now, remaining: () => Math.max(0, ctx.deadline - ctx.now()), route: 'watchlist_admission'}); }
     catch { return {resolved: 0, pending: due.pending, terminal: 0, error: 'identity_check_failed', counts}; }
@@ -126,10 +126,19 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const ambiguous = owedEnvelope && outcome.reason === 'in_flight';
       const pastCap = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
       if (pastCap) counts.atCap++;
-      const reason = String(outcome.reason || 'unresolved');
+      let reason = String(outcome.reason || 'unresolved');
       let retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
       // Positive future retry (the rule of PR #1399): a charged outcome past the cap without its own retry time gets the last tier, strictly after the settlement clock, so the row is not re-selected in the same slot.
       if (retryAt === null && pastCap && outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite') && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      // ADR 0252 decision 10, class 5: a legacy row of an UNKNOWN reason that was reopened for its one reconciliation keeps that reason (and its attempts) until an ANSWERED check replaces it. An answer that did not decide
+      // (an unchecked deferral, a not-now) must not leave it due in every slot or erase its class: it keeps the unknown reason and waits at the last tier, strictly after the settlement clock (a durable future retry,
+      // not an invented movement).
+      const undecided = !(outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite' || outcome.class === 'settled'));
+      const unknownLegacy = row.attempts >= identity.MAX_ATTEMPTS && typeof repository.classifyLegacyTerminal === 'function' && repository.classifyLegacyTerminal(row.lastReason, row.attempts) === 'unknown' && row.lastReason != null;
+      if (unknownLegacy && undecided) {
+        reason = row.lastReason;
+        if (retryAt === null && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      }
       const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
       // AIR-826: movement is a charged attempt or a genuine future retry (strictly after the settlement clock, above); a retry that is only the check's own clock stamp was normalized to null and moves nothing.
@@ -142,19 +151,32 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
   // the step while other due, eligible rows remain: the next pass offers the rows after the ones already offered (excluded by id), within the step's own deadline. It stops when something moved, when the due rows are
   // exhausted, when the source stopped answering (a transport stop or its cooldown: the real stop is kept, never retried in a loop) or when the invocation budget is spent. Movement is only what a confirmed settlement
   // wrote (`counts.moved`, resolved, terminal); it is never manufactured here.
+  // The step's resource envelope: at most PASS_MAX passes of STEP_LIMIT rows (the existing per-step limit, a small multiple of it), and never below the identity check's own budget reserve. A step that stops for either
+  // reason says so (`stopped: 'budget'`), which is not a completed non-moving pass; one that drained its due rows says `drained`; a pass that failed carries its own error.
+  const PASS_MAX = 4;
   return async (ctx, opts = {}) => {
     const first = await onePass(ctx, opts, []);
     let total = first;
     const offered = [...(first.offered || [])];
-    for (let pass = first; pass.full && !pass.error && !(pass.counts?.moved > 0 || pass.resolved > 0 || pass.terminal > 0) && !(pass.counts?.transport > 0) && ctx.deadline - ctx.now() > 0;) {
+    const reserve = (Number(identity.STEP_BUDGET_MS) || 0) + (Number(identity.WRITE_RESERVE_MS) || 0);
+    let stopped = null;
+    let passes = 1;
+    let pass = first;
+    while (pass.full && !pass.error) {
+      if (pass.counts?.moved > 0 || pass.resolved > 0 || pass.terminal > 0) { stopped = 'moved'; break; }
+      if (pass.counts?.transport > 0) { stopped = 'transport'; break; }
+      if (passes >= PASS_MAX || ctx.deadline - ctx.now() <= reserve) { stopped = 'budget'; break; }
       pass = await onePass(ctx, opts, offered);
-      if (!pass.offered?.length) { total = {...total, pending: pass.pending ?? total.pending}; break; }
+      passes++;
+      if (pass.error) { total = {...total, error: pass.error, pending: pass.pending ?? null, counts: total.counts}; stopped = 'error'; break; }
+      if (!pass.offered?.length) { total = {...total, pending: pass.pending ?? total.pending}; stopped = 'drained'; break; }
       offered.push(...pass.offered);
       const counts = {...total.counts};
       for (const [key, value] of Object.entries(pass.counts || {})) counts[key] = key === 'overdue' || key === 'overdueUnknown' ? value : (counts[key] || 0) + value;
       total = {resolved: total.resolved + pass.resolved, pending: pass.pending, terminal: total.terminal + pass.terminal, counts, offered, full: pass.full};
     }
+    if (stopped === null) stopped = first.error ? 'error' : 'drained';
     const {offered: _offered, full: _full, ...result} = total;
-    return result;
+    return {...result, stopped, passes};
   };
 }

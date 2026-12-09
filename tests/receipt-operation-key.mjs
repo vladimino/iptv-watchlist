@@ -642,14 +642,29 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  exec(file,chain.join(';\n')+";"+receiptSql({id:'hop8',key:KEY,target:FILM(7007)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='hop8';"+receiptSql({id:'hop9',key:KEY,target:FILM(7008)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='hop9'");
  const hops=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:[{filmId:FILM(2),targetKind:'film'}]});
  assert.equal(hops.witnesses[0]?.requestId,'hop8','within 8 hops: found, and the newest eligible one (hop9 is beyond the bound)');
- // a redirect that moves between the SQL read and the target resolution, with the SAME spec: not settled
+ // a redirect that moves between the SQL read and the target resolution, with the SAME spec naming Film 1: the receipt cannot settle on the Film it moved to; the replan finds nothing for Film 1
+ await mutateFilm(env,{id:FILM(9100),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Independent'}});
  const target=FILM(5300);
  exec(file,receiptSql({id:'moving',key:KEY,target})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+iso(900000)+"' WHERE request_id='moving'");
  exec(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+target+"','"+FILM(1)+"','"+T+"')");
  let redirected=false;
- const redirecting=envOf(file,{maxBinds:100,onQuery:async text=>{if(!redirected&&/SELECT to_film_id FROM film_redirect WHERE from_id/.test(text)){redirected=true;exec(file,"UPDATE film_redirect SET to_film_id='"+FILM(401)+"' WHERE from_id='"+target+"'");}}});
+ const redirecting=envOf(file,{maxBinds:100,onQuery:async text=>{if(!redirected&&/SELECT to_film_id FROM film_redirect WHERE from_id/.test(text)){redirected=true;exec(file,"UPDATE film_redirect SET to_film_id='"+FILM(9100)+"' WHERE from_id='"+target+"'");}}});
  const viaMove=await Raw.reconcileOperationKey(redirecting,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>[{filmId:FILM(1),targetKind:'film',requestIds:['moving']}]});
- assert.notEqual(viaMove.status==='settled'?viaMove.currentTarget.id:null,FILM(401),'never settled against a target other than the Film the spec names');
+ assert.equal(redirected,true,'the redirect really moved between the read and the resolution');
+ assert.notEqual(viaMove.status,'settled','the original selected receipt cannot settle on Film 9100 or Film 1');
+ assert.equal(viaMove.status,'clear','the replan against the moved authority finds no witness for Film 1: '+JSON.stringify(viaMove.status));
+ // a full reconcile through an inter-batch mutation: the first observation is incomplete and discarded, the second is complete and names the right witness
+ let batchNo=0;
+ const midway=envOf(file,{maxBinds:100,onBatch:async()=>{batchNo++;if(batchNo===2)exec(file,receiptSql({id:'mid-late',key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='mid-late'");}});
+ const viaBatches=await Raw.reconcileOperationKey(midway,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>named});
+ assert.equal(viaBatches.status,'settled');assert.equal(viaBatches.receipt.requestId,'named-119','the NEWEST named witness of the complete observation, not a mixed one');assert.ok(batchNo>2,'the whole read was repeated after the incomplete observation');
+ // a RELEVANT broken redirect path (a cycle through the receipt's own Film) is the typed failure of today; the same cycle on an irrelevant receipt never touches the key
+ for(const n of [8001,8002])await mutateFilm(env,{id:FILM(n),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Cycle '+n}});
+ exec(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(8001)+"','"+FILM(8002)+"','"+T+"'),('"+FILM(8002)+"','"+FILM(8001)+"','"+T+"')");
+ exec(file,receiptSql({id:'cyc',key:KEY,target:FILM(8001)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+iso(2000000)+"' WHERE request_id='cyc'");
+ await assert.rejects(()=>Raw.reconcileOperationKey(envOf(file,{maxBinds:100}),{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>({targetIds:[FILM(8001)]})}),code('film_person_redirect'));
+ const irrelevant=await Raw.reconcileOperationKey(envOf(file,{maxBinds:100}),{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>({requestIds:['named-007']})});
+ assert.equal(irrelevant.status,'settled');assert.equal(irrelevant.receipt.requestId,'named-007');
  // authority that moves between the caller's read and the verdict: a stale selection is never reported as settled; the key replans against the new authority
  const calls=[];
  const A={targetIds:[FILM(5000)]},B={targetIds:[FILM(5001)]};

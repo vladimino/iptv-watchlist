@@ -1102,7 +1102,8 @@ const LetterboxdRatedCandidates = (() => {
     const observed = JSON.stringify(doc.candidates[code]);
     const saved = await casDoc(env, key, null, current => {
       const row = current.candidates[code];
-      if (!capReview(row) || JSON.stringify(row) !== observed) return null;
+      // the same eligibility the step checked: no stop is stored, the row is exactly as observed
+      if (current.checkpoint?.stopped || !capReview(row) || JSON.stringify(row) !== observed) return null;
       current.candidates[code] = {...row, state: 'pending'};
       return current;
     }, {extra: []});
@@ -1137,9 +1138,11 @@ const LetterboxdRatedCandidates = (() => {
     } else {
       const checkpoint = resume ? {cursor: doc.checkpoint?.cursor || null, stopped: null} : doc.checkpoint;
       const view = LetterboxdRatedAdmission.resumePending(checkpoint, doc.candidates);
+      // Fairness (ADR 0252 decision 10): a cap-written review is given back to the queue when the step has nothing else to do, and on every second document revision otherwise, so the legacy rows never wait for a healthy
+      // queue that is never empty and never take every step (no fetch in the reopening step; the next step acquires it).
+      const legacyTurn = atD1 && !resume && (!view.next || (Number.isInteger(doc.revision) ? doc.revision : 0) % 2 === 1);
+      if (legacyTurn && await reopenSourceCapReview(env, key, doc).catch(() => false)) return withWrites({pending: true, fetched: false, stop: null, remaining: 1, phase: 'identity', reopened: true}, true, 'document');
       if (!view.next) {
-        // nothing else to do: one cap-written review is given back to the queue (no fetch in this step; the next step acquires it)
-        if (atD1 && !resume && await reopenSourceCapReview(env, key, doc).catch(() => false)) return withWrites({pending: true, fetched: false, stop: null, remaining: 1, phase: 'identity', reopened: true}, true, 'document');
         return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
       }
       code = view.next;

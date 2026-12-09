@@ -54,7 +54,7 @@ const MUTANTS = [
   ['the claim write ignores a moved entry', "expect:Object.fromEntries([...Object.keys(claimSet),...claimClear].map(lid=>[lid,afterStep(lid)]))", "expect:null"],
   ['a lost race is charged as a check', "if(conflicted.includes(lid)){outcomes.set(lid,{checked:checked.has(lid),class:'not_now',reason:'entry_changed',retryAt:null,attempts:null,streak:null,terminal:false});continue;}", ""],
   ['the backlog forgets the row budget', "backlogAdd[item.lid]={slug:item.slug||null,queuedAt:item.queuedAt||iso(now),attempts:item.seed||0};", "backlogAdd[item.lid]={slug:item.slug||null,queuedAt:item.queuedAt||iso(now),attempts:0};"],
-  ['a backlog intake starts from zero', "seed:Math.min(MAX_ATTEMPTS,Math.max(0,Number(item.attempts)||0))}));", "seed:0}));"],
+  ['a backlog intake starts from zero', "seed:Math.max(0,Number(item.attempts)||0)}));", "seed:0}));"],
   ['the row budget is not applied to the entry', "const before=Math.max(cur?Number(cur.attempts)||0:0,item.seed||0),streakBefore", "const before=cur?Number(cur.attempts)||0:item.seed||0,streakBefore"],
   // Second review of PR #1009: exclusive check ownership, the effective cap, the settle token.
   ['a reservation is not honoured', "if(reservedActive(prior)&&!mine.has(lid)){", "if(false){"],

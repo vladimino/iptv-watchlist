@@ -20,6 +20,10 @@ assert.deepEqual(report.diaryAtCap, {count: 4, byLastReason: {fetch_failed: 1, f
 assert.deepEqual(report.ledgerAgeExceeded, {count: 2, onWatchlist: 1, offWatchlist: 1, unknown: 0});
 assert.deepEqual(report.ledgerExhaustedTransport, {count: 1, byLastReason: {timeout: 1}});
 assert.deepEqual(report.ledgerExhaustedAmbiguous, {count: 1, byLastReason: {fetch_failed: 1}}, 'the old fetch_failed mixed a 404 and a 5xx: owner review, not recovery');
+// ADR 0252 decision 10 class 5: the unknown bucket is explicit (r5's tmdb_mismatch is none of the known sets); a NULL reason counts too; nothing is folded into another bucket
+assert.deepEqual(report.ledgerUnknownTerminal, {count: 1, onWatchlist: 0, byLastReason: {tmdb_mismatch: 1}});
+const withUnknown = legacyReport({diary, ledger: [...ledger, {lid: 'r7', state: 'terminal', attempts: 7, lastReason: null, onWatchlist: true}], knownTerminalReasons: ['tmdb_mismatch']});
+assert.deepEqual(withUnknown.ledgerUnknownTerminal, {count: 1, onWatchlist: 1, byLastReason: {null: 1}}, 'a caller-supplied classifier moves recognised reasons out of the unknown bucket');
 assert.deepEqual(report.recovery, {entries: 2, rows: 2, batches: 2, batchLimit: 50});
 assert.equal(report.ids, undefined, 'no ids unless asked');
 const withIds = legacyReport({diary, ledger, withIds: true});

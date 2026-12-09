@@ -300,6 +300,19 @@ const file=fresh('d1'),env=world(file);
  seedRow(row('rc2d','900087','/film/fixture-rc-87/','Fixture RDD',2011,{state:'needs_review',reason:'source_changed',sourceAttempts:6,intendedTmdb:null}));
  await step();
  assert.equal(rowOf('rc2d').state,'needs_review','an evidence review stays');
+ // (2b-fair) the legacy row does not wait for an empty healthy queue: on an odd revision it is reopened ahead of a healthy pending row; on an even one the healthy row is served; a stored stop is honoured
+ {
+  const kind=vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']);
+  const cap=row('rc9b','900091','/film/fixture-rc-91/','Fixture RDF',2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,sourceReason:'not_found',sourceAttempts:6,intendedTmdb:null});
+  const healthy={...row('rc9a',null,null,'Fixture RDE',2011),state:'pending',intendedTmdb:null,filmPath:null};
+  const docOf=(revision,stopped=null)=>({schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',revision,candidates:{rc9a:healthy,rc9b:cap},checkpoint:{cursor:null,stopped}});
+  reset();setDocD1(file,KEY,docOf(1));
+  const odd=await step();
+  assert.equal(odd.reopened,true,JSON.stringify(odd));assert.equal(rowOf('rc9b').state,'pending');
+  reset();setDocD1(file,KEY,docOf(2));
+  const even=await step();
+  assert.notEqual(even.reopened,true);assert.equal(rowOf('rc9b').state,'needs_review','an even revision serves the healthy queue first');
+ }
  // (2c) a PENDING row's terminal review (the page cannot be reviewed) reconciles first and is guarded the same way: the row stays pending
  reset();
  seedRow({...row('rc2c',null,null,'Fixture RDC',2011),state:'pending',intendedTmdb:null,filmPath:null});
