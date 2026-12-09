@@ -543,6 +543,25 @@ const HOUR=3600000,MINUTE=60000;
  const linkRaced=await sealImportChunk(w6.env,{archiveSha:SHA,chunk:21,manifestId:'documents-manifest',now});
  assert.deepEqual([linkRaced.outcome,linkRaced.reason,linkRaced.items],['refused','link_evidence_missing',['lidL2']]);
  assert.equal((await readImportChunk(w6.env,SHA,21)).receipt,null);
+ // owner-claim pin interleaving: deleting the sole trusted TMDB claim between read and receipt batch aborts the link-only seal
+ let wr=null,claimDeleted=false;
+ const w7=world({onBatch:async statements=>{
+  if(wr&&!claimDeleted&&statements.some(statement=>/INSERT INTO personal_import_receipt/.test(statement.text))){
+   claimDeleted=true;
+   sql(wr.file,"DELETE FROM film_external_id WHERE scheme='tmdb' AND value='203';");
+  }
+ }});wr=w7;
+ sql(w7.file,"INSERT INTO film_external_id VALUES ('film:b','tmdb','203',1,0,NULL);");
+ sql(w7.file,`INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-lidL3','film:b',NULL,'${T0}');`);
+ await publishDocumentsManifest(w7.env,{keys:[`letterboxd/imports/${SHA}/rated-candidates.json`],now});
+ await openImportChunk(w7.env,{archiveSha:SHA,chunk:22,originGeneratedAt:T0,originGeneratedSource:'archive_name',items:[{lid:'lidL3',tmdb:'203',identity:'inferred',facts:{watched:true},effectiveOn:{}}],now});
+ const watchedL3=await obsFor('film:b','watched',true);
+ assert.equal((await writeObservation(w7.env,{filmId:'film:b',kind:'watched',observation:watchedL3,sourceKey:'letterboxd:lidL3',now})).outcome,'new');
+ assert.equal((await recordChunkItemApplication(w7.env,{archiveSha:SHA,chunk:22,lid:'lidL3',filmId:'film:b',outcome:'new',facts:[{kind:'watched',observationId:watchedL3.observationId,outcome:'new'}],now})).state,'applied');
+ const claimRaced=await sealImportChunk(w7.env,{archiveSha:SHA,chunk:22,manifestId:'documents-manifest',now});
+ assert.deepEqual([claimRaced.outcome,claimRaced.reason,claimRaced.items],['refused','link_evidence_missing',['lidL3']]);
+ assert.equal((await readImportChunk(w7.env,SHA,22)).receipt,null);
+ assert.equal(one(w7.file,"SELECT COUNT(*) AS n FROM personal_lineage WHERE legacy_key='lb-lidL3'").n,1,'lineage unchanged');
 }
 
 // ---- F  executor, run lease, orchestration budget ----

@@ -531,13 +531,14 @@ const verdictClass=verdict=>verdict==='conflict'?'conflict':verdict==='other_cod
 // Commit-time identity pins for a terminal batch (the retained admission identity predicates, set-based over the
 // chunk): a competing or untrusted TMDB claim, a redirect of the target, or a moved rated-admission/lid-only row
 // aborts the batch whole, so a verdict captured at read time cannot authorize a receipt after the evidence moved.
-const sealIdentityGuards=(archiveSha,chunk)=>{
+const sealIdentityGuards=(archiveSha,chunk,ownerLids=[])=>{
  const item=`EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=?`;
  return [
   ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM film_external_id c WHERE c.scheme=\'tmdb\' AND c.value IN (SELECT tmdb FROM personal_import_chunk_item WHERE archive_sha256=? AND chunk_no=? AND film_id IS NOT NULL) AND NOT (c.trusted=1 AND c.conflicting=0 AND '+item+` AND i.tmdb=c.value AND i.film_id=c.film_id))) THEN 1 ELSE 0 END WHERE id=1`,[archiveSha,chunk,archiveSha,chunk]],
+  ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.lid IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_external_id c WHERE c.scheme=\'tmdb\' AND c.value=i.tmdb AND c.film_id=i.film_id AND c.trusted=1 AND c.conflicting=0)) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk,JSON.stringify(ownerLids)]],
   ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM film_redirect r WHERE '+item+` AND i.film_id=r.from_id)) THEN 1 ELSE 0 END WHERE id=1`,[archiveSha,chunk]],
-  ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.verdict IN (\'admitted\',\'present\') AND NOT EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb AND a.source_code=i.lid)) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
-  ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.verdict=\'other_code\' AND (NOT EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb AND a.source_code=i.lid) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.source_code=i.lid AND a.film_id<>i.film_id))) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
+  ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.verdict IN (\'admitted\',\'present\') AND NOT EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb AND a.source_code=i.lid AND a.film_id=i.film_id)) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
+  ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.verdict=\'other_code\' AND (NOT EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb AND a.film_id=i.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.tmdb=i.tmdb AND a.source_code=i.lid) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.source_code=i.lid AND a.film_id<>i.film_id))) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
   ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.verdict=\'conflict\' AND NOT EXISTS (SELECT 1 FROM film_lid_admission l WHERE l.lid=i.lid) AND NOT EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.source_code=i.lid AND a.film_id<>i.film_id)) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
   ['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.archive_sha256=? AND i.chunk_no=? AND i.state=\'applied\' AND i.identity_kind=\'inferred\' AND i.admit=0 AND NOT EXISTS (SELECT 1 FROM personal_lineage l WHERE l.legacy_key=\'lb-\'||i.lid AND l.film_id=i.film_id)) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],
  ];
@@ -733,12 +734,14 @@ export async function recordChunkItemApplication(env,{archiveSha,chunk,lid,state
   // a competing claim, a redirect, or a moved admission row between read and batch aborts this batch whole.
   const identityTarget=itemState==='applied'?filmId:(admissionApplicable?state.plan?.id??null:null);
   if(identityTarget&&state.item.tmdb){
-   batch.push(['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM film_external_id c WHERE c.scheme=\'tmdb\' AND c.value=? AND NOT (c.trusted=1 AND c.conflicting=0 AND c.film_id=?)) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,identityTarget]]);
+   // An observed trusted owner claim must still exist at commit (not only be uncontested); a zero-claim target (legitimate conflict/default) stays unpinned.
+   const ownerObserved=state.claims.some(row=>row.scheme==='tmdb'&&row.film_id===identityTarget)?1:0;
+   batch.push(['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM film_external_id c WHERE c.scheme=\'tmdb\' AND c.value=? AND NOT (c.trusted=1 AND c.conflicting=0 AND c.film_id=?)) AND (?=0 OR EXISTS (SELECT 1 FROM film_external_id c WHERE c.scheme=\'tmdb\' AND c.value=? AND c.film_id=? AND c.trusted=1 AND c.conflicting=0)) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,identityTarget,ownerObserved,state.item.tmdb,identityTarget]]);
    batch.push(['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?) THEN 1 ELSE 0 END WHERE id=1',[identityTarget]]);
   }
   if(admissionApplicable&&verdict){
-   if(verdict==='admitted'||verdict==='present')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=? AND source_code=?) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,lid]]);
-   else if(verdict==='other_code')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=? AND source_code=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=? AND film_id<>?) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,state.item.tmdb,lid,lid,identityTarget]]);
+   if(verdict==='admitted'||verdict==='present')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=? AND source_code=? AND film_id=?) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,lid,identityTarget]]);
+   else if(verdict==='other_code')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=? AND film_id=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=? AND source_code=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=? AND film_id<>?) THEN 1 ELSE 0 END WHERE id=1',[state.item.tmdb,identityTarget,state.item.tmdb,lid,lid,identityTarget]]);
    else if(verdict==='conflict')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?) OR EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=? AND film_id<>?) THEN 1 ELSE 0 END WHERE id=1',[lid,lid,identityTarget]]);
   }
   if(linkApplicable&&itemState==='applied')batch.push(['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) THEN 1 ELSE 0 END WHERE id=1',['lb-'+lid,filmId]]);
@@ -822,7 +825,7 @@ export async function sealImportChunk(env,{archiveSha,chunk,historyAssertions=[]
   if(!state.manifestPin)return {value:{outcome:'refused',reason:state.manifestReason||'manifest_incomplete'}};
   const conflicts=state.items.filter(item=>item.state==='conflict').length;
   const batch=[stageCAssertion(marker),...historyAssertions.map(assertion=>historyStatement(assertion)),manifestGuardStatement(state.manifestPin),
-   ...(state.items.some(item=>item.film_id)||state.items.some(item=>item.verdict)?sealIdentityGuards(archiveSha,chunk):[])];
+   ...(state.items.some(item=>item.film_id)||state.items.some(item=>item.verdict)?sealIdentityGuards(archiveSha,chunk,state.items.filter(item=>item.film_id&&item.tmdb&&state.tmdbClaims.get(item.tmdb)?.has(item.film_id)).map(item=>item.lid)):[])];
   batch.push(['UPDATE personal_guard SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_import_receipt WHERE archive_sha256=? AND chunk_no=?) THEN 1 ELSE 0 END WHERE id=1',[archiveSha,chunk]],['INSERT INTO personal_import_receipt (archive_sha256,chunk_no,items_hash,committed_at,item_count,conflict_count) VALUES (?,?,?,?,?,?)',[archiveSha,chunk,state.intent.items_hash,at,state.items.length,conflicts]]);
   batch.push(...compat(compatBump));
   return {batch,value:{outcome:'sealed',receipt:{archive_sha256:archiveSha,chunk_no:chunk,items_hash:state.intent.items_hash,committed_at:at,item_count:state.items.length,conflict_count:conflicts}}};
