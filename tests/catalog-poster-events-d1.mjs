@@ -345,6 +345,57 @@ const run=(w,options={})=>A.deliverOwedPosterEvents(w.env,{nowMs:NOW,...options}
  assert.deepEqual([(await run(w)).published],[0]);
 }
 
+// ---- review P1.1: a duplicate identity in a parser-accepted checkpoint is refused before anything is published or written -----------------------------------------------------------------------------------
+{
+ const base=entryOf(WEEK2,'final');
+ const other={...base,at:iso(T(base.at)+1000),payload:{...base.payload,hydrated:base.payload.hydrated+7}};
+ // the real checkpoint reader accepts duplicate identities: the invariant is NOT established there
+ assert.ok(W.parseCheckpoint(checkpointOf([base,other])),'the persisted checkpoint reader accepts the duplicate');
+ // (a) same id, different frozen body, both owed, through the real read
+ const a=world();a.store.seed(checkpointOf([base,other]));
+ const refusedA=await run(a);
+ assert.deepEqual([refusedA.route,refusedA.ok,refusedA.reason,refusedA.retryable],['d1',false,'poster_checkpoint_duplicate_identity',false]);
+ assert.equal(count(a.file,'event_record'),0,'nothing is published, not even the first of the two');
+ assert.deepEqual(a.store.puts(),[],'no checkpoint write');
+ // (b) an already acknowledged copy plus an owed copy: the original mark is never rewritten
+ const delivered={...base,deliveredAt:'2026-12-13T03:30:00.000Z'};
+ const b=world();b.store.seed(checkpointOf([delivered,other]));const before=b.store.checkpoint();
+ const refusedB=await run(b);
+ assert.equal(refusedB.reason,'poster_checkpoint_duplicate_identity');
+ assert.deepEqual(b.store.checkpoint(),before,'the prior deliveredAt is untouched');assert.equal(count(b.file,'event_record'),0);assert.deepEqual(b.store.puts(),[]);
+ // (c) the supplied `read` seam is checked too
+ const c=world();c.store.seed(checkpointOf([base,other]));
+ const refusedC=await run(c,{read:await W.readCheckpoint(c.env)});
+ assert.equal(refusedC.reason,'poster_checkpoint_duplicate_identity');assert.equal(count(c.file,'event_record'),0);
+ // (d) the conflicting body already holds the identity in D1 (real publisher): still refused, the stored Event is untouched, nothing acknowledged
+ const d=world();await Store.publishEvent(d.env,A.posterEventInput(base).input);d.store.seed(checkpointOf([base,other]));
+ const events0=events(d.file);
+ assert.equal((await run(d)).reason,'poster_checkpoint_duplicate_identity');
+ assert.deepEqual(events(d.file),events0);assert.deepEqual(d.store.puts(),[]);
+ // (e) distinct identities in the same checkpoint are unaffected, and an acknowledgement reaches only the verified instances
+ const e=world();const second=entryOf(WEEK1,'final');e.store.seed(checkpointOf([second,base]));
+ const ok=await run(e);
+ assert.deepEqual([ok.published,ok.acknowledged,ok.failed],[2,2,false]);
+}
+
+// ---- review (documentation precision): a CAS that committed but whose reply was lost leaves nothing owed ---------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const entry=entryOf(WEEK2,'final');
+ w.store.seed(checkpointOf([entry]));
+ const rawPut=w.store.put.bind(w.store);
+ let armed=true;
+ w.store.put=async(key,value,options)=>{const saved=await rawPut(key,value,options);if(armed){armed=false;throw new Error('reply lost after commit');}return saved;};
+ const first=await run(w);
+ assert.deepEqual([first.published,first.acknowledged,first.markLost,first.markFailure],[1,0,true,'write_error'],'the caller cannot tell: unknown, reported as not acknowledged');
+ assert.equal(w.store.checkpoint().outbox[0].deliveredAt,iso(NOW),'but the write DID commit');
+ const outcomes=[];
+ const next=await run(w,{nowMs:NOW+1000,ports:{publish:async(env,input)=>{outcomes.push(input.id);return Store.publishEvent(env,input);}}});
+ assert.deepEqual([next.published,next.acknowledged,next.failed],[0,0,false],'nothing owed, nothing replayed, no second write');
+ assert.deepEqual(outcomes,[]);assert.equal(count(w.file,'event_record'),1);
+ assert.equal(w.store.checkpoint().outbox[0].deliveredAt,iso(NOW),'the committed mark is not rewritten');
+}
+
 // ---- the Events authority is the fence: a marker that is not provably d1 publishes nothing ----------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();

@@ -10,8 +10,9 @@
 // interruption is repaired by a replay and never by a guess:
 //   1. each owed entry, oldest first, is published idempotently by its deterministic id (`catalog_posters-<week>-<kind>`) and read back as a COMPLETE visible parent by the publisher (`visible: true`);
 //   2. only then the visible prefix is acknowledged by ONE checkpoint compare-and-swap (`deliveredAt`) over the checkpoint this call read;
-//   3. a failure at any point leaves the entry owed. A lost reply of the publish, a failed or lost CAS, or a CAS that another writer won is an unacknowledged entry whose Event may already be visible: the next
+//   3. a failure at any point leaves the entry owed. A lost reply of the publish, a failed CAS write, or a CAS that another writer won is an unacknowledged entry whose Event may already be visible: the next
 //      call re-reads the checkpoint and replays the same frozen entry, which the publisher answers as an exact replay (no second Event, no second `seq`, no second announcement) and then acknowledges.
+//      (A CAS whose REPLY was lost may nevertheless have committed: `write_error` then means 'unknown', not 'not written'. The next read already shows `deliveredAt`, nothing is owed and nothing is replayed.)
 // The checkpoint is never written unless every acknowledged id was verified visible in THIS call: a `deliveredAt` mark is not evidence of an Event and an Event is not evidence of a mark. A CAS conflict never
 // overwrites the checkpoint the other writer left (the compare-and-swap is the guard; there is no unconditional write and no in-call retry loop).
 //
@@ -29,7 +30,7 @@
 import {mapLegacyObject} from './event-history-import.js';
 import {publishEvent,legacyKeyOf} from './event-record-store.js';
 import {eventRouteNow} from './event-authority.js';
-import {undelivered,readCheckpoint,writeCheckpoint,OUTBOX_MAX} from './catalog-poster-weekly.js';
+import {readCheckpoint,writeCheckpoint,OUTBOX_MAX} from './catalog-poster-weekly.js';
 
 export const EVENT_TYPE='catalog_posters';
 export const ENTRY_ID=/^catalog_posters-\d{4}-\d{2}-\d{2}-(?:deferred|final)$/;
@@ -44,7 +45,7 @@ const iso=ms=>new Date(ms).toISOString();
 export const FINAL_REASONS=Object.freeze(new Set([
  'event_identity_conflict','event_witness_unmatched','event_inline_bound_exceeded',
  'event_invalid_id','event_invalid_type','event_invalid_occurred_at','event_invalid_phase','event_invalid_ref','event_invalid_source','event_invalid_details','event_invalid_witness',
- 'poster_event_invalid_entry','poster_event_invalid_payload','poster_event_unmappable',
+ 'poster_event_invalid_entry','poster_event_invalid_payload','poster_event_unmappable','poster_checkpoint_duplicate_identity',
 ]));
 const codeOf=error=>String(error?.code||error?.message||'event_record_unavailable').match(/(?:event|poster_event)_[a-z_]+/)?.[0]||'event_record_unavailable';
 const refusal=(reason,extra={})=>({ok:false,reason,retryable:!FINAL_REASONS.has(reason),...extra});
@@ -90,17 +91,23 @@ export async function deliverOwedPosterEvents(env,{read=null,nowMs=Date.now(),po
  if(state.status==='absent')return {route:'d1',ok:true,checkpoint:null,etag:null,published:0,acknowledged:0,failed:false,failure:null,markLost:false};
  if(state.status!=='ok')return {route:'d1',...refusal('poster_checkpoint_'+state.status)};
  const {checkpoint,etag}=state;
- const owed=undelivered(checkpoint).slice(0,OUTBOX_MAX);
+ // The checkpoint reader accepts a duplicate identity (the producer deduplicates on append, the reader does not establish it). Two witnesses of one id, acknowledged or not, may carry different frozen bodies:
+ // the adapter fails closed BEFORE any publication or write, never deduplicates silently and never picks a body. This covers a supplied `read` too. The owner decides; nothing is acknowledged.
+ const ids=checkpoint.outbox.map(entry=>entry.id);
+ if(new Set(ids).size!==ids.length)return {route:'d1',...refusal('poster_checkpoint_duplicate_identity')};
+ // Entries are tracked by POSITION in the outbox, so an acknowledgement can only reach the exact instance that was verified visible in this call.
+ const owed=[];
+ checkpoint.outbox.forEach((entry,index)=>{if(entry.deliveredAt===null&&owed.length<OUTBOX_MAX)owed.push({entry,index});});
  const done=[];let failure=null;
- for(const entry of owed){
+ for(const {entry,index} of owed){
   const published=await publishPosterEntry(env,entry,{publish});
   if(!published.ok){failure={id:entry.id,reason:published.reason,retryable:published.retryable};break;}
-  done.push(entry.id);
+  done.push(index);
  }
  const base={route:'d1',ok:true,checkpoint,etag,published:done.length,acknowledged:0,failed:failure!==null,failure,markLost:false};
  if(!done.length)return base;
  const marked=new Set(done);
- const next={...checkpoint,outbox:checkpoint.outbox.map(entry=>marked.has(entry.id)?{...entry,deliveredAt:iso(nowMs)}:entry)};
+ const next={...checkpoint,outbox:checkpoint.outbox.map((entry,index)=>marked.has(index)?{...entry,deliveredAt:iso(nowMs)}:entry)};
  const saved=await put(env,next,etag);
  // The compare-and-swap is the only writer of the checkpoint here. Not committed (another writer won, or the write failed): the entries stay owed with their Events visible, and the repeat replays them.
  if(!saved?.ok)return {...base,failed:true,markLost:true,markFailure:saved?.reason||'write_error'};
