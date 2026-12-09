@@ -1,6 +1,7 @@
 # ADR 0241: One Film admission commits a Film only with verified identity, typed external-id state and evidence, and every Film-creating path goes through it
 
 **Status:** Accepted  
+**Amended by ADR 0252:** Amended in part by [ADR 0252](0252-operation-key-history-has-no-lifetime-cap.md) (Accepted 2026-12-09; decision 7: reservations stay ordered, the commit and applied tail stay atomic, and `history_exhausted` is no longer produced; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081); accepted design only, the runtime described here is unchanged until the AIR-826 change set is delivered)  
 **Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `d4db46a`)  
 **Recorded at:** 2026-12-05, from `main` `2c5a063` (code read at that head; no production readback); revised the same day after the independent architecture reviews of PR heads `b159d3b` and `bc51e61`, and accepted at design HEAD `d4db46a`  
 **Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981), recorded by the Delivery Controller after the [final independent design review PASS](https://github.com/vladimino/iptv-watchlist/pull/1248#pullrequestreview-6203646126); the approval is for the reviewed design and not an unrestricted approval of later changes  
