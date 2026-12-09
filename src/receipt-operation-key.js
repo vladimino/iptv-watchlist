@@ -98,14 +98,24 @@ export function historyAssertion(scope){const guard=historyGuard(scope);return [
 // partial unique index, never more than UNRESOLVED_ROWS_MAX), witnesses (per witness spec the newest eligible applied receipt, or null)}. Counting is index work over the covering index; what is bounded is the
 // transferred result. Abandoned and applied rows are counted, never read, except a witness. `witness` is a spec or a list of specs: {digest?, targetKind?, targetIds?, requestIds?} (ADR 0252 decision 3). Read-only.
 const UNRESOLVED_ROWS_MAX=16;
-const WITNESS_SPECS_MAX=32;
-const IDS_MAX=64;
+// ADR 0249: a D1 statement carries at most 100 bound parameters. Every statement here binds a CONSTANT number (the count/unresolved statement 4, a witness statement at most 6 + IDS_MAX), whatever the number of
+// redirect sources, named sources or receipts; no list of ids is ever concatenated across statements. The number of witness statements is the caller's own number of specs (no cap, no truncation) and they are
+// sent in D1 batches of BATCH_STATEMENTS_MAX, each batch re-reading the counts so a moved key is detected (the fingerprint returned is the LAST one read).
+const IDS_MAX=40;
+const BATCH_STATEMENTS_MAX=24;
 const UNRESOLVED_LIST="('pending','failed','unknown')";
 function witnessSelect(spec,origin,operationKey){
  const where=["origin=?","operation_key=?","state='applied'"];
  const params=[origin,operationKey];
  if(spec.digest!==undefined){if(typeof spec.digest!=='string'||!spec.digest)throw failed('film_person_invalid');where.push('content_digest=?');params.push(spec.digest);}
  if(spec.targetKind!==undefined){if(typeof spec.targetKind!=='string'||!spec.targetKind)throw failed('film_person_invalid');where.push('target_kind=?');params.push(spec.targetKind);}
+ // `filmId`: the Film itself and every Film that redirects to it within REDIRECT_HOPS, resolved INSIDE the statement by the indexed `film_redirect_by_target` (no id list, no fan-in cap, constant binds).
+ if(spec.filmId!==undefined){
+  if(typeof spec.filmId!=='string'||!spec.filmId)throw failed('film_person_invalid');
+  where.push("target_kind='film'");
+  where.push('target_id IN (WITH RECURSIVE sources(id,depth) AS (SELECT ?,0 UNION SELECT r.from_id,s.depth+1 FROM film_redirect r JOIN sources s ON r.to_film_id=s.id WHERE s.depth<'+REDIRECT_HOPS+') SELECT id FROM sources)');
+  params.push(spec.filmId);
+ }
  for(const [field,column] of [['targetIds','target_id'],['requestIds','request_id']]){
   if(spec[field]===undefined)continue;
   const ids=spec[field];
@@ -118,48 +128,48 @@ export async function readOperationHistory(env,scope,{witness}={}){
  const {origin,operationKey}=scopeOf(scope);
  await assertOperationKeyReady(env);
  const specs=witness===undefined||witness===null?[]:Array.isArray(witness)?witness:[witness];
- if(specs.length>WITNESS_SPECS_MAX)throw failed('film_person_bounded');
  // the first SELECT of a UNION ALL names the columns of every row: each padded column carries its own name
  const pad=COLUMNS.split(',').map(column=>(column==='state'?'state':column==='attempts'?'COUNT(*)':'NULL')+' AS '+column).join(',');
- const parts=[
+ const head=[
   {sql:"SELECT 'count' AS part,"+pad+' FROM canonical_write_receipt WHERE origin=? AND operation_key=? GROUP BY state',params:[origin,operationKey]},
   {sql:"SELECT 'row' AS part,"+COLUMNS+' FROM (SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE origin=? AND operation_key=? AND state IN '+UNRESOLVED_LIST+' ORDER BY created_at,request_id LIMIT '+UNRESOLVED_ROWS_MAX+')',params:[origin,operationKey]},
-  ...specs.map(spec=>witnessSelect(spec,origin,operationKey)),
  ];
- // The witness parts are numbered by their order: a part is `witness`, and the rows come back in the order of the UNION ALL, so the n-th witness row belongs to the n-th spec that found one; the spec index is carried in `error_class`.
- const tagged=parts.map((part,index)=>index<2?part:{...part,sql:part.sql.replace("'witness' AS part","'witness"+(index-2)+"' AS part")});
- const rows=await many(database(env),tagged.map(part=>part.sql).join(' UNION ALL '),tagged.flatMap(part=>part.params));
- const fingerprint={count:0,applied:0,abandoned:0};
- const receipts=[];
+ const headSql=head.map(part=>part.sql).join(' UNION ALL ');
+ const headParams=head.flatMap(part=>part.params);
+ const selects=specs.map(spec=>witnessSelect(spec,origin,operationKey));
+ const db=database(env);
+ let fingerprint=null;
+ let receipts=[];
  const witnesses=specs.map(()=>null);
- for(const row of rows){
-  if(row.part==='count'){const n=Number(row.attempts);fingerprint.count+=n;if(row.state==='applied')fingerprint.applied+=n;if(row.state==='abandoned')fingerprint.abandoned+=n;}
-  else if(row.part==='row')receipts.push(view(row));
-  else{const index=Number(String(row.part).slice(7));if(Number.isInteger(index)&&index>=0&&index<specs.length&&!witnesses[index])witnesses[index]=view(row);}
+ const fold=(rows)=>{
+  const next={count:0,applied:0,abandoned:0};
+  const unresolved=[];
+  for(const row of rows){
+   if(row.part==='count'){const n=Number(row.attempts);next.count+=n;if(row.state==='applied')next.applied+=n;if(row.state==='abandoned')next.abandoned+=n;}
+   else if(row.part==='row')unresolved.push(view(row));
+  }
+  return {fingerprint:next,unresolved};
+ };
+ if(!selects.length){
+  const folded=fold(await many(db,headSql,headParams));
+  return {origin,operationKey,receipts:folded.unresolved,witnesses,fingerprint:folded.fingerprint};
+ }
+ // One D1 batch (one transaction: one snapshot) per BATCH_STATEMENTS_MAX witness statements; the first statement of every batch is the count/unresolved read.
+ for(let at=0;at<selects.length;at+=BATCH_STATEMENTS_MAX){
+  const slice=selects.slice(at,at+BATCH_STATEMENTS_MAX);
+  const outs=await db.batch([db.prepare(headSql).bind(...headParams),...slice.map(item=>db.prepare(item.sql).bind(...item.params))]);
+  const folded=fold(outs[0]?.results??[]);
+  if(fingerprint&&!sameFingerprint(fingerprint,folded.fingerprint)){fingerprint=folded.fingerprint;receipts=folded.unresolved;break;}
+  fingerprint=folded.fingerprint;receipts=folded.unresolved;
+  slice.forEach((item,offset)=>{const row=(outs[offset+1]?.results??[])[0];if(row)witnesses[at+offset]=view(row);});
  }
  return {origin,operationKey,receipts,witnesses,fingerprint};
 }
 
-// ADR 0252 decision 3, the access path of every caller whose authority names a Film: the witness specs for the newest applied receipt whose target is `filmId` or a Film that redirects to it within REDIRECT_HOPS
-// (an indexed read of `film_redirect` by its target, `film_redirect_by_target`). `extra` ({digest?}) narrows every spec. Chunked, so the number of ids is bounded per statement and in total.
-const REDIRECT_SOURCES_MAX=512;
+// ADR 0252 decision 3, the access path of every caller whose authority names a Film: the spec of the newest applied receipt whose target is `filmId` or a Film that redirects to it within REDIRECT_HOPS, resolved
+// by the statement itself (constant binds, no ancestor or fan-in cap). `extra` ({digest?}) narrows it. Kept async for its callers.
 export async function filmWitnessSpecs(env,filmId,extra={}){
- const db=database(env);
- const ids=[filmId];
- const seen=new Set(ids);
- let frontier=[filmId];
- for(let hop=0;hop<REDIRECT_HOPS&&frontier.length;hop++){
-  const next=[];
-  for(const id of frontier){
-   const rows=await many(db,'SELECT from_id FROM film_redirect WHERE to_film_id=? LIMIT ?',[id,REDIRECT_SOURCES_MAX+1]);
-   for(const row of rows){if(seen.has(row.from_id))continue;seen.add(row.from_id);ids.push(row.from_id);next.push(row.from_id);}
-   if(ids.length>REDIRECT_SOURCES_MAX)throw failed('film_person_bounded');
-  }
-  frontier=next;
- }
- const specs=[];
- for(let at=0;at<ids.length;at+=IDS_MAX)specs.push({...extra,targetKind:'film',targetIds:ids.slice(at,at+IDS_MAX)});
- return specs;
+ return [{...extra,filmId}];
 }
 
 // Step 2, one receipt: `abandoned` (`superseded_by_retry`) in a batch fenced by the marker generation and matched on the receipt's request id, state, attempts and key. true when it moved it, false when
@@ -223,14 +233,22 @@ export async function reconcileOperationKey(env,{origin,operationKey,now,rounds=
    if(spec!==null&&spec!==undefined){
     const again=await readOperationHistory(env,scope,{witness:spec});
     if(!sameFingerprint(again.fingerprint,history.fingerprint))continue;
+    let moved=false;
     const found=again.witnesses.filter(Boolean).sort((a,b)=>String(b.settledAt||'').localeCompare(String(a.settledAt||''))||(a.requestId<b.requestId?-1:1));
     for(const receipt of found){
      const currentTarget=await currentTargetOf(env,receipt.target);
      const verdict=typeof validate==='function'?await validate(receipt,{currentTarget,history}):'settled';
-     if(verdict==='settled')return {status:'settled',receipt,currentTarget,fingerprint:history.fingerprint,abandoned};
+     if(verdict==='settled'){
+      // Authority moved between the caller's read and this verdict (a redirect, a merge, an admission row changed): a stale selection must not turn into `present`. Re-read the caller's authority; a different
+      // answer replans from the snapshot.
+      const second=await witness({history});
+      if(JSON.stringify(second??null)!==JSON.stringify(spec??null)){moved=true;break;}
+      return {status:'settled',receipt,currentTarget,fingerprint:history.fingerprint,abandoned};
+     }
      if(verdict!=='historical')throw failed('operation_key_validation_required');
      historical.push({receipt,currentTarget});
     }
+    if(moved)continue;
    }
   }
   return {status:'clear',fingerprint:history.fingerprint,ordinal:history.fingerprint.count,historical,abandoned};

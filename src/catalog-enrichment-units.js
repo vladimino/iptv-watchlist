@@ -48,10 +48,10 @@ export async function rollGeneration(env,{unitKey,generation,fingerprint,at}){
 }
 export const fingerprintText=fingerprint=>fingerprint.count+':'+fingerprint.applied;
 
-// The receipts named by the stored localization-source rows of one Film (a replay marker: `row.request_id===requestId` in canonical-film-writers.js): primary-key lookups, at most one per source row, bounded.
+// The receipts named by the stored localization-source rows of one Film (a replay marker: `row.request_id===requestId` in canonical-film-writers.js): one primary-key lookup per source row; no limit, no truncation (each statement binds a constant number of parameters).
 async function namedFilmSourceReceipts(env,filmId){
  let rows;
- try{rows=await many(database(env),'SELECT DISTINCT request_id FROM film_localization_source WHERE film_id=? AND request_id IS NOT NULL LIMIT 32',[filmId]);}
+ try{rows=await many(database(env),'SELECT DISTINCT request_id FROM film_localization_source WHERE film_id=? AND request_id IS NOT NULL',[filmId]);}
  catch(error){if(/no such table/i.test(String(error?.cause?.message||error?.message||error)))return [];throw failed('film_person_unavailable',error);}
  return rows.map(row=>row.request_id).filter(id=>typeof id==='string'&&id);
 }
@@ -103,13 +103,11 @@ export async function runUnit(env,{kind,unitKey,input,now,policy}){
   let outcome;
   outcome=await runOperationKey(env,{origin:ORIGIN,operationKey:key,now:clock,...(policy?{policy}:{})},{
    // ADR 0252 decision 3: authority first. An applied receipt settles this work only with the same digest AND its effect still in place. The unit's own plan ignores the receipt id except through the stored
-   // localization-source rows of a Film (their `request_id` marks a replay as a no-op), so: if the request-independent plan is not a no-op and no source row names a receipt, every applied receipt is historical and
-   // none is read; otherwise ONE bounded query per candidate fetches the newest same-digest receipt, and the receipts named by the source rows (primary-key lookups).
+   // localization-source rows of a Film (their `request_id` marks a replay as a no-op), so ALWAYS: the newest same-digest receipt, plus the receipt named by each source row, each checked by the receipt-dependent plan.
    witness:async()=>{
-    const specs=[];
-    if((await pieces.plan(null)).noop)specs.push({digest});
+    const specs=[{digest}];
     for(const requestId of await pieces.namedReceipts())specs.push({digest,requestIds:[requestId]});
-    return specs.length?specs:null;
+    return specs;
    },
    validate:async receipt=>receipt.contentDigest===digest&&(await pieces.plan(receipt.requestId)).noop?'settled':'historical',
    decide:async()=>{

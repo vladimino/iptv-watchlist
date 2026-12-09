@@ -600,6 +600,45 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.equal(oldRead.length>100,true,'the previous bundle would see more than its cap and refuse the key (operation_key_history_oversized), while this change reads it: '+(await Raw.readOperationHistory(envOf(file),{origin:ORIGIN,operationKey:KEY})).fingerprint.count);
 }
 
+// ---- 17. Provider-shaped limits (ADR 0249: 100 bound parameters per statement): wide redirect fan-in and many named sources, no cap, no truncation, constant binds --------------------
+{
+ const FILM=n=>'film:tmdb:'+n;
+ const file=open(),env=envOf(file,{maxBinds:100});
+ for(const n of [1,401])await mutateFilm(env,{id:FILM(n),expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Movie '+n}});
+ const script=[];
+ // 300 Films redirect to Film 1 (fan-in), plus a chain 400 -> 401 -> 1; the only applied receipt targets the far end of the chain (a receipt of a merged Film)
+ for(let i=0;i<300;i++)script.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(1000+i)+"','"+FILM(1)+"','"+T+"')");
+ script.push("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(401)+"','"+FILM(1)+"','"+T+"')","INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM(400)+"','"+FILM(401)+"','"+T+"')");
+ script.push(receiptSql({id:'far',key:KEY,target:FILM(400)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='far'");
+ // 120 applied receipts of other Films (named sources), each its own request id
+ for(let i=0;i<120;i++){const id='named-'+String(i).padStart(3,'0');script.push(receiptSql({id,key:KEY,target:FILM(5000+i)})+";UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='"+iso(1000+i)+"' WHERE request_id='"+id+"'");}
+ exec(file,script.join(';\n'));
+ const specs=await Raw.filmWitnessSpecs(env,FILM(1));
+ assert.equal(specs.length,1,'one spec however wide the fan-in: no id list, no ancestor cap');
+ const history=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:specs});
+ assert.equal(history.witnesses[0]?.requestId,'far','a receipt of a Film merged (two hops) into the current one, among 300 redirect sources, is found');
+ assert.equal(history.fingerprint.applied,121);
+ // 120 named-source specs: no spec cap, no silent truncation; each witness is its own statement and the batches carry the counts again
+ const named=Array.from({length:120},(_,i)=>({requestIds:['named-'+String(i).padStart(3,'0')]}));
+ const before=env.DB.calls.batches;
+ const many=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:named});
+ assert.equal(many.witnesses.length,120);assert.ok(many.witnesses.every((w,i)=>w&&w.requestId==='named-'+String(i).padStart(3,'0')),'every named source answers, in order');
+ assert.ok(env.DB.calls.batches-before>=5,'120 statements are sent in several bounded batches');
+ // the old shape (one statement, concatenated parameters) would exceed the provider limit; this one never binds more than 100 per statement (the stand-in refuses above it)
+ const wide=await Raw.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:{targetIds:Array.from({length:40},(_,i)=>FILM(5000+i))}});
+ assert.ok(wide.witnesses[0]);
+ // a moved key between batches is visible in the returned fingerprint (it is the last one read), so the caller replans
+ let moved=false;
+ const racing=envOf(file,{maxBinds:100,onBatch:async()=>{if(!moved){moved=true;exec(file,receiptSql({id:'late',key:KEY})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='late'");}}});
+ const race=await Raw.readOperationHistory(racing,{origin:ORIGIN,operationKey:KEY},{witness:named});
+ assert.equal(race.fingerprint.count,122,'the fingerprint of the LAST batch is returned');
+ // authority that moves between the caller's read and the verdict: a stale selection is never reported as settled; the key replans against the new authority
+ const calls=[];
+ const A={targetIds:[FILM(5000)]},B={targetIds:[FILM(5001)]};
+ const moving=await Raw.reconcileOperationKey(envOf(file,{maxBinds:100}),{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{witness:async()=>{calls.push(1);return calls.length===1?A:B;}});
+ assert.equal(moving.status,'settled');assert.equal(moving.receipt.requestId,'named-001','the receipt of the NEW authority, not the stale selection');assert.ok(calls.length>=4,'authority re-read after the first verdict and again after the replan');
+}
+
 // ---- 11. Dormant: nothing calls the protocol, nothing bundles it, no network, timer or R2 -------------------------------------
 {
  const importers=[];
