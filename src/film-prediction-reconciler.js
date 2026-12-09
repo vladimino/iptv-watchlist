@@ -75,20 +75,31 @@ const canon=value=>{try{return canonicalJson(value);}catch{return '\u0000unseria
 
 // Integrity, attribution and provenance binding of one stored version (step 1), derived from the stored facts. Returns 'ok' or the first failing reason.
 //  version:    {versionId, outcome, payload | proof, predictionPromptVersion?, tasteProfileHash?}. `payload` is the stored prediction body: its hash, Film, fingerprint identity, schema and class facts are verified.
-//              Without it the loader must hand a COMPLETE typed `proof` read from the stored body: {fingerprintHash, fingerprintSchemaVersion, predictionPromptVersion, tasteProfileHash, outcome, filmId?,
-//              fingerprintPromptVersion?}. This is a typed boundary the pure comparator consumes, not a re-verification; two matching strings are never enough, an incomplete proof is `proof_incomplete`.
+//              Without it the loader must hand a COMPLETE typed `proof` read from the stored body: {versionId (verified canonical body identity), filmId (proven attribution), holderKey, generationEventId (the exact bound
+//              occurrence), fingerprintHash, fingerprintSchemaVersion, predictionPromptVersion, tasteProfileHash, outcome, fingerprintPromptVersion?}; each is checked against the supplied version, holder and generation, and when a payload is
+//              supplied as well every claim the proof shares with it must agree (`proof_contradiction`). This is a typed boundary the pure comparator consumes, not a re-verification; two matching strings are never enough, an incomplete proof is `proof_incomplete`.
 //  generation: {eventId, contentHash, schema, prompt, body?, evidence?}. A stored `body` is verified against `contentHash` by recomputing the features digest.
 //  spelling:   resolve(key) of a historical Film spelling a payload or proof carries; it must prove the SAME film.id (a spelling that resolves elsewhere is `foreign_film`, an unproven one `attribution_unproven`).
 // Class facts (prediction prompt, taste profile) come only from the payload or proof; a supplied field that contradicts them is `class_mismatch`; an absent one is unknown, never inferred.
-export function bindingProblem({film,version,generation,spelling=null}){
+export function bindingProblem({film,version,generation,holder=null,spelling=null}){
  const payload=plain(version?.payload)?version.payload:null,proof=plain(version?.proof)?version.proof:null;
  if(!payload&&!proof)return 'binding_unverified';
  if(payload&&versionIdOfPayload(payload)!==version.versionId)return 'hash_mismatch';
  if(!validOutcome(version.outcome))return 'invalid_outcome';
+ // a supplied proof binds the exact identity it was read for: version, bound occurrence and holder, and every claim it shares with the payload must agree with it
+ if(proof){
+  const claims={versionId:version.versionId,generationEventId:version.boundGeneration,holderKey:holder};
+  for(const [name,expected] of Object.entries(claims))if(proof[name]!==undefined&&(expected===null||proof[name]!==expected))return 'proof_contradiction';
+  if(plain(generation)&&proof.generationEventId!==undefined&&proof.generationEventId!==generation.eventId)return 'proof_contradiction';
+  if(proof.outcome!==undefined&&canon(proof.outcome)!==canon(version.outcome))return payload?'proof_contradiction':'outcome_mismatch';
+  if(payload)for(const name of ['fingerprintHash','fingerprintSchemaVersion','fingerprintPromptVersion','predictionPromptVersion','tasteProfileHash','filmId'])
+   if(proof[name]!==undefined&&proof[name]!==payload[name])return 'proof_contradiction';
+ }
  if(!payload){
-  const need=proof.fingerprintHash&&posInt(proof.fingerprintSchemaVersion)&&posInt(proof.predictionPromptVersion)&&typeof proof.tasteProfileHash==='string'&&proof.tasteProfileHash&&plain(proof.outcome);
+  // the typed loader proof: verified canonical body identity (versionId), proven attribution (filmId, holderKey), the exact bound occurrence (generationEventId) and the compared facts
+  const need=proof.fingerprintHash&&posInt(proof.fingerprintSchemaVersion)&&posInt(proof.predictionPromptVersion)&&typeof proof.tasteProfileHash==='string'&&proof.tasteProfileHash&&plain(proof.outcome)
+   &&typeof proof.versionId==='string'&&proof.versionId&&typeof proof.filmId==='string'&&proof.filmId&&typeof proof.generationEventId==='string'&&proof.generationEventId&&typeof proof.holderKey==='string'&&proof.holderKey;
   if(!need)return 'proof_incomplete';
-  if(canon(proof.outcome)!==canon(version.outcome))return 'outcome_mismatch';
  }
  const source=payload??proof;
  if(typeof source.filmId==='string'){
@@ -100,7 +111,6 @@ export function bindingProblem({film,version,generation,spelling=null}){
   }
  }
  const hash=source.fingerprintHash,schema=source.fingerprintSchemaVersion;
- if(payload&&proof&&((proof.fingerprintHash!==undefined&&proof.fingerprintHash!==payload.fingerprintHash)||(proof.fingerprintSchemaVersion!==undefined&&proof.fingerprintSchemaVersion!==payload.fingerprintSchemaVersion)))return 'proof_contradiction';
  if(typeof hash!=='string'||!hash||!posInt(schema))return 'binding_unverified';
  if(!plain(generation))return 'missing_generation';
  if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
@@ -110,7 +120,6 @@ export function bindingProblem({film,version,generation,spelling=null}){
   if(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)return 'fingerprint_mismatch';
   if(generation.evidence!==undefined&&generation.body.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
  }
- if(!validOutcome(version.outcome))return 'invalid_outcome';
  if(payload&&(payload.predictedRating!==version.outcome.predictedRating||payload.probability4Plus!==version.outcome.probability4Plus||payload.confidence!==version.outcome.confidence))return 'outcome_mismatch';
  // the duplicated class facts agree with the verified source
  for(const [claimed,verified] of [[version.predictionPromptVersion,source.predictionPromptVersion],[version.tasteProfileHash,source.tasteProfileHash],[source.fingerprintPromptVersion,generation.prompt]])
@@ -245,14 +254,17 @@ export function inventoryOf(item){
  const keys=new Set(),issue=name=>{if(!inv.issues.includes(name))inv.issues.push(name);};
  for(const h of holders){
   inv.holders++;
-  if(!plain(h)||typeof h.key!=='string'){issue('holder_unreadable');continue;}
-  if(keys.has(h.key))issue('duplicate_holder_key');keys.add(h.key);
+  if(!plain(h)){issue('holder_unreadable');continue;}
+  // known rows are counted BEFORE the key is validated, so an unreadable key never hides rows that are available
   const versions=Array.isArray(h.versions)?h.versions:(issue('versions_unreadable'),[]),gens=Array.isArray(h.generations)?h.generations:(h.generations==null?(issue('generations_missing'),[]):(issue('generations_unreadable'),[]));
   inv.predictionVersions+=versions.length;inv.generations+=gens.length;
+  if(typeof h.key!=='string'){issue('holder_unreadable');continue;}
+  if(keys.has(h.key))issue('duplicate_holder_key');keys.add(h.key);
   const seenV=new Map(),seenG=new Map();
   for(const v of versions){const sig=safeJson(v);if(seenV.has(v?.versionId)){issue(seenV.get(v?.versionId)===sig?'duplicate_version':'conflicting_version');}else seenV.set(v?.versionId,sig);}
   for(const g of gens){const sig=safeJson(g);if(seenG.has(g?.eventId)){issue(seenG.get(g?.eventId)===sig?'duplicate_generation':'conflicting_generation');}else seenG.set(g?.eventId,sig);}
  }
+ inv.issues.sort(); // canonical: the order in which problems were met never reaches the reason or the manifest
  return inv;
 }
 // The raw source facts of a Film as (kind, holder, id, digest) tuples, sorted: bound into the manifest even when the Film failed, so a changed source fact can never leave the digest identical.
@@ -294,7 +306,7 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
    const ppv=src.predictionPromptVersion,thash=src.tasteProfileHash;
    if(typeof v.compatible!=='boolean'||(Object.keys(src).length&&(!posInt(ppv)||typeof thash!=='string'||!thash)))missing='missing_comparability_fact';
    const derived={fingerprintSchemaVersion:g?.schema,fingerprintPromptVersion:g?.prompt,predictionPromptVersion:ppv,tasteProfileHash:thash};
-   let integrity=bindingProblem({film,version:v,generation:g,spelling:key=>resolution(resolve,key)});
+   let integrity=bindingProblem({film,version:v,generation:g,holder:h.key,spelling:key=>resolution(resolve,key)});
    // a declared class that contradicts the stored facts is unproven, never "the same class"
    if(integrity===INTEGRITY_OK&&v.klass!==undefined&&(!plain(v.klass)||Object.keys(derived).some(key=>v.klass[key]!==derived[key])))integrity='class_mismatch';
    if(integrity===INTEGRITY_OK&&!validClass(derived))missing='missing_comparability_fact';

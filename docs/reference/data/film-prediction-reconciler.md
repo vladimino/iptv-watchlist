@@ -35,3 +35,8 @@ Proof: [AIR-884 evidence](../../evidence/prediction/air-884-p4-comparator-dry-ru
 - Generation records keep the observed `source` (object key, digest); the fingerprint reconciliation row carries `sourceObjectKey` and the source digest in its explanation, with a null relational target unless proven.
 - Manifest binding: every prediction and generation record carries a `factDigest` (SHA-256 of the canonical raw stored entry, so changed body, evidence map, source ref or declared summary changes it without emitting content); a Film that failed binds its raw fact tuples (`rawFactsOf`) too. A holder's versions are ordered by identity before candidate ids are assigned.
 - Inventory: an absent `generations` is `generations_missing` (unknown completeness, Film `unavailable`); only an explicit `[]` is known-empty.
+
+## Round-3 rules
+
+- Typed loader proof (no payload): `{versionId, filmId, holderKey, generationEventId, fingerprintHash, fingerprintSchemaVersion, predictionPromptVersion, tasteProfileHash, outcome}`. Every field is required (`proof_incomplete`) and checked against the supplied version id, holder key and bound occurrence (`proof_contradiction`); attribution is the proof's `filmId` (`foreign_film` / `attribution_unproven`). With a payload as well, every shared claim must agree. Unproven evidence is preserved and never chosen.
+- Inventory issues are sorted before use (reason and manifest are independent of discovery order); rows of a holder with an unreadable key are still counted in `inventoried`, and malformed source facts are bound by `rawFactsOf`.

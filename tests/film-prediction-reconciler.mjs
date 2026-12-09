@@ -24,7 +24,7 @@ const RICH=label=>fingerprintFixture({label,supported:10,unknown:1,notApplicable
 // The stored facts of a P0 holder: each version carries the typed proof of the fingerprint identity and schema it was bound to, and the bound generation carries the stored fingerprint body the assessor reads.
 // The P0 fixture hashes are arbitrary labels; a stored body is verified by its real digest, so the adapter stores the real digest and maps it back to the fixture label in the output.
 const labelOf=new Map();
-const withFacts=list=>list.map(h=>{
+const withFacts=(list,filmId=null)=>list.map(h=>{
  const gens=(h.generations||[]).map(g=>({...g}));
  const realOf=new Map();
  const versions=h.versions.map(v=>{
@@ -36,7 +36,7 @@ const withFacts=list=>list.map(h=>{
   }
   const {fingerprint:_f,lineage:_l,...rest}=v;
   const hash=g?.contentHash;
-  return {...rest,proof:g?{fingerprintHash:hash,fingerprintSchemaVersion:g.schema,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome:v.outcome}:undefined,compatible:true,predictionPromptVersion:1,tasteProfileHash:'profile-a'};
+  return {...rest,proof:g?{fingerprintHash:hash,fingerprintSchemaVersion:g.schema,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome:v.outcome,versionId:v.versionId,filmId:filmId??film,holderKey:h.key,generationEventId:g.eventId}:undefined,compatible:true,predictionPromptVersion:1,tasteProfileHash:'profile-a'};
  });
  // every other occurrence of the same labelled content carries the same real digest and stored body
  for(const g of gens)if(!g.body&&realOf.has(g.contentHash)){const r=realOf.get(g.contentHash);g.contentHash=r.real;g.body={...r.body,fingerprintSchemaVersion:g.schema};}
@@ -50,7 +50,7 @@ const unlabel=out=>JSON.parse(JSON.stringify(out,(k,v)=>typeof v==='string'&&lab
   name:'p4-real',
   resolveKey:key=>resolve(key),
   reconcile:candidates=>cmp(candidates),
-  reconcileFilm:scenario=>unlabel(Rec.reconcileHolders({film:scenario.film,holders:withFacts(scenario.holders)},{resolve,assess})),
+  reconcileFilm:scenario=>unlabel(Rec.reconcileHolders({film:scenario.film,holders:withFacts(scenario.holders,scenario.film)},{resolve,assess})),
  };
  const report=await P0.runCases(adapter,{only:c=>c.id.startsWith('comparator:')||c.id.startsWith('identity:')});
  assert.equal(report.summary.fail,0,JSON.stringify(report.results.filter(r=>r.status===P0.STATUS.FAIL),null,1));
@@ -166,7 +166,10 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
   ['other hash',h=>{h[0].versions[0].proof.fingerprintHash='f'.repeat(64);},'binding_mismatch'],
   ['other schema',h=>{h[0].versions[0].proof.fingerprintSchemaVersion=2;},'binding_mismatch'],
   ['substituted body',h=>{h[0].generations[0].body={...h[0].generations[0].body,fingerprintHash:'e'.repeat(64)};},'fingerprint_mismatch'],
-  ['missing generation',h=>{h[0].versions[0].boundGeneration='ev-zzz';},'missing_generation'],
+  ['missing generation',h=>{h[0].versions[0].boundGeneration='ev-zzz';h[0].versions[0].proof.generationEventId='ev-zzz';},'missing_generation'],
+  ['proof names another occurrence',h=>{h[0].versions[0].proof.generationEventId='ev-zzz';},'proof_contradiction'],
+  ['proof names another version',h=>{h[0].versions[0].proof.versionId='other';},'proof_contradiction'],
+  ['proof names another holder',h=>{h[0].versions[0].proof.holderKey='other';},'proof_contradiction'],
  ]){
   const hs=base();mutate(hs);
   const out=run(hs);
@@ -315,7 +318,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
   const payload=JSON.parse(v.payload_json);
   return {key,versions:[{versionId:f.versionId,payload,outcome:{predictedRating:v.r,probability4Plus:v.p,confidence:v.c},boundGeneration:v.g,compatible:true,predictionPromptVersion:payload.predictionPromptVersion,tasteProfileHash:payload.tasteProfileHash,
    source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:H('source:'+key)},...extra}],
-   generations:[{eventId:g.e,contentHash:g.h,schema:g.s,prompt:g.pr,produced:g.produced,basis:'generated_with',generatedAt:g.generated_at,invalidatedAt:g.invalidated_at,body:{...JSON.parse(g.features_json),evidence:g.evidence_json?JSON.parse(g.evidence_json):undefined}}]};
+   generations:[{eventId:g.e,contentHash:g.h,schema:g.s,prompt:g.pr,produced:g.produced,basis:'generated_with',generatedAt:g.generated_at,invalidatedAt:g.invalidated_at,source:{objectKey:'enrichment/generations/'+key+'.json',contentHash:H('gsource:'+key)},body:{...JSON.parse(g.features_json),evidence:g.evidence_json?JSON.parse(g.evidence_json):undefined}}]};
  };
  assert.equal(Rec.versionIdOfPayload({a:1,b:[2]}),R.versionIdOf({a:1,b:[2]}),'the identity formula is the repository formula');
  const high={predictedRating:4,probability4Plus:.7,confidence:'high'},low={predictedRating:2,probability4Plus:.2,confidence:'low'};
@@ -325,7 +328,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  // a third spelling whose stored body was altered after the fact (hash mismatch) and whose generation does not exist relationally: unproven evidence with no relational owner
  const ghostPayload={...rich.versions[0].payload,predictedRating:5};
  const ghost={key:'ab12',versions:[{...rich.versions[0],versionId:second.versionId,payload:ghostPayload,boundGeneration:'ghost-event',source:{objectKey:'enrichment/predictions/ab12.json',contentHash:H('source:ab12')}}],
-  generations:[{eventId:'ghost-event',contentHash:H('ghost-content'),schema:1,prompt:1,produced:'unknown',basis:'unknown_legacy',generatedAt:null,invalidatedAt:null}]};
+  generations:[{eventId:'ghost-event',contentHash:H('ghost-content'),schema:1,prompt:1,produced:'unknown',basis:'unknown_legacy',generatedAt:null,invalidatedAt:null,source:{objectKey:'enrichment/generations/ab12.json',contentHash:H('gsource:ab12')}}]};
  ghost.versions[0].proof={fingerprintHash:rich.generations[0].contentHash,fingerprintSchemaVersion:1};
  const out=Rec.reconcileHolders({film:'film:1',holders:[sparse,rich,ghost]},{resolve:allFilm1,assess});
  assert.equal(out.result.outcome,'chosen');assert.equal(out.result.pointer.predictionVersion,second.versionId,'the evidenced, dominating version wins on its OWN stored evidence');
@@ -349,6 +352,10 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const stored=sql(file,'SELECT historical_key,kind,classification,version_id,generation_event_id,source_object_key,content_hash FROM film_prediction_reconciliation ORDER BY historical_key,kind');
  assert.deepEqual(stored.map(r=>r.historical_key+':'+r.kind+':'+r.classification),['21io:fingerprint:chosen_current','21io:prediction:chosen_current','ab12:fingerprint:lineage','ab12:prediction:unproven','tmdb_6950:fingerprint:lineage','tmdb_6950:prediction:lineage']);
  assert.equal(stored.find(r=>r.historical_key==='ab12'&&r.kind==='fingerprint').generation_event_id,null);
+ // the generation's observed source key survives the real schema, with and without a proven relational target
+ assert.equal(stored.find(r=>r.historical_key==='ab12'&&r.kind==='fingerprint').source_object_key,'enrichment/generations/ab12.json');
+ assert.equal(stored.find(r=>r.historical_key==='21io'&&r.kind==='fingerprint').source_object_key,'enrichment/generations/21io.json');
+ assert.equal(rows.find(r=>r.historicalKey==='ab12'&&r.kind==='fingerprint').explanation.sourceDigest,H('gsource:ab12'));
  assert.equal(stored.find(r=>r.historical_key==='ab12'&&r.kind==='prediction').version_id,null);
  assert.equal(sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,2,'recording evidence adds no version');
  // the exact stored facts: a changed generation hash or schema is detected; contradicting body, hash, schema and occurrence are unproven
@@ -372,7 +379,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const hash=Rec.fingerprintContentHashOf(features);
  const payload={filmId:'film:tmdb:6950',fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,tasteProfileHash:'profile-a',predictedRating:4,probability4Plus:.5,confidence:'high'};
  const outcome={predictedRating:4,probability4Plus:.5,confidence:'high'};
- const mk=(over={})=>({film:'film:tmdb:6950',version:{versionId:Rec.versionIdOfPayload(payload),outcome,payload,...over.version},generation:{eventId:'e',contentHash:hash,schema:1,prompt:1,body:{...features,fingerprintHash:hash},...over.generation},spelling:over.spelling});
+ const mk=(over={})=>({film:'film:tmdb:6950',holder:'h1',version:{versionId:Rec.versionIdOfPayload(payload),outcome,payload,boundGeneration:'e',...over.version},generation:{eventId:'e',contentHash:hash,schema:1,prompt:1,body:{...features,fingerprintHash:hash},...over.generation},spelling:over.spelling});
  assert.equal(Rec.bindingProblem(mk()),'ok','a consistent payload, body digest and class facts verify');
  // P1.1: the embedded hash is kept but the content is mutated: the recomputed digest differs
  assert.equal(Rec.bindingProblem(mk({generation:{body:{...features,a:2,fingerprintHash:hash}}})),'fingerprint_mismatch');
@@ -383,11 +390,26 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  assert.equal(Rec.bindingProblem(mk({...withSpelling('tmdb_6950'),spelling:()=>({fence:'identity_unproven'})})),'attribution_unproven');
  assert.equal(Rec.bindingProblem(mk(withSpelling('tmdb_6950'))),'attribution_unproven','no resolver means unproven');
  // P1.1: proof-only input must be complete, and its outcome must equal the stored outcome
- const proof={fingerprintHash:hash,fingerprintSchemaVersion:1,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome};
+ const proof={versionId:'v1',filmId:'film:tmdb:6950',holderKey:'h1',generationEventId:'e',fingerprintHash:hash,fingerprintSchemaVersion:1,predictionPromptVersion:1,tasteProfileHash:'profile-a',outcome};
  const proofOnly=(p,extra={})=>mk({version:{payload:undefined,proof:p,versionId:'v1',...extra}});
- assert.equal(Rec.bindingProblem(proofOnly(proof)),'ok');
- assert.equal(Rec.bindingProblem(proofOnly({fingerprintHash:hash,fingerprintSchemaVersion:1})),'proof_incomplete');
+ assert.equal(Rec.bindingProblem(proofOnly(proof)),'ok','a complete typed proof bound to this version, holder and occurrence verifies');
+ for(const name of ['versionId','filmId','holderKey','generationEventId','fingerprintHash','predictionPromptVersion','tasteProfileHash','outcome']){
+  const partial={...proof};delete partial[name];
+  assert.equal(Rec.bindingProblem(proofOnly(partial)),'proof_incomplete','missing '+name);
+ }
  assert.equal(Rec.bindingProblem(proofOnly({...proof,outcome:{...outcome,predictedRating:3}})),'outcome_mismatch');
+ // changing only the version id, the holder or the occurrence the proof was read for is a contradiction, never "ok"
+ assert.equal(Rec.bindingProblem(proofOnly(proof,{versionId:'v2'})),'proof_contradiction','changed version id');
+ assert.equal(Rec.bindingProblem({...proofOnly(proof),holder:'other'}),'proof_contradiction','another holder');
+ assert.equal(Rec.bindingProblem(proofOnly(proof,{boundGeneration:'e2'})),'proof_contradiction','same content, different occurrence');
+ assert.equal(Rec.bindingProblem(proofOnly({...proof,filmId:'film:tmdb:1'})),'foreign_film','foreign attribution');
+ assert.equal(Rec.bindingProblem(proofOnly({...proof,filmId:'tmdb_6950'})),'attribution_unproven','an unresolved spelling is not attribution');
+ assert.equal(Rec.bindingProblem({...proofOnly({...proof,filmId:'tmdb_6950'}),spelling:()=>({filmId:'film:tmdb:6950'})}),'ok','a proven spelling');
+ // payload AND proof: every claim they share must agree
+ const both=extra=>mk({version:{proof:{...proof,versionId:Rec.versionIdOfPayload(payload),...extra}}});
+ assert.equal(Rec.bindingProblem(both({})),'ok');
+ for(const patch of [{predictionPromptVersion:2},{tasteProfileHash:'x'},{filmId:'film:tmdb:1'},{fingerprintSchemaVersion:2},{outcome:{...outcome,confidence:'low'}},{generationEventId:'e9'}])
+  assert.equal(Rec.bindingProblem(both(patch)),'proof_contradiction',JSON.stringify(patch));
  // P1.2: duplicated class facts must equal the verified payload / generation facts
  assert.equal(Rec.bindingProblem(mk({version:{predictionPromptVersion:2}})),'class_mismatch');
  assert.equal(Rec.bindingProblem(mk({version:{tasteProfileHash:'profile-b'}})),'class_mismatch');
@@ -425,6 +447,25 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const fwd=two(),rev=two();rev[0].versions.reverse();rev[0].generations.reverse();
  assert.equal(await digest(rev),await digest(fwd));
  assert.equal(JSON.stringify(run(rev).result),JSON.stringify(run(fwd).result));
+ // P1.4a: invalid inventories are canonical (order of discovery never reaches the reason or the manifest) and known rows are counted even when a holder key is unreadable
+ {
+  const missingGen={key:'tmdb_6950',versions:base()[0].versions};
+  const dupVer=(()=>{const h=base()[0];return {key:'21io',versions:[h.versions[0],h.versions[0]],generations:h.generations};})();
+  const a=await Rec.reconcileCorpus([{film,holders:[missingGen,dupVer]}],{resolve,assess}),b=await Rec.reconcileCorpus([{film,holders:[dupVer,missingGen]}],{resolve,assess});
+  assert.equal(a.manifestDigest,b.manifestDigest,'holder order does not change the manifest of an invalid inventory');
+  assert.deepEqual(Object.keys(a.inventoryIssues).sort(),Object.keys(b.inventoryIssues).sort());
+  const ra=run([missingGen,dupVer]).result.reason,rb=run([dupVer,missingGen]).result.reason;
+  assert.equal(ra,rb);assert.equal(ra,'inconsistent_inventory:'+Rec.inventoryOf({holders:[missingGen,dupVer]}).issues.join(','));
+  const issues=Rec.inventoryOf({holders:[missingGen,dupVer]}).issues;assert.deepEqual(issues,[...issues].sort());
+  // an unreadable key with readable arrays: the known rows stay inventoried and, having no record, unaccounted
+  const keyless={versions:base()[0].versions,generations:base()[0].generations};
+  const inv=Rec.inventoryOf({holders:[keyless]});
+  assert.equal(inv.predictionVersions,1);assert.equal(inv.generations,1);assert.ok(inv.issues.includes('holder_unreadable'));
+  const rep=await Rec.reconcileCorpus([{film,holders:[keyless]}],{resolve,assess});
+  assert.equal(rep.inventoried,2);assert.equal(rep.unknownCompleteness,1);
+  assert.ok(rep.unaccounted>0||rep.recorded>0,'the known rows are reported, not dropped');
+  assert.notEqual(rep.manifestDigest,(await Rec.reconcileCorpus([{film,holders:[{...keyless,versions:[{...keyless.versions[0],outcome:{predictedRating:1,probability4Plus:0,confidence:'low'}}]}]}],{resolve,assess})).manifestDigest,'malformed source facts are bound deterministically');
+ }
  // a Film that failed keeps its raw fact digests in the manifest
  const bad=hs=>({film,holders:[...hs,{key:'k',versions:5}]});
  const f1=(await Rec.reconcileCorpus([bad(base())],{resolve,assess})).manifestDigest,f2=(await Rec.reconcileCorpus([bad(src)],{resolve,assess})).manifestDigest;
