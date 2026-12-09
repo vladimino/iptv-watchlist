@@ -266,6 +266,9 @@ export const FILES={
  "letterboxd-reverse-resolve.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-transport.mjs": {
+  "suite": "core"
+ },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
@@ -1027,6 +1030,22 @@ export const FILES={
  "discovery-bulk-replay.mjs": {
   "suite": "core",
   "note": "AIR-523 batched replay of a new generation's assigned rows. Round-trip and statement counts are asserted, wall time is not."
+ },
+ "discovery-recovery-classification-parity.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review scope guard. The recovery verdict of workflowStepRecoverable equals a verbatim copy of the main@7504cc3 logic for raw and wrapped errors; the new diagnostic classes do not change it."
+ },
+ "discovery-metered-preflight-failure.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.2. Metered paged-path chunk failing in preflight after a replay that wrote slots: exact per-phase and per-operation prepares, requests and batches, fixed-vocabulary log, no raw text. Counts only."
+ },
+ "discovery-active-replay-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 review P1.3. Replay, binder and selection cost on the deployed shape (full chain, AVAILABILITY_SOURCE_REFS=on, binding module), high fanout and already committed slots. Executed requests, batch calls and batched statements are kept apart; invariants and progress only, no throughput or wall clock."
+ },
+ "discovery-replay-statement-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-881 diagnostic. Metered D1 statements (reads plus batched statements) of one replay page on a new generation; counts only, no wall-clock threshold."
  },
  "discovery-replay-timeline.mjs": {
   "suite": "core",
@@ -2185,6 +2204,10 @@ export const FILES={
  "prediction-migration-control.mjs": {
   "suite": "core",
   "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-p18-s2-journal-writers.mjs": {
+  "suite": "core",
+  "note": "AIR-864 (ADR 0245 P18 S2): the inert journal producer in every real legacy writer (main/aux/recovery) on the real 0068 schema — inactive inertness, atomic guard/head/events, replay classification, rollback and fence refusal, exact coverage, source audit. No wall-clock or ceiling."
  },
  "prediction-overlay-index.mjs": {
   "suite": "core",
