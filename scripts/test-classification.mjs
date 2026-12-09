@@ -714,6 +714,10 @@ export const FILES={
   "suite": "support",
   "note": "AIR-836 shared fixtures of the Personal relational facts tests"
  },
+ "personal-g1-numbered.mjs": {
+  "suite": "support",
+  "note": "AIR-900 verbatim carrier sections of the numbered 0073 file and the predecessor chain, shared by the Personal and listing-evidence tests"
+ },
  "personal-facts-writer.mjs": {
   "suite": "core"
  },

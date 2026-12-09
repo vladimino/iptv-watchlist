@@ -4,7 +4,7 @@
 
 ## Inputs verified against current main (`b850dfe`)
 
-| Carrier | Blob | Changed since the START handoff |
+| Carrier (former staged path, now a verbatim section of the numbered 0073 file) | Blob | Changed since the START handoff |
 | --- | --- | --- |
 | `migrations/staged/personal-facts-relational.sql` | `c8ab8baf3d8689babd82b5e0f9a8462677353d78` | no |
 | `migrations/staged/personal-control-relational.sql` | `983c426547494e36662f1713f5099bc00ee8fd2e` (was `4d6c6bc53d6524d45be4f50abcc365773ceec60a`) | **yes: ADR 0252, see the round below** |
@@ -60,3 +60,11 @@ Findings kept from the first round: (a) `src/ratings-d1.js` probes `personal_sta
 ## Not proven here
 
 The live preflight (schema version, marker, pointer, Letterboxd mode, deployment record), the production write count and latency of the batch, behaviour on a deployed mixed-version fleet, and the actual wall time of the batch. Provider limits were checked only against the constants the operator already enforces (2 000 statements, 100 KiB a statement, 8 MiB a batch).
+
+## Numbered admission (9 Dec 2026, after the owner assigned 0073)
+
+The owner recorded the number 0073 and the scoped staged L3 plan ([GO record](https://github.com/vladimino/iptv-watchlist/pull/1418#issuecomment-7565781356)). Admission changed no approved byte: `migrations/0073_personal_facts_g1_candidate.sql` has SHA-256 `09506c1e36a576049aa9255fb20755d024788265fbce97b79496f226b0d5f963` and git blob `caa27eda0c7d735d942913068ddef8832ea27b20` (55 988 bytes), equal to the approved pins; the operator, manifest, reference and carrier blobs are unchanged. The three staged carriers were deleted. Each carrier section of the numbered file, normalised to one final newline, hashes to the git blob its marker pins.
+
+Test transition (no behavioural test was skipped): a helper, `tests/personal-g1-numbered.mjs`, gives the verbatim carrier sections and the predecessor chain (every active file below 0073, no fixed registry head). The former staged-file consumers (`personal-facts-*`, `personal-reassignment`, `personal-control*`, `personal-aggregate`, `personal-consumers`, `personal-baseline`, `watchlist-listing-evidence`) now build their worlds from those sections. `tests/personal-g1-candidate.mjs` lost its early exit and runs every section on the admitted file; the ADR 0252 counter checks run on the populated v72 predecessor, the rejection fixture `'7'x` (invalid SQL) was replaced by the valid quoted text `'x7'` (rejected by the STRICT INTEGER column), and the permanent `RATED_SOURCE_MAX_ATTEMPTS=6` assertion was replaced by dormant-authority checks (the Worker build never names the Personal modules, no stage row or authority table exists, the legacy ratings authority is unchanged). The assertions that no Personal migration exists now assert that 0073 is the only one. `tests/personal-g1-admitted-tree.mjs` still runs the complete pair on a pristine scratch tree with a later unrelated migration.
+
+Not performed: any production operation, merge or apply.
