@@ -17,6 +17,10 @@
 // 4. LEGACY OBLIGATIONS. The current runtime still converts a settled `record.tick` and a settled legacy outbox entry with `discoveryTickEvent` (src/discovery-workflow.js). That conversion is injected
 //    (`options.legacyEvent`), so the adapter neither copies nor retires it. Without the converter such an obligation is NEVER dropped, is reported as `legacy_unconverted` and counted in `residual`; `residualLegacy(record)`
 //    is the fail-closed gate a switch must see at zero. An open (never settled) legacy tick is dropped by the record write alone, as the legacy delivery drops it.
+// EVENTS AUTHORITY ON EVERY PATH. `readEvent` does not enforce the Events authority (the archive import reads the same rows), so a readback proves visibility only while the FRESH Events marker proves `d1`:
+//    every entry attempt, the settlement proof, the disposal of an open legacy tick and the notice go through that one gate first (`event_authority_legacy` -> refused/unavailable, a damaged marker ->
+//    `event_authority_unavailable`, nothing written, nothing read as delivery, no R2 fallback). `lost` is only a database that does not answer a bounded constant read; a damaged schema, a damaged marker or an
+//    inconsistent row on a responding database stays typed (`refused`, `unavailable` or `unresolved`).
 // AUTHORITY BOUNDARY. ADR 0162 `readAuthority` serves only `d1`/`open`; an installed `r2` or held marker is REFUSED (never read as the R2 objects) and `handled:false` is only the explicit uninstalled local stand-in. Nothing in
 // this module writes the R2 Event journal, and once the Events marker is `d1` no producer may fall back to it. A non-`d1` Events marker refuses the entry and the notice without writing anything.
 //
@@ -25,6 +29,7 @@
 import {discoveryEventOfD1,publishDiscoveryEventD1} from './event-reference-d1.js';
 import {admissionDigest,discoveryPlan,publishEvent,readEvent,validateEvent} from './event-record-store.js';
 import {planWorkflowWitness,readWorkflow,writeWorkflow} from './discovery-authority.js';
+import {requireD1Route} from './event-authority.js';
 
 // A lost swap re-reads and retries a bounded number of times per entry: the loser of a concurrent settlement finds the entry gone (or the record moved) and never writes twice.
 export const DELIVERY_ATTEMPTS=3;
@@ -83,12 +88,34 @@ function classify(error){
  return code==='discovery_window'||code==='discovery_epg_priority'?code:'event_visibility_unavailable';
 }
 
-// The proof that an input is visible. `exact`: the same frozen body is the stored original (`gen`) or current revision (`rev_digest`). `settled`: the shared classification says a stale outcome is a settled no-op
-// (the stored phase is at or above the input's, same occurrence, no children, same sources). Anything else, including a row that fails the shared consistency check, is `none` (a mutation still owed, a conflict or
-// a foreign body); an absent row is `absent`; a throw while reading is `unreadable`. Reuses `discoveryPlan`, never a second phase graph.
+// The Events authority gate, FRESH, for EVERY path of this module that reads or writes an Event or disposes of an obligation: `readEvent` verifies the row and the schema but deliberately NOT the Events authority (the
+// archive import reads the same rows), so a readback is a proof of VISIBILITY only while the marker proves `d1`. -> {ok:true} or {ok:false,code,reason,definitive}: `event_authority_legacy` (the legacy path is in force)
+// or `event_authority_unavailable` (a damaged or unreadable marker; a `read_failed` reason is the only recoverable one). Never an R2 fallback, never a new gate beyond the existing marker.
+async function eventsGate(env){
+ try{await requireD1Route(env);return {ok:true};}
+ catch(error){
+  const code=String(error?.code||'event_authority_unavailable'),reason=error?.reason??null;
+  return {ok:false,code,reason,definitive:code==='event_authority_legacy'||code==='event_authority_unavailable'&&reason!=='read_failed'};
+ }
+}
+// Full D1 outage is NOT "a SELECT failed": it is that the database does not answer even a bounded constant read. A damaged schema, a damaged marker or an inconsistent row on a responding database is never an outage.
+async function dbAnswers(env){try{await env.DB.prepare('SELECT 1 AS ok').first();return true;}catch{return false;}}
+// Definitive faults of the stored Event or its schema: unchanged by a retry, typed and never `lost`.
+const DEFINITIVE_FAULT=/^(event_record_schema_invalid|event_record_schema_absent|event_record_inconsistent|event_inline_bound_exceeded|event_record_incomplete)$/;
+const gateOutcome=(gate,id)=>({outcome:gate.code==='event_authority_legacy'?'refused':'unavailable',id,code:gate.code,...(gate.reason?{reason:gate.reason}:{})});
+
+// The proof that an input is visible, only under a proven `d1` Events authority. `exact`: the same frozen body is the stored original (`gen`) or current revision (`rev_digest`). `settled`: the shared
+// classification says a stale outcome is a settled no-op (the stored phase is at or above the input's, same occurrence, no children, same sources). A row that is a mutation still owed, a conflict or a foreign
+// body is `none`; an absent row is `absent`; a marker that does not prove `d1` is `gated` (code, reason); a definitive schema/row fault is `faulty` (code); any other read failure is `unreadable`. Reuses
+// `discoveryPlan`, never a second phase graph.
 async function proof(env,input){
+ const gate=await eventsGate(env);
+ if(!gate.ok)return {state:'gated',code:gate.code,reason:gate.reason,row:null};
  let found;
- try{found=await readEvent(env,input.id);}catch(error){return {state:error?.code==='event_record_inconsistent'?'none':'unreadable',row:null};}
+ try{found=await readEvent(env,input.id);}catch(error){
+  const code=String(error?.code||'event_record_unavailable');
+  return {state:DEFINITIVE_FAULT.test(code)?'faulty':'unreadable',code,row:null};
+ }
  if(!found)return {state:'absent',row:null};
  if(found.row.type!==input.type)return {state:'none',row:found.row};
  const gen=await admissionDigest({id:input.id,type:input.type,occurredAt:input.occurredAt,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources});
@@ -115,13 +142,19 @@ async function settleItem(env,item){
   let state;
   try{state=await readWorkflow(env);}catch(error){return {outcome:'unavailable',id:label,code:classify(error)};}
   if(!state.handled)return {outcome:'not_d1',id:label};
+  // The Events authority first: a non-`d1` or damaged marker refuses everything, the disposal of an open legacy tick and the read-only settlement proof included.
+  const gate=await eventsGate(env);
+  if(!gate.ok)return gateOutcome(gate,label);
   const where=locate(state.record,item);
   if(where==='changed')return {outcome:'refused',id:label,code:'entry_changed'};
   if(where==='gone'){
    // A disappeared witness authorizes nothing: only a verified frozen Event, or an accepted settled outcome, proves a delivery.
    if(input===null)return {outcome:'dropped',id:label};
    const found=await proof(env,input);
-   return proven(found)?{outcome:'confirmed',id:input.id,gen:found.row.gen}:{outcome:'unavailable',id:input.id,code:'entry_gone_unproven'};
+   if(proven(found))return {outcome:'confirmed',id:input.id,gen:found.row.gen};
+   if(found.state==='gated')return gateOutcome(found,input.id);
+   // a typed fault (damaged schema, inconsistent row, unreadable row) is carried, never read as a delivery or as an outage
+   return {outcome:'unavailable',id:input.id,code:['faulty','unreadable'].includes(found.state)?found.code:'entry_gone_unproven'};
   }
   const record=without(state.record,item);
   if(input===null){
@@ -151,7 +184,8 @@ async function settleItem(env,item){
    continue;
   }
   const found=await proof(env,input);
-  if(!proven(found))return {outcome:'unavailable',id:input.id,code:'visible_not_read_back'};
+  if(found.state==='gated')return gateOutcome(found,input.id);
+  if(!proven(found))return {outcome:'unavailable',id:input.id,code:['faulty','unreadable'].includes(found.state)?found.code:'visible_not_read_back'};
   return {outcome:published.outcome,id:input.id,gen:published.gen};
  }
  return {outcome:'unavailable',id:label,code:'write_conflict'};
@@ -177,17 +211,24 @@ export async function deliverDiscoveryOutboxD1(env,{legacyEvent=null}={}){
 
 // The independent notice (decision 13). Returns {delivery,outcome,code,attempts}:
 //   `delivered`   visible, replayed, or settled under the hour's final report (an exact replay and a stale notice are successes);
-//   `unavailable` the Events authority is not `d1`: the legacy path is the one in force, nothing was written;
-//   `refused`     a definitive refusal while D1 answers (a conflicting occurrence, an absent schema, an invalid notice): never retried, never lost silently;
+//   `unavailable` the Events authority does not prove `d1` (legacy, or a damaged marker): nothing was written and nothing read as delivery;
+//   `refused`     a definitive refusal while D1 answers (a conflicting occurrence, an absent or invalid schema, an inconsistent row, an invalid notice): never retried, never lost silently;
 //   `unresolved`  D1 answers (the stored row was read back) but the notice never landed after the bounded retries: a typed diagnostic, the caller's log line is the trace;
-//   `lost`        D1 itself could not be read (the owner exception of decision 13): not durable, no ledger, no backfill.
-const DEFINITIVE=/^(event_identity_conflict|event_invalid_|event_record_schema_absent|event_record_incomplete|discovery_provisional_not_admitted|event_unmappable)/;
+//   `lost`        D1 itself does not answer a bounded constant read (the owner exception of decision 13): not durable, no ledger, no backfill. A failed SELECT on a responding database is never an outage.
+const DEFINITIVE=/^(event_identity_conflict|event_invalid_|event_record_schema_absent|event_record_schema_invalid|event_record_inconsistent|event_inline_bound_exceeded|event_record_incomplete|discovery_provisional_not_admitted|event_unmappable)/;
 export async function publishDiscoveryNoticeD1(env,notice){
  if(!notice||notice.type!=='discovery'||notice.kind!=='report_failed')return {delivery:'refused',outcome:null,code:'event_invalid_discovery',attempts:0};
  let input;
  try{input=discoveryEventOfD1(notice);}catch(error){return {delivery:'refused',outcome:null,code:error.code||'event_invalid_discovery',attempts:0};}
- let last='event_record_unavailable',readable=false;
+ let last='event_record_unavailable';
  for(let attempt=1;attempt<=NOTICE_ATTEMPTS;attempt++){
+  // The Events authority gate first, fresh. A legacy marker or a damaged one (an unchanged definitive fault) is answered `unavailable` and nothing is written or read as delivery; only an unreadable marker
+  // (`read_failed`) is retried, and it is `lost` only when the database itself does not answer.
+  const gate=await eventsGate(env);
+  if(!gate.ok){
+   if(gate.definitive)return {delivery:'unavailable',outcome:null,code:gate.code,...(gate.reason?{reason:gate.reason}:{}),attempts:attempt};
+   last=gate.code;continue;
+  }
   const answer=await publishDiscoveryEventD1(env,notice);
   if(answer.result==='written'||answer.result==='exists')return {delivery:'delivered',outcome:answer.outcome,code:null,attempts:attempt};
   if(answer.code==='event_authority_legacy')return {delivery:'unavailable',outcome:null,code:answer.code,attempts:attempt};
@@ -196,7 +237,9 @@ export async function publishDiscoveryNoticeD1(env,notice){
   last=answer.code;
   const found=await proof(env,input);
   if(proven(found))return {delivery:'delivered',outcome:'confirmed',code:null,attempts:attempt};
-  if(found.state!=='unreadable')readable=true;
+  if(found.state==='faulty')return {delivery:'refused',outcome:null,code:found.code,attempts:attempt};
+  if(found.state==='gated'&&found.code==='event_authority_legacy')return {delivery:'unavailable',outcome:null,code:found.code,attempts:attempt};
  }
- return {delivery:readable?'unresolved':'lost',outcome:null,code:last,attempts:NOTICE_ATTEMPTS};
+ // Not landed after the bounded retries. `lost` (decision 13: no ledger, no backfill) only when the database does not answer at all; a responding database leaves a typed `unresolved` and the diagnostic code.
+ return {delivery:await dbAnswers(env)?'unresolved':'lost',outcome:null,code:last,attempts:NOTICE_ATTEMPTS};
 }

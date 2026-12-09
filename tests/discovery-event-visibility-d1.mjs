@@ -357,4 +357,77 @@ const writes=w=>w.hooks.batches.filter(kind=>kind!=='read');
  const plan=await Authority.planWorkflowWitness(w.env,{...RECORD,outbox:[]},'d1:workflow:'+w.revision());
  assert.equal(plan.planned,true);assert.equal(plan.witness.length,2);assert.equal(w.revision(),1,'planning writes nothing');
 }
+// 17. P1.1a: readback is proof of visibility ONLY under a proven `d1` Events authority (`readEvent` itself does not enforce it: the archive import reads the same rows), for every adapter path.
+{
+ // r2: an ACTUAL imported matching archive row exists and the witness disappears; nothing is confirmed, nothing written, no R2 fallback
+ const iw=importWorld({source:memorySource({pageSize:5})});
+ putLegacy(iw.source,hourEvent());
+ assert.equal((await Import.listingPass(iw.env,iw.source)).state,'complete');await Import.readPass(iw.env,iw.source);assert.equal((await Import.applyPass(iw.env,iw.source)).imported,1);
+ sql(iw.file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");sql(iw.file,'DROP TABLE discovery_epg_priority');
+ const w=wrap(iw.file);await w.seed([hourEvent()]);
+ const rowsBefore=JSON.stringify(w.rows());
+ w.hooks.reads=0;w.hooks.atRead={n:2,fn:async()=>{assert.equal((await w.patch(record=>({...record,outbox:[]}))).saved,true);}};
+ const report=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.notEqual(report.results[0].outcome,'confirmed');assert.deepEqual([report.results[0].outcome,report.results[0].code],['refused','event_authority_legacy']);assert.equal(JSON.stringify(w.rows()),rowsBefore);
+ const archiveNotice=await V.publishDiscoveryNoticeD1(w.env,notice());assert.deepEqual([archiveNotice.delivery,archiveNotice.code],['unavailable','event_authority_legacy']);
+ // the same archive row after the switch: the genuine replay on d1 is preserved
+ switchEventsToD1(iw.file);
+ assert.equal((await V.publishDiscoveryNoticeD1(w.env,notice())).delivery,'delivered');
+ await w.patch(record=>({...record,outbox:[hourEvent()]}));assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);
+}
+{
+ // a damaged marker with an INTACT matching Event and notice: not a delivery, typed, nothing written
+ const w=world();await w.seed([hourEvent()]);assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['published']);
+ const other=world();await other.seed([]);assert.equal((await V.publishDiscoveryNoticeD1(other.env,notice())).delivery,'delivered');
+ for(const x of [w,other])sql(x.file,'DROP TRIGGER event_authority_keep');
+ await w.patch(record=>({...record,outbox:[hourEvent()]}));
+ const rows=JSON.stringify(w.rows()),rec=JSON.stringify(await w.record());
+ const damaged=await V.deliverDiscoveryOutboxD1(w.env);
+ assert.deepEqual([damaged.results[0].outcome,damaged.results[0].code],['unavailable','event_authority_unavailable']);assert.equal(JSON.stringify(w.rows()),rows);assert.equal(JSON.stringify(await w.record()),rec);
+ const damagedNotice=await V.publishDiscoveryNoticeD1(other.env,notice());
+ assert.deepEqual([damagedNotice.delivery,damagedNotice.code,damagedNotice.attempts],['unavailable','event_authority_unavailable',1]);assert.equal(other.rows().length,1);
+}
+{
+ // a non-d1 Events marker leaves an OPEN legacy tick (disposed of by the record write alone) and a settled one unchanged
+ const w=world({events:'r2'});await w.seed([],{tick:{id:'t-open',startedAt:AT,settled:null}});
+ const rec=JSON.stringify(await w.record()),rev=w.revision();
+ const report=await V.deliverDiscoveryOutboxD1(w.env,{legacyEvent});
+ assert.deepEqual([report.results[0].outcome,report.results[0].code],['refused','event_authority_legacy']);assert.equal(JSON.stringify(await w.record()),rec);assert.equal(w.revision(),rev);assert.equal(w.rows().length,0);
+ // on d1 the same open tick IS disposed of by the record write
+ const d=world();await d.seed([],{tick:{id:'t-open',startedAt:AT,settled:null}});
+ assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(d.env,{legacyEvent})),['dropped']);assert.equal((await d.record()).tick,undefined);
+}
+
+// 18. P1.3a: a schema, marker or row fault on a RESPONDING database is typed and never a full outage (`lost`); only a database that does not answer at all is `lost`.
+{
+ // partial/invalid Event schema: a dropped index
+ const bad=world();await bad.seed([hourEvent()]);
+ const index=sql(bad.file,"SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='event_record' AND name LIKE 'event_record%' AND sql IS NOT NULL")[0].name;
+ sql(bad.file,'DROP INDEX '+index);
+ const invalid=await V.publishDiscoveryNoticeD1(bad.env,notice());
+ assert.deepEqual([invalid.delivery,invalid.code,invalid.attempts],['refused','event_record_schema_invalid',1]);
+ const entry=await V.deliverDiscoveryOutboxD1(bad.env);assert.equal(entry.results[0].outcome,'refused');assert.equal(entry.results[0].code,'event_record_schema_invalid');assert.equal((await bad.record()).outbox.length,1);
+ // inconsistent stored row: typed, not lost, not delivered, not retried
+ const row=world();await row.seed([]);assert.equal((await V.publishDiscoveryNoticeD1(row.env,notice())).delivery,'delivered');
+ // tamper under dropped immutability triggers, then restore them: the schema is intact and only the stored row is inconsistent
+ const triggers=sql(row.file,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record'");
+ for(const trigger of triggers)sql(row.file,`DROP TRIGGER ${trigger.name}`);
+ sql(row.file,"UPDATE event_record SET rev_digest='"+'0'.repeat(64)+"', gen='"+'0'.repeat(64)+"' WHERE id='"+hourId()+"'");
+ for(const trigger of triggers)sql(row.file,trigger.sql);
+ const inconsistent=await V.publishDiscoveryNoticeD1(row.env,notice());
+ assert.equal(inconsistent.delivery,'refused');assert.equal(inconsistent.code,'event_record_inconsistent');assert.equal(inconsistent.attempts,1);
+ // a damaged marker on a responding database: retries are not spent on an unchanged definitive fault (see 17) and it is never `lost`
+ // the probe distinguishes the genuine full outage from a transient unreadable read: a read that fails twice and then works is retried and delivered
+ const flaky=world();await flaky.seed([]);let fail=2;const first=flaky.db.prepare.bind(flaky.db);
+ flaky.hooks.before=async()=>{if(fail-->0)throw new Error('D1_ERROR: temporary failure');};
+ const recovered=await V.publishDiscoveryNoticeD1(flaky.env,notice());assert.equal(recovered.delivery,'delivered');void first;
+ // genuine full outage: not even the bounded constant read answers
+ const down={DB:{prepare(){throw new Error('D1_ERROR: unreachable');},async batch(){throw new Error('D1_ERROR: unreachable');}}};
+ assert.equal((await V.publishDiscoveryNoticeD1(down,notice())).delivery,'lost');
+ // a database whose reads answer but whose Event schema probe fails is NOT an outage: unresolved, typed
+ const partial=world();await partial.seed([]);const realPrepare=partial.db.prepare.bind(partial.db);
+ partial.db.prepare=sqlText=>/FROM sqlite_master/.test(sqlText)&&/event_record/.test(sqlText)?{bind(){throw new Error('D1_ERROR: probe failed');},first(){throw new Error('D1_ERROR: probe failed');},all(){throw new Error('D1_ERROR: probe failed');}}:realPrepare(sqlText);
+ const answered=await V.publishDiscoveryNoticeD1(partial.env,notice());
+ assert.deepEqual([answered.delivery,answered.code],['unresolved','event_record_unavailable'],'a responding database with an unreadable schema probe is typed, never an outage and never delivered');
+}
 console.log('discovery-event-visibility-d1: ok');
