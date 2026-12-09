@@ -63,7 +63,7 @@ const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
 // free-form text can reach it. The `stage` is the LAST stage this admission reached (set by the code before each boundary, never derived from an exception), so it survives an exception that the receipt layer converts into a
 // `failed`/`unknown` outcome; it does not claim a failure happened before or after the commit by itself. Logging is best effort and never changes an outcome or an exception.
 const inSet=(set,value)=>set.has(value)?value:'other';
-const STAGES=Object.freeze({authority:'authority',initialPlan:'initial_plan',reserveFirst:'reserve_first',reserveSecond:'reserve_second',freshPlan:'fresh_plan',commit:'commit',receipt:'receipt'});
+const STAGES=Object.freeze({authority:'authority',initialPlan:'initial_plan',reserveFirst:'reserve_first',reserveSecond:'reserve_second',freshPlan:'fresh_plan',acquire:'acquire',commit:'commit',receipt:'receipt'});
 const OUTCOME_CODES=new Set(['admitted','attached','present','conflict','refused','wait','redirect','source_unavailable','deferred','unknown','failed','history_exhausted']);
 const REASON_CODES=new Set(['not_proved','in_flight','contended','release_uncertain','target_moved','revision_moved','mint_id_occupied','canonical_identity_mismatch','claim_held_untrusted_or_conflicting','code_on_other_film','evidence_ledger_absent','evidence_not_in_force','film_has_untrusted_claim','identity_collision','ledger_refuted','lid_only_present','other_code_on_film','redirect_survivor_missing','second_trusted_value','split_owners','tmdb_retired','not_verified','film_person_precondition','film_person_revision_conflict']);
 const ERROR_CODES=new Set(['film_person_unavailable','film_person_fence','film_person_precondition','film_person_revision_conflict','film_person_bounded','film_person_reference','film_person_held','film_person_not_open','film_person_generation_moved','film_person_redirect','identity_collision','credit_ordinal_conflict','person_role_collision','person_key_claim_conflict','letterboxd_epoch_fence','letterboxd_admission_closed','letterboxd_admission_unavailable','operation_key_history_exhausted','operation_key_history_oversized','operation_key_moved','operation_key_in_flight','receipt_schema_missing','receipt_baseline_missing','receipt_conflict','admission_not_verified','admission_released','superseded_by_retry']);
@@ -391,7 +391,7 @@ async function admitPair(env,input,state){
  // ONE completion check everywhere: claims, admission row, an eligible proof, and this check's exact proposition recorded (a fresh check on an owned Film is an evidence-only attach, never present)
  const pairOf={tmdb:proof.tmdb,lid:proof.lid,evidence:input.evidence};
  let outcome=null;
- state.trace.stage=STAGES.initialPlan;
+ Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
  const plan=await planUnifiedAdmission(env,pairOf);
  if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
  if(plan.outcome==='present')return result('present',{id:plan.id});
@@ -465,6 +465,7 @@ async function admitHeldFirst(env,input,state){
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
  let key,target,revision,holdOf;
+ Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
  if(hasTmdb){
   const t=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
   if(typeof t!=='string'||!TMDB.test(t))throw failed('film_person_invalid');
@@ -488,9 +489,11 @@ async function admitHeldFirst(env,input,state){
  }
  const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',key,target:target.id});
  let outcome=null;
+ Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:schemeOfKey(key)});
  const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
   run:async ctx=>{
+   state.trace.stage=STAGES.acquire;
    // an `acquire` that throws gives the hold up through the protocol's own failure path; nothing was acquired. It receives the hold's own attempt context ({requestId, attempt}) so a typed refusal (S3c) can be bound to THIS attempt (AIR-824)
    const got=await input.acquire(ctx);
    if(!got||got.ok!==true)outcome=result('source_unavailable',{reason:got?.reason??'source_unavailable',detail:got??null});

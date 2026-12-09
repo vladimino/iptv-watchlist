@@ -763,6 +763,38 @@ for(const mode of ['r2','closed']){
   assert.deepEqual([line.stage,line.role,line.scheme],['reserve_second','second','tmdb'],run.lines.join('\n'));
   assert.deepEqual(films(f.file),[],'nothing minted');
  }
+ // 2b. the REPORTED shape in ONE fixture: lid 100 abandoned, tmdb 98 abandoned + 1 unknown; the first key is exhausted, nothing written, the exact envelope retained
+ {
+  const f=fresh();
+  seedHistory(f.file,lidKey,{abandoned:100});
+  seedHistory(f.file,tmdbKey,{abandoned:98,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.error,null,String(run.error?.stack));
+  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  assert.ok(run.out.pendingPair&&run.out.pendingEvidence,'the exact retained envelope is handed back');
+  assert.deepEqual([films(f.file),claims(f.file)],[[],[]],'no Film, no claim');
+  assert.equal(receipts(f.file).filter(item=>item.state==='pending').length,0,'no new pending receipt');
+  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.deepEqual([line.outcome,line.stage,line.role,line.scheme,line.envelopeKept],['history_exhausted','reserve_first','first','lid',true],run.lines.join('\n'));
+ }
+ // 2c. HELD-FIRST (the Watchlist LID-first path): a first-key cap is attributed to reserve_first/first with no upstream fetch; an acquire fault is attributed to `acquire`; a stale role from an earlier round never leaks
+ {
+  const f=fresh();
+  seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
+  let fetched=0;
+  const run=await capture(()=>go(f.env,{tmdb:'603',now,acquire:async()=>{fetched++;return {ok:false,reason:'must_not_run'};}}));
+  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  assert.equal(fetched,0,'no upstream acquisition');
+  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.deepEqual([line.stage,line.role,line.scheme],['reserve_first','first','tmdb'],run.lines.join('\n'));
+  assert.deepEqual(films(f.file),[],'nothing minted');
+  const g=fresh();
+  const bad=await capture(()=>go(g.env,{tmdb:'603',now,acquire:async()=>{throw Object.assign(new Error('boom'),{code:'film_person_unavailable',temporary:true});}}));
+  const fl=bad.parsed.find(item=>item.event==='film_admission_stage_failed')||bad.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.ok(fl,bad.lines.join('\n'));
+  assert.deepEqual([fl.stage,fl.role,fl.scheme],['acquire','first','tmdb'],bad.lines.join('\n'));
+  assert.ok(!/603|boom/.test(bad.lines.join('\n')),'no identifier or free text');
+ }
  // 3. a fault inside the reserved callback (the commit batch dies): the receipt layer converts it to `unknown`; the LAST stage survives the conversion and the cause is a closed class
  {
   let armed=true;
