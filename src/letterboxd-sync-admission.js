@@ -107,6 +107,9 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
         if (done.ok) { terminal++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
       }
+      // Ambiguous completion is not a charged answer: a settled/linked outcome rejected above (owed or unknown obligation)
+      // keeps the pending row due for the later authoritative decision — never an attempt-cap settlement.
+      if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; continue; }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
       if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;
@@ -114,7 +117,10 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       // The shared count, copied (never added to). At the cap the row is terminal and visible; it waits for the owner.
       // The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
       const attempts = Math.max(outcome.attempts, row.attempts);
-      const exhausted = attempts >= identity.MAX_ATTEMPTS;
+      // An in-flight outcome with an owed/unknown obligation is ambiguous completion too: it may carry a capped shared count
+      // but must never convert the still-pending row to terminal; only actual charged outcomes and owner dismissal do.
+      const ambiguous = owedEnvelope && outcome.reason === 'in_flight';
+      const exhausted = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
       if (exhausted) counts.atCap++;
       const reason = String(outcome.reason || 'unresolved');
       const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;

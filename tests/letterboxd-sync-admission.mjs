@@ -130,6 +130,14 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.deepEqual(await run({class:'settled',reason:'linked',attempts:0,envelopePending:false}),['resolved','identity:603'],'positively proven absence resolves');
  assert.deepEqual(await run({class:'settled',reason:'verified',attempts:0,envelopePending:true}),['resolved','identity:603'],'an actually verified settlement stays distinct and resolves');
 }
+// 2d. (AIR-826 residual) Ambiguous completion never becomes terminal through a capped shared count; charged outcomes still do.
+{
+ const run=async(entry)=>{const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');const id=identity({entries:{f0:entry},links:{f0:'603'}});const out=await step(env,id);return [ledger(db).f0.state,out.terminal];};
+ assert.deepEqual(await run({class:'settled',reason:'linked',attempts:3,envelopePending:true}),['pending',0],'rejected settled/linked + capped shared count stays pending');
+ assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3,envelopePending:true}),['pending',0],'in-flight owed outcome with a capped count stays pending');
+ assert.deepEqual(await run({class:'not_now',reason:'in_flight',attempts:3}),['pending',0],'in-flight unknown (no flag) with a capped count stays pending');
+ assert.deepEqual(await run({class:'definite',reason:'review',attempts:3,envelopePending:true}),['terminal',1],'an actual charged definite outcome at the cap keeps normal terminal behavior');
+}
 // 3. Terminal after the bounded attempts, and then never retried automatically.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s1','2026-11-21T09:40:00.000Z');

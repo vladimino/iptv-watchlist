@@ -765,7 +765,7 @@ const LetterboxdDiaryIdentity=(()=>{
    // The film slug of the same Diary row is kept on the shared entry: a caller that has none (a pruned first-seen snapshot) never turns it into `slug_missing`.
    if(!item.slug&&typeof prior?.slug==='string'&&SLUG.test(prior.slug))item.slug=prior.slug;
    // Another step holds this id's check reservation: it is neither checked nor written by this one (an expired reservation, left by a crashed step, is free).
-   if(reservedActive(prior)&&!mine.has(lid)){counts.deferred++;outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:prior.reservation.until,attempts:attempts,streak:Number(prior.streak)||0,terminal:false});continue;}
+   if(reservedActive(prior)&&!mine.has(lid)){counts.deferred++;outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:prior.reservation.until,attempts:attempts,streak:Number(prior.streak)||0,terminal:false,envelopePending:true});unknownIds.add(lid);continue;}
    // A Diary-owned tagged envelope is owed S2 proof, not a Personal link: an existing link (possibly inferred)
    // settles nothing here. The owning Diary caller replays it through S2 below; any other caller defers it
    // unchanged (no legacy fresh acquisition, no drop by recording over it).

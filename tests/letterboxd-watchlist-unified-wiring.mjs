@@ -564,6 +564,29 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
 }
 
 
+// ===== 18b. active competing reservation on an UNTAGGED checking entry + existing Personal link: still owed =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W22a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:22'}]);
+  add('W22a', 'fixture-w22a-2022', '900234', 'Fixture W22a', 2022);
+  const seeded = await admitWatchlistItem({DB: f.env.DB}, {lid: 'W22a', slug: 'fixture-w22a-2022', ...OCC}, {
+    fenceOldWriter: async () => true, tools: loadPageTools(), now: () => new Date().toISOString(),
+    check: async () => ({fetched: {html: site.get('W22a').html, landing: new URL('https://letterboxd.com/film/fixture-w22a-2022/'), followCode: 'W22a'}, detail: {detail: JSON.parse(movies.get('900234'))}, observedAt: new Date().toISOString()}),
+  });
+  assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
+  assert.equal((await Facts.bridgeDiaryFilm(f.env, {lid: 'W22a', tmdb: '900234'})).state, 'linked');
+  assert.equal((await Facts.diaryLinks(f.env, ['W22a'])).get('W22a')?.tmdb, '900234', 'the Personal link exists');
+  // another holder's active reservation on a fresh `checking` entry with NO envelope yet
+  await Facts.updateDiaryIdentity(f.env, {set: {W22a: {reason: 'checking', class: 'not_now', slug: 'fixture-w22a-2022', attempts: 0, streak: 0, queuedAt: STAMP, lastAttemptAt: null, nextAttemptAt: STAMP, route: 'watchlist_admission', reservation: {checkId: 'other-step-check', until: new Date(NOW + 61 * 60000 + 300000).toISOString(), route: 'watchlist_admission'}}}, expect: {W22a: null}});
+  assert.equal((await pendingOf(f.env, 'W22a'))?.admissionEnvelope, undefined, 'no envelope exists yet');
+  const before = calls.length;
+  const out = await Identity.resolve(f.env, [{lid: 'W22a', slug: 'fixture-w22a-2022', ...OCC}], opts(NOW + 61 * 60000));
+  assert.equal(calls.length, before, 'the active competing reservation made no source request');
+  const got = out.outcomes.get('W22a');
+  assert.deepEqual([got?.reason, got?.envelopePending], ['in_flight', true], 'the holder can still produce an owed envelope: ' + JSON.stringify(got));
+}
+
 // ===== 19. retained tag + REAL Personal link + changed occurrence: the reservation succeeds, the actual final write is refused =====
 {
   resetNet();
