@@ -673,6 +673,28 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
  // (e) a sparse proven-false partition inside a large unknown catalog: driven by the watched-state relation, not by a scan of the admitted set
  const sparse=[...Array.from({length:60},(_,n)=>R('wf'+String(n+1).padStart(3,'0'),{cat:'not_watched',watched:'false',discoveredAt:T-(n+1)*HOUR})),...fill(8000)];
  await run('60 proven-false Films among 8,000 unknown',sparse,50);
+ // (e2) Controller re-review of fbe16bc, P1.4b: the known-start partition is ordered by the DRIVER's raw start (an index range walk), so its early fill does not grow with the catalog either
+ const knownFill=n=>Array.from({length:n},(_,i)=>R('t'+String(i+1).padStart(5,'0'),{cat:'not_watched',earliestStart:T+(i+1)*HOUR,discoveredAt:T-(i+1)*HOUR}));
+ const k2=await run('known-start early fill, 2,000 Films',knownFill(2000),100),k8=await run('known-start early fill, 8,000 Films',knownFill(8000),100);
+ assert.ok(k8.entry.vmSteps<k2.entry.vmSteps*1.2,'the known-start early fill is independent of the catalog size: '+k2.entry.vmSteps+' vs '+k8.entry.vmSteps);
+ // (e3) a DENSE proven-false tier beyond pageCeiling: 2,600 residual-rejected proven-false Films (pointer present) then 20 ready ones. The watched-state relation has no discovery order, so after DRIVER_READS full pages the partition
+ // continues as the admission-order seek with the keyed state predicate: the whole tier is not scanned and sorted once per page. Counted: the statements by access path and the VM steps.
+ const dense=[...Array.from({length:2600},(_,n)=>R('dw'+String(n+1).padStart(4,'0'),{cat:'not_watched',watched:'false',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
+  ...Array.from({length:20},(_,n)=>R('dr'+String(n+1).padStart(2,'0'),{cat:'not_watched',watched:'false',need:'refresh',present:true,discoveredAt:T-(5000+n)*HOUR})) ];
+ const dn=await run('dense proven-false tier of 2,600 residual-rejected Films then 20 ready (beyond pageCeiling)',dense,100);
+ {
+  const tierTexts=dn.w.calls.texts.filter(t=>/^\s*WITH /.test(t)&&/AND tier=2 AND k5=1 AND k6=9000000000000000/.test(t));
+  const viaDriver=tierTexts.filter(t=>/WHERE state=/.test(t)).length,viaSeek=tierTexts.length-viaDriver;
+  console.log('dense proven-false tier statements by access path:',JSON.stringify({watchedDriver:viaDriver,admissionSeek:viaSeek}));
+  assert.equal(viaDriver,2,'the whole tier is scanned and sorted at most DRIVER_READS times');assert.ok(viaSeek>=3,'the tier then continues by the admission-order seek across pages');
+ }
+ // (e4) an EQUAL-start group beyond pageCeiling with residual rejection (2,600 rejected Films, then 20 ready ones of the same start) and an equal-start migration group (2,600 Films of one group, one non-migration Film at its end)
+ const eqRej=[...Array.from({length:2600},(_,n)=>R('er'+String(n+1).padStart(4,'0'),{cat:'not_watched',earliestStart:T+DAY,need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
+  ...Array.from({length:20},(_,n)=>R('ed'+String(n+1).padStart(2,'0'),{cat:'not_watched',earliestStart:T+DAY,need:'refresh',present:true,discoveredAt:T-(5000+n)*HOUR}))];
+ await run('equal-start group of 2,600 residual-rejected Films then 20 ready (beyond pageCeiling)',eqRej,100);
+ const eqMig=[...Array.from({length:2600},(_,n)=>R('em'+String(n+1).padStart(4,'0'),{cat:'not_watched',earliestStart:T+DAY,migration:true,need:'refresh',present:true,discoveredAt:T-(n+1)*HOUR})),R('en1',{cat:'not_watched',earliestStart:T+DAY,need:'refresh',present:true,discoveredAt:T-5000*HOUR})];
+ const em=await run('equal-start migration group of 2,600 with one non-migration Film at its end, size 5',eqMig,5);
+ assert.ok(em.out.ids[0].endsWith('en1')||String(em.out.ids[0]).includes('en1'),'the non-migration Film of the group comes first (F1)');
  // (f) the F1 group spans the known-start and the no-start partitions: migration Films of both stay one group (non-migration of either partition first)
  const span=[R('k1',{cat:'not_watched',earliestStart:T+HOUR,migration:true,need:'refresh'}),R('k2',{cat:'not_watched',earliestStart:T+2*HOUR}),R('n1',{cat:'not_watched',migration:true,need:'refresh',discoveredAt:T-HOUR}),R('n2',{cat:'not_watched',discoveredAt:T-2*HOUR})];
  for(const size of [1,2,3,4])await run('F1 group across known-start and no-start partitions, size '+size,span,size);
@@ -682,14 +704,59 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
   const w=world(fill(200));
   const statements=w.planner.planStatements(w.context);
   const concrete=({text,binds})=>{let n=0;return text.replace(/\?/g,()=>{const v=binds[n++];return v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'";});};
+  let baseSorts=null;
   for(const id of ['ready_work_by_category','cold_known_start','cold_proven_state']){
    const o=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+concrete(statements[id])+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);
-   const lines=String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/^SCAN|TEMP B-TREE|CO-ROUTINE/.test(l)&&!/CONSTANT|SCAN nd/.test(l));
+   const lines=String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/^SCAN|^SEARCH|TEMP B-TREE|CO-ROUTINE/.test(l)&&!/CONSTANT|SCAN nd/.test(l));if(process.env.PLAN_FULL)console.log('FULL',id,lines.join('\n   '));
    console.log('plan',id+':',lines.join(' | '));
-   assert.equal(lines.some(l=>/CO-ROUTINE/.test(l)),false,id+' has no co-routine');
-   assert.ok(/^SCAN (fx_admission USING INDEX fx_admission_order|fx_start USING (COVERING )?INDEX fx_start_order|\(subquery|fx_watched)/.test(lines[0])||/fx_watched|fx_start/.test(lines[0]),id+' starts from its ordered driver: '+lines[0]);
+   // the shape of the statement: ONE bounded inner walk (`CO-ROUTINE i`, the LIMIT of the page) that starts from its ordered driver, and the keyed at-most-two uniqueness probes (each a SEARCH by film_id) on the returned rows
+   assert.equal(lines[0],'CO-ROUTINE i',id+' the inner walk is the bounded page');
+   assert.ok(/^(SCAN fx_admission USING INDEX fx_admission_order|(SCAN|SEARCH) fx_start USING (COVERING )?INDEX fx_start_order|SCAN fx_watched)/.test(lines[1]),id+' starts from its ordered driver: '+lines[1]);
+   const inner=lines.slice(1,lines.indexOf('SCAN i'));
+   assert.equal(inner.filter(l=>/^SCAN|INDEX fx_start_order/.test(l)).length,1,id+' walks exactly one relation (no second scan, no catalog-wide window)');
+   assert.equal(lines.filter(l=>/^CO-ROUTINE \(subquery/.test(l)).length,lines.filter(l=>/^SEARCH fx_\w+ USING PRIMARY KEY \(film_id=\?\)$/.test(l)).length-(id==='ready_work_by_category'?0:1),id+' every probe is a keyed search by film_id (a relation-driven walk also looks the admission row up by key)');
+   // the inner ORDER BY: the known-start partition sorts only the equal-start tail (LAST n TERMS), never the whole walk; the no-start admission walk is already in order
+   const innerPlan=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+concrete(statements[id])+';\n',encoding:'utf8'}).stdout;
+   const orderLines=innerPlan.split('\n').filter(l=>/TEMP B-TREE FOR .*ORDER BY/.test(l)).map(l=>l.replace(/^[\s|`\-]+/,''));
+   const fullSorts=orderLines.filter(l=>/^USE TEMP B-TREE FOR ORDER BY$/.test(l)).length;
+   if(id==='ready_work_by_category')baseSorts=fullSorts;   // the two role-ordered basis lookups and the bounded outer page order
+   if(id==='cold_known_start'){
+    assert.ok(orderLines.some(l=>/(LAST \d+ TERMS?|RIGHT PART) OF ORDER BY/.test(l)),id+' sorts only the right part (equal-start tail) of the order: '+orderLines.join(' | '));
+    assert.equal(fullSorts,baseSorts,id+' has no full ORDER BY sort of the walk beyond the per-Film lookups and the bounded page order');
+   }
   }
  }
+}
+
+// 25. Controller re-review of fbe16bc, P1.3 residual: a provider that returns two rows for one Film is refused on the Cold partitions too, also at the LIMIT boundary (pageSize 1: the strict continuation would otherwise skip the
+// twin) and across partition boundaries. The proof is a keyed at-most-two probe of every provider relation on the RETURNED rows, never a catalog-wide COUNT window and never an adjacent-row check.
+{
+ const cold=[R('a',{cat:'not_watched',discoveredAt:T-1*DAY}),R('b',{cat:'not_watched',discoveredAt:T-2*DAY}),R('c',{cat:'not_watched',discoveredAt:T-3*DAY})];
+ const known=[R('k1',{cat:'not_watched',earliestStart:T+HOUR,discoveredAt:T-1*DAY}),R('k2',{cat:'not_watched',earliestStart:T+2*HOUR,discoveredAt:T-2*DAY}),R('n1',{cat:'not_watched',discoveredAt:T-3*DAY}),R('f1',{cat:'not_watched',watched:'false',discoveredAt:T-4*DAY})];
+ const twin=(name,rel,extra)=>({...PROVIDERS,[name]:{sql:rel,binds:[]},...extra});
+ const cases=[
+  ['admission twin (equal key), no-start partition',cold,{admission:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission UNION ALL SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission WHERE film_id='film:b'`}],
+  ['admission twin with a DIFFERENT discovery time (not adjacent, not an equal key)',cold,{admission:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission UNION ALL SELECT film_id,discovered_ms-1,eligible,model_input_ready,input_available_ms FROM fx_admission WHERE film_id='film:b'`}],
+  ['start twin, known-start partition',known,{start:'SELECT film_id,earliest_start_ms FROM fx_start UNION ALL SELECT film_id,earliest_start_ms FROM fx_start'}],
+  ['watched twin, proven-false partition',known,{watched:'SELECT film_id,state FROM fx_watched UNION ALL SELECT film_id,state FROM fx_watched'}],
+  ['need twin',cold,{need:'SELECT film_id,need_arose_ms FROM fx_need UNION ALL SELECT film_id,need_arose_ms FROM fx_need WHERE film_id=\'film:c\''}],
+ ];
+ for(const [label,rows,over] of cases){
+  for(const pageSize of [1,2,3]){
+   const providers={...PROVIDERS};for(const [name,sqlText] of Object.entries(over))providers[name]={sql:sqlText,binds:[]};
+   const w=world(rows,P0.CTX,{providers,planner:{pageSize}});
+   const out=await w.planner.select({size:5,context:w.context});
+   assert.equal(out.outcome,'unknown',label+' (page '+pageSize+'): a duplicate provider row is never filled or exhausted');
+   assert.match(out.reasons.join(' '),/provider_not_unique/,label+' (page '+pageSize+')');
+   assert.equal(new Set(out.ids).size,out.ids.length,label+': never a duplicate id');
+  }
+ }
+ // a clean provider is unaffected by the probes (same planner, no twin): the ranking is still the oracle's
+ const ok=world(known,P0.CTX,{planner:{pageSize:1}});
+ assert.deepEqual(shape(ok,await ok.planner.select({size:5,context:ok.context})).ids,P0.compose(known,5,P0.CTX).ids,'a unique provider is selected exactly as before');
+ // the uniqueness proof is keyed: the partition statements contain no COUNT window and every probe is a LIMIT 2 search by film_id
+ const texts=ok.calls.texts.filter(t=>/^\s*WITH /.test(t));
+ assert.ok(texts.filter(t=>/AND k5=\d AND/.test(t)).every(t=>!/COUNT\(\*\) OVER/.test(t)&&/x\.film_id=i\.film_id LIMIT 2/.test(t)),'every Cold partition statement proves uniqueness by keyed at-most-two probes');
 }
 
 // 24. Round 3 (AIR-854 path): the known-start partition on the REAL 0069 availability rows. The start provider reads the pinned generation of `published_epg_show` (programme_run_id bind), keeps ONE row per canonical Film (the earliest valid show; repeat
