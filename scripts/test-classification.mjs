@@ -698,6 +698,9 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-credits-namespace.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },
@@ -1477,6 +1480,16 @@ export const FILES={
  "event-feed.mjs": {
   "suite": "core"
  },
+ "event-film-titles.mjs": {
+  "suite": "core"
+ },
+ "event-film-titles-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
+ },
+ "event-film-titles-ui.mjs": {
+  "suite": "core"
+ },
  "event-reference-d1.mjs": {
   "suite": "core"
  },
@@ -1684,6 +1697,9 @@ export const FILES={
   "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-reconciler.mjs": {
   "suite": "core"
  },
  "film-prediction-repository.mjs": {
