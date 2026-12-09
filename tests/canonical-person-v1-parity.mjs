@@ -117,7 +117,8 @@ const work = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'air763-w-'))
 const verifyArgs = (extra = {}) => ({operatorSha256: sha, tree: TREE, stateDir, workDir: work(), keyProbes: 'claims', witnessesPerClass: 3, keepReplica: false, ...extra});
 const run = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs(extra), now, gitProbe, ...more});
 const copyWorld = tag => { const copy = file.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(file, copy); return copy; };
-const firstRecursive = (copy, effect) => { let done = false; return d1Standin(copy, {onQuery: text => { if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; effect(); } }}); };
+// d1Standin AWAITS what onQuery returns, so an injected effect must be RETURNED (a Promise from an async real writer is awaited and its rejection propagates before the read it interrupts)
+const firstRecursive = (copy, effect) => { let done = false; return d1Standin(copy, {onQuery: text => { if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; return effect(); } }}); };
 
 // ---- status and estimate: read-only, exact counts, no reader census ----
 {
@@ -296,7 +297,7 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
 const FILM_REV = `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`;
 const filmWorld = (tag, setup = '') => { const copy = copyWorld(tag); if (setup) exec(copy, setup); return copy; };
 // `late`: the effect fires after the LAST captured table (owner_review_entry), i.e. after every Film table of the replica was already read; the default fires mid-capture
-const duringCapture = (copy, effect, late = false) => { let fired = false; const at = late ? /^SELECT \* FROM owner_review_entry/ : /^SELECT \* FROM film_person_credit_record ORDER BY/; return {live: d1Standin(copy, {onQuery: text => { if (!fired && at.test(text)) { fired = true; effect(copy); } }}), fired: () => fired}; };
+const duringCapture = (copy, effect, late = false) => { let fired = false; const at = late ? /^SELECT \* FROM owner_review_entry/ : /^SELECT \* FROM film_person_credit_record ORDER BY/; return {live: d1Standin(copy, {onQuery: text => { if (!fired && at.test(text)) { fired = true; return effect(copy); } }}), fired: () => fired}; };
 {
   // an irrelevant Film update during the capture (revision bump, title/updated_at only): the run passes, the recheck is reported
   const copy = filmWorld('film-irrelevant-capture');
@@ -316,6 +317,30 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   assert.equal(result.passed, true);
   assert.equal(result.evidence.fences.filmRechecks.afterGrounding.movedFilms, 1);
   assert.equal(result.evidence.fences.filmRechecks.afterCapture, null);
+}
+// ---- the injection helpers are DETERMINISTIC: an async effect is awaited before the read it interrupts, and its failure propagates (regression for a harness race) ----
+{
+  const slow = c => new Promise(resolve => setTimeout(resolve, 150)).then(() => exec(c, `UPDATE film SET updated_at='2026-12-09T00:00:09.000Z' WHERE id='film:tmdb:1'; ${FILM_REV}`));
+  // during the capture: with the old fire-and-forget helper this effect committed after the fences and the recheck record was null
+  {
+    const copy = filmWorld('async-capture');
+    const {live, fired} = duringCapture(copy, slow);
+    const result = await run(live);
+    assert.equal(fired(), true); assert.equal(result.passed, true);
+    assert.equal(result.evidence.fences.filmRechecks.afterCapture.movedFilms, 1, 'a delayed async effect finished before the next read, so the fence saw it');
+  }
+  // during the grounding
+  {
+    const copy = filmWorld('async-ground');
+    const result = await run(firstRecursive(copy, () => slow(copy)));
+    assert.equal(result.evidence.fences.filmRechecks.afterGrounding.movedFilms, 1);
+  }
+  // a failing async effect is not swallowed by the helper: the interrupted read rejects with it (the runner's own bounded read retry is a separate, tested behaviour)
+  {
+    const failing = () => new Promise((resolve, reject) => setTimeout(() => reject(new Error('effect failed on purpose')), 20));
+    await assert.rejects(duringCapture(filmWorld('async-fail-capture'), failing).live.prepare('SELECT * FROM film_person_credit_record ORDER BY film_id').all(), /effect failed on purpose/);
+    await assert.rejects(firstRecursive(filmWorld('async-fail-ground'), failing).prepare('WITH RECURSIVE x(n) AS (SELECT 1) SELECT n FROM x').all(), /effect failed on purpose/);
+  }
 }
 {
   // every relevant Film change still stops, with the same reason as before, and says it was the projection (same-count UPDATEs included)
@@ -506,11 +531,14 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   {
     const copy = filmWorld('w-film-meta', `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0);`);
     const {live, fired} = duringCapture(copy, c => mutateFilm(envOf(c), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Retitled', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}), true);
+    const revisionOf = () => sql(copy, "SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1'")[0]?.revision ?? 0;
+    assert.equal(revisionOf(), 0);
     let result;
     try { result = await run(live); } catch (error) { assert.fail('a metadata-only real Film writer must not stop V1: ' + error.reason + ' ' + JSON.stringify(error.details)); }
     assert.equal(fired(), true);
+    assert.equal(revisionOf(), 1, 'the real writer committed (its revision moved) before the run finished');
     assert.equal(result.passed, true);
-    assert.equal(result.evidence.fences.filmRechecks.afterCapture.movedFilms, 1);
+    assert.equal(result.evidence.fences.filmRechecks.afterCapture.movedFilms, 1, 'and the fence saw it');
   }
   // recordPersonState (localization of a Person)
   {
