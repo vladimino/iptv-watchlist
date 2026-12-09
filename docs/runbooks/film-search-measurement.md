@@ -114,7 +114,11 @@ candidate-count agreement for one term, not ordered parity; ordered parity is R2
 
 W1 ranks and counts; it does not measure a batch. W2 measures the complete atomic batches of the
 heaviest real units and of an ordinary owner commit on the real provider path, before maintenance is
-enabled. Its GO is separate because it writes — to a throwaway target only:
+enabled. Its GO is separate because it writes — to a throwaway target only. The exact proposed GO
+parameters (export scope, shadow lifecycle/schema pin/identity, adapter wiring, batches, readback,
+cleanup, stop conditions) are frozen in the
+[W2 GO envelope](../../evidence/architecture/air-878-s5b-w2-go-envelope-2026-12-08.md); this section is
+the standing procedure it parameterizes:
 
 1. **Selection — two experiments, not one subset.** (a) *Unit experiment* (a subset is correct here):
    from the verified W1 bundle the operator re-runs the heaviest statements locally with `film_id`
@@ -157,14 +161,15 @@ enabled. Its GO is separate because it writes — to a throwaway target only:
 4. **Provider experiment.** Drive the existing writer entry points — `mutateFilm`, `writeFilmFacts`,
    `recordLocalizationSources`, `writeFilmLocalizationProjection`, `mergeFilms` for the unit experiment,
    and the owner whole-set `commit` for the owner experiment — against the shadow database through the
-   account's D1 REST query path (the `createD1Adapter` pattern of `scripts/d1-backfill.mjs`, pointed at
-   the shadow `databaseId`; the thin prepare/bind/batch wiring over that adapter is presented with the
-   W2 GO package before execution, it is not invented here), with the search-index maintenance gate open
+   account's D1 REST query path via the reviewed wiring in `scripts/film-search-w2-adapter.mjs`
+   (one provider request per real atomic batch, raw meta recorded, no retries; the production instance
+   is read-only by construction), with the search-index maintenance gate open
    in its offline test mode. The owner experiment runs two commits, reported separately:
-   (i) a **representative ordinary edit first** — change one entry's title payload in the shadow
-   document and run the whole-set commit, so the ordinary edit and the W1 drift reclassification share
-   the one real atomic batch; compare the actual affected survivors and packed batch against the W1
-   prediction (disagreement is a finding, reported as such); (ii) an **unchanged-payload recommit
+   (i) a **representative ordinary edit first** — change one **verified Film** entry's title payload in the shadow
+   document (its closure loaded independently of the W1 drift set; the mirror publication runs against a
+   local MemoryBucket stub and is reported separately from the D1 batch) and run the whole-set commit, so the ordinary edit and the W1 drift reclassification share
+   the one real atomic batch; compare the drift set separately from the edit-affected survivor(s) and
+   prove the survivor's index terms/sort moved with the commit by readback (disagreement is a finding, reported as such); (ii) an **unchanged-payload recommit
    control** on the now-aligned shadow, which should show zero drift and prices the ordinary no-drift
    whole-set commit. When W1 reports zero drift, (i) is still run — it is then purely the ordinary
    edit batch, and (ii) its control. Capture per batch: statement count, maximum binds, SQL bytes,
