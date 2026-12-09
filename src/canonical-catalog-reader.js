@@ -197,6 +197,68 @@ export async function catalogFilmIdentityBridge(env,id){
  return found;
 }
 
+// AIR-721. The current localized title of the Films that stored events refer to (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
+// A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare
+// movie id is no proof by itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity
+// agreeing) and carry the SAME claim as the reference; a Letterboxd reference that also states a TMDB id must agree with the owner's movie claim. The title is the owner's reviewed localization, else its provisional
+// one (the rule of catalogStartedFilm). Returns Map<'scheme:value',title>; a reference that is unknown, ambiguous, conflicting, retired, redirected or without a localization is absent (the caller keeps the stored
+// text). Called at `open` only: any other marker state throws before a statement. A fixed number of statements per chunk of EVENT_FILM_CHUNK references (no per-Film statement); a moved generation is refused.
+export const EVENT_FILM_CHUNK=80;
+export const EVENT_FILM_MAX=400;
+// The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
+export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
+const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
+const EVENT_TITLES_SQL="SELECT d.film_id AS film_id,d.value AS value,d.status AS status FROM film_dimension d WHERE d.film_id IN (SELECT value FROM json_each(?)) AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>''";
+export async function catalogEventFilmTitles(env,refs){
+ const out=new Map(),wanted=new Map();
+ for(const ref of Array.isArray(refs)?refs:[]){
+  const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
+  if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
+  const hint=scheme==='letterboxd'&&ref.tmdb!=null?String(ref.tmdb):'';
+  wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
+ }
+ if(!wanted.size)return out;
+ if(wanted.size>EVENT_FILM_MAX)throw failed('canonical_read_unavailable');
+ const gate=await readAuthority(env);
+ if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const claims=new Map(),owners=new Map();
+ for(const item of wanted.values())claims.set(item.scheme+':'+item.value,[item.scheme,item.value]);
+ const pairs=[...claims.values()];
+ try{
+  for(let at=0;at<pairs.length;at+=EVENT_FILM_CHUNK){
+   for(const row of await many(db,EVENT_OWNERS_SQL,[JSON.stringify(pairs.slice(at,at+EVENT_FILM_CHUNK))])){
+    const key=row.scheme+':'+row.value,set=owners.get(key)||new Set();set.add(String(row.film_id));owners.set(key,set);
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ const single=new Map();
+ for(const [key,set] of owners)if(set.size===1)single.set(key,[...set][0]);
+ if(!single.size)return out;
+ const proofs=await catalogFilmIdentityProofs(env,[...new Set(single.values())]),proven=new Map();
+ for(const [key,item] of wanted){
+  const film=single.get(item.scheme+':'+item.value),proof=film&&proofs.get(film);
+  if(!proof||proof.state!=='ok')continue;
+  if(item.scheme==='tmdb'?proof.tmdb!==item.value:proof.lid!==item.value)continue;
+  if(item.hint!==''&&proof.tmdb!==item.hint)continue;
+  proven.set(key,film);
+ }
+ if(!proven.size)return out;
+ const films=[...new Set(proven.values())],names=new Map();
+ try{
+  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
+   for(const row of await many(db,EVENT_TITLES_SQL,[JSON.stringify(films.slice(at,at+EVENT_FILM_CHUNK))])){
+    const kept=names.get(row.film_id),title=typeof row.value==='string'?row.value.trim():'';
+    if(title&&(!kept||(kept.status!=='reviewed'&&row.status==='reviewed')))names.set(row.film_id,{title,status:row.status});
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name.title);}
+ await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
+ return out;
+}
+
 // AIR-833 (ADR 0245 decision 5). The same identity predicates as catalogFilmIdentityBridge plus the retirement ledger and the canonical_identity check of catalogStartedFilm, for a set of Film ids in a
 // fixed number of statements per chunk (no per-Film statement). {state:'ok',tmdb,lid} | {state:'conflict'|'retired'|'redirected'|'not_found', reason}. `ok` means: the Film is not a redirect source, every tmdb/letterboxd
 // claim it holds is trusted and non-conflicting with one value per scheme, no other Film and no untrusted or conflicting row claims either value, no active retirement of its movie id, and its canonical_identity
@@ -371,68 +433,6 @@ export async function catalogTitlesFromD1(env,films,gate){
   for(const {row,id} of ownerRows)if(!out[id])put(row,id);
  }
  await catalogReaderStill(env,gate);
- return out;
-}
-
-// AIR-721. The current localized title of the Films that stored events refer to (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
-// A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare
-// movie id is no proof by itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity
-// agreeing) and carry the SAME claim as the reference; a Letterboxd reference that also states a TMDB id must agree with the owner's movie claim. The title is the owner's reviewed localization, else its provisional
-// one (the rule of catalogStartedFilm). Returns Map<'scheme:value',title>; a reference that is unknown, ambiguous, conflicting, retired, redirected or without a localization is absent (the caller keeps the stored
-// text). Called at `open` only: any other marker state throws before a statement. A fixed number of statements per chunk of EVENT_FILM_CHUNK references (no per-Film statement); a moved generation is refused.
-export const EVENT_FILM_CHUNK=80;
-export const EVENT_FILM_MAX=400;
-// The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
-export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
-const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
-const EVENT_TITLES_SQL="SELECT d.film_id AS film_id,d.value AS value,d.status AS status FROM film_dimension d WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' AND d.film_id IN (SELECT value FROM json_each(?))";
-export async function catalogEventFilmTitles(env,refs){
- const out=new Map(),wanted=new Map();
- for(const ref of Array.isArray(refs)?refs:[]){
-  const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
-  if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
-  const hint=scheme==='letterboxd'&&ref.tmdb!=null?String(ref.tmdb):'';
-  wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
- }
- if(!wanted.size)return out;
- if(wanted.size>EVENT_FILM_MAX)throw failed('canonical_read_unavailable');
- const gate=await readAuthority(env);
- if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
- const db=database(env);
- if(!db)throw failed('film_person_unavailable');
- const claims=new Map(),owners=new Map();
- for(const item of wanted.values())claims.set(item.scheme+':'+item.value,[item.scheme,item.value]);
- const pairs=[...claims.values()];
- try{
-  for(let at=0;at<pairs.length;at+=EVENT_FILM_CHUNK){
-   for(const row of await many(db,EVENT_OWNERS_SQL,[JSON.stringify(pairs.slice(at,at+EVENT_FILM_CHUNK))])){
-    const key=row.scheme+':'+row.value,set=owners.get(key)||new Set();set.add(String(row.film_id));owners.set(key,set);
-   }
-  }
- }catch(error){throw failed('canonical_read_unavailable',error);}
- const single=new Map();
- for(const [key,set] of owners)if(set.size===1)single.set(key,[...set][0]);
- if(!single.size)return out;
- const proofs=await catalogFilmIdentityProofs(env,[...new Set(single.values())]),proven=new Map();
- for(const [key,item] of wanted){
-  const film=single.get(item.scheme+':'+item.value),proof=film&&proofs.get(film);
-  if(!proof||proof.state!=='ok')continue;
-  if(item.scheme==='tmdb'?proof.tmdb!==item.value:proof.lid!==item.value)continue;
-  if(item.hint!==''&&proof.tmdb!==item.hint)continue;
-  proven.set(key,film);
- }
- if(!proven.size)return out;
- const films=[...new Set(proven.values())],names=new Map();
- try{
-  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
-   for(const row of await many(db,EVENT_TITLES_SQL,[JSON.stringify(films.slice(at,at+EVENT_FILM_CHUNK))])){
-    const kept=names.get(row.film_id),title=typeof row.value==='string'?row.value.trim():'';
-    if(title&&(!kept||(kept.status!=='reviewed'&&row.status==='reviewed')))names.set(row.film_id,{title,status:row.status});
-   }
-  }
- }catch(error){throw failed('canonical_read_unavailable',error);}
- for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name.title);}
- await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
  return out;
 }
 
