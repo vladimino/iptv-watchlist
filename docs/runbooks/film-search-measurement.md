@@ -163,8 +163,8 @@ the standing procedure it parameterizes:
    and the owner whole-set `commit` for the owner experiment — against the shadow database through the
    account's D1 REST query path via the reviewed wiring in `scripts/film-search-w2-adapter.mjs`
    (one provider request per real atomic batch, raw meta recorded, no retries; the production instance
-   is read-only by construction), with the search-index maintenance gate open
-   in its offline test mode. The owner experiment runs two commits, reported separately:
+   is read-only by construction), with index maintenance active on the shadow schema
+   (at the time of W2 the offline test slot opened the retired AIR-808 gate; AIR-877 stage 1 removed the gate, so maintenance is unconditional once both tables exist). The owner experiment runs two commits, reported separately:
    (i) a **representative ordinary edit first** — change one **verified Film** entry's title payload in the shadow
    document (its closure loaded independently of the W1 drift set; the mirror publication runs against a
    local MemoryBucket stub and is reported separately from the D1 batch) and run the whole-set commit, so the ordinary edit and the W1 drift reclassification share
