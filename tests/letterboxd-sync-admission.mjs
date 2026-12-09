@@ -10,11 +10,12 @@ import {d1Standin} from './d1-standin.mjs';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
 import {admissionStep,admissionStatusStep,STEP_LIMIT,AGE_REPORT_MS} from '../src/letterboxd-sync-admission.js';
 import {effectWriters} from '../src/letterboxd-sync-effects.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const AGE_KEEP=WatchlistD1.LIMITS.keepSnapshots;
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbadm-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 const base=path.join(root,'base.sqlite');
 {const r=sqliteSync(['-bail',base],{input:'PRAGMA foreign_keys=ON;\n'+chain});if(r.status!==0)throw new Error(r.stderr);}
 let n=0;

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {world,before,factsOnly,after,clock,rows,one,sql,T0,SHA,generation,receiptSql,diaryRow,backlogRow,candidateRow,STAGED_FILE} from './personal-control-support.mjs';
+import {world,before,factsOnly,after,clock,rows,one,sql,T0,SHA,generation,receiptSql,diaryRow,backlogRow,candidateRow,STAGED_SQL} from './personal-control-support.mjs';
 import {
  PersonalControlError,controlRoute,stageCState,reserveDiaryCheck,releaseDiaryReservation,settleDiaryCheck,enqueueDiaryBacklog,
  ownerDiaryAction,dueDiaryEntries,reservationGuardStatement,diaryReservationHolds,registerRatedCandidates,chargeRatedSourceAttempt,
@@ -644,7 +644,7 @@ const HOUR=3600000,MINUTE=60000;
  const objects=name=>rows(name,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'personal_%' AND name NOT LIKE 'sqlite_%' ORDER BY type,name");
  assert.deepEqual(objects(after),objects(before),'the staged files add only personal_* objects');
  assert.deepEqual(one(after,'SELECT version FROM schema_contract WHERE id=1'),one(before,'SELECT version FROM schema_contract WHERE id=1'),'the staged apply raises no schema version');
- const stagedSql=fs.readFileSync(STAGED_FILE,'utf8').replace(/--.*$/gm,'');
+ const stagedSql=STAGED_SQL.replace(/--.*$/gm,'');
  assert.ok(!/schema_contract|ratings_document|ratings_view|canonical_write_receipt/.test(stagedSql),'the staged SQL names no existing authority table');
  const FORBIDDEN=/personal-control|personal_diary_identity|personal_rated_candidate|personal_rated_archive|personal_import_|personal_documents_manifest|personal_sync_run|personal_executor|personal_orchestration/;
  for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)))
@@ -656,7 +656,7 @@ const HOUR=3600000,MINUTE=60000;
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
  for(const name of ['personal_diary_identity','personal_diary_backlog','personal_rated_archive','personal_rated_candidate','personal_import_intent','personal_import_chunk_item','personal_import_receipt','personal_documents_manifest','personal_sync_run','personal_executor','personal_orchestration','PersonalControlError','reserveDiaryCheck','sealImportChunk','applyRatedTerminal','recordOrchestrationFailure'])
   assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
- assert.ok(!/personal/i.test(fs.readdirSync('migrations').join(' ')),'no Personal file in the active chain');
+ assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
 }
 
 console.log('personal-control: ok');
