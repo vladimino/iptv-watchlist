@@ -23,6 +23,9 @@ export const TRANSITIONS=Object.freeze({
  activate:{from:{mode:'epg',writes:'held'},to:{mode:'d1',writes:'held'},bump:true,invalidateMirror:true,needs:['snapshotImport','source','liveness','checkpoint','letterboxdClosed']},
  release:{from:{mode:'d1',writes:'held'},to:{mode:'d1',writes:'open'},bump:false,needs:['snapshotImport','checkpoint','letterboxdClosed']},
  'hold-rollback':{from:{mode:'d1',writes:'open'},to:{mode:'d1',writes:'held'},bump:true,needs:['snapshotCurrent','liveness','letterboxdClosed']},
+ // AIR-900 (ADR 0246 G1): the short Watchlist publication fence of the schema + listing capture window. Not a rollback: no EPG liveness or Letterboxd closure is asked (the rollback-shaped `hold-rollback` and the bootstrap-shaped `release` cannot be used for the live list), only the current snapshot pinned with its effects drained. The hold bumps the generation, the release does not.
+ 'hold-capture':{from:{mode:'d1',writes:'open'},to:{mode:'d1',writes:'held'},bump:true,needs:['snapshotCurrent']},
+ 'release-capture':{from:{mode:'d1',writes:'held'},to:{mode:'d1',writes:'open'},bump:false,needs:['snapshotCurrent']},
  'revert-authority':{from:{mode:'d1',writes:'held'},to:{mode:'epg',writes:'held'},bump:true,invalidateMirror:true,needs:['snapshotCurrent','exportParity','liveness','letterboxdClosed']},
  'release-rolled-back':{from:{mode:'epg',writes:'held'},to:{mode:'epg',writes:'open'},bump:false,needs:['letterboxdClosed']},
 });

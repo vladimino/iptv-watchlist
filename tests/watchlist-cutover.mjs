@@ -190,6 +190,14 @@ const wrap=(env,mutate)=>({prepare:sql=>env.db.prepare(sql),batch:async statemen
  const version=Number(pointer(env.file).version),revision=Number(pointer(env.file).revision);
  const rolled=await run(env,'hold-rollback',{generation:3,...CURRENT,version,revision});assert.deepEqual(rolled.marker,{mode:'d1',writes:'held',generation:4});
  assert.equal((await readCurrent(env.db,{now:NOW})).reason,'held');
+ // AIR-900: the capture hold/release pair, the fence of the G1 schema + listing capture window (no rollback semantics): release does not bump, a second hold does; nothing but the marker moves
+ const beforeCapture={pointer:pointer(env.file),counts:counts(env.file)};
+ const captureReleased=await run(env,'release-capture',{generation:4,...CURRENT,version,revision});assert.deepEqual(captureReleased.marker,{mode:'d1',writes:'open',generation:4});
+ await stop(run(env,'release-capture',{generation:4,...CURRENT,version,revision}),'state_mismatch');
+ await stop(run(env,'hold-capture',{generation:4,...CURRENT,version,revision:revision+1}),'pin_mismatch');
+ const heldAgain=await run(env,'hold-capture',{generation:4,...CURRENT,version,revision});assert.deepEqual(heldAgain.marker,{mode:'d1',writes:'held',generation:5});
+ assert.deepEqual({pointer:pointer(env.file),counts:counts(env.file)},beforeCapture,'only the marker moved');
+ await stop(run(env,'release-capture',{generation:4,...CURRENT,version,revision}),'state_mismatch');
  // a transition that does not belong to the state is refused
  await stop(run(env,'hold',{generation:4,...FORWARD}),'state_mismatch');
  await stop(run(env,'activate',{generation:4,...FORWARD}),'state_mismatch');

@@ -12,6 +12,8 @@
 //   activate        epg/held  G -> d1/held  G+1    the same pins; re-asserted in the batch
 //   release         d1/held   G -> d1/open  G      pins: run, count, both digests, snapshot id (the import must be whole; the old source may have moved on)
 //   hold-rollback   d1/open   G -> d1/held  G+1    pins: snapshot id, count, raw digest of the CURRENT snapshot, its version and its revision
+//   hold-capture    d1/open   G -> d1/held  G+1    AIR-900 G1 window fence (not a rollback; no EPG liveness or Letterboxd closure asked); pins as hold-rollback
+//   release-capture d1/held   G -> d1/open  G      AIR-900 G1 window release (no bump); pins as hold-rollback: the pointer and its drained effects must be unchanged
 //   export-rollback d1/held   G (no marker move)   writes the CURRENT snapshot into the published generation's watchlist part through the EPG writer path; pins: the snapshot + pointer
 //                   (version, revision) and the published run and EPG generation read before
 //   revert-authority     d1/held G -> epg/held G+1   pins as export-rollback, with the EPG generation the export PRODUCED (read back: membership and order parity inside the batch)
@@ -45,6 +47,8 @@ const NEEDS={
  release:['generation','run','count','membersSha256','sha256','snapshotId'],
  'release-abort':['generation'],
  'hold-rollback':['generation','count','sha256','snapshotId','version','revision'],
+ 'hold-capture':['generation','count','sha256','snapshotId','version','revision'],
+ 'release-capture':['generation','count','sha256','snapshotId','version','revision'],
  'export-rollback':['generation','count','sha256','snapshotId','version','revision','run','epgGeneration'],
  'revert-authority':['generation','count','sha256','snapshotId','version','revision','run','epgGeneration','rootEtag'],
  'fence-root-rollback':['generation','run','epgGeneration','rootEtag'],
