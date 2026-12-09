@@ -461,5 +461,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-772 stage 2 decision 9 telemetry: offline proof (no production measurement) | [orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md](orchestration/air-772-stage-2-telemetry-offline-2026-12-06.md) |
 | AIR-772 stage 3 Producer fast recovery: offline proof (no production operation) | [orchestration/air-772-stage-3-recovery-offline-2026-12-07.md](orchestration/air-772-stage-3-recovery-offline-2026-12-07.md) |
 | AIR-900 Personal G1 combined schema candidate and drained-operation package: offline proof (no production operation) | [d1-migration/air-900-personal-g1-candidate-2026-12-09.md](d1-migration/air-900-personal-g1-candidate-2026-12-09.md) |
+| AIR-721 current film titles in Events: offline proof (no production operation) | [events/air-721-event-film-titles-2026-12-09.md](events/air-721-event-film-titles-2026-12-09.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
