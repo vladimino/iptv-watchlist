@@ -85,25 +85,11 @@ function limboFilms(base,queue,index){
  }
  return films;
 }
-// AIR-887 (ADR 0245 P17 inventory): the queue is read through the Predictions authority route like the admin health reader (`PredictionD1.routeRead`), never straight from the R2
-// mirror, which is not the authority once the domain is D1. Under the R2 authority `routeRead` does not handle the key and the R2 object is read exactly as before. The routed value
-// has no ETag, so its cache version is the digest of its canonical text; an unchanged queue reuses the earlier parse.
-async function limboReadQueue(env,cached){
- if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(LIMBO_QUEUE_KEY)){
-  const routed=await PredictionD1.routeRead(env,LIMBO_QUEUE_KEY);
-  if(routed.handled){
-   if(routed.value==null)return {present:false,version:null,uploaded:null,body:null,reused:false};
-   const version=await adminDigest(JSON.stringify(routed.value));
-   return {present:true,version,etag:null,uploaded:null,body:cached&&cached.version===version?cached.body:routed.value,reused:!!(cached&&cached.version===version)};
-  }
- }
- return adminReadObject(env.BUCKET,LIMBO_QUEUE_KEY,cached);
-}
 async function adminLimboLoad(env,hasPin){
  const base=await adminLoadSnapshot(env,hasPin);
  if(base.error)return base;
  const cache=ADMIN_LIMBO_CACHE;
- const queue=await limboReadQueue(env,cache?.queue||null);
+ const queue=await adminReadObject(env.BUCKET,LIMBO_QUEUE_KEY,cache?.queue||null);
  // ADR 0183 / AIR-558: the index is always derived from D1 and its version in the pin is the D1 token (it changes whenever the prediction or ratings
  // domain commits), reused from the cache while unchanged.
  const token=await viewIndexD1Version(env);
