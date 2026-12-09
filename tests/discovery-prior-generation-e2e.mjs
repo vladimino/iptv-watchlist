@@ -397,4 +397,73 @@ for(const race of ['status_drift','window']){
  assert.equal(out,null,'the late veto leaves the hold');assert.equal(armedRing,true,'the ring was re-read after the verdict');
  assert.equal((await w.context.readWorkflowState(w.env)).record.recovery.hold,'owner_investigation');
 }
+
+// 11. Round-2 residuals. (a) The read-only report reaches the dedicated evidence through the REAL facts path although a live foreign lease and a quarantined
+// workflow are runtime admission blockers: informational `would_be_eligible`, never an admission, no write.
+{
+ const w=await world({durations:[90,96],decision:null});
+ await seedPrior(w,{workflow:{phase:'stopped',reason:'recovery_exhausted',recovery:{attempts:4,reason:'recovery_exhausted',at:iso(Date.now()-60000),dueAt:null,quarantined:true}}});
+ sql(w.file,`UPDATE discovery_lease SET lease_id='foreign', expires_at=${Date.now()+60000} WHERE id=1`);
+ const snapshot=()=>JSON.stringify([sql(w.file,'SELECT generation FROM discovery_authority WHERE id=1'),sql(w.file,'SELECT * FROM discovery_lease'),sql(w.file,'SELECT payload_json FROM discovery_workflow'),sql(w.file,'SELECT payload_json FROM discovery_continuation')]);
+ const before=snapshot();
+ const out=await w.advance_with({recoverInterrupted:true,chunks:0,trace:{}});
+ assert.equal(out.recovery.cause,'would_be_eligible',JSON.stringify(out.recovery));assert.equal(out.recovery.proof,'prior_generation_settled');
+ assert.equal(snapshot(),before,'the report wrote nothing');
+ // an ordinary live lease on a legacy-shaped record keeps its lease_live verdict: the separation is only for the dedicated evidence
+ const w2=await world({durations:[90,96],decision:null});await seedPrior(w2,{status:{programmeRunId:RUN}});
+ sql(w2.file,`UPDATE discovery_lease SET lease_id='foreign', expires_at=${Date.now()+60000} WHERE id=1`);
+ const out2=await w2.advance_with({recoverInterrupted:true,chunks:0,trace:{}});
+ assert.notEqual(out2.recovery?.cause,'would_be_eligible',JSON.stringify(out2.recovery));
+}
+// (b) Completion reconciliation with an ALREADY ARMED future due time still writes only under the pins: a pointer-only move, or a lease taken, between the
+// evaluation and the commit is a lost write (`write_conflict`), the stored record is untouched (attempts and deadline kept, no hold) and the next reconcile succeeds.
+for(const [name,race] of [
+ ['pointer-only move',w=>sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1')],
+ ['lease taken',w=>sql(w.file,`UPDATE discovery_lease SET lease_id='foreign', expires_at=${Date.now()+60000} WHERE id=1`)],
+]){
+ const dueAt=iso(Date.now()+600000);
+ const w=await world({durations:[90,96],decision:null});
+ await seedPrior(w,{workflow:{phase:'running',recovery:{attempts:2,reason:'interrupted',at:iso(Date.now()-60000),dueAt,quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:null}}}});
+ // the note carries the continuation's own `at`
+ const cur=await w.context.readWorkflowState(w.env);
+ const noted={...cur.record,recovery:{...cur.record.recovery,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:continuationOf(w.file).at}}};
+ assert.equal((await Authority.writeWorkflow(w.env,noted,cur.etag)).saved,true);
+ const state=await w.context.readWorkflowState(w.env);
+ const stored=JSON.stringify(state.record);let fired=false;
+ w.hook.fn=statements=>{if(!fired&&statements.some(item=>/UPDATE discovery_workflow/.test(item.text))){fired=true;race(w);}};
+ const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+ assert.equal(fired,true,name);assert.equal(out?.reason,'write_conflict',name+' '+JSON.stringify(out));
+ assert.equal(JSON.stringify((await w.context.readWorkflowState(w.env)).record),stored,name+': nothing written, no attempt charged, no hold');
+ w.hook.fn=null;
+ sql(w.file,'UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1');
+ const again=await w.context.readWorkflowState(w.env);
+ const retried=await w.context.reconcileInterruptedCompletion(w.env,again.record,again,RUN,'complete');
+ assert.equal(retried?.reason,'recovery_waiting',name+' '+JSON.stringify(retried));
+ const after=(await w.context.readWorkflowState(w.env)).record;assert.equal(after.recovery.attempts,2);assert.equal(after.recovery.hold,undefined);assert.equal(after.recovery.dueAt,dueAt,'the armed deadline is kept');
+}
+// (c) A late external veto after an eligible evaluation, with NO recovery note on a completed instance, writes nothing (never an unpinned permanent hold); once the
+// external fact recovers the lawful reconciliation arms the recovery.
+{
+ const w=await world({durations:[90,96],decision:null});await seedPrior(w,{workflow:{phase:'running',recovery:null}});
+ const state=await w.context.readWorkflowState(w.env);const stored=JSON.stringify(state.record);
+ const key='epg/resolver-continuation-diagnostics.json';const realGet=w.env.BUCKET.get.bind(w.env.BUCKET);let reads=0,claim=true;
+ w.env.BUCKET.get=async k=>{if(k===key&&claim){reads++;if(reads>=2)await w.env.BUCKET.put(key,JSON.stringify({recent:[{checkpoint:{hopId:DEAD_HOP,owned:true},phase:'checkpointed'}]}));}return realGet(k);};
+ const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+ assert.equal(out?.reason,'write_conflict',JSON.stringify(out));assert.ok(reads>=2);
+ assert.equal(JSON.stringify((await w.context.readWorkflowState(w.env)).record),stored,'no stale hold, no write');
+ claim=false;await w.env.BUCKET.put(key,JSON.stringify({recent:[]}));
+ const again=await w.context.readWorkflowState(w.env);
+ const retried=await w.context.reconcileInterruptedCompletion(w.env,again.record,again,RUN,'complete');
+ assert.equal(retried?.reason,'recovery_waiting',JSON.stringify(retried));assert.equal((await w.context.readWorkflowState(w.env)).record.recovery.hold,undefined);
+}
+// (d) Drift between the legacy pre-read of a foreign status and the coherent snapshot (the status now names the current generation) is not a stable evidence
+// rejection: no hold is persisted.
+{
+ const w=await world({durations:[90,96],decision:null});await seedPrior(w,{workflow:{phase:'running',recovery:null}});
+ const state=await w.context.readWorkflowState(w.env);const stored=JSON.stringify(state.record);let fired=false;
+ w.hook.fn=statements=>{if(!fired&&statements.some(item=>/discovery_status/.test(item.text)&&/^\s*SELECT/i.test(item.text))){fired=true;sql(w.file,`UPDATE discovery_status SET programme_run_id=${lit(RUN)} WHERE id=1`);}};
+ const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+ assert.equal(fired,true,'the snapshot batch ran');assert.equal(out?.reason,'write_conflict',JSON.stringify(out));
+ assert.equal(JSON.stringify((await w.context.readWorkflowState(w.env)).record),stored,'drift is never persisted as a hold');
+}
 console.log('discovery-prior-generation-e2e: ok');

@@ -2014,7 +2014,7 @@ function interruptedCheckpointProof(record,status,diagnostics,priorGeneration){
 // admission context (decision 3). `C` is the interrupted record's generation, `P` the generation the stored status names. A missing, malformed,
 // unattributed or contradictory fact refuses with its own cause; nothing here reads R2 or any earlier separate read of the same record.
 // `admission`: {kind, now, owner?:{instanceId,series}, leaseId?}, kind one of held | reconcile | gate | advance_pre | advance_post | report.
-const PRIOR_GENERATION_TRANSIENT=new Map([['lease_live','lease_live'],['lease_lost','lease_live'],['continuation_changed','backoff'],['workflow_state','backoff'],['not_owner','backoff'],['backoff','backoff']]);
+const PRIOR_GENERATION_TRANSIENT=new Map([['lease_live','lease_live'],['lease_lost','lease_live'],['continuation_changed','backoff'],['workflow_state','backoff'],['not_owner','backoff'],['backoff','backoff'],['status_generation','backoff'],['generation_mismatch','backoff']]);
 const PRIOR_GENERATION_KINDS=new Set(['held','reconcile','gate','advance_pre','advance_post','report']);
 function priorGenerationEvidence(snapshot,record,admission){
  const refuse=cause=>({ok:false,cause});
@@ -2145,7 +2145,13 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
  }
  else{try{sync=await loadJSON(env,'sync.json');}catch{sync=null;}}
  const input={now,epgStage:sync?.stage??null,publishedRunId:published,programmeRunId,sourceRunId:source?.programmeRunId??null,record:current,lease,status,diagnostics,authority};
- const verdict=assessInterruptedRecovery(input);
+ let verdict=assessInterruptedRecovery(input);
+ // Report-only (ADR 0251 decision 3): a live or malformed lease is a runtime admission blocker, not evidence. The read-only report separates the two: it
+ // re-evaluates the legacy proof without the lease row so the dedicated evidence is reached, and keeps the original verdict for every other input.
+ if(admission?.kind==='report'&&verdict.permit==='refused'&&(verdict.cause==='lease_live'||verdict.cause==='lease_malformed')){
+  const unleased=assessInterruptedRecovery({...input,lease:null});
+  if(unleased.permit==='refused'&&unleased.cause==='status_generation')verdict=unleased;
+ }
  // ADR 0251: only after the legacy proof refused with `status_generation`, and only where the caller names an admission point, the dedicated
  // coherent snapshot is read and the dedicated evidence evaluated. R2-only authority and every other caller keep the refusal.
  if(!(verdict.permit==='refused'&&verdict.cause==='status_generation'&&admission&&authority?.mode==='d1'&&typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.readRecoveryProofSnapshot==='function'))return verdict;
@@ -2156,10 +2162,13 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
  // retryable refusal in the existing vocabulary, never a permanent evidence hold (ADR 0251 decision 4). Evidence causes stay `owner_investigation`.
  if(!evidence.ok){
   const transient=PRIOR_GENERATION_TRANSIENT.get(evidence.cause);
-  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null};
+  // The legacy pre-read saw a foreign status of a settled generation; a coherent snapshot that now names the current generation (or a moved pointer)
+  // is drift between two reads, not a stable evidence rejection: it is flagged so a writer never persists it as a hold.
+  const drift=evidence.cause==='status_generation'||evidence.cause==='generation_mismatch';
+  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null,...(drift?{drift:true}:{})};
  }
  // The post-lease admission holds the lease itself, so the lease row is judged from the snapshot (exactly the acquired lease), not by the pre-lease check.
- const verdictOn=assessInterruptedRecovery({...input,record:evidence.continuation,status:evidence.status,lease:admission.kind==='advance_post'?null:lease,priorGeneration:evidence});
+ const verdictOn=assessInterruptedRecovery({...input,record:evidence.continuation,status:evidence.status,lease:admission.kind==='advance_post'||admission.kind==='report'?null:lease,priorGeneration:evidence});
  if(verdictOn.permit==='eligible'&&admission.kind==='report')return {permit:'refused',reason:'report_only',cause:'would_be_eligible',budget:verdictOn.budget,proof:verdictOn.proof};
  return verdictOn.permit==='eligible'?{...verdictOn,identity:evidence.identity}:verdictOn;
 }

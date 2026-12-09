@@ -1200,14 +1200,16 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'reconcile'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
  let pins=verdict?.permit==='eligible'&&verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
- if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto){pins=undefined;verdict={permit:'refused',reason:veto.transient?veto.cause:'owner_investigation',cause:veto.cause,budget:null,proof:null};}}
+ if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+ // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
+ if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const armedUntil=Date.parse(current.recovery?.dueAt||'');
  const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
  // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and
  // the record is settled stopped, with no second charge and no earlier admission.
  if(armed){
   const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};

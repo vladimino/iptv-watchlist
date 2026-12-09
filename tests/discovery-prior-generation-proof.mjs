@@ -115,7 +115,10 @@ const evaluate=async(db,admission=held,record=continuationRecord)=>priorGenerati
  assert.equal((await evaluate(badInterruptions,held,{...continuationRecord,interruptions:'x'})).cause,'continuation_malformed');
  const noLease=seed();noLease.sql('DELETE FROM discovery_lease');
  assert.equal((await evaluate(noLease)).cause,'lease_malformed','a missing lease singleton is not a free lease');
- const badLease=seed();badLease.sql("UPDATE discovery_lease SET lease_id='l', expires_at=expires_at WHERE id=1");
+ const badLease=seed();
+ // The schema may reject a non-numeric expiry; either outcome must not read the lease as free.
+ let badWritten=true;try{badLease.sql("UPDATE discovery_lease SET lease_id='l', expires_at='not-a-number' WHERE id=1");}catch{badWritten=false;}
+ if(badWritten)assert.equal((await evaluate(badLease)).cause,'lease_malformed','a malformed expiry is not a free lease');
  // The report-only kind reports the evidence and applies no admission condition: a live lease, a quarantine and a hold do not change it.
  const reportDb=seed({workflow:workflowRecord({recovery:{attempts:4,reason:'recovery_exhausted',at:'x',dueAt:null,quarantined:true}})});
  reportDb.sql(`UPDATE discovery_lease SET lease_id='live', expires_at=${NOW+60000} WHERE id=1`);
