@@ -25,3 +25,11 @@ No timestamp, text length, `predictedRating` or self-reported confidence decides
 - `reconcileCorpus(films, {resolve, assess, onFilm})`: one Film at a time from an iterable or async iterable; a failure of one Film makes it `unavailable` and never touches another; the report holds counters and digests only (outcomes, classifications, counts by version and by generation schema, prompt and disposition). Parity compares the independent `inventoried` count with `recorded` and counts every duplicate or missing key in `unaccounted`; a Film that fails with known rows reports them unaccounted, an unreadable inventory is `unknownCompleteness`. The `manifestDigest` binds the canonical evidence of every version and generation (hash, schema, prompt, binding, class, integrity, source identity, disposition).
 
 Proof: [AIR-884 evidence](../../evidence/prediction/air-884-p4-comparator-dry-run-2026-12-09.md), `tests/film-prediction-reconciler.mjs`.
+
+## Round-2 integrity rules
+
+- A stored generation `body` is verified by recomputing the features digest (`fingerprintContentHashOf`: the body without its own `fingerprintHash` and without the occurrence's `evidence` map) against `contentHash`; a mutated body with the embedded hash kept is `fingerprint_mismatch`. The assessor reads the verified features plus that occurrence's own evidence map.
+- A payload or proof Film spelling that is not a `film:` id must resolve (redirect-aware) to the same `film.id`; a foreign one is `foreign_film`, an unproven one `attribution_unproven`.
+- Without a payload the loader must hand a complete typed `proof` (fingerprint hash and schema, prediction prompt, taste profile, outcome); anything less is `proof_incomplete`, and a proof outcome that differs from the stored outcome is `outcome_mismatch`.
+- Class facts come only from the verified payload/proof and the bound generation; any supplied duplicate that contradicts them is `class_mismatch`.
+- Generation records keep the observed `source` (object key, digest); the fingerprint reconciliation row carries `sourceObjectKey` and the source digest in its explanation, with a null relational target unless proven.
