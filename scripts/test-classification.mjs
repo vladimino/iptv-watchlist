@@ -702,6 +702,9 @@ export const FILES={
  "personal-facts-writer.mjs": {
   "suite": "core"
  },
+ "personal-g1-candidate.mjs": {
+  "suite": "core"
+ },
  "personal-facts-reader.mjs": {
   "suite": "core"
  },
