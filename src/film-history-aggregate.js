@@ -165,12 +165,17 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
    records.set(event.identity,{record,storageId,position});
   }
  }
- // Relational predictions (route film_id): ONE bundle of the canonical Film, never one per alias. Its records name no R2 object, so the version check skips them.
+ // Relational predictions (route film_id): ONE bundle of the canonical Film, never one per alias. The event identity is the version's (stable when the lineage window slides); the typed lineage reason,
+ // the content hash and the bound generation travel with the event. Records name no R2 object, so no version check applies.
  if(filmBundle&&typeof filmBundle.filmId==='string'&&isObject(filmBundle.bundle)){
   const {filmId,bundle}=filmBundle;
-  const rows=[...(Array.isArray(bundle.history)?bundle.history:[]).map((record,i)=>({record,position:'history',index:i})),...(bundle.current?[{record:bundle.current,position:'current',index:0}]:[])];
-  for(const {record,position,index} of rows){
-   const event=add(legacy.predictionHistoryEvent(record,position,index),filmId,'prediction|'+position+'|'+index,[filmId]);
+  const rows=[...(Array.isArray(bundle.history)?bundle.history:[]).map(record=>({record,position:'history'})),...(bundle.current?[{record:bundle.current,position:'current'}]:[])];
+  for(const {record,position} of rows){
+   const base=legacy.predictionHistoryEvent(record,position,0);
+   const event=add({...base,provenance:{versionId:record.versionId,contentSha256:record.contentSha256??null,boundGenerationId:record.boundGenerationId??null,
+    currentGenerationId:record.currentGenerationId??null,lineageReason:record.lineageReason??null,
+    ...(record.lineageDetail!==undefined?{lineageDetail:record.lineageDetail}:{}),...(record.lineageDetailOmitted?{lineageDetailOmitted:true,lineageDetailBytes:record.lineageDetailBytes}:{})}},
+    filmId,'prediction|version|'+record.versionId,[filmId]);
    records.set(event.identity,{record,storageId:filmId,position});
   }
  }
@@ -237,7 +242,20 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
  predictions.sort((a,b)=>a.storageId<b.storageId?-1:1);
  const ratings=factList.filter(fact=>isObject(fact.record?.rating)).map(fact=>({factKey:fact.factKey,storageIds:fact.aliases,value:legacy.historyValue(fact.record.rating,'value'),
   provenance:{observedAt:legacy.historyTime(fact.record.rating.observedAt),source:legacy.historyValue(fact.record.rating,'source'),observationId:legacy.historyValue(fact.record.rating,'observationId')},watchedAt:null}));
- const current={prediction:field(predictions,p=>p.value,proof.predictions),rating:field(ratings,r=>r.value,proof.ratings)};
+ // The relational Predictions substate is proved by its own read, never by ratings coverage: present, absent, conflict or unknown, with its values.
+ const relationalCurrent=()=>{
+  const bundle=filmBundle.bundle;
+  if(filmBundle.status==='missing')return {status:'absent',values:[]};
+  if(!isObject(bundle))return {status:'unknown',reason:'prediction_source_'+filmBundle.status,values:[]};
+  if(bundle.state==='conflict')return {status:'conflict',reason:bundle.conflict??'conflict',values:[]};
+  if(bundle.state==='absent'||!bundle.current)return {status:'absent',values:[]};
+  const record=bundle.current;
+  return {status:'present',values:[{filmId:filmBundle.filmId,value:Object.fromEntries(PREDICTION_VALUE_FIELDS.map(name=>[name,legacy.historyValue(record,name)])),
+   provenance:{versionId:record.versionId,generatedAt:legacy.historyTime(record.generatedAt),contentSha256:record.contentSha256??null,runId:legacy.historyValue(record,'runId'),
+    tasteProfileVersion:legacy.historyValue(record,'tasteProfileVersion'),tasteProfileHash:legacy.historyValue(record,'tasteProfileHash'),boundGenerationId:record.boundGenerationId??null,currentGenerationId:record.currentGenerationId??null},
+   matchesCurrentProfile:null}]};
+ };
+ const current={prediction:filmBundle?relationalCurrent():field(predictions,p=>p.value,proof.predictions),rating:field(ratings,r=>r.value,proof.ratings)};
  if(current.prediction.status==='conflict')notes.add('prediction_current_in_several_storage_ids');
  return {events,notes:[...notes].sort(),records,current};
 }
@@ -262,7 +280,7 @@ const predictionRecord=record=>isObject(record)&&finite(record.predictedRating)&
 const SHAPES={
  predictions:value=>isObject(value)&&(Object.hasOwn(value,'current')||Object.hasOwn(value,'history'))&&optional(value.current,predictionRecord)&&(value.history===undefined||Array.isArray(value.history)&&value.history.every(predictionRecord)),
  // Entries carry their ORIGINAL ordinal in the stored log (a reader that filters keeps it), unique, so an event never changes identity with the filter.
- filmPredictions:value=>isObject(value)&&(Object.hasOwn(value,'current')||Object.hasOwn(value,'history'))&&optional(value.current,predictionRecord)&&(value.history===undefined||(Array.isArray(value.history)&&value.history.every(record=>isObject(record)&&text(record.versionId)&&optional(record.replacedAt,text)))),
+ filmPredictions:value=>isObject(value)&&['present','absent','conflict'].includes(value.state)&&optional(value.current,predictionRecord)&&Array.isArray(value.history)&&value.history.every(record=>predictionRecord(record)&&text(record.versionId)&&optional(record.replacedAt,text)),
  legacyLog:value=>Array.isArray(value)&&value.every(entry=>isObject(entry)&&Number.isInteger(entry.ordinal)&&entry.ordinal>=0)&&new Set(value.map(entry=>entry.ordinal)).size===value.length,
  profile:value=>isObject(value)&&optional(value.version,finite)&&optional(value.profileHash,text),
  diaryHistory:value=>isObject(value)&&isObject(value.entries)&&Object.values(value.entries).every(isObject),
@@ -295,6 +313,16 @@ async function readHistorySection(env,resolution,budget,sources,page){
  const set=authorizedAliases(resolution);
  // A cursor of another canonical survivor never applies, whatever else this request can or cannot read; a Film without an authorized alias never issued one.
  if(page.cursor&&page.cursor.bound.survivor!==short(digestOf(resolution.filmId)))return {history:{status:'changed',reason:'identity_moved'}};
+ // The Predictions route (P17a). A source set without `predictionRoute` (the default) is the legacy per-alias read below, unchanged. With the route `film_id` the canonical Film's predictions are
+ // read and fenced on their own (route token + source tokens), whatever the aliases or the ratings evidence are; those only decide the Personal part.
+ let route={route:'legacy'};
+ if(sources?.routed===true&&typeof sources.predictionRoute==='function'){
+  try{route=await sources.predictionRoute({budget});}
+  catch(error){return unavailableHistory(reasonOf(error));}
+  if(!isObject(route)||route.problem||(route.route!=='film_id'&&route.route!=='legacy'))return unavailableHistory('prediction_unavailable');
+ }
+ if(route.route==='film_id'&&typeof route.token==='string'&&route.token.length)return readRelationalHistory(env,resolution,budget,sources,page,set,route);
+ if(route.route==='film_id')return unavailableHistory('prediction_unavailable');
  if(!set.storageIds.length){
   if(page.cursor)return {history:{status:'changed',reason:'alias_set_changed'}};
   return {history:{status:'unknown',reason:'no_authorized_alias',token:null,tokenStatus:'unavailable'}};
@@ -306,7 +334,7 @@ async function readHistorySection(env,resolution,budget,sources,page){
  let consumed=false;
  const fence=async()=>{consumed=true;return ratings.after();};
  try{
-  return await readOpenHistory(resolution,budget,sources,page,set,ratings,fence);
+  return await readOpenHistory(resolution,budget,sources,page,set,ratings,fence,route);
  }catch(error){
   return unavailableHistory(reasonOf(error),{source:error?.source??null});
  }finally{
@@ -314,24 +342,19 @@ async function readHistorySection(env,resolution,budget,sources,page){
  }
 }
 
-async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence){
+async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,route={route:'legacy'}){
  const coverage=ratings.coverage,complete=coverage.status==='complete';
  const list=[];
+ // An injected route reader (with a token) pins the legacy route as well: the readback below reads it again and a move is `generation_moved`, never a legacy answer served as current.
+ if(typeof route.token==='string'&&route.token.length)list.push({source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token});
  const take=async(source,key,args)=>{
   const limits=HISTORY_SOURCE_LIMITS[source];
   const result=accepted(source,await sources[READERS[source]](args,{budget,limits}),limits);
   list.push({source,key,status:result.status,token:result.token});
   return result;
  };
- const bundles={};let predictionsProved=true,filmBundle=null;
- // The route is the sources' own read of the prediction route (sources.predictionRoute); a source set without it is the legacy per-alias read, unchanged.
- const route=typeof sources.predictionRoute==='function'?await sources.predictionRoute({budget}):{route:'legacy'};
- if(route.problem)return unavailableHistory('prediction_unavailable');
- if(route.route==='film_id'){
-  const result=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});
-  if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
-  filmBundle=result.status==='recorded'?{filmId:resolution.filmId,bundle:result.value}:null;
- }else for(const storageId of set.storageIds){
+ const bundles={};let predictionsProved=true;
+ for(const storageId of set.storageIds){
   const result=await take('predictions',storageId,{storageId});
   bundles[storageId]=result.status==='recorded'?result.value:null;
   if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
@@ -344,7 +367,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
  const diaryState=await take('diaryState','state',{});
 
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
- const built=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,filmBundle,facts:reached.facts,legacyLog:legacyLog.value,diary:{history:diaryHistory.value},profile:profile.value,coverageComplete:complete,candidateLids,
+ const built=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,facts:reached.facts,legacyLog:legacyLog.value,diary:{history:diaryHistory.value},profile:profile.value,coverageComplete:complete,candidateLids,
   proof:{predictions:predictionsProved,ratings:reached.proven}});
  if(diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
  const state=diaryState.value,diaryComplete=diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
@@ -417,7 +440,111 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
   aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
   coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
   tokens,
-  sources:Object.fromEntries(['predictions','filmPredictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  sources:Object.fromEntries(['predictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  current:built.current,partial:status!=='present',notes:built.notes,events:slice,
+  page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
+ }};
+}
+
+
+// The canonical-Film predictions of a history whose route is `film_id`. Personal evidence (ratings facts, the legacy log, the Diary) stays an independent part: it needs aliases and an open ratings read, and a Film
+// without them still answers its Predictions substate (present, absent, conflict, unknown as proved) with its own fenced history. Personal facts are never manufactured.
+const personalItem=item=>item.source!=='filmPredictions'&&item.source!=='predictionRoute';
+function relationalReadback(expected,readback,limits){
+ if(!isObject(readback)||!Array.isArray(readback.tokens)||!nonNegative(readback.bytes)||!nonNegative(readback.scanned))throw new SourceFailure('history_source_unavailable','recheck');
+ if(readback.bytes>limits.maxBytes||readback.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','recheck');
+ const flat=list=>list.map(item=>JSON.stringify([item?.source,item?.key,item?.status,item?.token])).sort();
+ const same=pick=>JSON.stringify(flat(expected.filter(pick)))===JSON.stringify(flat(readback.tokens.filter(pick)));
+ return {predictions:same(item=>!personalItem(item)),personal:same(personalItem)};
+}
+async function readRelationalHistory(env,resolution,budget,sources,page,set,route){
+ if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
+ let ratings=null,personalProblem=null;
+ if(!set.storageIds.length){
+  if(page.cursor)return {history:{status:'changed',reason:'alias_set_changed'}};
+  personalProblem='no_authorized_alias';
+ }else{
+  const read=await readRatings(countedDatabase(database(env),budget),budget,resolution,set);
+  if(read.state==='budget')return unavailableHistory('budget_exceeded');
+  if(read.state==='open')ratings=read;else personalProblem=read.reason;
+ }
+ let consumed=false;
+ const fence=async()=>{consumed=true;return ratings?ratings.after():true;};
+ try{
+  return await readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route);
+ }catch(error){
+  return unavailableHistory(reasonOf(error),{source:error?.source??null});
+ }finally{
+  if(ratings&&!consumed){try{await ratings.after();}catch{/* the reservation is spent; nothing more to do */}}
+ }
+}
+async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route){
+ const coverage=ratings?ratings.coverage:{status:'incomplete',reason:personalProblem,token:'personal_unavailable:'+personalProblem};
+ const complete=coverage.status==='complete';
+ const list=[{source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token}];
+ const take=async(source,key,args)=>{
+  const limits=HISTORY_SOURCE_LIMITS[source];
+  const result=accepted(source,await sources[READERS[source]](args,{budget,limits}),limits);
+  list.push({source,key,status:result.status,token:result.token});
+  return result;
+ };
+ const prediction=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});
+ const predictionsProved=prediction.status!=='unreadable'&&prediction.status!=='invalid';
+ let reached={facts:[],proven:true},legacyLog={value:null},diaryHistory={status:'missing',value:null},diaryState={status:'missing',value:null};
+ if(ratings){
+  reached=factsFromEvidence(set.seeds,ratings.evidence);
+  legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
+  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+  diaryState=await take('diaryState','state',{});
+ }
+ const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
+ const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null};
+ const build=withPersonal=>buildAliasHistory({lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
+  diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,candidateLids:withPersonal?candidateLids:[],
+  proof:{predictions:predictionsProved,ratings:withPersonal&&reached.proven}});
+ let built=build(!!ratings);
+ if(ratings&&diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
+ const state=diaryState.value,diaryComplete=!!ratings&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
+ if(ratings&&!diaryComplete)built.notes.push('diary_coverage_partial');
+ built.notes.push('profile_match_unknown');
+ built.notes.sort();
+ const tokens={
+  survivor:digestOf(resolution.filmId),
+  aliases:digestOf({lids:[...set.lids].sort(),movies:[...set.movies].sort()}),
+  identity:resolution.fence.digest,
+  coverage:digestOf({status:coverage.status,reason:coverage.reason??null,token:coverage.token}),
+  sources:digestOf(list.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1)),
+ };
+ if(page.cursor){
+  const moved=historyCursorMismatch(page.cursor,tokens);
+  if(moved)return {history:{status:'changed',reason:moved}};
+  if(page.offset>built.events.length)return {history:{status:'invalid_cursor'}};
+ }
+ // E1: the readback of every token, then the shared ratings fence. A moved Predictions part (route or source) is `generation_moved` for the history; a moved Personal part only withdraws the Personal facts.
+ const expected=plain(list);
+ const readback=await sources.recheck(expected,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
+ const held=relationalReadback(expected,readback,HISTORY_SOURCE_LIMITS.recheck);
+ const ratingsHeld=await fence();
+ if(!held.predictions)return unavailableHistory('generation_moved');
+ let personal=ratings?{status:'read'}:{status:'unavailable',reason:personalProblem};
+ if(ratings&&(!held.personal||!ratingsHeld)){
+  personal={status:'unavailable',reason:'generation_moved'};
+  built=build(false);
+  built.notes.push('profile_match_unknown');built.notes.sort();
+ }
+ const personalReadable=personal.status==='read';
+ const slice=built.events.slice(page.offset,page.offset+page.limit);
+ const unreadable=list.some(item=>(item.source==='filmPredictions'||personalReadable)&&(item.status==='unreadable'||item.status==='invalid'));
+ const next=page.offset+page.limit<built.events.length?encodeHistoryCursor(page.offset+page.limit,tokens):null;
+ const status=personalReadable&&complete&&!unreadable&&diaryComplete&&reached.proven?'present':'partial';
+ const reason=status==='present'?undefined:!personalReadable?personal.reason:!complete?'coverage_incomplete':unreadable?'source_unreadable':!reached.proven?'ratings_facts_unproven':'diary_coverage_partial';
+ return {history:{
+  status,...(reason?{reason}:{}),personal,
+  aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
+  coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
+  tokens,
+  sources:Object.fromEntries(['filmPredictions','legacyLog','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  route:{route:route.route,token:route.token},
   current:built.current,partial:status!=='present',notes:built.notes,events:slice,
   page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
  }};

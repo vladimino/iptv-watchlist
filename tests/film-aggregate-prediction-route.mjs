@@ -201,5 +201,34 @@ const worldOf=({lids=['l5'],ratings=true}={})=>{
  for(const name of ['display','watchlist','availability','personal','history'])assert.ok(out.body[name],name+' is still served');
  assert.equal(out.body.availability.source,'published_epg');
 }
+// 8. The route is pinned across the whole read (review P1.3)
+{
+ const file=worldOf();relational(file,'film:tmdb:5');pointer(file,'l5',1);
+ const seq=list=>{let i=0;return db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>list[Math.min(i++,list.length-1)]});};
+ // legacy chosen, then film_id before the readback: the legacy answer is never served as current
+ const moved=await readWith(file,'tmdb_5',seq([{route:'legacy',token:'a'},{route:'film_id',token:'b'}]));
+ assert.deepEqual([moved.body.predictions.status,moved.body.predictions.reason],['unavailable','generation_moved'],JSON.stringify(moved.body.predictions));
+ // legacy chosen, token only changes
+ const tokenOnly=await readWith(file,'tmdb_5',seq([{route:'legacy',token:'a'},{route:'legacy',token:'b'}]));
+ assert.equal(tokenOnly.body.predictions.status,'unavailable');
+ // legacy stable: unchanged legacy section
+ const stable=await readWith(file,'tmdb_5',seq([{route:'legacy',token:'a'}]));
+ assert.equal(stable.body.predictions.source,'d1:prediction_pointer');
+ // film_id chosen, the token changes before the first keyed read: a moved route, not a fresh selection
+ const first=await readWith(file,'tmdb_5',seq([{route:'film_id',token:'a'},{route:'film_id',token:'b'},{route:'film_id',token:'b'}]));
+ assert.deepEqual([first.body.predictions.status,first.body.predictions.reason],['unavailable','route_moved'],JSON.stringify(first.body.predictions));
+ // film_id chosen, the token changes between the first read and the after-read
+ const late=await readWith(file,'tmdb_5',seq([{route:'film_id',token:'a'},{route:'film_id',token:'a'},{route:'film_id',token:'a'},{route:'film_id',token:'c'},{route:'film_id',token:'c'}]));
+ assert.deepEqual([late.body.predictions.status,late.body.predictions.reason],['unavailable','generation_moved'],JSON.stringify(late.body.predictions));
+ // a DB-backed counted route reader: its statements are charged to the request budget, the after-read reserves them, and a budget that cannot hold them is typed, never half an answer
+ const counted=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>db.prepare("SELECT 'film_id' AS route, 'g'||mode AS token FROM prediction_domain_authority WHERE id=1").first()});
+ const ok=await readWith(file,'tmdb_5',counted);
+ assert.equal(ok.body.predictions.status,'present',JSON.stringify(ok.body.predictions));
+ assert.ok(ok.calls.queries+ok.calls.statements<=REQUEST_STATEMENT_BUDGET);
+ const plain=await readWith(file,'tmdb_5',factory());
+ assert.ok(ok.calls.queries+ok.calls.statements>plain.calls.queries+plain.calls.statements,'the route statements are paid by the request');
+ const tight=await readWith(file,'tmdb_5',counted,{budgetLimit:12});
+ assert.ok(['unavailable'].includes(tight.body?.predictions?.status)||tight.http===503,JSON.stringify(tight.body?.predictions||tight.body));
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('film aggregate prediction route: legacy default unchanged, film_id branch by film.id without aliases or ratings coverage, typed absent/conflict/unavailable, moved route fails closed, counted and read-only');

@@ -123,27 +123,45 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  };
 
  // ---- route film_id (ADR 0245 P17a): the relational predictions of ONE canonical Film, read through the injected facade. Dormant: without `predictionRead` the route is legacy.
- // The bundle is bounded by the repository's own window (`readFilm` lineage window) and by the contract limits; the token binds the route token, the pointer outcome and every lineage version.
+ // Two keyed reads: the pointer with its version outcome, then ONE joined read of the lineage window (version columns and the typed reason; `detail_json` only up to a byte bound, the
+ // payload body never). Nothing here reads R2 or the whole catalog. The token binds the route token, the pointer outcome and every window row, so the recheck (identity projection only) fences all of it.
+ const DETAIL_MAX=2000;
  const facadeOf=budget=>predictionRead(dbOf(budget));
- async function filmBundle(budget,filmId,limits){
+ const lineageToken=row=>[row.version_id,row.replaced_at,row.reason,Number(row.detail_bytes)||0,row.payload_sha256];
+ const detailOf=row=>{
+  if(!row.detail_bytes)return {};
+  if(typeof row.detail_json!=='string')return {lineageDetailOmitted:true,lineageDetailBytes:Number(row.detail_bytes)};
+  const parsed=parsedJson(row.detail_json);
+  return parsed===undefined?{lineageDetailOmitted:true,lineageDetailBytes:Number(row.detail_bytes)}:{lineageDetail:parsed};
+ };
+ async function filmBundle(budget,filmId,limits,{tokensOnly=false}={}){
   const facade=facadeOf(budget);
-  // Two keyed reads (the pointer with its version outcome, then the lineage window): five statements, not the whole picture of the Film.
   const now=await facade.current([filmId]);
   if(now.route!=='film_id')return unreadable('unreadable:prediction:route');
   const outcome=now.films?.[filmId];
   const state=outcome?.state;
-  if(state==='absent')return {status:'missing',token:absence('predictions','film_id',now.token),bytes:0,scanned:0,value:null};
-  if(state!=='present'&&state!=='conflict')return unreadable('unreadable:prediction:'+String(outcome?.reason||state||'unknown'));
-  const lined=await facade.lineage(filmId);
+  if(state!=='absent'&&state!=='present'&&state!=='conflict')return unreadable('unreadable:prediction:'+String(outcome?.reason||state||'unknown'));
+  const lined=await facade.lineageFacts(filmId,{tokensOnly,detailMaxBytes:DETAIL_MAX});
   if(lined.route!=='film_id'||lined.token!==now.token||!Array.isArray(lined.lineage?.rows))return unreadable('unreadable:prediction:'+(lined.route===null?'lineage':'route_moved'));
-  const rows=lined.lineage.rows;
+  const rows=lined.lineage.rows,total=lined.lineage.total??0;
+  const token=sha256Hex(JSON.stringify({route:now.token,filmId,pointer:outcome,lineage:rows.map(lineageToken),total}));
+  // A pointer that is absent with no lineage evidence is a proven absence; with lineage rows the history is still recorded: a missing current never means an empty history.
+  if(state==='absent'&&!rows.length&&!total)return {status:'missing',token,bytes:0,scanned:0,value:null};
   const scanned=rows.length+(state==='present'?1:0);
-  const history=rows.map(row=>({versionId:row.version_id,replacedAt:row.replaced_at??null,reason:row.reason??null}));
-  const current=state==='present'?{versionId:outcome.versionId,filmId,predictedRating:outcome.predictedRating,probability4Plus:outcome.probability4Plus,confidence:outcome.confidence,generatedAt:outcome.generatedAt??null,
-   tasteProfileVersion:outcome.profileVersion??null,tasteProfileHash:outcome.profileHash??null,fingerprintHash:outcome.boundFingerprintHash??null,fingerprintSchemaVersion:outcome.boundSchemaVersion??null}:null;
-  const value={current,history,...(state==='conflict'?{conflict:outcome.reason??'conflict'}:{})};
+  if(tokensOnly){
+   const measured=utf8(JSON.stringify(rows));
+   return scanned>limits.maxScanned||measured>limits.maxBytes?{status:'over_cap',token,bytes:measured,scanned}:{status:'recorded',token,bytes:measured,scanned};
+  }
+  const history=rows.map(row=>({versionId:row.version_id,predictedRating:row.predicted_rating,probability4Plus:row.probability_4plus,confidence:row.confidence,generatedAt:row.generated_at??null,
+   tasteProfileVersion:row.profile_version??null,tasteProfileHash:row.profile_hash??null,predictionPromptVersion:row.prediction_prompt_version??null,runId:row.run_id??null,
+   fingerprintHash:row.bound_fingerprint_hash??null,fingerprintSchemaVersion:row.bound_fingerprint_schema_version??null,boundGenerationId:row.bound_fingerprint_generation_id??null,
+   contentSha256:row.payload_sha256??null,replacedAt:row.replaced_at??null,lineageReason:row.reason??null,...detailOf(row)}));
+  const current=state==='present'?{versionId:outcome.versionId,predictedRating:outcome.predictedRating,probability4Plus:outcome.probability4Plus,confidence:outcome.confidence,generatedAt:outcome.generatedAt??null,
+   tasteProfileVersion:outcome.profileVersion??null,tasteProfileHash:outcome.profileHash??null,predictionPromptVersion:outcome.predictionPromptVersion??null,runId:outcome.runId??null,
+   fingerprintHash:outcome.boundFingerprintHash??null,fingerprintSchemaVersion:outcome.boundSchemaVersion??null,boundGenerationId:outcome.boundGenerationId??null,
+   currentGenerationId:outcome.currentGenerationId??null,contentSha256:outcome.payloadSha256??null}:null;
+  const value={state,current,history,total,...(state==='conflict'?{conflict:outcome.reason??'conflict',currentGenerationId:outcome.currentGenerationId??null}:{})};
   const bytes=utf8(JSON.stringify(value));
-  const token=sha256Hex(JSON.stringify({route:now.token,filmId,pointer:outcome,lineage:rows.map(row=>[row.version_id,row.replaced_at]),total:lined.lineage.total??0}));
   if(scanned>limits.maxScanned||bytes>limits.maxBytes)return {status:'over_cap',token,bytes,scanned};
   return {status:'recorded',token,bytes,scanned,value};
  }
@@ -266,17 +284,20 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  }
 
  return {
+  // True only when a prediction read factory was injected: the aggregate then reads the route; the default source set takes the legacy path with no extra call.
+  routed:typeof predictionRead==='function',
   async predictionRoute({budget}){
    if(typeof predictionRead!=='function')return {route:'legacy'};
    try{
     const route=await facadeOf(budget).route();
-    return route.problem?{problem:route.problem}:{route:route.route};
+    return route.problem?{problem:route.problem}:{route:route.route,token:route.token};
    }catch(error){if(isBudget(error))throw budgetError();return {problem:'route_unreadable'};}
   },
   async predictionByFilm({filmId},{budget,limits}){return paid(async()=>{
    if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
    const out=await filmBundle(budget,filmId,limits);
-   if(out.status==='recorded')admit(out.bytes);
+   // the bytes actually read are charged to the request; a bundle that does not fit the cumulative ceiling is refused, never admitted silently
+   if((out.status==='recorded'||out.status==='over_cap')&&!admit(out.bytes))return {status:'over_cap',token:out.token,bytes:out.bytes,scanned:out.scanned};
    return out;
   });},
   async predictionBundle({storageId},{budget,limits}){return paid(async()=>{
@@ -328,10 +349,16 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
     const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
     if(remain.maxBytes<1&&bytes>0||remain.maxScanned<1)return {tokens,bytes,scanned};
     const again=await (async()=>{
+     if(item.source==='predictionRoute'){
+      if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
+      const route=await facadeOf(budget).route();
+      return route.problem?unreadable('unreadable:prediction:route'):{status:'recorded',token:route.route+':'+route.token,bytes:0,scanned:0};
+     }
      if(item.source==='filmPredictions'){
       if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
-      const live=await filmBundle(budget,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.filmPredictions.maxBytes,remain.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.filmPredictions.maxScanned,remain.maxScanned)});
-      return {status:live.status,token:live.token,bytes:0,scanned:live.scanned};
+      // identity projection of the window; its bytes and rows are charged to the recheck like any other readback
+      const live=await filmBundle(budget,item.key,{maxBytes:remain.maxBytes,maxScanned:remain.maxScanned},{tokensOnly:true});
+      return {status:live.status,token:live.token,bytes:live.bytes||0,scanned:live.scanned||0};
      }
      if(item.source==='predictions'){
       const {db,authority}=await predictionAuthority(budget,true);

@@ -68,6 +68,10 @@ export const READ_STATEMENTS=Object.freeze({
  basisOfGeneration:'SELECT * FROM film_prediction_basis WHERE film_id=? AND generation_event_id=?',
  lineage:'SELECT version_id,replaced_at,reason,detail_json FROM film_prediction_lineage WHERE film_id=? ORDER BY replaced_at DESC,version_id DESC LIMIT ?',
  lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage WHERE film_id=?',
+ // The history read of the window (P17a): the version FACTS of each replaced version, never the payload body, and `detail_json` only up to a byte bound (its length is always reported).
+ lineageFacts:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(l.detail_json AS BLOB))<=? THEN l.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
+ // The recheck of that window: only what identifies and fences it.
+ lineageTokens:'SELECT l.version_id,l.replaced_at,l.reason,LENGTH(CAST(l.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256 FROM film_prediction_lineage l JOIN film_prediction_version v ON v.film_id=l.film_id AND v.version_id=l.version_id WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -266,6 +270,11 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  async function readLineage(filmId,{limit=HISTORY_WINDOW}={}){
   const [rows,total]=await Promise.all([many(READ_STATEMENTS.lineage,[filmId,limit]),one(READ_STATEMENTS.lineageCount,[filmId])]);
   return {window:limit,total:total?.n??0,rows};
+ }
+ // One batch (rows + evidence count). `tokensOnly` selects the identity projection of the recheck.
+ async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false}={}){
+  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit]],[READ_STATEMENTS.lineageCount,[filmId]]]);
+  return {window:limit,total:count[0]?.n??0,rows};
  }
  async function readRetry(filmIds){
   const out=Object.create(null);
@@ -664,7 +673,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 

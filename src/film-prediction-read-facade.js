@@ -96,5 +96,15 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,lineage:result.films[id]};
  }
 
- return {current,film,retry,lineage,route:()=>readRouteSafely(readRoute)};
+ // The bounded version facts of the lineage window (history read): the same route discipline, the repository's single joined read.
+ async function lineageFacts(filmId,options={}){
+  const [id]=idsOf([filmId]);
+  const result=await routed([id],{
+   [ROUTES.legacy]:legacy&&typeof legacy.lineageFacts==='function'?async()=>({[id]:await legacy.lineageFacts(id,options)}):null,
+   [ROUTES.filmId]:repository&&typeof repository.readLineageFacts==='function'?async()=>({[id]:await repository.readLineageFacts(id,options)}):null,
+  });
+  return {route:result.route,token:result.token,lineage:result.films[id]};
+ }
+
+ return {current,film,retry,lineage,lineageFacts,route:()=>readRouteSafely(readRoute)};
 }

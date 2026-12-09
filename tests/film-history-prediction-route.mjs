@@ -77,128 +77,195 @@ const ownerTitle=(file,sourceKey,link,value)=>sqlite(file,`INSERT OR REPLACE INT
 const H=c=>c.repeat(64).slice(0,64);
 const noBucket={head:async()=>null,get:async()=>null};
 const T=q(AT);
-// A relational current prediction with a CONSISTENT payload (digest and version identity hold), plus `replaced` lineage versions.
-function relational(file,filmId,{rating=4,replaced=[],conflict=false}={}){
- const F=q(filmId),hash=H('a'),G=q('gen-'+filmId);
- const payloadOf=(r,day)=>({filmId,predictedRating:r,probability4Plus:0.6,confidence:'medium',generatedAt:'2026-09-'+String(day).padStart(2,'0')+'T10:00:00.000Z',fingerprintHash:hash,fingerprintSchemaVersion:1});
- const version=(payload,tag)=>{const text=JSON.stringify(payload),id=versionIdOf(payload);
-  return {id,sql:`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${F},'${id}',${payload.predictedRating},0.6,'medium',3,'${H('d')}',1,${q(payload.generatedAt)},${G},'${hash}',1,${q(text)},'${sha256(text)}',${T});`};};
+// A relational prediction written straight into the 0064 tables with a CONSISTENT payload (digest and version identity hold). `replaced` are lineage versions:
+// [rating, day, {confidence, runId, detail, bigPayload}]. `pointer:false` leaves no pointer row (lineage evidence only).
+function relational(file,filmId,{rating=4,replaced=[],conflict=false,pointer=true,day=28}={}){
+ const F=q(filmId),hash=H('a'),G=q('gen-'+filmId),G2=q('gen2-'+filmId);
+ const payloadOf=(r,d,extra={})=>({filmId,predictedRating:r,probability4Plus:0.6,confidence:extra.confidence||'medium',generatedAt:'2026-09-'+String(d).padStart(2,'0')+'T10:00:00.000Z',fingerprintHash:hash,fingerprintSchemaVersion:1,...(extra.bigPayload?{blob:'x'.repeat(extra.bigPayload)}:{})});
+ const version=(payload,extra={})=>{const text=JSON.stringify(payload),id=versionIdOf(payload);
+  return {id,sql:`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${F},'${id}',${payload.predictedRating},0.6,${q(payload.confidence)},3,'${H('d')}',2,${q(extra.runId||'run-x')},${q(payload.generatedAt)},${G},'${hash}',1,${q(text)},'${sha256(text)}',${T});`};};
  let sql=`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${F},'${hash}','{}','${sha256('{}')}',${T});`
-  +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,created_at) VALUES (${F},${G},'${hash}',1,1,'legacy_import','unknown',${T});`;
- const old=replaced.map(([r,day],i)=>{const v=version(payloadOf(r,day));sql+=v.sql+`INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (${F},'${v.id}','2026-09-${String(day+1).padStart(2,'0')}T10:00:00.000Z','superseded',NULL);`;return v.id;});
- const cur=version(payloadOf(rating,28));
- sql+=cur.sql+(conflict?`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (${F},'conflict',NULL,${G},'incomparable_holders',${T});`
-  :`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${F},'present','${cur.id}',${G},${T});`);
+  +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,created_at) VALUES (${F},${G},'${hash}',1,1,'legacy_import','unknown',${T});`
+  +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,created_at) VALUES (${F},${G2},'${hash}',1,1,'legacy_import','unknown',${T});`;
+ const old=replaced.map(([r,d,extra={}])=>{const v=version(payloadOf(r,d,extra),extra);
+  sql+=v.sql+`INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (${F},'${v.id}','2026-09-${String(d+1).padStart(2,'0')}T10:00:00.000Z','${extra.reason||'superseded'}',${extra.detail?q(JSON.stringify({note:extra.detail})):'NULL'});`;return v.id;});
+ const cur=version(payloadOf(rating,day),{runId:'run-cur'});
+ sql+=cur.sql;
+ if(pointer)sql+=conflict?`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (${F},'conflict',NULL,${G2},'incomparable_holders',${T});`
+  :`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${F},'present','${cur.id}',${G2},${T});`;
  sqlite(file,sql);
  return {current:cur.id,old};
 }
 globalThis.fetch=()=>{throw new Error('network must not be touched');};
 let routeNow={route:'film_id',token:'m1'};
 const factory=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>routeNow});
-const worldOf=()=>{
+const worldOf=({aliases=true}={})=>{
  const file=blank();
- film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
- putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
- putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
+ film(file,'film:tmdb:5',aliases?[['tmdb','5'],['letterboxd','l5']]:[]);
+ if(aliases){
+  putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
+  putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
+  view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
+ }
  return file;
 };
-const historyOf=async(file,{predictionRead=factory,options={},limit=100,cursor,tweak}={})=>{
+const historyOf=async(file,{predictionRead=factory,options={},limit=100,cursor,tweak,id='tmdb_5'}={})=>{
  const DB=d1Standin(file,options);const env={DB,BUCKET:noBucket};
  const sources=createFilmHistorySources(env,{predictionRead});
  const wrapped=tweak?tweak(sources):sources;
- const out=await readFilmHistory(env,'tmdb_5',{limit,cursor,sources:wrapped});
+ const out=await readFilmHistory(env,id,{limit,cursor,sources:wrapped});
  return {...out,calls:DB.calls};
 };
 const predictionEvents=out=>out.body.history.events.filter(e=>e.type==='prediction');
+const sqlSeen=[];
 
-// 1. Default sources (no facade): the per-alias legacy read, unchanged; the film_id source is never asked.
+// 1. Default sources and a legacy-route facade: the legacy envelope is exact (no new source key, same events); only the pinned route joins the sources digest.
 {
  const file=worldOf();
  const a=await historyOf(file,{predictionRead:null});
  assert.equal(a.http,200,JSON.stringify(a.body));
- assert.deepEqual(a.body.history.sources.filmPredictions,[],'the relational source is not asked on the legacy route');
+ assert.deepEqual(Object.keys(a.body.history.sources),['predictions','legacyLog','profile','diaryHistory','diaryState'],'no relational key in the legacy envelope');
+ assert.ok(!('route' in a.body.history)&&!('personal' in a.body.history));
+ routeNow={route:'legacy',token:'m0'};
+ const b=await historyOf(file);
+ assert.deepEqual(b.body.history.events,a.body.history.events);
+ assert.deepEqual(Object.keys(b.body.history.sources),Object.keys(a.body.history.sources));
+ assert.equal(b.body.history.status,a.body.history.status);
+ // legacy route pinned: legacy chosen, film_id at the readback
+ let reads=0;
+ const moved=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>reads++<1?{route:'legacy',token:'m0'}:{route:'film_id',token:'m1'}})});
+ assert.deepEqual([moved.body.history.status,moved.body.history.reason],['unavailable','generation_moved'],JSON.stringify(moved.body.history));
+ // legacy chosen, only the token moves
+ reads=0;
+ const tokenOnly=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'legacy',token:reads++<1?'a':'b'})})});
+ assert.deepEqual([tokenOnly.body.history.status,tokenOnly.body.history.reason],['unavailable','generation_moved']);
 }
-// 2. Route film_id, present: current + lineage window of the canonical Film, no alias bundle, no R2 object named.
+// 2. Route film_id, present with lineage: version facts, provenance, stable version identity, typed lineage reason.
 {
  routeNow={route:'film_id',token:'m1'};
- const file=worldOf();const ids=relational(file,'film:tmdb:5',{rating:4.5,replaced:[[3,1],[3.5,5]]});
+ const file=worldOf();
+ const ids=relational(file,'film:tmdb:5',{rating:4.5,replaced:[[3,1,{confidence:'low',runId:'run-a',reason:'superseded'}],[3.5,5,{confidence:'high',runId:'run-b',reason:'reconciled_dominated',detail:'because'}]]});
  const out=await historyOf(file);
  assert.equal(out.http,200,JSON.stringify(out.body));
-
- const events=predictionEvents(out);
+ const h=out.body.history,events=predictionEvents(out);
  assert.equal(events.length,3);
- assert.ok(events.every(e=>e.storageId==='film:tmdb:5'&&e.identity.startsWith('film:tmdb:5|prediction|')),'one bundle of the canonical Film, never one per alias');
- const current=events.find(e=>e.position==='current');
- assert.equal(current.predictedRating,4.5);assert.equal(current.confidence,'medium');
- assert.deepEqual(events.filter(e=>e.position==='history').map(e=>e.replacedAt).sort(),['2026-09-02T10:00:00.000Z','2026-09-06T10:00:00.000Z']);
- assert.ok(events.every(e=>e.version.status==='none'&&e.version.r2Key===null),'a relational record names no R2 object');
- assert.deepEqual(out.body.history.sources.filmPredictions,['recorded']);
- assert.deepEqual(out.body.history.sources.predictions,[],'the per-alias legacy bundle is not read on this route');
- // parity: the same call twice gives the same tokens and events
- const again=await historyOf(file);
- assert.deepEqual(again.body.history.tokens,out.body.history.tokens);assert.deepEqual(again.body.history.events,out.body.history.events);
- assert.ok(out.calls.queries+out.calls.statements<=40,'inside the request statement budget');
- // pagination keeps working over relational events and the cursor is bound to the source token
+ assert.deepEqual(Object.keys(h.sources),['filmPredictions','legacyLog','diaryHistory','diaryState']);
+ assert.ok(events.every(e=>e.storageId==='film:tmdb:5'&&e.identity==='film:tmdb:5|prediction|version|'+e.provenance.versionId),'one bundle of the canonical Film, identity by version');
+ const byRating=Object.fromEntries(events.map(e=>[e.predictedRating,e]));
+ assert.equal(byRating[4.5].position,'current');assert.equal(byRating[4.5].provenance.versionId,ids.current);
+ assert.equal(byRating[4.5].runId,'run-cur');assert.equal(byRating[4.5].predictionPromptVersion,2);assert.equal(byRating[4.5].provenance.boundGenerationId,'gen-film:tmdb:5');assert.equal(byRating[4.5].provenance.currentGenerationId,'gen2-film:tmdb:5','the independent current generation is kept apart from the bound one');
+ assert.equal(byRating[3].confidence,'low');assert.equal(byRating[3].runId,'run-a');assert.equal(byRating[3].replacedAt,'2026-09-02T10:00:00.000Z');assert.equal(byRating[3].provenance.lineageReason,'superseded');
+ assert.equal(byRating[3.5].confidence,'high');assert.equal(byRating[3.5].provenance.lineageReason,'reconciled_dominated');assert.deepEqual(byRating[3.5].provenance.lineageDetail,{note:'because'});
+ assert.equal(byRating[3].generatedAt,'2026-09-01T10:00:00.000Z');assert.equal(byRating[3].tasteProfileVersion,3);assert.equal(byRating[3].fingerprintHash,H('a'));
+ assert.ok(events.every(e=>e.version.status==='none'&&e.version.r2Key===null));
+ assert.deepEqual(h.current.prediction.status,'present');
+ assert.deepEqual(h.current.prediction.values.map(v=>[v.filmId,v.value.predictedRating,v.provenance.versionId]),[['film:tmdb:5',4.5,ids.current]]);
+ assert.deepEqual(h.route,{route:'film_id',token:'m1'});
+ // identity is stable when a newer lineage row enters the window
+ const before=new Set(events.map(e=>e.identity));
+ sqlite(file,`INSERT INTO film_prediction_version SELECT film_id,'${H('f')}',2,0.6,'low',3,profile_hash,2,'run-n','2026-09-30T10:00:00.000Z',bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at FROM film_prediction_version WHERE version_id='${ids.old[0]}';INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES ('film:tmdb:5','${H('f')}','2026-09-30T11:00:00.000Z','superseded',NULL);`);
+ const after=await historyOf(file);
+ const afterIds=new Set(predictionEvents(after).map(e=>e.identity));
+ for(const id of before)assert.ok(afterIds.has(id),'an earlier event keeps its identity: '+id);
+ assert.equal(afterIds.size,before.size+1);
+ // pagination over relational events
  const p1=await historyOf(file,{limit:2});
  assert.equal(p1.body.history.events.length,2);assert.ok(p1.body.history.page.nextCursor);
  const p2=await historyOf(file,{limit:2,cursor:p1.body.history.page.nextCursor});
  assert.equal(p2.http,200,JSON.stringify(p2.body));
  assert.equal(p2.body.history.events.length,p1.body.history.page.total-2);
+ assert.ok(out.calls.queries+out.calls.statements<=40,'inside the request statement budget');
 }
-// 3. Independent of the legacy pointer and of ratings coverage: the legacy pointer says another value and is not read.
-{
- routeNow={route:'film_id',token:'m1'};
- const file=worldOf();relational(file,'film:tmdb:5',{rating:4.5});
- sqlite(file,"DELETE FROM ratings_view");
- const out=await historyOf(file);
- assert.equal(out.http,200,JSON.stringify(out.body));
- assert.equal(predictionEvents(out).length,1);
-}
-// 4. Absent and conflict are typed, never an invented current.
+// 3. Bounds: an ignored huge payload body and a huge detail are never read or returned; the recheck reports its real rows and bytes.
 {
  routeNow={route:'film_id',token:'m1'};
  const file=worldOf();
- const none=await historyOf(file);
- assert.equal(none.http,200);assert.equal(predictionEvents(none).length,0);assert.deepEqual(none.body.history.sources.filmPredictions,['missing']);
+ relational(file,'film:tmdb:5',{replaced:[[3,1,{bigPayload:300000,detail:'Q'.repeat(5000)}]]});
+ const seen=[];let readback=null;
+ const out=await historyOf(file,{options:{onQuery:async text=>{seen.push(text);}},tweak:sources=>({...sources,recheck:async(list,ctx)=>{readback=await sources.recheck(list,ctx);return readback;}})});
+ assert.equal(out.http,200,JSON.stringify(out.body));
+ assert.ok(!seen.some(text=>/payload_json/.test(text)),'the payload body is never selected');
+ assert.ok(!JSON.stringify(out.body).includes('xxxxxxxx')&&!JSON.stringify(out.body).includes('QQQQQ'),'neither the payload nor the oversized detail is returned');
+ const old=predictionEvents(out).find(e=>e.position==='history');
+ assert.equal(old.provenance.lineageDetailOmitted,true);assert.ok(old.provenance.lineageDetailBytes>2000);
+ const rf=readback.tokens.find(item=>item.source==='filmPredictions');
+ assert.equal(rf.status,'recorded');
+ assert.ok(readback.bytes>0&&readback.scanned===2,'the recheck charges the rows and bytes it read: '+JSON.stringify([readback.bytes,readback.scanned]));
+ // the cumulative ceiling refuses instead of admitting silently
+ const tight=await historyOf(file,{tweak:sources=>({...sources,async predictionByFilm(args,ctx){return sources.predictionByFilm(args,{...ctx,limits:{maxBytes:50,maxScanned:5000}});}})});
+ assert.notEqual(tight.body.history.status,'present');assert.ok(['history_source_over_cap'].includes(tight.body.history.reason),JSON.stringify(tight.body.history));
+}
+// 4. The Predictions substate is proved by its own read: absent, conflict (with and without lineage), absent pointer with lineage evidence, unknown.
+{
+ routeNow={route:'film_id',token:'m1'};
+ const none=await historyOf(worldOf());
+ assert.equal(none.http,200);assert.deepEqual(none.body.history.current.prediction,{status:'absent',values:[]});assert.deepEqual(none.body.history.sources.filmPredictions,['missing']);
  const c=worldOf();relational(c,'film:tmdb:5',{conflict:true});
  const conflict=await historyOf(c);
  assert.equal(conflict.http,200,JSON.stringify(conflict.body));
- assert.equal(predictionEvents(conflict).filter(e=>e.position==='current').length,0,'a conflict names no current value');
+ assert.deepEqual([conflict.body.history.current.prediction.status,conflict.body.history.current.prediction.reason,conflict.body.history.current.prediction.values],['conflict','incomparable_holders',[]],'a proven conflict is never reported as absent');
+ const l=worldOf();relational(l,'film:tmdb:5',{pointer:false,replaced:[[3,1]]});
+ const lineageOnly=await historyOf(l);
+ assert.equal(lineageOnly.body.history.current.prediction.status,'absent');
+ assert.equal(predictionEvents(lineageOnly).length,1,'a missing current does not erase the lineage evidence');
+ assert.deepEqual(lineageOnly.body.history.sources.filmPredictions,['recorded']);
+ const f=worldOf();relational(f,'film:tmdb:5');
+ const failing=await historyOf(f,{options:{rewrite:sql=>/film_prediction_pointer/.test(sql)?'SELECT * FROM no_such_table':sql}});
+ assert.equal(failing.body.history.current.prediction.status,'unknown');
+ assert.equal(failing.body.history.current.prediction.reason,'prediction_source_unreadable');
+ assert.equal(failing.body.history.status,'partial');assert.equal(predictionEvents(failing).length,0,'an unreadable read serves no current value');
 }
-// 5. Route problems and a moved route: typed unavailable, no fallback to the legacy bundle, no mixed answer.
+// 5. Independence from aliases and ratings: the Personal part is withdrawn and typed, the Predictions history stays.
+{
+ routeNow={route:'film_id',token:'m1'};
+ const noAlias=worldOf({aliases:false});relational(noAlias,'film:tmdb:5',{replaced:[[3,1]]});
+ const a=await historyOf(noAlias,{id:'film:tmdb:5'});
+ assert.equal(a.http,200,JSON.stringify(a.body));
+ assert.deepEqual([a.body.history.status,a.body.history.reason],['partial','no_authorized_alias']);
+ assert.deepEqual(a.body.history.personal,{status:'unavailable',reason:'no_authorized_alias'});
+ assert.equal(a.body.history.current.prediction.status,'present');
+ assert.deepEqual(a.body.history.events.map(e=>e.type),['prediction','prediction'],'no Personal fact is manufactured');
+ // ratings not open
+ const unopened=worldOf();relational(unopened,'film:tmdb:5');
+ sqlite(unopened,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ const u=await historyOf(unopened);
+ assert.equal(u.http,200,JSON.stringify(u.body));
+ assert.equal(u.body.history.personal.status,'unavailable');assert.equal(u.body.history.status,'partial');
+ assert.equal(u.body.history.current.prediction.status,'present');
+ // ratings moved during the read: the Personal facts are withdrawn, the independently fenced Predictions part stays
+ const moved=worldOf();relational(moved,'film:tmdb:5');
+ let flipped=false;
+ const m=await historyOf(moved,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{sqlite(moved,"UPDATE ratings_view SET actual_rating=2 WHERE alias_id='l5';UPDATE ratings_document SET etag='moved' WHERE key='letterboxd/facts/links.json'");flipped=true;return sources.recheck(list,ctx);}})});
+ assert.equal(m.http,200,JSON.stringify(m.body));
+ assert.ok(flipped);
+ assert.equal(m.body.history.current.prediction.status,'present');
+ assert.equal(m.body.history.status,'partial');
+ assert.deepEqual(m.body.history.events.map(e=>e.type),['prediction'],'no Personal fact survives a moved ratings read');
+}
+// 6. Route problems and a moved route: typed unavailable, no legacy fallback, no mixed answer.
 {
  const file=worldOf();relational(file,'film:tmdb:5');
- {
-  const out=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>{throw new Error('boom');}})});
-  assert.equal(out.body.history.status,'unavailable');
-  assert.equal(out.body.history.reason,'prediction_unavailable',JSON.stringify(out.body.history));
-  assert.equal(predictionEvents({body:{history:{events:out.body.history.events||[]}}}).length,0,'no legacy fallback, no mixed answer');
- }
- // the route moves between the first read and the recheck
+ const bad=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>{throw new Error('boom');}})});
+ assert.deepEqual([bad.body.history.status,bad.body.history.reason],['unavailable','prediction_unavailable'],JSON.stringify(bad.body.history));
+ assert.ok(!bad.body.history.events,'no legacy fallback, no mixed answer');
  let reads=0;
  const moving=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:'m'+(reads++>=6?'2':'1')})});
  const moved=await historyOf(file,{predictionRead:moving});
-assert.deepEqual([moved.body.history.status,moved.body.history.reason],['unavailable','generation_moved'],JSON.stringify(moved.body.history));
+ assert.deepEqual([moved.body.history.status,moved.body.history.reason],['unavailable','generation_moved'],JSON.stringify(moved.body.history));
+ // film_id chosen, the token changes before the first keyed read
+ reads=0;
+ const early=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:reads++<1?'a':'b'})});
+ const e=await historyOf(file,{predictionRead:early});
+ assert.deepEqual([e.body.history.status,e.body.history.reason],['unavailable','generation_moved'],JSON.stringify(e.body.history));
+ // a DB-backed counted route reader pays its statements in the request budget
+ const counted=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>db.prepare("SELECT 'film_id' AS route, 'g'||mode AS token FROM prediction_domain_authority WHERE id=1").first()});
+ const ok=await historyOf(file,{predictionRead:counted});
+ assert.equal(ok.body.history.current.prediction.status,'present',JSON.stringify(ok.body.history));
+ const plain=await historyOf(file);
+ assert.ok(ok.calls.queries+ok.calls.statements>plain.calls.queries+plain.calls.statements,'route statements are paid by the request');
+ assert.ok(ok.calls.queries+ok.calls.statements<=40);
 }
-// 6. A read failure of the relational branch is typed and never served as an empty history.
-{
- routeNow={route:'film_id',token:'m1'};
- const file=worldOf();relational(file,'film:tmdb:5');
- const out=await historyOf(file,{options:{rewrite:sql=>/film_prediction_pointer/.test(sql)?'SELECT * FROM no_such_table':sql}});
- assert.notEqual(predictionEvents(out).length,1,'a failing read does not serve a current value');
- assert.ok(!(out.http===200&&out.body.history.status==='present'),JSON.stringify(out.body.history));
-}
-// 7. Bounds: a bundle over the contract caps is `over_cap`, never truncated.
-{
- routeNow={route:'film_id',token:'m1'};
- const file=worldOf();relational(file,'film:tmdb:5');
- const wrap=sources=>({...sources,async predictionByFilm(args,context){return sources.predictionByFilm(args,{...context,limits:{maxBytes:10,maxScanned:5000}});}});
- const out=await historyOf(file,{tweak:wrap});
- assert.ok(out.body.history.status==='unavailable'||out.body.history.reason,JSON.stringify(out.body.history));
- assert.notEqual(out.body.history.status,'present');
-}
-// 8. Read-only: the database is byte-identical after every read above.
+// 7. Read-only.
 {
  routeNow={route:'film_id',token:'m1'};
  const file=worldOf();relational(file,'film:tmdb:5',{replaced:[[3,1]]});

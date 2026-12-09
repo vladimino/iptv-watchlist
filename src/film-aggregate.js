@@ -437,23 +437,33 @@ const FILM_ID_PREDICTION_SOURCE='d1:film_id_prediction';
 function filmIdCurrent(outcome){
  return [{filmId:outcome.filmId,versionId:outcome.versionId,predictedRating:outcome.predictedRating??null,probability4Plus:outcome.probability4Plus??null,confidence:outcome.confidence??null,profileVersion:outcome.profileVersion??null,profileHash:outcome.profileHash??null,fingerprintHash:outcome.boundFingerprintHash??null,currentGenerationId:outcome.currentGenerationId??null,updatedAt:outcome.updatedAt??null}];
 }
-async function predictionsSectionByFilmId(facade,fence,filmId){
+async function predictionsSectionByFilmId(facade,fence,filmId,pin,routeCost){
  const readNow=async()=>{
   const answer=await facade.current([filmId]);
   return {route:answer.route,token:answer.token,outcome:answer.films?.[filmId]??{state:'unknown',reason:'missing_answer'}};
  };
  const first=await readNow();
  const {outcome}=first;
- if(first.route!=='film_id'||outcome.state==='unknown'||outcome.state==='unknown_film'||outcome.state==='redirected')return {section:unavailable('prediction_unavailable')};
+ // The route chosen before the read is pinned: a different route or token at the first read is a moved route, never a fresh selection.
+ if(first.route!=='film_id'||first.token!==pin.token)return {section:unavailable('route_moved')};
+ if(outcome.state==='unknown'||outcome.state==='unknown_film'||outcome.state==='redirected')return {section:unavailable('prediction_unavailable')};
  const tokenOf=read=>({route:read.route,routeToken:read.token,pointer:digestOf(read.outcome)});
  const token=tokenOf(first);
  const section={status:outcome.state==='present'?'present':outcome.state==='conflict'?'conflict':'absent',source:FILM_ID_PREDICTION_SOURCE,filmId,token,
   current:outcome.state==='present'?filmIdCurrent({...outcome,filmId}):[],
   ...(outcome.state==='absent'?{reason:'none'}:{}),...(outcome.state==='conflict'?{reason:outcome.reason??'conflict'}:{}),
   lineage:{status:'unavailable',reason:'history_route'}};
- // the after-read costs the same statements the first read did: the reservation of this section holds them (three redeems, one per statement of the keyed batch)
- const after=async()=>{for(let i=0;i<FILM_ID_READ_STATEMENTS;i++)if(!fence.redeem())return false;const now=await readNow();return digestOf(tokenOf(now))===digestOf(token);};
+ // the after-read costs what the first read did: the keyed batch plus the route read the facade makes before and after it; the reservation of this section holds them
+ const after=async()=>{for(let i=0;i<FILM_ID_READ_STATEMENTS+2*routeCost;i++)if(!fence.redeem())return false;const now=await readNow();return now.token===pin.token&&digestOf(tokenOf(now))===digestOf(token);};
  return {section,after};
+}
+// The legacy route with an injected facade: the old reader serves, then the route is read back once more, so a legacy-to-film_id move between selection and return is caught.
+function legacyRouteAfter(facade,fence,pin){
+ return async()=>{
+  if(fence)for(let i=0;i<fence.count;i++)if(!fence.redeem())return false;
+  const now=await facade.route();
+  return !now.problem&&now.route===pin.route&&now.token===pin.token;
+ };
 }
 // The keyed read of one Film: the Film row, its redirect row and its pointer, one batch (the repository's addressed read).
 const FILM_ID_READ_STATEMENTS=3;
@@ -662,19 +672,28 @@ export async function readSections(env,resolution,budget,{predictionRead=null}={
   catch{out.personal=unavailable('personal_unavailable');}
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
  // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
- let predictionFacade=null,predictionRouteProblem=false;
+ let predictionFacade=null,predictionRouteProblem=false,routePin=null,routeCost=0,legacyFacade=null;
  if(typeof predictionRead==='function'){
   try{
    const facade=predictionRead(db);
+   const before=budget.used;
    const route=await facade.route();
+   routeCost=budget.used-before;
    if(route.problem)predictionRouteProblem=true;
-   else if(route.route==='film_id')predictionFacade=facade;
+   else{routePin=route;if(route.route==='film_id')predictionFacade=facade;else legacyFacade=facade;}
   }catch{predictionRouteProblem=true;}
  }
  if(predictionRouteProblem||predictionFacade){
-  const byFilmId=predictionRouteProblem?{section:unavailable('prediction_unavailable')}:await guarded(budget,'prediction_unavailable',fence=>predictionsSectionByFilmId(predictionFacade,fence,resolution.filmId),FILM_ID_READ_STATEMENTS);
+  const byFilmId=predictionRouteProblem?{section:unavailable('prediction_unavailable')}:await guarded(budget,'prediction_unavailable',fence=>predictionsSectionByFilmId(predictionFacade,fence,resolution.filmId,routePin,routeCost),FILM_ID_READ_STATEMENTS+2*routeCost);
   out.predictions=byFilmId.section;
   if(byFilmId.after)afters.push(['predictions',byFilmId.after]);
+ }
+ // The legacy route with a facade reserves the route statements of its readback before the legacy read; no facade (the default) costs nothing.
+ let legacyRoute=null;
+ if(legacyFacade){
+  const fence=routeCost>0?fenceOf(budget,routeCost):null;
+  if(routeCost>0&&!fence)out.predictions=unavailable('budget_exceeded');
+  else legacyRoute=legacyRouteAfter(legacyFacade,fence&&{redeem:fence.redeem,count:routeCost},routePin);
  }
  if(!set.storageIds.length){
   if(!out.predictions)out.predictions={status:'unknown',reason:'no_authorized_alias',source:'d1:prediction_pointer',token:null,tokenStatus:'unavailable',coverage};
@@ -689,6 +708,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null}={
   out.availability=availability.section;
   if(availability.after)afters.push(['availability',availability.after]);
  }
+ if(legacyRoute)afters.push(['predictions',legacyRoute]);
  if(ratingsAvailable)afters.push(['ratings',ratings.after]);
  const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,set,resolution.filmId));
  out.watchlist=watchlist.section;
