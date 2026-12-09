@@ -606,7 +606,8 @@ const LetterboxdRatedCandidates = (() => {
     let outcome = 'missing';
     const unifiedPrep = atD1 && recover.fetched ? await prepareRatedUnified(env, {item: {...item, archiveSha256: sha, intendedTmdb: recover.intended || null}, code, sha, tmdb: String(tmdb), filmPath: film.filmPath, fetched: recover.fetched, detailAnswer: recover.detailAnswer, observedAt: recover.observedAt || null}) : null;
     const unifiedEnvelope = unifiedPrep?.envelope || null;
-    const obligation = recover.keptLegacy ? (item.pendingEvidence || null) : null;
+    // At d1 the pendingEvidence the ORIGINAL item carried (absence is a value: null) is the obligation this attempt discharges, for every D1 path (fresh, kept, fetchless settled recovery).
+    const expectedPending = item.pendingEvidence || null;
     if (atD1 && unifiedPrep?.prepared?.state === 'verified' && !unifiedEnvelope) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity'};
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
@@ -650,8 +651,8 @@ const LetterboxdRatedCandidates = (() => {
             if (!kept || (kept.state !== 'written' && kept.state !== 'present')) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'evidence_unrecorded', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
           }
           const rowBefore = (await readDoc(env, key)).value?.candidates?.[code] || null;
-          if (rowBefore?.state === 'verified' && rowBefore.tmdb === String(tmdb) && rowBefore.filmPath === film.filmPath) return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: rowBefore.filmId, phase: 'identity'};
-          if (!rowBefore || !evidenceEqual(rowBefore.pendingEvidence, item.pendingEvidence)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
+          if (rowBefore?.state === 'verified' && rowBefore.tmdb === String(tmdb) && rowBefore.filmPath === film.filmPath) return {pending: true, fetched: true, verified: true, code, tmdb: String(tmdb), filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
+          if (!rowBefore || !evidenceEqual(rowBefore.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: recorded.filmId || recover.filmId || undefined, phase: 'identity'};
           alreadyFilmId = recorded.filmId || null;
         }
       } else {
@@ -694,7 +695,7 @@ const LetterboxdRatedCandidates = (() => {
       // The pair is admitted but the evidence of THIS check is not proven recorded: the row stays `admitting` and keeps the evidence to record, so a retry records it without a fetch and only then finishes.
       if (admitted.pendingEvidence) {
         // Never overwrite the row's pending obligation with a different one: a replaced/later obligation stays the row's until its own discharge.
-        await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; if (row.pendingEvidence && !evidenceEqual(row.pendingEvidence, admitted.pendingEvidence)) return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
+        await casDoc(env, key, null, current => {const row = current.candidates[code]; if (!row || row.state !== 'admitting') return null; if (!sameClaim(row, tmdb, film.filmPath) || !evidenceEqual(row.pendingEvidence || null, expectedPending)) return null; current.candidates[code] = {...row, pendingEvidence: admitted.pendingEvidence}; return current;});
       }
       return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: admitted.reason, phase: 'identity'};
     }
@@ -713,12 +714,14 @@ const LetterboxdRatedCandidates = (() => {
     }
     const beforeRating = await readClaim(env, key, code, tmdb, film.filmPath);
     if (!beforeRating.ok) return refusedClaim(code, beforeRating.reason);
+    // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
+    if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
     const rating = await writeRating(env, tmdb, item, generatedAt, sha);
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!sameClaim(row, tmdb, film.filmPath)) return null;
       if (expectedProof && !unifiedEnvelopeEqual(row.unifiedProof, expectedProof)) return null;
-      if (obligation && !evidenceEqual(row.pendingEvidence, obligation)) return null;
+      if (atD1 && !evidenceEqual(row.pendingEvidence || null, expectedPending)) return null;
       // At `d1` enrichment is retired from this step (ADR 0207 decision 6): the row is verified with nothing left to enrich in R2.
       current.candidates[code] = {...row, state: 'verified', tmdb: String(tmdb), filmPath: film.filmPath, enrichment: atD1 ? 'done' : (row.enrichment || 'pending'), intendedTmdb: null, reason: null, ...(atD1 ? {evidenceDue: false} : {})};
       current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};

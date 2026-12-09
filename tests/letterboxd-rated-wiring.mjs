@@ -473,3 +473,60 @@ console.log('letterboxd-rated-wiring: ok');
   assert.ok(secondRoots.includes(rootA) && secondRoots.includes(rootB), 'the row verified only after B itself was recorded: ' + JSON.stringify(secondRoots));
 }
 
+
+// ===== 18. fetchless legacy settled recovery: obligation A on the original row, B replaces it before the rating -> no rating, no verify =====
+{
+  const file = fresh(), env = world(file);
+  const SLUGID = 'film:slug-wired18', rootA = 'a1'.repeat(32), rootB = 'b2'.repeat(32);
+  sqlite(file, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('" + SLUGID + "',1,'tmdb:910018','Wired Eighteen','" + STAMP + "');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('" + SLUGID + "','tmdb','910018',1,0,'{}');INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('" + SLUGID + "','910018','wr18','" + 'a'.repeat(64) + "','Wired Eighteen',2018,'d1','tmdb_910018','" + STAMP + "','seed-18','" + STAMP + "');INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('legacy-seed-18','film_admission','rated_admission_retention','film','" + SLUGID + "','" + 'a'.repeat(64) + "',0,2,'pending',1,'" + STAMP + "','" + STAMP + "','" + STAMP + "','admission:lid:wr18');UPDATE canonical_write_receipt SET state='applied',applied_revision=1,next_attempt_at=NULL,settled_at='" + STAMP + "' WHERE request_id='legacy-seed-18'");
+  const keptA = {subject: {kind: 'letterboxd_short_code', value: 'wr18'}, relation: 'same_work', object: {kind: 'tmdb_movie', value: '910018'}, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check', sourceRoot: rootA, sourceRef: 'archive-step:' + SHA.slice(0, 12), sourceScope: SHA, observedAt: STAMP};
+  const keptB = {...keptA, sourceRoot: rootB, sourceRef: 'archive-step-replaced:' + SHA.slice(0, 12)};
+  const doc = candidateDoc('wr18', 'Wired Eighteen', 2018);
+  doc.candidates.wr18 = {...doc.candidates.wr18, state: 'admitting', intendedTmdb: '910018', filmPath: '/film/wired-eighteen-2018/', enrichment: 'pending', evidenceDue: false, pendingEvidence: keptA};
+  setDocD1(file, KEY, doc);
+  add('wr18', 'wired-eighteen-2018', '910018', 'Wired Eighteen', 2018);
+  const realDb = env.DB;
+  let moved = false;
+  const racing = {...env, DB: {prepare: sql => {
+    if (!moved && /film_rated_admission/.test(sql)) {moved = true; const nowDoc = getDocD1(file, KEY); nowDoc.candidates.wr18 = {...nowDoc.candidates.wr18, pendingEvidence: keptB}; setDocD1(file, KEY, nowDoc);}
+    return realDb.prepare(sql);
+  }, batch: statements => realDb.batch(statements)}};
+  calls.length = 0;
+  const out = await Candidates.identityStep(racing, {sha: SHA, fetchImpl});
+  assert.equal(moved, true, 'the obligation moved after the original row was read');
+  assert.deepEqual(calls, [], 'fetchless recovery');
+  assert.notEqual(out.verified, true, JSON.stringify(out));
+  assert.equal(out.rating, undefined, 'no rating when the move is observed before the rating');
+  const row = getDocD1(file, KEY).candidates.wr18;
+  assert.equal(row.state, 'admitting');
+  assert.equal(row.pendingEvidence?.sourceRoot, rootB, 'the replacement obligation is intact');
+}
+
+// ===== 19. expected absence: the original row had no pendingEvidence, B appears before the rating -> no rating, no verify, B intact =====
+{
+  const file = fresh(), env = world(file);
+  const rootB = '6'.repeat(64);
+  sqlite(file, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:910019',1,'tmdb:910019','Wired Nineteen','" + STAMP + "');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:910019','tmdb','910019',1,0,'{}')");
+  setDocD1(file, KEY, candidateDoc('wr19', 'Wired Nineteen', 2019));
+  add('wr19', 'wired-nineteen-2019', '910019', 'Wired Nineteen', 2019);
+  const keptB = {subject: {kind: 'letterboxd_short_code', value: 'wr19'}, relation: 'same_work', object: {kind: 'tmdb_movie', value: '910019'}, polarity: 'asserts', route: 'letterboxd_rated_archive', method: 'page_check', sourceRoot: rootB, sourceRef: 'other-caller:' + SHA.slice(0, 12), sourceScope: SHA, observedAt: STAMP};
+  const realDb = env.DB;
+  let moved = false;
+  const racing = {...env, DB: {prepare: sql => realDb.prepare(sql), batch: async statements => {
+    const result = await realDb.batch(statements);
+    if (!moved && statements.some(item => /INSERT INTO film_rated_admission/.test(item.text || ''))) {
+      moved = true;
+      const nowDoc = getDocD1(file, KEY);
+      nowDoc.candidates.wr19 = {...nowDoc.candidates.wr19, pendingEvidence: keptB};
+      setDocD1(file, KEY, nowDoc);
+    }
+    return result;
+  }}};
+  const out = await Candidates.identityStep(racing, {sha: SHA, fetchImpl});
+  assert.equal(moved, true, 'a new obligation appeared between admission and the rating tail');
+  assert.notEqual(out.verified, true, JSON.stringify(out));
+  assert.equal(out.rating, undefined, 'no rating effect happened');
+  const row = getDocD1(file, KEY).candidates.wr19;
+  assert.equal(row.state, 'admitting');
+  assert.equal(row.pendingEvidence?.sourceRoot, rootB, 'B was neither dropped nor discharged by this attempt');
+}
