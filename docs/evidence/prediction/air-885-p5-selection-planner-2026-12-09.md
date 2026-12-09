@@ -44,19 +44,11 @@ Five mutants of the new logic (unknown treated as refresh, no per-Film uniquenes
 
 Four further mutants (the claim of discarded rows, geometric growth removed, the Hot driver replaced by the admitted set, the fingerprint-prompt axis folded into the prediction prompt) are killed by blocks 16 to 19.
 
-## Independent review round 3 (P1.4b: Cold scan beyond the page ceiling), compared offline
+## Independent review round 3 (P1.4b: Cold scan beyond the page ceiling), research record
 
-Offline only (SQLite CLI D1 stand-in, VM steps as the proxy, no production probe). Option `traversal: 'single_pass'` added beside the default `keyset`; P0 parity 61/61 under both, including typed unknown, resource_limited and recovery.
-
-| Measurement | keyset | single_pass |
-| --- | --- | --- |
-| Cold, 6,000 rejected then 20 ready, pageCeiling 2,000: VM steps | 40,860,778 | 6,305,311 |
-| fact statements / rows classified (residual rows) | 10 / 6,020 | 7 (4 ranges, up to 2,000 rows) / 6,020 (6,020); 20 replayed |
-| retained claimed identities / peak live top-N buffer | 20 / - | 20 / 20 (bound 2 x size + 1, plus one range) |
-| Cold-filled manifest, 8,000 Films: VM steps | 4,491,014 | 5,352,706 |
-
-Index-order walk experiment (not delivered): a `(discovered_ms DESC, film_id)` index changed the scan to an index walk but the CTE chain still ended in a TEMP B-TREE (about 580k steps at 3,000 Films), so no early stop.
-The decision-ready design (per-class flat statements over owning-domain ordered relations with a bounded merge, its invalidation and write cost) is in the reference. The ADR early-stop requirement for Cold is therefore NOT claimed as met; this round gives a bounded, measured alternative and records the decision needed.
+Offline only (SQLite CLI D1 stand-in, VM steps as the proxy, no production probe). A full single pass over Cold was evaluated in a test-only harness (`researchSinglePass` in `tests/film-prediction-selection.mjs`); it is not in the planner. See the reference for the measured table.
+Corrections: the single pass classified all 6,020 rows (6,020 residual rows, 4 ranges of up to 2,000) and replayed 20; `peakTopN` is the top-N buffer, not the whole live memory. P0 parity 61/61 for it was shown at `9b905bd`; its divergent fault behaviour
+(statement allowance, late range or verdict failure) is kept as a regression. The index-order walk on `(discovered_ms DESC, film_id)` was a measured negative within the CTE chain.
 
 ## Mutation checks (run by hand)
 
@@ -71,8 +63,9 @@ Each removal makes the test fail: the backoff readiness term, the exhaustion rea
 - Ordering by `film.id` is binary; the P0 oracle's `localeCompare` agrees on every fixture id (lower case, digits, colon and underscore).
 - The runner, submit, comparator, baseline, cutover and every retirement stay with their nodes (P6, P4, P10, P11, P12, P13). AIR-748 and PR #1222 stay held; no production operation was made.
 
-## Round 3 review follow-up (corrections and divergence)
+## Round 3 feasibility record (flat per-stream plan over owner facts)
 
-The earlier "20 rows classified" for `single_pass` was wrong: 6,020 rows were classified, 20 replayed. Counters now measure classified rows, residual rows, ranges, range size and the peak live buffer. `single_pass` is offline research evidence, not an ADR-compliant delivery:
-it loses early stop and fault behaviour (statement allowance and late range or verdict failure end `resource_limited` or `unknown` where `keyset` fills; test block 22). The earlier one-pass dismissal in this file is superseded by this measurement.
-Still open within AIR-885: the flat per-class plan over owner-maintained ordered facts (known-start and admission-discovered streams), its owner-index and writer/invalidation cost, and the recovery-driver and >pageCeiling migration-only-group plans.
+Test blocks 23 and 24 of `tests/film-prediction-selection.mjs` measure flat per-stream statements over fixture owner facts with PROPOSED indexes (no schema applied). Results and the concept brief are in the reference (section "Round 3 feasibility").
+Headline numbers (VM steps): pointer-absent early fill 6,712 at 2,000 and at 8,000 Films; 6,000-Film rejected prefix 103,353 (keyset 40,860,778); distinct-start known stream 7,473 flat; one equal-start group 198,216 and 396,216 for 3,000 and 6,000 Films (linear, partial sort of the group);
+recovery driver 15,398 at both catalog sizes. Not done: exact P0 ranking of these statements, the merge of the groups, an equal migration-only group beyond `pageCeiling`. The ADR early-stop requirement for Cold is not claimed as met.
+

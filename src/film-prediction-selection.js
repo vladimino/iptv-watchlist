@@ -74,8 +74,7 @@ const basisSql=()=>{
  return {version:build('b'),generation:build('gb')};
 };
 
-export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,pageCeiling=PAGE_CEILING,retryBudget=RETRY_BUDGET,traversal='keyset'}={}){
- if(traversal!=='keyset'&&traversal!=='single_pass')throw new SelectionError('invalid_traversal',String(traversal));
+export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,pageCeiling=PAGE_CEILING,retryBudget=RETRY_BUDGET}={}){
  if(!db||typeof db.prepare!=='function')throw new SelectionError('database_required');
  const P={};for(const [name,required] of [['admission',true],['hot',false],['membership',false],['watched',false],['start',false],['recovery',false],['basis',false],['need',false]])P[name]=relation(name,providers[name],required);
  const stats={statements:0,rows:0};
@@ -85,17 +84,15 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  // `driver` chooses the relation the statement walks (the join order is FIXED with CROSS JOIN, so D1 starts from the small relation and probes the admitted set by `film_id`):
  //   'hot' the Hot relation (category 1), 'member' the Watchlist membership (category 2), 'recovery' the recovery intents, 'all' the admitted set (the Cold categories and the whole-catalog readers).
  // A category above the Cold ones therefore never scans the admitted set, and a manifest that those categories fill never reads it. The ranking is unchanged: the tier is the first key of the order.
- function factsCte(active,driver='all',range=null){
+ function factsCte(active,driver='all'){
   const binds=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
   const driverSpec=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:null;
   if(driver!=='all'&&!driverSpec)throw new SelectionError('driver_unavailable',driver);
-  const admitted=range?`(SELECT * FROM ${P.admission.sql} WHERE film_id>? AND film_id<=?)`:P.admission.sql;
- const from=driverSpec?`FROM ctx c CROSS JOIN ${driverSpec.sql} dr CROSS JOIN ${admitted} a ON a.film_id=dr.film_id`:`FROM ctx c CROSS JOIN ${admitted} a`;
+  const from=driverSpec?`FROM ctx c CROSS JOIN ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`FROM ctx c CROSS JOIN ${P.admission.sql} a`;
   if(driverSpec)binds.push(...driverSpec.binds);
   const basis=P.basis?basisSql():null;
   const joins=[];const join=(spec,alias)=>{joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
   binds.push(...P.admission.binds);
-  if(range)binds.push(range.after,range.upper);
   join(P.hot||{sql:'(SELECT NULL AS film_id,NULL AS rank,NULL AS expires_in_ms,NULL AS available,NULL AS earliest_start_ms WHERE 0)',binds:[]},'h');
   join(P.membership||{sql:'(SELECT NULL AS film_id WHERE 0)',binds:[]},'m');
   join(P.watched||{sql:"(SELECT NULL AS film_id,NULL AS state WHERE 0)",binds:[]},'w');
@@ -214,41 +211,6 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  }
  const cursorOf=(row,kind)=>kind==='recovery'?[row.cohort_ms,...keyOf(row)]:keyOf(row);
 
-// ---- the bounded single pass over the Cold segment (option `traversal: 'single_pass'`, not the default) ---------------------------------------------------------------------------------------
- // The admitted set is read ONCE, in film_id ranges (each range one indexed seek of the admitted set), classifying every ready candidate. Only what a manifest of `retain` Films can still use is kept:
- // the best `retain` non-migration candidates and the best `retain` migration candidates by the common key, and the first unclassifiable candidate. The retained entries are then replayed in the exact
- // common-key order into the same grouping (non-migration before migration inside a group) as the keyset traversal, so the ranking is identical. It costs one scan of the segment whatever the prefix or group
- // length and gives up early stop: a manifest filled by the first candidates still reads the whole segment. Memory is bounded by 2 x retain + 1 entries plus one range.
- const cmpKey=(a,b)=>{for(let i=0;i<8;i++){const x=keyOf(a.row)[i],y=keyOf(b.row)[i];if(x<y)return -1;if(x>y)return 1;}return 0;};
- async function singlePass(active,counters,retain){
-  const nonMigration=[],migration=[];let firstUnknown=null,after=-Infinity;
-  const keep=(list,item)=>{list.push(item);list.sort(cmpKey);if(list.length>retain){list.pop();counters.heldDropped++;}if(list.length>counters.peakHeld)counters.peakHeld=list.length;};
-  const chunk=Math.max(pageCeiling,pageSize);
-  for(;;){
-   const bound=await run(`SELECT film_id FROM ${P.admission.sql} a WHERE film_id>? ORDER BY film_id LIMIT 1 OFFSET ?`,[...P.admission.binds,after===-Infinity?'':after,chunk-1]);
-   const last=bound.length?bound[0].film_id:null;
-   const {text,binds}=factsCte(active,'all',{after:after===-Infinity?'':after,upper:last===null?'\uffff':last});
-   const rows=uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND tier>=2 ORDER BY film_id`,binds));
-   counters.pages++;counters.ranges=(counters.ranges||0)+1;counters.rangeRows=Math.max(counters.rangeRows||0,rows.length);
-   counters.residualRows=(counters.residualRows||0)+rows.filter(needsVerdict).length;
-   const verdicts=await verdictsOf(rows,active);
-   for(const row of rows){
-    counters.classified=(counters.classified||0)+1;
-    const c=classifyRow(row,verdicts.get(row.film_id));
-    const item={row,c};
-    if(c.unknown){if(!firstUnknown||cmpKey(item,firstUnknown)<0)firstUnknown=item;counters.peakLive=Math.max(counters.peakLive||0,nonMigration.length+migration.length+1);continue;}
-    if(c.work===null){counters.rejected++;continue;}
-    keep(c.migration?migration:nonMigration,item);
-    counters.peakLive=Math.max(counters.peakLive||0,nonMigration.length+migration.length+(firstUnknown?1:0));
-   }
-   if(last===null)break;
-   after=last;
-  }
-  const all=[...nonMigration,...migration,...(firstUnknown?[firstUnknown]:[])].sort(cmpKey);
-  const cut=firstUnknown?all.indexOf(firstUnknown):all.length;
-  return all.slice(0,cut+(firstUnknown?1:0));
- }
-
  // The ranked stream of one kind: the exact order of the accepted text. D1 orders by the common key; inside a group of equal (tier, hot keys, has_pred) the F1 rule "non-migration before migration" is applied by
  // holding the migration Films of the group and releasing them when the group ends. A group boundary is seen in the key itself. The held Films are bounded by `retain` (the requested manifest size: a consumer never
  // takes more than that, so a later held Film can never be needed) and a Film dropped for that reason is counted, never hidden. The migration class of a Film is a residual verdict, so a group of migration-only Films
@@ -262,17 +224,12 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const release=function*(){for(const item of held)yield item;held=[];};
   for(const segment of segments){
    let after=null,limit=pageSize;
-   const single=traversal==='single_pass'&&segment===SEGMENTS.cold;
    for(;;){
-    let entries,pageRows;
-    if(single){entries=await singlePass(active,counters,retain);pageRows=0;}
-    else{
-     const rows=await page(active,kind,after,limit,segment);
-     counters.pages++;
-     pageRows=rows.length;
-     const verdicts=await verdictsOf(rows,active);
-     entries=rows.map(row=>({row,c:classifyRow(row,verdicts.get(row.film_id))}));
-    }
+    const rows=await page(active,kind,after,limit,segment);
+    counters.pages++;
+    const pageRows=rows.length;
+    const verdicts=await verdictsOf(rows,active);
+    const entries=rows.map(row=>({row,c:classifyRow(row,verdicts.get(row.film_id))}));
     for(const {row,c} of entries){
      counters.examined++;
      // recovery rows are refresh work by construction (a denied current version); their migration class orders the recovery group exactly as it orders the ordinary one
@@ -287,7 +244,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
      else if(held.length<retain){held.push(item);if(held.length>counters.peakHeld)counters.peakHeld=held.length;}
      else counters.heldDropped++;
     }
-    if(single||pageRows<limit)break;
+    if(pageRows<limit)break;
     after=cursorOf(entries[entries.length-1].row,kind);
     // a page that did not finish the segment means the traversal needs more of it (rejected predecessors, an equal group): the next page is larger, so the scans of the driver grow with the logarithm of the
     // distance and not linearly. The growth is bounded by `pageCeiling`, an engineering bound of the decoded rows in memory (never a stop: the traversal continues at that size).

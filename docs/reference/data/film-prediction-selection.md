@@ -53,30 +53,47 @@ Delivered access (no schema, no memo, no persisted state): every category above 
 
 **Remaining gap (real, measured, not postponed to activation).** The Cold categories (not watched, unknown, watched) are ordered by `(tier, has_prediction, earliest start, discoveredAt desc, film.id)`, a key that spans four domains (Personal, Predictions, Availability, admission), so no existing single index delivers that order and each Cold page scans the admitted set and sorts it with a temporary B-tree. A migration-only Cold group is read to its end for the same reason: the migration class is a residual verdict (ADR 0035), so absence of a non-migration Film behind it can only be proved by reading the group (measured: a group of 400 at N = 1 or 5 examines 400 Films; memory stays at N). Alternatives evaluated offline: (1) category drivers, geometric pages and bounded retention are delivered above; (2) a bounded one-pass selection does not remove the scan, and the residual rejection needs more rows than any fixed LIMIT, so it only repeats the page; (3) the ADR 0035 compatibility as a SQL-exact fact would make the migration class and the rejection SQL-visible and end both the residual calls and the group read, but needs a registry-derived fact per Film; (4) an index-order Cold traversal needs one ordered fact per Film that combines the four domains. Neither (3) nor (4) is created here and no memo or projection is approved by default: each would need a separate decision with its source of truth, invalidation, write cost and the alternatives above. `measured` reports statements, rows returned, pages, examined, rejected, held and retained counts per traversal. Not delivered: the runner and submit on the new contract (P6), the concrete providers, the comparator (P4), the baseline (P10), the cutover (P11); the P0 memo-invalidation scenarios stay not delivered because no memo is created.
 
-### Round 3: the Cold traversal option `traversal: 'single_pass'` (offline research evidence, not for production use, decision pending)
+### Round 3: research on a full single pass over Cold (test-only, not part of the planner)
 
-`createSelectionPlanner(db, {traversal})` accepts `'keyset'` (default, unchanged) or `'single_pass'`. Hot, Watchlist and recovery always use their own small driver relation. Only the Cold segment differs:
-the admitted set is read once in `film_id` ranges (one bound statement and one fact statement per range of `max(pageCeiling, pageSize)` admitted Films), every ready candidate is classified, and only the best `size`
-non-migration candidates, the best `size` migration candidates and the first unclassifiable candidate are kept. The retained entries are replayed in the exact common-key order through the same
-"non-migration before migration inside a group" release, so the ranking, the typed `unknown`/`resource_limited` endings and the recovery composition are identical (the 61 P0 selection cases pass under both traversals).
-Memory is bounded by `2 x size + 1` entries plus one range; there is no memo, projection, schema or product cap.
+The shipped planner has one Cold traversal: the keyset pages above. A full single pass (read every Cold range, keep the top-N non-migration and migration candidates and the first unclassifiable one, replay in key order with the M2 cap) was built as a
+TEST-ONLY harness in `tests/film-prediction-selection.mjs` (`researchSinglePass`, ordinary candidates only, no recovery composition) and is not available through the planner API. Its P0 parity (61/61 cases) was shown at commit `9b905bd`, before the code left the planner.
 
-| Cold workload (VM steps, SQLite proxy) | keyset | single_pass |
+Measured results (SQLite VM steps as the proxy for D1 rows read, offline fixtures):
+
+| Cold workload | keyset | research single pass |
 | --- | --- | --- |
-| 6,000 rejected Films, then 20 ready (beyond `pageCeiling` 2,000) | 40,860,778 (10 fact statements, 6,020 rows classified) | 6,305,311 (7 fact statements, 4 ranges of up to 2,000 rows, 6,020 rows classified and 6,020 residual rows, 20 replayed; peak live top-N buffer 20) |
-| manifest filled by the first Cold candidates, 8,000 Films | 4,491,014 (4 statements) | 5,352,706 (13 statements) |
+| 6,000 rejected Films then 20 ready (beyond `pageCeiling` 2,000) | 40,860,778 steps, 10 fact statements, 6,020 rows classified | 6,232,785 steps, 4 ranges of up to 2,000 rows (8 statements), 6,020 rows classified and 6,020 residual rows, 20 replayed, peak top-N buffer 20 |
+| manifest filled by the first Cold candidates, 8,000 Films | 4,491,014 steps | 5,256,407 steps (no early stop) |
 
-Trade-off, stated plainly: `single_pass` removes the repeated scan of the admitted set for a long rejected prefix or a long migration-only group (cost is one scan whatever the prefix) and decodes only retained rows,
-but gives up the early stop (a filled manifest still reads the whole segment: about 19% more steps at 8,000 Films). Neither traversal is the ADR 0245 early-stopping index-order walk: the CTE chain is not flattened by
-SQLite into an index-order walk (an experiment on a `(discovered_ms DESC, film_id)` index still ended in a TEMP B-TREE with about 580k steps for 3,000 Films), and the Cold order depends on residual facts
-(watched state, start, pointer state), so a true early stop needs per-class flat statements over owning-domain ordered relations (admission discovered index, watched and start relations) merged in bounded memory,
-which is a schema/owning-domain decision and is NOT delivered here. Decision for the Controller/owner: keep `keyset` as default; adopt `single_pass` for Cold only if long rejected prefixes occur in practice;
-or commission the owning-domain index design above (invalidation: the indexes are maintained by their owning writers, no Predictions-owned copy). Not adopted silently.
+`peakTopN` is the size of the top-N and first-unclassifiable buffers only, not the whole live memory (one range of up to 2,000 decoded rows is live beside it).
 
+Divergence, asserted as a regression (test block 22): the single pass reads every Cold range before yielding one candidate. On a 2,600-Film Cold catalog with a manifest of 5, keyset fills inside a 6-statement allowance, the single pass ends
+`resource_limited` with no Cold selection under a 3-statement allowance, and a late range or verdict failure ends `unknown` on the single pass while keyset is unaffected. It does not satisfy the early-stop and fault contract of ADR 0245 and no production semantics are pursued for it.
 
-Correction (round 3 review): `single_pass` classifies EVERY ready Cold row (the residual verdict runs on all of them); only the replay examines 20. `retainedIdentities` counts claimed identities, not the top-N buffers; the live buffer is `peakLive` (at most `2 x size + 1`) beside one range (`rangeRows`).
-Counters now reported: `classified`, `residualRows`, `ranges`, `rangeRows`, `peakLive`, with `pages` as bound plus fact statements.
+Index-order experiment (hypothesis, measured negative): a `(discovered_ms DESC, film_id)` index on the admission fixture changed the admitted-set scan to an index walk but the CTE chain still ended in a TEMP B-TREE (about 580k steps at 3,000 Films), so the computed-order CTE cannot early stop.
+The open investigation is a flat per-stream plan over owner-maintained ordered facts (see the evidence file for its status).
 
-Divergence from the ADR early-stop contract, asserted in the test (block 22): `single_pass` reads every Cold range before yielding one candidate. Where `keyset` fills a manifest of 5 from the first page of a 2,600-Film Cold catalog inside a 6-statement allowance,
-`single_pass` ends `resource_limited` with no Cold selection; a late range read failure or a late verdict failure after sufficient better candidates existed ends `unknown` on `single_pass` and `filled` on `keyset`. P0 parity is therefore NOT a proof of equal behaviour under arbitrary constraints.
-It stays research evidence until the owner decides; a flat per-class plan over owner-maintained ordered facts (known start stream, admission discovered/id stream, keyed anti-joins, no global computed ORDER BY or window) is the open investigation and is not yet measured.
+### Round 3 feasibility: flat per-stream statements over owner facts (offline, measured; concept brief)
+
+Premise tested: can the Cold order be walked from owner-maintained ordered facts instead of the CTE chain, so that a filled manifest stops early and a rejected prefix is one walk? Offline fixtures only (the X1 to X4 provider contracts are not delivered, the
+fixture relations stand for them); no schema was applied. Uniqueness is the owner key (`film_id` is the primary key of each relation), not a global COUNT. The residual verdict and migration class stay the planner's residual; F1, M2 and R2 are unchanged.
+
+| Stream (group: watched state unknown, tier 3) | Access path (EXPLAIN) | VM steps |
+| --- | --- | --- |
+| no start, pointer absent, early fill (2,000 and 8,000 Films) | `SCAN a USING INDEX fx_adm_disc` plus keyed probes; no TEMP B-TREE, no window, no CTE | 6,712 and 6,712 (CTE chain: 94,458 to 4,491,014) |
+| no start, pointer absent, 6,000-Film rejected prefix then 20 ready | one index walk | 103,353 (keyset 40,860,778; research single pass 6,232,785) |
+| no start, pointer present (6,000 decoded rows, one statement) | `CROSS JOIN` fixes the order: admission index walk, pointer and version by key, no sort | 450,016 |
+| known start, distinct starts (3,000 and 6,000 Films) | `SCAN s USING COVERING INDEX fx_start_by_start`, partial sort of the remaining key | 7,473 and 7,473 |
+| known start, ONE equal-start group (3,000 and 6,000 Films) | same plan; `TEMP B-TREE FOR RIGHT PART OF ORDER BY` sorts the whole equal group | 198,216 and 396,216 (linear in the group) |
+| recovery driver (2,000 and 8,000 Films) | its own small relation | 15,398 and 15,398 |
+
+Indexes: `fx_adm_disc (discovered_ms DESC, film_id)` on the admission fact (owner: admission/discovery writer) and `fx_start_by_start (earliest_start_ms, film_id)` on the availability start fact (owner: availability/EPG writer) are PROPOSED, not existing;
+everything else is a keyed probe on existing primary keys (pointer, version, retry, stage) or on the X1 to X4 fixture keys. Cost: one secondary index entry per admitted Film (admission) and per Film with a known start (availability), maintained by the owning writers in the same statement
+that writes the fact; no Predictions-owned copy, no memo, no invalidation protocol beyond the owner's own write.
+
+Open and not claimed: (1) a large equal-start group costs a partial sort of that group per statement (linear, measured); an index cannot give the complete key `(start, -discovered, id)` across two owners, so that group needs either a bounded group traversal (as the migration-only
+group does) or an owner fact that carries both columns; (2) the groups of the full key (watched state x pointer presence x start known or absent, plus the Hot and Watchlist tiers) must be merged in strict key order, which needs one statement per group (about 6 for Cold) and a bounded k-way merge;
+(3) the residual migration-only group still has to be traversed to prove that no competing non-migration Film follows (an equal group beyond `pageCeiling` was not re-measured here); (4) these statements are prototypes, not shipped and not exact-P0-verified.
+Recommendation: pursue the minimal owner-index route (the two proposed indexes plus per-group flat statements and a bounded merge) as the ADR-compliant Cold design, decide the equal-start handling explicitly, and bring it to the owner as an amendment-free implementation plan; a full-pass amendment is not recommended
+(it loses early stop and the fault behaviour, test block 22).
+

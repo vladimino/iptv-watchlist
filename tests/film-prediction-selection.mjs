@@ -107,7 +107,6 @@ function load(file,rows,ctx){
 }
 // the active tuple has independent axes (ADR 0035): the P0 context has one schema and one prompt version, so the fixture states them on every axis; the stored profile_version of every fixture version is 1
 const contextOf=ctx=>({now:ctx.now,profileHash:hx(ctx.profileHash),profileVersion:1,fingerprintSchemaVersion:ctx.schemaVersion,fingerprintPromptVersion:ctx.promptVersion,predictionPromptVersion:ctx.promptVersion});
-let TRAVERSAL='keyset';   // the traversal option under test (the P0 harness is run once per traversal)
 function world(rows,ctx=P0.CTX,{providers=PROVIDERS,planner={}}={}){
  const file=copy();
  load(file,rows,ctx);
@@ -115,7 +114,7 @@ function world(rows,ctx=P0.CTX,{providers=PROVIDERS,planner={}}={}){
  const calls={writes:0,reads:0,texts:[]};
  const db=d1Standin(file,{onQuery:async text=>{calls.texts.push(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)/i.test(text))calls.writes++;else calls.reads++;}});
  const verdictOf=async facts=>new Map(facts.map(f=>[f.filmId,verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]));
- const planner_=S.createSelectionPlanner(db,{providers,verdictOf,retryBudget:ctx.retryBudget,traversal:TRAVERSAL,...planner});
+ const planner_=S.createSelectionPlanner(db,{providers,verdictOf,retryBudget:ctx.retryBudget,...planner});
  return {file,db,calls,verdicts,planner:planner_,context:contextOf(ctx),file_:file};
 }
 const unmap=list=>list.map(back);
@@ -129,7 +128,7 @@ const adapter={
   // The typed non-exhausted endings are produced by REAL conditions, not by a flag: a statement allowance of the platform (resource_limited) or a failing read (unknown).
   if(ctx.traversal==='resource_limited')return shape(w,await w.planner.select({size,context:w.context,budget:{statements:1}}));
   if(ctx.traversal==='unknown'){
-   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,traversal:TRAVERSAL,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
+   const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY/.test(text))throw new Error('read failed');}}),{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,w.verdicts.get(f.filmId)||{verdict:'compatible',migration:false}]))});
    return shape(w,await failing.select({size,context:w.context}));
   }
   return shape(w,await w.planner.select({size,context:w.context}));
@@ -199,12 +198,6 @@ assert.deepEqual(failures.map(r=>r.id+': '+(r.problems||r.missing||[]).join(' | 
 const queryPlanCase=await P0.runCases(adapter,{only:c=>c.id==='meta:query_plans'});
 assert.equal(queryPlanCase.summary.pass,1,JSON.stringify(queryPlanCase.results));
 console.log('P0 selection cases on the real planner:',report.summary.pass,'pass');
-// 20. Round 3: the bounded single pass (option `traversal: 'single_pass'`) gives the same manifests on the same oracle, including the typed unknown / resource_limited endings and recovery composition.
-TRAVERSAL='single_pass';
-const reportSingle=await P0.runCases(adapter,{only});
-assert.deepEqual(reportSingle.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.problems||r.missing||[]).join(' | ')),[],'every selection case of the P0 harness passes under single_pass');
-console.log('P0 selection cases under traversal single_pass:',reportSingle.summary.pass,'pass');
-TRAVERSAL='keyset';
 
 // ---- focused proofs on the real schema --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 const R=(id,spec)=>P0.row(id,spec);
@@ -535,65 +528,168 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.equal(plans.find(p=>p.id==='hot_candidates').lines.some(l=>/SCAN (a|fx_admission)\b/.test(l)),false,'the Hot statement does not scan the admitted set');
 }
 
-// 21. Round 3 (P1.4b): a Cold prefix far beyond `pageCeiling` (6,000 rejected Films before 20 ready ones), keyset against single_pass, with actual VM steps and the retained memory. Same manifest from both; the cost model is stated, not hidden.
+// 20. Round 3 research harness (TEST-ONLY, never shipped): a full single pass over the Cold segment, to measure it against the shipped keyset traversal and to keep a regression of its DIVERGENT fault behaviour.
+// It reads the admitted set in film_id ranges through the shipped `page()` (the admission provider is wrapped to one range), keeps the top-N non-migration and migration candidates and the first unclassifiable one,
+// and replays them in the common-key order with the M2 cap. Ordinary candidates only (no recovery composition). Prior parity evidence: 61/61 P0 cases at 9b905bd, before the code left the planner.
+async function researchSinglePass(file,rows,size,{budget=Infinity,chunk=2000,fail=null}={}){
+ const w=world(rows,P0.CTX);
+ const adm=PROVIDERS.admission;let statements=0;const m={statements:0,ranges:0,rangeRows:0,classified:0,residualRows:0,peakTopN:0};
+ const count=async()=>{if(++statements>budget)throw Object.assign(new Error('resource_limited'),{limited:true});m.statements=statements;};
+ const nonMig=[],mig=[];let firstUnknown=null,after='';
+ const cmp=(a,b)=>{const x=[a.tier,a.k2,a.k3,a.k4,a.k5,a.k6,a.k7,a.film_id],y=[b.tier,b.k2,b.k3,b.k4,b.k5,b.k6,b.k7,b.film_id];for(let i=0;i<8;i++){if(x[i]<y[i])return -1;if(x[i]>y[i])return 1;}return 0;};
+ const keep=(list,row)=>{list.push(row);list.sort(cmp);if(list.length>size)list.pop();m.peakTopN=Math.max(m.peakTopN,nonMig.length+mig.length+(firstUnknown?1:0));};
+ let outcome='filled';
+ try{
+  for(;;){
+   await count();
+   const bound=sql(w.file,`SELECT film_id FROM (${adm.sql}) WHERE film_id>${q(after)} ORDER BY film_id LIMIT 1 OFFSET ${chunk-1}`);
+   const last=bound.length?bound[0].film_id:null;
+   await count();m.ranges++;
+   if(fail&&fail(m.ranges,'range'))throw new Error('range read failed');
+   const ranged=S.createSelectionPlanner(w.db,{providers:{...PROVIDERS,admission:{sql:`SELECT * FROM (${adm.sql}) WHERE film_id>? AND film_id<=?`,binds:[...(adm.binds||[]),after,last===null?'￿':last]}},retryBudget:P0.CTX.retryBudget,pageSize:chunk,verdictOf:async()=>new Map()});
+   const got=(await ranged.page(w.context,'ordinary',null,chunk)).filter(r=>r.tier>=2);
+   m.rangeRows=Math.max(m.rangeRows,got.length);
+   const need=got.filter(r=>r.ptr_state!=='present'||r.refresh_proven===1||r.profile_differs===1);m.residualRows+=need.length;
+   if(fail&&fail(m.ranges,'verdict'))throw new Error('verdict failed');
+   for(const r of got){
+    m.classified++;
+    const v=w.verdicts.get(r.film_id)||{verdict:'compatible',migration:false};
+    const work=r.ptr_state!=='present'||r.refresh_proven===1||(r.profile_differs===1&&v.verdict==='stale');
+    if(!work){if(r.profile_differs===1&&v.verdict!=='compatible'){if(!firstUnknown||cmp(r,firstUnknown)<0)firstUnknown=r;}continue;}
+    keep(v.migration?mig:nonMig,r);
+   }
+   if(last===null)break;after=last;
+  }
+ }catch(error){outcome=error.limited?'resource_limited':'unknown';return {ids:[],outcome,m};}
+ const all=[...nonMig.map(r=>({r,mg:false})),...mig.map(r=>({r,mg:true})),...(firstUnknown?[{r:firstUnknown,mg:null}]:[])].sort((a,b)=>cmp(a.r,b.r));
+ const cap=S.migrationShare(size),ids=[];let taken=0,held=[],grp=null;
+ const gk=r=>JSON.stringify([r.tier,r.k2,r.k3,r.k4,r.k5]);
+ const flush=()=>{for(const r of held){if(ids.length<size&&taken<cap){ids.push(r.film_id);taken++;}}held=[];};
+ for(const {r,mg} of all){
+  if(mg===null){outcome='unknown';break;}
+  if(grp!==null&&gk(r)!==grp)flush();grp=gk(r);
+  if(!mg){if(ids.length<size)ids.push(r.film_id);}else held.push(r);
+ }
+ if(outcome==='filled')flush();
+ if(outcome==='filled'&&ids.length<size)outcome='exhausted';
+ return {ids:ids.map(back),outcome,m,w};
+}
+const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);total+=Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]);}return total;};
+
+// 21. Round 3 (P1.4b): a Cold prefix far beyond `pageCeiling` (6,000 rejected Films before 20 ready ones), keyset against the research single pass, with VM steps and counts. Measured, not promised.
 {
- const steps=(file,texts)=>{let total=0;for(const text of texts){const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);total+=Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]);}return total;};
  const rejectedPrefix=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
  const ready=Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}));
  const rows=[...rejectedPrefix,...ready],want=P0.compose(rows,100,P0.CTX).ids;
- const result={};
- for(const mode of ['keyset','single_pass']){
-  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
-  const out=shape(w,await w.planner.select({size:100,context:w.context}));
-  assert.equal(out.outcome,'exhausted');assert.deepEqual(out.ids,want,mode+': the oracle manifest after a 6,000-Film rejected prefix');
-  const selects=w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t));
-  const full=w.calls.texts.filter(t=>/^\s*WITH /.test(t)).length;
-  result[mode]={statements:out.measured.statements,cteStatements:full,vmSteps:steps(w.file,selects),examined:out.measured.ordinary.examined,classified:out.measured.ordinary.classified??out.measured.ordinary.examined,residualRows:out.measured.ordinary.residualRows,ranges:out.measured.ordinary.ranges,rangeRows:out.measured.ordinary.rangeRows,peakLive:out.measured.ordinary.peakLive,peakHeld:out.measured.ordinary.peakHeld,retainedIdentities:out.measured.ordinary.retainedIdentities};
- }
- console.log('Cold rejected prefix 6,000 + 20 ready (pageCeiling 2000):',JSON.stringify(result));
- assert.ok(result.single_pass.vmSteps<result.keyset.vmSteps,'single_pass reads the admitted set once: fewer VM steps than the keyset pages of a prefix beyond the ceiling');
- assert.ok(result.single_pass.retainedIdentities<=2*100+1);
- // the price of giving up the early stop: a Cold-filled manifest (the first candidates fill it) at 8,000 Films
+ const kw=world(rows,P0.CTX,{planner:{pageSize:100}});
+ const ko=shape(kw,await kw.planner.select({size:100,context:kw.context}));
+ assert.equal(ko.outcome,'exhausted');assert.deepEqual(ko.ids,want);
+ const selects=kw.calls.texts.filter(t=>/^\s*WITH /.test(t));
+ const sp=await researchSinglePass(null,rows,100);
+ assert.equal(sp.outcome,'exhausted');assert.deepEqual(sp.ids,want,'the research single pass ranks the same Cold prefix');
+ console.log('Cold rejected prefix 6,000 + 20 ready, keyset:',JSON.stringify({factStatements:selects.length,examined:ko.measured.ordinary.examined,vmSteps:stepsOf(kw.file,selects)}),'research single pass:',JSON.stringify({...sp.m,vmSteps:stepsOf(sp.w.file,sp.w.calls.texts.filter(t=>/^\s*WITH /.test(t)))}));
+ // the price of giving up the early stop: a Cold-filled manifest at 8,000 Films
  const filled=Array.from({length:8000},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
- const early={};
- for(const mode of ['keyset','single_pass']){
-  const w=world(filled,P0.CTX,{planner:{pageSize:100,traversal:mode}});
-  const out=shape(w,await w.planner.select({size:100,context:w.context}));
-  assert.equal(out.outcome,'filled');assert.deepEqual(out.ids,P0.compose(filled,100,P0.CTX).ids,mode);
-  early[mode]={statements:out.measured.statements,vmSteps:steps(w.file,w.calls.texts.filter(t=>/^\s*WITH |^\s*SELECT film_id FROM/.test(t)))};
- }
- console.log('Cold-filled manifest at 8,000 Films, keyset vs single_pass:',JSON.stringify(early));
+ const fw=world(filled,P0.CTX,{planner:{pageSize:100}});
+ const fo=shape(fw,await fw.planner.select({size:100,context:fw.context}));
+ const fsp=await researchSinglePass(null,filled,100);
+ assert.deepEqual(fsp.ids,fo.ids,'same ranked manifest');
+ console.log('Cold-filled manifest at 8,000 Films: keyset vmSteps',stepsOf(fw.file,fw.calls.texts.filter(t=>/^\s*WITH /.test(t))),'research single pass vmSteps',stepsOf(fsp.w.file,fsp.w.calls.texts.filter(t=>/^\s*WITH /.test(t))));
 }
 
-// 22. Round 3 residual: single_pass is NOT equivalent under arbitrary constraints. It reads every Cold range before yielding one candidate, so a manifest that keyset fills from its first page can end
-// resource_limited (a statement allowance) or unknown (a late range or verdict failure) with ZERO Cold selections. This divergence is asserted, not hidden.
+// 22. Round 3 residual: the single pass is NOT equivalent under arbitrary constraints. It reads every Cold range before yielding one candidate, so a manifest that keyset fills from its first page can end resource_limited
+// (statement allowance) or unknown (a late range or verdict failure) with ZERO Cold selections. This divergence is asserted, not hidden. A shipped planner has no such mode.
 {
  const rows=Array.from({length:2600},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
  const want=P0.compose(rows,5,P0.CTX).ids;
- const k=world(rows,P0.CTX,{planner:{pageSize:100,traversal:'keyset'}});
+ const k=world(rows,P0.CTX,{planner:{pageSize:100}});
  const ko=shape(k,await k.planner.select({size:5,context:k.context,budget:{statements:6}}));
  assert.equal(ko.outcome,'filled');assert.deepEqual(ko.ids,want,'keyset fills inside a 6-statement allowance');
- const sp=world(rows,P0.CTX,{planner:{pageSize:100,traversal:'single_pass'}});
- const so=shape(sp,await sp.planner.select({size:5,context:sp.context,budget:{statements:6}}));
- assert.equal(so.outcome,'resource_limited');assert.equal(so.ids.length,0,'single_pass: the same allowance ends resource_limited with no Cold selection');
- // a late range read failure (the second range of an admitted set above 2,000 Films) after better candidates were available
- for(const mode of ['keyset','single_pass']){
-  let ranges=0;
-  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
-  const failing=S.createSelectionPlanner(d1Standin(w.file,{onQuery:async text=>{if(/recovery_denied=0 AND [^\n]* ORDER BY film_id/.test(text)&&++ranges===2)throw new Error('late range failed');}}),{providers:PROVIDERS,traversal:mode,pageSize:100,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
-  const out=shape(w,await failing.select({size:5,context:w.context}));
-  console.log('late range failure,',mode+':',out.outcome,out.ids.length);
-  if(mode==='keyset')assert.equal(out.outcome,'filled');else assert.equal(out.outcome,'unknown');
+ const lim=await researchSinglePass(null,rows,5,{budget:3});
+ assert.equal(lim.outcome,'resource_limited');assert.equal(lim.ids.length,0,'single pass: a 3-statement allowance ends resource_limited with no Cold selection');
+ const late=await researchSinglePass(null,rows,5,{fail:(range,kind)=>range===2&&kind==='range'});
+ assert.equal(late.outcome,'unknown');assert.equal(late.ids.length,0,'a late range failure ends unknown on the single pass');
+ const lateVerdict=await researchSinglePass(null,rows,5,{fail:(range,kind)=>range===2&&kind==='verdict'});
+ assert.equal(lateVerdict.outcome,'unknown');
+ let reads=0;
+ const failing=S.createSelectionPlanner(d1Standin(k.file,{onQuery:async text=>{if(/recovery_denied=0 AND tier>=2/.test(text)&&++reads===2)throw new Error('late read failed');}}),{providers:PROVIDERS,pageSize:100,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
+ const kf=shape(k,await failing.select({size:5,context:k.context}));
+ assert.equal(kf.outcome,'filled');assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the manifest was already filled from the first page');
+}
+
+// 23. Round 3 feasibility (P1.4b, Controller direction): flat per-stream statements over owner facts, NO CTE chain, NO window/count, NO global computed ORDER BY. Fixture relations stand for the X1 to X4 owner facts (their real provider
+// contracts are not delivered yet); the index `fx_adm_disc (discovered_ms DESC, film_id)` is a PROPOSED owner index of the admission fact, not an existing one. Group under test: watched state unknown (no watched fact, tier 3), no earliest start,
+// split by pointer presence. Uniqueness is the owner key (film_id is the PRIMARY KEY of every fixture relation), not a global COUNT. The residual verdict/migration class is NOT part of these statements (it stays the residual of the planner).
+{
+ const flat=(present,limit=100)=>`SELECT a.film_id,a.discovered_ms FROM fx_admission a ${present?"CROSS JOIN film_prediction_pointer p ON p.film_id=a.film_id AND p.state='present' JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id":''}
+ WHERE a.eligible=1 AND a.model_input_ready=1 ${present?'AND v.profile_hash<>?':'AND NOT EXISTS (SELECT 1 FROM film_prediction_pointer p WHERE p.film_id=a.film_id)'}
+ AND NOT EXISTS (SELECT 1 FROM fx_hot h WHERE h.film_id=a.film_id AND h.rank IN (0,1)) AND NOT EXISTS (SELECT 1 FROM fx_member m WHERE m.film_id=a.film_id)
+ AND NOT EXISTS (SELECT 1 FROM fx_watched w WHERE w.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM fx_start s WHERE s.film_id=a.film_id)
+ AND NOT EXISTS (SELECT 1 FROM film_prediction_retry t WHERE t.film_id=a.film_id AND (t.attempts>=3 OR t.retry_at>'2099'))
+ AND NOT EXISTS (SELECT 1 FROM prediction_batch_stage s2 WHERE s2.film_id=a.film_id)
+ ORDER BY a.discovered_ms DESC,a.film_id LIMIT ${limit}`;
+ const text=(present,limit)=>flat(present,limit).replace('?',"'x'");
+ const run=(file,present,limit)=>{const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text(present,limit)+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);return {steps:Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]),rows:String(out.stdout).split('\n').filter(l=>l.startsWith('film:')).length};};
+ const plan=(file,present,limit)=>{const o=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text(present,limit)+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);return String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>l&&l!=='QUERY PLAN');};
+ const out={};
+ for(const films of [2000,8000]){
+  const rows=Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
+  const w=world(rows);sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
+  out['missing early fill, '+films+' Films']=run(w.file,false);
+  if(films===8000)out.plan=plan(w.file,false);
  }
- // a late verdict failure on a Film that ranks after the manifest is filled
- for(const mode of ['keyset','single_pass']){
-  const w=world(rows,P0.CTX,{planner:{pageSize:100,traversal:mode}});
-  const late=fid('c02500');
-  const planner=S.createSelectionPlanner(w.db,{providers:PROVIDERS,traversal:mode,pageSize:100,verdictOf:async facts=>{if(facts.some(f=>f.filmId===late))throw new Error('late verdict failed');return new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]));}});
-  const out=shape(w,await planner.select({size:5,context:w.context}));
-  console.log('late verdict failure,',mode+':',out.outcome,out.ids.length);
-  if(mode==='keyset')assert.equal(out.outcome,'filled');else assert.notEqual(out.outcome,'filled');
+ assert.equal(out['missing early fill, 2000 Films'].steps,out['missing early fill, 8000 Films'].steps,'an early fill walks the proposed admission index and does not grow with the catalog');
+ assert.equal(out.plan.some(l=>/TEMP B-TREE|SCAN a$|CO-ROUTINE/.test(l)),false,'no global sort, window or co-routine: '+out.plan.join(' | '));
+ assert.ok(out.plan.some(l=>/USING (COVERING )?INDEX fx_adm_disc/.test(l)),'the admission index drives the order');
+ // a long rejected prefix for the pointer-absent stream: 6,000 present predictions (not this stream) newer than 20 ready Films without a pointer; ONE walk of the index, never a rescan per page
+ const prefix=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
+ const ready=Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'missing',discoveredAt:T-(9000+n)*HOUR}));
+ const pw=world([...prefix,...ready]);sql(pw.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
+ out['missing after a 6,000-Film rejected prefix']=run(pw.file,false,100);
+ assert.equal(out['missing after a 6,000-Film rejected prefix'].rows,20);
+ // the pointer-present stream walks the admission index first (CROSS JOIN fixes the order) and probes the pointer and version by key: the rejected prefix is decoded rows of ONE walk (profile hash differs, residual verdict compatible)
+ const stale=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
+ const sw=world([...stale,...ready]);sql(sw.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
+ out['present-pointer stream, 6,000 decoded rows of the rejected prefix (one statement, LIMIT 6000)']=run(sw.file,true,6000);
+ const presentPlan=plan(sw.file,true,100);
+ assert.equal(presentPlan.some(l=>/TEMP B-TREE/.test(l)),false,'the pointer-present stream is also an index walk without a global sort: '+presentPlan.join(' | '));
+ console.log('flat streams, proposed index fx_adm_disc, VM steps:',JSON.stringify({...out,plan:undefined}));
+ console.log('pointer-absent flat plan:',out.plan.join(' | '));
+ console.log('pointer-present flat plan:',presentPlan.join(' | '));
+}
+
+// 24. Round 3 feasibility, continued: the KNOWN-start stream (driven by the owner availability fact ordered by start, ties by discovery time and id) and the recovery driver, both offline. The index `fx_start_by_start
+// (earliest_start_ms, film_id)` is PROPOSED. The start index alone does not give the complete key: inside an equal-start group the rest of the key is a partial sort bounded by that group, measured below.
+{
+ const known=(file,limit)=>{const q2=`SELECT a.film_id FROM fx_start s CROSS JOIN fx_admission a ON a.film_id=s.film_id WHERE a.eligible=1 AND a.model_input_ready=1
+  AND NOT EXISTS (SELECT 1 FROM film_prediction_pointer p WHERE p.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM fx_hot h WHERE h.film_id=a.film_id AND h.rank IN (0,1)) AND NOT EXISTS (SELECT 1 FROM fx_member m WHERE m.film_id=a.film_id)
+  AND NOT EXISTS (SELECT 1 FROM fx_watched w WHERE w.film_id=a.film_id) AND NOT EXISTS (SELECT 1 FROM film_prediction_retry t WHERE t.film_id=a.film_id AND (t.attempts>=3 OR t.retry_at>'2099')) AND NOT EXISTS (SELECT 1 FROM prediction_batch_stage s2 WHERE s2.film_id=a.film_id)
+  ORDER BY s.earliest_start_ms,a.discovered_ms DESC,a.film_id LIMIT ${limit}`;
+  const o=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+q2+';\nEXPLAIN QUERY PLAN '+q2+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);
+  const out=String(o.stdout);return {steps:Number(/VM-steps:\s*(\d+)/.exec(out)?.[1]),rows:out.split('\n').filter(l=>/^film:/.test(l)).length,plan:out.split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/SCAN|SEARCH s |TEMP B-TREE/.test(l)).join(' | ')};};
+ const res={};
+ for(const [label,start] of [['distinct starts',n=>T+(n+1)*HOUR],['one equal-start group',()=>T+DAY]]){
+  for(const films of [3000,6000]){
+   const rows=Array.from({length:films},(_,n)=>R('s'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR,earliestStart:start(n)}));
+   const w=world(rows);sql(w.file,'CREATE INDEX fx_start_by_start ON fx_start(earliest_start_ms,film_id)');
+   res[label+', '+films+' Films']=known(w.file,100);
+  }
  }
+ console.log('known-start flat stream (proposed index fx_start_by_start):',JSON.stringify(res));
+ assert.equal(res['distinct starts, 3000 Films'].steps,res['distinct starts, 6000 Films'].steps,'distinct starts: an early fill does not grow with the catalog');
+ assert.equal(/TEMP B-TREE FOR ORDER BY/.test(res['distinct starts, 3000 Films'].plan)&&!/RIGHT PART/.test(res['distinct starts, 3000 Films'].plan),false,'no full sort');
+ // the recovery driver (its own small relation): the VM steps do not depend on the admitted catalog
+ const recoverySteps={};
+ for(const films of [2000,8000]){
+  const rows=[...Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR})),
+   ...Array.from({length:20},(_,n)=>R('rec'+String(n+1).padStart(2,'0'),{cat:'hot',need:'refresh',recovery:{cohortAt:T-(n+1)*DAY}}))];
+  const w=world(rows);
+  await w.planner.select({size:5,context:w.context});
+  const recoveryTexts=w.calls.texts.filter(t=>/^\s*WITH /.test(t)&&/ready=1 AND recovery_denied=1/.test(t));
+  recoverySteps[films]={statements:recoveryTexts.length,vmSteps:stepsOf(w.file,recoveryTexts)};
+ }
+ console.log('recovery driver VM steps at 2,000 / 8,000 Films:',JSON.stringify(recoverySteps));
+ assert.ok(recoverySteps[8000].vmSteps<recoverySteps[2000].vmSteps*1.2,'the recovery driver walks its own relation, not the admitted set');
 }
 
 fs.rmSync(dir,{recursive:true,force:true});
