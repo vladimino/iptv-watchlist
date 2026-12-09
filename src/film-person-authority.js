@@ -49,27 +49,34 @@ async function readState(env,{servedOnly}){
   if(standin)return legacy();
   throw failed('film_person_unavailable');
  }
- // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
- let names;
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')")).map(item=>item.name);}
- catch(error){throw failed('film_person_unavailable',error);}
- const installed=FILM_PERSON_TABLES.every(name=>names.includes(name));
- if(!installed&&names.length>0)throw failed('film_person_unavailable');
- let version;
- try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
- catch(error){
-  if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return legacy();
-  throw failed('film_person_unavailable',error);
+ // AIR-916: the table inventory and the contract version only move FORWARD (a migration is never undone). Inside an operation-scoped `env.gateReuse` a POSITIVE answer is reused for the scope's bounded time and the
+ // two reads are skipped; the marker, fence and baseline rows below are ALWAYS read fresh, at routing too.
+ let numeric=servedOnly?peekSchemaFact(env,'film_person_schema'):undefined;
+ if(numeric===undefined){
+  // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+  let names;
+  try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')")).map(item=>item.name);}
+  catch(error){throw failed('film_person_unavailable',error);}
+  const installed=FILM_PERSON_TABLES.every(name=>names.includes(name));
+  if(!installed&&names.length>0)throw failed('film_person_unavailable');
+  let version;
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){
+   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return legacy();
+   throw failed('film_person_unavailable',error);
+  }
+  numeric=Number(version);
+  if(!installed){
+   if(!standin)throw failed('film_person_unavailable');
+   if(!Number.isFinite(numeric))return legacy();
+   // A contract at 13 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
+   if(numeric>=FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
+   return legacy(numeric);
+  }
+  if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
+  // AIR-916: a POSITIVE answer (all four tables, a version at or above the minimum) is kept inside an operation-scoped `env.gateReuse`; absent, partial, unknown or failing answers keep nothing.
+  if(servedOnly)rememberSchemaFact(env,'film_person_schema',numeric);
  }
- const numeric=Number(version);
- if(!installed){
-  if(!standin)throw failed('film_person_unavailable');
-  if(!Number.isFinite(numeric))return legacy();
-  // A contract at 13 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
-  if(numeric>=FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
-  return legacy(numeric);
- }
- if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
  let row,fence,baseline;
  try{
   // AIR-532: the three marker rows come back in ONE statement (the four tables are known to exist here: the inventory above ran first), same rows, same checks below.
@@ -134,6 +141,20 @@ export async function reuseSchemaFact(env,key,read,keep){
  const value=await read();
  if(keep(value))scope.facts.set(key,{value,at:scope.now()});
  return value;
+}
+
+// AIR-916: the read and write halves of `reuseSchemaFact` for a caller whose positive answer is only known after several steps. Same scope, same TTL, same stats; no scope means no reuse.
+export function peekSchemaFact(env,key){
+ const scope=env?.gateReuse;
+ if(!scope)return undefined;
+ const hit=scope.facts.get(key);
+ if(hit&&scope.now()-hit.at<scope.ttlMs){scope.stats.factHits++;return hit.value;}
+ scope.stats.factMisses++;
+ return undefined;
+}
+export function rememberSchemaFact(env,key,value){
+ const scope=env?.gateReuse;
+ if(scope)scope.facts.set(key,{value,at:scope.now()});
 }
 
 // AIR-374 P1 / ADR 0117 (Accepted owner decision 1). HISTORICAL (the enrichment projector was removed in AIR-537 slice 3; these symbols are retained, pinned by

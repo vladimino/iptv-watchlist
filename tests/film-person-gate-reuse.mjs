@@ -10,7 +10,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm} from '../src/canonical-mutations.js';
 import {countingEnv} from '../src/catalog-enrichment-drain.js';
-import {createGateReuse,dropGateReuse,readWriterGate,reuseSchemaFact,GATE_REUSE_TTL_MS} from '../src/film-person-authority.js';
+import {createGateReuse,dropGateReuse,readAuthority,readRouteGate,readWriterGate,reuseSchemaFact,GATE_REUSE_TTL_MS} from '../src/film-person-authority.js';
+import {readPersonSchema} from '../src/canonical-person-key.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-gate-reuse-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -172,6 +173,55 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  const before=b.counter.statements;
  await readWriterGate(b.env);
  assert.ok(b.counter.statements-before>=3);
+}
+
+// 11. AIR-916: the ROUTING read keeps the marker, fence and baseline fresh but skips the monotonic table inventory and contract version after one positive answer.
+{
+ const scope=createGateReuse({ttlMs:60000,now:()=>1000});
+ const w=world(scope);
+ const base=w.counter.statements;
+ await readRouteGate(w.env);const first=w.counter.statements-base;
+ await readRouteGate(w.env);const second=w.counter.statements-base-first;
+ assert.equal(first,3,'the first routing read is inventory + version + marker');
+ assert.equal(second,1,'the next routing read is the marker alone');
+ // a marker moved to held after the snapshot is seen at the very next routing read (no write path involved)
+ sqlite(w.file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
+ const moved=await readRouteGate(w.env);
+ assert.equal(moved.state,'held','routing never serves a stale marker');
+ assert.equal(scope.gate,null,'a non-open routing answer keeps no gate snapshot');
+ // dropping the scope forgets the schema fact too
+ dropGateReuse(w.env);
+ const before=w.counter.statements;
+ await readAuthority(w.env);
+ assert.equal(w.counter.statements-before,3,'after a drop the inventory is read again');
+ // without a scope nothing is reused
+ const plain=world(null);
+ const p0=plain.counter.statements;await readAuthority(plain.env);await readAuthority(plain.env);
+ assert.equal(plain.counter.statements-p0,6,'no scope: every call reads all three');
+}
+
+// 12. AIR-916: a non-positive schema answer is never kept (partial install, version below the minimum).
+{
+ const scope=createGateReuse({ttlMs:60000,now:()=>1000});
+ const w=world(scope);
+ const inner=w.env.DB;
+ const old={...w.env,DB:{get:(sql,params)=>/FROM schema_contract/.test(sql)?Promise.resolve({version:12}):inner.get(sql,params),all:(sql,params)=>inner.all(sql,params)}};
+ await assert.rejects(()=>readAuthority(old),error=>error.code==='film_person_unavailable');
+ assert.equal(scope.facts.has('film_person_schema'),false,'a version below the minimum is not kept');
+}
+
+// 13. AIR-916: the Person object inventory is kept only when COMPLETE, and its authority row stays fresh.
+{
+ const scope=createGateReuse({ttlMs:60000,now:()=>1000});
+ const w=world(scope);
+ const first=await readPersonSchema(w.env);
+ assert.ok(['ready','absent','invalid'].includes(first.verdict));
+ if(first.verdict==='ready'){
+  const before=w.counter.statements;
+  const again=await readPersonSchema(w.env);
+  assert.equal(again.verdict,'ready');
+  assert.equal(w.counter.statements-before,1,'the inventory is reused, the authority row is read fresh');
+ }else assert.equal(scope.facts.has('person_objects'),false,'an incomplete inventory is not kept');
 }
 
 void gateReads;

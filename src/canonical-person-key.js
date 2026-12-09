@@ -1,7 +1,7 @@
 // AIR-755 / ADR 0236 (Accepted), shared by cards S1, S2 and S4: the LEAF of the Canonical Person shadow: the key forms, the native-key function of a record id, the schema probe, the claim SQL and the statement builder of a shadow write. It imports only
 // the authority helpers, so the Worker bundle can carry it (the fenced writers of src/canonical-mutations.js append its statements to their own batches, see src/canonical-person-shadow.js). src/canonical-person-store.js (S1) imports and re-exports it:
 // there is ONE definition of every function here. The caller supplies `assertSql` (the fenced writers' assertion), so this module needs nothing from them.
-import {database,failed,many,one} from './film-person-authority.js';
+import {database,failed,many,one,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
 
 // Canonical JSON of stored events and digests (keys sorted at every depth). This is the one definition; the domain module re-exports it.
 export function stableJson(value) {
@@ -59,11 +59,16 @@ export const json=value=>value===undefined||value===null?null:JSON.stringify(val
 export async function readPersonSchema(env){
  try{
   const db=database(env);
-  const found=await many(db,'SELECT type,name FROM sqlite_master WHERE name IN ('+ALL_OBJECTS.map(()=>'?').join(',')+')',[...ALL_OBJECTS]);
-  if(found.length===0)return {verdict:'absent'};
-  // Exact (type, name) pairs: an unrelated table that reuses the name of a dropped trigger is not that trigger.
-  const have=new Set(found.map(row=>row.type+'\u0000'+row.name));
-  if(!ALL_PAIRS.every(([type,name])=>have.has(type+'\u0000'+name)))return {verdict:'invalid'};
+  // AIR-916: the object inventory only moves FORWARD (a migration is never undone): a COMPLETE answer is reused inside an operation-scoped `env.gateReuse` (src/film-person-authority.js); an absent or partial one is never kept.
+  // The authority row, schema version and fence below are ALWAYS read fresh.
+  if(peekSchemaFact(env,'person_objects')!==true){
+   const found=await many(db,'SELECT type,name FROM sqlite_master WHERE name IN ('+ALL_OBJECTS.map(()=>'?').join(',')+')',[...ALL_OBJECTS]);
+   if(found.length===0)return {verdict:'absent'};
+   // Exact (type, name) pairs: an unrelated table that reuses the name of a dropped trigger is not that trigger.
+   const have=new Set(found.map(row=>row.type+'\u0000'+row.name));
+   if(!ALL_PAIRS.every(([type,name])=>have.has(type+'\u0000'+name)))return {verdict:'invalid'};
+   rememberSchemaFact(env,'person_objects',true);
+  }
   // One read of the three single-row facts (authority, schema version, fence), so the schema check costs two queries, not four.
   const row=await one(db,'SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT ok FROM canonical_person_cas WHERE id=1) AS fence');
   if(!row||row.mode==null||row.fence==null||row.version==null||Number(row.version)<PERSON_SCHEMA_VERSION)return {verdict:'invalid'};
