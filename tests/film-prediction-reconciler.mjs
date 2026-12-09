@@ -400,6 +400,37 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  assert.equal(rows.length,1);assert.equal(rows[0].kind,'fingerprint');assert.equal(rows[0].sourceObjectKey,src.objectKey);assert.equal(rows[0].explanation.sourceDigest,src.contentHash);assert.equal(rows[0].generationEventId,null);assert.equal(rows[0].contentHash,hash);
 }
 
+// ---- 6c. round-2 P1.4: the manifest binds every compared stored fact and the inventory is explicit ----------------------------------------------------------------------------------------------
+{
+ const base=()=>holders([holder('tmdb_6950',[version({text:'x',boundGeneration:'ev-a',fingerprint:RICH('x')})],[GA])]);
+ const digest=async hs=>(await Rec.reconcileCorpus([{film,holders:hs}],{resolve,assess})).manifestDigest;
+ const d0=await digest(base());
+ assert.equal(await digest(base()),d0,'replay');
+ // a changed reported source ref of the compared generation (same vector, hash, occurrence, disposition) changes the manifest
+ const src=base();src[0].generations[0].source={objectKey:'other/key.json',contentHash:'b'.repeat(64)};
+ assert.notEqual(await digest(src),d0);
+ // changed evidence map of the compared body with the same structural counts changes it too
+ const ev=base();ev[0].generations[0].body={...ev[0].generations[0].body,note:'changed'};
+ assert.notEqual(await digest(ev),d0);
+ // a changed declared summary changes it
+ const dec=base();dec[0].versions[0].declared={bestAccess:'none',distinctSources:0,assessment:'missing',note:1};
+ assert.notEqual(await digest(dec),d0);
+ // missing generation inventory is unknown, an explicit empty list is known-empty
+ const missingGens=await Rec.reconcileCorpus([{film,holders:[{key:'tmdb_6950',versions:[]}]}],{resolve,assess});
+ assert.equal(missingGens.unknownCompleteness,1);assert.equal(missingGens.inventoryIssues.generations_missing,1);
+ const emptyGens=await Rec.reconcileCorpus([{film,holders:[{key:'tmdb_6950',versions:[],generations:[]}]}],{resolve,assess});
+ assert.equal(emptyGens.unknownCompleteness,0);assert.equal(emptyGens.unaccounted,0);
+ // within-Film permutation (holders and versions) keeps outcome records and manifest
+ const two=()=>holders([holder('tmdb_6950',[version({text:'a',boundGeneration:'ev-a',fingerprint:RICH('a')}),version({text:'b',boundGeneration:'ev-b',fingerprint:RICH('b')})],[GA,GB])]);
+ const fwd=two(),rev=two();rev[0].versions.reverse();rev[0].generations.reverse();
+ assert.equal(await digest(rev),await digest(fwd));
+ assert.equal(JSON.stringify(run(rev).result),JSON.stringify(run(fwd).result));
+ // a Film that failed keeps its raw fact digests in the manifest
+ const bad=hs=>({film,holders:[...hs,{key:'k',versions:5}]});
+ const f1=(await Rec.reconcileCorpus([bad(base())],{resolve,assess})).manifestDigest,f2=(await Rec.reconcileCorpus([bad(src)],{resolve,assess})).manifestDigest;
+ assert.notEqual(f1,f2,'changed raw fact of a failed Film changes the digest');
+}
+
 // ---- 7. inert: nothing in the Worker closure imports the reconciler; it has no I/O ------------------------------------------------------------------------------------------------------------
 {
  const source=fs.readFileSync('src/film-prediction-reconciler.js','utf8').replace(/\/\/.*$/gm,'');

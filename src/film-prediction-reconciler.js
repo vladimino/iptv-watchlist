@@ -247,13 +247,24 @@ export function inventoryOf(item){
   inv.holders++;
   if(!plain(h)||typeof h.key!=='string'){issue('holder_unreadable');continue;}
   if(keys.has(h.key))issue('duplicate_holder_key');keys.add(h.key);
-  const versions=Array.isArray(h.versions)?h.versions:(issue('versions_unreadable'),[]),gens=Array.isArray(h.generations)?h.generations:(h.generations==null?[]:(issue('generations_unreadable'),[]));
+  const versions=Array.isArray(h.versions)?h.versions:(issue('versions_unreadable'),[]),gens=Array.isArray(h.generations)?h.generations:(h.generations==null?(issue('generations_missing'),[]):(issue('generations_unreadable'),[]));
   inv.predictionVersions+=versions.length;inv.generations+=gens.length;
   const seenV=new Map(),seenG=new Map();
   for(const v of versions){const sig=safeJson(v);if(seenV.has(v?.versionId)){issue(seenV.get(v?.versionId)===sig?'duplicate_version':'conflicting_version');}else seenV.set(v?.versionId,sig);}
   for(const g of gens){const sig=safeJson(g);if(seenG.has(g?.eventId)){issue(seenG.get(g?.eventId)===sig?'duplicate_generation':'conflicting_generation');}else seenG.set(g?.eventId,sig);}
  }
  return inv;
+}
+// The raw source facts of a Film as (kind, holder, id, digest) tuples, sorted: bound into the manifest even when the Film failed, so a changed source fact can never leave the digest identical.
+export function rawFactsOf(item){
+ const out=[];
+ for(const h of Array.isArray(item?.holders)?item.holders:[]){
+  if(!plain(h)){out.push(['holder','?','?',sha256Hex(safeJson(h))]);continue;}
+  const key=String(h.key);
+  for(const v of Array.isArray(h.versions)?h.versions:[])out.push(['version',key,String(v?.versionId),sha256Hex(safeJson(v))]);
+  for(const g of Array.isArray(h.generations)?h.generations:[])out.push(['generation',key,String(g?.eventId),sha256Hex(safeJson(g))]);
+ }
+ return out.sort((a,b)=>cmp(a.join('|'),b.join('|')));
 }
 function safeJson(value){try{return canonicalJson(value);}catch{return 'unserializable';}}
 const MISSING='missing_fact';
@@ -266,6 +277,8 @@ const MISSING='missing_fact';
 export function reconcileHolders({film=null,holders},{resolve,assess}){
  if(!Array.isArray(holders))throw new ReconcilerError('invalid_input','holders');
  const inventory=inventoryOf({holders});
+ // a holder's versions are ordered by identity, so candidate ids (and the explanations naming them) do not depend on the loader's order
+ holders=holders.map(h=>plain(h)&&Array.isArray(h.versions)?{...h,versions:[...h.versions].sort((a,b)=>cmp(String(a?.versionId),String(b?.versionId)))}:h);
  const live=[],info=new Map(),contentHashes=new Set();
  let missing=null;
  for(const h of holders){
@@ -304,10 +317,10 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
   h.versions.forEach((v,at)=>{
    const rec=byId.get(h.key+'#'+at),cand=live.find(c=>c.id===h.key+'#'+at);
    records.push({kind:'prediction',holder:h.key,ref:v.versionId,classification:f.fence?'fenced:'+f.fence:rec.reason,explanation:f.fence?{step:0,fence:f.fence}:rec.explanation,
-    boundGeneration:v.boundGeneration??null,klass:cand?.klass??null,integrity:cand?.integrity??null,outcome:v.outcome??null,source:v.source??null});
+    boundGeneration:v.boundGeneration??null,klass:cand?.klass??null,integrity:cand?.integrity??null,outcome:v.outcome??null,source:v.source??null,factDigest:sha256Hex(safeJson(v))});
   });
   for(const g of h.generations||[]){
-   records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,schema:g.schema,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,invalidatedAt:g.invalidatedAt,source:g.source??null,
+   records.push({kind:'generation',holder:h.key,ref:g.eventId,contentHash:g.contentHash,schema:g.schema,prompt:g.prompt,produced:g.produced,basis:g.basis,generatedAt:g.generatedAt,invalidatedAt:g.invalidatedAt,source:g.source??null,factDigest:sha256Hex(safeJson(g)),
     classification:f.fence?'fenced:'+f.fence:result.outcome==='unavailable'?'unavailable':(result.pointer&&result.pointer.fingerprintGeneration===g.eventId?'bound':'lineage')});
   }
  }
@@ -370,13 +383,13 @@ export function mapControlRecords(entries,{resolve}){
 export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
  const report={comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
   predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null};
- let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':2');
+ let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':3');
  const inc=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
  for await(const item of films){
   report.films++;
   const inv=inventoryOf(item);
   for(const name of inv.issues)inc(report.inventoryIssues,name);
-  if(inv.issues.includes('holders_unreadable')||inv.issues.includes('holder_unreadable')||inv.issues.includes('versions_unreadable')||inv.issues.includes('generations_unreadable'))report.unknownCompleteness++;
+  if(inv.issues.includes('holders_unreadable')||inv.issues.includes('holder_unreadable')||inv.issues.includes('versions_unreadable')||inv.issues.includes('generations_unreadable')||inv.issues.includes('generations_missing'))report.unknownCompleteness++;
   report.inventoried+=inv.predictionVersions+inv.generations;
   report.predictionVersions+=inv.predictionVersions;report.fingerprintGenerations+=inv.generations;
   let out=null;
@@ -384,7 +397,7 @@ export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
    const code=error instanceof ReconcilerError?error.code:'unexpected_error';
    inc(report.errors,code);inc(report.outcomes,'unavailable');
    report.unaccounted+=inv.predictionVersions+inv.generations; // known rows without a record
-   chain=sha256Hex(chain+'|'+canonicalJson({film:item?.film??null,error:code,inventory:inv}));
+   chain=sha256Hex(chain+'|'+canonicalJson({film:item?.film??null,error:code,inventory:inv,facts:rawFactsOf(item)}));
    if(onFilm)await onFilm({film:item?.film??null,error:code,inventory:inv});
    continue;
   }
@@ -401,7 +414,7 @@ export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
   }
   report.unaccounted+=Math.abs(inv.predictionVersions+inv.generations-out.records.length)+[...seen.values()].filter(n=>n!==1).length;
   const evidence=out.records.map(r=>canonicalJson(r)).sort();
-  chain=sha256Hex(chain+'|'+canonicalJson({film:item.film??null,outcome:out.result.outcome,reason:out.result.reason??null,pointer:out.result.pointer,inventory:inv,evidence:sha256Hex(evidence.join('\n'))}));
+  chain=sha256Hex(chain+'|'+canonicalJson({film:item.film??null,outcome:out.result.outcome,reason:out.result.reason??null,pointer:out.result.pointer,inventory:inv,facts:rawFactsOf(item),evidence:sha256Hex(evidence.join('\n'))}));
   if(onFilm)await onFilm({film:item.film??null,out});
  }
  report.manifestDigest=chain;
