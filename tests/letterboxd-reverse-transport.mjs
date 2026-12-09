@@ -554,7 +554,7 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  {
   // the deadline TIMER decides, not the wall clock alone: with a wall clock that lags the timer (a timer may fire marginally early) a stalled record that lost the race is still a typed stop, never a late plain answer
   const realNow=Date.now,start=realNow();
-  Date.now=()=>start+(realNow()-start)/8;
+  Date.now=()=>Math.floor(start+(realNow()-start)/8);
   try{
    const lagging=router([['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)]]);
    const lagged=createReverseTransport({authorized:true,fetchImpl:lagging.fetchImpl,coordinator:coordinator(200),operationMs:60,knownLanding:async()=>({path:LANDING})});
