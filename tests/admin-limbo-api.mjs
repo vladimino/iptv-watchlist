@@ -690,4 +690,36 @@ r=await call('/api/admin/limbo');assert.equal(r.body.coverage.observations.avail
  }finally{context.derivedViewIndex=realDerived;context.viewIndexD1Version=realVersion;resetCache();}
 }
 
+// 15. AIR-887 (ADR 0245 P17): under the D1 Predictions authority the queue comes through `PredictionD1.routeRead` (the authority), never from the frozen R2 mirror.
+// Under the R2 authority `routeRead` does not handle the key and the R2 object is read as before (every block above).
+{
+ seedActionable();
+ const routedKeys=[];
+ context.PredictionD1={predictionMutableKey:key=>key===QUEUE?'queue':null,
+  routeRead:async(_env,key)=>{routedKeys.push(key);return {handled:true,value:{...queueOf(G1),refreshedAt:at(-2*H)}};}};
+ try{
+  gets=[];
+  const routed=await callEnv('/api/admin/limbo');
+  assert.equal(routed.status,200,JSON.stringify(routed.body));
+  assert.deepEqual(routedKeys,[QUEUE],'the queue is read once through the authority route');
+  assert.ok(!gets.includes(QUEUE),'the frozen R2 queue object is not read under the D1 authority');
+  assert.equal(routed.body.snapshot.queuePresent,true);
+  assert.equal(routed.body.snapshot.queueRefreshedAt,at(-2*H),'the routed D1 queue, not the R2 mirror, is what the page shows');
+  // a queue the authority does not have is absent, never an R2 fallback
+  context.PredictionD1.routeRead=async()=>({handled:true,value:null});
+  gets=[];
+  const none=await callEnv('/api/admin/limbo');
+  assert.equal(none.status,200,JSON.stringify(none.body));
+  assert.equal(none.body.snapshot.queuePresent,false);
+  assert.ok(!gets.includes(QUEUE));
+  // not handled (R2 authority): the R2 object is read exactly as before
+  context.PredictionD1.routeRead=async()=>({handled:false});
+  gets=[];
+  const legacy=await callEnv('/api/admin/limbo');
+  assert.equal(legacy.status,200,JSON.stringify(legacy.body));
+  assert.ok(gets.includes(QUEUE));
+  assert.equal(legacy.body.snapshot.queueRefreshedAt,at(-H));
+ }finally{delete context.PredictionD1;resetCache();}
+}
+
 console.log('Admin limbo API: reads, causes, filters, pages, stale pin, projection lag, changing generation, missing objects, warm isolate and the observation index passed');
