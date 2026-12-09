@@ -22,18 +22,15 @@
 //
 // NOT HERE: a second publisher, a universal outbox, a scheduler, a new table, column or index, or any Worker wiring. Late ratings and removal references use the delivered AIR-791 module (`settleRemovalRefD1`,
 // `enrichRecentRemovalRatingsD1`, `resolveEventRefs`); this module only reads reference states for a run record (`removalRefStatesD1`).
-import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventInsert,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
+import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
 import {mapLegacyObject} from './event-history-import.js';
 import {resolveEventRefs} from './event-reference-d1.js';
+import {baseOf} from './epg-checkpoint-d1.js';
 import {FENCE_VIOLATION,d1BatchCondition,fenceStatement,requireD1Route} from './event-authority.js';
 
 export const RUN_RECORD_TYPES=Object.freeze(['epg','watchlist','ratings']);
 // The R2 publication marker `pub` of a frozen legacy event is a transport marker of the legacy carrier, not Event content (the same rule as the Predictions adapter).
 export const TRANSPORT_FIELDS=Object.freeze(['pub']);
-// The Ratings carrier's retry policy, copied from src/letterboxd-ratings.js (EVENT_RETRY_BASE_MS, EVENT_RETRY_MAX_MS, retryDelay): 15 minutes doubling to a day. The caller may pass its own delay function; this one is the default.
-export const RATINGS_RETRY_BASE_MS=15*60000,RATINGS_RETRY_MAX_MS=24*60*60000;
-export const ratingsRetryDelay=attempts=>Math.min(RATINGS_RETRY_MAX_MS,RATINGS_RETRY_BASE_MS*2**Math.min(Number(attempts)||0,7));
-
 const encoder=new TextEncoder();
 const bytesOf=value=>encoder.encode(String(value)).length;
 const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
@@ -112,6 +109,8 @@ export async function publishRunRecordEvent(env,event,{acknowledge=null}={}){
 // reproduce its own digest; `unreadable`: the store could not answer. Classification is by the shared publisher's own rules (`classifyAgainstVisible`); it never writes and never repairs.
 export async function runRecordEventState(env,event){
  const input=runRecordEventInput(event);
+ // The shared Events authority gate comes BEFORE any visibility proof: readEvent also serves the history import, so under a non-`d1` marker a hidden archive row could otherwise be taken as visible. A refusal is a typed error, never "not visible".
+ await requireD1Route(env);
  let state;
  try{state=await readEvent(env,input.id);}
  catch(error){return {state:error?.code==='event_record_inconsistent'?'corrupt':'unreadable',input,code:error?.code||'event_record_unavailable'};}
@@ -137,10 +136,11 @@ const ownId=(run,suffix)=>String(run?.runId||'')+'-'+suffix;
 const code=error=>String(error?.code||error?.message||'failed').slice(0,80);
 const refused=(outcome,error)=>({outcome,code:code(error)});
 const finite=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+// A reference that anchors a frozen occurrence names THIS run and THIS occurrence: a matching key alone is not proof of a foreign handover.
 function removalAnchored(run,event){
  const key=legacyKeyOf(event.id,event.at),pubKey='events/pub/'+event.id+'.json';
  const value=run?.removalRefs,items=Array.isArray(value)?value:value?[value]:[];
- return items.some(item=>item?.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey));
+ return items.some(item=>Array.isArray(item?.films)&&item.films.length&&item.ref&&(item.ref.eventKey===key||item.ref.eventKey===pubKey)&&(item.ref.sourceRunId==null||item.ref.sourceRunId===run.runId)&&(item.ref.at==null||item.ref.at===event.at));
 }
 function watchlistWitness(run){
  const index=(run?.events||[]).findIndex(item=>item?.type==='watchlist');
@@ -171,34 +171,28 @@ export function fillOnceSuccessor(frozen,enriched){
 // statement rolls the Event rows back with the save. `{ok:false}` (stale revision, generation or step, or an unknown outcome the write receipt could not prove) leaves the mark and no Event.
 // The statements: an Event not yet visible is inserted by the shared publisher's first-visibility plan; an Event already visible is only ASSERTED at commit (same row, same revision and digest as read), so a mark is never cleared on an
 // Event that is not exactly there. A permitted fill-once successor is first published by the publisher's own mutation batch (idempotent), then acknowledged.
-async function composeFor(env,verdict){
- if(verdict.state==='missing')return (await planEventInsert(env,verdict.input)).statements;
- const authority=await requireD1Route(env);
- const {row}=verdict;
- return [fenceStatement(env,d1BatchCondition(authority)),
-  env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?), 'moved'").bind(row.id,row.rev,row.rev_digest)];
-}
+// ONE shared plan for every state of the Event (`planEventPublication`): first visibility inserts; an already visible Event is replayed (premise of the original or current revision), settled or MUTATED (the permitted fill-once), each with the
+// commit-time complete-generation assertion. The plan joins the checkpoint save, so a permitted mutation of an existing row commits or rolls back WITH the pending-mark clear: a stale revision, generation, step or lease, a competing writer or a
+// failing statement leaves the prior revision, digest, rating and the mark exactly as they were.
 async function acknowledgeAtomically(env,run,event,saveWith,{change,restore}){
- let verdict=await runRecordEventState(env,event);
- if(verdict.state==='conflict')throw fault('event_identity_conflict');
- if(verdict.state==='corrupt')throw fault('event_record_inconsistent');
- if(verdict.state==='unreadable')throw fault('event_record_unavailable');
- const validated=runRecordEventInput(event);
- try{validateEvent(validated);}catch(error){throw classify(error);}
- let published=null;
- if(verdict.state==='owed'){
-  published=(await publishRunRecordEvent(env,event)).outcome;
-  verdict=await runRecordEventState(env,event);
-  if(verdict.state!=='visible')throw fault('event_visibility_unproven');
- }
- const compose=await composeFor(env,verdict);
+ const input=runRecordEventInput(event);
+ try{validateEvent(input);}catch(error){throw classify(error);}
+ let plan;
+ try{plan=await planEventPublication(env,input);}
+ catch(error){throw classify(error);}
  change();
  let saved;
- try{saved=await saveWith(run,compose);}catch(error){restore();throw classify(error);}
- if(!saved?.ok){restore();return {ok:false,code:'checkpoint_'+String(saved?.reason||'failed')};}
+ try{saved=await saveWith(run,plan.statements);}catch(error){restore();throw classify(error);}
+ if(!saved?.ok){
+  restore();
+  // The checkpoint reports an Event statement that aborted as `unavailable`; a typed reason is recovered by classifying against what is visible now.
+  const now=await runRecordEventState(env,event).catch(error=>({state:'unreadable',code:code(error)}));
+  if(now.state==='conflict'||now.state==='corrupt'||now.state==='unreadable')return {ok:false,code:now.code||'event_record_unavailable'};
+  return {ok:false,code:'checkpoint_'+String(saved?.reason||'failed')};
+ }
  const after=await runRecordEventState(env,event);
  if(after.state!=='visible')throw fault('event_visibility_unproven');
- return {ok:true,published:published||(verdict.state==='missing'?'published':'replayed')};
+ return {ok:true,published:plan.outcome};
 }
 
 // `epgEventPending` of a run that is durably complete. Mirrors `flushEpgEvent`. Never throws for a refused or failed publication, and never reads or changes the watchlist mark.
@@ -217,7 +211,10 @@ export async function flushEpgRunEventD1(env,run,{saveWith}){
 
 // The `watchlist` Event of a run whose timestamp is fixed. Mirrors `flushWatchlistEvent` and `watchlistEventOwed`. `enrich` is the Worker's existing stored-rating pass (`storedRemovalRatings`): it runs after completion even when the Event is
 // already visible, returns `{event, probed, rated, ms, failed?}`, and a different event is accepted only as a fill-once successor of the frozen one (`fillOnceSuccessor`). The run's `removalPublication` accounting is kept as today.
-export function watchlistWitnessVerdict(run){
+// The committed witness. A fixed frozen watchlist Event is either (a) a HISTORICAL occurrence anchored by this run's own removal reference (the normal persistEvents case before completion: the key is already referenced or delivered), or (b) the
+// run's confirmed completion: stage `complete`, `completedAt`, the event's time, AND a record the checkpoint itself committed as complete (`baseOf`, set only by loadRun / completeRun / saveRun): a complete-looking object that never went
+// through the checkpoint is not a witness. Anything else (an unfixed event, a stamp that is neither) is a typed refusal; nothing is published from an unfinished record.
+export function watchlistWitnessVerdict(run,{committed=baseOf,requireComplete=false}={}){
  if(!run?.watchlistEventFixed){
   if(run?.watchlistEventPending)return {ok:false,code:'run_record_witness_unfixed'};
   return {ok:true,none:true};
@@ -225,9 +222,13 @@ export function watchlistWitnessVerdict(run){
  const found=watchlistWitness(run);
  if(!found||!finite(found.event.at))return {ok:false,code:'run_record_witness_missing'};
  if(found.event.id!==ownId(run,'watchlist')&&found.event.id!=='baseline-watchlist')return {ok:false,code:'run_record_witness_mismatch'};
- if(run.stage!=='complete'||!run.completedAt)return {ok:false,code:'run_record_witness_unconfirmed'};
- return {ok:true,found};
+ const base=typeof committed==='function'?committed(run):null;
+ const complete=run.stage==='complete'&&finite(run.completedAt)&&found.event.at===run.completedAt&&base?.stage==='complete'&&base.completedAt===run.completedAt;
+ if(complete)return {ok:true,found};
+ if(!requireComplete&&removalAnchored(run,found.event))return {ok:true,found};
+ return {ok:false,code:'run_record_witness_unconfirmed'};
 }
+// The occurrence is proven by the committed witness above; an event stamped before the run's completion is also proven by being VISIBLE (or owed) already. Store errors are typed and propagate; only a genuinely absent event is untimed.
 async function timeProven(env,run,event){
  if(event.at===run.completedAt||removalAnchored(run,event))return true;
  const verdict=await runRecordEventState(env,event);
@@ -241,34 +242,42 @@ export async function watchlistEventOwedD1(env,run){
  if(!verdict.ok)throw fault(verdict.code);
  return !(await runRecordEventVisible(env,verdict.found.event));
 }
+// The Worker's stored-rating pass, measured as the current caller measures it: `storedRemovalRatings` returns `{event, probed, rated, failed?}` and NO elapsed time, so the wall time of the pass is taken here. A different event is
+// accepted only as a fill-once successor of the frozen one.
+async function enrichFrozen(enrich,frozen){
+ if(typeof enrich!=='function')return {event:frozen,probe:null,ms:0};
+ const started=Date.now(),probe=await enrich(frozen),ms=Date.now()-started;
+ if(!isObject(probe))throw fault('run_record_enrich_invalid');
+ let event=frozen;
+ if(probe.event&&probe.event!==frozen){
+  if(!fillOnceSuccessor(frozen,probe.event))throw fault('run_record_enrich_not_successor');
+  event=probe.event;
+ }
+ return {event,probe,ms};
+}
+const accountingOf=(probe,ms)=>probe?.probed?{probed:probe.probed,rated:probe.rated,ms,...(probe.failed?{failed:true}:{})}:undefined;
 export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
  if(typeof saveWith!=='function')throw fault('run_record_save_required');
- const verdict=watchlistWitnessVerdict(run);
+ const verdict=watchlistWitnessVerdict(run,{requireComplete:true});
  if(!verdict.ok)return refused('refused',fault(verdict.code));
  if(verdict.none)return {outcome:'none'};
  const {index,event:frozen}=verdict.found;
- if(!await timeProven(env,run,frozen).catch(()=>false))return refused('refused',fault('run_record_event_untimed'));
  try{
-  let event=frozen,probe=null;
-  if(typeof enrich==='function'){
-   probe=await enrich(frozen);
-   if(probe?.event&&probe.event!==frozen){
-    if(!fillOnceSuccessor(frozen,probe.event))return refused('refused',fault('run_record_enrich_not_successor'));
-    event=probe.event;
-   }
-  }
+  if(!await timeProven(env,run,frozen))return refused('refused',fault('run_record_event_untimed'));
+  const {event,probe,ms}=await enrichFrozen(enrich,frozen);
+  const accounting=accountingOf(probe,ms);
   const state=await runRecordEventState(env,event);
-  // Nothing is owed: the event is exactly visible, nothing was enriched and no mark is set. (The legacy flush rewrites nothing in that case either.)
-  if(state.state==='visible'&&event===frozen&&!run.watchlistEventPending)return {outcome:'visible'};
+  // Nothing is owed: exactly visible, nothing enriched, no accounting and no mark. (The legacy flush rewrites nothing in that case either.)
+  if(state.state==='visible'&&event===frozen&&!accounting&&!run.watchlistEventPending)return {outcome:'visible'};
   const hadPending=run.watchlistEventPending,before=run.removalPublication;
   const out=await acknowledgeAtomically(env,run,event,saveWith,{
-   change:()=>{delete run.watchlistEventPending;if(event!==frozen)run.events[index]=event;if(probe?.probed)run.removalPublication={probed:probe.probed,rated:probe.rated,ms:probe.ms,...(probe.failed?{failed:true}:{})};},
+   change:()=>{delete run.watchlistEventPending;if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
    restore:()=>{if(hadPending)run.watchlistEventPending=true;run.events[index]=frozen;if(before===undefined)delete run.removalPublication;else run.removalPublication=before;},
   });
   if(!out.ok){run.watchlistEventPending=true;return {outcome:'pending',code:out.code};}
   return {outcome:'acknowledged',published:out.published};
  }catch(error){
-  // A refused or failed publication leaves the owed mark on the run record, as today; the mark itself is saved best effort by the caller's next checked save.
+  // A refused or failed publication leaves the owed mark on the run record, as today.
   run.watchlistEventPending=true;
   return refused('pending',error);
  }
@@ -288,19 +297,14 @@ export async function publishRunRecordJournalD1(env,run,{enrich=null}={}){
  const verdict=watchlistWitnessVerdict(run);
  if(!verdict.ok)throw fault(verdict.code);
  if(verdict.none)return out;
+ // Nothing is written on a refusal: the authority gate and every proof precede the publication.
+ await requireD1Route(env);
  const {index,event:frozen}=verdict.found;
  if(!await timeProven(env,run,frozen))throw fault('run_record_event_untimed');
- let event=frozen,probe=null;
- if(typeof enrich==='function'){
-  probe=await enrich(frozen);
-  if(probe?.event&&probe.event!==frozen){
-   if(!fillOnceSuccessor(frozen,probe.event))throw fault('run_record_enrich_not_successor');
-   event=probe.event;
-  }
- }
+ const {event,probe,ms}=await enrichFrozen(enrich,frozen);
  const published=await publishRunRecordEvent(env,event);
  if(event!==frozen)run.events[index]=event;
- if(probe?.probed)run.removalPublication={probed:probe.probed,rated:probe.rated,ms:probe.ms,...(probe.failed?{failed:true}:{})};
+ const accounting=accountingOf(probe,ms);if(accounting)run.removalPublication=accounting;
  out.push({id:event.id,outcome:published.outcome});
  return out;
 }
@@ -317,25 +321,16 @@ export async function removalRefStatesD1(env,run){
  return items.map((item,index)=>({eventKey:item.ref.eventKey,films:item.films.length,status:states[index]?.status??'invalid',...(states[index]?.reason?{reason:states[index].reason}:{})}));
 }
 
-// ---- the historical Ratings run record ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-// `owed` is the carrier's own list, `[{event, attempts, nextAt}]` (what `owedEvents(run)` returns: the pending list plus the run's own event when it is not marked delivered). Each due item is one publication; an item not yet due is
-// kept as it is; one failure never skips another, and a failed item is kept with `attempts + 1` and the carrier's own back-off, never dropped (the bounded drop of 60 stays in `carryOwed`). The function changes no record: the caller
-// writes `keep` as `pendingEvents` (and marks its own event delivered) with its existing checked compare-and-swap, which IS the external acknowledgement. A lost compare-and-swap only means the next look repeats the idempotent publication.
-// -> {delivered:[eventId], keep:[item], failures:[{id,code}]}
-export async function deliverOwedRatingsEventsD1(env,owed,{now=Date.now(),retryDelay=ratingsRetryDelay}={}){
- const delivered=[],keep=[],failures=[];
- if(!Array.isArray(owed))throw fault('run_record_owed_invalid');
- for(const item of owed){
-  if(!item?.event?.id)throw fault('run_record_owed_invalid');
-  if(Number(item.nextAt||0)>now){keep.push(item);continue;}
-  try{
-   if(item.event.type!=='ratings')throw fault('run_record_event_type',String(item.event.type));
-   await publishRunRecordEvent(env,item.event);
-   delivered.push(String(item.event.id));
-  }catch(error){
-   failures.push({id:String(item.event.id),code:code(error)});
-   keep.push({event:item.event,attempts:(item.attempts||0)+1,nextAt:now+retryDelay(item.attempts||0)});
-  }
- }
- return {delivered,keep,failures};
+// ---- the historical Ratings run record -------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// The Ratings carrier (`src/letterboxd-ratings.js`: `ratingsEventOf`, `owedEvents`, `carryOwed`, `reconcileEvent`) owns everything about its obligations: which events are owed, the slot-owned suppression, the own-event retry that is
+// independent of the pending back-off, the `ratingsEventAt` marker, the bounded carry-forward and the checked R2 compare-and-swap that IS the acknowledgement. Nothing of that is copied here. Its one delivery seam is the Worker function
+// `writeRatingsEvent(env, event)` (`'failed'` keeps the obligation owed with the carrier's own back-off). This is that seam's D1 form: the Event is published through the shared publisher and proven visible BEFORE it answers, so the
+// carrier marks it delivered only after exact visibility. A replay, a lost reply and a lost compare-and-swap are the same case: the next due look publishes the same frozen event as a no-op. An unfrozen, unmappable, conflicting or refused
+// event answers `'failed'` (the obligation is retained, never dropped, never overwritten).
+export async function writeRatingsEventD1(env,event){
+ try{
+  if(event?.type!=='ratings')throw fault('run_record_event_type',String(event?.type));
+  await publishRunRecordEvent(env,event);
+  return 'written';
+ }catch{return 'failed';}
 }

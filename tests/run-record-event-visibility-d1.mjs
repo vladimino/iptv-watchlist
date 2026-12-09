@@ -14,6 +14,7 @@ import * as Ref from '../src/event-reference-d1.js';
 import * as Checkpoint from '../src/epg-checkpoint-d1.js';
 import * as Import from '../src/event-history-import.js';
 import * as ImportLib from './event-history-import-lib.mjs';
+import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPages,migrated as ratingsMigrated,RUN,SEPARATE,DAY,plain,g} from './ratings-harness.mjs';
 
 const context=loadWorker();
 const build=(name,...args)=>{context.__args=args;return JSON.parse(JSON.stringify(vm.runInContext(`${name}(...__args)`,context)));};
@@ -186,7 +187,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  assert.equal(await code(V.runRecordEventVisible(tampered,watchlistEvent())),'event_record_inconsistent','a child set that does not reproduce its digest is a typed finding, never visible');
  // an unreadable store is typed, not "missing"
  const broken={DB:{prepare:()=>{throw Object.assign(new Error('x'),{code:'event_record_unavailable'});},batch:async()=>{throw new Error('down');}}};
- assert.equal(await code(V.runRecordEventVisible(broken,epgEvent())),'event_record_unavailable');
+ assert.equal(await code(V.runRecordEventVisible(broken,epgEvent())),'event_authority_unavailable','an unreadable marker is the typed authority refusal, before any visibility proof');
 }
 
 // ---- the watchlist Event: fixed time, owed by exact visibility, uncapped refusal isolated from the EPG Event ------------------------------------------------------------------------------------------------
@@ -199,7 +200,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  assert.deepEqual(rows(w.file).map(r=>r.id),['run-1-epg','run-1-watchlist']);assert.equal(rows(w.file)[1].child_count,3);
  // an event whose time is neither the completion nor anchored nor visible is untimed, never stamped
  const odd=world(),o=await completed(odd,{events:[epgEvent(),watchlistEvent({at:'2026-12-09T09:30:00.000Z'})]});
- assert.equal((await V.flushWatchlistRunEventD1(odd.env,o,{saveWith:saveWith(odd)})).code,'run_record_event_untimed');
+ assert.equal((await V.flushWatchlistRunEventD1(odd.env,o,{saveWith:saveWith(odd)})).code,'run_record_witness_unconfirmed','a stamp that is neither the confirmed completion nor an anchored historical occurrence is not a witness');
  // an oversized watchlist never stops the EPG Event; nothing is truncated; the mark stays and is saved with the run
  const iso=world(),big=await completed(iso,{events:[epgEvent(),watchlistEvent({added:Array.from({length:1100},(_,i)=>film(100+i)),removed:[]})]});
  const bigOut=await V.flushRunRecordEventsD1(iso.env,big,{saveWith:saveWith(iso)});
@@ -213,11 +214,11 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const run=await completed(w);
  await V.publishRunRecordEvent(w.env,watchlistEvent());const seq=rows(w.file)[0].seq;
  const rated=watchlistEvent();rated.removed[0]={...rated.removed[0],rating:4.5,ratingObservedAt:COMPLETED};
- const enrich=async()=>({event:rated,probed:2,rated:1,ms:3});
+ const enrich=async()=>({event:rated,probed:2,rated:1});
  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
  assert.equal(out.outcome,'acknowledged');
  assert.equal(sql(w.file,"SELECT count(*) AS n FROM event_ref WHERE event_id='run-1-watchlist' AND rating=4.5")[0].n,1);
- const after=await stored(w);assert.equal(after.events[1].removed[0].rating,4.5);assert.deepEqual(after.removalPublication,{probed:2,rated:1,ms:3});
+ const after=await stored(w);assert.equal(after.events[1].removed[0].rating,4.5);assert.equal(after.removalPublication.probed,2);assert.equal(after.removalPublication.rated,1);assert.ok(Number.isFinite(after.removalPublication.ms)&&after.removalPublication.ms!==3,'the elapsed time is measured by the adapter as the Worker caller measures it; the pass returns none');
  assert.equal(rows(w.file).find(r=>r.id==='run-1-watchlist').seq>0,true);assert.equal(rows(w.file).filter(r=>r.id==='run-1-watchlist').length,1);
  // a different event is not a successor
  const bad=JSON.parse(JSON.stringify(watchlistEvent()));bad.total=99;
@@ -275,29 +276,199 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  assert.equal((await V.publishRunRecordEvent(w.env,event)).outcome,'replayed');
 }
 
-// ---- the historical Ratings run record over the REAL carrier ----------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- the historical Ratings run record over the REAL carrier (src/letterboxd-ratings.js) ---------------------------------------------------------------------------------------------------------------------
+// The carrier owns due/back-off, the own-event retry, `ratingsEventAt`, the bounded carry-forward and the checked R2 put. Its one delivery seam is the Worker's `writeRatingsEvent`; here it is the adapter's D1 form.
 {
- const w=world();
- const ratings=(runId,extra={})=>({id:runId+'-ratings',type:'ratings',at:'2026-12-08T08:00:00.000Z',runId,trigger:'scheduled',state:'finished',cause:null,coverage:null,diary:{pages:1,rows:2,added:1,updated:0,written:1,unchanged:1,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0},...extra});
- const now=Date.parse('2026-12-09T12:00:00.000Z');
- const owed=[
-  {event:{...ratings('r1'),pub:2},attempts:0,nextAt:0},
-  {event:ratings('r2'),attempts:2,nextAt:now+1000},
-  {event:{...ratings('r4'),at:undefined},attempts:3,nextAt:0},
-  {event:{id:'x-epg',type:'epg',at:COMPLETED},attempts:0,nextAt:0},
- ];
- const out=await V.deliverOwedRatingsEventsD1(w.env,owed,{now});
- assert.deepEqual(out.delivered,['r1-ratings']);
- assert.deepEqual(out.keep.map(i=>[i.event.id,i.attempts,i.nextAt]),[['r2-ratings',2,now+1000],['r4-ratings',4,now+V.ratingsRetryDelay(3)],['x-epg',1,now+V.ratingsRetryDelay(0)]]);
- assert.deepEqual(out.failures.map(i=>i.code),['run_record_event_unfrozen','run_record_event_type']);
- assert.equal(count(w.file,'event_record'),1);
- // a malformed owed list is a typed failure, never a silent skip
- assert.equal(await code(V.deliverOwedRatingsEventsD1(w.env,[null],{now})),'run_record_owed_invalid');
- assert.equal(await code(V.deliverOwedRatingsEventsD1(w.env,'x',{now})),'run_record_owed_invalid');
- assert.equal(V.ratingsRetryDelay(0),15*60000);assert.equal(V.ratingsRetryDelay(99),24*3600000);
- const conflict=await V.deliverOwedRatingsEventsD1(w.env,[{event:ratings('r1',{state:'error'}),attempts:0,nextAt:0}],{now});
- assert.equal(conflict.failures[0].code,'event_identity_conflict');assert.equal(conflict.keep[0].attempts,1);
- const closed=world({events:'r2'});assert.equal((await V.deliverOwedRatingsEventsD1(closed.env,[owed[0]],{now})).failures[0].code,'event_authority_legacy');
+ const MIN=60000,T=Date.parse('2026-11-05T15:37:00.000Z');
+ function carrier({events='d1',lose=null}={}){
+  const {clock,FakeDate,crypto}=makeClock(T),net=makeNetwork(),bucket=makeBucket(),ctx=loadContext({net,clock,FakeDate,crypto});
+  ratingsMigrated(bucket);diaryPages(net,{pages:1,perPage:50});
+  const d=world({events});
+  // a lost committed reply: the Event batch commits, the reply never arrives
+  const db=new Proxy(d.env.DB,{get(target,key){
+   if(key==='batch')return async list=>{const out=await target.batch(list);if(lose?.armed&&list.some(item=>/INSERT INTO event_record/.test(item.text||''))){lose.armed=false;throw Object.assign(new Error('reply lost'),{code:'d1_reply_lost'});}return out;};
+   const value=target[key];return typeof value==='function'?value.bind(target):value;}});
+  const d1env={DB:db};
+  ctx.__d1=V.writeRatingsEventD1;ctx.__d1env=d1env;
+  vm.runInContext('writeRatingsEvent=function(_env,event){return __d1(__d1env,event);}',ctx);
+  return {clock,net,bucket,ctx,env:baseEnv(bucket,{...SEPARATE}),R:g(ctx,'LetterboxdRatings'),d,d1env,lose};
+ }
+ async function natural(c){
+  const started=plain(await c.R.start(c.env,{trigger:'scheduled'}));assert.equal(started.created,true,JSON.stringify(started));
+  let reply;for(let i=0;i<20;i++){reply=plain(await c.R.step(c.env,{runId:started.runId}));c.clock.now+=1000;if(reply.nextAction!=='continue')break;}
+  return {runId:started.runId,reply};
+ }
+ const ratingsRows=c=>sql(c.d.file,"SELECT id FROM event_record WHERE type='ratings' ORDER BY seq").map(r=>r.id);
+ // A natural terminal run: the real carrier built the event (ratingsEventOf) and, through the D1 seam, published it and marked the run only after exact visibility.
+ {
+  const c=carrier(),{runId}=await natural(c);
+  assert.deepEqual(ratingsRows(c),[runId+'-ratings']);assert.ok(c.bucket.value(RUN).ratingsEventAt,'the carrier marked its own event delivered');
+  assert.equal(c.bucket.snapshot()['events/items/'+'x'],undefined);assert.equal([...c.bucket.records.keys()].filter(k=>k.startsWith('events/')).length,0,'no R2 journal object: the D1 seam replaced it');
+ }
+ // Own-event retry is independent of the pending back-off: the authority is not `d1` (refused, owed), then `d1`: the very next look publishes and marks.
+ {
+  const c=carrier({events:'r2'}),{runId}=await natural(c);
+  assert.deepEqual(ratingsRows(c),[]);assert.equal(c.bucket.value(RUN).ratingsEventAt,undefined,'a refused publication is not marked delivered');
+  sql(c.d.file,"UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-05T20:00:00.000Z' WHERE id=1");
+  assert.deepEqual(plain(await c.R.reconcileEvent(c.env,c.clock.now)),{written:1});
+  assert.deepEqual(ratingsRows(c),[runId+'-ratings']);assert.ok(c.bucket.value(RUN).ratingsEventAt);
+  assert.deepEqual(plain(await c.R.reconcileEvent(c.env,c.clock.now)),{written:0},'delivered once; no repeat');
+ }
+ // Lost committed reply: the batch committed but the seam answers failed; the next look repeats the idempotent publication (a replay) and marks.
+ {
+  const lose={armed:true},c=carrier({lose}),{runId}=await natural(c);
+  assert.deepEqual(ratingsRows(c),[runId+'-ratings'],'the batch had committed');assert.equal(c.bucket.value(RUN).ratingsEventAt,undefined,'unproven reply: not marked');
+  const seq=sql(c.d.file,"SELECT seq FROM event_record WHERE type='ratings'")[0].seq;
+  assert.deepEqual(plain(await c.R.reconcileEvent(c.env,c.clock.now)),{written:1});
+  assert.ok(c.bucket.value(RUN).ratingsEventAt);assert.equal(sql(c.d.file,"SELECT seq FROM event_record WHERE type='ratings'")[0].seq,seq,'a replay: no new row, no new seq');
+ }
+ // Failed/null checked put: a concurrent change of the run record makes the carrier's compare-and-swap lose; the Event is visible, the run is unmarked, the next look replays and marks.
+ {
+  const c=carrier();
+  const started=plain(await c.R.start(c.env,{trigger:'scheduled'}));
+  let reply;for(let i=0;i<20;i++){reply=plain(await c.R.step(c.env,{runId:started.runId}));c.clock.now+=1000;if(reply.nextAction!=='continue')break;}
+  const run=c.bucket.value(RUN);delete run.ratingsEventAt;c.bucket.set(RUN,run);
+  c.bucket.hooks.beforePut=async key=>{if(key===RUN){c.bucket.hooks.beforePut=null;c.bucket.set(RUN,{...c.bucket.value(RUN),touched:true});}};
+  await c.R.reconcileEvent(c.env,c.clock.now);
+  assert.deepEqual(ratingsRows(c),[started.runId+'-ratings']);assert.equal(c.bucket.value(RUN).ratingsEventAt,undefined,'the lost compare-and-swap left the run unmarked');
+  await c.R.reconcileEvent(c.env,c.clock.now);
+  assert.ok(c.bucket.value(RUN).ratingsEventAt);assert.equal(ratingsRows(c).length,1);
+ }
+ // Slot-owned suppression: a Letterboxd Sync slot reports through its own outbox; the carrier owes no event and nothing is published.
+ {
+  const c=carrier({events:'r2'}),{runId}=await natural(c);
+  sql(c.d.file,"UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-05T20:00:00.000Z' WHERE id=1");
+  const run=c.bucket.value(RUN);delete run.ratingsEventAt;c.bucket.set(RUN,{...run,slotKey:'slot-1'});
+  assert.equal(c.R.ratingsEventOf(plain({...run,slotKey:'slot-1'})),null);
+  assert.deepEqual(plain(await c.R.reconcileEvent(c.env,c.clock.now)),{written:0});
+  assert.deepEqual(ratingsRows(c),[],'a slot-owned run publishes no Event through this pipeline');void runId;
+ }
+ // Frozen historical pending replay, retained malformed obligations and the carrier's own back-off and bound.
+ {
+  const c=carrier({events:'r2'}),{runId}=await natural(c);
+  sql(c.d.file,"UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-05T20:00:00.000Z' WHERE id=1");
+  const run=c.bucket.value(RUN);
+  const frozen=plain(c.R.ratingsEventOf({...run,runId:'old-run',finishedAt:'2026-10-01T08:00:00.000Z'}));
+  const bad={...frozen,id:'bad-ratings',runId:'bad',at:undefined};delete bad.at;
+  run.pendingEvents=[{event:frozen,attempts:2,nextAt:0},{event:bad,attempts:1,nextAt:0},{event:{...frozen,id:'later-ratings',runId:'later'},attempts:0,nextAt:c.clock.now+DAY}];
+  delete run.ratingsEventAt;c.bucket.set(RUN,run);
+  await c.R.reconcileEvent(c.env,c.clock.now);
+  assert.deepEqual(ratingsRows(c).sort(),['old-run-ratings',runId+'-ratings'].sort(),'the frozen historical event and the run own event are published; the malformed one is not');
+  const after=c.bucket.value(RUN);
+  assert.deepEqual(after.pendingEvents.map(item=>[item.event.id,item.attempts]),[['bad-ratings',2],['later-ratings',0]],'the malformed obligation is retained with the carrier back-off, the not-yet-due one untouched, the delivered one gone');
+  assert.ok(after.pendingEvents[0].nextAt>c.clock.now,'back-off applied by the carrier');
+  assert.equal(sql(c.d.file,"SELECT occurred_at FROM event_record WHERE id='old-run-ratings'")[0].occurred_at,frozen.at,'the frozen time is the event\'s own');
+ }
+ // The adapter seam itself: only `ratings`, typed failures answer 'failed'.
+ {
+  const w=world();
+  assert.equal(await V.writeRatingsEventD1(w.env,{id:'x-ratings',type:'ratings',at:'2026-12-08T08:00:00.000Z',runId:'x',trigger:'scheduled',state:'finished',cause:null,coverage:null,diary:null,removal:null}),'written');
+  assert.equal(await V.writeRatingsEventD1(w.env,epgEvent()),'failed');
+  assert.equal(await V.writeRatingsEventD1(world({events:'r2'}).env,{id:'y-ratings',type:'ratings',at:'2026-12-08T08:00:00.000Z',runId:'y',trigger:'scheduled',state:'finished',cause:null,coverage:null,diary:null,removal:null}),'failed');
+  assert.equal(await V.writeRatingsEventD1(w.env,{id:'x-ratings',type:'ratings',at:'2026-12-08T08:00:00.000Z',runId:'x',trigger:'scheduled',state:'error',cause:'failed',coverage:null,diary:null,removal:null}),'failed','a conflicting body is never an overwrite');
+ }
+}
+
+// ---- P1.1a: a permitted MUTATION of an existing row is one batch with the pending ack ------------------------------------------------------------------------------------------------------------------------
+{
+ const ratedOf=()=>{const rated=watchlistEvent();rated.removed[0]={...rated.removed[0],rating:4.5,ratingObservedAt:COMPLETED};return rated;};
+ const enrich=async()=>({event:ratedOf(),probed:1,rated:1});
+ const snap=file=>({row:sql(file,"SELECT rev,rev_digest,seq FROM event_record WHERE id='run-1-watchlist'")[0],rating:sql(file,"SELECT rating FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' AND ord=0")[0].rating});
+ const setup=async()=>{const w=world();await V.publishRunRecordEvent(w.env,watchlistEvent());const run=await completed(w,{marks:true});run.epgEventPending=undefined;await Checkpoint.saveRun(w.env.DB,run,{...ctx({now:NOW+500})});return {w,run:await stored(w)};};
+ // stale revision: the rating, rev and digest are untouched and the mark stays
+ {
+  const {w,run}=await setup();const before=snap(w.file);
+  w.hooks.beforeBatch=()=>sql(w.file,'DROP TRIGGER IF EXISTS epg_checkpoint_run_order;UPDATE epg_checkpoint_run SET revision=revision+1 WHERE id=1');
+  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
+  assert.equal(out.outcome,'pending');assert.deepEqual(snap(w.file),before,'rev, digest, seq and rating are exactly as before');assert.equal(before.rating,null);
+  assert.equal((await stored(w)).watchlistEventPending,true,'the durable mark stays');
+ }
+ // a failing statement in the same batch rolls the mutation back
+ {
+  const {w,run}=await setup();const before=snap(w.file);
+  const failing=(r,compose)=>Checkpoint.saveRun(w.env.DB,r,{...ctx({now:NOW+1000}),compose:[...compose,w.env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT 0,'forced'")]});
+  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:failing,enrich});
+  assert.equal(out.outcome,'pending');assert.deepEqual(snap(w.file),before);assert.equal((await stored(w)).watchlistEventPending,true);
+ }
+ // a competing fill between plan and commit: the loser's batch asserts the revision it planned from and rolls back; the retry settles without a new revision
+ {
+  const {w,run}=await setup();
+  w.hooks.beforeBatch=()=>{sql(w.file,"UPDATE event_ref SET rating=3, rating_observed_at='2026-12-09T11:00:00.000Z' WHERE event_id='run-1-watchlist' AND role='removed' AND ord=0;UPDATE event_record SET rev=rev+1, rev_digest='"+'c'.repeat(64)+"' WHERE id='run-1-watchlist'");};
+  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
+  assert.equal(out.outcome,'pending');assert.equal(snap(w.file).rating,3,'the competing writer\'s value stays');
+ }
+ // success: one batch, one new revision, the rating filled once, no new seq, the mark cleared durably
+ {
+  const {w,run}=await setup();const before=snap(w.file);
+  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
+  assert.deepEqual(out,{outcome:'acknowledged',published:'mutated'});
+  const after=snap(w.file);assert.equal(after.rating,4.5);assert.equal(Number(after.row.rev),Number(before.row.rev)+1);assert.equal(after.row.seq,before.row.seq);assert.notEqual(after.row.rev_digest,before.row.rev_digest);
+  assert.equal((await stored(w)).watchlistEventPending,undefined);
+  // a lost committed reply: the retry finds the successor and asserts it (no further revision)
+  const w2=await setup();w2.w.hooks.afterBatch=()=>{throw Object.assign(new Error('lost'),{code:'d1_reply_lost'});};
+  const lost=await V.flushWatchlistRunEventD1(w2.w.env,w2.run,{saveWith:saveWith(w2.w),enrich});
+  assert.equal(lost.outcome,'acknowledged','the write receipt proves the one batch applied');assert.equal(snap(w2.w.file).rating,4.5);assert.equal((await stored(w2.w)).watchlistEventPending,undefined);
+ }
+}
+
+// ---- P1.2a: the authority gate precedes any visibility proof; the witness is the COMMITTED one -------------------------------------------------------------------------------------------------------------
+{
+ // a hidden archive row under a non-`d1` marker is never taken as visible
+ const source=ImportLib.memorySource({pageSize:4});const event=watchlistEvent();ImportLib.putLegacy(source,{...event});
+ const imported=ImportLib.world({source});
+ await Import.listingPass(imported.env,source);await Import.readPass(imported.env,source);await Import.applyPass(imported.env,source);
+ const hidden={DB:imported.env.DB};
+ assert.equal(await code(V.runRecordEventVisible(hidden,event)),'event_authority_legacy');
+ assert.equal(await code(V.runRecordEventState(hidden,event)),'event_authority_legacy');
+ const run={runId:'run-1',stage:'seal',watchlistEventFixed:true,events:[event],removalRefs:{ref:{eventKey:AT_KEY(event),sourceRunId:'run-1',at:event.at},films:[{id:'lb2'}]}};
+ assert.equal(await code(V.watchlistEventOwedD1(hidden,run)),'event_authority_legacy','under r2 the hidden row neither makes the event "not owed" nor "untimed"');
+ // fabricated complete object versus the committed checkpoint record
+ const w=world();const fabricated=completeRun({watchlistEventFixed:true});
+ assert.equal(await code(V.publishRunRecordJournalD1(w.env,fabricated)),'run_record_witness_unconfirmed','a complete-looking object the checkpoint never committed is not a witness');
+ assert.equal(count(w.file,'event_record'),0);
+ const real=await completed(w);
+ assert.deepEqual((await V.publishRunRecordJournalD1(w.env,real)).map(i=>i.outcome),['published'],'the committed complete record is');
+ // an unfinished record: unfixed is a normal skip, a stamp that is not anchored is refused, an anchored historical occurrence replays
+ const w2=world();const unfinished=await completed(w2);
+ unfinished.stage='seal';unfinished.completedAt=undefined;
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,unfinished)),'run_record_witness_unconfirmed');assert.equal(count(w2.file,'event_record'),0,'nothing is published from an unfinished record');
+ const old=watchlistEvent({at:'2026-12-01T08:00:00.000Z'});
+ const anchored=(sourceRunId)=>({runId:'run-1',stage:'seal',watchlistEventFixed:true,events:[old],removalRefs:{ref:{eventKey:Store.legacyKeyOf(old.id,old.at),sourceRunId,at:old.at},films:[{id:'lb2'}]}});
+ assert.equal(await code(V.publishRunRecordJournalD1(w2.env,anchored('run-9'))),'run_record_witness_unconfirmed','a matching key alone, of another run, is not a handover');
+ assert.deepEqual((await V.publishRunRecordJournalD1(w2.env,anchored('run-1'))).map(i=>i.outcome),['published'],'the genuine anchored historical occurrence replays at its own frozen time');
+ assert.equal(sql(w2.file,"SELECT occurred_at FROM event_record WHERE id='run-1-watchlist'")[0].occurred_at,old.at);
+ // authority first on the journal path, and no write on a refusal
+ const r2=world({events:'r2'});assert.equal(await code(V.publishRunRecordJournalD1(r2.env,anchored('run-1'))),'event_authority_legacy');assert.equal(count(r2.file,'event_record'),0);
+}
+
+// ---- P1.3a: recent-window and explicit handover share ONE typed EPG-occurrence eligibility --------------------------------------------------------------------------------------------------------------------
+{
+ const row=(id,details,type='watchlist')=>({row:{id,type,details:JSON.stringify(details)}});
+ assert.equal(Ref.epgOccurrenceOf(row('run-1-watchlist',{total:2,baseline:false})),'run-1');
+ assert.equal(Ref.epgOccurrenceOf(row('baseline-watchlist',{total:2,baseline:true})),'baseline');
+ for(const bad of [row('run-1-watchlist',{total:2,outcome:'rated'}),row('run-1-watchlist',{baseline:false}),row('removal-x',{total:1}),row('run-1-watchlist',{total:1},'discovery'),{row:{id:'run-1-watchlist',type:'watchlist',details:'{not json'}},{}])assert.equal(Ref.epgOccurrenceOf(bad),null);
+ const make=async()=>{
+  const source=ImportLib.memorySource({pageSize:4});
+  const dup=watchlistEvent({removed:[film(2),film(3),film(2)]});ImportLib.putLegacy(source,{...dup});
+  const imported=ImportLib.world({source});await Import.listingPass(imported.env,source);await Import.readPass(imported.env,source);await Import.applyPass(imported.env,source);
+  return world({file:imported.file,events:'d1'});
+ };
+ const rowsOf=w=>sql(w.file,"SELECT ord,source_kind,rating,rating_observed_at FROM event_ref WHERE event_id='run-1-watchlist' AND role='removed' ORDER BY ord");
+ // recent window: every proven EPG copy (duplicates included) is filled, the archived kind and seq preserved, a confirmed rating kept
+ const w=await make();const seqs=rows(w.file).map(r=>r.seq);
+ const summary=await Ref.enrichRecentRemovalRatingsD1(w.env,{lb2:4,lb3:3.5},COMPLETED);
+ assert.equal(summary.enriched,1);assert.deepEqual(rowsOf(w).map(r=>[r.source_kind,r.rating]),[['other',4],['other',3.5],['other',4]]);
+ assert.deepEqual(rows(w.file).map(r=>r.seq),seqs);
+ const again=await Ref.enrichRecentRemovalRatingsD1(w.env,{lb2:1,lb3:1},COMPLETED);assert.equal(again.kept,1);assert.deepEqual(rowsOf(w).map(r=>r.rating),[4,3.5,4],'a confirmed rating is never changed');
+ // explicit handover parity: the same Event, the same copies, by the run it names
+ const h=await make();const key=AT_KEY(watchlistEvent());
+ for(const filmId of ['lb2','lb3'])await Ref.settleRemovalRefD1(h.env,{eventKey:key,filmId,rating:filmId==='lb2'?4:3.5,observedAt:COMPLETED,sourceRunId:'run-1'});
+ assert.deepEqual(rowsOf(h).map(r=>[r.source_kind,r.rating]),rowsOf(w).map(r=>[r.source_kind,r.rating]),'handover and recent window agree');
+ // a foreign run and an unknown identity change nothing
+ const f=await make();
+ assert.equal((await Ref.settleRemovalRefD1(f.env,{eventKey:key,filmId:'lb2',rating:4,observedAt:COMPLETED,sourceRunId:'run-9'})).issue,'film_not_in_event');
+ assert.equal((await Ref.settleRemovalRefD1(f.env,{eventKey:key,filmId:'lb9',rating:4,observedAt:COMPLETED,sourceRunId:'run-1'})).issue,'film_not_in_event');
+ assert.deepEqual(rowsOf(f).map(r=>r.rating),[null,null,null]);
 }
 
 // ---- the sizing gate over the REAL plan bytes -------------------------------------------------------------------------------------------------------------------------------------------------------------------

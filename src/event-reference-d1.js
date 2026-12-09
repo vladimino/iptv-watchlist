@@ -151,12 +151,23 @@ const revOf=state=>state?`${state.row.rev}:${state.row.rev_digest}`:null;
 //    a valid stamp; a stamp already stored is kept, so the same value under another stamp changes nothing;
 //  - `explainedBy` is filled only when the caller supplies it and the copy has none; nothing is invented.
 // A patch is returned only for a copy that actually gains something, so an already settled Event plans nothing (`kept`).
-// AIR-789 seam: the removed films of an EPG-run watchlist Event are archived (and live-mapped) with source kind `other` (the watchlist has no `outcome`), the same ids a Letterboxd copy would carry. An obligation that names its
-// `sourceRunId` (the typed removal handover) may settle exactly the removed refs of THAT run's own watchlist Event (`<runId>-watchlist`, or the one baseline); the stored source kind is never rewritten, and a caller that names no run
-// sees only `letterboxd` copies, as before.
-const eligibleOf=(state,sourceRunId)=>{
- const own=typeof sourceRunId==='string'&&sourceRunId&&(state.row.id===sourceRunId+'-watchlist'||state.row.id==='baseline-watchlist'&&sourceRunId==='baseline');
- return item=>item.role==='removed'&&(item.source_kind==='letterboxd'||own&&item.source_kind==='other');
+// AIR-789 seam: the removed films of an EPG-run watchlist Event are archived (and live-mapped) with source kind `other` (the watchlist has no `outcome`), the same ids a Letterboxd copy would carry. Those copies are eligible only for an
+// Event PROVEN to be an EPG occurrence: type `watchlist`, identity `<runId>-watchlist` (or the one `baseline-watchlist`), details with no `outcome` and a numeric `total` (the shape the history mapper and the live adapter give it). The scope says
+// which: `{sourceRunId}` (the typed removal handover) settles exactly that run's own Event; `{recent:true}` (the recent-window pass) any proven EPG occurrence, as the legacy window does. No scope sees only `letterboxd` copies, as before.
+// The stored source kind is never rewritten (no reclassification, no reimport, no new seq), and `other` is never matched generically.
+export function epgOccurrenceOf(state){
+ const row=state?.row;
+ if(!row||row.type!=='watchlist')return null;
+ let details;try{details=JSON.parse(row.details);}catch{return null;}
+ if(!details||typeof details!=='object'||Array.isArray(details)||Object.hasOwn(details,'outcome')||!Number.isInteger(details.total))return null;
+ if(row.id==='baseline-watchlist')return 'baseline';
+ const match=/^(.+)-watchlist$/.exec(String(row.id));
+ return match?match[1]:null;
+}
+const eligibleOf=(state,scope)=>{
+ const run=scope?epgOccurrenceOf(state):null;
+ const epg=run!==null&&(scope.recent===true||(typeof scope.sourceRunId==='string'&&scope.sourceRunId===run));
+ return item=>item.role==='removed'&&(item.source_kind==='letterboxd'||epg&&item.source_kind==='other');
 };
 function planFills(state,wanted,stamp,explainedBy=null,eligible=null){
  const patches=[];
@@ -176,11 +187,11 @@ function planFills(state,wanted,stamp,explainedBy=null,eligible=null){
 // Reads the Event, plans, publishes the fills as ONE revision and reads the result back. A publisher `event_identity_conflict` is not swallowed: the same
 // Event is re-read and re-planned against its CURRENT ratings (a competing writer may have filled a value or a stamp, which turns this plan into `kept`).
 // The conflict stands only if the Event did not change since the plan (a real identity or content conflict); a bounded number of re-reads then ends in contention.
-async function applyFills(env,id,wanted,stamp,explainedBy=null,sourceRunId=null){
+async function applyFills(env,id,wanted,stamp,explainedBy=null,scope=null){
  let state=await readEvent(env,id);
  for(let attempt=0;attempt<3;attempt++){
   if(!state)return {issue:'event_missing'};
-  const patches=planFills(state,wanted,stamp,explainedBy,eligibleOf(state,sourceRunId));
+  const patches=planFills(state,wanted,stamp,explainedBy,eligibleOf(state,scope));
   if(!patches.length)return {outcome:'kept',state};
   try{
    const result=await publishEvent(env,inputOf(state,patches),{registerLegacyKey:false});
@@ -209,11 +220,11 @@ export async function settleRemovalRefD1(env,{eventKey,filmId,rating,observedAt=
  if(ref.status!=='resolved'||ref.type!=='watchlist')return {issue:'event_identity',outcome:null,id:ref.id??null};
  const state=await readEvent(env,ref.id);
  if(!state)return {issue:'event_missing',outcome:null,id:ref.id};
- const eligible=eligibleOf(state,sourceRunId);
+ const scope=typeof sourceRunId==='string'&&sourceRunId?{sourceRunId}:null,eligible=eligibleOf(state,scope);
  if(!state.refs.some(item=>eligible(item)&&String(item.source_ref)===id))return {issue:'film_not_in_event',outcome:null,id:ref.id};
- const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explanationOf(explainedBy),sourceRunId);
+ const result=await applyFills(env,ref.id,film=>film===id?confirmed:undefined,stampOf(observedAt),explanationOf(explainedBy),scope);
  if(result.issue)return {issue:result.issue,outcome:null,id:ref.id};
- const copies=result.state.refs.filter(item=>eligibleOf(result.state,sourceRunId)(item)&&String(item.source_ref)===id);
+ const copies=result.state.refs.filter(item=>eligibleOf(result.state,scope)(item)&&String(item.source_ref)===id);
  if(!copies.length)return {issue:'film_not_in_event',outcome:null,id:ref.id};
  return {issue:copies.every(item=>confirmedHalfStar(item.rating)!=null)?null:'event_unrated',outcome:result.outcome,id:ref.id};
 }
@@ -246,7 +257,7 @@ export async function enrichRecentRemovalRatingsD1(env,ratings,observedAt=null,{
    const state=await readEvent(env,id);
    if(!state)continue;
    // One revision per Event: every rateable removed copy (a film listed twice is filled once per copy) is filled, and missing stamps with it.
-   const result=await applyFills(env,id,film=>confirmed.get(film),stamp);
+   const result=await applyFills(env,id,film=>confirmed.get(film),stamp,null,{recent:true});
    if(result.issue){if(result.issue==='event_identity')summary.conflicts++;continue;}
    if(result.outcome==='kept')summary.kept++;
    else{summary.enriched++;summary[result.outcome]++;}
