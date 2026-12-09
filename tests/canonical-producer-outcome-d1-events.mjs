@@ -398,13 +398,16 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
 
 // ---- the Producer paths are not touched --------------------------------------------------------------------------------------------
 {
- const {file}=world();
+ const {file,env}=world();
  const id=seed(file);
- // The outcome insert and the schema contract of the terminal batch are unchanged: the row is born pending, never attempted, not delivered, and the D1 route adds no column or table.
+ // The terminal-batch contract is unchanged: the row is born pending, never attempted, not delivered. The D1 route adds no table, column, index or trigger of its own: the schema (every object, whatever
+ // staged variants a later migration adds) is byte-identical before and after a delivery.
  const born=row(file,id);
  assert.deepEqual([born.state,born.attempts,born.delivered_at],['pending',0,null]);
- const before=sql(file,"SELECT name FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%' ORDER BY name").map(r=>r.name);
- assert.equal(before.length,8,'the outbox is exactly the migration 0038 table, its pending index and six triggers (+ the staged payload ones when applied): no new object');
+ const schema=()=>JSON.stringify(sql(file,"SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"));
+ const before=schema();
+ assert.equal((await Events.drainOutcomes(env,{nowMs:NOW})).delivered,1);
+ assert.equal(schema(),before,'no schema object is created or changed by a delivery');
 }
 assert.equal(await code(Promise.resolve(Events.producerEventInput({id:'x',type:'canonical_producer',at:AT}))),null);
 
