@@ -226,14 +226,15 @@ async function many(db,sql,params=[]){
 async function commit(db,statements){
  if(statements.length>STATEMENT_CAP)throw failed('discovery_bounded');
  if(typeof db.batch!=='function')throw failed('discovery_unavailable');
- const prepared=statements.map(([sql,params])=>db.prepare(sql).bind(...params));
+ // AIR-790: an entry is a `[sql, params]` pair or an already prepared statement (the Events publisher's first-visibility statements appended to a workflow write).
+ const prepared=statements.map(entry=>Array.isArray(entry)?db.prepare(entry[0]).bind(...entry[1]):entry);
  try{await db.batch(prepared);}
  catch(error){
   const message=String(error?.message||error);
   if(/CHECK constraint failed/i.test(message)){
    const refused=failed('discovery_fence',error);
    // AIR-687: the generation this batch's own fence statement expected (its first bound parameter), so a caller can tell a moved counter from a CHECK that failed for another reason.
-   const fenced=statements.find(([text])=>typeof text==='string'&&GENERATION_FENCE_PATTERN.test(text));
+   const fenced=statements.find(entry=>Array.isArray(entry)&&typeof entry[0]==='string'&&GENERATION_FENCE_PATTERN.test(entry[0]));
    if(fenced&&Number.isInteger(fenced[1]?.[0]))refused.fenceGeneration=fenced[1][0];
    throw refused;
   }
@@ -2653,11 +2654,16 @@ export async function writeWorkflow(env,record,etag,options={}){
  const gatePriority=priorityGuard(gate,admissionBounds(nowMs()),record?.programmeRunId??null,leaseOf(env));
  const pin=typeof options?.expectedProgrammeRunId==='string'&&options.expectedProgrammeRunId?options.expectedProgrammeRunId:null;
  if(options?.expectedProgrammeRunId!==undefined&&!pin)return {handled:true,saved:false,stale:true};
+ // AIR-790 (ADR 0240 decision 5, class (b), same database): `options.appendStatements` are prepared statements that join THIS batch after the generation fence, so an Event that becomes
+ // visible and the executor record that stops carrying it commit or roll back together. No option, no change: every other caller is byte for byte what it was.
+ const appended=options?.appendStatements===undefined?[]:options.appendStatements;
+ if(!Array.isArray(appended)||appended.some(item=>!item||typeof item!=='object'||Array.isArray(item)))return {handled:true,saved:false};
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
    ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
    [FENCE_SQL,[]],
+   ...appended,
   ]);
  }catch(error){
   if(error.code==='discovery_fence'){

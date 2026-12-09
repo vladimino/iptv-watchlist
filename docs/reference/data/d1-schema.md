@@ -309,7 +309,7 @@ The production entry is `scripts/ratings-domain-production.mjs`. The default is 
 | `discovery_lease` | The resolver lease. TTL 90 seconds. |
 | `discovery_continuation` | The continuation record. The etag is `d1:<revision>`. |
 | `discovery_status`, `discovery_checkpoint` | The chunk status payload. |
-| `discovery_workflow` | The executor record when the marker is authoritative. The etag is `d1:workflow:<revision>`. This table does not call `create()`. |
+| `discovery_workflow` | The executor record when the marker is authoritative. The etag is `d1:workflow:<revision>`. This table does not call `create()`. **Visibility adapter (AIR-790, inert, no schema change):** `src/discovery-event-visibility-d1.js` commits the Event rows of migration 0059 in the same batch as the compare-and-swap that drops an `outbox` entry (`writeWorkflow` option `appendStatements`); see [events](../domain/events.md#delivered-inert-d1-visibility-adapter-of-discovery-air-790-adr-0240-decisions-5-and-13-over-adr-0239). |
 | `discovery_observation` | One observation. Residence is `active`, `archive`, `unreferenced` or `retiring`. The primary key is `source_key` plus `observation_key`. An archived departure uses `archive:<programme>:<generation>:<key>`. |
 | `discovery_observation_show` | Every show of that observation. One observation's shows may span batches. |
 | `discovery_decision` | The current decision, including `decision_hash` of the canonical JSON. |
