@@ -494,7 +494,7 @@ const LetterboxdRatedCandidates = (() => {
   }
   async function tmdbHistoryGuardNow(env, tmdb) {
     const scope = {origin: CanonicalRatedAdmission.RATED_ADMISSION_ORIGIN, operationKey: 'admission:tmdb:' + tmdb};
-    const ran = await ReceiptOperationKey.runOperationKey(env, {...scope, now: () => new Date().toISOString(), policy: CanonicalReceipts.RETRY_POLICY}, {validate: async () => 'historical', decide: async () => ({kind: 'none', result: null})}).catch(() => null);
+    const ran = await ReceiptOperationKey.runOperationKey(env, {...scope, now: () => new Date().toISOString(), policy: CanonicalReceipts.RETRY_POLICY}, {witness: async () => null, decide: async () => ({kind: 'none', result: null})}).catch(() => null);
     if (!ran || ran.status === 'wait') return null;
     const history = await ReceiptOperationKey.readOperationHistory(env, scope).catch(() => null);
     if (!history) return null;

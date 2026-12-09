@@ -4,14 +4,15 @@
 // receipts written without a key are untouched.
 //
 // The protocol (ADR 0207 decision 3, "Reconcile, then reserve"):
-//   1. READ every receipt of the key in ONE statement (one snapshot) and record its HISTORY FINGERPRINT {count, applied}: the number of receipts of the key and of those `applied`. Receipts are
-//      append-only, so any reservation or application under the key moves it.
+//   1. READ the key in ONE statement (one snapshot): the per-state COUNTS (the HISTORY FINGERPRINT {count, applied, abandoned}, over every receipt of the key) and a BOUNDED set of rows (the unresolved
+//      receipt, at most one by the partial unique index). Receipts are append-only, so any reservation or application under the key moves the fingerprint. ADR 0252: a key has NO lifetime cap.
 //   2. SETTLE the unresolved set: a `pending` receipt inside its window is a live attempt and is never stolen (`wait`, non-terminal); any other unresolved receipt (`pending` past its window, `failed`,
 //      `unknown`) is moved to `abandoned` (`superseded_by_retry`) by a fenced update matched on its request id, state, attempts and key. Its tail (matched on state `pending` and the attempt) can then
 //      never land, and `abandoned` is terminal. A miss re-reads the history.
-//   3. VALIDATE the applied set against CURRENT state: an applied receipt is never trusted on its own. The caller's `validate` sees each one with its target resolved through redirects and answers
-//      `settled` (the admission or effect this work needs is in place: report it, do not write) or `historical` (another movie, before an identity correction: proceed). No validator, or any other
-//      answer, refuses (`operation_key_validation_required`).
+//   3. VALIDATE against CURRENT state, authority first (ADR 0252 decision 3): an applied receipt is never trusted on its own, and no applied row is walked. The caller's `witness` reads its current
+//      authority once and answers `null` (every applied receipt is historical: proceed) or the filter(s) of the receipt that could witness the current state; ONE bounded query per filter fetches
+//      the newest eligible applied receipt, and the optional `validate` answers `settled` (the admission or effect this work needs is in place: report it, do not write) or `historical`.
+//      A key with an applied receipt and no `witness` refuses (`operation_key_validation_required`): there is no default full walk.
 //   4. The caller reacquires its source (outside this module).
 //   5. RESERVE or FINALIZE atomically against the observed history: a reservation is a keyed `receiptedWrite` whose insert asserts the fingerprint and that no unresolved receipt exists; a terminal
 //      outcome that reserves nothing asserts the same condition inside the writer's own batch (`historyGuard`). A failed assertion makes this attempt the LOSER: it wrote nothing and replans from step 1.
@@ -19,11 +20,8 @@
 // (an abandoned id is terminal and can never be reused).
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {OPERATION_KEY_HISTORY_CAP,RETRY_POLICY,assertOperationKeyReady,errorClassOf,normalizeFingerprint,normalizeOperationKey,operationHistoryCondition,receiptedWrite,requestIdOf} from './canonical-receipts.js';
+import {RETRY_POLICY,assertOperationKeyReady,errorClassOf,normalizeFingerprint,normalizeOperationKey,operationHistoryCondition,receiptedWrite,requestIdOf} from './canonical-receipts.js';
 
-// The most receipts one key may hold (defined with the reservation in canonical-receipts.js). A reservation that would exceed it is refused before any write (`operation_key_history_exhausted`),
-// so the history read below, which accepts exactly this many, can always read every accepted attempt. More than this many can only come from outside the protocol: `operation_key_history_oversized`.
-export {OPERATION_KEY_HISTORY_CAP};
 // Bounded replans of one call: a caller that keeps losing races stops with `wait` / `contended` instead of looping.
 export const OPERATION_KEY_ROUNDS=4;
 // The class an abandon of step 2 stores. It is a supersession by the protocol, not a failure that needs repair.
@@ -50,16 +48,17 @@ function scopeOf({origin,operationKey}){
 
 // ---- pure ----
 
+// ONLY for a COMPLETE list of the key's receipts (a test fixture). The runtime fingerprint comes from the snapshot's counts (`readOperationHistory`); a fingerprint over a filtered list is a defect.
 export function fingerprintOf(receipts){
  const list=receipts||[];
- return {count:list.length,applied:list.filter(receipt=>receipt.state==='applied').length};
+ return {count:list.length,applied:list.filter(receipt=>receipt.state==='applied').length,abandoned:list.filter(receipt=>receipt.state==='abandoned').length};
 }
-export function sameFingerprint(a,b){return !!a&&!!b&&a.count===b.count&&a.applied===b.applied;}
+export function sameFingerprint(a,b){return !!a&&!!b&&a.count===b.count&&a.applied===b.applied&&(a.abandoned??0)===(b.abandoned??0);}
 // The plan of steps 2 and 3 for one snapshot: `live` (pending inside its window: wait), `stale` (every other unresolved receipt: abandon), `applied` (validate against current state, newest first)
 // and the fingerprint. It reads nothing and writes nothing.
-export function planHistory({receipts,now}){
+export function planHistory({receipts,fingerprint,now}){
  const at=timeOf(now);
- const plan={live:[],stale:[],applied:[],abandoned:0,fingerprint:fingerprintOf(receipts)};
+ const plan={live:[],stale:[],applied:[],abandoned:0,fingerprint:fingerprint||fingerprintOf(receipts)};
  for(const receipt of receipts||[]){
   if(receipt.state==='applied')plan.applied.push(receipt);
   else if(receipt.state==='abandoned')plan.abandoned++;
@@ -95,13 +94,72 @@ export function historyAssertion(scope){const guard=historyGuard(scope);return [
 
 // ---- storage ----
 
-// Step 1: every receipt of the key, oldest first, and its fingerprint, from ONE statement (so the list and the fingerprint describe the same snapshot). Read-only.
-export async function readOperationHistory(env,scope){
+// Step 1: ONE statement (one snapshot): the per-state counts of the key and a BOUNDED set of rows. -> {origin, operationKey, fingerprint:{count, applied, abandoned}, receipts (the unresolved receipts: at most one by the
+// partial unique index, never more than UNRESOLVED_ROWS_MAX), witnesses (per witness spec the newest eligible applied receipt, or null)}. Counting is index work over the covering index; what is bounded is the
+// transferred result. Abandoned and applied rows are counted, never read, except a witness. `witness` is a spec or a list of specs: {digest?, targetKind?, targetIds?, requestIds?} (ADR 0252 decision 3). Read-only.
+const UNRESOLVED_ROWS_MAX=16;
+const WITNESS_SPECS_MAX=32;
+const IDS_MAX=64;
+const UNRESOLVED_LIST="('pending','failed','unknown')";
+function witnessSelect(spec,origin,operationKey){
+ const where=["origin=?","operation_key=?","state='applied'"];
+ const params=[origin,operationKey];
+ if(spec.digest!==undefined){if(typeof spec.digest!=='string'||!spec.digest)throw failed('film_person_invalid');where.push('content_digest=?');params.push(spec.digest);}
+ if(spec.targetKind!==undefined){if(typeof spec.targetKind!=='string'||!spec.targetKind)throw failed('film_person_invalid');where.push('target_kind=?');params.push(spec.targetKind);}
+ for(const [field,column] of [['targetIds','target_id'],['requestIds','request_id']]){
+  if(spec[field]===undefined)continue;
+  const ids=spec[field];
+  if(!Array.isArray(ids)||!ids.length||ids.length>IDS_MAX||ids.some(id=>typeof id!=='string'||!id))throw failed('film_person_invalid');
+  where.push(column+' IN ('+ids.map(()=>'?').join(',')+')');params.push(...ids);
+ }
+ return {sql:"SELECT 'witness' AS part,"+COLUMNS+' FROM (SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where.join(' AND ')+' ORDER BY settled_at DESC,request_id LIMIT 1)',params};
+}
+export async function readOperationHistory(env,scope,{witness}={}){
  const {origin,operationKey}=scopeOf(scope);
  await assertOperationKeyReady(env);
- const rows=(await many(database(env),'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE origin=? AND operation_key=? ORDER BY created_at,request_id LIMIT ?',[origin,operationKey,OPERATION_KEY_HISTORY_CAP+1])).map(view);
- if(rows.length>OPERATION_KEY_HISTORY_CAP)throw failed('operation_key_history_oversized');
- return {origin,operationKey,receipts:rows,fingerprint:fingerprintOf(rows)};
+ const specs=witness===undefined||witness===null?[]:Array.isArray(witness)?witness:[witness];
+ if(specs.length>WITNESS_SPECS_MAX)throw failed('film_person_bounded');
+ // the first SELECT of a UNION ALL names the columns of every row: each padded column carries its own name
+ const pad=COLUMNS.split(',').map(column=>(column==='state'?'state':column==='attempts'?'COUNT(*)':'NULL')+' AS '+column).join(',');
+ const parts=[
+  {sql:"SELECT 'count' AS part,"+pad+' FROM canonical_write_receipt WHERE origin=? AND operation_key=? GROUP BY state',params:[origin,operationKey]},
+  {sql:"SELECT 'row' AS part,"+COLUMNS+' FROM (SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE origin=? AND operation_key=? AND state IN '+UNRESOLVED_LIST+' ORDER BY created_at,request_id LIMIT '+UNRESOLVED_ROWS_MAX+')',params:[origin,operationKey]},
+  ...specs.map(spec=>witnessSelect(spec,origin,operationKey)),
+ ];
+ // The witness parts are numbered by their order: a part is `witness`, and the rows come back in the order of the UNION ALL, so the n-th witness row belongs to the n-th spec that found one; the spec index is carried in `error_class`.
+ const tagged=parts.map((part,index)=>index<2?part:{...part,sql:part.sql.replace("'witness' AS part","'witness"+(index-2)+"' AS part")});
+ const rows=await many(database(env),tagged.map(part=>part.sql).join(' UNION ALL '),tagged.flatMap(part=>part.params));
+ const fingerprint={count:0,applied:0,abandoned:0};
+ const receipts=[];
+ const witnesses=specs.map(()=>null);
+ for(const row of rows){
+  if(row.part==='count'){const n=Number(row.attempts);fingerprint.count+=n;if(row.state==='applied')fingerprint.applied+=n;if(row.state==='abandoned')fingerprint.abandoned+=n;}
+  else if(row.part==='row')receipts.push(view(row));
+  else{const index=Number(String(row.part).slice(7));if(Number.isInteger(index)&&index>=0&&index<specs.length&&!witnesses[index])witnesses[index]=view(row);}
+ }
+ return {origin,operationKey,receipts,witnesses,fingerprint};
+}
+
+// ADR 0252 decision 3, the access path of every caller whose authority names a Film: the witness specs for the newest applied receipt whose target is `filmId` or a Film that redirects to it within REDIRECT_HOPS
+// (an indexed read of `film_redirect` by its target, `film_redirect_by_target`). `extra` ({digest?}) narrows every spec. Chunked, so the number of ids is bounded per statement and in total.
+const REDIRECT_SOURCES_MAX=512;
+export async function filmWitnessSpecs(env,filmId,extra={}){
+ const db=database(env);
+ const ids=[filmId];
+ const seen=new Set(ids);
+ let frontier=[filmId];
+ for(let hop=0;hop<REDIRECT_HOPS&&frontier.length;hop++){
+  const next=[];
+  for(const id of frontier){
+   const rows=await many(db,'SELECT from_id FROM film_redirect WHERE to_film_id=? LIMIT ?',[id,REDIRECT_SOURCES_MAX+1]);
+   for(const row of rows){if(seen.has(row.from_id))continue;seen.add(row.from_id);ids.push(row.from_id);next.push(row.from_id);}
+   if(ids.length>REDIRECT_SOURCES_MAX)throw failed('film_person_bounded');
+  }
+  frontier=next;
+ }
+ const specs=[];
+ for(let at=0;at<ids.length;at+=IDS_MAX)specs.push({...extra,targetKind:'film',targetIds:ids.slice(at,at+IDS_MAX)});
+ return specs;
 }
 
 // Step 2, one receipt: `abandoned` (`superseded_by_retry`) in a batch fenced by the marker generation and matched on the receipt's request id, state, attempts and key. true when it moved it, false when
@@ -136,16 +194,18 @@ export async function currentTargetOf(env,target){
 }
 
 // Steps 1 to 3. -> {status:'wait', reason:'in_flight'|'contended', ...} (non-terminal: nothing to do now)
-//                | {status:'settled', receipt, currentTarget, fingerprint} (an applied attempt that the caller validated against current state: report it, write nothing)
+//                | {status:'settled', receipt, currentTarget, fingerprint} (an applied attempt that witnesses the current state: report it, write nothing)
 //                | {status:'clear', fingerprint, ordinal, historical, abandoned} (nothing unresolved, nothing settled: reacquire, then reserve or finalize against `fingerprint`).
-// `validate(receipt, {currentTarget, history})` -> 'settled' | 'historical' is the caller's current-state check of an applied receipt; it is required whenever the key has an applied receipt.
-export async function reconcileOperationKey(env,{origin,operationKey,now,rounds=OPERATION_KEY_ROUNDS}={},{validate}={}){
+// `witness({history})` -> null | spec | [spec] is the caller's current-authority check (ADR 0252 decision 3); it is required whenever the key has an applied receipt. null: every applied receipt is historical and no
+// applied row is read. A spec ({digest?, targetKind?, targetIds?, requestIds?}) selects the newest eligible applied receipt by ONE bounded query; `validate(receipt, {currentTarget, history})` -> 'settled' | 'historical'
+// (default 'settled') is the caller's check of that receipt. A fingerprint that moved between the two statements replans.
+export async function reconcileOperationKey(env,{origin,operationKey,now,rounds=OPERATION_KEY_ROUNDS}={},{witness,validate}={}){
  const scope=scopeOf({origin,operationKey});
  const clock=clockOf(now);
  const abandoned=[];
  for(let round=0;round<rounds;round++){
   const history=await readOperationHistory(env,scope);
-  const plan=planHistory({receipts:history.receipts,now:clock()});
+  const plan=planHistory({receipts:history.receipts,fingerprint:history.fingerprint,now:clock()});
   if(plan.live.length){
    const first=[...plan.live].sort((a,b)=>String(a.nextAttemptAt).localeCompare(String(b.nextAttemptAt)))[0];
    return {status:'wait',reason:'in_flight',requestId:first.requestId,dueAt:first.nextAttemptAt,fingerprint:history.fingerprint,abandoned};
@@ -157,13 +217,21 @@ export async function reconcileOperationKey(env,{origin,operationKey,now,rounds=
    continue;
   }
   const historical=[];
-  for(const receipt of plan.applied){
-   if(typeof validate!=='function')throw failed('operation_key_validation_required');
-   const currentTarget=await currentTargetOf(env,receipt.target);
-   const verdict=await validate(receipt,{currentTarget,history});
-   if(verdict==='settled')return {status:'settled',receipt,currentTarget,fingerprint:history.fingerprint,abandoned};
-   if(verdict!=='historical')throw failed('operation_key_validation_required');
-   historical.push({receipt,currentTarget});
+  if(history.fingerprint.applied>0){
+   if(typeof witness!=='function')throw failed('operation_key_validation_required');
+   const spec=await witness({history});
+   if(spec!==null&&spec!==undefined){
+    const again=await readOperationHistory(env,scope,{witness:spec});
+    if(!sameFingerprint(again.fingerprint,history.fingerprint))continue;
+    const found=again.witnesses.filter(Boolean).sort((a,b)=>String(b.settledAt||'').localeCompare(String(a.settledAt||''))||(a.requestId<b.requestId?-1:1));
+    for(const receipt of found){
+     const currentTarget=await currentTargetOf(env,receipt.target);
+     const verdict=typeof validate==='function'?await validate(receipt,{currentTarget,history}):'settled';
+     if(verdict==='settled')return {status:'settled',receipt,currentTarget,fingerprint:history.fingerprint,abandoned};
+     if(verdict!=='historical')throw failed('operation_key_validation_required');
+     historical.push({receipt,currentTarget});
+    }
+   }
   }
   return {status:'clear',fingerprint:history.fingerprint,ordinal:history.fingerprint.count,historical,abandoned};
  }
@@ -176,9 +244,8 @@ export async function reserveOperationKey(env,{operationKey,fingerprint,...input
 }
 
 const LOST=new Set(['operation_key_moved','operation_key_in_flight']);
-const EXHAUSTED='operation_key_history_exhausted';
 // The whole protocol with bounded replans. spec: {origin, operationKey, now?, policy?, rounds?}. hooks:
-//   validate(receipt, ctx)  -> 'settled' | 'historical'          step 3 (see reconcileOperationKey);
+//   witness(ctx) / validate(receipt, ctx)                         step 3 (see reconcileOperationKey);
 //   decide(ctx)             -> one decision, after the history is clear (ctx: {fingerprint, ordinal, historical, abandoned}); this is where the caller reacquires its source:
 //     {kind:'reserve', request:{operation, target, expectedRevision, digest, source?, requestId?, policy?}, write:{run, readback, revalidate?, atomic:true}}
 //        reserve under the key (the request id defaults to keyedRequestIdOf over `source`, or the digest) and run the writer through receiptedWrite;
@@ -186,7 +253,7 @@ const EXHAUSTED='operation_key_history_exhausted';
 //        a terminal outcome that reserves nothing: the caller's write carries `guard` ({sql, params}) inside its own batch and answers {refused:true} when its batch was refused;
 //     {kind:'none', result}
 //        nothing to write.
-// -> {status:'wait'|'settled'|'reserved'|'finalized'|'refused'|'exhausted'|'none', ...}. `exhausted`: the key holds OPERATION_KEY_HISTORY_CAP receipts, so no new attempt is reserved (for a person). `refused` is a finalize refused with the history unchanged (another guard of the caller's batch failed). A lost race
+// -> {status:'wait'|'settled'|'reserved'|'finalized'|'refused'|'none', ...}. `refused` is a finalize refused with the history unchanged (another guard of the caller's batch failed). A lost race
 // (the reservation's or the finalize's assertion) replans from step 1, at most `rounds` times; then `wait` / `contended`. Other errors propagate after nothing was reported.
 export async function runOperationKey(env,{origin,operationKey,now,policy=RETRY_POLICY,rounds=OPERATION_KEY_ROUNDS}={},hooks={}){
  const scope=scopeOf({origin,operationKey});
@@ -194,10 +261,9 @@ export async function runOperationKey(env,{origin,operationKey,now,policy=RETRY_
  const clock=clockOf(now);
  let replans=0;
  for(let round=0;round<rounds;round++){
-  const state=await reconcileOperationKey(env,{...scope,now:clock,rounds},{validate:hooks.validate});
+  const state=await reconcileOperationKey(env,{...scope,now:clock,rounds},{witness:hooks.witness,validate:hooks.validate});
   if(state.status!=='clear')return {...state,replans};
-  // `exhausted`: the key is at its history cap, so a reservation would be refused; a terminal outcome that reserves nothing is still possible.
-  const ctx={fingerprint:state.fingerprint,ordinal:state.ordinal,historical:state.historical,abandoned:state.abandoned,exhausted:state.fingerprint.count>=OPERATION_KEY_HISTORY_CAP};
+  const ctx={fingerprint:state.fingerprint,ordinal:state.ordinal,historical:state.historical,abandoned:state.abandoned};
   const decision=await hooks.decide(ctx);
   if(decision?.kind==='none')return {status:'none',result:decision.result,fingerprint:state.fingerprint,replans};
   if(decision?.kind==='reserve'){
@@ -209,8 +275,6 @@ export async function runOperationKey(env,{origin,operationKey,now,policy=RETRY_
     return {status:'reserved',requestId,outcome,fingerprint:state.fingerprint,replans};
    }catch(error){
     if(LOST.has(errorClassOf(error))){replans++;continue;}
-    // At the cap: a typed, fail-closed answer; no receipt was written and the writer never ran.
-    if(errorClassOf(error)===EXHAUSTED)return {status:'exhausted',fingerprint:state.fingerprint,replans};
     throw error;
    }
   }
@@ -220,7 +284,7 @@ export async function runOperationKey(env,{origin,operationKey,now,policy=RETRY_
    if(result?.refused!==true)return {status:'finalized',result,fingerprint:state.fingerprint,replans};
    // Refused: lost the race only if the history moved; otherwise another guard of the caller's batch refused it, and that is the caller's answer.
    const after=await readOperationHistory(env,scope);
-   if(sameFingerprint(after.fingerprint,state.fingerprint)&&!after.receipts.some(receipt=>UNRESOLVED.has(receipt.state)))return {status:'refused',result,fingerprint:state.fingerprint,replans};
+   if(sameFingerprint(after.fingerprint,state.fingerprint)&&!after.receipts.length)return {status:'refused',result,fingerprint:state.fingerprint,replans};
    replans++;
    continue;
   }

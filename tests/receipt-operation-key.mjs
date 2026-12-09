@@ -20,7 +20,10 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm,fenced} from '../src/canonical-mutations.js';
 import {readAuthority} from '../src/film-person-authority.js';
 import {receiptedWrite,readReceipt,listAttention,reconcileReceipts,defineOperation,operationRegistry,operationKeyStatus,operationHistoryCondition,normalizeOperationKey,digestOf,requestIdOf} from '../src/canonical-receipts.js';
-import * as K from '../src/receipt-operation-key.js';
+import * as Raw from '../src/receipt-operation-key.js';
+// ADR 0252: the protocol validates authority first through `witness`. A test written against the older per-receipt `validate` keeps its validator and states the broadest witness (the newest applied receipt of the key).
+const withWitness=hooks=>hooks&&typeof hooks.validate==='function'&&typeof hooks.witness!=='function'?{...hooks,witness:async()=>({})}:hooks;
+const K={...Raw,runOperationKey:(env,spec,hooks)=>Raw.runOperationKey(env,spec,withWitness(hooks)),reconcileOperationKey:(env,spec,hooks)=>Raw.reconcileOperationKey(env,spec,withWitness(hooks))};
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-operation-key-'));
@@ -200,11 +203,11 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
 {
  const file=open(),env=envOf(file);
  const empty=await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY});
- assert.deepEqual(empty.fingerprint,{count:0,applied:0});assert.deepEqual(empty.receipts,[]);
+ assert.deepEqual(empty.fingerprint,{count:0,applied:0,abandoned:0});assert.deepEqual(empty.receipts,[]);
  const decided=[];
  const out=await K.runOperationKey(env,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{validate:intends(file,MOVIE_A),decide:async ctx=>{decided.push(ctx);return reserving(env,file,MOVIE_A,'Movie A')();}});
  assert.equal(out.status,'reserved');assert.equal(out.outcome.state,'applied');assert.equal(out.replans,0);
- assert.deepEqual(decided.map(ctx=>[ctx.ordinal,ctx.fingerprint]),[[0,{count:0,applied:0}]]);
+ assert.deepEqual(decided.map(ctx=>[ctx.ordinal,ctx.fingerprint]),[[0,{count:0,applied:0,abandoned:0}]]);
  const expected=await K.keyedRequestIdOf({origin:ORIGIN,operation:'film_mutation',operationKey:KEY,ordinal:0,source:{movie:MOVIE_A,title:'Movie A'}});
  assert.equal(out.requestId,expected,'the request id is the key, the ordinal and the source identity');
  assert.equal(out.requestId,await K.keyedRequestIdOf({origin:ORIGIN,operation:'film_mutation',operationKey:KEY,ordinal:0,source:{title:'Movie A',movie:MOVIE_A}}),'deterministic (canonical JSON)');
@@ -212,7 +215,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.ok(!out.requestId.includes('2bg8')&&!out.requestId.includes('Movie'),'no key or source text in the id');
  assert.deepEqual(keyed(file).map(row=>[row.request_id,row.state,row.operation_key]),[[expected,'applied',KEY]]);
  const history=await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY});
- assert.deepEqual(history.fingerprint,{count:1,applied:1});assert.equal(history.receipts[0].operationKey,KEY);
+ assert.deepEqual(history.fingerprint,{count:1,applied:1,abandoned:0});assert.equal((await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY},{witness:{}})).witnesses[0].operationKey,KEY);
  assert.equal(revisionOf(file,MOVIE_A),1);assert.equal(titleOf(file,MOVIE_A),'Movie A');
  // the same item again: the applied attempt is validated against current state and reported; nothing is reserved or written
  let asked=false;
@@ -253,7 +256,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  }});
  assert.deepEqual(ordinals,[0,1]);assert.equal(b.status,'reserved');assert.equal(b.replans,1);assert.equal(b.outcome.state,'applied');
  assert.deepEqual(keyed(file).map(row=>row.state),['applied','applied']);
- assert.deepEqual((await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY})).fingerprint,{count:2,applied:2});
+ assert.deepEqual((await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY})).fingerprint,{count:2,applied:2,abandoned:0});
  // a reservation against a stale fingerprint is refused in its own batch: no row, no write
  const count=receiptCount(file),rev=revisionOf(file,MOVIE_C);let ran=false;
  await assert.rejects(()=>K.reserveOperationKey(env,{requestId:'o_test:film_mutation:stale',operation:'film_mutation',origin:ORIGIN,target:{kind:'film',id:MOVIE_C},expectedRevision:0,digest:DIGEST,operationKey:KEY,fingerprint:{count:1,applied:1},now:clockAt(0)},{run:async()=>{ran=true;},readback:async()=>null,atomic:true}),code('operation_key_moved'));
@@ -323,7 +326,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const decided=[];
  const late=await K.runOperationKey(env,{origin:ORIGIN,operationKey:KEY,now:clockAt(180000)},{decide:async ctx=>{decided.push(ctx);return reserving(env,file,MOVIE_B,'Movie B')();}});
  assert.equal(late.status,'reserved');assert.equal(late.outcome.state,'applied');
- assert.deepEqual(decided.map(ctx=>[ctx.ordinal,ctx.fingerprint,ctx.abandoned]),[[1,{count:1,applied:0},[original[0].request_id]]]);
+ assert.deepEqual(decided.map(ctx=>[ctx.ordinal,ctx.fingerprint,ctx.abandoned]),[[1,{count:1,applied:0,abandoned:1},[original[0].request_id]]]);
  assert.deepEqual(keyed(file).map(row=>[row.request_id===original[0].request_id,row.state,row.error_class]),[[true,'abandoned','superseded_by_retry'],[false,'applied',null]]);
  // the original in-flight batch arrives now: its tail matches no pending attempt, so the WHOLE batch rolls back
  const movieB=revisionOf(file,MOVIE_B);
@@ -340,7 +343,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
   receiptSql({id:'u-1',key:'admission:lid:u'})+";UPDATE canonical_write_receipt SET state='unknown',error_class='unclassified',next_attempt_at='"+iso(3600000)+"' WHERE request_id='u-1'");
  for(const key of ['admission:lid:f','admission:lid:u']){
   const state=await K.reconcileOperationKey(env,{origin:ORIGIN,operationKey:key,now:clockAt(1000)});
-  assert.equal(state.status,'clear');assert.deepEqual(state.fingerprint,{count:1,applied:0});assert.equal(state.abandoned.length,1);
+  assert.equal(state.status,'clear');assert.deepEqual(state.fingerprint,{count:1,applied:0,abandoned:1});assert.equal(state.abandoned.length,1);
   assert.deepEqual(keyed(file,key).map(row=>[row.state,row.error_class]),[['abandoned','superseded_by_retry']]);
  }
  // the abandon is fenced by the marker: at another generation it refuses and changes nothing
@@ -362,7 +365,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
   assert.equal(b.outcome.state,'applied');
   return {kind:'finalize',write:finalizing(env,KEY,'source_changed')};
  }});
- assert.deepEqual(turns,[{count:0,applied:0}]);
+ assert.deepEqual(turns,[{count:0,applied:0,abandoned:0}]);
  assert.equal(a.status,'settled');assert.equal(a.replans,1);
  assert.equal(rows(file,'SELECT * FROM test_outcome').length,0,'the stale terminal outcome was never written');
  // with the history unchanged it is written, once, in the same batch as its assertion
@@ -406,18 +409,19 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.equal(out.status,'none');assert.equal(revisionOf(file,MOVIE_B),0,'nothing was linked on the strength of the applied receipt');
  // a settled verdict needs the effect to be there now: a Film that is gone makes the applied attempt history
  const pure=K.planHistory({receipts:[{state:'applied',settledAt:iso(1),requestId:'x'},{state:'abandoned'},{state:'pending',nextAttemptAt:iso(10)},{state:'pending',nextAttemptAt:iso(-1)},{state:'failed'},{state:'unknown'}],now:iso(0)});
- assert.deepEqual([pure.applied.length,pure.abandoned,pure.live.length,pure.stale.length,pure.fingerprint],[1,1,1,3,{count:6,applied:1}]);
+ assert.deepEqual([pure.applied.length,pure.abandoned,pure.live.length,pure.stale.length,pure.fingerprint],[1,1,1,3,{count:6,applied:1,abandoned:1}]);
  assert.equal(K.sameFingerprint({count:1,applied:0},{count:1,applied:0}),true);assert.equal(K.sameFingerprint({count:1,applied:0},{count:1,applied:1}),false);
 }
 
 // ---- 9. Bounds --------------------------------------------------------------------------------------------------------------
 {
- // a key with more receipts than the cap is refused, never read in part
+ // ADR 0252: a key has no cap. 300 abandoned receipts are read as ONE snapshot of counts and no rows (abandoned receipts are counted, never read), and a reservation against it is accepted.
  const file=open(),env=envOf(file);
  const script=[];
- for(let i=0;i<=K.OPERATION_KEY_HISTORY_CAP;i++)script.push(receiptSql({id:'cap-'+String(i).padStart(3,'0'),key:'admission:lid:cap'})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='cap-"+String(i).padStart(3,'0')+"'");
+ for(let i=0;i<300;i++)script.push(receiptSql({id:'cap-'+String(i).padStart(3,'0'),key:'admission:lid:cap'})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='cap-"+String(i).padStart(3,'0')+"'");
  exec(file,script.join(';\n'));
- await assert.rejects(()=>K.readOperationHistory(env,{origin:ORIGIN,operationKey:'admission:lid:cap'}),code('operation_key_history_oversized'));
+ const big=await K.readOperationHistory(env,{origin:ORIGIN,operationKey:'admission:lid:cap'});
+ assert.deepEqual(big.fingerprint,{count:300,applied:0,abandoned:300});assert.deepEqual(big.receipts,[],'abandoned receipts are counted, never read');assert.deepEqual(big.witnesses,[]);
  // a caller that keeps losing stops after its rounds, with nothing of its own written
  const busy=open(),busyEnv=envOf(busy);
  let other=0;
@@ -444,7 +448,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const file=open(),env=envOf(file);
  // legacy unresolved receipts of one origin never collide with each other and never enter a key's history
  exec(file,receiptSql({id:'l-1'})+';'+receiptSql({id:'l-2'})+';'+receiptSql({id:'l-3',key:null}));
- assert.deepEqual((await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY})).fingerprint,{count:0,applied:0});
+ assert.deepEqual((await K.readOperationHistory(env,{origin:ORIGIN,operationKey:KEY})).fingerprint,{count:0,applied:0,abandoned:0});
  // the history of a key is per origin: another origin's unresolved attempt under the same key neither blocks nor counts
  exec(file,receiptSql({id:'x-1',key:KEY,origin:'o_other'}));
  const out=await K.runOperationKey(env,{origin:ORIGIN,operationKey:KEY,now:clockAt(0)},{decide:reserving(env,file,MOVIE_A)});
@@ -486,33 +490,33 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  assert.deepEqual(oldSeen,['old-due']);assert.deepEqual(oldOut.replayed,['old-due']);
 }
 
-// ---- 13. The history cap is enforced before a reservation, so no accepted attempt strands its own history (PR #995 review) -------
+// ---- 13. ADR 0252: no lifetime cap. A key far above its former cap reserves, applies, settles and finalizes; a lost response is recovered from the applied attempt ---------------------
 {
- const CAP=K.OPERATION_KEY_HISTORY_CAP,FULL='admission:lid:full';
+ const BIG=150,FULL='admission:lid:full';
  const file=open();
  const script=[];
- for(let i=0;i<CAP-1;i++){const id='full-'+String(i).padStart(3,'0');script.push(receiptSql({id,key:FULL})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='"+id+"'");}
+ for(let i=0;i<BIG-1;i++){const id='full-'+String(i).padStart(3,'0');script.push(receiptSql({id,key:FULL})+";UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='"+T+"' WHERE request_id='"+id+"'");}
  exec(file,script.join(';\n'));
- // cap-1 -> cap, with the response lost: the attempt that fills the history stays readable and is recovered from it
  let lose=true;
  const lossy=intercept(envOf(file),{after:async list=>{if(lose&&appliedIn(list)){lose=false;throw new Error('Network connection lost');}}});
  await assert.rejects(()=>K.runOperationKey(lossy,{origin:ORIGIN,operationKey:FULL,now:clockAt(0)},{decide:reserving(lossy,file,MOVIE_A,'Movie A')}),code('film_person_unavailable'));
  const env=envOf(file);
- const atCap=await K.readOperationHistory(env,{origin:ORIGIN,operationKey:FULL});
- assert.deepEqual(atCap.fingerprint,{count:CAP,applied:1},'a history of exactly the cap is read whole');
+ const past=await K.readOperationHistory(env,{origin:ORIGIN,operationKey:FULL});
+ assert.deepEqual(past.fingerprint,{count:BIG,applied:1,abandoned:BIG-1},'a history above the former cap is read as counts');
  const recovered=await K.runOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(5000)},{validate:intends(file,MOVIE_A),decide:async()=>{throw new Error('no decision');}});
- assert.equal(recovered.status,'settled','the lost response at the cap is settled from its applied attempt');
- // cap -> a new reservation: a typed refusal, no receipt and no writer run; a terminal outcome is still possible
- const count=receiptCount(file),revB=revisionOf(file,MOVIE_B);let exhaustedSeen=null;
- const refusedRun=await K.runOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(6000)},{validate:async()=>'historical',decide:async ctx=>{exhaustedSeen=ctx.exhausted;return reserving(env,file,MOVIE_B,'Movie B')();}});
- assert.deepEqual([refusedRun.status,exhaustedSeen],['exhausted',true]);
- assert.equal(receiptCount(file),count);assert.equal(revisionOf(file,MOVIE_B),revB);
- const untouched={DB:{prepare(){throw new Error('touched');},batch(){throw new Error('touched');}}};
- await assert.rejects(()=>K.reserveOperationKey(untouched,{requestId:'o_test:film_mutation:over',operation:'film_mutation',origin:ORIGIN,target:{kind:'film',id:MOVIE_B},expectedRevision:0,digest:DIGEST,operationKey:FULL,fingerprint:{count:CAP,applied:1},now:clockAt(0)},{run:async()=>{throw new Error('ran');},readback:async()=>null,atomic:true}),code('operation_key_history_exhausted'),'refused before anything is read');
+ assert.equal(recovered.status,'settled','the lost response above the former cap is settled from its applied attempt');
+ // a new reservation above the former cap is accepted (no `exhausted`), and a terminal outcome still finalizes
+ const count=receiptCount(file);
+ const more=await K.runOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(6000)},{validate:async()=>'historical',decide:reserving(env,file,MOVIE_B,'Movie B')});
+ assert.equal(more.status,'reserved');assert.equal(receiptCount(file),count+1);
  const terminal=await K.runOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(7000)},{validate:async()=>'historical',decide:async()=>({kind:'finalize',write:finalizing(env,FULL,'needs_review')})});
  assert.equal(terminal.status,'finalized');
- // a history over the cap can only come from outside the protocol and is still refused whole (section 9); one below it reserves normally (section 3)
- assert.equal(receiptCount(file),count);
+ // the former refusal code is gone from the protocol and the reservation
+ assert.ok(!/operation_key_history_(exhausted|oversized)|OPERATION_KEY_HISTORY_CAP/.test(fs.readFileSync('src/receipt-operation-key.js','utf8').replace(/\/\/.*$/gm,'')+fs.readFileSync('src/canonical-receipts.js','utf8').replace(/\/\/.*$/gm,'')));
+ // no applied row is read when the caller's authority says nothing settles it, and no default walk exists
+ await assert.rejects(()=>Raw.reconcileOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(8000)},{}),code('operation_key_validation_required'));
+ const none=await Raw.reconcileOperationKey(env,{origin:ORIGIN,operationKey:FULL,now:clockAt(8000)},{witness:async()=>null});
+ assert.equal(none.status,'clear');assert.deepEqual(none.historical,[]);
 }
 
 // ---- 11. Dormant: nothing calls the protocol, nothing bundles it, no network, timer or R2 -------------------------------------
