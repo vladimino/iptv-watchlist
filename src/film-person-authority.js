@@ -36,7 +36,9 @@ export async function many(db,sql,params=[]){
 export async function readBatch(db,specs){
  if(binding(db)&&typeof db.batch==='function'){
   const answers=await db.batch(specs.map(([sql,params=[]])=>db.prepare(sql).bind(...params)));
-  return specs.map(([, ,kind],index)=>{const rows=answers[index]?.results||[];return kind==='one'?(rows[0]??null):rows;});
+  // A missing, failed or malformed per-statement result is never an empty answer: an authoritative read that did not answer refuses.
+  if(!Array.isArray(answers)||answers.length!==specs.length||answers.some(answer=>!answer||typeof answer!=='object'||answer.success===false||!Array.isArray(answer.results)))throw failed('film_person_unavailable');
+  return specs.map(([, ,kind],index)=>{const rows=answers[index].results;return kind==='one'?(rows[0]??null):rows;});
  }
  return Promise.all(specs.map(([sql,params=[],kind])=>kind==='one'?one(db,sql,params):many(db,sql,params)));
 }

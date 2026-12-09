@@ -177,6 +177,8 @@ async function readIndexAssessment(env,id,{snapshot,token,plan}){
  try{state=await filmSearchIndexSchemaStateOnce(db);}catch(error){throw failed('film_person_unavailable',error);}
  if(state==='absent')return null;
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
+ // The maintained path never plans from absent source storage: the snapshot's optional-table tolerance belongs to the legacy (index absent) path only, exactly as the planner's own source read refused before.
+ if(snapshot.sourcesMissing)throw failed('film_person_unavailable');
  let aliases,terms,sort;
  try{[aliases,terms,sort]=await readBatch(db,[[FILM_ALIAS_SQL,[id],'many'],['SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[id],'many'],['SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[id],'one']]);}
  catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}

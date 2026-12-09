@@ -11,9 +11,9 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const R=await load('film-localization-reconciler.js');
-const {readFilmSnapshot,readLocalizationSnapshot}=await load('canonical-film-writers.js');
+const {readFilmSnapshot,readLocalizationSnapshot,LOCALIZATION_ROW}=await load('canonical-film-writers.js');
 const {readOwnerReviewToken}=await load('film-owner-evidence.js');
-const {projectionInputs}=await load('film-localization-projection.js');
+const {projectionInputs,legacyCandidate}=await load('film-localization-projection.js');
 const {planFilmSearchIndexUnit}=await load('film-search-index-unit.js');
 const {filmSearchIndexSchemaState,filmSearchIndexSchemaStateOnce}=await load('film-search-index-writer.js');
 const {readBatch}=await load('film-person-authority.js');
@@ -51,33 +51,65 @@ const SHAPES={
  owner:(f,id)=>{film(f,id);owner(f,id,'Жара','o1');},
  ownerConflict:(f,id)=>{film(f,id);owner(f,id,'Жара','c1');owner(f,id,'Зной','c2');index(f,id,{displayTitle:null,originalTitle:null,aliases:[]});},
  noSource:(f,id)=>{film(f,id,'Orig only');},
+ // a stored provisional row of a source with NO source row, outranked by the tmdb source: a combined write that preserves the legacy candidate as a source row
+ legacyCarry:(f,id)=>{film(f,id);source(f,id,'Схватка');exec(f,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES (${q(id)},'localization','provisional','watchlist','v1','null',${q('Из вишлиста')},NULL,0,'none',${q(T)})`);},
+ // owner conflict (projection held) with an EMPTY index: an index-only write behind a held projection
+ heldIndexStale:(f,id)=>{film(f,id);owner(f,id,'Жара','h1');owner(f,id,'Зной','h2');},
 };
 const file=database();
 const ids=Object.keys(SHAPES).map((name,position)=>'film:tmdb:'+(100+position));
 Object.values(SHAPES).forEach((setup,position)=>setup(file,ids[position]));
 film(file,'film:tmdb:900');film(file,'film:tmdb:901');exec(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:901','film:tmdb:900',${q(T)})`);ids.push('film:tmdb:900','film:tmdb:901');
 
-// ---- 1. Independent reference: the FULL snapshot, the unmodified planner (no facts, its own schema/alias/dimension/source reads), the same comparison ----
+// ---- 1. Independent reference: the FULL snapshot, the unmodified planner (no facts: its own schema, alias, dimension and source reads) and the PREVIOUS overlay semantics (lossless legacy preservation),
+// the stored index image read straight from SQLite, then the whole v2 intent (digest, request id, both projection images, both index images). The optimized path must equal it field for field. ----
 const env={DB:d1Standin(file)};
+const sqliteRows=text=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});assert.equal(r.status,0,r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const storedImageOf=id=>R.indexImageFromRows({terms:sqliteRows(`SELECT kind,term,name_id AS nameId,src_mask AS srcMask FROM film_search_term WHERE film_id=${q(id)}`),sort:(()=>{const row=sqliteRows(`SELECT sort_key AS sortKey,unnamed FROM film_search_sort WHERE film_id=${q(id)}`)[0];return row??null;})()});
+const RUN='ref-run';
 const referenceOf=async id=>{
  const snapshot=await readFilmSnapshot(env,id);
  if(snapshot.redirect||!snapshot.film)return {state:'absent'};
  const token=await readOwnerReviewToken(env,id);
  const plan=R.planLocalizationReconcile(snapshot,token,{id,at:T});
- // the unit planned the OLD way: its own schema, alias, dimension and source reads, no handed-over facts
- const unit=await planFilmSearchIndexUnit(env,{id,assertSql:sql=>sql,token});
- return {plan,inputs:projectionInputs(snapshot,token,[]),unit,revision:snapshot.revision};
+ // the previous overlay (indexOverlay of the reconciler before the optimization): the lossless legacy candidate and the dimension row the write adds
+ let overlay=null;
+ if(plan.state==='write'){
+  const legacy=legacyCandidate(snapshot,new Set());
+  overlay={sources:legacy?.lossless?[{source:legacy.source,value:legacy.value,sourceVersion:legacy.sourceVersion,provenanceJson:legacy.provenance,observedAt:legacy.observedAt}]:[],dimension:LOCALIZATION_ROW.row(plan.params)};
+ }
+ const unit=await planFilmSearchIndexUnit(env,{id,assertSql:sql=>sql,token,localization:overlay});
+ const pre=storedImageOf(id),post=R.indexImageFromRows(unit.rows);
+ const indexState=R.sameFilmSearchIndexImage(pre,post)?'exact':'stale';
+ const outcome=R.reconcileOutcomeOf(plan,{state:indexState});
+ const inputs=projectionInputs(snapshot,token,[]);
+ const withIndex=plan.state==='write'||indexState==='stale';
+ const base={id,inputs,preImage:plan.preImage,postImage:plan.state==='write'?plan.postImage:plan.preImage,at:T,plannedRevision:snapshot.revision,...(withIndex?{indexPreImage:pre,indexPostImage:post}:{})};
+ const digest=await R.reconcileDigest(base);
+ const requestId=await R.reconcileRequestId({runId:RUN,id,digest});
+ const intent=withIndex?{version:2,id,runId:RUN,requestId,digest,at:T,plannedRevision:snapshot.revision,postRevision:snapshot.revision+1,inputs,preImage:base.preImage,postImage:base.postImage,indexPreImage:pre,indexPostImage:post}:null;
+ return {state:'present',plan,inputs,unit,revision:snapshot.revision,indexState,outcome,intent,legacyPreserved:plan.changes?.some(change=>change.endsWith(':preserved'))??false};
 };
+const refs=new Map();
 for(const id of ids){
- const now=await R.readReconcilePlan(env,id,{at:T});
  const ref=await referenceOf(id);
- if(ref.state==='absent'){assert.equal(now.plan.state,'absent',id);continue;}
+ refs.set(id,ref);
+ const now=await R.readReconcileIntent(env,id,{runId:RUN,at:T});
+ if(ref.state==='absent'){assert.equal(now.plan.state,'absent',id);assert.equal(now.intent,null,id);continue;}
  assert.deepEqual(now.plan,ref.plan,'the plan is identical to the full-snapshot plan: '+id);
- assert.deepEqual(now.inputs,ref.inputs,'the resolver inputs (and so the intent digest) are identical: '+id);
- assert.equal(now.revision,ref.revision);
- // the index assessment against the reference unit when the plan writes nothing to the localization row (the overlay is then empty)
- if(now.plan.state!=='write')assert.deepEqual(now.index.rows,ref.unit.rows,'the expected index rows are identical: '+id);
- assert.equal(now.index.tier,ref.unit.tier,'the title tier is identical: '+id);
+ assert.equal(now.outcome,ref.outcome,'the combined outcome is identical: '+id);
+ assert.deepEqual(now.index.preImage,storedImageOf(id),'the stored index image equals the one read straight from SQLite: '+id);
+ assert.deepEqual(now.index.postImage,R.indexImageFromRows(ref.unit.rows),'the expected index image equals the unmodified planner with the previous overlay: '+id);
+ assert.deepEqual(now.intent,ref.intent,'the v2 intent (digest, request id, projection and index pre/post images) is identical, field for field: '+id);
+}
+{
+ const byShape=name=>refs.get(ids[Object.keys(SHAPES).indexOf(name)]);
+ assert.equal(byShape('legacyCarry').legacyPreserved,true,'the catalog exercises the lossless legacy-candidate preservation');
+ assert.equal(byShape('legacyCarry').plan.state,'write');
+ assert.deepEqual([byShape('stale').outcome,byShape('indexOnly').outcome,byShape('noopExact').outcome,byShape('heldIndexStale').outcome,byShape('ownerConflict').outcome],['stale','index_stale','noop','index_stale','held']);
+ assert.equal(byShape('heldIndexStale').plan.state,'held','a held projection with a stale index is an index-only write');
+ assert.equal(byShape('stale').intent.version,2);assert.notDeepEqual(byShape('stale').intent.preImage,byShape('stale').intent.postImage,'a combined write binds different projection images');
+ assert.deepEqual(byShape('indexOnly').intent.preImage,byShape('indexOnly').intent.postImage,'an index-only write binds equal projection images');
 }
 
 // ---- 2. Narrow snapshot == full snapshot on every field the reconcile consumes ----
@@ -108,18 +140,16 @@ const instrument=target=>{
 }
 {
  const report=await R.diagnoseFilmSearchParity(env,{now:clock});
- // reference classification over the same catalog
- const expect={examined:ids.length,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:1};
- for(const id of ids){
-  const ref=await referenceOf(id);
-  if(ref.state==='absent'){continue;}
-  const now=await R.readReconcilePlan(env,id,{at:T});
-  if(now.plan.state==='write')expect.projectionStale++;else if(now.plan.state==='held')expect.projectionHeld++;else expect.projectionNoop++;
-  if(now.index?.state==='stale')expect.indexStale++;
+ // the expected range counts come from the REFERENCE classification, never from the optimized reader
+ const expect={examined:ids.length,indexStale:0,indexExact:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0};
+ for(const [id,ref] of refs){
+  if(ref.state==='absent'){expect.absent++;continue;}
+  if(ref.plan.state==='write')expect.projectionStale++;else if(ref.plan.state==='held')expect.projectionHeld++;else expect.projectionNoop++;
+  if(ref.indexState==='stale')expect.indexStale++;else expect.indexExact++;
  }
- assert.deepEqual({examined:report.examined,indexStale:report.indexStale,projectionStale:report.projectionStale,projectionHeld:report.projectionHeld,projectionNoop:report.projectionNoop,absent:report.absent},expect,'the walk classifies every Film exactly as the plan does');
- assert.equal(report.indexStale+report.indexExact+report.absent+report.unavailable,report.examined);
- assert.ok(report.projectionHeld>=1&&report.absent>=1&&report.indexExact>=1&&report.indexStale>=1,'the catalog exercises held, redirect, exact and stale');
+ assert.deepEqual({examined:report.examined,indexStale:report.indexStale,indexExact:report.indexExact,projectionStale:report.projectionStale,projectionHeld:report.projectionHeld,projectionNoop:report.projectionNoop,absent:report.absent},expect,'the walk classifies every Film exactly as the reference does');
+ assert.equal(report.unavailable,0);
+ assert.ok(expect.projectionHeld>=2&&expect.absent>=1&&expect.indexExact>=1&&expect.indexStale>=3&&expect.projectionStale>=2,'the catalog exercises held, redirect, exact, stale and combined writes');
 }
 
 // ---- 4. Schema state: one statement, three states ----
@@ -147,5 +177,33 @@ const instrument=target=>{
  assert.deepEqual([m.roundTrips,m.statements],[1,3]);
  const plain={get:async(sql,params)=>({id:params[0]}),all:async()=>[{id:'x'}]};
  assert.deepEqual(await readBatch(plain,[['SELECT 1',['a'],'one'],['SELECT 2',[],'many']]),[{id:'a'},[{id:'x'}]],'a binding without batch answers each read on its own');
+}
+// ---- 6. Missing source storage behind a present index is a typed refusal, never an empty authority; the legacy (index absent) tolerance stays ----
+{
+ const f=database();film(f,'film:tmdb:700');source(f,'film:tmdb:700','Схватка');
+ exec(f,'DROP TABLE film_localization_source');
+ const dump=()=>String(sqliteSync([f,'.dump'],{encoding:'utf8',maxBuffer:1<<28}).stdout);
+ const before=dump();
+ const broken={DB:d1Standin(f)};
+ await assert.rejects(()=>R.readReconcilePlan(broken,'film:tmdb:700',{at:T}),error=>error.code==='film_person_unavailable','planning refuses');
+ const parity=await R.diagnoseFilmSearchParity(broken,{now:clock});
+ assert.deepEqual([parity.failure,parity.examined,parity.zeroDifferences===true],['film_person_unavailable',0,false],'parity refuses and claims no zero');
+ const log={records:[],settles:[]};
+ const apply=await R.applyLocalizationReconcile(broken,{runId:'no-source',checkpoint:{record:async intent=>{log.records.push(intent);},settle:async()=>{}},now:clock});
+ assert.deepEqual([apply.stopped,apply.written.length,apply.uncertain.length,log.records.length],['film_person_unavailable',0,0,0],'apply records no intent and writes nothing');
+ assert.equal(dump(),before,'the database is byte-identical');
+ // the supported legacy schema (both index tables absent): the old tolerance, a plan from the rows that exist
+ exec(f,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
+ const legacy=await R.readReconcilePlan({DB:d1Standin(f)},'film:tmdb:700',{at:T});
+ assert.deepEqual([legacy.index,legacy.plan.state],[null,'noop'],'the legacy path keeps its tolerance for a missing optional source table (no source rows to project)');
+}
+
+// ---- 7. readBatch never turns a missing, failed or malformed per-statement result into an empty answer ----
+{
+ const stub=answers=>({prepare:()=>({bind:()=>({})}),batch:async()=>answers});
+ const specs=[['SELECT 1',[],'one'],['SELECT 2',[],'many']];
+ for(const [name,answers] of [['short',[{success:true,results:[]}]],['failed',[{success:true,results:[]},{success:false,results:[]}]],['no results',[{success:true,results:[]},{success:true}]],['hole',[{success:true,results:[]},null]],['not an array',{}]])
+  await assert.rejects(()=>readBatch(stub(answers),specs),error=>error.code==='film_person_unavailable','refused: '+name);
+ assert.deepEqual(await readBatch(stub([{success:true,results:[{a:1}]},{success:true,results:[]}]),specs),[{a:1},[]],'a well-formed answer is unchanged');
 }
 console.log('film-search-parity-roundtrips: ok');

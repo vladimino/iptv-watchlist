@@ -127,14 +127,16 @@ export async function readLocalizationSnapshot(env,id){
  const params=[[filmId],[filmId],['film',filmId],[filmId],[filmId]];
  const specs=LOCALIZATION_SNAPSHOT_READS.map(([sql,kind],index)=>[sql,params[index],kind]);
  try{
-  let answers;
+  let answers,sourcesMissing=false;
   try{answers=await readBatch(db,specs);}
   catch(error){
    if(!/no such table/i.test(String(error?.message||error)))throw error;
-   answers=await Promise.all(specs.map(([sql,p,kind],index)=>(kind==='one'?one(db,sql,p):many(db,sql,p)).catch(failure=>{if(index===4&&/no such table/i.test(String(failure?.message||failure)))return [];throw failure;})));
+   // The legacy (pre-0049 source table) tolerance: a missing source table reads as no source rows, FLAGGED so that a maintained index path (both 0060 tables present) refuses instead of planning from
+   // incomplete inputs (the shared planner always read the source rows there and refused when the table was missing).
+   answers=await Promise.all(specs.map(([sql,p,kind],index)=>(kind==='one'?one(db,sql,p):many(db,sql,p)).catch(failure=>{if(index===4&&/no such table/i.test(String(failure?.message||failure))){sourcesMissing=true;return [];}throw failure;})));
   }
   const [film,redirect,revision,dimensions,sources]=answers;
-  return {narrow:true,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),sources};
+  return {narrow:true,sourcesMissing,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),sources};
  }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
 }
 
