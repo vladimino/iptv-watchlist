@@ -1,9 +1,9 @@
 # ADR 0252: Operation-key receipt history has no lifetime cap; callers keep retrying without terminal work from exhaustion, age or attempt count
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-09 (Europe/Madrid). Selected option: the coherent A+B change set in AIR-826 (cap-free receipt history with bounded authority-first witnesses, repeated final-tier retries and autonomous fenced legacy recovery); rollover retirement remains separate.  
 **Recorded at:** 2026-12-09  
-**Approval source:** not documented (Proposed; direction only). Product Owner direction on the AIR-826 card: [lifetime caps removed, autopilot](https://trello.com/c/wQLbejbF#comment-6b19799ab454379931120aed); Controller disposition of the [refined proposal](https://trello.com/c/wQLbejbF#comment-6b199063785f57808197735d). Neither is the ADR-specific acceptance that the [merge gate](../process/agent-workflow.md#adr-merge-gate) requires.  
+**Approval source:** [Product Owner decision of 2026-12-09, recorded on PR #1417](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081): ADR 0252 Accepted on reviewed HEAD `23a7137a67bb505dfd12a11ae490bec81d8ef0dd` after the architectural PASS and exact-head CI success; the owner replied «принимаю, конечно» to the recommendation to accept it in its current form. The direction came earlier from the owner and the Controller on the [AIR-826 card](https://trello.com/c/wQLbejbF#comment-6b19799ab454379931120aed). The decision is not a production operation authorization.  
 **Related work:** [AIR-826](https://trello.com/c/wQLbejbF); [PR #1399](https://github.com/vladimino/iptv-watchlist/pull/1399) (false progress), [PR #1406](https://github.com/vladimino/iptv-watchlist/pull/1406) (stage diagnostics); review of this record: [PR #1417](https://github.com/vladimino/iptv-watchlist/pull/1417)  
 **Supersedes:** None. Amends, once Accepted, the clauses listed in "Amendments to Accepted records".  
 **Superseded by:** None
@@ -138,7 +138,7 @@ Only what the AIR-826 concept review discussed; none was benchmarked beyond the 
 
 ## Recovery and migration boundary
 
-This record authorizes no production operation. Not decided here: the cause of the initial `film_person_unavailable` (separate RCA), a **manual** production retry, reset or data repair (separate owner GO; the ordinary scheduled retry of the stuck pair by delivered code needs none), receipt archival, and retirement of the rollover code. Accepting this record authorizes implementation of the change set within the agreed scope, not any production write.
+This record authorizes no production operation. Not decided here: the cause of the initial `film_person_unavailable` (separate RCA), a **manual** production retry, reset or data repair (separate owner GO; the ordinary scheduled retry of the stuck pair by delivered code needs none), receipt archival, and retirement of the rollover code. Accepting this record authorizes implementation of the change set within AIR-826 without another Implementation GO, but not any production write, manual retry, reset or data repair.
 
 ## Evidence
 
@@ -147,7 +147,7 @@ This record authorizes no production operation. Not decided here: the cause of t
 - **Dated verification:** read-only aggregate D1 queries and `EXPLAIN QUERY PLAN` on 2026-12-09 (counts above; both statements search `canonical_write_receipt_operation_history`).
 - **Uncertainty:** the access paths of decision 3 are traced from the callers at `ae1966ac`, not proven by a differential test; the cost of `film_redirect` reads and of the counts at 1,000 and 10,000 receipts is unmeasured; the size of the unknown legacy bucket of decision 10 is not census-ed; the growth of receipts per item is an estimate from the backoff tiers.
 
-## Amendments to Accepted records (in effect only if this ADR is Accepted)
+## Amendments to Accepted records (accepted design only: the runtime described by the amended records is unchanged until the AIR-826 change set is delivered)
 
 | Record | Clauses | Amendment |
 | --- | --- | --- |
