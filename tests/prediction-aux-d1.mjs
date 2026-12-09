@@ -25,7 +25,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // ---- 1. Authority: four outcomes, an unavailable authority is never r2 ----
 {
  const w=world({flip:false});
- assert.deepEqual({...await Aux.readAuxAuthority(w.db,{PREDICTION_DB_REQUIRED:'on'})},{mode:'r2',proof:'explicit_r2',installed:true,generation:0,version:migrationHead(),ready:false},'migrated marker reads explicit r2');
+ assert.deepEqual({...await Aux.readAuxAuthority(w.db,{PREDICTION_DB_REQUIRED:'on'})},{mode:'r2',proof:'explicit_r2',installed:true,generation:0,version:migrationHead(),ready:false,journalActive:false},'migrated marker reads explicit r2');
  await refuses('prediction_aux_unavailable',()=>Aux.requireAuxD1(w.db,{PREDICTION_DB_REQUIRED:'on'}));// an r2 marker is refused, never served from R2
  const d=world();
  const live=await Aux.readAuxAuthority(d.db,{PREDICTION_DB_REQUIRED:'on'});

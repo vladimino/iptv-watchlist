@@ -13,6 +13,12 @@ let databases=0;
 const migrated=()=>{
  const db=d1Standin(path.join(root,'overlay-'+(databases++)+'.sqlite'));
  for(const name of ['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority'])db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8').replace(/;\s*$/,''));
+ // AIR-864: the v7 prefix predates the S1 journal objects; install that slice of the real 0068 DDL (control inactive)
+ // so the writers' guard/head statements run as they do on the applied schema.
+ const src=fs.readFileSync('migrations/0068_prediction_migration_control.sql','utf8');
+ const sliceStart=src.indexOf('CREATE TABLE prediction_migration_control'),sliceEnd=src.indexOf('-- 3a. The DOMAIN marker');
+ assert(sliceStart>=0&&sliceEnd>sliceStart,'the S1 slice markers in migration 0068');
+ db.sql(src.slice(sliceStart,sliceEnd));
  return db;
 };
 const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
