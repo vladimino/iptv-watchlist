@@ -21,7 +21,7 @@ assert.deepEqual(V.REVERSE_PHASE1_IDS,['27205','603','128876']);
 assert.equal(V.REVERSE_SPACING_MS,60000);
 assert.equal(V.REVERSE_TOTAL_MS,360000,'the default budget is two spacings, three 60 s operations and a 60 s margin: the documented 360 s');
 for(const file of ['docs/reference/api/admin.md','docs/runbooks/letterboxd-reverse-resolve.md'])assert.ok(fs.readFileSync(file,'utf8').includes('360 s'),file+' documents the implemented budget');
-assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','evaluateAuthorization','readPhase0Pins','runPhase1','strictRatingsPipeline','withinDeadline'].sort());
+assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','RATINGS_RUN_SCHEMA_VERSION','evaluateAuthorization','readPhase0Pins','runPhase1','strictRatingsPipeline','withinDeadline'].sort());
 const source=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
 assert.equal(/\bfetch\s*\(|setInterval|INSERT|UPDATE|DELETE|REPLACE/.test(source),false,'the composition makes no request of its own, starts no repeating timer and writes nothing itself (the only timer is the one deadline race)');
 
@@ -126,24 +126,27 @@ for(const pipeline of ['blocked','running','isolated']){
  assert.equal(decide({pinsRead:read}).reason,'ratings_not_idle',pipeline);
 }
 assert.equal(decide({pinsRead:await withPins({watchlist:{mode:'epg',generation:2,writes:'open'}})}).reason,'watchlist_owner_mismatch','with the Sync on cloudflare the D1 owner must hold the Watchlist marker');
-// the strict Ratings predicate over the RAW storage-port reads (storageState + readRun): absent is idle, unavailable throws upstream, unknown or malformed is never idle
+// the strict Ratings predicate over the RAW storage-port reads (storageState + a presence-preserving run observation): positively absent is idle, unavailable throws, unknown or malformed is never idle
 {
  const ok={supported:true,authority:'open'};
  const T0='2026-12-09T09:00:00.000Z';
- const term=over=>({storage:ok,run:{schemaVersion:1,state:'finished',startedAt:T0,updatedAt:T0,lease:{step:null,expiresAt:null},...over}});
- assert.equal(V.strictRatingsPipeline({storage:ok,run:null}),'idle','a valid absent run');
+ const absent={present:false,value:null};
+ const term=over=>({storage:ok,document:{present:true,value:{schemaVersion:1,state:'finished',startedAt:T0,updatedAt:T0,lease:{step:null,expiresAt:null},...over}}});
+ assert.equal(V.RATINGS_RUN_SCHEMA_VERSION,1);
+ assert.equal(V.strictRatingsPipeline({storage:ok,document:absent}),'idle','a positively absent run');
  assert.equal(V.strictRatingsPipeline(term({})),'idle');
  for(const state of ['error','unknown'])assert.equal(V.strictRatingsPipeline(term({state})),'idle',state);
- assert.equal(V.strictRatingsPipeline({storage:{supported:false,authority:'open'},run:null}),'blocked');
- assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'held'},run:null}),'blocked');
- assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'unavailable'},run:null}),'blocked');
+ assert.equal(V.strictRatingsPipeline({storage:{supported:false,authority:'open'},document:absent}),'blocked');
+ assert.equal(V.strictRatingsPipeline({storage:{supported:true,authority:'held'},document:absent}),'blocked','a readable held authority is blocked');
  assert.equal(V.strictRatingsPipeline(term({state:'running'})),'running');
  assert.equal(V.strictRatingsPipeline(term({state:'running',lease:{step:'diary-1',expiresAt:'2026-12-09T10:00:00.000Z'}})),'running','a live lease');
  assert.equal(V.strictRatingsPipeline(term({isolation:{reason:'x'}})),'isolated');
- for(const [name,input] of [['no input',undefined],['no storage',{run:null}],['malformed storage',{storage:{supported:'yes',authority:'open'},run:null}],['undefined run',{storage:ok}],['run not an object',{storage:ok,run:'finished'}],
+ for(const [name,input] of [['no input',undefined],['no storage',{document:absent}],['malformed storage',{storage:{supported:'yes',authority:'open'},document:absent}],['unavailable authority is not blocked',{storage:{supported:false,authority:'unavailable'},document:absent}],
+  ['no observation',{storage:ok}],['observation without presence',{storage:ok,document:{value:null}}],['absent but carrying a value',{storage:ok,document:{present:false,value:{}}}],
+  ['present JSON null is not absent',{storage:ok,document:{present:true,value:null}}],['present non-record',{storage:ok,document:{present:true,value:'finished'}}],
   ['no lease',term({lease:undefined})],['lease step not a string',term({lease:{step:5,expiresAt:null}})],['empty step',term({lease:{step:'',expiresAt:null}})],['step without expiry',term({lease:{step:'a',expiresAt:null}})],['expiry without step',term({lease:{step:null,expiresAt:T0}})],
   ['invalid lease timestamp',term({state:'running',lease:{step:'a',expiresAt:'not a time'}})],['invalid startedAt',term({startedAt:'nope'})],['missing startedAt',term({startedAt:undefined})],['invalid updatedAt',term({updatedAt:'nope'})],
-  ['unknown state',term({state:'weird'})],['no schema version',term({schemaVersion:undefined})],['schema version zero',term({schemaVersion:0})],['isolation not an object',term({isolation:'yes'})],
+  ['unknown state',term({state:'weird'})],['no schema version',term({schemaVersion:undefined})],['schema version zero',term({schemaVersion:0})],['unsupported schema version 2',term({schemaVersion:2})],['isolation not an object',term({isolation:'yes'})],
   ['terminal record still holding an expired lease',term({lease:{step:'a',expiresAt:'2020-01-01T00:00:00.000Z'}})]])assert.throws(()=>V.strictRatingsPipeline(input),name);
 }
 // strict marker shapes in the pin read: out-of-range or non-canonical values are unreadable, never coerced

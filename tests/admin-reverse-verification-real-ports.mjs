@@ -116,8 +116,9 @@ let digest;
 
 // ===== 3. refusals of a moved, unknown, live, unavailable or malformed state, before any request =====
 {
- const refuse=async(name,reason,{sql,objects,bucket,status}={})=>{
+ const refuse=async(name,reason,{sql,objects,bucket,status,noSeed}={})=>{
   const f=fresh();
+  if(noSeed)f.seeded=true;
   if(sql)sqlite(f.file,sql);
   world.calls.length=0;
   const answer=await post(f,run(digest),{seam:{grant:grantOf(digest)},objects:objects||SUPPORTED(),bucket});
@@ -132,6 +133,10 @@ let digest;
  await refuse('isolated Ratings run','ratings_not_idle',{objects:{...SUPPORTED(),[RUN_KEY]:terminal({state:'unknown',isolation:{since:T0,phase:'diary'}})}});
  await refuse('unsupported Ratings storage','ratings_not_idle',{objects:{'letterboxd/diary/state.json':{schemaVersion:1}}});
  await refuse('Ratings run read unavailable','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:new Error('r2 down')},status:503});
+ await refuse('present JSON null run document is not absent','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:null},status:503});
+ await refuse('unsupported run schema version','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:terminal({schemaVersion:2})}});
+ await refuse('Ratings authority held (readable)','ratings_not_idle',{sql:"UPDATE ratings_domain_authority SET mode='d1',cutover='held' WHERE id=1;",noSeed:true});
+ await refuse('Ratings authority unavailable (partial domain tables) is unreadable, not blocked','pins_unreadable',{sql:'DROP TABLE ratings_view;',noSeed:true,status:503});
  await refuse('invalid run timestamp','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:terminal({startedAt:'not a time'})}});
  await refuse('invalid lease step','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:terminal({state:'running',lease:{step:7,expiresAt:'2099-01-01T00:00:00.000Z'}})}});
  await refuse('terminal run still holding a lease','pins_unreadable',{objects:{...SUPPORTED(),[RUN_KEY]:terminal({lease:{step:'s1',expiresAt:'2099-01-01T00:00:00.000Z'}})}});
@@ -155,6 +160,9 @@ for(const [name,runObject] of [['absent run record',undefined],['finished run',t
 // ===== 5. no durable claim: a repeated or lost-response submission reads again, never imports, and records a signal once =====
 {
  const f=fresh();const objects=SUPPORTED();
+ // every write of the shared cooldown table is counted by a trigger: the single-recording claim is on writes, not on rows
+ sqlite(f.file,"CREATE TABLE cooldown_writes (n INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL);CREATE TRIGGER cooldown_ins AFTER INSERT ON upstream_cooldown BEGIN INSERT INTO cooldown_writes (scope) VALUES (NEW.scope); END;CREATE TRIGGER cooldown_upd AFTER UPDATE ON upstream_cooldown BEGIN INSERT INTO cooldown_writes (scope) VALUES (NEW.scope); END;");
+ const cooldownWrites=()=>JSON.parse(sqliteSync(['-json','-bail',f.file],{input:'SELECT scope, COUNT(*) AS n FROM cooldown_writes GROUP BY scope;',encoding:'utf8'}).stdout.trim()||'[]');
  const sentBefore=()=>world.calls.length;
  world.calls.length=0;
  const first=await post(f,run(digest),{seam:{grant:grantOf(digest)},objects});
@@ -171,6 +179,7 @@ for(const [name,runObject] of [['absent run record',undefined],['finished run',t
  assert.equal(limited.status,200,JSON.stringify(limited.body));
  assert.equal(limited.body.stopped.tmdb,'27205');
  assert.equal((cooldownRows(f).match(/letterboxd/g)||[]).length,1,'one shared cooldown row for one signal');
+ assert.deepEqual(cooldownWrites(),[{scope:'letterboxd',n:1}],'exactly one write of the shared cooldown for one signal (no update of the same row, no other scope)');
  assert.equal(world.calls.filter(url=>/search\/tmdb%3A/.test(url)).length,1,'the halt sends nothing after the signal');
  world.statuses={};
  const afterSignal=await post(f,run(digest),{seam:{grant:grantOf(digest)},objects});

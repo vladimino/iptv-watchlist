@@ -78,8 +78,13 @@ async function adminReverseVerificationRoute(request,env,url,seam={}){
  }:null;
  const readRatings=typeof seam.readRatings==='function'?seam.readRatings:typeof LetterboxdRatings!=='undefined'?async()=>{
   const storage=await LetterboxdRatings.storageState(env);
-  const run=storage.supported===true&&storage.authority==='open'?await LetterboxdRatings.readRun(env):null;
-  return {pipeline:V.strictRatingsPipeline({storage,run})};
+  // the run document with its PRESENCE preserved (an existing reader, no new store): absent is `object:null`, a present JSON null is not absent
+  let document={present:false,value:null};
+  if(storage.supported===true&&storage.authority==='open'){
+   const read=await LetterboxdRatings.readDocument(env,LetterboxdRatings.KEYS.run);
+   document=read.object?{present:true,value:read.value}:{present:false,value:read.value};
+  }
+  return {pipeline:V.strictRatingsPipeline({storage,document})};
  }:null;
  const pinReaders={readAdmission,readRatings};
  const request1={phase,ids,pinDigest};

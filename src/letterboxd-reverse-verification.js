@@ -92,16 +92,24 @@ export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,no
  return {ok:true,unreadable:[],pins,digest:'P0.'+(await sha256Hex(JSON.stringify(pins))).slice(0,32)};
 }
 
-// The Ratings pipeline as a STRICT predicate over the RAW authoritative reads of the Ratings storage port: `storage` is `LetterboxdRatings.storageState(env)` (its `supported`/`authority`) and `run` is
-// `LetterboxdRatings.readRun(env)` (the run record, `null` when ABSENT; an UNAVAILABLE read throws before this predicate and the pin read treats it as unreadable). `idle` only for a supported open storage and either
-// no run record at all or a valid TERMINAL run (finished, error or unknown) with no live lease, a null step, no stale marker; an isolation marker is `isolated`, a running record or a live lease is `running`,
-// unsupported or non-open storage is `blocked`. Anything malformed THROWS (an invalid timestamp, an unknown state or step type, a terminal record that still holds a lease): it is never idle. Pure: `now` is injected.
+// The Ratings pipeline as a STRICT predicate over the RAW authoritative reads of the Ratings storage port: `storage` is `LetterboxdRatings.storageState(env)` and `document` is the PRESENCE-PRESERVING observation of the
+// run document (`{present, value}`, from `LetterboxdRatings.readDocument`): `{present:false}` is a positively ABSENT document, while a present document whose JSON is null (or any non-record) is malformed, never absent. An
+// UNAVAILABLE authority or read throws (the pin read treats it as unreadable); it is not `blocked`, which is a readable held authority or unsupported storage. `idle` only for a supported open storage and either a positively
+// absent document or a valid TERMINAL run of the writer's own schema (`RUN_SCHEMA_VERSION` 1: finished, error or unknown) with a null lease; an isolation marker is `isolated`, a running record is `running`. Anything malformed
+// THROWS (an invalid timestamp, an unknown state or step type, another schema version, a terminal record that still holds a lease). Minimal run-state/lease invariants of the writer only, not a general run validator.
+export const RATINGS_RUN_SCHEMA_VERSION=1;
 const validTime=value=>typeof value==='string'&&value.length>0&&Number.isFinite(Date.parse(value));
-export function strictRatingsPipeline({storage,run}={},now=Date.now()){
+export function strictRatingsPipeline({storage,document}={}){
  if(!plain(storage)||typeof storage.supported!=='boolean'||typeof storage.authority!=='string')throw new Error('ratings storage malformed');
+ if(storage.authority==='unavailable')throw new Error('ratings authority unavailable');
  if(storage.supported!==true||storage.authority!=='open')return 'blocked';
- if(run===null)return 'idle';
- if(!plain(run)||typeof run.state!=='string'||!['running','finished','error','unknown'].includes(run.state)||!Number.isInteger(run.schemaVersion)||run.schemaVersion<1)throw new Error('ratings run malformed');
+ if(!plain(document)||typeof document.present!=='boolean')throw new Error('ratings run observation malformed');
+ if(document.present===false){
+  if(document.value!==null&&document.value!==undefined)throw new Error('ratings run observation contradictory');
+  return 'idle';
+ }
+ const run=document.value;
+ if(!plain(run)||typeof run.state!=='string'||!['running','finished','error','unknown'].includes(run.state)||run.schemaVersion!==RATINGS_RUN_SCHEMA_VERSION)throw new Error('ratings run malformed');
  if(!validTime(run.startedAt)||run.updatedAt!==undefined&&run.updatedAt!==null&&!validTime(run.updatedAt))throw new Error('ratings run malformed');
  const lease=run.lease;
  if(!plain(lease)||!(lease.step===null||typeof lease.step==='string'&&lease.step.length>0)||!(lease.expiresAt===null||validTime(lease.expiresAt))||(lease.step===null)!==(lease.expiresAt===null))throw new Error('ratings run lease malformed');

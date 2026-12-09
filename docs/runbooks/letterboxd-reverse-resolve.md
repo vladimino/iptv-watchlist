@@ -69,7 +69,7 @@ Only after Phase 1's recognizer slice is reviewed and deployed, and under a **se
 
 - The upstream import itself, at most once, only in Phase 2.
 - Shared-cooldown writes through the existing coordinator `after`/`guard` path, only for a sent 429/403/challenge response (the coordinator's existing single writer; mode `enforce` is a Phase 0 pin, and changing that mode is a separate authorized write, not part of this run).
-- None of its own for Phase 1 ([owner decision A, 2026-12-09](https://trello.com/c/K4S88IeS#comment-6b19835e52673ca60847f394)): no intent, receipt, table, key or migration. The only write the composition can cause is the shared `letterboxd`/`tmdb` cooldown row of a sent 429/403/challenge. Phase 2 will add its own durable claim/receipt under its own GO.
+- None of its own for Phase 1 ([owner decision A, 2026-12-09](https://trello.com/c/K4S88IeS#comment-6b19835e52673ca60847f394)): no intent, receipt, table, key or migration. The only write the composition can cause is the shared cooldown row of the scope that signalled (`letterboxd` for the transport, `tmdb` for the TMDB preflight) for a sent 429/403/challenge, written once per signal. Phase 2 will add its own durable claim/receipt under its own GO.
 - Nothing else. No Film, claim, alias, evidence, typed-refusal or receipt (admission) row; no marker, flag, Task, Access or schema change; no Discovery/source adoption. The outcome log lives on the card/evidence record, never in D1 domain tables.
 
 ## Stop conditions (any one ends the run at once, mid-list)

@@ -72,7 +72,7 @@ async function jwt(){
 const token=await jwt();
 const IDS=[...REVERSE.REVERSE_PHASE1_IDS];
 const ADMISSION=async()=>({state:'d1',generation:2});
-const RATINGS=async()=>({pipeline:REVERSE.strictRatingsPipeline({storage:{supported:true,authority:'open'},run:null})});
+const RATINGS=async()=>({pipeline:REVERSE.strictRatingsPipeline({storage:{supported:true,authority:'open'},document:{present:false,value:null}})});
 const GRANT_EXPIRY='2099-01-01T00:00:00.000Z';
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function post(f,body,seamOver={}){
