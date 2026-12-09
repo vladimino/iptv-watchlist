@@ -320,9 +320,13 @@ export const proofSummary=proof=>({sha256:proof.sha256,contractSha256:proof.body
 // the live projection of exactly the moved Films must equal the proven digests (a Film unknown to the proof must still have an empty projection), and a confirming fence
 // must equal the judged one. No replica, no raw rows, no full V1.
 export async function adjudicateAgainstProof({binding,report,now=()=>new Date().toISOString()}){
- const proof=report?.filmProof;
+ // FRESHNESS ONLY: even an eligible proof is not Controller/owner acceptance of V1 and not an O3 GO. Everything below is decided from the report alone, before any read.
+ const eligibility=report?.evidence?.eligibility;
+ if(!report||!report.evidence||!eligibility||eligibility.v1Passed!==true||report.passed!==true||eligibility.ok!==true||eligibility.groundingComplete!==true||eligibility.readerUnserved!==0)throw stop('film_proof_ineligible',{reportPassed:report?.passed??null,evidencePassed:eligibility?.v1Passed??null});
+ if(!report.evidence||evidenceSha256(report.evidence)!==report.evidenceSha256)throw stop('film_proof_tampered');
+ const proof=report.filmProof;
  if(!proof||!proof.body||typeof proof.sha256!=='string')throw stop('film_proof_missing');
- if(sha256(stableJson(proof.body))!==proof.sha256||report.evidence?.filmProof?.sha256!==proof.sha256||!report.evidence||evidenceSha256(report.evidence)!==report.evidenceSha256)throw stop('film_proof_tampered');
+ if(sha256(stableJson(proof.body))!==proof.sha256||report.evidence.filmProof?.sha256!==proof.sha256)throw stop('film_proof_tampered');
  if(proof.body.contractSha256!==FILM_PROJECTION_CONTRACT_SHA256||report.evidence.filmProof.contractSha256!==FILM_PROJECTION_CONTRACT_SHA256)throw stop('film_proof_contract_mismatch');
  const {body}=proof;
  const first=await readFence(binding,{now});
@@ -763,7 +767,6 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const fence2=adjudged2.fence;
   trail.fences.afterGrounding=fenceSummary(fence2);trail.phase='replay';
   const groundingEnd=now();
-  const filmProof=await buildFilmProof({replica:replica.db,fence:fence2});
   // 5. the offline replay and comparison over the replica
   const legacyInput=await readLegacyInput(captured.binding,snap);
   const factsAfter=await readFacts(captured.binding);
@@ -785,6 +788,12 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const holderRevisions=snap.revisions;
   const moved=report.manifest?.movedPersons??null;
   // 5. the report
+  // the final V1 eligibility is decided HERE, before the evidence is built, so it is inside the hashed evidence (a flipped outer verdict then disagrees with it)
+  const groundingComplete=witnessesPerClass>0&&grounded.observed.attempted>0&&grounded.observed.observed===grounded.observed.attempted&&grounded.failures.length===0;
+  const okFinal=report.ok&&grounded.failures.length===0;
+  const passedFinal=report.passed&&unserved.length===0&&groundingComplete;
+  // a reusable Film proof exists only for a PASSING V1; a diagnostic or failed run carries none (a freshness result must never stand in for V1 acceptance)
+  const filmProof=passedFinal?await buildFilmProof({replica:replica.db,fence:fence2}):null;
   const limitations={partialRecords:persons.filter(item=>item.partial.records).length,partialExternalIds:persons.filter(item=>item.partial.externalIds).length,partialFormerIds:persons.filter(item=>item.partial.formerIds).length,unserved:unserved.length,keysSkippedInvalid:skippedKeys};
   const evidence={
    reportVersion:REPORT_VERSION,harnessVersion:PARITY_VERSION,
@@ -800,13 +809,13 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
     baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
    grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries},
    typedLegacy,
-   filmProof:proofSummary(filmProof),
+   eligibility:{v1Passed:passedFinal,ok:okFinal,parityPassed:report.passed,readerUnserved:unserved.length,groundingComplete,witnessesPerClass,keyProbes},
+   filmProof:filmProof?proofSummary(filmProof):null,
   };
-  const groundingComplete=witnessesPerClass>0&&grounded.observed.attempted>0&&grounded.observed.observed===grounded.observed.attempted&&grounded.failures.length===0;
   const result={
    operation:'verify',writes:false,writeState:'none',operatorSha256:operatorSha256(),harnessVersion:PARITY_VERSION,reportVersion:REPORT_VERSION,
-   ok:report.ok&&grounded.failures.length===0,
-   passed:report.passed&&unserved.length===0&&groundingComplete,
+   ok:okFinal,
+   passed:passedFinal,
    replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
    liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
    production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:grounded.observed.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
@@ -817,7 +826,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    snapshot:report.snapshot,diagnostics:snap.diagnostics,
    summary:report.summary,groups:report.groups,credits:report.credits,claims:report.claims,facts:report.facts,validation:report.validation,reader:report.reader,candidates:report.candidates,issues:report.issues,ownerSamePending:report.ownerSamePending,findings:report.findings,
    evidence,evidenceSha256:evidenceSha256(evidence),
-   filmProof,
+   ...(filmProof?{filmProof}:{}),
   };
   return result;
  }catch(error){

@@ -431,6 +431,26 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     await stop2(V1.adjudicateAgainstProof({binding: live, report: r, now}), 'film_proof_moved_during_recheck');
     assert.equal(raced, true);
   }
+  // a NON-passing V1 (a real run with zero witnesses: the live grounding is not complete) is never eligible: no proof is carried, the evidence says so, and the adjudicator refuses
+  // from the report alone - zero reads - for it, for a missing or false verdict and for a flipped outer verdict over unchanged evidence
+  {
+    const copyN = filmWorld('proof-nonpassing', setup);
+    const nonpassing = await run(d1Standin(copyN), {witnessesPerClass: 0});
+    assert.equal(nonpassing.passed, false); assert.equal(nonpassing.evidence.eligibility.v1Passed, false); assert.equal(nonpassing.evidence.filmProof, null);
+    assert.equal('filmProof' in nonpassing, false, 'a failed or diagnostic run carries no reusable proof');
+    let reads = 0;
+    const counting = c => d1Standin(c, {onQuery: () => { reads++; }});
+    const refuse = async (r, reason) => { reads = 0; await stop2(V1.adjudicateAgainstProof({binding: counting(copyN), report: r, now}), reason); assert.equal(reads, 0, reason + ' is decided before any read'); };
+    await refuse(nonpassing, 'film_proof_ineligible');
+    await refuse({...clone(nonpassing), passed: true}, 'film_proof_ineligible');                 // flipped outer verdict, evidence unchanged
+    await refuse({...clone(report), passed: false}, 'film_proof_ineligible');                    // a passing report whose outer verdict was flipped
+    { const r = clone(report); delete r.passed; await refuse(r, 'film_proof_ineligible'); }      // missing verdict
+    { const r = clone(report); delete r.evidence.eligibility; await refuse(r, 'film_proof_ineligible'); }
+    { const r = clone(nonpassing); r.passed = true; r.evidence.eligibility.v1Passed = true; await refuse(r, 'film_proof_ineligible'); }   // flipped inside the evidence too: the evidence still says the grounding was incomplete
+    { const r = clone(report); r.evidence.eligibility.groundingComplete = false; await refuse(r, 'film_proof_ineligible'); }
+    // and a passing report is still accepted after all the refusals
+    assert.equal((await judge(copy, report)).accepted, true);
+  }
   // missing / tampered / contract-mismatched proof or evidence
   await stop2(judge(copy, {...clone(report), filmProof: undefined}), 'film_proof_missing');
   { const t = clone(report); t.filmProof.body.projection['film:tmdb:1'] = 'f'.repeat(64); await stop2(judge(copy, t), 'film_proof_tampered'); }
