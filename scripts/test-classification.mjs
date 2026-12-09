@@ -841,6 +841,9 @@ export const FILES={
  "film-aggregate-activation-preflight-production.mjs": {
   "suite": "core"
  },
+ "film-aggregate-prediction-route.mjs": {
+  "suite": "core"
+ },
  "film-aggregate-route-audit.mjs": {
   "suite": "core"
  },

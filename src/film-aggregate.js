@@ -100,8 +100,8 @@ export function fenceOf(budget,count){
 }
 // Runs one section behind its reservation. A failure of any kind (a read, a parse, a processing error) is that section's typed `unavailable` and gives the
 // reservation back; it never reaches the resolver's generic section_read_failed path, so the independent sections survive.
-async function guarded(budget,reason,run){
- const fence=fenceOf(budget,1);
+async function guarded(budget,reason,run,reserve=1){
+ const fence=fenceOf(budget,reserve);
  if(!fence)return {section:unavailable('budget_exceeded')};
  try{
   const result=await run(fence);
@@ -429,6 +429,35 @@ async function predictionsSection(db,fence,set,coverage){
 }
 
 
+// ---- predictions by film.id (AIR-887, ADR 0245 P17): the `film_id` branch of the section. Reached ONLY when the injected prediction read facade reports the route `film_id`; the default (no facade, or the route
+// `legacy`) never gets here and the section above serves unchanged. The state comes from the facade's typed per-Film answer by canonical `film.id` (decision 1.2). It needs no alias and its status never depends on
+// ratings coverage (ADR 0245 decision 12: coverage is not a Predictions read condition): the section carries NO `coverage`, so a ratings movement (which degrades only coverage-carrying sections) cannot touch it. The facade reads through the aggregate's COUNTED database, so every
+// statement of the branch is charged to the request budget; its after-read repeats the same keyed read and compares the typed answer and the route token (a moved route or pointer is `generation_moved`).
+const FILM_ID_PREDICTION_SOURCE='d1:film_id_prediction';
+function filmIdCurrent(outcome){
+ return [{filmId:outcome.filmId,versionId:outcome.versionId,predictedRating:outcome.predictedRating??null,probability4Plus:outcome.probability4Plus??null,confidence:outcome.confidence??null,profileVersion:outcome.profileVersion??null,profileHash:outcome.profileHash??null,fingerprintHash:outcome.boundFingerprintHash??null,currentGenerationId:outcome.currentGenerationId??null,updatedAt:outcome.updatedAt??null}];
+}
+async function predictionsSectionByFilmId(facade,fence,filmId){
+ const readNow=async()=>{
+  const answer=await facade.current([filmId]);
+  return {route:answer.route,token:answer.token,outcome:answer.films?.[filmId]??{state:'unknown',reason:'missing_answer'}};
+ };
+ const first=await readNow();
+ const {outcome}=first;
+ if(first.route!=='film_id'||outcome.state==='unknown'||outcome.state==='unknown_film'||outcome.state==='redirected')return {section:unavailable('prediction_unavailable')};
+ const tokenOf=read=>({route:read.route,routeToken:read.token,pointer:digestOf(read.outcome)});
+ const token=tokenOf(first);
+ const section={status:outcome.state==='present'?'present':outcome.state==='conflict'?'conflict':'absent',source:FILM_ID_PREDICTION_SOURCE,filmId,token,
+  current:outcome.state==='present'?filmIdCurrent({...outcome,filmId}):[],
+  ...(outcome.state==='absent'?{reason:'none'}:{}),...(outcome.state==='conflict'?{reason:outcome.reason??'conflict'}:{}),
+  lineage:{status:'unavailable',reason:'history_route'}};
+ // the after-read costs the same statements the first read did: the reservation of this section holds them (three redeems, one per statement of the keyed batch)
+ const after=async()=>{for(let i=0;i<FILM_ID_READ_STATEMENTS;i++)if(!fence.redeem())return false;const now=await readNow();return digestOf(tokenOf(now))===digestOf(token);};
+ return {section,after};
+}
+// The keyed read of one Film: the Film row, its redirect row and its pointer, one batch (the repository's addressed read).
+const FILM_ID_READ_STATEMENTS=3;
+
 // ---- predictions.eligibility (AIR-673, ADR 0217 decision 9, choice M1): a SEPARATE field. It is a verdict about eligibility only; it never turns a present or conflicting value into `partial` and never invents incompleteness. ----
 // ONE cohort rule with the prediction queue, the manifest and `submit` (`COHORT_SQL`, src/prediction-lid-only-exclusion.js, the SAME statement) on the resolved survivor Film: the survivor is the Film of a `film_lid_admission` row
 // (its own or a redirect source's: a merge moves the proof) and holds no current trusted `tmdb` claim (a retired movie is historical evidence, not a current claim). The claim rows decide, never the spelling of an id. The statement is
@@ -620,7 +649,7 @@ function historySection(resolution,set,coverage){
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
 // every section answers for itself.
-export async function readSections(env,resolution,budget){
+export async function readSections(env,resolution,budget,{predictionRead=null}={}){
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
@@ -632,13 +661,30 @@ export async function readSections(env,resolution,budget){
   try{out.personal=personalSection(ratings,set);}
   catch{out.personal=unavailable('personal_unavailable');}
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
+ // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
+ let predictionFacade=null,predictionRouteProblem=false;
+ if(typeof predictionRead==='function'){
+  try{
+   const facade=predictionRead(db);
+   const route=await facade.route();
+   if(route.problem)predictionRouteProblem=true;
+   else if(route.route==='film_id')predictionFacade=facade;
+  }catch{predictionRouteProblem=true;}
+ }
+ if(predictionRouteProblem||predictionFacade){
+  const byFilmId=predictionRouteProblem?{section:unavailable('prediction_unavailable')}:await guarded(budget,'prediction_unavailable',fence=>predictionsSectionByFilmId(predictionFacade,fence,resolution.filmId),FILM_ID_READ_STATEMENTS);
+  out.predictions=byFilmId.section;
+  if(byFilmId.after)afters.push(['predictions',byFilmId.after]);
+ }
  if(!set.storageIds.length){
-  out.predictions={status:'unknown',reason:'no_authorized_alias',source:'d1:prediction_pointer',token:null,tokenStatus:'unavailable',coverage};
+  if(!out.predictions)out.predictions={status:'unknown',reason:'no_authorized_alias',source:'d1:prediction_pointer',token:null,tokenStatus:'unavailable',coverage};
   out.availability={status:'unknown',reason:'no_authorized_alias',source:'published_epg',token:null,tokenStatus:'unavailable'};
  }else{
-  const predictions=await guarded(budget,'prediction_unavailable',fence=>predictionsSection(db,fence,set,coverage));
-  out.predictions=predictions.section;
-  if(predictions.after)afters.push(['predictions',predictions.after]);
+  if(!out.predictions){
+   const predictions=await guarded(budget,'prediction_unavailable',fence=>predictionsSection(db,fence,set,coverage));
+   out.predictions=predictions.section;
+   if(predictions.after)afters.push(['predictions',predictions.after]);
+  }
   const availability=await guarded(budget,'published_epg_unavailable',fence=>availabilitySection(db,fence,set));
   out.availability=availability.section;
   if(availability.after)afters.push(['availability',availability.after]);
@@ -668,8 +714,8 @@ export async function readSections(env,resolution,budget){
 }
 
 // FilmAggregateV1 for one typed id. -> {http, body}. 400/404/409/410/503 carry the identity only; 200 carries every section.
-export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET}={}){
- return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget)});
+export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET,predictionRead=null}={}){
+ return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget,{predictionRead})});
 }
 
 // The internal GET route of AIR-648, NOT registered in the Worker (dormant). GET and HEAD only; the typed id is the `id` query parameter. Pure read (ADR 0107).
