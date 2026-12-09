@@ -142,7 +142,7 @@ This record authorizes no production operation. Not decided here: the cause of t
 
 ## Evidence
 
-- **Original decision:** not decided; direction at the Trello comments linked above.
+- **Original decision:** accepted by the Product Owner on 2026-12-09 ([Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081)) on the reviewed head `23a7137a67bb505dfd12a11ae490bec81d8ef0dd` (design evidence; the design text is unchanged by the finalization commits); the earlier direction is at the Trello comments linked above.
 - **Implementation:** none.
 - **Dated verification:** read-only aggregate D1 queries and `EXPLAIN QUERY PLAN` on 2026-12-09 (counts above; both statements search `canonical_write_receipt_operation_history`).
 - **Uncertainty:** the access paths of decision 3 are traced from the callers at `ae1966ac`, not proven by a differential test; the cost of `film_redirect` reads and of the counts at 1,000 and 10,000 receipts is unmeasured; the size of the unknown legacy bucket of decision 10 is not census-ed; the growth of receipts per item is an estimate from the backoff tiers.
