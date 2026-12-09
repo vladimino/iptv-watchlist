@@ -197,13 +197,19 @@ export function outcomeEvent(row){
 // At most OUTCOME_DRAIN_MAX due pending rows a tick, oldest retry first (indexed). Each is put create-only under the key of its frozen id and `at` (a put that finds
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
-async function putEvent(env,event){
- if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
+// `guard` (AIR-785) is the fresh authority precheck of the legacy route. It runs immediately before EVERY effect attempt (each R2 put try, the `pub:2` payload commit and its index write), outside the
+// retry `catch`, so a refusal is never swallowed as a failed delivery and a switch that lands between two tries stops the second one: it propagates as `{guardRefusal}` to the drain, which leaves the row untouched.
+// It is not atomic with R2 (the quiescence proof of the switch is); the awaited reads inside `commitPublishedPayload` (legacy publication) are not guarded and stay covered by that proof.
+const refused=error=>Object.assign(new Error('event_authority_guard'),{guardRefusal:error});
+async function checked(guard){try{await guard();}catch(error){throw refused(error);}}
+async function putEvent(env,event,guard=async()=>{}){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;await checked(guard);try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
+  await checked(guard);
   try{
    await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
   }catch{continue;}
-  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){await checked(guard);try{await indexPublishedEvent(env,event);}catch{continue;}}
   return true;
  }
  return false;
@@ -218,13 +224,19 @@ export const producerEventInput=event=>{
  return {id,type,occurredAt:at,details,refs:[],sources:[]};
 };
 const OUTCOME_DELIVERED="SELECT state='delivered' FROM canonical_producer_outcome WHERE id=?";
+// Everything is inside ONE `try` per row (prepare and bind included), so a refusal of any kind is that row's failure and backoff, never the end of the drain. Whether a row is delivered is decided ONLY by the
+// shared publisher's own verification: an ambiguous result (a lost reply, a contended or unread commit) is settled by ONE exact replay of the same Event under the same checked witness (a definitive refusal, such as a foreign body under the id, fails the replay the same way and is never read as delivered), which re-verifies the
+// complete Event and its admission digest and accepts a zero-row flip only against a `delivered` marker. A bare marker read is never success: a peer's marker over a missing or different Event stays a failure.
 async function publishOutcomeD1(env,row,event,now){
- const ack=env.DB.prepare("UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?").bind(now,row.id,row.attempts);
- try{await publishEvent(env,producerEventInput(event),{witness:[{statement:ack,settled:{sql:OUTCOME_DELIVERED,binds:[row.id]}}]});return true;}
- catch{
-  // An ambiguous result (the batch may have committed and only its reply been lost): the durable marker is the truth. Delivered means the Event and the marker are both there; anything else backs off.
-  try{const marked=await env.DB.prepare(OUTCOME_DELIVERED).bind(row.id).first();return Object.values(marked||{})[0]===1;}catch{return false;}
- }
+ try{
+  const input=producerEventInput(event);
+  const witness=()=>[{statement:env.DB.prepare("UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?").bind(now,row.id,row.attempts),settled:{sql:OUTCOME_DELIVERED,binds:[row.id]}}];
+  try{await publishEvent(env,input,{witness:witness()});return true;}
+  catch{
+   await publishEvent(env,input,{witness:witness()});
+   return true;
+  }
+ }catch{return false;}
 }
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
@@ -242,9 +254,13 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
    ok=event?await publishOutcomeD1(env,row,event,now):false;
    if(ok){stats.delivered++;continue;}
   }else if(event){
-   // The legacy effect is an R2 put: a FRESH precheck right before it, so a switch that landed during this pass stops the pass (the cross-store guarantee is the quiescence proof, not this check).
-   try{await guardLegacyEventWrite(env);}catch(error){stats.failed++;return {...stats,skipped:error?.code==='event_authority_unavailable'?'authority_unavailable':'authority_d1'};}
-   ok=await putEvent(env,event);
+   // The legacy effect is an R2 put: a FRESH precheck before EVERY attempt (see putEvent), so a switch that landed during this pass stops it before the next write.
+   // A refused guard is not a failed delivery: the pass ends, the row stays pending and untouched.
+   try{ok=await putEvent(env,event,()=>guardLegacyEventWrite(env));}
+   catch(error){
+    if(!error?.guardRefusal)throw error;
+    stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':'authority_d1'};
+   }
   }
   const update=ok
    ?["UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=? RETURNING id",[now,row.id,row.attempts]]

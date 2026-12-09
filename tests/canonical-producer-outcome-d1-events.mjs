@@ -238,6 +238,103 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
  assert.equal(count(file,'canonical_producer_outcome',"state='pending'"),1);
 }
 
+// ---- review P1.1: a bare marker is never success; only the publisher's own verification delivers ---------------------------------
+{
+ // (a) a peer set the marker but NO Event is visible and the batch cannot run: not delivered
+ const {file,env}=world();
+ const id=seed(file);
+ const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
+ sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${iso(NOW-60000)}',attempts=attempts+1 WHERE id='${id}'`);
+ const real=env.DB.prepare.bind(env.DB);
+ let served=false;
+ env.DB.prepare=text=>{
+  if(!served&&/FROM canonical_producer_outcome WHERE state='pending'/.test(text)){served=true;return {bind:()=>({all:async()=>({results:rows})})};}
+  return real(text);
+ };
+ env.DB.batch=async()=>{throw new Error('D1_ERROR: unavailable');};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual([stats.delivered,stats.failed],[0,1],'a peer marker over a missing Event is not delivery');
+ assert.equal(count(file,'event_record'),0);
+ assert.equal(row(file,id).delivered_at,iso(NOW-60000),'the peer\'s marker is untouched');
+}
+{
+ // (b) a peer set the marker and a FOREIGN body holds the Event id: the conflict is never swallowed as success
+ const {file,env}=world();
+ const id=seed(file);
+ const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
+ await Store.publishEvent(env,{id,type:'canonical_producer',occurredAt:AT,details:{outcome:'passed',foreign:true},refs:[],sources:[]});
+ const before=events(file)[0].details;
+ sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${iso(NOW-60000)}',attempts=attempts+1 WHERE id='${id}'`);
+ const real=env.DB.prepare.bind(env.DB);
+ let served=false;
+ env.DB.prepare=text=>{
+  if(!served&&/FROM canonical_producer_outcome WHERE state='pending'/.test(text)){served=true;return {bind:()=>({all:async()=>({results:rows})})};}
+  return real(text);
+ };
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual([stats.delivered,stats.failed],[0,1]);
+ assert.equal(events(file)[0].details,before,'the foreign body is untouched');
+}
+{
+ // (c) the exact Event is visible and the marker is still pending (the acknowledgement was lost): delivered, one flip, no second sequence
+ const {file,env}=world();
+ const id=seed(file);
+ const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
+ await Store.publishEvent(env,Events.producerEventInput(Events.outcomeEvent(rows[0])));
+ const seq=events(file)[0].seq;
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual([stats.delivered,stats.failed],[1,0]);
+ assert.deepEqual([count(file,'event_record'),events(file)[0].seq],[1,seq],'no second Event, no new sequence number');
+ assert.deepEqual([row(file,id).state,row(file,id).attempts,row(file,id).delivered_at],['delivered',1,iso(NOW)]);
+}
+{
+ // (d) an inconsistent stored Event (its content no longer reproduces its admission digest) is a failure, even with a delivered marker
+ const {file,env}=world();
+ const id=seed(file);
+ const rows=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending'").all()).results;
+ await Store.publishEvent(env,Events.producerEventInput(Events.outcomeEvent(rows[0])));
+ for(const name of sql(file,"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='event_record'").map(r=>r.name))sql(file,'DROP TRIGGER '+name);
+ sql(file,`UPDATE event_record SET details='{"tampered":true}' WHERE id='${id}'`);
+ sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${iso(NOW-60000)}',attempts=attempts+1 WHERE id='${id}'`);
+ const real=env.DB.prepare.bind(env.DB);
+ let served=false;
+ env.DB.prepare=text=>{
+  if(!served&&/FROM canonical_producer_outcome WHERE state='pending'/.test(text)){served=true;return {bind:()=>({all:async()=>({results:rows})})};}
+  return real(text);
+ };
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual([stats.delivered,stats.failed],[0,1],'a stored Event that fails verification is never delivered');
+}
+
+// ---- review P1.2: the legacy guard runs before EVERY effect attempt ----------------------------------------------------------------
+{
+ const {file,env,store}=world({d1:false,withBucket:true});
+ const a=seed(file,{due:AT}),b=seed(file,{due:iso(T0+1000)});
+ let tries=0;
+ store.put=async()=>{tries++;switchEventsToD1(file);throw new Error('R2 down');};
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.equal(tries,1,'the second R2 try is not made once the switch is observable');
+ assert.deepEqual([stats.taken,stats.delivered,stats.failed,stats.skipped],[1,0,1,'authority_d1']);
+ for(const id of [a,b])assert.deepEqual([row(file,id).state,row(file,id).attempts],['pending',0],'a refused pass leaves every row untouched');
+ assert.equal(store.puts.length,0);
+}
+
+// ---- review P1.3: a refusal while preparing one row's witness is that row's failure, never the end of the drain -------------------
+{
+ const {file,env}=world();
+ const first=seed(file,{due:AT}),second=seed(file,{due:iso(T0+1000)});
+ const real=env.DB.prepare.bind(env.DB);
+ env.DB.prepare=text=>{
+  const statement=real(text);
+  if(!/UPDATE canonical_producer_outcome SET state='delivered'/.test(text))return statement;
+  return {bind:(...args)=>{if(args[1]===first)throw new Error('D1_ERROR: too many SQL variables');return statement.bind(...args);}};
+ };
+ const stats=await Events.drainOutcomes(env,{nowMs:NOW});
+ assert.deepEqual(stats,{taken:2,delivered:1,failed:1,conflicts:0});
+ assert.deepEqual([row(file,first).state,row(file,first).attempts,row(file,first).next_attempt_at],['pending',1,iso(NOW+H)]);
+ assert.equal(row(file,second).state,'delivered');
+}
+
 // ---- the Producer paths are not touched --------------------------------------------------------------------------------------------
 {
  const {file}=world();
