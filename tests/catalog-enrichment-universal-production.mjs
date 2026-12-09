@@ -21,7 +21,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const oneRow=(file,text)=>rows(file,text)[0]||null;
 const pad=n=>String(n).padStart(4,'0');
 function world({controlState='active',films=3}={}){
- const file=migrated();
+ const file=migrated(71);// pinned through 0071: the operator proof targets v71 and a later numbered file (0072, AIR-727) guards version 71
  sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'${controlState}',1,2,'${AT}','seed');`);
  for(let i=0;i<films;i++)sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:u${pad(i)}',2,NULL,'U${i}','${AT}');`);
  return {file,db:d1Standin(file)};
