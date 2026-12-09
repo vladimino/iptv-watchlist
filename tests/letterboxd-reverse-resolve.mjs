@@ -36,10 +36,13 @@ const sha=text=>crypto.createHash('sha256').update(String(text)).digest('hex');
  assert.deepEqual(Object.keys(REVERSE).sort(),['MAX_BODY_BYTES','RETRY_CLASSES','REFUSAL_POLICIES','REVERSE_RULE_VERSION','REVERSE_SCOPE','classifyReverseAnswer','createReverseAcquire','reverseEvidence','reverseRetryDelayMs'].sort());
  const source=fs.readFileSync('src/letterboxd-reverse-resolve.js','utf8');
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own, sleeps nowhere and starts no timer');
- // nothing in the shipped code imports it: it is not wired to any route, job, producer or Admin action
+ // AIR-825 S4b composition: the ONLY importer is the inactive Phase 1 verification module, which takes the pure classifier alone. The acquire factory (the part that sends an import and writes evidence) is referenced by no
+ // shipped source: no route, job, producer, Workflow or Admin action composes `createReverseAcquire`.
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-reverse-resolve/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant adapter');
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('letterboxd-reverse-resolve'),false,'not bundled');
+ assert.deepEqual(importers.map(file=>String(file).replace(/\\/g,'/')),['letterboxd-reverse-verification.js'],'only the inactive Phase 1 verification module imports the adapter');
+ const acquireUsers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&String(file)!=='letterboxd-reverse-resolve.js'&&/createReverseAcquire/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
+ assert.deepEqual(acquireUsers,[],'createReverseAcquire is composed nowhere');
+ assert.match(fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,''),/import \{classifyReverseAnswer\} from '\.\/letterboxd-reverse-resolve\.js'/,'the composition imports the classifier alone');
 }
 
 // ===== 2. positive proof on the REAL markup, and everything that is not one =====

@@ -1,0 +1,252 @@
+// AIR-825 / ADR 0241 slice S4b, INACTIVE Admin composition (owner decision 2026-12-09: implementation and ordinary delivery of an inactive composition, AIR-825 only). The pure composition behind
+// `POST /api/admin/letterboxd/reverse-verification` (src/admin/letterboxd-reverse-verification.js): it binds a future, separately recorded Phase 1 GO to the exact approved scope and the live Phase 0
+// pins, and composes the dormant transport (src/letterboxd-reverse-transport.js) with the dormant adapter's classifier. It is DEPLOYED INACTIVE: `REVERSE_VERIFICATION_GRANT` is `null`, so every
+// execution request is refused BEFORE its first effect (no pin read, no fetch, no coordinator, no write) and a deploy authorizes nothing.
+//
+// PHASE 1 ONLY, READ/CLASSIFY ONLY. The transport is composed with `allowImport:false` and no zero-result recognizer: `resolveOrImport` refuses without fetching and `not_imported` is unreachable. No `acquire`,
+// no route member, no Film, claim, evidence, refusal, receipt or Discovery write is ever made here. The only writes this composition can cause are the existing shared-cooldown rows the coordinator writes for a SENT
+// 429/403/challenge (single recording: the transport records each response once through the coordinator, and nothing here records again). Phase 2 (an import), the recognizer slice, S7 and every other route are outside it.
+//
+// BINDING OF THE GO. The grant is a reviewed code constant, not a flag, an environment value or a new store: activating Phase 1 is a separate reviewed delivery that fills it with
+// `{phase:'phase1', ids:[...exactly REVERSE_PHASE1_IDS], pinDigest, expiresAt}` for the then-live Phase 0 pins. The serving head SHA is recorded by the operator out of band (it cannot be inside the digest of the code that
+// carries it). A request must name the same phase, the same three ids and the same `pinDigest`, and the digest of the pins read NOW must still equal it; anything else refuses without a request.
+//
+// ONE-SHOT PERMISSION IS NOT THIS CONSTANT. Filling the constant is NOT sufficient to execute: the route (src/admin/letterboxd-reverse-verification.js) additionally requires a durable confirmation/intent/receipt claimed BEFORE the first
+// effect (the existing AdminActions pattern, runbook item 6), which is deliberately NOT delivered here: the Worker supplies no intent mechanism, so a `run` is structurally refused even with a grant. A future, separately
+// reviewed execution delivery must add that durable claim (pre-send, compare-and-swap, never released) and its receipt before any run can happen.
+//
+// WHAT IS COMPOSED PER ID (sequential, at least REVERSE_SPACING_MS between ids, composition-enforced; neither the adapter nor the transport sleeps): the injected `preflight` (TMDB movie-detail check and the indexed settled-pair read,
+// for the two positive ids), then `transport.readState` and the adapter's `classifyReverseAnswer`. A stop (challenge, 403, 429, priority, cooldown, budget, deadline) or an unverified positive halts the rest as `not_attempted`.
+import {createReverseTransport,searchFilmPaths,REVERSE_TRANSPORT_OPERATION_MS} from './letterboxd-reverse-transport.js';
+import {classifyReverseAnswer} from './letterboxd-reverse-resolve.js';
+
+export const REVERSE_VERIFICATION_ACTION='letterboxd_reverse_verification';
+export const REVERSE_PHASE1_IDS=Object.freeze(['27205','603','128876']);
+export const REVERSE_PHASE1_CONTROL='128876';
+export const REVERSE_SPACING_MS=60000;
+// The whole composition (pin re-reads, preflight, spacing waits, the transport reads and the classification) is bounded by ONE deadline: two spacing waits, three transport operations (each bounded by the transport's own
+// 60 s) and a margin for the pin re-reads and preflights. Exhausting it is a typed stop; nothing is sent after it.
+export const REVERSE_TOTAL_MS=2*REVERSE_SPACING_MS+3*60000+60000;
+// Nothing is authorized by delivery. A later reviewed delivery fills this, for the pins read at execution time.
+export const REVERSE_VERIFICATION_GRANT=null;
+
+const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const iso=ms=>new Date(ms).toISOString();
+const sameIds=(left,right)=>Array.isArray(left)&&Array.isArray(right)&&left.length===right.length&&left.every((id,index)=>id===right[index]);
+const denial=(reason,extra={})=>({ok:false,reason,...extra});
+
+async function sha256Hex(text){
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+ return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
+// Phase 0 pins, re-read at execution time: indexed single-row SELECTs, no write, no external request. A read that fails is `unreadable` and refuses; nothing is guessed.
+// `readAdmission` is an optional injected read of the admission marker (state and generation).
+export async function readPhase0Pins(env,{readAdmission=null,readRatings=null,now=Date.now}={}){
+ const db=env?.DB;
+ if(!db||typeof db.prepare!=='function')return {ok:false,unreadable:['database'],pins:null,digest:null};
+ const unreadable=[];
+ const first=async(name,sql,...binds)=>{try{return await db.prepare(sql).bind(...binds).first();}catch{unreadable.push(name);return undefined;}};
+ const schema=await first('schema_version','SELECT version FROM schema_contract WHERE id = 1');
+ const mode=await first('upstream_mode','SELECT mode FROM upstream_coordination WHERE id = 1');
+ const cooldown=await first('cooldown','SELECT until_at FROM upstream_cooldown WHERE scope = ?','letterboxd');
+ // Watchlist priority as one indexed read: any pending admission row that is due (the same shared Letterboxd check) means Watchlist work has priority. It is a priority component, not proof of an idle source pipeline.
+ const due=await first('watchlist_due','SELECT 1 AS due FROM watchlist_admission_pending WHERE state = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) LIMIT 1','pending',iso(now()));
+ // The Letterboxd Sync Workflow: an unclosed slot (claimed or running) is a live run of its Ratings/Watchlist phases (the slot table's own CHECK ties `closed_at` to the terminal statuses); the executor mode row carries
+ // the domain quarantine. Without a row the mode is `external`, whose writers leave no run record to observe, so it never proves idleness (see evaluateAuthorization).
+ const live=await first('sync_slot','SELECT 1 AS live FROM letterboxd_slot WHERE status IN (?, ?) LIMIT 1','claimed','running');
+ const syncMode=await first('sync_mode','SELECT mode, epoch, quarantine_reason FROM letterboxd_sync_mode WHERE id = 1');
+ // The Watchlist domain marker: `writes` is `held` while an import detains the domain's writers.
+ const watchlist=await first('watchlist_authority','SELECT mode, generation, writes FROM watchlist_authority WHERE id = 1');
+ let admission=null;
+ if(typeof readAdmission!=='function')unreadable.push('admission_marker');
+ else{try{admission=await readAdmission();}catch{unreadable.push('admission_marker');}}
+ // The Ratings pipeline from its own authoritative status reader (the leased, checkpointed run record): `idle` is the only proof of no live Ratings run.
+ let ratings=null;
+ if(typeof readRatings!=='function')unreadable.push('ratings_pipeline');
+ else{try{ratings=await readRatings();}catch{unreadable.push('ratings_pipeline');}}
+ // mandatory values are validated by type and range, never coerced: a missing or malformed one is unknown state
+ const int=value=>Number.isInteger(value);
+ if(!unreadable.includes('schema_version')&&!(plain(schema)&&int(schema.version)&&schema.version>0))unreadable.push('schema_version');
+ if(!unreadable.includes('upstream_mode')&&!(plain(mode)&&typeof mode.mode==='string'&&mode.mode.length>0))unreadable.push('upstream_mode');
+ if(!unreadable.includes('cooldown')&&cooldown!==null&&cooldown!==undefined&&!(plain(cooldown)&&typeof cooldown.until_at==='number'&&Number.isFinite(cooldown.until_at)))unreadable.push('cooldown');
+ if(!unreadable.includes('admission_marker')&&!(plain(admission)&&typeof admission.state==='string'&&int(admission.generation)))unreadable.push('admission_marker');
+ if(!unreadable.includes('sync_mode')&&syncMode!==null&&syncMode!==undefined&&!(plain(syncMode)&&['external','switching','cloudflare'].includes(syncMode.mode)&&int(syncMode.epoch)&&syncMode.epoch>=0))unreadable.push('sync_mode');
+ if(!unreadable.includes('watchlist_authority')&&!(plain(watchlist)&&['epg','d1'].includes(watchlist.mode)&&int(watchlist.generation)&&['open','held'].includes(watchlist.writes)))unreadable.push('watchlist_authority');
+ if(!unreadable.includes('ratings_pipeline')&&!(plain(ratings)&&['blocked','idle','running','isolated'].includes(ratings.pipeline)))unreadable.push('ratings_pipeline');
+ if(unreadable.length)return {ok:false,unreadable,pins:null,digest:null};
+ const pins={
+  schemaVersion:schema.version,
+  upstreamMode:mode.mode,
+  cooldownUntil:cooldown?cooldown.until_at:null,
+  watchlistDue:!!due,
+  syncSlotLive:!!live,
+  syncMode:syncMode?syncMode.mode:'external',
+  syncEpoch:syncMode?syncMode.epoch:0,
+  syncQuarantine:syncMode&&typeof syncMode.quarantine_reason==='string'&&syncMode.quarantine_reason?syncMode.quarantine_reason:null,
+  watchlistAuthority:{mode:watchlist.mode,generation:watchlist.generation,writes:watchlist.writes},
+  ratingsPipeline:ratings.pipeline,
+  admission:{state:admission.state,generation:admission.generation},
+ };
+ return {ok:true,unreadable:[],pins,digest:'P0.'+(await sha256Hex(JSON.stringify(pins))).slice(0,32)};
+}
+
+// The Ratings pipeline as a STRICT run/lease predicate over the authoritative read-only status (`LetterboxdRatings.status`). `idle` only for a supported open storage and either no run record at all or a valid TERMINAL
+// run (finished, error or unknown) with no isolation, no live lease and no stale marker. A running record or a live lease is `running`, an isolated run `isolated`, unsupported storage `blocked`; a malformed record or
+// lease THROWS (the pin read treats it as unreadable), it is never idle. Pure: the status object is the only input.
+export function strictRatingsPipeline(status){
+ if(!plain(status)||!plain(status.storage)||typeof status.storage.supported!=='boolean')throw new Error('ratings status malformed');
+ if(status.storage.supported!==true||status.storage.authority!=='open')return 'blocked';
+ const run=status.run;
+ if(run===null)return 'idle';
+ if(!plain(run)||!plain(run.lease)||typeof run.lease.live!=='boolean'||typeof run.state!=='string')throw new Error('ratings run malformed');
+ if(run.isolation)return 'isolated';
+ if(run.state==='running'||run.lease.live===true)return 'running';
+ if(!['finished','error','unknown'].includes(run.state)||!Number.isInteger(run.schemaVersion)||run.lease.expiresAt!==null&&typeof run.lease.expiresAt!=='string'||run.stale!==null&&run.stale!==undefined)throw new Error('ratings run malformed');
+ return 'idle';
+}
+
+// The decision, pure. Order: grant first (nothing else is read for an absent grant), then scope, then the live pins. Every refusal is typed and precedes any request.
+export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,pinsRead=null,now=Date.now()}={}){
+ if(grant===null||grant===undefined)return denial('no_grant');
+ if(!plain(grant)||grant.phase!=='phase1'||!sameIds(grant.ids,REVERSE_PHASE1_IDS)||typeof grant.pinDigest!=='string'||!Number.isFinite(Date.parse(grant.expiresAt)))return denial('grant_invalid');
+ if(Date.parse(grant.expiresAt)<=now)return denial('grant_expired');
+ if(!plain(request)||request.phase!=='phase1')return denial('phase_not_authorized');
+ if(!sameIds(request.ids,REVERSE_PHASE1_IDS))return denial('ids_not_authorized');
+ if(!pinsRead||pinsRead.ok!==true||!plain(pinsRead.pins))return denial('pins_unreadable',{unreadable:pinsRead?.unreadable??['pins']});
+ const {pins}=pinsRead;
+ if(pins.upstreamMode!=='enforce')return denial('cooldown_not_enforced');
+ if(pins.cooldownUntil!==null&&pins.cooldownUntil>now)return denial('upstream_cooldown',{until:pins.cooldownUntil});
+ if(pins.watchlistDue!==false)return denial('yield_to_watchlist');
+ if(pins.syncSlotLive!==false)return denial('sync_busy');
+ if(pins.syncQuarantine!==null)return denial('sync_quarantined');
+ // an `external` or `switching` executor leaves no run record for the Watchlist writer to observe: not provable idle, so it refuses (unknown is not idle)
+ if(pins.syncMode!=='cloudflare')return denial('sync_not_cloudflare');
+ if(pins.watchlistAuthority?.writes!=='open')return denial('watchlist_writes_held');
+ // with the Letterboxd Sync on `cloudflare` the Watchlist writer is the D1 owner; an `epg` marker means the legacy writer still owns it, so the two writer-ownership records disagree
+ if(pins.watchlistAuthority?.mode!=='d1')return denial('watchlist_owner_mismatch');
+ if(pins.ratingsPipeline!=='idle')return denial('ratings_not_idle');
+ if(typeof request.pinDigest!=='string'||request.pinDigest!==pinsRead.digest||grant.pinDigest!==pinsRead.digest)return denial('pin_mismatch');
+ return {ok:true};
+}
+
+// Sanitized structural observation of one readState answer: classes, counts and typed capture facts only, never response text. It uses the SAME structural predicates as the transport's `readState` (the exact search URL for this
+// id, complete markup, the candidate paths, the next-page marker): a page that does not satisfy them is an incomplete capture and never proof of absence. The recognizer stays separate and disabled.
+const NEXT_PAGE=/<a\b[^>]*class="[^"]*\bnext\b[^"]*"/i; // identical to the transport's own marker
+const COMPLETE_MARKUP=/<\/html\s*>\s*$/i;                // identical to the transport's completeness check
+function observe(answer,tmdb){
+ if(!plain(answer))return {answerKind:'unknown',capture:'unavailable',why:'no_answer'};
+ if(answer.kind!=='response')return {answerKind:String(answer.kind||'unknown'),capture:'unavailable',why:'failure',cause:answer.cause??null,reason:answer.reason??null,stop:answer.stop===true};
+ const html=typeof answer.html==='string'?answer.html:'';
+ let url=null;try{url=new URL(String(answer.finalUrl));}catch{/* unreadable final URL */}
+ const exactSearch=!!url&&url.origin==='https://letterboxd.com'&&!url.search&&url.pathname==='/search/'+encodeURIComponent('tmdb:'+tmdb)+'/';
+ const filmLanding=!!url&&url.origin==='https://letterboxd.com'&&/^\/film\/[^/]+\/$/.test(url.pathname);
+ const complete=COMPLETE_MARKUP.test(html);
+ const candidateCount=searchFilmPaths(html).length;
+ const nextPage=NEXT_PAGE.test(html);
+ const out={answerKind:'response',status:answer.status,urlClass:exactSearch?'exact_search':filmLanding?'film':'other',bodyBytes:html.length,completeMarkup:complete,candidateCount,nextPage};
+ if(answer.status===403||answer.status===429){out.capture='unavailable';out.why='signal';}
+ else if(answer.status!==200){out.capture='incomplete';out.why='status_'+answer.status;}
+ else if(!exactSearch){out.capture='incomplete';out.why=filmLanding?'film_page':'not_exact_search';}
+ else if(!complete){out.capture='incomplete';out.why='incomplete_markup';}
+ else{out.capture='complete';out.why=null;}
+ return out;
+}
+// the control reads `complete_zero_result` ONLY for a complete capture of the exact search page with no candidate and no next page that the adapter did not classify as a stop (a challenge page behind a 200 is a stop)
+const zeroResultOf=(observation,verdict)=>observation.capture==='unavailable'?'unavailable':observation.capture==='complete'&&observation.candidateCount===0&&!observation.nextPage&&verdict?.stop!==true?'complete_zero_result':'not_observed';
+const classifyFetch=url=>{url=String(url);return /\/tmdb\/\d+/.test(url)?'tmdb_import':/\/search\//.test(url)?'search':/boxd\.it\//.test(url)?'shortlink':/\/film\//.test(url)?'film':'other';};
+const STOP=Symbol('composition_deadline');
+const deadlineError=()=>Object.assign(new Error('composition deadline'),{code:'composition_deadline'});
+// One deadline for a bounded unit of work, usable by the route for the awaits that precede runPhase1 (the initial pin read and the one-shot claim): resolves `{expired:true}` when the budget ends first.
+export async function withinDeadline(endsAt,work){
+ const remaining=endsAt-Date.now();
+ if(!(remaining>0))return {expired:true};
+ let timer;
+ try{return await Promise.race([Promise.resolve().then(work).then(value=>({value})),new Promise(resolve=>{timer=setTimeout(()=>resolve({expired:true}),remaining);})]);}
+ finally{clearTimeout(timer);}
+}
+
+// Composition of one Phase 1 run. Every dependency is injected; an incomplete composition refuses before the first effect.
+// ONE deadline bounds the whole composition (the route starts it before the initial pin read and passes `endsAt`): every await races it, and it is LATCHED and re-read at every PHYSICAL send of both the preflight and the transport,
+// so late-resolving work (a delayed guard, lookup or preflight that wins no race) can never start another request; the remaining time also caps the transport's own operation deadline. Exhaustion is the typed stop
+// `composition_deadline_exceeded`.
+// -> {ok:false, reason} | {ok:true, outcomes:[{tmdb, outcome, state?, reason?, stop?, evidence?, observation?, requests}], stopped:null|{tmdb, reason}, control:{...}, requests}
+// `requests` per outcome is THIS operation's own accounting `{preflight:{total}, transport:{total, search, shortlink, film, tmdb_import, other}}`; the top-level `requests` is the cumulative total of the run, including stopped operations.
+export async function runPhase1(deps={}){
+ const required=['env','fetchImpl','coordinator','tools','preflight','yieldToWatchlist','recheckPins','sleep'];
+ const missing=required.filter(name=>deps[name]===undefined||deps[name]===null);
+ const coordinator=deps.coordinator;
+ if(missing.length||!plain(coordinator)||['peek','after','fetch','guard'].some(name=>typeof coordinator[name]!=='function'))return denial('composition_incomplete',{missing:missing.length?missing:['coordinator']});
+ if(!sameIds(deps.ids,REVERSE_PHASE1_IDS))return denial('ids_not_authorized');
+ const {env,fetchImpl,tools,preflight,yieldToWatchlist,recheckPins,sleep}=deps;
+ const clock=typeof deps.now==='function'?deps.now:Date.now;
+ const spacingMs=Number.isFinite(deps.spacingMs)&&deps.spacingMs>=0?deps.spacingMs:REVERSE_SPACING_MS;
+ const totalMs=Number.isFinite(deps.totalMs)&&deps.totalMs>0?deps.totalMs:REVERSE_TOTAL_MS;
+ const endsAt=Number.isFinite(deps.endsAt)?deps.endsAt:Date.now()+totalMs;
+ const latch={expired:false};
+ const over=()=>latch.expired||!(endsAt-Date.now()>0);
+ const within=async work=>{
+  const result=await withinDeadline(endsAt,work);
+  if(result.expired){latch.expired=true;return STOP;}
+  if(over()){latch.expired=true;return STOP;}
+  return result.value;
+ };
+ const counts={preflight:{total:0},transport:{total:0,search:0,shortlink:0,film:0,tmdb_import:0,other:0}};
+ // the PHYSICAL send boundary: nothing starts after the outer deadline, whatever delayed guard or lookup resumes late
+ const physicalTransport=(...args)=>{if(over()){latch.expired=true;throw deadlineError();}counts.transport.total++;counts.transport[classifyFetch(args[0])]++;return fetchImpl(...args);};
+ const physicalPreflight=(...args)=>{if(over()){latch.expired=true;throw deadlineError();}counts.preflight.total++;return fetchImpl(...args);};
+ const snapshot=()=>({preflight:{...counts.preflight},transport:{...counts.transport}});
+ const delta=from=>({preflight:{total:counts.preflight.total-from.preflight.total},transport:Object.fromEntries(Object.keys(counts.transport).map(key=>[key,counts.transport[key]-from.transport[key]]))});
+ const outcomes=[];
+ let stopped=null;
+ let control=null;
+ let opStart=snapshot();
+ const halt=(tmdb,reason,entry)=>{stopped={tmdb,reason};outcomes.push({tmdb,...entry,reason,requests:delta(opStart)});};
+ for(let index=0;index<REVERSE_PHASE1_IDS.length;index++){
+  const tmdb=REVERSE_PHASE1_IDS[index];
+  if(stopped){outcomes.push({tmdb,outcome:'not_attempted',reason:'after_stop',requests:delta(snapshot())});continue;}
+  opStart=snapshot();
+  const isControl=tmdb===REVERSE_PHASE1_CONTROL;
+  if(index>0){
+   let slept;try{slept=await within(()=>sleep(spacingMs));}catch{halt(tmdb,'spacing_failed',{outcome:'not_attempted'});continue;}
+   if(slept===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+  }
+  // the pins and the priority are verified again at this effect boundary: a changed or unreadable pin stops the rest
+  let pinCheck;try{pinCheck=await within(()=>recheckPins());}catch{pinCheck={ok:false,reason:'pins_unreadable'};}
+  if(pinCheck===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+  if(!plain(pinCheck)||pinCheck.ok!==true){halt(tmdb,'pins_changed:'+(plain(pinCheck)&&typeof pinCheck.reason==='string'?pinCheck.reason:'unknown'),{outcome:'not_attempted'});continue;}
+  if(!isControl){
+   // only an AFFIRMATIVE ineligibility (kind:'ineligible') leaves the set; an uncertain or stopped preflight is not an answer and halts. Its sends go through the latched physical boundary.
+   let pre;try{pre=await within(()=>preflight(tmdb,{fetchImpl:physicalPreflight}));}catch{pre={ok:false,kind:'uncertain',reason:'preflight_unavailable'};}
+   if(pre===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+   if(plain(pre)&&pre.ok===true){/* eligible */}
+   else if(plain(pre)&&pre.kind==='ineligible'){outcomes.push({tmdb,outcome:'left_set',reason:typeof pre.reason==='string'?pre.reason:'ineligible',requests:delta(opStart)});continue;}
+   else{halt(tmdb,'preflight_'+(plain(pre)&&pre.kind==='stop'?'stop':'uncertain')+(plain(pre)&&typeof pre.reason==='string'?':'+pre.reason:''),{outcome:'not_attempted'});continue;}
+  }
+  // the transport's own operation deadline is capped by what is left of the outer one
+  const left=endsAt-Date.now();
+  if(!(left>0)){latch.expired=true;halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+  // read/classify only: allowImport is false and no recognizer is given, so no /tmdb/ request and no not_imported answer are reachable from this composition.
+  const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:physicalTransport,coordinator,env,knownLanding:deps.knownLanding,yieldToWatchlist,operationMs:Math.min(REVERSE_TRANSPORT_OPERATION_MS,left)});
+  let answer;
+  try{answer=await within(()=>transport.readState({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
+  if(answer===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
+  let verdict,classified=true;
+  try{verdict=await within(()=>classifyReverseAnswer(answer,{tmdb,tools,now:iso(clock())}));}
+  catch{verdict={state:'unresolved',reason:'classification_failed'};classified=false;}
+  // an unknown or malformed classification is never a successful capture
+  if(verdict!==STOP&&!(plain(verdict)&&typeof verdict.state==='string'))classified=false;
+  // when the transport's own operation deadline was CAPPED by what was left of the composition budget, its expiry IS the composition deadline (the two timers race at the same instant): one typed stop either way
+  if(verdict!==STOP&&left<REVERSE_TRANSPORT_OPERATION_MS&&plain(verdict)&&verdict.reason==='operation_deadline_exceeded')verdict=STOP;
+  if(verdict===STOP){halt(tmdb,'composition_deadline_exceeded',{outcome:'classified',state:'unresolved'});continue;}
+  const observation=observe(answer,tmdb);
+  const entry={tmdb,outcome:'classified',state:verdict.state,reason:verdict.reason??null,stop:verdict.stop===true,requests:delta(opStart),observation};
+  // the verified relation facts and the proof digest, sanitized (no response text)
+  if(verdict.state==='verified')entry.evidence={lid:verdict.lid,slug:verdict.slug,path:verdict.path,title:verdict.title,year:verdict.year,proofDigest:verdict.proofDigest,observedAt:verdict.observedAt};
+  outcomes.push(entry);
+  if(isControl)control={tmdb,zeroResult:classified?zeroResultOf(observation,verdict):'not_observed',capture:observation.capture,why:classified?observation.why:'classification_failed',state:verdict.state,reason:verdict.reason??null,observation};
+  // stop conditions of the runbook: a transport stop, or an unverified positive (the control id is expected to be unresolved: it only captures the zero-result shape read-only)
+  if(verdict.stop===true||(!isControl&&verdict.state!=='verified'))stopped={tmdb,reason:verdict.reason??verdict.state};
+ }
+ return {ok:true,outcomes,stopped,control:control||{tmdb:REVERSE_PHASE1_CONTROL,zeroResult:'unavailable',capture:'unavailable',why:'control_not_attempted',state:null,reason:'control_not_attempted',observation:null},requests:snapshot()};
+}
