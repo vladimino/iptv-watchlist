@@ -30,18 +30,37 @@ function world({films=6,options={}}={}){
  sql(file,"INSERT INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{\"runId\":\"run1\",\"epoch\":1,\"submitGate\":{\"token\":\"tok\"}}')");
  const db=d1Standin(file,options);
  const repo=R.createFilmPredictionRepository(db,{now:clock});
- const fence=()=>({control:{},lease:{runId:'run1',epoch:1,token:'tok'}});
+ const rawCommit=repo.commitVersion;
+ repo.commitVersion=input=>{
+  const v=input?.version;
+  if(!v||v.boundLabel===undefined)return rawCommit(input);
+  let bind;
+  if(input.generation)bind={hash:input.generation.fingerprintHash,schema:input.generation.schemaVersion};
+  else{const row=sql(file,"SELECT fingerprint_hash h,schema_version s FROM film_prediction_fingerprint_generation WHERE generation_event_id='"+String(input.generationRef).replace(/'/g,"''")+"'")[0];bind=row?{hash:row.h,schema:row.s}:{hash:H('none'),schema:1};}
+  const payload=payloadOf(v.boundLabel,{filmId:input.filmId,fingerprintHash:bind.hash,fingerprintSchemaVersion:bind.schema,...v.boundPayload});
+  const {boundLabel,boundPayload,...rest}=v;
+  const derived=R.versionIdOf(payload);
+  VIDS.set(input.filmId+'|'+boundLabel,derived);
+  return rawCommit({...input,version:{...rest,versionId:v.versionId===BOUND?derived:v.versionId,payloadJson:v.payloadJson===BOUND?canonicalJson(payload):v.payloadJson}});
+ };
+ const fence=(runId=RUN)=>({control:{},lease:{runId,epoch:1,token:'tok'}});
  return {file,db,repo,fence};
 }
 const basisOf=label=>({basis_version:BASIS_VERSION,year_state:'present',year_digest:H(label+':year'),year_digest_source:'field_row',runtime_state:'present',runtime_digest:H(label+':runtime'),runtime_digest_source:'field_row',synopsis_state:'present',synopsis_digest:H(label+':synopsis'),synopsis_digest_source:'value',
  genres_state:'missing',genres_digest:null,genres_digest_source:null,original_title_state:'present',original_title:'Original '+label,credits_state:'present',credits_signature:'director:p1|actor:p2',credits_people_version:1});
-// canonical fixtures: the hash, the content digest and the version id are the real canonical identities of the bodies, never labels
-const FP=content=>R.fingerprintIdentityOf({content,kind:'fixture'});
-const genOf=(run,{content='c1',discriminator=0,inputDigest='d1',generatedAt=T,schemaVersion=1,promptVersion=1,produced='generated',evidence}={})=>({runId:run,inputDigest,discriminator,...FP(content),schemaVersion,promptVersion,produced,producedFields:produced==='partial'?['mood']:undefined,generatedAt,evidence});
-// `payload` adds fields to the canonical payload; every other key overrides an outcome column (and then disagrees with the payload on purpose)
-const payloadOf=(label,payload={})=>({predictedRating:3.5,probability4Plus:0.45,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:H('profile'),predictionPromptVersion:1,runId:'run-'+label,generatedAt:T,label,...payload});
-const verOf=(label,{payload:extra={},...columns}={})=>{const payload=payloadOf(label,extra);return {versionId:R.versionIdOf(payload),predictedRating:3.5,probability4Plus:0.45,confidence:'medium',profileVersion:1,profileHash:H('profile'),predictionPromptVersion:1,runId:'run-'+label,generatedAt:T,payloadJson:canonicalJson(payload),...columns};};
-const VID=label=>R.versionIdOf(payloadOf(label));
+// canonical fixtures: the hash, the content digest and the version id are the real canonical identities of the bodies, never labels. The shapes follow the current submit record of src/enrichment.js:
+// the fingerprint body carries its `fingerprintSchemaVersion`; the prediction payload names its Film, the fingerprint hash and schema it was made from, the run and the taste profile.
+const RUN='run1';
+const FP=(content,schemaVersion=1)=>R.fingerprintIdentityOf({content,kind:'fixture',fingerprintSchemaVersion:schemaVersion});
+// the first argument is only a readable occurrence label: the issuing run is the leased run unless `runId` says otherwise
+const genOf=(_label,{content='c1',discriminator=0,inputDigest='d1',generatedAt=T,schemaVersion=1,promptVersion=1,produced='generated',evidence,runId=RUN}={})=>({runId,inputDigest,discriminator,...FP(content,schemaVersion),schemaVersion,promptVersion,produced,producedFields:produced==='partial'?['mood']:undefined,generatedAt,evidence});
+const BOUND='__bound__';
+const payloadOf=(label,payload={})=>({predictedRating:3.5,probability4Plus:0.45,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:H('profile'),fingerprintPromptVersion:1,predictionPromptVersion:1,runId:RUN,trigger:'manual',generatedAt:T,label,...payload});
+// A version fixture is bound to its Film and generation when it is committed (the world's `commitVersion` fills `filmId`, `fingerprintHash` and `fingerprintSchemaVersion` of the payload and derives the id):
+// `payload` adds or overrides payload fields, `run` is the issuing run, every other key overrides an outcome column (and then disagrees with the payload on purpose).
+const verOf=(label,{payload:extra={},run=RUN,...columns}={})=>({versionId:BOUND,payloadJson:BOUND,boundLabel:label,boundPayload:{runId:run,...extra},predictedRating:3.5,probability4Plus:0.45,confidence:'medium',profileVersion:1,profileHash:H('profile'),predictionPromptVersion:1,runId:run,generatedAt:T,...columns});
+const VIDS=new Map();
+const VID=(label,film='film:1')=>VIDS.get(film+'|'+label);
 const auxD1=file=>{sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");};
 const expectCurrent=async(w,film)=>R.expectedFromOutcome((await w.repo.readCurrent([film]))[film]);
 async function commitFirst(w,film,label='v1',{run='r1',content='c1',extra={},generationBasis=basisOf('g:'+content)}={}){
@@ -88,7 +107,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  assert.equal((await w.repo.readVersion('film:1',H('version:none'))).state,'absent');
  assert.equal((await w.repo.readVersion('film:2',VID('v1'))).state,'absent','a version is read by its own Film only');
  assert.equal((await w.repo.readGeneration('film:2',result.generationEventId)).state,'absent');
- assert.equal(R.generationEventIdOf({runId:'r1',filmId:'film:1',inputDigest:'d1',discriminator:0}),result.generationEventId);
+ assert.equal(R.generationEventIdOf({runId:'run1',filmId:'film:1',inputDigest:'d1',discriminator:0}),result.generationEventId);
  // the default clock and the legacy view stay untouched: nothing of the legacy authority moved
  assert.equal(count(w.file,'prediction_pointer'),0);assert.equal(count(w.file,'prediction_fingerprint'),0);
 }
@@ -276,7 +295,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
   ['outcome columns that disagree with the canonical payload',{version:{...verOf('v9'),predictedRating:4},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
   ['a profile column that disagrees with the canonical payload',{version:{...verOf('v9'),profileHash:H('other-profile')},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'invalid_input'],
   ['payload digest does not match its payload',{version:{...verOf('v9'),payloadSha256:H('lie')},generation:genOf('r9',{inputDigest:'d9'}),basis:basisOf('v:v9'),generationBasis:basisOf('g:c1')},'payload_digest_mismatch'],
-  ['generation of another Film',{version:verOf('v9'),generationRef:'r1|film:2|d1|0',basis:basisOf('v:v9')},'binding_mismatch'],
+  ['generation of another Film',{version:verOf('v9'),generationRef:'run1|film:2|d1|0',basis:basisOf('v:v9')},'binding_mismatch'],
   ['unknown generation',{version:verOf('v9'),generationRef:'nope',basis:basisOf('v:v9')},'binding_mismatch'],
  ];
  for(const [name,input,why] of cases){
@@ -457,6 +476,83 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  }
 }
 
+// ---- 8c. second review: the record names its own binding, and the leased run issues what is new -----------------------------------------------------------------------------------------------------------------------
+{
+ // P1.4 residual: a correctly hashed prediction that names another Film, another fingerprint or another schema than the one it is bound to is refused, on BOTH generation paths, with no mutation;
+ // a missing identity or schema field of a current submit record is a contradiction too. Positive fixtures elsewhere carry the real binding fields, so they prove the invariant holds when it should.
+ const w=world();
+ const first=await commitFirst(w,'film:1','v1',{});
+ const before=snapshot(w.file);
+ const other=FP('c2').fingerprintHash;
+ const wrong=[['another Film',{filmId:'film:2'}],['another fingerprint',{fingerprintHash:other}],['another schema version',{fingerprintSchemaVersion:2}],
+  ['no Film',{filmId:undefined}],['no fingerprint hash',{fingerprintHash:undefined}],['no fingerprint schema version',{fingerprintSchemaVersion:undefined}],['no run',{runId:undefined}]];
+ for(const [name,payload] of wrong){
+  const expected=await expectCurrent(w,'film:1');
+  const viaGeneration=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v9',{payload}),generation:genOf('r9',{inputDigest:'d9',content:'c9'}),basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence()});
+  assert.equal(viaGeneration.ok,false,name+' (new generation)');assert.match(viaGeneration.refusal,/^(binding_mismatch|invalid_input)$/,name+' '+JSON.stringify(viaGeneration));
+  const viaReference=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v9',{payload}),generationRef:first.generationEventId,basis:basisOf('v'),fence:w.fence()});
+  assert.equal(viaReference.ok,false,name+' (reference)');assert.match(viaReference.refusal,/^(binding_mismatch|invalid_input)$/,name+' '+JSON.stringify(viaReference));
+  assert.equal(snapshot(w.file),before,name+': no mutation');
+ }
+ // the contradictory ones are the binding refusal itself (the payload is canonical and its own hash is right)
+ for(const [name,payload,detail] of [['another Film',{filmId:'film:2'},'payload_film'],['another fingerprint',{fingerprintHash:other},'payload_fingerprint'],['another schema version',{fingerprintSchemaVersion:2},'payload_fingerprint_schema']]){
+  const result=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v9',{payload}),generationRef:first.generationEventId,basis:basisOf('v'),fence:w.fence()});
+  refused(result,'binding_mismatch');assert.equal(result.detail,detail,name);
+ }
+ // the same payload bound to the same generation it names is accepted
+ assert.equal((await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v9'),generationRef:first.generationEventId,basis:basisOf('v'),fence:w.fence()})).ok,true);
+ // the fingerprint body's own schema version must be the generation's schema; a missing one is a contradiction of a current record
+ const schemaless=R.fingerprintIdentityOf({content:'c8',kind:'fixture'});
+ for(const [name,generation] of [['body schema differs from the generation schema',{...genOf('r8',{inputDigest:'d8',content:'c8'}),schemaVersion:2}],['body without a schema version',{...genOf('r8',{inputDigest:'d8',content:'c8'}),...schemaless}]]){
+  const snap=snapshot(w.file);
+  const a=await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation,basis:basisOf('g'),fence:w.fence()});
+  refused(a,'invalid_input');assert.equal(a.detail,'fingerprint_schema_mismatch',name);
+  const b=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v8'),generation,basis:basisOf('v'),generationBasis:basisOf('g'),fence:w.fence()});
+  refused(b,'invalid_input');assert.equal(snapshot(w.file),snap,name+': no mutation');
+ }
+}
+{
+ // P1.5 residual: a valid lease of ONE run does not write a NEW occurrence or a NEW version that names another run; referencing an already recorded generation of another run stays supported
+ const w=world();
+ const asRun=run=>{sql(w.file,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.runId','"+run+"') WHERE name='runner'");return w.fence(run);};
+ const fenceA=asRun('runA');
+ const first=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('v1',{run:'runA'}),generation:genOf('a',{runId:'runA'}),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:fenceA});
+ assert.equal(first.ok,true,JSON.stringify(first));
+ const before=snapshot(w.file);
+ const expected=await expectCurrent(w,'film:1');
+ // lease run A, new occurrence naming run B
+ const foreign=genOf('b',{runId:'runB',inputDigest:'d2'});
+ const g=await w.repo.recordGeneration({filmId:'film:1',expected,generation:foreign,basis:basisOf('g:b'),fence:fenceA});
+ refused(g,'fence_run_mismatch');assert.equal(g.detail,'generation_run');
+ const v=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v2',{run:'runA'}),generation:foreign,basis:basisOf('v:v2'),generationBasis:basisOf('g:b'),fence:fenceA});
+ refused(v,'fence_run_mismatch');assert.equal(v.detail,'generation_run');
+ // lease run A, new version naming run B (own generation of run A, then a reference)
+ const named=await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v2',{run:'runB'}),generation:genOf('a',{runId:'runA',inputDigest:'d3',content:'c3'}),basis:basisOf('v:v2'),generationBasis:basisOf('g:c3'),fence:fenceA});
+ refused(named,'fence_run_mismatch');assert.equal(named.detail,'version_run');
+ refused(await w.repo.commitVersion({filmId:'film:1',expected,version:verOf('v2',{run:'runB'}),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:fenceA}),'fence_run_mismatch');
+ assert.equal(snapshot(w.file),before,'a valid lease of another run writes nothing');
+ // the leased run itself issues new work
+ const own=await w.repo.recordGeneration({filmId:'film:1',expected,generation:genOf('a',{runId:'runA',inputDigest:'d2',generatedAt:'2026-12-10T10:00:00.000Z'}),basis:basisOf('g:2'),fence:fenceA});
+ assert.equal(own.ok,true,JSON.stringify(own));
+ // run B (a later run, a new lease) refreshes the prediction on the OLDER generation of run A: a historical reference, a new version issued by run B
+ const fenceB=asRun('runB');
+ const refresh=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v2',{run:'runB'}),generationRef:first.generationEventId,basis:basisOf('v:v2'),fence:fenceB});
+ assert.equal(refresh.ok,true,JSON.stringify(refresh));
+ const after=(await w.repo.readCurrent(['film:1']))['film:1'];
+ assert.equal(after.boundGenerationId,first.generationEventId,'bound to the older generation of another run');assert.equal(after.currentGenerationId,own.generationEventId,'the independent usable generation is kept');
+ assert.equal((await w.repo.readVersion('film:1',VID('v2'))).row.run_id,'runB');
+ // an already recorded occurrence replayed under another run's lease is historical, not a new occurrence
+ const replay=await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('a',{runId:'runA'}),basis:basisOf('g:c1'),fence:fenceB});
+ assert.equal(replay.outcome,'replay',JSON.stringify(replay));
+ // the stored version of run A replayed under the lease of run B stays a replay of history, not a new version (its pointer is no longer current, so it is the typed `version_exists_not_current`, never a write)
+ const snap=snapshot(w.file);
+ const old=await w.repo.commitVersion({filmId:'film:1',expected:await expectCurrent(w,'film:1'),version:verOf('v1',{run:'runA'}),generation:genOf('a',{runId:'runA'}),basis:basisOf('v:v1'),generationBasis:basisOf('g:c1'),fence:fenceB});
+ refused(old,'version_exists_not_current');assert.equal(snapshot(w.file),snap);
+ // the lease CAS itself still binds the write to the run it names: a lease that is not the leased run's refuses in the batch
+ sql(w.file,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.runId','runC') WHERE name='runner'");
+ refused(await w.repo.recordGeneration({filmId:'film:1',expected:await expectCurrent(w,'film:1'),generation:genOf('b',{runId:'runB',inputDigest:'d9'}),basis:basisOf('g:9'),fence:fenceB}),'fence_lost');
+}
+
 // ---- 9. retry, conflict, lineage and reconciliation evidence ------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();
@@ -487,12 +583,12 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  // lineage append: not the current version, replay or collision
  await commitFirst(w,'film:4','a',{});await w.repo.commitVersion({filmId:'film:4',expected:await expectCurrent(w,'film:4'),version:verOf('b'),generation:genOf('r2',{content:'c2',inputDigest:'d2'}),basis:basisOf('v:b'),generationBasis:basisOf('g:c2'),fence:w.fence()});
  const exp4=await expectCurrent(w,'film:4');
- refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('b'),reason:'superseded',fence:w.fence()}),'invalid_input');
+ refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('b','film:4'),reason:'superseded',fence:w.fence()}),'invalid_input');
  refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:H('version:zzz'),reason:'superseded',fence:w.fence()}),'binding_mismatch');
- assert.equal((await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a'),reason:'superseded',fence:w.fence()})).outcome,'replay','already lineage from the commit');
- refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a'),reason:'unproven',fence:w.fence()}),'idempotency_collision');
+ assert.equal((await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a','film:4'),reason:'superseded',fence:w.fence()})).outcome,'replay','already lineage from the commit');
+ refused(await w.repo.appendLineage({filmId:'film:4',expected:exp4,versionId:VID('a','film:4'),reason:'unproven',fence:w.fence()}),'idempotency_collision');
  // reconciliation rows: append-only, exact replay, collision, paging
- const row=(i,extra={})=>({historicalKey:'tmdb_'+i,versionRef:'ref'+i,kind:'prediction',contentHash:H('c'+i),sourceObjectKey:'enrichment/x/'+i+'.json',classification:'lineage',reason:'stale_vs_compatible',versionId:VID('a'),comparatorVersion:1,explanation:{step:2,i},...extra});
+ const row=(i,extra={})=>({historicalKey:'tmdb_'+i,versionRef:'ref'+i,kind:'prediction',contentHash:H('c'+i),sourceObjectKey:'enrichment/x/'+i+'.json',classification:'lineage',reason:'stale_vs_compatible',versionId:VID('a','film:4'),comparatorVersion:1,explanation:{step:2,i},...extra});
  const rows=[1,2,3].map(i=>row(i));
  const rec=await w.repo.recordReconciliation({filmId:'film:4',expected:exp4,rows,fence:w.fence()});
  assert.equal(rec.ok,true,JSON.stringify(rec));assert.equal(rec.rows,3);
@@ -627,14 +723,15 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
     if(step.op==='submit'){
      const a=step.args,disc=a.discriminator?Number(String(a.discriminator).replace(/\D/g,''))-1:0;
      const basisLabel=a.basis??'basis-1';label.set(H('b:'+basisLabel+':year'),basisLabel);
-     const input={runId:a.runId,inputDigest:a.inputDigest,discriminator:disc,...R.fingerprintIdentityOf({c:a.content}),schemaVersion:a.schema??1,promptVersion:a.prompt??1,produced:'generated',generatedAt:a.generatedAt};
+     const input={runId:a.runId,inputDigest:a.inputDigest,discriminator:disc,...R.fingerprintIdentityOf({c:a.content,fingerprintSchemaVersion:a.schema??1}),schemaVersion:a.schema??1,promptVersion:a.prompt??1,produced:'generated',generatedAt:a.generatedAt};
      const expected=await expectCurrent(w,film);
-     const res=expected.state==='absent'&&!order.length?await w.repo.commitVersion({filmId:film,expected,version:verOf('under-test',{profileHash:H('profile')}),generation:input,basis:basisOf('b:'+basisLabel),generationBasis:basisOf('b:'+basisLabel),fence:w.fence()}):await w.repo.recordGeneration({filmId:film,expected,generation:input,basis:basisOf('b:'+basisLabel),fence:w.fence()});
+     sql(w.file,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.runId','"+a.runId+"') WHERE name='runner'");const stepFence=w.fence(a.runId);
+     const res=expected.state==='absent'&&!order.length?await w.repo.commitVersion({filmId:film,expected,version:verOf('under-test',{run:a.runId}),generation:input,basis:basisOf('b:'+basisLabel),generationBasis:basisOf('b:'+basisLabel),fence:stepFence}):await w.repo.recordGeneration({filmId:film,expected,generation:input,basis:basisOf('b:'+basisLabel),fence:stepFence});
      assert.equal(res.ok,true,JSON.stringify(res));
      last={replay:res.outcome==='replay'};if(res.outcome!=='replay')order.push(res.generationEventId);else if(!order.includes(res.generationEventId))order.push(res.generationEventId);
     }else{
      const eventId=order[step.at];
-     assert.equal((await w.repo.invalidateGeneration({filmId:film,eventId,fence:w.fence(),now:step.when})).ok,true);
+     assert.equal((await w.repo.invalidateGeneration({filmId:film,eventId,fence:{control:{}},now:step.when})).ok,true);
     }
    }
    // the ledger view of the oracle, built from the stored rows
@@ -680,7 +777,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
     const stale=w.fence();
     sql(w.file,"UPDATE prediction_lease SET document_json='{\"runId\":\"runB\",\"epoch\":2,\"submitGate\":{\"token\":\"tokB\"}}' WHERE name='runner'");
     const loser=await w.repo.commitVersion({filmId:'film:1',expected:{state:'absent'},version:verOf('A'),generation:genOf('A'),basis:basisOf('A'),generationBasis:basisOf('A'),fence:stale});
-    const winner=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('B'),generation:genOf('B'),basis:basisOf('B'),generationBasis:basisOf('B'),fence:{control:{},lease:{runId:'runB',epoch:2,token:'tokB'}}});
+    const winner=await w.repo.commitVersion({filmId:'film:2',expected:{state:'absent'},version:verOf('B',{run:'runB'}),generation:genOf('B',{runId:'runB'}),basis:basisOf('B'),generationBasis:basisOf('B'),fence:{control:{},lease:{runId:'runB',epoch:2,token:'tokB'}}});
     return {winner:winner.ok?'A':'none',loser:loser.ok?'won':'refused',duplicateWork:count(w.file,'film_prediction_version','film_id=\'film:1\'')+count(w.file,'film_prediction_version','film_id=\'film:2\'')-1,missedWork:winner.ok?0:1};
    }
    if(id==='per_film_isolation'){

@@ -111,7 +111,7 @@ function fenceOf(fence,{run}){
  if(run&&!lease)return {problem:'fence_required',detail:'lease'};
  if(lease!==null&&(typeof lease!=='object'||!text(lease.runId)||!Number.isInteger(lease.epoch)||!text(lease.token)))return {problem:'invalid_input',detail:'fence_lease'};
  if(authority!==null&&(typeof authority!=='object'||!Number.isInteger(authority.generation)))return {problem:'invalid_input',detail:'fence_authority'};
- return {statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[])]};
+ return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[])]};
 }
 // The staged row a commit settles, as structured input: {authority:{generation}, itemDigest, heldByRunId}. The Film is the commit's own Film.
 function stageOf(filmId,stage,at){
@@ -160,7 +160,15 @@ const contentRowProblem=row=>row?fingerprintProblem({fingerprintHash:row.fingerp
 // Prediction version: `version_id` is the canonical content hash of the prediction body (the payload object).
 export const versionIdOf=payload=>sha256Hex(canonicalJson(payload));
 // the model fields the payload carries are the same facts the outcome columns duplicate; any other field a payload carries under the existing names must agree too
-const PAYLOAD_COLUMNS=[['predictedRating','predictedRating',true],['probability4Plus','probability4Plus',true],['confidence','confidence',true],['tasteProfileVersion','profileVersion',false],['tasteProfileHash','profileHash',false],['predictionPromptVersion','predictionPromptVersion',false],['runId','runId',false],['generatedAt','generatedAt',false]];
+const PAYLOAD_COLUMNS=[['predictedRating','predictedRating',true],['probability4Plus','probability4Plus',true],['confidence','confidence',true],['tasteProfileVersion','profileVersion',false],['tasteProfileHash','profileHash',false],['predictionPromptVersion','predictionPromptVersion',false],['runId','runId',true],['generatedAt','generatedAt',false]];
+// A current submit record (`src/enrichment.js` stamps `filmId`, `fingerprintHash` and `fingerprintSchemaVersion` on every generated prediction) names its own Film and the fingerprint it was made from:
+// those facts must equal the Film written and the generation the version binds to, not merely hash to the version id. A missing field is a contradiction. Historical records are the importer's (P8).
+function payloadBindingProblem(payload,filmId,bound){
+ if(payload.filmId!==filmId)return 'payload_film';
+ if(payload.fingerprintHash!==bound.hash)return 'payload_fingerprint';
+ if(payload.fingerprintSchemaVersion!==bound.schema)return 'payload_fingerprint_schema';
+ return null;
+}
 function versionIdentityProblem(version,payload){
  if(versionIdOf(payload)!==version.versionId)return 'version_identity_mismatch';
  for(const [key,field,required] of PAYLOAD_COLUMNS){
@@ -313,6 +321,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   if(!integer(discriminator))return {problem:'generation_discriminator_invalid'};
   const content=fingerprintProblem(g);
   if(content)return {problem:content};
+  if(JSON.parse(g.featuresJson).fingerprintSchemaVersion!==g.schemaVersion)return {problem:'fingerprint_schema_mismatch'};
   if(!integer(g.schemaVersion,1)||!integer(g.promptVersion,1))return {problem:'generation_versions_invalid'};
   if(!PRODUCED.includes(g.produced)||!iso(g.generatedAt))return {problem:'generation_provenance_invalid'};
   if(g.produced==='partial'&&!Array.isArray(g.producedFields))return {problem:'generation_partial_needs_fields'};
@@ -377,7 +386,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   if(staged.problem)return {refusal:refuse('invalid_input',staged.problem)};
   const bad=expectedProblem(expected);
   if(bad)return {refusal:refuse('invalid_input',bad)};
-  return {fence:built.statements,stage:staged,expected:normalizeExpected(expected)};
+  return {fence:built.statements,runId:built.runId,stage:staged,expected:normalizeExpected(expected)};
  }
 
  // ------------------------------------------------------------------ writes
@@ -405,6 +414,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    if(!storedBasis||!sameBasis(storedBasis,basisOut.row))return refuse('idempotency_collision','generation_basis');
    return {ok:true,outcome:'replay',wrote:false,filmId,generationEventId:found.generation_event_id};
   }
+  if(shape.row.run_id!==g.runId)return refuse('fence_run_mismatch','generation_run');
   if(!content)statements.push(contentInsert(filmId,generation,at));
   else statements.push(cas('SELECT COUNT(*) FROM film_prediction_fingerprint WHERE film_id=? AND fingerprint_hash=? AND content_sha256=?',[filmId,generation.fingerprintHash,generation.contentSha256]));
   statements.push(generationInsert(shape.row),basisInsert(filmId,{generationEventId:shape.eventId},basisOut.row,at));
@@ -469,6 +479,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
     relied.push(found.generation_event_id);
     statements.push(cas('SELECT COUNT(*) FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id=? AND fingerprint_hash=? AND schema_version=? AND invalidated_at IS NULL',[filmId,found.generation_event_id,found.fingerprint_hash,found.schema_version]));
    }else{
+    if(shape.row.run_id!==g.runId)return refuse('fence_run_mismatch','generation_run');
     newGeneration=true;
     statements.push(content?cas('SELECT COUNT(*) FROM film_prediction_fingerprint WHERE film_id=? AND fingerprint_hash=? AND content_sha256=?',[filmId,generation.fingerprintHash,generation.contentSha256]):contentInsert(filmId,generation,at),generationInsert(shape.row),basisInsert(filmId,{generationEventId:shape.eventId},generationBasisOut.row,at));
    }
@@ -481,6 +492,10 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    relied.push(ref.generation_event_id);
    statements.push(cas('SELECT COUNT(*) FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id=? AND fingerprint_hash=? AND schema_version=? AND invalidated_at IS NULL',[filmId,bound.eventId,bound.hash,bound.schema]));
   }
+  // ---- the version binds to exactly this Film and this generation, and a NEW version is issued by the run whose lease fences the write (a historical generation of another run may be referenced)
+  const binding=payloadBindingProblem(payload,filmId,bound);
+  if(binding)return refuse('binding_mismatch',binding);
+  if(!historical&&version.runId!==g.runId)return refuse('fence_run_mismatch','version_run');
   // ---- the version, exact replay or collision
   const versionRow={film_id:filmId,version_id:version.versionId,predicted_rating:version.predictedRating,probability_4plus:version.probability4Plus,confidence:version.confidence,profile_version:version.profileVersion,profile_hash:version.profileHash,prediction_prompt_version:version.predictionPromptVersion,run_id:version.runId??null,generated_at:version.generatedAt??null,bound_fingerprint_generation_id:bound.eventId,bound_fingerprint_hash:bound.hash,bound_fingerprint_schema_version:bound.schema,payload_json:version.payloadJson,payload_sha256:payloadSha};
   if(storedVersion){
