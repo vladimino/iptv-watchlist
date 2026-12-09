@@ -176,9 +176,9 @@ for(const file of ['src/worker.js','build.mjs','src/enrichment.js','src/predicti
 {
  const small=T.measureTasteProfileEvent(record(3));
  assert.equal(small.fits,true);assert.equal(small.inlineBoundBytes,Store.INLINE_MAX_DETAILS_BYTES);assert.equal(small.fields,1);
- // a real profile has 14 selectors: far below the bound
- const real=T.measureTasteProfileEvent(record(3,{changeImpact:{scope:'global',changedFields:Array.from({length:14},(_,i)=>'field'+i)}}));
- assert.equal(real.fits,true);assert.ok(real.detailsBytes<1000);
+ // synthetic names, the same count as the profile's fields: the actual field set is asserted in taste-profile-event-d1-producer.mjs
+ const synthetic=T.measureTasteProfileEvent(record(3,{changeImpact:{scope:'global',changedFields:Array.from({length:14},(_,i)=>'field'+i)}}));
+ assert.equal(synthetic.fits,true);assert.ok(synthetic.detailsBytes<1000);
  const huge=record(3,{changeImpact:{scope:'global',changedFields:Array.from({length:3000},(_,i)=>'x'.repeat(40)+i)}});
  assert.equal(T.measureTasteProfileEvent(huge).fits,false);
  const {file,env}=world();
