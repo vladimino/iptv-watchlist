@@ -259,7 +259,13 @@ const file=fresh('d1'),env=world(file);
  const capped=await step();
  assert.deepEqual([capped.state,capped.reason],['admitting','source_unavailable'],JSON.stringify(capped));
  assert.equal(rowOf('rc2').sourceAttempts,6,'the sixth attempt is counted');
- for(let n=7;n<=9;n++){const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);}
+ // ADR 0252 decision 5/6: from the sixth attempt the retry is a PERSISTED positive future time (the last tier); every step before it is due answers `waiting` without a fetch and without a charge; once the time has passed the retry runs and counts again.
+ {const at=rowOf('rc2').sourceRetryAt;assert.ok(at&&Date.parse(at)>Date.now()+24*3600000,'a future retry is stored at the cap');
+  const waiting=await step();assert.deepEqual([waiting.waiting,waiting.pending,waiting.fetched,waiting.retryAt],[true,true,false,at],JSON.stringify(waiting));assert.equal(rowOf('rc2').sourceAttempts,6,'a waiting step charges nothing');}
+ for(let n=7;n<=9;n++){
+  const doc=getDocD1(file,KEY);doc.candidates.rc2.sourceRetryAt='2020-01-01T00:00:00.000Z';setDocD1(file,KEY,doc);
+  const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);
+ }
  assert.equal(admissionRows(file).some(item=>item.source_code==='rc2'),false,'no admission from an intent whose source never answered');
  // (2b) ADR 0252 decision 10: a legacy needs_review WRITTEN BY THE SOURCE CAP (positively identified) is given back to the queue when the step has nothing else to do; an evidence review with attempts stays; a row that changed is not reopened
  {

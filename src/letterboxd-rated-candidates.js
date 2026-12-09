@@ -331,6 +331,9 @@ const LetterboxdRatedCandidates = (() => {
   }
   // AIR-602 (review of PR #1018), at `d1`: an `admitting` row whose source cannot be reacquired NOW stays `admitting` (retried); each such answer costs one attempt. ADR 0252 decision 6: the sixth (and every later)
   // attempt ends nothing: the former `SOURCE_ATTEMPT_CAP` of 6 no longer writes `needs_review`. The attempts keep counting for visibility, and nothing is admitted from the stored intent.
+  const SOURCE_LAST_TIER_AFTER = 6;
+  const SOURCE_LAST_TIER_MS = 48 * 3600000;
+  const delayedRow = (row, at) => !!row && row.state === 'admitting' && typeof row.sourceRetryAt === 'string' && Date.parse(row.sourceRetryAt) > at;
   async function retryAdmitting(env, key, code, reason, guard = null, original = null) {
     for (let round = 0; round < 3; round++) {
       const peek = await readDoc(env, key);
@@ -342,7 +345,9 @@ const LetterboxdRatedCandidates = (() => {
         const row = current.candidates[code];
         if (!row || row.state !== 'admitting' || (original && !sameOriginal(row, original))) return null;
         attempts = (Number.isInteger(row.sourceAttempts) ? row.sourceAttempts : 0) + 1;
-        current.candidates[code] = {...row, sourceAttempts: attempts, sourceReason: String(reason).slice(0, 60)};
+        // ADR 0252 decision 5/6: past the former cap the row is retried at the LAST backoff tier, a persisted positive future time (never an end, never an immediate re-selection by every step); below it the retry stays immediate.
+        const {sourceRetryAt: _earlier, ...rest} = row;
+        current.candidates[code] = {...rest, sourceAttempts: attempts, sourceReason: String(reason).slice(0, 60), ...(attempts >= SOURCE_LAST_TIER_AFTER ? {sourceRetryAt: new Date(Date.now() + SOURCE_LAST_TIER_MS).toISOString()} : {})};
         return current;
       }, {extra: []});
       if (saved.refused) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'in_flight', phase: 'identity', writes: false};
@@ -1137,11 +1142,19 @@ const LetterboxdRatedCandidates = (() => {
       phase = item.state === 'verified' ? 'enrich' : 'identity';
     } else {
       const checkpoint = resume ? {cursor: doc.checkpoint?.cursor || null, stopped: null} : doc.checkpoint;
-      const view = LetterboxdRatedAdmission.resumePending(checkpoint, doc.candidates);
+      // A row waiting for its persisted future source retry is not offered; the step says it is waiting (a positive future time), not drained.
+      const nowAt = Date.now();
+      const delayed = Object.entries(doc.candidates || {}).filter(([, row]) => delayedRow(row, nowAt));
+      const visible = delayed.length ? Object.fromEntries(Object.entries(doc.candidates).filter(([, row]) => !delayedRow(row, nowAt))) : doc.candidates;
+      const view = LetterboxdRatedAdmission.resumePending(checkpoint, visible);
       // Fairness (ADR 0252 decision 10): a cap-written review is given back to the queue when the step has nothing else to do, and on every second document revision otherwise, so the legacy rows never wait for a healthy
       // queue that is never empty and never take every step (no fetch in the reopening step; the next step acquires it).
       const legacyTurn = atD1 && !resume && (!view.next || (Number.isInteger(doc.revision) ? doc.revision : 0) % 2 === 1);
       if (legacyTurn && await reopenSourceCapReview(env, key, doc).catch(() => false)) return withWrites({pending: true, fetched: false, stop: null, remaining: 1, phase: 'identity', reopened: true}, true, 'document');
+      if (!view.next && delayed.length) {
+        const retryAt = delayed.map(([, row]) => row.sourceRetryAt).sort()[0];
+        return withWrites({pending: true, fetched: false, stop: null, remaining: delayed.length, phase: 'identity', waiting: true, retryAt}, false, 'none');
+      }
       if (!view.next) {
         return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
       }
