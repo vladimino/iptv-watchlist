@@ -47,7 +47,8 @@ const H='a'.repeat(64),SRC={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
 const COUNTS={films:3,inventoried:6,recorded:6,unaccounted:0,fenced:0,unavailable:0};
 const tokenOf=async(w,source=SRC)=>SB.snapshotToken(await MC.readControl(w.db),{source});
 const opOf=async(w,{manifestDigest=H,counts=COUNTS,limits={pageLimit:50,maxPages:100},token=null}={})=>SB.operationBinding({token:token??await tokenOf(w),manifestDigest,counts,limits});
-const run=(w,op,extra={})=>SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:'c'.repeat(64),now:()=>'2026-12-09T10:00:00.000Z',...extra});
+const rc=(op,counts=COUNTS)=>SB.baselineReceiptOf({operation:op,counts});
+const run=(w,op,extra={})=>SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:rc(op),now:()=>'2026-12-09T10:00:00.000Z',...extra});
 const fence=async(w)=>{const c=await MC.readControl(w.db);await w.db.batch(MC.fenceStatements(c.fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));};
 const reopen=async(w)=>{const c=await MC.readControl(w.db);await w.db.batch(MC.reopenStatements(c.fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));};
 const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);};
@@ -109,7 +110,18 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  assert.throws(()=>SB.operationBinding({...ok,limits:undefined}),/limits_required/);
  assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:1,maxPages:3}}),/limits_required/);
  assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:10,maxPages:0}}),/limits_required/);
- assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxStatements:0}}),/limits_invalid/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxWriteStatements:0}}),/limits_invalid/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxStatements:5}}),/limits_invalid.*maxWriteStatements/,'the old name is refused, not silently ignored');
+ assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,coverageSteps:0}}),/limits_invalid/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,surprise:1}}),/limits_invalid.*unknown/);
+ assert.equal(SB.operationBinding(ok).limits.coverageSteps,SB.DEFAULT_COVERAGE_STEPS,'the effective coverage step limit is bound into the digest');
+ assert.notEqual(SB.operationBinding({...ok,limits:{...limits,coverageSteps:1}}).digest,SB.operationBinding(ok).digest);
+ // the accounting equation of P4 is checked, not an asserted zero alone
+ assert.throws(()=>SB.operationBinding({...ok,counts:{...COUNTS,inventoried:10,recorded:0}}),/counts_unbalanced/,'inventoried 10 with recorded 0 and unaccounted 0 does not balance');
+ assert.throws(()=>SB.operationBinding({...ok,counts:{...COUNTS,fenced:7}}),/counts_unbalanced/,'more fenced than recorded');
+ assert.throws(()=>SB.operationBinding({...ok,counts:{...COUNTS,unavailable:4}}),/counts_unbalanced/,'more unavailable Films than Films');
+ assert.throws(()=>SB.operationBinding({...ok,counts:{films:0,inventoried:2,recorded:2,unaccounted:0,fenced:0,unavailable:0}}),/counts_unbalanced/,'rows without a Film');
+ assert.equal(SB.countsProblem({...COUNTS,fenced:2,unavailable:1}),null,'fenced rows and an unavailable Film with no rows are legitimate');
  const a=SB.operationBinding(ok),b=SB.operationBinding({...ok});
  assert.equal(a.digest,b.digest,'the binding is reproducible');
  for(const alt of [{manifestDigest:'f'.repeat(64)},{counts:{...COUNTS,films:4}},{limits:{...limits,maxPages:11}}])assert.notEqual(SB.operationBinding({...ok,...alt}).digest,a.digest,'manifest, counts and limits are each part of the binding');
@@ -175,30 +187,30 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  const w=await world();await seed(w,5);
  const op=await opOf(w,{limits:{pageLimit:4,maxPages:100}});
  const calls=[],ledger=sqlLedger(w);
- const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),operation:op,baselineReceipt:'c'.repeat(64),now:()=>'2026-12-09T10:00:00.000Z'});
+ const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),operation:op,baselineReceipt:rc(op),now:()=>'2026-12-09T10:00:00.000Z'});
  assert.equal(out.status,'acknowledged_to_watermark');assert.equal(out.cutoverReady,false,'never claims cutover readiness');
  assert.equal(out.report.groups,5);assert.deepEqual(scratch(w).map(r=>r.c),['a1','a2','a3','a4','a5']);
  const ack=await ledger.read();
  assert.equal(ack.appliedSeq,out.control.journalHigh,'acknowledged exactly to the journal high-water');assert.equal(ack.lastCommitId,'a5');
- assert.equal(ack.bindingDigest,op.digest,'the ack carries the operation binding');assert.equal(ack.baselineReceipt,'c'.repeat(64),'and the initial snapshot receipt');
+ assert.equal(ack.bindingDigest,op.digest,'the ack carries the operation binding');assert.equal(ack.baselineReceipt,rc(op).digest,'and the digest of the typed initial snapshot receipt');
  assert.ok(ack.coverage&&ack.coverage.verified.main===out.control.counters.main,'the stamped coverage checkpoint is persisted with the ack');
  assert.ok(out.report.reads>0&&out.report.applyStatements===5&&out.report.ackStatements>=3,'the report counts reads, apply and ack statements: '+JSON.stringify(out.report));
  const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),operation:op});
  assert.equal(again.status,'acknowledged_to_watermark');assert.equal(again.report.groups,0);assert.equal(again.report.resumedFrom,ack.appliedSeq,'a second pass resumes from the ledger and needs no new baseline receipt');
- assert.equal(calls.length,out.report.pages,'the second pass applied nothing');
+ assert.equal(calls.length,out.report.appliedBatches,'the second pass applied nothing');
 }
 { // 4b. crash windows: apply statements that fail roll back WITH the ack; the next pass replays the same groups from the stored ack
  const w=await world();await seed(w,3);
  const ledger=sqlLedger(w),op=await opOf(w);
  const poisoned=async groups=>[...groups.map(g=>['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',[g.commitId,g.events.length]]),['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',[null,0]]];
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:poisoned,operation:op,baselineReceipt:H}),/NOT NULL|constraint/i);
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:poisoned,operation:op,baselineReceipt:rc(op)}),/NOT NULL|constraint/i);
  assert.equal(scratch(w).length,0,'a failed batch left no apply row behind');
- assert.equal(await ledger.read(),null,'and no acknowledgement: the ack never runs ahead of the apply');
- const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:H});
+ {const a=await ledger.read();assert.equal(a.appliedSeq,op.token.activatedSeq,'only the initial acknowledgement at the activation point: the ack never runs ahead of the apply');assert.equal(a.lastCommitId,null);}
+ const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op});
  assert.equal(out.report.groups,3);assert.equal(scratch(w).length,3);
  const w2=await world();await seed(w2,4);
  const l2=sqlLedger(w2),op2=await opOf(w2,{limits:{pageLimit:50,maxPages:1}});
- const first=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2,baselineReceipt:H});
+ const first=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)});
  assert.equal(first.status,'acknowledged_to_watermark');
  await commit(w2,{commitId:'late',events:[ptr('film:m2',9)]});
  const seen=[];const next=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(seen),operation:op2});
@@ -209,7 +221,7 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  const ledger=sqlLedger(w),op=await opOf(w);
  const passId=op.token.passId;
  const a1={passId,appliedSeq:2,lastCommitId:'a1'},a2={passId,appliedSeq:4,lastCommitId:'a2'};
- const st=(previous,next,extra=[])=>[...extra,...SB.ackStatements({previous:previous&&{...previous},next,operation:op,baselineReceipt:H,coverage:null,at:'2026-12-09T10:00:00.000Z'})];
+ const st=(previous,next,extra=[],over={})=>[...extra,...SB.ackStatements({previous:previous&&{baselineReceipt:H,coverage:null,...previous,...over},next,operation:op,baselineReceipt:H,coverage:null,at:'2026-12-09T10:00:00.000Z'})];
  await ledger.commit(st(null,a1));
  await ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['winner',1]]]));
  await assert.rejects(()=>ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['loser',1]]])),/constraint/i,'a stale previous ack is refused');
@@ -217,17 +229,31 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  await assert.rejects(()=>ledger.commit(st({...a2,lastCommitId:'zz'},{...a2,appliedSeq:6,lastCommitId:'a3'})),/constraint/i,'a previous ack that differs only by its commit id is refused');
  await assert.rejects(()=>ledger.commit(st(null,a1)),/constraint/i,'a replayed first ack is refused');
  const otherBinding={...op,digest:'9'.repeat(64)};
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:a2,next:{passId,appliedSeq:6,lastCommitId:'a3'},operation:otherBinding,baselineReceipt:H,coverage:null,at:'x'})),/constraint/i,'another binding cannot move the ack');
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:{passId,appliedSeq:6,lastCommitId:'a3'},operation:otherBinding,baselineReceipt:H,coverage:null,at:'x'})),/constraint/i,'another binding cannot move the ack');
  assert.equal((await ledger.read()).appliedSeq,4);
+ // the previous baseline receipt and the previous canonical coverage are part of the compare-and-swap: a stale update at the SAME sequence cannot overwrite progress
+ const cov1={passId,verified:{main:1,aux:0,recovery:0},stamp:'s1'},cov2={passId,verified:{main:2,aux:0,recovery:0},stamp:'s2'};
+ await ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:a2,operation:op,baselineReceipt:H,coverage:cov1,at:'x'}));
+ assert.deepEqual((await ledger.read()).coverage,cov1);
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a coverage-only update from a stale (older) coverage is refused');
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:'8'.repeat(64),coverage:cov1},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a different previous baseline receipt is refused');
+ await ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:cov1},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'}));
+ assert.deepEqual((await ledger.read()).coverage,cov2);
+ assert.throws(()=>SB.ackStatements({previous:{...a2},next:a2,operation:op,baselineReceipt:H,coverage:null,at:'x'}),/previous_ack_incomplete/);
 }
 { // 4d. token, binding and baseline: no unpinned pass, no resume of another snapshot or manifest, no first ack without the initial snapshot receipt
  const w=await world();await seed(w,2);
  const op=await opOf(w),ledger=sqlLedger(w);
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:null,baselineReceipt:H}),/operation_required/,'a missing operation is refused');
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,token:{...op.token,journalHigh:99}},baselineReceipt:H}),/token_invalid/,'a forged token is refused');
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,manifestDigest:'f'.repeat(64)},baselineReceipt:H}),/operation_invalid/,'a manifest swapped under the same digest is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:null,baselineReceipt:rc(op)}),/operation_required/,'a missing operation is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,token:{...op.token,journalHigh:99}},baselineReceipt:rc(op)}),/token_invalid/,'a forged token is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,manifestDigest:'f'.repeat(64)},baselineReceipt:rc(op)}),/operation_invalid/,'a manifest swapped under the same digest is refused');
  await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op}),/baseline_not_established/,'no first acknowledgement without the baseline receipt');
  await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:'nope'}),/baseline_not_established/);
+ const otherOp=await opOf(w,{manifestDigest:'7'.repeat(64)});
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(otherOp)}),/baseline_receipt_invalid/,'a receipt of another operation is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:{...rc(op),counts:{...COUNTS,films:9}}}),/baseline_receipt_invalid/,'a receipt whose measured counts differ from the reviewed ones is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:{...rc(op),digest:'1'.repeat(64)}}),/baseline_receipt_invalid/,'a receipt with a forged digest is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:H}),/baseline_not_established/,'a bare 64-hex string is not a receipt');
  assert.equal(await ledger.read(),null);assert.equal(scratch(w).length,0);
  await run(w,op);
  // a second snapshot of the same activation (another source inventory, another manifest) can never resume the first one's acknowledgement
@@ -239,16 +265,16 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  // a foreign ack row of another pass is never resumed from
  const w2=await world();await seed(w2,1);
  const op2=await opOf(w2),l2=sqlLedger(w2);
- sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,binding_digest,baseline_receipt,updated_at) VALUES ('foreign',0,NULL,'"+op2.digest+"','"+H+"','x')");
+ sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('foreign',0,NULL,'"+op2.digest+"','"+H+"','','x')");
  await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2}),/foreign_ack/);
  const w3=await world({active:0});
- await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:sqlLedger(w3),apply:scratchApply(),operation:op}),/not_ready/,'a journal that is not enabled is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:sqlLedger(w3),apply:scratchApply(),operation:op,baselineReceipt:rc(op)}),/not_ready/,'a journal that is not enabled is refused');
 }
 { // 4e. a fence and reopen between the read and the batch moves the epoch: the ack batch refuses and nothing is applied
  const w=await world();await seed(w,2);
  const op=await opOf(w),inner=sqlLedger(w);
  const ledger={read:()=>inner.read(),async commit(statements,ack,previous){await fence(w);await reopen(w);return inner.commit(statements,ack,previous);}};
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:H}),/constraint|ack_unknown/i);
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(op)}),/constraint|ack_unknown/i);
  assert.equal(scratch(w).length,0,'the apply rows rolled back with the refused ack');assert.equal(await inner.read(),null);
  await assert.rejects(()=>run(w,op),/fence_epoch_changed/,'the token is stale after the epoch moved');
  // a fenced journal: nothing is writable
@@ -295,7 +321,7 @@ await refused('missing commit head',async w=>{unlock(w,'prediction_change_commit
  const out=await run(small,await opOf(small,{limits:{pageLimit:3,maxPages:100}}));
  assert.equal(out.status,'acknowledged_to_watermark');assert.equal(out.report.groups,30);
  assert.ok(out.report.peakRows<=3,'the rows held at a time never exceed one page: '+out.report.peakRows);
- assert.ok(out.report.pages>=15,'groups of two rows never accumulate to the end of the journal: '+out.report.pages);
+ assert.ok(out.report.appliedBatches>=15,'groups of two rows never accumulate to the end of the journal: '+out.report.pages);
  assert.equal(scratch(small).length,30);
  // holdpoint plus resume equals one pass
  const one=await world();await seed(one,6);
@@ -313,22 +339,22 @@ await refused('missing commit head',async w=>{unlock(w,'prediction_change_commit
  const big=await world();
  await commit(big,{commitId:'big',events:Array.from({length:7},(_,i)=>ptr('film:m'+(1+i%3),i))});
  const b=await run(big,await opOf(big,{limits:{pageLimit:2,maxPages:5}}));
- assert.equal(b.report.groups,1);assert.equal(scratch(big)[0].e,7);assert.equal(b.status,'acknowledged_to_watermark');assert.ok(b.report.peakRows>=8,'the whole legal group is held once: '+b.report.peakRows);
+ assert.equal(b.report.groups,1);assert.equal(scratch(big)[0].e,7);assert.equal(b.status,'acknowledged_to_watermark');assert.ok(b.report.peakRows>=8,'the whole legal group is held once: '+b.report.peakRows);assert.equal(b.report.rowsRead,8+0,'every returned row is counted once for a group read in one run of pages');
  // measured limits REFUSE, never split or cap silently
  const cap=await world();
  await commit(cap,{commitId:'big',events:Array.from({length:7},(_,i)=>ptr('film:m'+(1+i%3),i))});
  const refusedBig=await run(cap,await opOf(cap,{limits:{pageLimit:2,maxPages:5,maxGroupRows:3}}));
- assert.equal(refusedBig.status,'resource_limited');assert.deepEqual(refusedBig.report.limited,{limit:'maxGroupRows',measured:8});assert.equal(await sqlLedger(cap).read(),null);assert.equal(scratch(cap).length,0);
+ assert.equal(refusedBig.status,'resource_limited');assert.deepEqual(refusedBig.report.limited,{limit:'maxGroupRows',measured:4,atLeast:true},'refused while reading, at the first row beyond the limit');assert.ok(refusedBig.report.peakRows<8,'the oversized group was never materialized: '+refusedBig.report.peakRows);{const r=await sqlLedger(cap).read();assert.equal(r.appliedSeq,0+refusedBig.control.activatedSeq,'only the initial acknowledgement exists');assert.equal(r.lastCommitId,null);}assert.equal(scratch(cap).length,0);
  const st=await world();await seed(st,2);
- const refusedStatements=await run(st,await opOf(st,{limits:{pageLimit:50,maxPages:5,maxStatements:3}}));
- assert.equal(refusedStatements.status,'resource_limited');assert.equal(refusedStatements.report.limited.limit,'maxStatements');assert.equal(scratch(st).length,0,'nothing of a refused batch applied');
+ const refusedStatements=await run(st,await opOf(st,{limits:{pageLimit:50,maxPages:5,maxWriteStatements:3}}));
+ assert.equal(refusedStatements.status,'resource_limited');assert.equal(refusedStatements.report.limited.limit,'maxWriteStatements');assert.equal(scratch(st).length,0,'nothing of a refused batch applied');
 }
 { // 4i. a commit that arrives after the last read is not hidden by an empty read: the closing status says the journal moved
  const w=await world();await seed(w,2);
  const op=await opOf(w);
  let armed=true;
  const db={prepare:q=>({bind:(...a)=>{const b=w.db.prepare(q).bind(...a);b.__q=q;return b;}}),async batch(list){const res=await w.db.batch(list);if(armed&&list.length===1&&list[0].__q?.includes('FROM prediction_change_journal WHERE seq>?')&&res[0].results.length===0){armed=false;await commit(w,{commitId:'arrived',events:[ptr('film:m3',1)]});}return res;}};
- const out=await SB.consumeJournal({db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:H});
+ const out=await SB.consumeJournal({db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
  assert.equal(out.status,'journal_moved');assert.equal(out.acknowledgedToWatermark,false,'a moved high-water is never reported as caught up');
  const next=await run(w,op);
  assert.equal(next.status,'acknowledged_to_watermark');assert.ok(scratch(w).some(r=>r.c==='arrived'));
@@ -337,18 +363,164 @@ await refused('missing commit head',async w=>{unlock(w,'prediction_change_commit
  const w=await world();await seed(w,2);
  const op=await opOf(w),inner=sqlLedger(w);
  const landed={read:()=>inner.read(),async commit(s,a,p){await inner.commit(s,a,p);throw new Error('receipt lost');}};
- const ok=await SB.consumeJournal({db:w.db,ledger:landed,apply:scratchApply(),operation:op,baselineReceipt:H});
+ const ok=await SB.consumeJournal({db:w.db,ledger:landed,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
  assert.equal(ok.status,'acknowledged_to_watermark','a batch that landed before the error is recognized by the read-back');assert.equal(scratch(w).length,2);
  const w2=await world();await seed(w2,2);
  const op2=await opOf(w2),in2=sqlLedger(w2);
  const notLanded={read:()=>in2.read(),async commit(){throw new Error('network');}};
- await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:notLanded,apply:scratchApply(),operation:op2,baselineReceipt:H}),/network/);
+ await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:notLanded,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)}),/network/);
  assert.equal(scratch(w2).length,0);assert.equal(await in2.read(),null);
  const w3=await world();await seed(w3,2);
  const op3=await opOf(w3),in3=sqlLedger(w3);
  let reads=0;
  const blind={async read(){if(reads++>0)throw new Error('unreadable');return in3.read();},async commit(s,a,p){await in3.commit(s,a,p);throw new Error('receipt lost');}};
- await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:blind,apply:scratchApply(),operation:op3,baselineReceipt:H}),/ack_unknown/,'an unreadable store after an uncertain commit stops the pass');
+ await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:blind,apply:scratchApply(),operation:op3,baselineReceipt:rc(op3)}),/ack_unknown/,'an unreadable store after an uncertain commit stops the pass');
+}
+
+// ---- 4k. review round 2: baseline receipt, initial acknowledgement, exact coverage-only persistence, applied-stream order, actual resource accounting, closing exactness -----------------------------
+const hookDb=(w,{onJournalQuery=null,onEmptyJournal=null,filterJournal=null}={})=>{
+ let armed=true;
+ return {prepare:q=>({bind:(...a)=>{const b=w.db.prepare(q).bind(...a);b.__q=q;return b;}}),
+  async batch(list){
+   let res=await w.db.batch(list);
+   const isJournal=list.length===1&&list[0].__q?.includes('FROM prediction_change_journal WHERE seq>?');
+   if(isJournal){
+    if(filterJournal)res=res.map(r=>({...r,results:r.results.filter(filterJournal)}));
+    if(onJournalQuery)onJournalQuery(res[0].results);
+    if(armed&&onEmptyJournal&&res[0].results.length===0){armed=false;await onEmptyJournal();}
+   }
+   return res;
+  }};
+};
+{ // the baseline receipt is a typed integration contract; the first acknowledgement is written at the activation point, so a journal with no change after activation is resumable and closes
+ const w=await world();
+ const op=await opOf(w),ledger=sqlLedger(w);
+ const receipt=rc(op);
+ assert.equal(receipt.kind,'prediction_p8_baseline_receipt');assert.equal(receipt.operationDigest,op.digest);assert.deepEqual(receipt.counts,COUNTS);
+ assert.equal(SB.verifyBaselineReceipt(receipt,op),receipt);assert.equal(SB.expectedReceiptDigest(op),receipt.digest);
+ assert.throws(()=>SB.baselineReceiptOf({operation:op,counts:{...COUNTS,recorded:5}}),/baseline_receipt_invalid/,'measured counts that differ from the reviewed ones');
+ assert.throws(()=>SB.baselineReceiptOf({operation:op,counts:{...COUNTS,inventoried:7}}),/baseline_receipt_invalid/);
+ const first=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:receipt,now:()=>'2026-12-09T10:00:00.000Z'});
+ assert.equal(first.status,'acknowledged_to_watermark','an empty journal after activation is not no_ack_yet forever');assert.equal(first.report.groups,0);
+ const row=await ledger.read();
+ assert.equal(row.appliedSeq,op.token.activatedSeq);assert.equal(row.lastCommitId,null,'the initial acknowledgement sits at the activation point with a null commit id');assert.equal(row.baselineReceipt,receipt.digest);
+ const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op});
+ assert.equal(again.status,'acknowledged_to_watermark','and a second pass resumes from it without a receipt');
+ await commit(w,{commitId:'after',events:[ptr('film:m1',1)]});
+ const third=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op});
+ assert.equal(third.status,'acknowledged_to_watermark');assert.deepEqual(scratch(w).map(r=>r.c),['after']);
+ // a stored row whose baseline receipt is not the one of this operation is never resumed, even with a well-formed 64-hex value
+ const w2=await world();const op2=await opOf(w2);
+ sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('"+op2.token.passId+"',"+op2.token.activatedSeq+",NULL,'"+op2.digest+"','"+H+"','','x')");
+ await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:sqlLedger(w2),apply:scratchApply(),operation:op2}),/baseline_receipt_mismatch/);
+}
+{ // coverage-only persistence: it fails before the write, the receipt is lost after the commit, and a stale same-sequence update. No falsely acknowledged result in any of them.
+ const arrive=w=>async()=>{await commit(w,{commitId:'arrived',events:[ptr('film:m3',1)]});};
+ const setup=async()=>{const w=await world();await seed(w,2);return {w,op:await opOf(w),inner:sqlLedger(w)};};
+ const coverageOnly=(a,p)=>p&&a.appliedSeq===p.appliedSeq;
+ { // before the write: the old same-sequence checkpoint is still stored; the pass says so
+  const {w,op,inner}=await setup();
+  const ledger={read:()=>inner.read(),async commit(s,a,p){if(coverageOnly(a,p))throw new Error('network');return inner.commit(s,a,p);}};
+  const out=await SB.consumeJournal({db:hookDb(w,{onEmptyJournal:arrive(w)}),ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+  assert.equal(out.status,'coverage_unpersisted');assert.equal(out.acknowledgedToWatermark,false);assert.equal(out.report.coveragePersist.landed,false);
+  const stored=await inner.read();assert.equal(stored.coverage.verified.main,op.token.counters.main,'the old checkpoint is what is stored');assert.equal(stored.appliedSeq,out.ack.appliedSeq,'the applied prefix stays acknowledged');
+  assert.equal(scratch(w).length,2);
+ }
+ { // the receipt is lost AFTER the commit landed: the read-back of the exact new state recognizes it
+  const {w,op,inner}=await setup();
+  const ledger={read:()=>inner.read(),async commit(s,a,p){await inner.commit(s,a,p);if(coverageOnly(a,p))throw new Error('receipt lost');}};
+  const out=await SB.consumeJournal({db:hookDb(w,{onEmptyJournal:arrive(w)}),ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+  assert.equal(out.status,'journal_moved');assert.equal(out.report.coveragePersist,null);
+  assert.equal((await inner.read()).coverage.verified.main,op.token.counters.main+1,'the new coverage is durable');
+ }
+ { // a stale same-sequence update: another writer moved the coverage meanwhile; the compare-and-swap refuses and the read-back is neither state
+  const {w,op,inner}=await setup();
+  const other={passId:op.token.passId,verified:{main:1,aux:0,recovery:0},stamp:'other'};
+  const ledger={read:()=>inner.read(),async commit(s,a,p){if(coverageOnly(a,p))sql(w.file,"UPDATE prediction_shadow_ack SET coverage_json='"+JSON.stringify(other)+"',coverage_stamp='"+MC.digestOf(other)+"'");return inner.commit(s,a,p);}};
+  await assert.rejects(()=>SB.consumeJournal({db:hookDb(w,{onEmptyJournal:arrive(w)}),ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(op)}),/ack_unknown/);
+  assert.deepEqual((await inner.read()).coverage,other,'the other writer progress was not overwritten');
+ }
+ { // the old unsafe shortcut: ANY defined coverage after a failed coverage write was taken as proof it landed
+  const {w,op,inner}=await setup();
+  let n=0;
+  const ledger={read:()=>inner.read(),async commit(s,a,p){n++;if(coverageOnly(a,p))throw new Error('rejected before write');return inner.commit(s,a,p);}};
+  const out=await SB.consumeJournal({db:hookDb(w,{onEmptyJournal:arrive(w)}),ledger,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+  assert.notEqual(out.status,'acknowledged_to_watermark');assert.ok(out.report.coveragePersist);
+ }
+}
+{ // applied-stream order: coverage is independent evidence, not applied progress
+ const w=await world();await seed(w,3);
+ const op=await opOf(w);
+ const out=await SB.consumeJournal({db:hookDb(w,{filterJournal:r=>r.commitId!=='a1'}),ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+ assert.equal(out.status,'refused');assert.equal(out.report.refusal.code,'generation_out_of_order','a complete later group with the earlier generation omitted from the consumed prefix');assert.equal(out.report.refusal.commitId,'a2');
+ assert.equal(scratch(w).length,0,'nothing of the refused group, nor after it, was applied');
+ const row=await sqlLedger(w).read();assert.equal(row.appliedSeq,op.token.activatedSeq,'and the refused group is never certified as applied');
+ // the unit check of the head: the group must be exactly applied + 1
+ const dg=SB.groupDigestOf([]);
+ assert.equal(SB.headProblem({raw:[]},{stream:'main',generation:1,event_count:0,group_digest:dg},{main:3,aux:0,recovery:0},{main:0,aux:0,recovery:0}),null);
+ assert.equal(SB.headProblem({raw:[]},{stream:'main',generation:2,event_count:0,group_digest:dg},{main:3,aux:0,recovery:0},{main:0,aux:0,recovery:0}),'generation_out_of_order');
+ assert.equal(SB.headProblem({raw:[]},{stream:'main',generation:1,event_count:0,group_digest:dg},{main:3,aux:0,recovery:0},{main:1,aux:0,recovery:0}),'generation_out_of_order','a replayed generation is out of order too');
+ // ordinary real producer groups across all three streams, interleaved, resume included
+ const m=await world();
+ await commit(m,{commitId:'m1',events:[ptr('film:m1',1)]});
+ await commit(m,{stream:'aux',commitId:'x1',events:[ptr('film:m2',1)]});
+ await commit(m,{stream:'recovery',commitId:'r1',events:[ptr('film:m3',1)]});
+ await commit(m,{commitId:'m2',events:[ptr('film:m1',2)]});
+ await commit(m,{stream:'aux',commitId:'x2',events:[ptr('film:m2',2)]});
+ const mop=await opOf(m,{limits:{pageLimit:50,maxPages:2}});
+ let r=await run(m,mop);
+ for(let i=0;i<8&&r.status!=='acknowledged_to_watermark';i++)r=await run(m,mop);
+ assert.equal(r.status,'acknowledged_to_watermark');assert.deepEqual(scratch(m).map(x=>x.c),['m1','m2','r1','x1','x2']);
+ await commit(m,{stream:'recovery',commitId:'r2',events:[ptr('film:m3',2)]});
+ assert.equal((await run(m,mop)).status,'acknowledged_to_watermark');assert.equal(scratch(m).length,6,'the next group of a stream resumes from the applied vector derived from the journal');
+}
+{ // actual resource bounds and accounting
+ const tally={pages:0,rows:0,bytes:0};
+ const enc=new TextEncoder();
+ const small=await world();
+ for(let i=1;i<=12;i++)await commit(small,{commitId:'s'+i,events:[ptr('film:m'+(1+i%3),i)]});
+ const out=await SB.consumeJournal({db:hookDb(small,{onJournalQuery:rows=>{tally.pages++;tally.rows+=rows.length;tally.bytes+=rows.reduce((n,r)=>n+enc.encode(r.evidenceJson).length,0);}}),ledger:sqlLedger(small),apply:scratchApply(),operation:await opOf(small,{limits:{pageLimit:3,maxPages:100}}),baselineReceipt:rc(await opOf(small,{limits:{pageLimit:3,maxPages:100}}))});
+ assert.equal(out.status,'acknowledged_to_watermark');
+ assert.equal(out.report.readPages,tally.pages,'physical read pages');assert.equal(out.report.rowsRead,tally.rows,'every returned row, including the discarded misaligned tails');assert.equal(out.report.bytesRead,tally.bytes,'every returned UTF-8 byte');
+ assert.ok(out.report.rowsRead>24,'tails that are re-read are counted again: '+out.report.rowsRead);
+ assert.ok(out.report.readPages>out.report.appliedBatches,'physical reads and applied batches are separate counts');
+ assert.ok(out.report.readsByCategory.journal>0&&out.report.readsByCategory.coverage>0&&out.report.readsByCategory.heads>0&&out.report.readsByCategory.appliedVector===1,JSON.stringify(out.report.readsByCategory));
+ // physical reads are bounded by maxPages, not by applied batches
+ const cap=await world();await seed(cap,6);
+ const cop=await opOf(cap,{limits:{pageLimit:2,maxPages:3}});
+ const held=await run(cap,cop);
+ assert.equal(held.status,'holdpoint');assert.ok(held.report.readPages<=3,'maxPages counts physical journal reads: '+held.report.readPages);
+ // a legal group larger than the page needs a budget that covers it; one that does not is a holdpoint with nothing applied, never a split
+ const lg=await world();
+ await commit(lg,{commitId:'big',events:Array.from({length:9},(_,i)=>ptr('film:m'+(1+i%3),i))});
+ const starved=await run(lg,await opOf(lg,{limits:{pageLimit:2,maxPages:3}}));
+ assert.equal(starved.status,'holdpoint');assert.equal(scratch(lg).length,0,'a group is never split across acknowledgements');
+ // the byte limit is enforced while reading; the valid prefix before the oversized group stays acknowledged
+ const by=await world();
+ await commit(by,{commitId:'s1',events:[ptr('film:m1',1)]});
+ await commit(by,{commitId:'big',events:Array.from({length:8},(_,i)=>ptr('film:m'+(1+i%3),i))});
+ const bop=await opOf(by,{limits:{pageLimit:50,maxPages:5,maxGroupBytes:700}});
+ const bo=await run(by,bop);
+ assert.equal(bo.status,'resource_limited');assert.equal(bo.report.limited.limit,'maxGroupBytes');assert.equal(bo.report.limited.atLeast,true);assert.ok(bo.report.limited.measured>700);
+ assert.deepEqual(scratch(by).map(r=>r.c),['s1']);assert.equal((await sqlLedger(by).read()).lastCommitId,'s1');
+ // the coverage step bound is the operation's, not a free override
+ const cs=await world();await seed(cs,2);
+ const csop=await opOf(cs,{limits:{pageLimit:50,maxPages:5,coverageSteps:1}});
+ const co=await SB.consumeJournal({db:hookDb(cs,{onEmptyJournal:async()=>{await commit(cs,{commitId:'arrived',events:[ptr('film:m3',1)]});}}),ledger:sqlLedger(cs),apply:scratchApply(),operation:csop,baselineReceipt:rc(csop)});
+ assert.equal(co.report.coverageSteps,co.report.appliedBatches+1,'one coverage step per applied batch and the bounded closing steps');
+ assert.equal(co.report.appliedBatches>0,true);
+}
+{ // closing exactness: a fence and reopen, or another writer of the ack, between the last read and the close is not certified; the valid prefix stays
+ const w=await world();await seed(w,2);
+ const op=await opOf(w);
+ const out=await SB.consumeJournal({db:hookDb(w,{onEmptyJournal:async()=>{await fence(w);await reopen(w);}}),ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+ assert.equal(out.status,'binding_changed');assert.equal(out.acknowledgedToWatermark,false);assert.ok(out.report.bindingProblems.includes('fence_epoch_changed'),'an epoch change is caught even when no new group arrived');
+ assert.equal(scratch(w).length,2,'the applied prefix is retained');assert.equal((await sqlLedger(w).read()).appliedSeq,out.ack.appliedSeq);
+ const w2=await world();await seed(w2,2);
+ const op2=await opOf(w2),inner=sqlLedger(w2);
+ const stray={passId:op2.token.passId,verified:{main:0,aux:0,recovery:0},stamp:'stray'};
+ const o2=await SB.consumeJournal({db:hookDb(w2,{onEmptyJournal:async()=>{sql(w2.file,"UPDATE prediction_shadow_ack SET coverage_json='"+JSON.stringify(stray)+"',coverage_stamp='"+MC.digestOf(stray)+"'");}}),ledger:inner,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)});
+ assert.equal(o2.status,'binding_changed');assert.ok(o2.report.bindingProblems.includes('ack_changed'),'another writer of the acknowledgement is detected at the close');assert.equal(o2.acknowledgedToWatermark,false);
 }
 
 // ---- 5. dormant: nothing imports the module --------------------------------------------------------------------------------------------------------------------------------------------
