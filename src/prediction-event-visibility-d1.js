@@ -167,6 +167,13 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
   throw classify(error);
  }
  if(current.state==='delivered'){await proveEvent(env,plan);return {outcome:'already_delivered',row:current,id:plan.id,gen:plan.gen};}
+ // A pre-existing parent is VERIFIED BEFORE the settlement batch (re-review P1.1): the transaction-time assertions of the shared publisher match the stored generation and the child counts only, so a parent with the intended
+ // `gen` but a stored body that does not reproduce its digest (zero refs and sources, as for `enrichment`) would let the witness flip commit and be refused only afterwards, leaving a settled row with no valid Event.
+ // The shared reader (`readEvent`) checks the complete, self-consistent generation; an unverifiable parent is a bounded refusal with the row still pending. Event rows are immutable (triggers), so a verified parent
+ // stays verified until the batch commits. No parent is rewritten and no settled history is re-enqueued.
+ let existing;
+ try{existing=await readEvent(env,plan.id);}catch(error){throw classify(error);}
+ if(existing&&existing.row.gen!==plan.gen&&existing.row.rev_digest!==plan.gen)throw fault('event_identity_conflict');
 
  let settle;
  try{settle=await planSettleOutbox(db,authority,current.eventKey,'delivered',{guard,writer,fence,now,from:replay?['pending','quarantined']:['pending'],strict:true});}

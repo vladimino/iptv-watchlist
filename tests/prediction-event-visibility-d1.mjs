@@ -31,7 +31,7 @@ function world({events='d1',journal=false}={}){
  const hooks={beforeBatch:null,afterBatch:null};
  const real=d1Standin(file);
  const db=new Proxy(real,{get(target,key){
-  if(key==='batch')return async list=>{if(hooks.beforeBatch){const fn=hooks.beforeBatch;hooks.beforeBatch=null;await fn();}const out=await target.batch(list);if(hooks.afterBatch){const fn=hooks.afterBatch;hooks.afterBatch=null;await fn();}return out;};
+  if(key==='batch')return async list=>{if(list.length===4&&!hooks.snapshotsToo)return target.batch(list);/* the 4-statement Event snapshot read (readEvent) is a read, not the delivery batch */if(hooks.beforeBatch){const fn=hooks.beforeBatch;hooks.beforeBatch=null;await fn();}const out=await target.batch(list);if(hooks.afterBatch){const fn=hooks.afterBatch;hooks.afterBatch=null;await fn();}return out;};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
  const env={DB:db,PREDICTION_DB_REQUIRED:'on'};
@@ -353,7 +353,7 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  const out=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD});
  assert.equal(out.outcome,'superseded');assert.equal(count(w.file,'event_record'),0);
  assert.equal(outboxRow(w.file,'stop:rbig').state,'superseded');assert.equal(outboxRow(w.file,'stop:rbig').attempts,0);
- // recovery wins the race while the publication plan is refused: still a supersession
+ // a second already-recovered oversized stop (the recovery row exists before the call; this is NOT a race at the refused-plan boundary, that coverage stays with the AIR-720 wiring gate)
  const r=world();const rr=await admitStop(r,'rbig2',{...huge,id:'enrichment-rbig2',runId:'rbig2'});const authr=await r.auth();
  const real=Store.planEventInsert;
  sql(r.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('rbig2',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
@@ -426,6 +426,25 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  sql(w.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:torn'");
  const code2=await code(V.publishOutboxRow(w.env,await w.auth(),'stop:torn',{guard:GUARD}));
  assert.ok(['event_record_incomplete','event_record_inconsistent'].includes(code2),'refused: '+code2);
+}
+
+// ---- re-review P1.1: a count-complete parent whose stored body does not reproduce its digest is refused BEFORE the settlement batch -------------------------------------------------------------------------------
+{
+ const w=world({journal:true});
+ const row=await admitStop(w,'badbody');
+ const input=V.eventInputOf(row);
+ const gen=await Store.admissionDigest(input);
+ const at=input.occurredAt,key=String(9999999999999-Date.parse(at)).padStart(13,'0')+'1'+input.id;
+ const exec=text=>{const r=sqliteSync(['-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
+ // the intended gen and rev_digest, child_count=source_count=0 (no refs, no sources, as for enrichment) and a DIFFERENT stored details
+ exec(`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details,child_count,source_count) VALUES (60,'${input.id}','enrichment','archive',0,'${at}','${at}','${key}','${gen}',0,'${gen}','{"stage":"other"}',0,0)`);
+ const journalBefore=count(w.file,'prediction_change_journal');
+ const failure=await code(V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD}));
+ assert.equal(failure,'event_record_inconsistent','refused on the unverifiable existing parent');
+ assert.equal(outboxRow(w.file,'stop:badbody').state,'pending','the witness is NOT settled');
+ assert.equal(count(w.file,'prediction_change_journal'),journalBefore,'no delivered transition is journaled');
+ assert.equal(count(w.file,'event_record'),1,'the parent is neither rewritten nor duplicated');
+ // the genuine twin and the actual archive replay (above) still pass
 }
 
 // ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
