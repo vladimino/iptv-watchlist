@@ -844,6 +844,9 @@ export const FILES={
  "film-aggregate-prediction-route.mjs": {
   "suite": "core"
  },
+ "film-history-prediction-route.mjs": {
+  "suite": "core"
+ },
  "film-aggregate-route-audit.mjs": {
   "suite": "core"
  },

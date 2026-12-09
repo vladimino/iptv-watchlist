@@ -151,3 +151,18 @@ Ordered by `at` ascending; ties by type (`prediction`, `rating`, `legacy_rating`
 **Sources are injected.** The D1 reads (identity, authorized aliases, coverage and the fact records) are the aggregate's own: single plain `SELECT` statements behind the counted binding. Every other source (prediction bundle through the prediction authority, the legacy rating log, taste profile, Diary documents through the ratings domain, immutable prediction versions) is a reader the activation card wires to the owning domain under the contract above; none is read from a frozen R2 copy. The module reads and writes nothing else: no R2, no network, no lease, no repair (ADR 0107).
 
 Tests: `tests/film-history-aggregate.mjs` (core suite), ADR 0216 synthetic test 26, the regressions of the independent review, the GET audit and the dormancy checks.
+
+## Relational predictions route (AIR-887 / P17a, dormant)
+
+[ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) node P17. `createFilmHistorySources(env,{predictionRead})` can read the predictions of the canonical Film from the relational tables through an injected prediction read facade. Without `predictionRead` (the Worker today) the route is `legacy` and the per-alias R2/D1 bundle read above is unchanged. With the route `film_id`:
+
+| Rule | Contract |
+| --- | --- |
+| Source | One `filmPredictions` source keyed by the canonical `film.id`, never one bundle per alias. Event identity `<film.id>|prediction|<position>|<index>`. |
+| Reads | The pointer with its version outcome, then the lineage window: five statements per read, charged to the request budget. The recheck repeats them. |
+| Records | The current record carries the outcome columns and `generatedAt`; replaced versions carry `versionId`, `replacedAt` and `reason` only, so their other fields are listed in `missingFields`, never filled. Records name no R2 object, so the version check is `none`. |
+| Token and bounds | The token binds the route token, the pointer outcome and every lineage version. Byte and scan ceilings are the contract limits of `filmPredictions`; a bundle over them is `over_cap`, never truncated. |
+| Typed outcomes | `absent` pointer: source `missing`. `conflict`: no current. `unknown`, `redirected`, an unreadable or moved route: `unavailable` (`prediction_unavailable` or `generation_moved`); no fallback to the legacy bundle and no mixed answer. |
+| Independence | The route does not read ratings coverage for Predictions; the ratings fence still protects the ratings sections of the history. |
+
+The persisted route marker and the flip are P11; the real Worker bundle integration is P17e (AIR-921). Proof: `tests/film-history-prediction-route.mjs`.

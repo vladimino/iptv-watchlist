@@ -99,7 +99,7 @@ async function readAdmitted(bucket,key,admitted,limits,kind){
  return {status:'text',token:admitted.etag,bytes:admitted.size,text};
 }
 
-export function createFilmHistorySources(env){
+export function createFilmHistorySources(env,{predictionRead=null}={}){
  let acceptedBytes=0;
  const bodies=new Map();
  const rememberBody=(key,opened,hash)=>{if(opened.status==='text')bodies.set(key,{etag:opened.token,size:opened.bytes,text:opened.text,hash});};
@@ -121,6 +121,32 @@ export function createFilmHistorySources(env){
   if(reuse)predictionCache=out;
   return out;
  };
+
+ // ---- route film_id (ADR 0245 P17a): the relational predictions of ONE canonical Film, read through the injected facade. Dormant: without `predictionRead` the route is legacy.
+ // The bundle is bounded by the repository's own window (`readFilm` lineage window) and by the contract limits; the token binds the route token, the pointer outcome and every lineage version.
+ const facadeOf=budget=>predictionRead(dbOf(budget));
+ async function filmBundle(budget,filmId,limits){
+  const facade=facadeOf(budget);
+  // Two keyed reads (the pointer with its version outcome, then the lineage window): five statements, not the whole picture of the Film.
+  const now=await facade.current([filmId]);
+  if(now.route!=='film_id')return unreadable('unreadable:prediction:route');
+  const outcome=now.films?.[filmId];
+  const state=outcome?.state;
+  if(state==='absent')return {status:'missing',token:absence('predictions','film_id',now.token),bytes:0,scanned:0,value:null};
+  if(state!=='present'&&state!=='conflict')return unreadable('unreadable:prediction:'+String(outcome?.reason||state||'unknown'));
+  const lined=await facade.lineage(filmId);
+  if(lined.route!=='film_id'||lined.token!==now.token||!Array.isArray(lined.lineage?.rows))return unreadable('unreadable:prediction:'+(lined.route===null?'lineage':'route_moved'));
+  const rows=lined.lineage.rows;
+  const scanned=rows.length+(state==='present'?1:0);
+  const history=rows.map(row=>({versionId:row.version_id,replacedAt:row.replaced_at??null,reason:row.reason??null}));
+  const current=state==='present'?{versionId:outcome.versionId,filmId,predictedRating:outcome.predictedRating,probability4Plus:outcome.probability4Plus,confidence:outcome.confidence,generatedAt:outcome.generatedAt??null,
+   tasteProfileVersion:outcome.profileVersion??null,tasteProfileHash:outcome.profileHash??null,fingerprintHash:outcome.boundFingerprintHash??null,fingerprintSchemaVersion:outcome.boundSchemaVersion??null}:null;
+  const value={current,history,...(state==='conflict'?{conflict:outcome.reason??'conflict'}:{})};
+  const bytes=utf8(JSON.stringify(value));
+  const token=sha256Hex(JSON.stringify({route:now.token,filmId,pointer:outcome,lineage:rows.map(row=>[row.version_id,row.replaced_at]),total:lined.lineage.total??0}));
+  if(scanned>limits.maxScanned||bytes>limits.maxBytes)return {status:'over_cap',token,bytes,scanned};
+  return {status:'recorded',token,bytes,scanned,value};
+ }
 
  async function ratingsFacts(db,key){
   if(!ratingsMeta){
@@ -240,6 +266,19 @@ export function createFilmHistorySources(env){
  }
 
  return {
+  async predictionRoute({budget}){
+   if(typeof predictionRead!=='function')return {route:'legacy'};
+   try{
+    const route=await facadeOf(budget).route();
+    return route.problem?{problem:route.problem}:{route:route.route};
+   }catch(error){if(isBudget(error))throw budgetError();return {problem:'route_unreadable'};}
+  },
+  async predictionByFilm({filmId},{budget,limits}){return paid(async()=>{
+   if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
+   const out=await filmBundle(budget,filmId,limits);
+   if(out.status==='recorded')admit(out.bytes);
+   return out;
+  });},
   async predictionBundle({storageId},{budget,limits}){return paid(async()=>{
    const {db,authority}=await predictionAuthority(budget,true);
    if(authority.mode!=='d1')return readText('predictions',predictionsKey(storageId),limits,(text,max)=>countBundle(text,max));
@@ -289,6 +328,11 @@ export function createFilmHistorySources(env){
     const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
     if(remain.maxBytes<1&&bytes>0||remain.maxScanned<1)return {tokens,bytes,scanned};
     const again=await (async()=>{
+     if(item.source==='filmPredictions'){
+      if(typeof predictionRead!=='function')return unreadable('unreadable:prediction:route');
+      const live=await filmBundle(budget,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.filmPredictions.maxBytes,remain.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.filmPredictions.maxScanned,remain.maxScanned)});
+      return {status:live.status,token:live.token,bytes:0,scanned:live.scanned};
+     }
      if(item.source==='predictions'){
       const {db,authority}=await predictionAuthority(budget,true);
       if(authority.mode!=='d1')return sameObject('predictions',predictionsKey(item.key),item);

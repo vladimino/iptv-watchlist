@@ -45,6 +45,7 @@ export const HISTORY_MAX_EVENTS=10000;
 // Per-source work bounds a reader must honour before it materializes anything (bytes read and entries examined).
 export const HISTORY_SOURCE_LIMITS=Object.freeze({
  predictions:Object.freeze({maxBytes:1000000,maxScanned:5000}),
+ filmPredictions:Object.freeze({maxBytes:1000000,maxScanned:5000}),
  legacyLog:Object.freeze({maxBytes:4000000,maxScanned:50000}),
  profile:Object.freeze({maxBytes:200000,maxScanned:1}),
  diaryHistory:Object.freeze({maxBytes:8000000,maxScanned:100000}),
@@ -139,7 +140,7 @@ export function factsFromEvidence(seeds,evidence){
 // `proof` says which inputs were readable and valid: {predictions, ratings}; a current value is stated as present/absent only with that proof (and with
 // complete coverage), a known conflict is kept without it.
 const PREDICTION_VALUE_FIELDS=['predictedRating','probability4Plus','confidence'];
-export function buildAliasHistory({lids=[],movies=[],bundles={},facts:factList=[],legacyLog=null,diary=null,profile=null,coverageComplete=false,candidateLids=[],proof={predictions:true,ratings:true}}){
+export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,facts:factList=[],legacyLog=null,diary=null,profile=null,coverageComplete=false,candidateLids=[],proof={predictions:true,ratings:true}}){
  const storageIds=[...lids,...movies.map(n=>'tmdb_'+n)].sort(),known=new Set(storageIds);
  const byId=new Map(),notes=new Set(),records=new Map();
  const add=(event,storageId,sourceEventId,holders)=>{
@@ -162,6 +163,15 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},facts:factList=[
   for(const {record,position,index} of rows){
    const event=add(legacy.predictionHistoryEvent(record,position,index),storageId,'prediction|'+position+'|'+index,[storageId]);
    records.set(event.identity,{record,storageId,position});
+  }
+ }
+ // Relational predictions (route film_id): ONE bundle of the canonical Film, never one per alias. Its records name no R2 object, so the version check skips them.
+ if(filmBundle&&typeof filmBundle.filmId==='string'&&isObject(filmBundle.bundle)){
+  const {filmId,bundle}=filmBundle;
+  const rows=[...(Array.isArray(bundle.history)?bundle.history:[]).map((record,i)=>({record,position:'history',index:i})),...(bundle.current?[{record:bundle.current,position:'current',index:0}]:[])];
+  for(const {record,position,index} of rows){
+   const event=add(legacy.predictionHistoryEvent(record,position,index),filmId,'prediction|'+position+'|'+index,[filmId]);
+   records.set(event.identity,{record,storageId:filmId,position});
   }
  }
  // Ratings: one fact key is one source of events whatever alias reached it.
@@ -252,13 +262,14 @@ const predictionRecord=record=>isObject(record)&&finite(record.predictedRating)&
 const SHAPES={
  predictions:value=>isObject(value)&&(Object.hasOwn(value,'current')||Object.hasOwn(value,'history'))&&optional(value.current,predictionRecord)&&(value.history===undefined||Array.isArray(value.history)&&value.history.every(predictionRecord)),
  // Entries carry their ORIGINAL ordinal in the stored log (a reader that filters keeps it), unique, so an event never changes identity with the filter.
+ filmPredictions:value=>isObject(value)&&(Object.hasOwn(value,'current')||Object.hasOwn(value,'history'))&&optional(value.current,predictionRecord)&&(value.history===undefined||(Array.isArray(value.history)&&value.history.every(record=>isObject(record)&&text(record.versionId)&&optional(record.replacedAt,text)))),
  legacyLog:value=>Array.isArray(value)&&value.every(entry=>isObject(entry)&&Number.isInteger(entry.ordinal)&&entry.ordinal>=0)&&new Set(value.map(entry=>entry.ordinal)).size===value.length,
  profile:value=>isObject(value)&&optional(value.version,finite)&&optional(value.profileHash,text),
  diaryHistory:value=>isObject(value)&&isObject(value.entries)&&Object.values(value.entries).every(isObject),
  diaryState:value=>isObject(value)&&text(value.lastOutcome),
 };
 const VERSION_STATUSES=['linked','missing','mismatch','invalid','unreadable','none'];
-const READERS={predictions:'predictionBundle',legacyLog:'legacyLog',profile:'profile',diaryHistory:'diaryHistory',diaryState:'diaryState'};
+const READERS={predictions:'predictionBundle',filmPredictions:'predictionByFilm',legacyLog:'legacyLog',profile:'profile',diaryHistory:'diaryHistory',diaryState:'diaryState'};
 // One source answer, checked against the contract. A broken contract (no usable token, no counts, counts over the limits, an unknown status) is a typed
 // failure of the whole history, never an empty source. A recorded value of the wrong shape is `invalid`.
 function accepted(source,result,limits){
@@ -312,8 +323,15 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
   list.push({source,key,status:result.status,token:result.token});
   return result;
  };
- const bundles={};let predictionsProved=true;
- for(const storageId of set.storageIds){
+ const bundles={};let predictionsProved=true,filmBundle=null;
+ // The route is the sources' own read of the prediction route (sources.predictionRoute); a source set without it is the legacy per-alias read, unchanged.
+ const route=typeof sources.predictionRoute==='function'?await sources.predictionRoute({budget}):{route:'legacy'};
+ if(route.problem)return unavailableHistory('prediction_unavailable');
+ if(route.route==='film_id'){
+  const result=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});
+  if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
+  filmBundle=result.status==='recorded'?{filmId:resolution.filmId,bundle:result.value}:null;
+ }else for(const storageId of set.storageIds){
   const result=await take('predictions',storageId,{storageId});
   bundles[storageId]=result.status==='recorded'?result.value:null;
   if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
@@ -326,7 +344,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
  const diaryState=await take('diaryState','state',{});
 
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
- const built=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,facts:reached.facts,legacyLog:legacyLog.value,diary:{history:diaryHistory.value},profile:profile.value,coverageComplete:complete,candidateLids,
+ const built=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,filmBundle,facts:reached.facts,legacyLog:legacyLog.value,diary:{history:diaryHistory.value},profile:profile.value,coverageComplete:complete,candidateLids,
   proof:{predictions:predictionsProved,ratings:reached.proven}});
  if(diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
  const state=diaryState.value,diaryComplete=diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
@@ -399,7 +417,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence)
   aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
   coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
   tokens,
-  sources:Object.fromEntries(['predictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  sources:Object.fromEntries(['predictions','filmPredictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
   current:built.current,partial:status!=='present',notes:built.notes,events:slice,
   page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
  }};
