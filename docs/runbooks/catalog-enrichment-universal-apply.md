@@ -9,7 +9,7 @@ admitted and delivered per the handoff linked there. The numbered file
 [AIR-811](https://trello.com/c/YO3xROQK) D5a carrier;
 [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md)
 decisions 4, 8 and 9) carries the reviewed D5a DDL statements; the staged copy has moved into it
-and no longer exists. This page is the exact package the schema delivery Controller admits
+and no longer exists. This page is the exact package reviewed by the responsible stream and admitted by the owner
 (confirming or re-pinning the provisional number); until admission, merge and verified post-merge
 delivery nothing in it applies, sets `universal_enabled`, creates the catch-up row, changes a flag
 or a Task, or forces a producer run. The executor applies once after verified delivery, with a
@@ -57,7 +57,7 @@ change beyond the same union rule applied to whatever kinds the then-actual pred
 | --- | --- |
 | Numbered file (provisional) | `migrations/0071_catalog_enrichment_universal.sql`, 8,063 bytes, SHA-256 `44cf15968ffcf71a6f40ea11ac2fd96cc75ffdf7afe0b06505ecceddf5fe96d1`, Git blob `6943ddea8d45f34855cfdfffd8fa2484ac7e36b4` (the operator sends its 16 extracted statements as one atomic batch). |
 | Candidate form | predecessor guard (70) + carrier DDL verbatim (13 statements, kind CHECK unioned with the 0065 Person kinds) + trigger re-assertion + bump to 71; 16 statements in one atomic batch |
-| Number / predecessor at admission | confirmed or re-pinned by the schema delivery Controller at admission; never inferred from this page alone |
+| Number / predecessor at admission | confirmed or re-pinned by the responsible stream against the actual chain and assigned by the owner at admission; never inferred from this page alone |
 | Operator / reference | the existing `scripts/d1-migration-window-production.mjs` with its seventh manifest selected by `--window v70` (base-version window name, pinned file + generated reference `scripts/d1-migration-window-v70-reference.json`, bookmark, fresh reread, atomic batch, readback, stop on unknown), following the v68 pattern scoped to the Catalog Enrichment facts. The v38–v54, v56, v58, v67, v68 and v69 manifests are not rewritten. |
 | Target | production D1 `iptv`; the UUID and serving Worker version are re-observed at preflight and must equal the GO (historical snapshots in dated evidence are not preflight evidence) |
 

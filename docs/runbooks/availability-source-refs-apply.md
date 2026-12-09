@@ -8,7 +8,7 @@ The numbered file `migrations/0069_availability_source_refs.sql` (provisional nu
 v68; [AIR-846](https://trello.com/c/W8bNBEmt), E1a;
 [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)
 decisions 2, 9 and 12) carries the reviewed E1a guard and DDL verbatim; the staged copy has moved
-into it and no longer exists. This page is the exact package the schema delivery Controller admits
+into it and no longer exists. This page is the exact package reviewed by the responsible stream and admitted by the owner
 (confirming or re-pinning the provisional number); until admission, merge and verified post-merge
 delivery nothing in it applies, activates a writer, changes a flag or a Task, or forces a
 producer run. The executor applies once after verified delivery, with a fresh preflight. E3 (turning `AVAILABILITY_SOURCE_REFS` on) is a separate operation
@@ -42,7 +42,7 @@ with the assigned predecessor; the DDL part does not change.
 | --- | --- |
 | Numbered file (provisional) | `migrations/0069_availability_source_refs.sql`, 5,157 bytes, SHA-256 `15ed953917dd434d8c0fde958ae361b8eca55d990ab19b0a2199af1c533e50f0`, Git blob `537b9559dbfbd0c8e9491b78c60151e3c931b69d` (the operator sends its 13 extracted statements as one atomic batch). The staged E1a bytes it carries were SHA-256 `2a2977759fe0b8607decde8872e94d83fc0a2081ef739c85fe7fd3173bc62e00`, Git blob `3c3b8a4b71bb2f1888bd11d14b8585b8562a4aa9`. |
 | Candidate form | predecessor guard (68) + staged structural guard and DDL verbatim + trigger re-assertion + bump to 69; 13 statements in one atomic batch |
-| Number / predecessor at admission | confirmed or re-pinned by the schema delivery Controller at admission; never inferred from this page alone |
+| Number / predecessor at admission | confirmed or re-pinned by the responsible stream against the actual chain and assigned by the owner at admission; never inferred from this page alone |
 | Operator / reference | the existing `scripts/d1-migration-window-production.mjs` with its fifth manifest selected by `--window v68` (base-version window name, pinned file + generated reference `scripts/d1-migration-window-v68-reference.json`, bookmark, fresh reread, atomic batch, readback, stop on unknown), following the v67 pattern scoped to the Availability facts. The v38–v54, v56, v58 and v67 manifests are not rewritten. |
 | Target | production D1 `iptv`; the UUID and serving Worker version are re-observed at preflight and must equal the GO (historical snapshots in dated evidence are not preflight evidence) |
 

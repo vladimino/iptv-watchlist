@@ -560,6 +560,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "prediction-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
  "event-authority.mjs": {
   "suite": "core"
  },
@@ -695,6 +698,13 @@ export const FILES={
  },
  "personal-reassignment.mjs": {
   "suite": "core"
+ },
+ "personal-control.mjs": {
+  "suite": "core"
+ },
+ "personal-control-support.mjs": {
+  "suite": "support",
+  "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
  },
  "personal-consumer-exits.mjs": {
   "suite": "core"
