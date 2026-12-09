@@ -49,13 +49,19 @@ const ID=/^ce-[a-z0-9-]{1,60}$/;
 const nowIso=clock=>typeof clock==='function'?clock():new Date().toISOString();
 const text=value=>JSON.stringify(value);
 
+// ---- the runtime version witness (AIR-729 D4) ----
+// The Worker version (`CF_VERSION_METADATA.id`) of the code that is ACTUALLY executing this instance, read by the instance body itself (never by the kick/create caller, never from a cached step result) and recorded in the run record
+// BEFORE the instance's writing step of each round. It names the Worker version, the namespace of the deployments list, so it needs no timestamp or UUID-equality inference. A record without it is unknown and blocks only the D4 GO.
+const VERSION=/^[0-9A-Za-z-]{1,64}$/;
+const workerVersion=env=>{try{const id=env?.CF_VERSION_METADATA?.id;return typeof id==='string'&&VERSION.test(id)?id:null;}catch{return null;}};
+const witnessOf=value=>value&&typeof value==='object'&&ID.test(String(value.instance))&&(value.versionId===null||(typeof value.versionId==='string'&&VERSION.test(value.versionId)))&&Number.isSafeInteger(value.round)&&value.round>=0&&typeof value.at==='string'?{versionId:value.versionId,instance:value.instance,round:value.round,at:value.at}:null;
 // ---- the run record ----
 export async function readRunRecord(env){
  const row=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();
  if(!row)return {exists:false,text:null,record:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null}};
  let record=null;
  try{record=JSON.parse(row.summary_json||'null');}catch{record=null;}
- return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null,occAfter:record.occAfter??null}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null,occAfter:null}};
+ return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null,occAfter:record.occAfter??null,...(witnessOf(record.witness)?{witness:witnessOf(record.witness)}:{})}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null,occAfter:null}};
 }
 // Compare-and-swap on the stored text; an absent row is inserted. -> boolean (this caller moved it).
 export async function casRunRecord(env,before,next){
@@ -167,6 +173,8 @@ export async function run(rawEnv,payload,step,deps={}){
  for(let round=0;round<MAX_ROUNDS;round++){
   const control=await readControl(env);
   if(control.state!=='active'){await settle(env,id,'retired');return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
+  // the executing code's version is made durable BEFORE this round's writing step; it is re-read every round because a resumed instance can run on a different Worker version than the one it started on
+  await recordVersionWitness(rawEnv,env,id,round,clock);
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
   const remaining={...base,statements:base.statements-spent,handoverAt:base.handoverAt-spent};
@@ -237,6 +245,22 @@ export async function run(rawEnv,payload,step,deps={}){
  await settle(env,id,'retired');
  return {stop:last==='none'?'rounds':last,rounds:MAX_ROUNDS};
 }
+// Records the version of the code executing THIS instance in the run record, by the same compare-and-swap as every other move of it. Never for a record that names another instance (a stale owner cannot overwrite a newer one), never
+// inherited by a handover or a new instance, and a previous witness is never kept when the metadata is absent or malformed: it is replaced by an explicit unknown. Nothing is written when the record already says the same, so this adds no heartbeat.
+async function recordVersionWitness(rawEnv,env,id,round,clock){
+ const versionId=workerVersion(rawEnv);
+ for(let attempt=0;attempt<4;attempt++){
+  const current=await readRunRecord(env);
+  const {record}=current;
+  if(!current.exists||record.instance!==id)return false;
+  const known=record.witness&&record.witness.instance===id?record.witness:null;
+  if(versionId===null&&!known)return false; // nothing to retract: absent already means unknown
+  if(known&&known.versionId===versionId)return true;
+  const {witness,...rest}=record;void witness;
+  if(await casRunRecord(env,current,{...rest,witness:{versionId,instance:id,round,at:nowIso(clock)}}))return true;
+ }
+ return false;
+}
 // Moves the run record for THIS instance only: a record that already names another instance (a handover, a newer owner) is never overwritten. -> boolean
 async function settle(env,id,phase,extra={}){
  for(let attempt=0;attempt<4;attempt++){
@@ -244,7 +268,7 @@ async function settle(env,id,phase,extra={}){
   const {record}=current;
   if(record.instance&&record.instance!==id&&record.successor!==id)return false;
   if(record.phase===phase&&record.instance===id&&(extra.wakeAt??null)===(record.wakeAt??null))return true;
-  if(await casRunRecord(env,current,{phase,instance:id,seq:record.seq,wakeAt:extra.wakeAt??null,successor:null,at:new Date().toISOString()}))return true;
+  if(await casRunRecord(env,current,{phase,instance:id,seq:record.seq,wakeAt:extra.wakeAt??null,successor:null,at:new Date().toISOString(),...(record.instance===id&&record.witness?{witness:record.witness}:{})}))return true;
  }
  return false;
 }
