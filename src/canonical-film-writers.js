@@ -14,7 +14,7 @@
 // - Idempotency (owner decision 5): every call carries a stable requestId. Without a receipt table the replay is a no-op by CONTENT: if D1 already holds
 //   exactly the rows the call would write (updated_at aside), no batch is opened. A durable per-request receipt for these writes would need a table beyond the
 //   existing ones; that is documented in ADR 0120 and NOT added here (no migration in this change).
-import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {resolveLocalization} from './localization-sources.js';
@@ -106,6 +106,35 @@ export async function readFilmSnapshot(env,id){
    readProvenance(db,filmId),
   ]);
   return {provenance,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),metadata,sync,member:!!member,trustedTmdb:tmdb.map(row=>String(row.value)),sources};
+ }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+}
+
+// Read only. The NARROW snapshot of the localization reconcile (AIR-877 S4): exactly the stored rows `planLocalizationReconcile` and `projectionInputs` consume — the Film row (existence and
+// original title), its redirect, its revision, its localization dimension row and its localization source rows — in ONE batch round trip. The reconcile never reads the identity or metadata
+// dimension, the metadata or sync rows, watchlist membership, the trusted TMDB ids or the metadata provenance (tests pin that the plan, the inputs and the intent digest equal the full snapshot's).
+// A Film or redirect answer ends the read exactly like the full snapshot. The optional source table keeps its pre-migration tolerance by falling back to single reads when the batch fails.
+const LOCALIZATION_SNAPSHOT_READS=[
+ ['SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=?','one'],
+ ['SELECT to_film_id FROM film_redirect WHERE from_id=?','one'],
+ ['SELECT revision FROM canonical_revision WHERE kind=? AND id=?','one'],
+ [`SELECT ${DIM_COLUMNS} FROM film_dimension WHERE film_id=? AND dimension='localization'`,'many'],
+ ['SELECT source,value,source_version,provenance_json,request_id,observed_at FROM film_localization_source WHERE film_id=?','many'],
+];
+export async function readLocalizationSnapshot(env,id){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const filmId=fenced.filmId(id);
+ const params=[[filmId],[filmId],['film',filmId],[filmId],[filmId]];
+ const specs=LOCALIZATION_SNAPSHOT_READS.map(([sql,kind],index)=>[sql,params[index],kind]);
+ try{
+  let answers;
+  try{answers=await readBatch(db,specs);}
+  catch(error){
+   if(!/no such table/i.test(String(error?.message||error)))throw error;
+   answers=await Promise.all(specs.map(([sql,p,kind],index)=>(kind==='one'?one(db,sql,p):many(db,sql,p)).catch(failure=>{if(index===4&&/no such table/i.test(String(failure?.message||failure)))return [];throw failure;})));
+  }
+  const [film,redirect,revision,dimensions,sources]=answers;
+  return {narrow:true,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),sources};
  }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
 }
 

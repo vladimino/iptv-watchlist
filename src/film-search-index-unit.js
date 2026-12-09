@@ -55,19 +55,23 @@ export function displayTitleOf(id,rows,token){
 // Returns null when the index is absent, else {statements, rows, tier, token}: `statements` are the owner-review predicates followed by the unit replacement, to be appended to the
 // writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (only a redirect CYCLE in the
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
-export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null}){
+export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null,facts=null,schemaState=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
- let state;
- try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}
+ let state=schemaState;
+ if(state===null){try{state=await filmSearchIndexSchemaState(db);}catch(error){throw failed('film_person_unavailable',error);}}
  if(state==='absent')return null;
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
  // UNBOUNDED evidence: the projection-only fan-in, entry and depth bounds are not Film invariants, so a general writer never refuses an unrelated edit because of them.
  const token=proven||await readOwnerReviewToken(env,id,{bounded:false});
  let names,dimensions,sources;
  try{
-  [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
+  // `facts` (AIR-877 S4, the reconciler's read-only classification and apply planning): the stored original title, aliases, localization dimension row and source rows of THIS Film the
+  // CALLER already read in the same unit (one batch next to the stored index image), so they are not read a second time. The caller owns their freshness exactly as it owns `token`:
+  // the apply batch re-asserts the pre-image and the revision, and nothing is carried between units. Rows keep the DIMENSION_SQL / SOURCE_SQL shape (an `id` column).
+  if(facts)names={exists:true,originalTitle:facts.originalTitle??null,aliases:facts.aliases.map(row=>({kind:row.kind,value:row.value}))},dimensions=facts.dimensions,sources=facts.sources;
+  else [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
  }catch(error){throw failed('film_person_unavailable',error);}
  // `pending.keepOriginalTitle` (AIR-808 S3.5, the admission writers): `original_title=COALESCE(film.original_title,excluded.original_title)` keeps ANY stored non-null title, an exact empty string
  // included, and only fills a missing one; the other writers replace the stored title (`COALESCE(excluded,stored)`).
