@@ -1,7 +1,7 @@
 // AIR-888 (ADR 0245 node P8, offline preparation): proof of the dormant operator protocol (src/prediction-shadow-backfill.js) on the REAL schema of migrations 0064 and 0068.
 // No production, no R2, no network, no model, no clock. The ack ledger table is created BY THIS TEST from the proposed minimum shape; it is not a migration and nothing is applied.
-// 1. readiness and the pinned snapshot token  2. the two owner GO envelopes  3. complete groups, digest check, piece reassembly  4. consumption: drain, replay, crash, duplicate, stale pass,
-// missing group, holdpoint and resume, mid-group pages  5. the module is dormant (nothing imports it).
+// 1. readiness and the verified snapshot token  2. the exact operation binding and the owner GO envelopes  3. group validation: marker, identity, digests, pieces, commit head  4. consumption: drain, replay, crash,
+// duplicate, binding, stale fence, invalid groups refused BEFORE any ack, bounded work, honest closing status, uncertain ack  5. the module is dormant (nothing imports it).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +34,7 @@ async function commit(w,{stream='main',commitId,events,step=true,extra=[]}){
 }
 // the persisted-ack ledger over the real D1 stand-in: the apply statements and the ack travel in ONE batch
 const sqlLedger=w=>({
- async read(){const r=sql(w.file,'SELECT pass_id p,applied_seq s,last_commit_id c FROM prediction_shadow_ack');return r.length?{passId:r[0].p,appliedSeq:r[0].s,lastCommitId:r[0].c}:null;},
+ async read(){const r=sql(w.file,'SELECT pass_id p,applied_seq s,last_commit_id c,binding_digest b,baseline_receipt r,coverage_json j FROM prediction_shadow_ack');return r.length?{passId:r[0].p,appliedSeq:r[0].s,lastCommitId:r[0].c,bindingDigest:r[0].b,baselineReceipt:r[0].r,coverage:r[0].j?JSON.parse(r[0].j):undefined}:null;},
  async commit(statements){await w.db.batch(statements.map(([s,p])=>w.db.prepare(s).bind(...p)));},
 });
 // the injected idempotent apply: one scratch row per group (INSERT OR IGNORE is the "replay is a no-op" contract the real writer must satisfy)
@@ -42,29 +42,54 @@ const scratchApply=(calls=[])=>async(groups,ctx)=>{calls.push({from:ctx.fromSeq,
 const scratch=w=>sql(w.file,'SELECT commit_id c,events e FROM shadow_scratch ORDER BY c');
 const seed=async(w,n=5)=>{for(let i=1;i<=n;i++)await commit(w,{commitId:'a'+i,events:[fp('film:m1','2026-12-0'+i+'T00:00:00.000Z'),ptr('film:m1',i)]});};
 
-// ---- 1. readiness and the pinned token -------------------------------------------------------------------------------------------------------------------------------------------------
+
+const H='a'.repeat(64),SRC={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
+const COUNTS={films:3,inventoried:6,recorded:6,unaccounted:0,fenced:0,unavailable:0};
+const tokenOf=async(w,source=SRC)=>SB.snapshotToken(await MC.readControl(w.db),{source});
+const opOf=async(w,{manifestDigest=H,counts=COUNTS,limits={pageLimit:50,maxPages:100},token=null}={})=>SB.operationBinding({token:token??await tokenOf(w),manifestDigest,counts,limits});
+const run=(w,op,extra={})=>SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:'c'.repeat(64),now:()=>'2026-12-09T10:00:00.000Z',...extra});
+const fence=async(w)=>{const c=await MC.readControl(w.db);await w.db.batch(MC.fenceStatements(c.fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));};
+const reopen=async(w)=>{const c=await MC.readControl(w.db);await w.db.batch(MC.reopenStatements(c.fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));};
+const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);};
+
+// ---- 1. readiness and the verified token ----------------------------------------------------------------------------------------------------------------------------------------------
 {
  const w=await world({active:0});
  const pre=await MC.readControl(w.db);
  assert.deepEqual(SB.enableReadiness(pre),{ready:true,reasons:[]},'a fresh open, inactive journal is ready for ENABLE');
  assert.deepEqual(SB.snapshotReadiness(pre).reasons,['journal_not_enabled'],'a snapshot before ENABLE is refused');
- assert.throws(()=>SB.snapshotToken(pre),/snapshot_not_ready: journal_not_enabled/);
+ assert.throws(()=>SB.snapshotToken(pre,{source:SRC}),/snapshot_not_ready: journal_not_enabled/);
  sql(w.file,'UPDATE prediction_migration_control SET journal_active=1 WHERE id=1');
  const on=await MC.readControl(w.db);
  assert.deepEqual(SB.enableReadiness(on).reasons,['journal_already_active'],'ENABLE is one-way and is never repeated');
- const token=SB.snapshotToken(on);
+ assert.throws(()=>SB.snapshotToken(on),/source_pin_required/,'the legacy inventory identity must be pinned');
+ assert.throws(()=>SB.snapshotToken(on,{source:{loaderVersion:1,inventoryDigest:'x'}}),/source_pin_required/);
+ const token=SB.snapshotToken(on,{source:SRC});
  assert.equal(token.passId,MC.passIdOf(on));assert.equal(token.activatedSeq,on.activatedSeq);assert.deepEqual(token.baselines,on.baselines);
- assert.ok(SB.sameToken(token,SB.snapshotToken(on)),'the token is reproducible');
+ assert.ok(token.identityDigest&&token.source.inventoryDigest===SRC.inventoryDigest,'identity read-set and source inventory are pinned');
+ assert.ok(SB.sameToken(token,SB.snapshotToken(on,{source:SRC})),'the token is reproducible');
+ assert.ok(!SB.sameToken(token,SB.snapshotToken(on,{source:{...SRC,inventoryDigest:'d'.repeat(64)}})),'another source inventory is another token');
+ const withFilms=await MC.readControl(w.db,{films:['film:m1']});
+ assert.notEqual(SB.snapshotToken(withFilms,{source:SRC}).digest,token.digest,'the addressed identity read-set is part of the token');
+ // a forged token never verifies: a changed body with the old digest, a recomputed-looking digest, a missing digest
+ assert.throws(()=>SB.verifyToken({...token,journalHigh:token.journalHigh+9}),/token_invalid/);
+ assert.throws(()=>SB.verifyToken({...token,digest:'e'.repeat(64)}),/token_invalid/);
+ assert.throws(()=>SB.verifyToken(null),/token_invalid/);
+ assert.ok(!SB.sameToken(token,{...token,journalHigh:token.journalHigh+9}),'sameToken verifies each claimed digest against its body');
  await commit(w,{commitId:'t1',events:[ptr('film:m1',1)]});
  const later=await MC.readControl(w.db);
- assert.ok(!SB.sameToken(token,SB.snapshotToken(later)),'a moved counter or journal high-water is a different token');
+ assert.ok(!SB.sameToken(token,SB.snapshotToken(later,{source:SRC})),'a moved counter or journal high-water is a different token');
  assert.deepEqual(SB.deltaSince(token,later),{main:1,aux:0,recovery:0,journalSeq:2},'the delta owed after the snapshot is counted by stream and journal rows');
- // a fenced or new-authority journal is never snapshotted
- await w.db.batch(MC.fenceStatements(later.fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));
- assert.ok(SB.snapshotReadiness(await MC.readControl(w.db)).reasons.includes('old_writers_not_open'));
+ assert.deepEqual(SB.tokenProblems(token,later),[],'growth is not drift');
+ await fence(w);
+ const fenced=await MC.readControl(w.db);
+ assert.ok(SB.snapshotReadiness(fenced).reasons.includes('old_writers_not_open'));
+ assert.ok(SB.tokenProblems(token,fenced).includes('fence_epoch_changed'));
+ await reopen(w);
+ assert.ok(SB.tokenProblems(token,await MC.readControl(w.db)).includes('fence_epoch_changed'),'a fence and reopen leaves the epoch moved: the old token is stale');
 }
 
-// ---- 2. the owner GO envelopes ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- 2. the operation binding and the owner envelopes -----------------------------------------------------------------------------------------------------------------------------
 {
  const w=await world({active:0});
  const pre=await MC.readControl(w.db);
@@ -72,18 +97,30 @@ const seed=async(w,n=5)=>{for(let i=1;i<=n;i++)await commit(w,{commitId:'a'+i,ev
  assert.equal(env.level,'L2');assert.equal(env.preconditions.ready,true);
  for(const f of ['snapshot','backfill','model_call','tmdb_call','flag_change','lease_reset','automatic_retry','marker_flip','fence'])assert.ok(env.forbidden.includes(f),'ENABLE forbids '+f);
  sql(w.file,'UPDATE prediction_migration_control SET journal_active=1 WHERE id=1');
- const on=await MC.readControl(w.db);
- assert.equal(SB.enableEnvelope({control:on}).preconditions.ready,false,'an already enabled journal has no ENABLE envelope that is ready');
- const token=SB.snapshotToken(on);
- assert.throws(()=>SB.shadowWriteEnvelope({token,manifestDigest:'nope'}),/manifest_digest_required/);
- assert.throws(()=>SB.shadowWriteEnvelope({manifestDigest:'a'.repeat(64)}),/token_required/);
- const l3=SB.shadowWriteEnvelope({token,manifestDigest:'a'.repeat(64),counts:{films:1}});
- assert.equal(l3.level,'L3');assert.equal(l3.token.digest,token.digest);assert.ok(l3.stop.includes('pass_identity_changed')&&l3.stop.includes('ledger_behind_checkpoint'));
+ assert.equal(SB.enableEnvelope({control:await MC.readControl(w.db)}).preconditions.ready,false,'an already enabled journal has no ENABLE envelope that is ready');
+ const token=await tokenOf(w),limits={pageLimit:50,maxPages:10};
+ const ok={token,manifestDigest:H,counts:COUNTS,limits};
+ assert.throws(()=>SB.operationBinding({...ok,token:{...token,journalHigh:99}}),/token_invalid/,'a forged token cannot be bound');
+ assert.throws(()=>SB.operationBinding({...ok,token:null}),/token_invalid/);
+ assert.throws(()=>SB.operationBinding({...ok,manifestDigest:'nope'}),/manifest_digest_required/);
+ assert.throws(()=>SB.operationBinding({...ok,counts:null}),/counts_required/,'null counts are not reviewed counts');
+ assert.throws(()=>SB.operationBinding({...ok,counts:{...COUNTS,recorded:undefined}}),/counts_required/);
+ assert.throws(()=>SB.operationBinding({...ok,counts:{...COUNTS,unaccounted:2}}),/counts_unaccounted/,'an unaccounted dry run is not a write scope');
+ assert.throws(()=>SB.operationBinding({...ok,limits:undefined}),/limits_required/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:1,maxPages:3}}),/limits_required/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{pageLimit:10,maxPages:0}}),/limits_required/);
+ assert.throws(()=>SB.operationBinding({...ok,limits:{...limits,maxStatements:0}}),/limits_invalid/);
+ const a=SB.operationBinding(ok),b=SB.operationBinding({...ok});
+ assert.equal(a.digest,b.digest,'the binding is reproducible');
+ for(const alt of [{manifestDigest:'f'.repeat(64)},{counts:{...COUNTS,films:4}},{limits:{...limits,maxPages:11}}])assert.notEqual(SB.operationBinding({...ok,...alt}).digest,a.digest,'manifest, counts and limits are each part of the binding');
+ const l3=SB.shadowWriteEnvelope(ok);
+ assert.equal(l3.level,'L3');assert.equal(l3.bindingDigest,a.digest);assert.ok(l3.stop.includes('binding_mismatch')&&l3.stop.includes('fence_epoch_changed')&&l3.stop.includes('ledger_behind_checkpoint'));
  for(const f of ['old_authority_write','marker_flip','fence','journal_disable','r2_write','automatic_retry'])assert.ok(l3.forbidden.includes(f),'L3 forbids '+f);
  assert.notEqual(env.kind,l3.kind,'ENABLE and the shadow write are two separate operations');
+ assert.ok(!('signature' in l3)&&!('approved' in l3),'no approval-signing mechanism: the owner GO names the binding digest');
 }
 
-// ---- 3. groups: complete only, digest-verified, pieces reassembled ------------------------------------------------------------------------------------------------------------------
+// ---- 3. group validation ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const w=await world();
  const text='x'.repeat(10)+'y'.repeat(10)+'z'.repeat(5);
@@ -91,127 +128,227 @@ const seed=async(w,n=5)=>{for(let i=1;i<=n;i++)await commit(w,{commitId:'a'+i,ev
  await commit(w,{commitId:'g2',events:[fp('film:m2','2026-12-02T00:00:00.000Z')]});
  const control=await MC.readControl(w.db);
  const page=await MC.readJournalPage(w.db,{afterSeq:control.activatedSeq,limit:50});
- const {groups,tail}=SB.groupsOfRows(page.rows);
- assert.equal(tail,null);assert.deepEqual(groups.map(g=>g.commitId),['g1','g2']);
+ const {groups,tail,refusal}=SB.groupsOfRows(page.rows);
+ assert.equal(tail,null);assert.equal(refusal,null);assert.deepEqual(groups.map(g=>g.commitId),['g1','g2']);
  const g1=groups[0];
- assert.equal(g1.events.length,2,'three pieces and one pointer are two logical events');
+ assert.equal(g1.events.length,2,'three pieces and one pointer are two logical events');assert.equal(g1.raw.length,4,'the original event list is kept for the commit head check');
  const joined=g1.events.find(e=>e.family==='fingerprint');
  assert.equal(joined.evidence.row.features_json,text,'the pieces are joined in index order');
- assert.ok(!('features_json_piece' in joined.evidence.row)&&!('features_json_pieces' in joined.evidence.row),'no piece bookkeeping leaks into the row');
- assert.equal(joined.pieces,3);
- // an unfinished tail is reported and never returned as a group
+ assert.ok(!('features_json_piece' in joined.evidence.row)&&!('features_json_pieces' in joined.evidence.row));
+ assert.equal(SB.groupDigestOf(g1.raw),sql(w.file,"SELECT group_digest d FROM prediction_change_commit WHERE commit_id='g1'")[0].d,'the group digest recomputed from the rows equals the producer head');
  const cut=SB.groupsOfRows(page.rows.slice(0,page.rows.length-1));
- assert.deepEqual(cut.groups.map(g=>g.commitId),['g1']);assert.equal(cut.tail.commitId,'g2');
- // a missing, duplicated, reordered or disagreeing piece is an incomplete group
+ assert.deepEqual(cut.groups.map(g=>g.commitId),['g1']);assert.equal(cut.tail.commitId,'g2','an unfinished tail is reported and not returned as a group');
  const first=page.rows.filter(r=>r.commitId==='g1'),pieces=first.filter(r=>r.family==='fingerprint'),rest=first.filter(r=>r.family!=='fingerprint');
- const mk=list=>SB.groupsOfRows([...list,...rest]);
- assert.throws(()=>mk([pieces[0],pieces[2]]),/incomplete_group/,'a missing piece');
- assert.throws(()=>mk([pieces[1],pieces[0],pieces[2]]),/incomplete_group/,'pieces out of journal order');
- assert.throws(()=>mk([pieces[0],pieces[0],pieces[1],pieces[2]]),/incomplete_group/,'a duplicated piece');
- assert.throws(()=>mk([pieces[0],pieces[1]]),/incomplete_group/,'fewer pieces than declared');
- const lying={...pieces[2],evidenceJson:pieces[2].evidenceJson.replace('"features_json_pieces":3','"features_json_pieces":4')};
- assert.throws(()=>mk([pieces[0],pieces[1],lying]),/evidence_digest_mismatch|incomplete_group/,'a piece disagreeing on the declared count');
- // a tampered evidence row fails its digest; a foreign commit marker is refused
- const bad=page.rows.map(r=>r.family==='pointer'?{...r,evidenceJson:r.evidenceJson.replace('"s1"','"s9"')}:r);
- assert.throws(()=>SB.groupsOfRows(bad),/evidence_digest_mismatch/);
- const marker=page.rows.map(r=>r.kind==='commit'&&r.commitId==='g1'?{...r,evidenceJson:'{"commitId":"other"}',evidenceDigest:MC.digestOf({commitId:'other'})}:r);
- assert.throws(()=>SB.groupsOfRows(marker),/commit_marker_mismatch/);
- const mixed=[page.rows[0],{...page.rows[1],commitId:'zz'}];
- assert.throws(()=>SB.groupsOfRows(mixed),/incomplete_group/,'interleaved groups are refused');
+ const code=list=>{const r=SB.groupsOfRows([...list,...rest,...page.rows.filter(r=>r.commitId==='g2')]);assert.equal(r.groups.length,0,'nothing after a refused group is returned');return r.refusal.code;};
+ assert.equal(code([pieces[0],pieces[2]]),'incomplete_group','a missing piece');
+ assert.equal(code([pieces[1],pieces[0],pieces[2]]),'incomplete_group','pieces out of journal order');
+ assert.equal(code([pieces[0],pieces[0],pieces[1],pieces[2]]),'incomplete_group','a duplicated piece');
+ assert.equal(code([pieces[0],pieces[1]]),'incomplete_group','fewer pieces than declared');
+ // a refused group keeps the valid groups BEFORE it
+ const twoThenBad=[...page.rows.filter(r=>r.commitId==='g1'),...page.rows.filter(r=>r.commitId==='g2').map(r=>r.family==='fingerprint'?{...r,evidenceJson:r.evidenceJson.replace('"generatedAt":"2026-12-02','"generatedAt":"2026-12-03')}:r)];
+ const partial=SB.groupsOfRows(twoThenBad);
+ assert.deepEqual(partial.groups.map(g=>g.commitId),['g1']);assert.equal(partial.refusal.commitId,'g2');
+ // tampered row content fails its digest; tampered IDENTITY with the row digest unchanged fails the event key; a bad marker digest and a foreign marker are refused
+ const bad=(mutate,expected)=>{const r=SB.groupsOfRows(page.rows.map(mutate));assert.equal(r.refusal?.code,expected,JSON.stringify(r.refusal));};
+ bad(r=>r.family==='pointer'?{...r,evidenceJson:r.evidenceJson.replace('"s1"','"s9"')}:r,'evidence_digest_mismatch');
+ bad(r=>r.family==='pointer'?{...r,evidenceJson:r.evidenceJson.replace('"filmId":"film:m1"','"filmId":"film:m2"')}:r,'event_key_mismatch');
+ bad(r=>r.family==='pointer'?{...r,kind:'added'}:r,'event_key_mismatch');
+ bad(r=>r.kind==='commit'&&r.commitId==='g1'?{...r,evidenceDigest:'0'.repeat(64)}:r,'commit_marker_digest');
+ bad(r=>r.kind==='commit'&&r.commitId==='g1'?{...r,evidenceJson:'{"commitId":"other"}',evidenceDigest:MC.digestOf({commitId:'other'})}:r,'commit_marker_mismatch');
+ bad(r=>r.family==='pointer'?{...r,family:'unknown_family'}:r,'event_unknown');
+ bad(r=>r.family==='pointer'?{...r,evidenceJson:r.evidenceJson.replace('"filmId":"film:m1",','')}:r,'event_identity_missing');
+ bad(r=>r.family==='pointer'?{...r,evidenceJson:r.evidenceJson.replace('{','{"extra":1,')}:r,'evidence_shape');
+ const mixed=SB.groupsOfRows([page.rows[0],{...page.rows[1],commitId:'zz'}]);
+ assert.equal(mixed.refusal.code,'incomplete_group','interleaved groups are refused');
+ // the commit head is the producer's fact: count, digest, stream and verified generation
+ const raw=g1.raw,head={stream:'main',generation:1,event_count:raw.length,group_digest:SB.groupDigestOf(raw)},verified={main:1,aux:0,recovery:0};
+ assert.equal(SB.headProblem(g1,head,verified),null);
+ assert.equal(SB.headProblem(g1,undefined,verified),'commit_head_missing');
+ assert.equal(SB.headProblem(g1,{...head,event_count:raw.length+1},verified),'group_incomplete');
+ assert.equal(SB.headProblem(g1,{...head,group_digest:'0'.repeat(64)},verified),'group_digest_mismatch');
+ assert.equal(SB.headProblem(g1,head,{main:0,aux:0,recovery:0}),'generation_not_verified');
+ assert.equal(SB.headProblem(g1,{...head,stream:'zzz'},verified),'stream_unknown');
 }
 
-// ---- 4. consumption ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-{ // 4a. a drain applies every group once, acknowledges to the high-water, coverage is complete, a second pass has nothing to do
+// ---- 4. consumption ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+{ // 4a. a drain applies every group once, acknowledges to the high-water, the closing status is honest, coverage is persisted and reusable
  const w=await world();await seed(w,5);
- const token=SB.snapshotToken(await MC.readControl(w.db));
+ const op=await opOf(w,{limits:{pageLimit:4,maxPages:100}});
  const calls=[],ledger=sqlLedger(w);
- const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),token,pageLimit:4,now:()=>'2026-12-09T10:00:00.000Z'});
- assert.equal(out.report.caughtUp,true);assert.equal(out.report.groups,5);
- assert.deepEqual(scratch(w).map(r=>r.c),['a1','a2','a3','a4','a5']);
+ const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),operation:op,baselineReceipt:'c'.repeat(64),now:()=>'2026-12-09T10:00:00.000Z'});
+ assert.equal(out.status,'acknowledged_to_watermark');assert.equal(out.cutoverReady,false,'never claims cutover readiness');
+ assert.equal(out.report.groups,5);assert.deepEqual(scratch(w).map(r=>r.c),['a1','a2','a3','a4','a5']);
  const ack=await ledger.read();
  assert.equal(ack.appliedSeq,out.control.journalHigh,'acknowledged exactly to the journal high-water');assert.equal(ack.lastCommitId,'a5');
- assert.ok(out.coverage.ok&&out.coverage.complete,'coverage is exact and complete');
- const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),token});
- assert.equal(again.report.groups,0);assert.equal(again.report.resumedFrom,ack.appliedSeq,'a second pass resumes from the ledger');
+ assert.equal(ack.bindingDigest,op.digest,'the ack carries the operation binding');assert.equal(ack.baselineReceipt,'c'.repeat(64),'and the initial snapshot receipt');
+ assert.ok(ack.coverage&&ack.coverage.verified.main===out.control.counters.main,'the stamped coverage checkpoint is persisted with the ack');
+ assert.ok(out.report.reads>0&&out.report.applyStatements===5&&out.report.ackStatements>=3,'the report counts reads, apply and ack statements: '+JSON.stringify(out.report));
+ const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls),operation:op});
+ assert.equal(again.status,'acknowledged_to_watermark');assert.equal(again.report.groups,0);assert.equal(again.report.resumedFrom,ack.appliedSeq,'a second pass resumes from the ledger and needs no new baseline receipt');
  assert.equal(calls.length,out.report.pages,'the second pass applied nothing');
 }
 { // 4b. crash windows: apply statements that fail roll back WITH the ack; the next pass replays the same groups from the stored ack
  const w=await world();await seed(w,3);
- const ledger=sqlLedger(w);
+ const ledger=sqlLedger(w),op=await opOf(w);
  const poisoned=async groups=>[...groups.map(g=>['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',[g.commitId,g.events.length]]),['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',[null,0]]];
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:poisoned}),/NOT NULL|constraint/i);
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:poisoned,operation:op,baselineReceipt:H}),/NOT NULL|constraint/i);
  assert.equal(scratch(w).length,0,'a failed batch left no apply row behind');
  assert.equal(await ledger.read(),null,'and no acknowledgement: the ack never runs ahead of the apply');
- const calls=[];const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(calls)});
+ const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:H});
  assert.equal(out.report.groups,3);assert.equal(scratch(w).length,3);
- // crash AFTER the batch but before the in-memory checkpoint moved: the stored ack is the truth, apply is not repeated for acknowledged groups
  const w2=await world();await seed(w2,4);
- const l2=sqlLedger(w2);
- await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),maxPages:1,pageLimit:50});
- const stored=await l2.read();assert.ok(stored.appliedSeq>0);
+ const l2=sqlLedger(w2),op2=await opOf(w2,{limits:{pageLimit:50,maxPages:1}});
+ const first=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2,baselineReceipt:H});
+ assert.equal(first.status,'acknowledged_to_watermark');
  await commit(w2,{commitId:'late',events:[ptr('film:m2',9)]});
- const seen=[];await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(seen)});
- assert.deepEqual(seen.flatMap(c=>c.commits),['late'],'only what the journal holds beyond the stored ack is applied');
+ const seen=[];const next=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(seen),operation:op2});
+ assert.deepEqual(seen.flatMap(c=>c.commits),['late'],'only what the journal holds beyond the stored ack is applied');assert.equal(next.status,'acknowledged_to_watermark');
 }
-{ // 4c. duplicate pass: two operators with the same previous ack; the loser's batch changes nothing
+{ // 4c. the previous ack is compared IN FULL; a stale writer and a replayed first ack change nothing; the guard is the exact control row
  const w=await world();await seed(w,2);
- const ledger=sqlLedger(w);
- const control=await MC.readControl(w.db);
- const passId=MC.passIdOf(control);
+ const ledger=sqlLedger(w),op=await opOf(w);
+ const passId=op.token.passId;
  const a1={passId,appliedSeq:2,lastCommitId:'a1'},a2={passId,appliedSeq:4,lastCommitId:'a2'};
- await ledger.commit([...SB.ackStatements({previous:null,next:a1,tokenDigest:'t',at:'2026-12-09T10:00:00.000Z'})]);
- const winner=[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['winner',1]],...SB.ackStatements({previous:a1,next:a2,tokenDigest:'t',at:'2026-12-09T10:00:01.000Z'})];
- const loser=[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['loser',1]],...SB.ackStatements({previous:a1,next:a2,tokenDigest:'t',at:'2026-12-09T10:00:02.000Z'})];
- await ledger.commit(winner);
- await assert.rejects(()=>ledger.commit(loser),/CHECK constraint failed|constraint/i,'the second writer with a stale previous ack is refused');
- assert.deepEqual(scratch(w).map(r=>r.c),['winner'],'the loser wrote no apply row');
- assert.deepEqual(await ledger.read(),a2);
- // a replayed FIRST ack is refused too
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:null,next:a1,tokenDigest:'t',at:'x'})),/constraint/i);
- // the ack stops being writable once the old writers are fenced
- await w.db.batch(MC.fenceStatements((await MC.readControl(w.db)).fenceEpoch).map(([q,p])=>w.db.prepare(q).bind(...p)));
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:a2,next:{passId,appliedSeq:6,lastCommitId:'a3'},tokenDigest:'t',at:'x'})),/constraint|fenced/i,'no shadow ack under a fenced journal');
+ const st=(previous,next,extra=[])=>[...extra,...SB.ackStatements({previous:previous&&{...previous},next,operation:op,baselineReceipt:H,coverage:null,at:'2026-12-09T10:00:00.000Z'})];
+ await ledger.commit(st(null,a1));
+ await ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['winner',1]]]));
+ await assert.rejects(()=>ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['loser',1]]])),/constraint/i,'a stale previous ack is refused');
+ assert.deepEqual(scratch(w).map(r=>r.c),['winner']);
+ await assert.rejects(()=>ledger.commit(st({...a2,lastCommitId:'zz'},{...a2,appliedSeq:6,lastCommitId:'a3'})),/constraint/i,'a previous ack that differs only by its commit id is refused');
+ await assert.rejects(()=>ledger.commit(st(null,a1)),/constraint/i,'a replayed first ack is refused');
+ const otherBinding={...op,digest:'9'.repeat(64)};
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:a2,next:{passId,appliedSeq:6,lastCommitId:'a3'},operation:otherBinding,baselineReceipt:H,coverage:null,at:'x'})),/constraint/i,'another binding cannot move the ack');
+ assert.equal((await ledger.read()).appliedSeq,4);
 }
-{ // 4d. a stale pass and a foreign ack are refused before anything is read or applied
+{ // 4d. token, binding and baseline: no unpinned pass, no resume of another snapshot or manifest, no first ack without the initial snapshot receipt
  const w=await world();await seed(w,2);
- const control=await MC.readControl(w.db);
- const token=SB.snapshotToken(control);
- const ledger=sqlLedger(w);
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),token:{...token,passId:'other'}}),/pass_identity_changed/);
- await ledger.commit(SB.ackStatements({previous:null,next:{passId:'foreign',appliedSeq:0,lastCommitId:null},tokenDigest:'t',at:'x'}));
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply()}),/foreign_ack/,'an ack of another pass is never resumed from');
- assert.equal(scratch(w).length,0);
- const w2=await world({active:0});
- await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:sqlLedger(w2),apply:scratchApply()}),/not_ready: journal_not_enabled/);
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger:null,apply:scratchApply()}),/interfaces_required/);
- await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply(),pageLimit:1}),/page_limit/);
+ const op=await opOf(w),ledger=sqlLedger(w);
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:null,baselineReceipt:H}),/operation_required/,'a missing operation is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,token:{...op.token,journalHigh:99}},baselineReceipt:H}),/token_invalid/,'a forged token is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:{...op,manifestDigest:'f'.repeat(64)},baselineReceipt:H}),/operation_invalid/,'a manifest swapped under the same digest is refused');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op}),/baseline_not_established/,'no first acknowledgement without the baseline receipt');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:'nope'}),/baseline_not_established/);
+ assert.equal(await ledger.read(),null);assert.equal(scratch(w).length,0);
+ await run(w,op);
+ // a second snapshot of the same activation (another source inventory, another manifest) can never resume the first one's acknowledgement
+ const other=await opOf(w,{token:await tokenOf(w,{loaderVersion:1,inventoryDigest:'d'.repeat(64)})});
+ await assert.rejects(()=>run(w,other),/binding_mismatch/);
+ const manifest=await opOf(w,{manifestDigest:'e'.repeat(64)});
+ await assert.rejects(()=>run(w,manifest),/binding_mismatch/,'the same token with another manifest is another operation');
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger:null,apply:scratchApply(),operation:op}),/interfaces_required/);
+ // a foreign ack row of another pass is never resumed from
+ const w2=await world();await seed(w2,1);
+ const op2=await opOf(w2),l2=sqlLedger(w2);
+ sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,binding_digest,baseline_receipt,updated_at) VALUES ('foreign',0,NULL,'"+op2.digest+"','"+H+"','x')");
+ await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2}),/foreign_ack/);
+ const w3=await world({active:0});
+ await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:sqlLedger(w3),apply:scratchApply(),operation:op}),/not_ready/,'a journal that is not enabled is refused');
 }
-{ // 4e. a counter that moved without a commit group is a coverage problem, never silently complete
+{ // 4e. a fence and reopen between the read and the batch moves the epoch: the ack batch refuses and nothing is applied
+ const w=await world();await seed(w,2);
+ const op=await opOf(w),inner=sqlLedger(w);
+ const ledger={read:()=>inner.read(),async commit(statements,ack,previous){await fence(w);await reopen(w);return inner.commit(statements,ack,previous);}};
+ await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:H}),/constraint|ack_unknown/i);
+ assert.equal(scratch(w).length,0,'the apply rows rolled back with the refused ack');assert.equal(await inner.read(),null);
+ await assert.rejects(()=>run(w,op),/fence_epoch_changed/,'the token is stale after the epoch moved');
+ // a fenced journal: nothing is writable
+ const w2=await world();await seed(w2,1);
+ const op2=await opOf(w2);await fence(w2);
+ await assert.rejects(()=>run(w2,op2),/not_ready: old_writers_not_open/);
+}
+// 4f. a group that does not validate is refused BEFORE any ack: the valid groups before it ARE applied and acknowledged, nothing of it or after it
+const refused=async(label,mutate,code)=>{
+ const w=await world();await seed(w,3);
+ await mutate(w);
+ const op=await opOf(w);
+ const out=await run(w,op);
+ assert.equal(out.status,'refused',label);assert.equal(out.report.refusal.code,code,label+': '+JSON.stringify(out.report.refusal));assert.equal(out.report.refusal.commitId,label==='missing generation'?'a3':'a2',label);
+ const kept=label==='missing generation'?['a1','a2']:['a1'];
+ assert.deepEqual(scratch(w).map(r=>r.c),kept,label+': only the valid prefix was applied');
+ assert.equal((await sqlLedger(w).read()).lastCommitId,kept.at(-1),label+': the ack stops at the last valid group');
+ return w;
+};
+await refused('tampered identity, row digest unchanged',async w=>{unlock(w,'prediction_change_journal_no_update');sql(w.file,"UPDATE prediction_change_journal SET evidence_json=replace(evidence_json,'\"filmId\":\"film:m1\"','\"filmId\":\"film:m2\"') WHERE commit_id='a2' AND family='pointer'");},'event_key_mismatch');
+await refused('valid-looking marker with a missing ordinary row',async w=>{unlock(w,'prediction_change_journal_no_delete');sql(w.file,"DELETE FROM prediction_change_journal WHERE commit_id='a2' AND family='pointer'");},'group_incomplete');
+await refused('bad commit digest',async w=>{unlock(w,'prediction_change_commit_no_update');sql(w.file,"UPDATE prediction_change_commit SET group_digest='"+'0'.repeat(64)+"' WHERE commit_id='a2'");},'group_digest_mismatch');
+await refused('bad marker digest',async w=>{unlock(w,'prediction_change_journal_no_update');sql(w.file,"UPDATE prediction_change_journal SET evidence_digest='"+'0'.repeat(64)+"' WHERE commit_id='a2' AND kind='commit'");},'commit_marker_digest');
+await refused('missing commit head',async w=>{unlock(w,'prediction_change_commit_no_delete');sql(w.file,"DELETE FROM prediction_change_commit WHERE commit_id='a2'");},'commit_head_missing');
+{ // a missing generation: a commit whose counter moved twice leaves a gap; the group after the gap is not verified
+ const w=await world();
+ await commit(w,{commitId:'a1',events:[ptr('film:m1',1)]});
+ await commit(w,{commitId:'a2',events:[ptr('film:m1',2)],extra:[[STEP.main,[]]]});
+ await commit(w,{commitId:'a3',events:[ptr('film:m1',3)]});
+ const out=await run(w,await opOf(w));
+ assert.equal(out.status,'refused');assert.equal(out.report.refusal.commitId,'a3');assert.equal(out.report.refusal.code,'generation_not_verified');assert.match(out.report.refusal.detail,/generation_gap/);
+ assert.deepEqual(scratch(w).map(r=>r.c),['a1','a2'],'the groups before the gap were applied and acknowledged');
+}
+{ // 4g. a counter that moved without a commit group is a coverage problem, never silently complete
  const w=await world();await seed(w,2);
  sql(w.file,'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
- const out=await SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply()});
- assert.equal(out.report.groups,2);
- assert.ok(!out.coverage.ok,'coverage fails');
+ const out=await run(w,await opOf(w));
+ assert.equal(out.report.groups,2);assert.equal(out.status,'coverage_problem');assert.equal(out.acknowledgedToWatermark,false);
  assert.ok(out.coverage.problems.some(p=>p.stream==='main'&&p.code==='counter_without_commit'),JSON.stringify(out.coverage.problems));
 }
-{ // 4f. holdpoint and resume reach the same end state as a single pass; a group larger than a page is paged through
+{ // 4h. bounded work: many small misaligned groups, more commits than one coverage step, a legal group larger than a page, holdpoint and resume
+ const small=await world();
+ for(let i=1;i<=30;i++)await commit(small,{commitId:'s'+i,events:[ptr('film:m'+(1+i%3),i)]});
+ const out=await run(small,await opOf(small,{limits:{pageLimit:3,maxPages:100}}));
+ assert.equal(out.status,'acknowledged_to_watermark');assert.equal(out.report.groups,30);
+ assert.ok(out.report.peakRows<=3,'the rows held at a time never exceed one page: '+out.report.peakRows);
+ assert.ok(out.report.pages>=15,'groups of two rows never accumulate to the end of the journal: '+out.report.pages);
+ assert.equal(scratch(small).length,30);
+ // holdpoint plus resume equals one pass
  const one=await world();await seed(one,6);
- await SB.consumeJournal({db:one.db,ledger:sqlLedger(one),apply:scratchApply(),pageLimit:50});
+ await run(one,await opOf(one));
  const w=await world();await seed(w,6);
- const ledger=sqlLedger(w);
- let out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),pageLimit:2,maxPages:2});
- assert.equal(out.report.stopped,'page_budget');assert.equal(out.report.caughtUp,false);
- const mid=await ledger.read();assert.ok(mid.appliedSeq<out.control.journalHigh);
- out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),pageLimit:2});
- assert.equal(out.report.caughtUp,true);assert.equal(out.report.resumedFrom,mid.appliedSeq);
+ const op=await opOf(w,{limits:{pageLimit:2,maxPages:2}});
+ let r=await run(w,op);
+ assert.equal(r.status,'holdpoint');assert.equal(r.acknowledgedToWatermark,false);
+ const mid=await sqlLedger(w).read();assert.ok(mid.appliedSeq<r.control.journalHigh);
+ for(let i=0;i<10&&r.status!=='acknowledged_to_watermark';i++)r=await run(w,op);
+ assert.equal(r.status,'acknowledged_to_watermark');
  assert.deepEqual(scratch(w),scratch(one),'holdpoint plus resume equals one pass');
- assert.equal((await ledger.read()).appliedSeq,(await sqlLedger(one).read()).appliedSeq);
- // a 7-event group with a page of 2 rows is read across pages and applied as one group
+ assert.equal((await sqlLedger(w).read()).appliedSeq,(await sqlLedger(one).read()).appliedSeq);
+ // a legal group larger than a page is read across pages and applied and acknowledged as ONE batch
  const big=await world();
  await commit(big,{commitId:'big',events:Array.from({length:7},(_,i)=>ptr('film:m'+(1+i%3),i))});
- const calls=[];
- const r=await SB.consumeJournal({db:big.db,ledger:sqlLedger(big),apply:scratchApply(calls),pageLimit:2});
- assert.equal(r.report.groups,1);assert.equal(scratch(big)[0].e,7);assert.ok(r.report.rowsRead>=8);
+ const b=await run(big,await opOf(big,{limits:{pageLimit:2,maxPages:5}}));
+ assert.equal(b.report.groups,1);assert.equal(scratch(big)[0].e,7);assert.equal(b.status,'acknowledged_to_watermark');assert.ok(b.report.peakRows>=8,'the whole legal group is held once: '+b.report.peakRows);
+ // measured limits REFUSE, never split or cap silently
+ const cap=await world();
+ await commit(cap,{commitId:'big',events:Array.from({length:7},(_,i)=>ptr('film:m'+(1+i%3),i))});
+ const refusedBig=await run(cap,await opOf(cap,{limits:{pageLimit:2,maxPages:5,maxGroupRows:3}}));
+ assert.equal(refusedBig.status,'resource_limited');assert.deepEqual(refusedBig.report.limited,{limit:'maxGroupRows',measured:8});assert.equal(await sqlLedger(cap).read(),null);assert.equal(scratch(cap).length,0);
+ const st=await world();await seed(st,2);
+ const refusedStatements=await run(st,await opOf(st,{limits:{pageLimit:50,maxPages:5,maxStatements:3}}));
+ assert.equal(refusedStatements.status,'resource_limited');assert.equal(refusedStatements.report.limited.limit,'maxStatements');assert.equal(scratch(st).length,0,'nothing of a refused batch applied');
+}
+{ // 4i. a commit that arrives after the last read is not hidden by an empty read: the closing status says the journal moved
+ const w=await world();await seed(w,2);
+ const op=await opOf(w);
+ let armed=true;
+ const db={prepare:q=>({bind:(...a)=>{const b=w.db.prepare(q).bind(...a);b.__q=q;return b;}}),async batch(list){const res=await w.db.batch(list);if(armed&&list.length===1&&list[0].__q?.includes('FROM prediction_change_journal WHERE seq>?')&&res[0].results.length===0){armed=false;await commit(w,{commitId:'arrived',events:[ptr('film:m3',1)]});}return res;}};
+ const out=await SB.consumeJournal({db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:H});
+ assert.equal(out.status,'journal_moved');assert.equal(out.acknowledgedToWatermark,false,'a moved high-water is never reported as caught up');
+ const next=await run(w,op);
+ assert.equal(next.status,'acknowledged_to_watermark');assert.ok(scratch(w).some(r=>r.c==='arrived'));
+}
+{ // 4j. an uncertain ack receipt is read back, never blindly retried
+ const w=await world();await seed(w,2);
+ const op=await opOf(w),inner=sqlLedger(w);
+ const landed={read:()=>inner.read(),async commit(s,a,p){await inner.commit(s,a,p);throw new Error('receipt lost');}};
+ const ok=await SB.consumeJournal({db:w.db,ledger:landed,apply:scratchApply(),operation:op,baselineReceipt:H});
+ assert.equal(ok.status,'acknowledged_to_watermark','a batch that landed before the error is recognized by the read-back');assert.equal(scratch(w).length,2);
+ const w2=await world();await seed(w2,2);
+ const op2=await opOf(w2),in2=sqlLedger(w2);
+ const notLanded={read:()=>in2.read(),async commit(){throw new Error('network');}};
+ await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:notLanded,apply:scratchApply(),operation:op2,baselineReceipt:H}),/network/);
+ assert.equal(scratch(w2).length,0);assert.equal(await in2.read(),null);
+ const w3=await world();await seed(w3,2);
+ const op3=await opOf(w3),in3=sqlLedger(w3);
+ let reads=0;
+ const blind={async read(){if(reads++>0)throw new Error('unreadable');return in3.read();},async commit(s,a,p){await in3.commit(s,a,p);throw new Error('receipt lost');}};
+ await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:blind,apply:scratchApply(),operation:op3,baselineReceipt:H}),/ack_unknown/,'an unreadable store after an uncertain commit stops the pass');
 }
 
 // ---- 5. dormant: nothing imports the module --------------------------------------------------------------------------------------------------------------------------------------------

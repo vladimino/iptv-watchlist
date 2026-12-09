@@ -8,9 +8,9 @@ Offline proof: `tests/prediction-shadow-backfill.mjs` on the real schema of migr
 
 | Part | In this delivery | Where it stands |
 | --- | --- | --- |
-| Readiness and the **pinned snapshot token** | yes | `enableReadiness`, `snapshotReadiness`, `snapshotToken`, `deltaSince` |
-| The two **owner GO envelopes** as data (ENABLE L2, bounded shadow write L3) | yes | `enableEnvelope`, `shadowWriteEnvelope`; never signed or run here |
-| **Journal consumption** with a persisted acknowledgement | yes (protocol, on an injected apply and ledger) | `groupsOfRows`, `ackStatements`, `consumeJournal` |
+| Readiness and the **verified snapshot token** (activation, baselines, counters, modes, identity read-set pin, source inventory pin) | yes | `enableReadiness`, `snapshotReadiness`, `snapshotToken`, `verifyToken`, `tokenProblems`, `deltaSince` |
+| The exact **operation binding** (token, manifest digest, reviewed counts, scoped limits) and the two **owner GO envelopes** as data (ENABLE L2, bounded shadow write L3) | yes | `operationBinding`, `enableEnvelope`, `shadowWriteEnvelope`; never signed or run here (the owner GO names the binding digest; there is no signing mechanism) |
+| **Journal consumption** with group validation and a persisted acknowledgement | yes (protocol, on an injected apply and ledger) | `groupsOfRows`, `headProblem`, `ackStatements`, `consumeJournal` |
 | Legacy-holder **loader** (keyset inventory of pointers, lineage, fingerprints and referenced bodies, mapped to the P4 holder input) | **no** | gap G3 below |
 | The **shadow writer** (a lease-free import of versions, generations, pointer, lineage, reconciliation, retry, recovery mapping) | **no** | gap G1 below |
 | The persistent **ack ledger table** | **no** (proposed shape only) | gap G2 below |
@@ -22,29 +22,30 @@ The three gaps are findings of this preparation, not deferrals of convenience: e
 
 1. **Live preflight** (read-only, authorized): the control row, both markers, the three stream counters, the journal high-water. `enableReadiness` names every reason ENABLE is not ready (`old_writers_not_open`, `authority_marker_not_d1`, `journal_already_active`, `new_authority_already_committed`).
 2. **ENABLE (L2, its own owner GO)** strictly **before** the first snapshot: `journal_active=1` with `activated_seq` and the baselines, then a read-back. The S2 writers are already instrumented and journal from the first batch after the flip; a batch prepared before ENABLE fails its observed-bit CAS and retries, so no writer drain and no fence are needed. The ENABLE envelope forbids snapshot, backfill, model and TMDB calls, flags, Tasks, Access, lease reset, automatic retry, fence and marker flip.
-3. **Pinned snapshot token** (`snapshotToken`): pass identity (`passIdOf`, derived from `activated_seq` and the baselines), baselines, counters, journal high-water, fence epoch and both authority modes, with one digest. A re-ENABLE changes the pass identity, so an old token can never certify a new journal. A snapshot is refused before ENABLE, on a fenced journal, after a new-authority commit, when a marker is not `d1` or when a counter is behind its baseline.
+3. **Verified snapshot token** (`snapshotToken`): pass identity (`passIdOf`, derived from `activated_seq` and the baselines), baselines, counters, journal high-water, fence epoch, both authority modes, the **identity read-set pin** (`identityPinOf`, the same read-set P11 binds) and the **source inventory pin** (loader contract version and the digest of the inventory identity the loader was given), under one digest that `verifyToken` recomputes from the body (a forged or edited token never verifies). The source pin is an input: this module cannot verify what the loader read, and it makes a different inventory a different token. A snapshot is refused before ENABLE, on a fenced journal, after a new-authority commit, when a marker is not `d1` or when a counter is behind its baseline; a fence and reopen leaves the epoch moved, so an earlier token is stale (`tokenProblems`).
 4. **Dry run** (P4 comparator and reconciler over the loader of G3): counts of inventoried versus recorded, fenced, unavailable, unproven and conflict classes, unaccounted zero, and the evidence-bound manifest digest. Reviewed before the L3 GO.
-5. **Bounded shadow write (L3, its own owner GO)**, named by the token digest and the manifest digest (`shadowWriteEnvelope` refuses a missing digest). One Film at a time through the guarded writer of G1; a refusal stops that Film and is reported, never skipped silently.
-6. **Incremental reconciliation** (`consumeJournal`): the journal since `activated_seq` is consumed as complete commit groups, applied, and acknowledged. The delta owed after the snapshot is `deltaSince(token, control)` by stream and journal rows.
+5. **Bounded shadow write (L3, its own owner GO)**, named by one **operation binding digest** over the verified token, the manifest digest of the reviewed dry run, the reviewed counts (`films`, `inventoried`, `recorded`, `unaccounted` which must be 0, `fenced`, `unavailable`) and the scoped limits (`pageLimit`, `maxPages`; optional `maxGroupRows` and `maxStatements`, which refuse and never split or cap silently). `operationBinding` refuses a forged token, a missing or malformed manifest digest, null counts, unaccounted entries and missing limits. One Film at a time through the guarded writer of G1; a refusal stops that Film and is reported, never skipped silently.
+6. **Initial snapshot receipt, then incremental reconciliation.** The first acknowledgement is refused (`baseline_not_established`) without the digest of the completed initial snapshot receipt, which is stored with the ack row; later acknowledgements are incremental progress under the same row. The journal is replayed **from `activated_seq`**, not from the token's journal high-water: the snapshot read is not atomic with the journal, so any change between activation and the snapshot may or may not be in the snapshot, and an idempotent replay of that window covers it at the cost of the (short, bounded) window. The delta owed after the snapshot is `deltaSince(token, control)` by stream and journal rows. A second snapshot under the same activation (another source inventory or manifest) cannot resume the first one's acknowledgement (`binding_mismatch`); it needs its own owner decision.
 7. **Interim parity (P9)** is a separate read-only report and is informational while the old authority writes; **P11** (fence and flip) is separate. This delivery opens neither.
 
 ## The consumption protocol (what `consumeJournal` guarantees)
 
 | Property | Mechanism | Fixture |
 | --- | --- | --- |
-| Complete groups only | rows are accumulated across pages until a page ends on a commit marker; a group larger than a page is paged through and applied as one group; an unfinished tail is never applied | 3, 4f |
-| Chunk pieces | the S2 producer splits a long field across sibling events (`<field>`, `<field>_piece`, `<field>_pieces`); the piece indices of one logical event must be exactly `0..n-1` in journal order, agree on `n` and on every other column, otherwise the group is `incomplete_group` and nothing is applied | 3 |
-| Evidence integrity | the stored `evidence_digest` is recomputed from the row (or the `contentSha256` of a reference) and a mismatch refuses the group; the commit marker must name its own commit; interleaved groups are refused | 3 |
-| Ack atomic with the apply | the apply statements and the acknowledgement travel in one D1 batch; a failing apply statement rolls the acknowledgement back with it, so the ack never runs ahead of the apply | 4b |
-| Compare-and-swap on the previous ack | the ack statement checks the stored ack equals the one this pass read (and, for a first ack, that none exists); a second pass with a stale previous ack changes nothing, apply rows included | 4c |
-| Advance only after the ack | the checkpoint moves through the P18 `advance` after `ledger.commit` succeeded; a crash leaves the stored ack as the truth and the next pass resumes from it (`resumePass`), applying only what the journal holds beyond it | 4b |
-| Fenced or inactive journal | the ack statement also guards `state='open'` and `journal_active=1`; no shadow ack is writable under a fenced journal | 4c |
-| Pass identity | a token of another pass, an ack of another pass, a journal that is not enabled, and a page limit out of range are refused before anything is applied | 4d |
-| Coverage | the pass closes with `verifyCoverage`; a stream counter that moved without a commit group is reported (`counter_without_commit`), never read as complete | 4e |
-| Holdpoint and resume | `maxPages` stops with `stopped: 'page_budget'`; resuming from the ledger reaches the same end state and ack as one pass | 4f |
-| Bounded and measured | pages, groups, events, statements and rows read are reported; nothing is capped by a product number; the scan-based `catchUp` of change capture is not used | all |
+| Verified operation, no unpinned pass | `consumeJournal` requires an operation binding whose token and digest verify; a null, forged or swapped-manifest operation is refused before any read of the journal; the fresh control read must still match the token (`pass_identity_changed`, `fence_epoch_changed`, modes, baselines) | 1, 2, 4d |
+| Binding on the ack | the ack row stores the binding digest and the initial snapshot receipt; another snapshot, source inventory or manifest cannot resume it (`binding_mismatch`) | 4d |
+| Complete groups only | the **complete prefix groups** of a page are consumed at once and only an incomplete tail is re-read from the exact group cursor, so many small groups never accumulate across pages; a legal group larger than a page is read across pages and applied and acknowledged as one batch, never split | 4h |
+| Group validation **before** apply and ack | each row is checked against the P18 producer contract (typed identity fields, exact evidence shape, event key recomputed from family, kind and evidence, content digest, marker digest and name); each group against its commit head (event count of the original ordinary events before piece reassembly, group digest, stream) and against **stream continuity** (the generation must be covered by `verifyCoverage`, which proves contiguous complete groups from the baseline). The first refused group stops the pass: the valid groups before it are applied and acknowledged, nothing of it or after it | 3, 4f |
+| Chunk pieces | the piece indices of one logical event must be exactly `0..n-1` in journal order and agree on `n` and every other column, otherwise the group is refused | 3 |
+| Ack atomic with the apply, guarded by the exact control row | the apply statements and the ack travel in one D1 batch whose first statement checks the exact control row of the token (activation, baselines, fence epoch, both modes, no new-authority commit); a fence and reopen between read and batch moves the epoch and refuses the batch with the apply rows | 4b, 4e |
+| Compare-and-swap on the **full** previous ack | pass, sequence, commit id and binding must equal what this pass read; a first ack requires that no row exists; a stale writer, a replayed first ack and another binding change nothing | 4c |
+| Uncertain ack receipt | a failed ack commit is never retried: the stored row is read back; equal to the new ack means it landed, equal to the previous one means it did not (the error is raised), anything else or an unreadable store is `ack_unknown` and stops the pass | 4j |
+| Advance only after the ack | the checkpoint moves through the P18 `advance` after the ack committed; a crash leaves the stored ack as the truth and the next pass resumes from it (`resumePass`) | 4b |
+| Reusable coverage | the module-stamped checkpoint of `verifyCoverage` is persisted with each ack and resumed from, so coverage is not recomputed from the baseline on every call; coverage steps at close are bounded and their progress is persisted | 4a |
+| Honest closing status | `acknowledged_to_watermark` only when the ack equals the **fresh closing** journal high-water and coverage is complete and bound to that read; otherwise `holdpoint` (maxPages), `journal_moved` (a commit arrived after the last read), `coverage_problem`, `coverage_incomplete`, `refused`, `resource_limited` or `no_ack_yet`. `cutoverReady` is always `false` | 4a, 4g, 4h, 4i |
+| Measured work | the report counts every statement read through the injected handle (control, coverage, heads, journal), the apply and ack statements, rows and evidence bytes read and the peak rows held; nothing is capped by a product number | 4a, 4h |
 
-`apply(groups, ctx)` is injected and must be **idempotent by commit id** (a replay of an applied group is a no-op); the ack makes replays rare, idempotence makes them harmless. Unknown receipt does not prove no side effect: read the target before deciding on a retry.
+`apply(groups, ctx)` is injected and must be **idempotent by commit id** (a replay of an applied group is a no-op); the ack makes replays rare, idempotence makes them harmless. It receives only validated groups. Unknown receipt does not prove no side effect: read the target before deciding on a retry; the pass never retries by itself. Reference types (`ref` plus `contentSha256`) stay typed and unverified here: only the real loader can verify immutable body bytes.
 
 ## Gaps found by this preparation
 
@@ -60,7 +61,29 @@ The [contract](prediction-migration-control-contract.md) requires the ledger ack
 
 Alternative considered (compute first): **no ack table; replay the journal from `activated_seq` on every resume**, relying on idempotent apply. It adds no persisted state, but each resume re-reads and re-applies the whole journal since ENABLE (cost grows with the window length, which has no upper bound before P11), and nothing proves how far an interrupted pass got, so exact coverage cannot be tied to an acknowledged high-water as the completion contract of P18 requires. The recommendation is the one-row table, retired with the journal (RETIRE, P12/P13).
 
-This is a Coordinator/owner decision: if the table is chosen it is delivered as its **own schema card** under the global schema delivery gate (the owner assigns the next number; none is reserved here, none is applied). The test creates the table itself from `PROPOSED_ACK_DDL` to prove the protocol; that is not a migration.
+Recommendation after independent review: a **durable small migration-owned checkpoint**, not replay from activation on every resume. It implements the already accepted P18 `LedgerAck` contract; it is not a second operational authority and it carries no domain fact.
+
+Minimum schema proposal to decide between (no number, no apply):
+
+| Aspect | Extend the migration-control row (`prediction_migration_control`) | Separate checkpoint row (`prediction_shadow_ack`, proposed) |
+| --- | --- | --- |
+| Ownership | the P18 control row, written today by ENABLE, fence and reopen under singleton triggers | the P8 pass only |
+| Cardinality | one row for the whole migration | one row per pass (activation); a second snapshot under the same activation needs its own decision |
+| Pass and manifest binding | would have to add binding and receipt columns to a row whose activation fields are frozen by trigger; every extension touches a one-way trigger set | `binding_digest` (token, manifest, reviewed counts, limits) and `baseline_receipt` are plain columns of the P8 row |
+| Coverage checkpoint | a stamped JSON column on a safety-critical row | `coverage_json`, the stamped checkpoint of `verifyCoverage` |
+| Compare-and-swap | shares the epoch-checked CAS of the closure transitions, so a shadow ack and a fence contend on one row | its own CAS on the previous full ack; the closure still refuses it through the exact control-row guard |
+| Lifecycle and retirement | cannot be retired without touching the closure contract | dropped with the journal (RETIRE, P12/P13) |
+| Cost | one more write on the row every closure transition reads | one single-row update per acknowledged page |
+
+The separate row keeps the safety-critical control row untouched and its migration (retired later) independent; the extension saves one table at the price of widening a frozen, trigger-protected row. The proposal is the separate row. This is a Coordinator/owner decision: if the table is chosen it is delivered as its **own schema card** under the global schema delivery gate (the owner assigns the next number; none is reserved here, none is applied). The test creates the table itself from `PROPOSED_ACK_DDL` to prove the protocol; that is not a migration.
+
+### Proposed atomic prerequisite cards (for the Coordinator; none registered here)
+
+1. **G1** (offline, no schema): guarded `importHistorical` in the P2 repository, reusing the canonical validation, replay, owner and pointer guards, exact generation binding and comparator lineage; never a fabricated lease or `generated_with` basis; composable with the acknowledgement statements and the control-state mapping in one batch.
+2. **G3** (offline, no production corpus read): the bounded legacy-holder loader over all authoritative source shapes with proven attribution, immutable body integrity, the existing P4 comparator and explicit unknowns.
+3. **G2 schema** (after the decision above): migration, its own schema apply card, the owner assigning the number.
+
+None is a new P8 acceptance gate, and none launches P9 or P11.
 
 ### G3. The legacy-holder loader does not exist yet
 

@@ -4,21 +4,21 @@ Captured 9 Dec 2026 (UTC). Level L0: local files and a migrated sqlite D1 stand-
 
 ## What was shown (`tests/prediction-shadow-backfill.mjs`)
 
+Revised after the independent review of the first head (3 blocking findings P1.1 to P1.3); the table is the proof of the revised protocol.
+
 | Obligation | Result |
 | --- | --- |
-| ENABLE before the first snapshot | `enableReadiness` is ready only on an open, inactive journal with both markers `d1` and no new-authority commit; `snapshotReadiness` refuses a journal that is not enabled, fenced, past a new-authority commit, with a non-`d1` marker or a counter behind its baseline |
-| Pinned snapshot token | Pass identity, baselines, counters, journal high-water, fence epoch and modes under one digest; reproducible; a moved counter or journal gives another token; `deltaSince` counts the delta by stream and journal rows |
-| Owner GO envelopes | ENABLE (L2) and the bounded shadow write (L3) are separate data objects; the L3 envelope refuses a missing token or manifest digest and names the stop conditions; both carry the forbidden list (model, TMDB, sync, flags, Tasks, Access, lease reset, automatic retry, fence, marker flip, journal disable, R2 write) |
-| Complete groups, chunk pieces, digests | Pieces of a long field are reassembled in index order; a missing, duplicated, reordered or count-disagreeing piece, a tampered evidence row, a foreign commit marker and interleaved groups are refused; an unfinished tail is reported and not applied |
-| Ack atomic with the apply | A failing apply statement rolls the acknowledgement back with it (no apply row, no ack); the next pass replays the same groups |
-| Compare-and-swap on the previous ack | A second writer with a stale previous ack, and a replayed first ack, change nothing (apply rows included); no ack is writable under a fenced journal |
-| Crash and resume | After an acknowledged page a later pass applies only what the journal holds beyond the stored ack |
-| Stale pass, foreign ack | A token of another pass, an ack of another pass, an inactive journal, missing interfaces and a page limit out of range are refused before anything is applied |
-| Missing group | A stream counter that moved without a commit group is reported by coverage (`counter_without_commit`), never complete |
-| Holdpoint and resume | `maxPages` stops with `page_budget`; resume reaches the same rows and the same ack as one pass; a group of 7 events with a page of 2 rows is applied as one group |
+| Verified token | Activation, baselines, counters, modes, identity read-set pin and source inventory pin under one digest; `verifyToken` recomputes it from the body (a forged body, a forged digest and a missing token are refused); another source inventory or addressed identity is another token; a missing source pin is refused; a fence and reopen makes an earlier token stale (`fence_epoch_changed`) |
+| Operation binding and envelopes | Token, manifest digest, reviewed counts and scoped limits under one binding digest; a forged token, a bad manifest digest, null or incomplete counts, unaccounted entries and missing or invalid limits are refused; manifest, counts and limits each change the digest; ENABLE (L2) and the shadow write (L3) are separate data objects with the forbidden list; no signing mechanism |
+| Binding and baseline on the ack | No unpinned pass; a first ack without the initial snapshot receipt is refused; another snapshot, source inventory or manifest cannot resume the stored ack; a foreign pass row is never resumed from |
+| Group validation before any ack | Per-row identity, evidence shape, event key and content digest, marker digest and name, piece sets, commit head (event count, group digest, stream) and stream continuity are checked before apply; tampered identity with an unchanged row digest, a valid-looking marker with a missing ordinary row, a bad group digest, a bad marker digest, a missing commit head and a missing generation each refuse that group while the valid groups before it are applied and acknowledged and nothing after it is |
+| Ack atomic, guarded, compare-and-swapped | A failing apply statement rolls the ack back with it; the guard is the exact control row (a fence and reopen between read and batch refuses the batch and its apply rows); the full previous ack (pass, sequence, commit id, binding) is compared; a stale writer, a replayed first ack and another binding change nothing |
+| Uncertain receipt | A batch that landed before the error is recognized by the read-back; one that did not is raised and not retried; an unreadable store stops the pass as `ack_unknown` |
+| Bounded work | 30 small misaligned groups with a page of 3 rows hold at most one page at a time and consume more than 15 pages; a legal group larger than a page is applied and acknowledged as one batch; `maxGroupRows` and `maxStatements` refuse without applying or acknowledging; the report counts reads, apply and ack statements, rows, bytes and peak rows |
+| Honest closing | `acknowledged_to_watermark` only against a fresh closing read with complete bound coverage; a commit arriving after the last read gives `journal_moved`; a counter without a commit gives `coverage_problem`; maxPages gives `holdpoint`, and holdpoint plus resume equals one pass; the stamped coverage checkpoint is persisted and resumed; `cutoverReady` is always false |
 | Dormant | No file outside the module and its test names it (apart from the test classification registry) |
 
-Mutation spot checks (offline, reverted): removing the previous-ack compare-and-swap, the piece-order check, the evidence-digest check or the resume from the stored ack each fails the suite. The defensive `incomplete_group` check on an unfinished boundary tail is unreachable by construction (a boundary page ends on a commit marker) and is kept as an invariant assertion.
+Mutation spot checks (offline, reverted): removing the event-key, group-digest, event-count, generation-verified, marker-digest, binding, exact-epoch guard, full-previous-ack, unaccounted-counts, baseline-receipt, journal-moved, statement-limit, prefix-consumption or read-back check each fails the suite.
 
 ## Findings that block the L3 request (see the [reference](../../reference/data/prediction-shadow-backfill.md))
 
