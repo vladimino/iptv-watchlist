@@ -117,7 +117,8 @@ export function eventPayload(kind,checkpoint,summary,nowMs){
 const zeroSummary=()=>({scanned:0,due:0,checked:0,hydrated:0,noPoster:0,retryable:0,deferredBusy:0,pending:0,rateLimit:false,durationMs:0});
 
 // ---- R2 access: one object, version-aware compare-and-swap like the negative index ----
-async function readCheckpoint(env){
+// AIR-788: exported, unchanged, so the inert D1 visibility adapter of the poster Events acknowledges through the very read and compare-and-swap this module uses.
+export async function readCheckpoint(env){
  let object;
  try{object=await env.BUCKET.get(CHECKPOINT_KEY);}catch{return {status:'unreadable',etag:null,checkpoint:null};}
  if(!object)return {status:'absent',etag:null,checkpoint:null};
@@ -126,7 +127,7 @@ async function readCheckpoint(env){
  const checkpoint=parseCheckpoint(body);
  return checkpoint?{status:'ok',etag:object.etag||null,checkpoint}:{status:'invalid',etag:object.etag||null,checkpoint:null};
 }
-async function writeCheckpoint(env,checkpoint,etag){
+export async function writeCheckpoint(env,checkpoint,etag){
  try{
   const options={httpMetadata:{contentType:'application/json'},onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}};
   const saved=await env.BUCKET.put(CHECKPOINT_KEY,JSON.stringify(checkpoint),options);
