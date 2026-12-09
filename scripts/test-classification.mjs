@@ -1128,6 +1128,12 @@ export const FILES={
  "discovery-busy-live-lease.mjs": {
   "suite": "core"
  },
+ "discovery-prior-generation-e2e.mjs": {
+  "suite": "core"
+ },
+ "discovery-prior-generation-proof.mjs": {
+  "suite": "core"
+ },
  "discovery-fence-collision.mjs": {
   "suite": "core"
  },
