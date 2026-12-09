@@ -16,6 +16,7 @@ import {mutateFilm} from './canonical-mutations.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
+import {applyLocalizationSource,localizationSourceOperation} from './canonical-metadata-sync-producer.js';
 
 export const DISCOVERY_ADMISSION_OPERATION='film_mutation';
 export const DISCOVERY_ORIGIN='discovery';
@@ -140,8 +141,36 @@ const titleOf=payload=>{try{const value=JSON.parse(payload)?.title;return typeof
 export function admissionInput(key,entry,at){
  const match=/^tmdb_([1-9]\d{0,11})$/.exec(String(key??''));
  if(!match||!plain(entry)||String(entry.tmdbId??'')!==match[1]||entry.canonicalIdentity!=='tmdb:'+match[1]||entry.mediaType==='tv'||entry.kind==='tv')return null;
- return {tmdbId:match[1],title:typeof entry.title==='string'?entry.title:null,at};
+ const title=typeof entry.title==='string'?entry.title:null,titleSource=titleSourceOf(entry,title);
+ return {tmdbId:match[1],title,at,...(titleSource?{titleSource}:{})};
 }
+// AIR-721. The explicit language of the admitted title, as the acquisition recorded it from the TMDB response (src/discovery.js movieTitleSource): a `ru` translation of that very value, never inferred. Anything else is no claim: the title is
+// then NOT offered as a localization source (the stored Film keeps what it has). The value must be this entry's own title and Russian text; an old snapshot without the record never gets one invented.
+const RUSSIAN_TEXT=/[а-яё]/i;
+export function titleSourceOf(entry,title){
+ const record=plain(entry)?entry.titleSource:null,value=typeof title==='string'?title.trim():'';
+ if(!plain(record)||record.source!=='tmdb'||record.language!=='ru'||record.languageBasis!=='explicit'||!value||record.languageValue!==value||!RUSSIAN_TEXT.test(value))return null;
+ if(typeof record.observedAt!=='string'||Number.isNaN(Date.parse(record.observedAt)))return null;
+ return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:value,observedAt:new Date(record.observedAt).toISOString()};
+}
+// The canonical localization source row of one admitted Film: source `discovery` (an automatic tier of fixed_order/v1), the explicit-language provenance and the observation time of the TMDB read. Its own operation, so the digest of the
+// film_mutation receipt is unchanged. The stable identity of the write is the Film, the value and the observation time.
+export const DISCOVERY_LOCALIZATION_SOURCE_VERSION='tmdb_translations_ru/v1';
+export function discoveryLocalizationInput(filmId,input){
+ const source=input?.titleSource;
+ if(!source||typeof filmId!=='string')return null;
+ return {kind:'film',id:filmId,at:input.at,sources:[{source:'discovery',value:source.languageValue,sourceVersion:DISCOVERY_LOCALIZATION_SOURCE_VERSION,provenance:{upstream:source.source,language:source.language,languageBasis:source.languageBasis,languageValue:source.languageValue},observedAt:source.observedAt}]};
+}
+// AIR-721: the localization source of ONE admitted Film, after (and independent of) its film_mutation unit. A Film that is not there (absent) or a title without an explicit Russian proof writes nothing and opens no receipt. The unit is its own
+// receipted operation (`localization_source`, origin `discovery`); the film admission above is neither widened nor re-digested. It works for a Film that already holds its original title: the stored original is never replaced by it.
+export async function applyDiscoveryLocalization(env,{event,input,now,replan,policy=RETRY_POLICY}={}){
+ const plan=await planAdmissionFilm(env,input);
+ const localization=discoveryLocalizationInput(plan.id,input);
+ if(!localization)return {state:'none',receipt:false};
+ return applyLocalizationSource(env,{origin:DISCOVERY_ORIGIN,event,input:localization,replan,now:typeof now==='function'?now:()=>now||new Date().toISOString(),policy});
+}
+// The CURRENT admission row of a movie id: the producer's own source for every re-plan.
+const currentAdmission=(db,tmdbId)=>one(db,"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
 // The environment-bound registry for the origin's own reconcile: the receipt stores no payload, so the re-plan reads the producer's own source, the CURRENT admission row of the Film's tmdb id.
 export function discoveryAdmissionRegistry(env,now){
  const replan=async receipt=>{
@@ -149,11 +178,21 @@ export function discoveryAdmissionRegistry(env,now){
   let tmdbId=/^film:tmdb:([1-9]\d{0,11})$/.exec(receipt.target.id)?.[1]||null;
   if(!tmdbId)tmdbId=(await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[receipt.target.id]))?.value||null;
   if(!tmdbId)return null;
-  const row=await one(db,"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
+  const row=await currentAdmission(db,tmdbId);
   if(!row)return null;
   return {tmdbId:String(tmdbId),title:titleOf(row.payload_json),at:clockOf(now)()};
  };
- return operationRegistry([discoveryAdmissionOperation({replan,now:clockOf(now)})]);
+ // AIR-721: the localization source of the same current admission row (its recorded explicit-language title, or none), re-planned the same way.
+ const localizationReplan=async receipt=>{
+  const db=database(env);
+  const tmdbId=/^film:tmdb:([1-9]\d{0,11})$/.exec(receipt.target.id)?.[1]||(await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[receipt.target.id]))?.value||null;
+  if(!tmdbId)return null;
+  const row=await currentAdmission(db,tmdbId);
+  if(!row)return null;
+  let entry=null;try{entry=JSON.parse(row.payload_json);}catch{return null;}
+  return discoveryLocalizationInput(receipt.target.id,admissionInput('tmdb_'+tmdbId,entry,clockOf(now)()));
+ };
+ return operationRegistry([discoveryAdmissionOperation({replan,now:clockOf(now)}),localizationSourceOperation({replan:localizationReplan,now:clockOf(now)})]);
 }
 // After one committed admission batch: `films` is the {key: entry} map handed to the writer and `written` its written keys. ONE marker read; below `open` it returns `skipped` and nothing else (the projector stays the only writer).
 // At `open` it admits at most ADMIT_PER_CALL of the written films (the rest, and any admission missed because the deadline passed or a write failed, is picked up by the sweep below on this or a later call), settles the origin's own
@@ -183,6 +222,15 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
    if(result.state==='noop')out.noop++;else out.applied++;
   }catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;
+   return;
+  }
+  // AIR-721: only an entry that carries an explicit Russian title proof; the film unit above never depends on it and a failure here is counted, never thrown.
+  if(!input.titleSource)return;
+  try{
+   const done=await applyDiscoveryLocalization(env,{event,input,now:clock});
+   if(done.state!=='noop'&&done.state!=='none'&&done.state!=='absent')out.localized=(out.localized||0)+1;
+  }catch(error){
+   out[DISCOVERY_ADMISSION_REFUSALS.has(error?.code)?'refused':'failed']++;
   }
  };
  const keys=[...new Set(written)];

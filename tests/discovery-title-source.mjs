@@ -1,0 +1,183 @@
+// AIR-721 (after the production visual acceptance of Wolf Man): the Russian title of a Discovery admission reaches the canonical localization source, so the shared display-title reader (and with it the Events journal) shows it.
+// Through the ACTUAL writers: the acquisition record (src/discovery.js catalogFilmFromDetail), admissionInput, admitDiscoveryFilms, the receipted localization_source unit, then the shared displayTitles and the Events film reader.
+// The language is the one TMDB explicitly states for the title (a `ru` translation of that very value); nothing is inferred. No proof, no write. Offline: sqlite3 D1 stand-in, fixtures only. No production read, no network.
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+
+const SRC=process.env.DISCOVERY_ADM_SRC?path.resolve(process.env.DISCOVERY_ADM_SRC):path.resolve('src');
+const load=name=>import(pathToFileURL(path.join(SRC,name)).href);
+const M=await load('canonical-discovery-admission-producer.js');
+const {PRODUCER_OPERATIONS,PRODUCER_WIRING}=await load('canonical-producers.js');
+const {OPERATION_KINDS,reconcileReceipts}=await load('canonical-receipts.js');
+const {writerRoute}=await load('canonical-writer-route.js');
+const {admissionInput,admitDiscoveryFilms,applyDiscoveryAdmission,discoveryAdmissionDigest,discoveryAdmissionContent,discoveryAdmissionOperation,discoveryAdmissionRegistry,planAdmissionFilm,ADMIT_PER_CALL,SWEEP_PER_CALL,DISCOVERY_ORIGIN}=M;
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-discovery-adm-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
+const template=path.join(root,'template.sqlite');
+if(process.env.DISCOVERY_ADM_TEMPLATE)fs.copyFileSync(process.env.DISCOVERY_ADM_TEMPLATE,template);
+else{
+ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+ assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+}
+const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
+let n=0;
+function database(stage='open'){
+ const file=path.join(root,'e-'+(n++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ if(['r2','prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
+ if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
+ if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
+ if(stage==='open')assert.equal(sqlite(file,BASELINE).status,0);
+ if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
+ return file;
+}
+const envOf=(file,options)=>({DB:d1Standin(file,options)});
+const code=expected=>error=>error.code===expected;
+const T='2026-11-13T10:00:00.000Z';
+const LATER='2026-11-13T11:00:00.000Z';
+const U='2026-11-01T00:00:00.000Z';
+const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
+const FID=k=>'film:tmdb:'+k;
+// A Film of the canonical store with stored ids [scheme,value,trusted,conflicting].
+const seedFilm=(file,id,{title='Kept',identity=null,ids=[],version=2}={})=>{
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ("+q(id)+","+version+","+q(identity)+","+q(title)+",'"+U+"');"+ids.map(([scheme,value,trusted=1,conflicting=0])=>"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ("+q(id)+","+q(scheme)+","+q(value)+","+trusted+","+conflicting+",NULL);").join('')).status,0);
+};
+const admit=(file,tmdb,{title='Admitted Title',state='current',kind='movie',id=null}={})=>assert.equal(sqlite(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ("+q(id||'tmdb_'+tmdb)+","+q(String(tmdb))+","+q(kind)+","+q((kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb)+",NULL,'run-1',1,"+q(state)+","+q(JSON.stringify({id:id||'tmdb_'+tmdb,tmdbId:String(tmdb),canonicalIdentity:(kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb,title}))+");").status,0);
+const entry=(tmdb,over={})=>({id:'tmdb_'+tmdb,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title:'Admitted Title',...over});
+const film=(file,id)=>rows(file,"SELECT contract_version,canonical_identity,original_title,updated_at FROM film WHERE id="+q(id))[0];
+const {readFilms,displayTitles}=await load('canonical-read-model.js');
+const reader=await load('canonical-catalog-reader.js');
+const SOURCES="SELECT source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=";
+const WOLF='film:tmdb:710295';
+const wolfEntry=(over={})=>entry(710295,{title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-12-09T10:00:00.000Z'},...over});
+const world=(file)=>{seedFilm(file,WOLF,{title:'Wolf Man',identity:'tmdb:710295',ids:[['tmdb','710295'],['letterboxd','qzSI']]});};
+const titleOf=async(file,id=WOLF)=>(await displayTitles(envOf(file),[id])).titles.get(id);
+const sources=(file,id=WOLF)=>rows(file,SOURCES+q(id));
+
+// 1. The acquisition records the language TMDB EXPLICITLY states, and nothing is inferred from letters, locale or a difference from the original.
+{
+ const context=vm.createContext({TextDecoder,Date,Map,Set,Number,String,JSON,Math,RegExp,Error,Promise,AbortSignal,fetch,console,URL,URLSearchParams});
+ vm.runInContext(fs.readFileSync('src/domain/scored-resolution.js','utf8')+'\nglobalThis.showMatchBasis=showMatchBasis;',context);
+ vm.runInContext(fs.readFileSync('src/sources.js','utf8')+';globalThis.mergeCatalogIdentity=mergeCatalogIdentity;',context);
+ vm.runInContext(fs.readFileSync(path.join(SRC,'discovery.js'),'utf8')+';globalThis.catalogFilmFromDetail=catalogFilmFromDetail;globalThis.movieTitleSource=movieTitleSource;',context);
+ const run=(movie,old)=>{context.args=[movie,{title:'Wolf Man',year:2025},old,'run-1','tmdb_710295',true];return JSON.parse(JSON.stringify(vm.runInContext('catalogFilmFromDetail(...args)',context)));};
+ const detail=(over={})=>({id:710295,title:'Вульфмен',original_title:'Wolf Man',release_date:'2025-01-15',runtime:103,genres:[],translations:{translations:[{iso_639_1:'ru',data:{title:'Вульфмен'}}]},...over});
+ const proven=run(detail());
+ assert.equal(proven.title,'Вульфмен');
+ assert.deepEqual({...proven.titleSource,observedAt:'T'},{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'T'});
+ assert.ok(!Number.isNaN(Date.parse(proven.titleSource.observedAt)));
+ // an unchanged value keeps its first observation time: a re-read is not a new observation
+ assert.equal(run(detail(),proven).titleSource.observedAt,proven.titleSource.observedAt);
+ // no proof, no claim: Cyrillic text without a ru translation entry, another language, a translation of another value, a missing list
+ for(const [name,movie] of [
+  ['cyrillic title, no translation entry',detail({translations:{translations:[]}})],
+  ['only a uk translation',detail({translations:{translations:[{iso_639_1:'uk',data:{title:'Вульфмен'}}]}})],
+  ['a ru translation of another value',detail({translations:{translations:[{iso_639_1:'ru',data:{title:'Человек-волк'}}]}})],
+  ['no translations at all',detail({translations:undefined})],
+  ['the title is the original (no translation)',detail({title:'Wolf Man',translations:{translations:[{iso_639_1:'ru',data:{title:''}}]}})],
+ ])assert.equal(run(movie).titleSource,undefined,name);
+ // an old snapshot's record never survives a title it no longer proves
+ assert.equal(run(detail({translations:{translations:[]}}),proven).titleSource,undefined,'a stale record is dropped');
+ assert.equal(run(detail({title:'Другое',translations:{translations:[{iso_639_1:'ru',data:{title:'Другое'}}]}}),proven).titleSource.languageValue,'Другое','a changed verified title is a new observation');
+}
+
+// 2. admissionInput carries the proof only when it is this entry's own, explicit, Russian title.
+{
+ const ok=admissionInput('tmdb_710295',wolfEntry(),T);
+ assert.deepEqual(ok.titleSource,{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-12-09T10:00:00.000Z'});
+ assert.equal(await discoveryAdmissionDigest(ok),await discoveryAdmissionDigest({...ok,titleSource:undefined}),'the film_mutation digest is unchanged by the proof');
+ for(const [name,over] of [
+  ['no record (an old snapshot)',{titleSource:undefined}],
+  ['another language',{titleSource:{...wolfEntry().titleSource,language:'en'}}],
+  ['an assumed basis',{titleSource:{...wolfEntry().titleSource,languageBasis:'assumed'}}],
+  ['the proof is for another value',{titleSource:{...wolfEntry().titleSource,languageValue:'Другое'}}],
+  ['a non-Russian text declared ru',{title:'Wolf Man',titleSource:{...wolfEntry().titleSource,languageValue:'Wolf Man'}}],
+  ['no observation time',{titleSource:{...wolfEntry().titleSource,observedAt:undefined}}],
+  ['another source',{titleSource:{...wolfEntry().titleSource,source:'epg'}}],
+ ])assert.equal(admissionInput('tmdb_710295',wolfEntry(over),T).titleSource,undefined,name);
+}
+
+// 3. The actual admission writer: Wolf Man, a Film that already holds its identity and its original title.
+{
+ const file=database('open');world(file);
+ assert.equal((await titleOf(file)).tier,'none','before: no localization');
+ const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0});
+ assert.equal(out.localized,1);assert.equal(out.failed,0);assert.equal(out.refused,0);
+ assert.equal(film(file,WOLF).original_title,'Wolf Man','the original title is not replaced by the localized one');
+ const [row,...rest]=sources(file);
+ assert.equal(rest.length,0);assert.equal(row.source,'discovery');assert.equal(row.value,'Вульфмен');
+ assert.deepEqual(JSON.parse(row.provenance_json),{upstream:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен'});
+ assert.equal(row.observed_at,'2026-12-09T10:00:00.000Z');
+ const resolved=await titleOf(file);
+ assert.equal(resolved.value,'Вульфмен');assert.equal(resolved.tier,'automatic');assert.equal(resolved.source,'discovery');
+ // The Events reader proves the identity (never a title or a bare id) and takes the shared canonical title, for both id forms of the same Film.
+ const names=await reader.catalogEventFilmTitles(envOf(file),[{scheme:'tmdb',value:'710295'},{scheme:'letterboxd',value:'qzSI',tmdb:'710295'}],ids=>displayTitles(envOf(file),ids));
+ assert.equal(names.get(reader.eventFilmKey('tmdb','710295')),'Вульфмен');
+ assert.equal(names.get(reader.eventFilmKey('letterboxd','qzSI','710295')),'Вульфмен');
+ const before=rows(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id="+q(WOLF))[0].revision;
+ // The same observation again: no new write, no receipt, no revision.
+ const receipts=one(file,'SELECT count(*) FROM canonical_write_receipt');
+ const again=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>LATER,sweepLimit:0});
+ assert.equal(again.localized,undefined);assert.equal(again.failed,0);
+ assert.equal(one(file,'SELECT count(*) FROM canonical_write_receipt'),receipts);
+ assert.equal(rows(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id="+q(WOLF))[0].revision,before);
+ // A changed verified title is a new observation: the row is replaced, not duplicated.
+ const changed=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry({title:'Вульфмен 2025',titleSource:{...wolfEntry().titleSource,languageValue:'Вульфмен 2025',observedAt:'2026-12-10T10:00:00.000Z'}})},written:['tmdb_710295'],now:()=>LATER,sweepLimit:0});
+ assert.equal(changed.localized,1);
+ assert.deepEqual(sources(file).map(item=>item.value),['Вульфмен 2025']);
+ assert.equal((await titleOf(file)).value,'Вульфмен 2025');
+}
+
+// 4. No proof, no write: an old snapshot, another language, a foreign identity. The stored Film and the resolver are unchanged.
+{
+ const file=database('open');world(file);
+ for(const [name,over] of [['old snapshot',{titleSource:undefined}],['another language',{titleSource:{...wolfEntry().titleSource,language:'en'}}]]){
+  const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry(over)},written:['tmdb_710295'],now:()=>T,sweepLimit:0});
+  assert.equal(out.localized,undefined,name);
+  assert.equal(sources(file).length,0,name);
+ }
+ assert.equal((await titleOf(file)).tier,'none');
+ // The same tmdb id held by another Film: the identity is refused before any write, so no source is recorded for either Film.
+ const other=database('open');world(other);seedFilm(other,'film:other',{title:'Other',ids:[['tmdb','710295',0,0]]});
+ const refused=await admitDiscoveryFilms(envOf(other),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0});
+ assert.equal(refused.refused,1);assert.equal(refused.localized,undefined);
+ assert.equal(one(other,'SELECT count(*) FROM film_localization_source'),0);
+}
+
+// 5. Precedence: an owner or reviewed title keeps its tier over the new automatic candidate, and an existing source of another Film is untouched.
+{
+ const file=database('open');world(file);
+ seedFilm(file,'film:tmdb:603',{title:'The Matrix',identity:'tmdb:603',ids:[['tmdb','603']]});
+ assert.equal(sqlite(file,"INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('film:tmdb:603','tmdb','Матрица','v1','{\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Матрица\"}','seed','2026-11-01T00:00:00.000Z','"+U+"');INSERT INTO film_dimension (film_id,dimension,status,source,value,authority,updated_at,attempts) VALUES ("+q(WOLF)+",'localization','reviewed','dictionary','Проверенное название','dictionary','"+U+"',0);").status,0);
+ const verity=JSON.stringify(sources(file,'film:tmdb:603'));
+ const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0});
+ assert.equal(out.failed,0);
+ const resolved=await titleOf(file);
+ assert.equal(resolved.value,'Проверенное название');assert.equal(resolved.tier,'reviewed','the reviewed title keeps precedence');
+ assert.equal(JSON.stringify(sources(file,'film:tmdb:603')),verity,'another Film is untouched');
+}
+
+// 6. The origin's own reconcile knows the localization operation, and a Film the writer cannot find opens no receipt.
+{
+ const file=database('open');
+ const registry=discoveryAdmissionRegistry(envOf(file),()=>T);
+ assert.deepEqual([...registry.keys()].sort(),['film_mutation','localization_source'],'the registry holds the film unit and the localization unit');
+ const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0});
+ // no Film existed: the film unit created it with its identity, and the localization followed on it
+ assert.equal(out.failed,0);
+ assert.equal(one(file,"SELECT count(*) FROM film_localization_source WHERE film_id="+q(WOLF)),1);
+}
+console.log('discovery-title-source: ok');

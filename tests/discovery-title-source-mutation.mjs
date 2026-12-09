@@ -1,0 +1,55 @@
+// AIR-721: mutation check of the Discovery title proof and its canonical localization source (src/discovery.js movieTitleSource, src/canonical-discovery-admission-producer.js). Each mutant is a copy of src/ with ONE rule removed or inverted;
+// tests/discovery-title-source.mjs, pointed at the copy with DISCOVERY_ADM_SRC, must fail. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live outside the repository tree.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {sqliteSync} from './sqlite-session.mjs';
+
+const MUTANTS=[
+ ["a title is called Russian without any translation entry","discovery.js","const hit=(movie?.translations?.translations||[]).some(","const hit=true||(movie?.translations?.translations||[]).some("],
+ ["any translation language counts","discovery.js","item?.iso_639_1==='ru'&&typeof item?.data?.title","typeof item?.data?.title"],
+ ["the proof is not bound to the title value","discovery.js","&&item.data.title.trim()===title);",");"],
+ ["an unchanged value gets a new observation time","discovery.js","observedAt:kept||now()","observedAt:now()"],
+ ["a stale proof survives a title it no longer proves","discovery.js","if(titleSource)record.titleSource=titleSource;else delete record.titleSource;","if(titleSource)record.titleSource=titleSource;"],
+ ["a record of another source is accepted","canonical-discovery-admission-producer.js","record.source!=='tmdb'||",""],
+ ["another language is accepted","canonical-discovery-admission-producer.js","record.language!=='ru'||",""],
+ ["an assumed basis is accepted","canonical-discovery-admission-producer.js","record.languageBasis!=='explicit'||",""],
+ ["a proof for another value is accepted","canonical-discovery-admission-producer.js","record.languageValue!==value||",""],
+ ["a Latin text declared Russian is accepted","canonical-discovery-admission-producer.js","||!RUSSIAN_TEXT.test(value))return null;",")return null;"],
+ ["a proof without an observation time is accepted","canonical-discovery-admission-producer.js","if(typeof record.observedAt!=='string'||Number.isNaN(Date.parse(record.observedAt)))return null;",""],
+ ["the localization unit is never run","canonical-discovery-admission-producer.js","const done=await applyDiscoveryLocalization(env,{event,input,now:clock});","const done={state:'none'};"],
+ ["the reconcile registry has no localization unit","canonical-discovery-admission-producer.js",",localizationSourceOperation({replan:localizationReplan,now:clockOf(now)})",""],
+ ["the source is recorded under another name","canonical-discovery-admission-producer.js","source:'discovery',value:source.languageValue","source:'epg',value:source.languageValue"],
+ ["the observation time is the write clock","canonical-discovery-admission-producer.js","observedAt:source.observedAt}]};","observedAt:input.at}]};"],
+ ["the explicit language is dropped from the provenance","canonical-discovery-admission-producer.js","language:source.language,languageBasis:source.languageBasis,languageValue:source.languageValue}","language:source.language}"]
+];
+
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));
+try{
+ const sources=new Map();
+ const text=file=>{if(!sources.has(file))sources.set(file,fs.readFileSync(path.join('src',file),'utf8'));return sources.get(file);};
+ for(const [name,file,from] of MUTANTS)assert.equal(text(file).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
+ // One shared template database (the whole migration chain), built once.
+ const template=path.join(dir,'template.sqlite');
+ const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
+ assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
+ const run=(env)=>new Promise(resolve=>{
+  const child=spawn(process.execPath,['tests/discovery-title-source.mjs'],{env:{...process.env,DISCOVERY_ADM_TEMPLATE:template,...env},stdio:['ignore','ignore','pipe']});
+  let err='';child.stderr.on('data',chunk=>{err+=chunk;});
+  child.on('close',code=>{assert.ok(!/SyntaxError|ReferenceError|ERR_MODULE_NOT_FOUND/.test(err),'broken mutant '+JSON.stringify(env)+': '+err.slice(0,300));resolve(code);});
+ });
+ assert.equal(await run({}),0,'the unmutated test passes');
+ const queue=MUTANTS.map(([name,file,from,to],index)=>{
+  const copy=path.join(dir,'src'+index);
+  fs.cpSync('src',copy,{recursive:true});
+  fs.writeFileSync(path.join(copy,file),text(file).replace(from,()=>to));
+  return {name,env:{DISCOVERY_ADM_SRC:copy}};
+ });
+ const survivors=[];
+ await Promise.all(Array.from({length:4},async()=>{while(queue.length){const item=queue.shift();const code=await run(item.env);fs.rmSync(item.env.DISCOVERY_ADM_SRC,{recursive:true,force:true});if(code===0)survivors.push(item.name);}}));
+ assert.deepEqual(survivors,[],'mutants that no test kills: '+survivors.join(', '));
+ console.log('discovery-title-source-mutation: ok ('+MUTANTS.length+' mutants killed)');
+}finally{fs.rmSync(dir,{recursive:true,force:true});}
