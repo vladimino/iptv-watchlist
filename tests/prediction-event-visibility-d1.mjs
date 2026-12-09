@@ -8,6 +8,9 @@ import {d1Standin} from './d1-standin.mjs';
 import * as Aux from '../src/prediction-aux-d1.js';
 import * as V from '../src/prediction-event-visibility-d1.js';
 import * as Store from '../src/event-record-store.js';
+import * as Import from '../src/event-history-import.js';
+import {memorySource,putLegacy,world as importWorld} from './event-history-import-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 const STAMP='2026-12-09T10:00:00.000Z';
 const GUARD={runId:'r1',epoch:1,token:null};
@@ -338,6 +341,91 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  for(const key of ['stop:m2','stop:m3'])assert.equal((await V.publishOutboxRow(w.env,await w.auth(),key,{guard:GUARD})).outcome,'published');
  assert.equal(count(w.file,'event_record'),3);
  const rep=await drive(w);assert.equal(rep.checked,0);
+}
+
+// ---- re-review P1.2: a recovered run is superseded whatever its payload (no Event plan, no inline bound, zero attempts) --------------------------------------------------------------------------------
+{
+ const w=world();
+ const huge=terminal('rbig',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+i,title:'😀'.repeat(150),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]}})),failure:[]}});
+ const row=await admitStop(w,'rbig',huge);
+ assert.equal((await V.measureOutboxEvent(row.event)).fits,false,'the fixture is an admitted, uninlinable payload');
+ sql(w.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('rbig',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
+ const out=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD});
+ assert.equal(out.outcome,'superseded');assert.equal(count(w.file,'event_record'),0);
+ assert.equal(outboxRow(w.file,'stop:rbig').state,'superseded');assert.equal(outboxRow(w.file,'stop:rbig').attempts,0);
+ // recovery wins the race while the publication plan is refused: still a supersession
+ const r=world();const rr=await admitStop(r,'rbig2',{...huge,id:'enrichment-rbig2',runId:'rbig2'});const authr=await r.auth();
+ const real=Store.planEventInsert;
+ sql(r.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('rbig2',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
+ assert.equal((await V.publishOutboxRow(r.env,authr,rr,{guard:GUARD})).outcome,'superseded');
+ void real;
+}
+
+// ---- re-review P1.3: the existing aux statement budget applies to the composed batch, before dispatch ------------------------------------------------------------------------------------------------
+{
+ // apostrophes count twice in an SQL literal: ~50.7k of them still fit the 102,400-byte admission statement (2n+667); with the P18 journal ACTIVE the settle tail embeds the full row again (plus its own fields) and does not.
+ const big=n=>terminal('bud',{details:{processed:1,success:[{filmId:'film:1',title:"'".repeat(n),status:'created'}],failure:[]}});
+ const results={};
+ for(const n of [30000,50700]){
+  const w=world();                             // journal inactive at admission
+  const row=await admitStop(w,'bud',big(n));
+  const c={main:Number(sql(w.file,'SELECT generation AS g FROM prediction_domain_authority WHERE id=1')[0].g),aux:Number(sql(w.file,'SELECT generation AS g FROM prediction_aux_authority WHERE id=1')[0].g),rec:Number(sql(w.file,'SELECT revision AS g FROM prediction_recovery_revision WHERE id=1')[0].g)};
+  sql(w.file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${c.main},aux_gen0=${c.aux},recovery_rev0=${c.rec} WHERE id=1`);
+  const auth=await w.auth();
+  results[n]=await code(V.publishOutboxRow(w.env,auth,row,{guard:GUARD}));
+  results[n+'_state']=[count(w.file,'event_record'),outboxRow(w.file,'stop:bud').state,outboxRow(w.file,'stop:bud').attempts];
+ }
+ assert.equal(results[30000],null,'a payload well inside the budget publishes with the journal active');
+ assert.equal(results[50700],'prediction_aux_budget','near the boundary the composed aux part is refused by the existing validator');
+ assert.deepEqual(results['50700_state'],[0,'pending',0],'refused before dispatch: no Event, row still pending, no half-commit');
+}
+
+// ---- re-review P1.1: the pending witness of an event that already exists as an ARCHIVE row (frozen payload imported at r2, marker flipped, then delivered at d1) --------------------------------------
+{
+ const iw=importWorld({source:memorySource({pageSize:5})});
+ const event=terminal('arch');
+ putLegacy(iw.source,event);
+ const pass=await Import.listingPass(iw.env,iw.source);assert.equal(pass.state,'complete');
+ await Import.readPass(iw.env,iw.source);
+ const applied=await Import.applyPass(iw.env,iw.source);assert.equal(applied.imported,1);
+ const before=sql(iw.file,"SELECT seq,id,origin,sort_key,gen,rev,rev_digest,published_at FROM event_record WHERE id='enrichment-arch'")[0];
+ assert.equal(before.origin,'archive');
+ // the SAME frozen payload is the pending witness of the prediction outbox (aux d1, lease held), still pending
+ sql(iw.file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+ sql(iw.file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
+ sql(iw.file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='"+STAMP+"' WHERE id=1");
+ sql(iw.file,"INSERT OR REPLACE INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','tk0',"+(Date.now()+3600000)+",'"+JSON.stringify({runId:'r1',epoch:1})+"')");
+ const env={DB:iw.env.DB,PREDICTION_DB_REQUIRED:'on'};
+ const auth=()=>Aux.readAuxAuthority(env.DB,env);
+ const admitted=(await Aux.admitOutbox(env.DB,await auth(),{kind:'stop',identity:'arch',event,journalKey:V.journalKeyOf(event),runId:'arch',guard:{runId:'r1',epoch:1,token:null}})).row;
+ assert.equal(admitted.state,'pending');
+ switchEventsToD1(iw.file);                      // only the scratch marker flips
+ const out=await V.publishOutboxRow(env,await auth(),admitted,{guard:{runId:'r1',epoch:1,token:null}});
+ assert.ok(['published','confirmed'].includes(out.outcome),out.outcome);
+ const after=sql(iw.file,"SELECT seq,id,origin,sort_key,gen,rev,rev_digest,published_at FROM event_record WHERE id='enrichment-arch'");
+ assert.equal(after.length,1,'no new Event');assert.deepEqual(after[0],before,'archive origin, original sort key, gen and seq are untouched');
+ assert.equal(sql(iw.file,"SELECT state FROM prediction_event_outbox WHERE event_key='stop:arch'")[0].state,'delivered','exactly one settlement');
+ assert.equal(Number(sql(iw.file,"SELECT count(*) AS n FROM event_record")[0].n),1);
+ // a second delivery is a proven no-op
+ assert.equal((await V.publishOutboxRow(env,await auth(),admitted,{guard:{runId:'r1',epoch:1,token:null}})).outcome,'already_delivered');
+}
+
+// ---- re-review P1.1: an incomplete stored generation is never acknowledged (the real schema intact) -------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const row=await admitStop(w,'torn');
+ const input=V.eventInputOf(row);
+ const gen=await Store.admissionDigest(input);
+ const at=input.occurredAt,key=String(9999999999999-Date.parse(at)).padStart(13,'0')+'1'+input.id;
+ const exec=text=>{const r=sqliteSync(['-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
+ exec(`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details,child_count) VALUES (50,'${input.id}','enrichment','archive',0,'${at}','${at}','${key}','${gen}',0,'${gen}','{}',3)`);
+ const code1=await code(V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD}));
+ assert.ok(['event_record_incomplete','event_record_inconsistent'].includes(code1),'refused: '+code1);
+ assert.equal(outboxRow(w.file,'stop:torn').state,'pending','the row is not flipped');
+ // and a row ALREADY delivered next to the same torn parent is not acknowledged either
+ sql(w.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:torn'");
+ const code2=await code(V.publishOutboxRow(w.env,await w.auth(),'stop:torn',{guard:GUARD}));
+ assert.ok(['event_record_incomplete','event_record_inconsistent'].includes(code2),'refused: '+code2);
 }
 
 // ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

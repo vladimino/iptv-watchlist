@@ -28,7 +28,7 @@ function literalBytes(value){
  const text=String(value);
  return 2+encoder.encode(text).length+(text.split("'").length-1);
 }
-function assertStatements(statements){
+export function assertStatements(statements){
  for(const [sql,params=[]] of statements){
   if(params.length>AUX_LIMITS.bindLimit)throw failed('prediction_aux_budget',undefined,'bind_limit');
   if(encoder.encode(sql).length+params.reduce((sum,value)=>sum+literalBytes(value),0)>AUX_LIMITS.statementBytes)throw failed('prediction_aux_budget',undefined,'statement_bytes');

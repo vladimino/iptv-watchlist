@@ -25,7 +25,7 @@
 // inline path fits. No new table, no scheduler, no universal outbox.
 import {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES} from './event-record-store.js';
 import {FENCE_VIOLATION} from './event-authority.js';
-import {admissionVerdict,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256} from './prediction-aux-d1.js';
+import {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256} from './prediction-aux-d1.js';
 
 export const VISIBILITY_TYPE='enrichment';
 // The name `pub` marks a payload written through the R2 `event_publication` index (ADR 0230); it is a transport marker of the legacy carrier, not Event content, so it is not copied into the D1 Event.
@@ -140,29 +140,41 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  if(current.compacted)return current.state==='delivered'?{outcome:'compacted',row:current}:(()=>{throw fault('outbox_compacted');})();
  // The digest recorded at admission is evidence of exactly what was admitted: a payload that does not reproduce it is corruption, never published.
  if(await sha256(current.event)!==current.payloadDigest)throw fault('prediction_aux_corrupt','outbox_payload_digest');
- const input=eventInputOf(current);
- try{validateEvent(input);}catch(error){throw classify(error);}
- let plan;
- try{plan=await planEventInsert(env,input);}catch(error){throw classify(error);}
- if(current.state==='delivered'){await proveEvent(env,plan);return {outcome:'already_delivered',row:current,id:plan.id,gen:plan.gen};}
-
- // A stop row belongs to a run: when a successor recovered it the record is superseded, never visible, and that settlement is made here (no attempt is counted, the Event statements are not in the batch).
+ // SUPERSESSION DOES NOT DEPEND ON PUBLICATION ELIGIBILITY (re-review P1.2). A stop row whose run a successor recovered needs no Event body and no publication plan: it is settled `superseded` BEFORE the Event-specific
+ // mapping, the inline bound and the publisher's schema gate, so an oversized or otherwise unpublishable payload of a recovered run is a settlement, not a failed delivery.
  const isStop=current.kind==='stop'&&current.runId;
+ const from=replay?['pending','quarantined']:['pending'];
  const supersede=async()=>{
-  const settle=await planSettleOutbox(db,authority,current.eventKey,'superseded',{guard,writer,fence,supersededRun:current.runId,now,from:replay?['pending','quarantined']:['pending'],strict:true});
-  await db.batch(prepare(db,[...settle.lead,...settle.tail]));
+  const settle=await planSettleOutbox(db,authority,current.eventKey,'superseded',{guard,writer,fence,supersededRun:current.runId,now,from,strict:true});
+  // The EXISTING aux statement budget (`runBatch`: 100 KiB of SQL literal bytes, 100 binds), checked before dispatch.
+  await runBatch(db,[...settle.lead,...settle.tail]);
   const after=await readOutboxRow(db,current.eventKey);
   if(after?.state!=='superseded')throw fault('event_visibility_unavailable','superseded_not_read_back');
   return {outcome:'superseded',row:after};
  };
- if(isStop&&await runRecovered(db,current.runId)){
+ const supersedeOrRead=async()=>{
   try{return await supersede();}
   catch(error){const after=await readOutboxRow(db,current.eventKey).catch(()=>null);if(after?.state==='superseded')return {outcome:'superseded',row:after};throw classify(error);}
+ };
+ if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId))return supersedeOrRead();
+ const input=eventInputOf(current);
+ try{validateEvent(input);}catch(error){throw classify(error);}
+ let plan;
+ try{plan=await planEventInsert(env,input);}
+ catch(error){
+  // A refused publication plan (inline bound, schema gate) for a run that is recovered in the meantime is still a supersession.
+  if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId).catch(()=>false))return supersedeOrRead();
+  throw classify(error);
  }
+ if(current.state==='delivered'){await proveEvent(env,plan);return {outcome:'already_delivered',row:current,id:plan.id,gen:plan.gen};}
+
  let settle;
  try{settle=await planSettleOutbox(db,authority,current.eventKey,'delivered',{guard,writer,fence,now,from:replay?['pending','quarantined']:['pending'],strict:true});}
  catch(error){throw classify(error);}
  const guards=isStop?[runNotSupersededGuard(current.runId)]:[];
+ // The aux part of the composed batch (fences, settle, supersession guard and the P18 tail with the full row in `evidence_json`) goes through the EXISTING budget validator before anything is dispatched; the Event statements
+ // keep the shared publisher's own bounds. Nothing is split: the batch stays one atomic unit.
+ try{assertStatements([...settle.lead,...guards,...settle.tail]);}catch(error){throw classify(error);}
  const statements=[...prepare(db,settle.lead),...prepare(db,guards),...plan.statements,...prepare(db,settle.tail)];
  try{await db.batch(statements);}
  catch(error){
@@ -172,9 +184,7 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
   if(after?.state==='superseded')return {outcome:'superseded',row:after};
   if(after?.state==='delivered'&&after.payloadDigest===current.payloadDigest){await proveEvent(env,plan);return {outcome:'confirmed',row:after,id:plan.id,gen:plan.gen};}
   // The supersession guard aborted the batch: re-check the run and settle it superseded instead of failing the attempt.
-  if(isStop&&failure.code==='prediction_aux_cas'&&await runRecovered(db,current.runId).catch(()=>false)){
-   try{return await supersede();}catch(error2){const again=await readOutboxRow(db,current.eventKey).catch(()=>null);if(again?.state==='superseded')return {outcome:'superseded',row:again};throw classify(error2);}
-  }
+  if(isStop&&failure.code==='prediction_aux_cas'&&await runRecovered(db,current.runId).catch(()=>false))return supersedeOrRead();
   throw failure;
  }
  const after=await readOutboxRow(db,current.eventKey);
