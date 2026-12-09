@@ -268,6 +268,31 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.equal(ledger(db).f0.state,'terminal','the owner decision stands');assert.equal(ledger(db).f0.last_reason,'owner_dismissed');
  void raced;
 }
+// 7d6. ADR 0252 decision 10: the mutually exclusive classes, the unknown cadence, and the membership fence INSIDE the reopening statement.
+{
+ assert.deepEqual(['owner_dismissed','age_exceeded','fetch_failed','not_found','history_exhausted','source_unavailable',null,'something_new'].map(WatchlistD1.classifyLegacyTerminal),['owner','age','exhaustion','exhaustion','exhaustion','exhaustion','unknown','unknown']);
+ for(const reason of WatchlistD1.LEGACY_EXHAUSTION_REASONS)assert.equal(WatchlistD1.classifyLegacyTerminal(reason),'exhaustion',reason);
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
+ const set=(lid,state,reason,attempts,at)=>db.prepare("UPDATE watchlist_admission_pending SET state=?, last_reason=?, attempts=?, next_retry_at=NULL, resolved_by='kept-proof', updated_at=? WHERE lid=?").bind(state,reason,attempts,at,lid).run();
+ const fresh=new Date(NOW-3600000).toISOString(),old=new Date(NOW-49*3600000).toISOString();
+ await set('f0','terminal','mystery_reason',9,fresh);await set('f1','terminal','mystery_reason',9,old);await set('f2','terminal','fetch_failed',9,fresh);
+ const ctx={guards:[epochGuard(1)]};
+ const first=await WatchlistD1.reopenLegacyTerminal(env,{now:NOW,limit:3},ctx);
+ assert.equal(first.ok,true);
+ assert.equal(ledger(db).f2.state,'pending','a known exhaustion reason is reopened');
+ assert.equal(ledger(db).f0.state,'terminal','an unknown row whose last write is newer than the last tier is NOT reopened (no blanket reopening)');
+ assert.equal(ledger(db).f1.state,'terminal','an unknown row is reconciled one per call, after the known rows: it waited behind a known one this call');
+ const second=await WatchlistD1.reopenLegacyTerminal(env,{now:NOW,limit:3},ctx);
+ assert.equal(ledger(db).f1.state,'pending','the aged unknown row is reconciled by ONE check at the last-tier cadence');
+ assert.equal(ledger(db).f1.last_reason,'mystery_reason');assert.equal(ledger(db).f1.attempts,9);
+ assert.equal(db.sql("SELECT resolved_by FROM watchlist_admission_pending WHERE lid='f1'")[0].resolved_by,'kept-proof','proof and reason are preserved');
+ assert.equal(ledger(db).f0.state,'terminal');void second;
+ // the id leaves the Watchlist between the read and the write: the on-list predicate is part of the UPDATE, so it matches nothing
+ await set('f2','terminal','fetch_failed',9,fresh);
+ const racing={DB:{...db,prepare:(...a)=>db.prepare(...a),batch:async list=>{await db.prepare("DELETE FROM watchlist_member WHERE lid='f2'").run();return db.batch(list);}}};
+ const raced=await WatchlistD1.reopenLegacyTerminal(racing,{now:NOW,limit:1},ctx);
+ assert.equal(ledger(db).f2.state,'terminal','membership changed inside the transition: never reopened');void raced;
+}
 // 7d5. ADR 0252 decision 10, fairness: a legacy backlog far above the step limit shares the slots with the healthy due rows and never starves them.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2),film(3),film(4),film(5)],'s1','2026-11-21T09:40:00.000Z');

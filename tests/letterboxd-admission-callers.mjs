@@ -261,6 +261,23 @@ const file=fresh('d1'),env=world(file);
  assert.equal(rowOf('rc2').sourceAttempts,6,'the sixth attempt is counted');
  for(let n=7;n<=9;n++){const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);}
  assert.equal(admissionRows(file).some(item=>item.source_code==='rc2'),false,'no admission from an intent whose source never answered');
+ // (2b) ADR 0252 decision 10: a legacy needs_review WRITTEN BY THE SOURCE CAP (positively identified) is given back to the queue when the step has nothing else to do; an evidence review with attempts stays; a row that changed is not reopened
+ {
+  const admitting=rowOf('rc2');
+  const kind=vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']);
+  const capWritten={...admitting,state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,intendedTmdb:null,sourceAttempts:6,sourceReason:'not_found'};
+  seedRow(capWritten);
+  const out=await step();
+  assert.equal(out.reopened,true,JSON.stringify(out));assert.equal(out.fetched,false,'the reopening itself fetches nothing');
+  const after=rowOf('rc2');
+  assert.deepEqual([after.state,after.reason,after.reasons,after.reasonKind,after.sourceAttempts,after.sourceReason],['pending','source_unavailable',['source_unavailable'],kind,6,'not_found'],'reason, reasons, kind and attempts are kept');
+  // an evidence review that also carries attempts is not the cap's row; a different reason kind or a missing source reason is not either
+  for(const changed of [{reason:'source_changed',reasons:['source_changed']},{reasonKind:'conflict'},{sourceReason:undefined},{sourceAttempts:5}]){
+   seedRow({...capWritten,...changed});
+   const kept=await step();
+   assert.notEqual(kept.reopened,true,JSON.stringify(changed));assert.equal(rowOf('rc2').state,'needs_review',JSON.stringify(changed));
+  }
+ }
 
  // PR #1018 review (P1-2): EVERY terminal rated decision at d1 is one batch with the history assertion of the history its reconcile observed. The competitor lands immediately before the terminal document batch.
  const moveBefore=(lid,fn)=>{let hit=0;return {count:()=>hit,env:{...env,DB:d1Standin(file,{onBatch:async list=>{
@@ -274,9 +291,11 @@ const file=fresh('d1'),env=world(file);
  assert.deepEqual([rowOf('rc2b').state,rowOf('rc2b').sourceAttempts,rowOf('rc2b').intendedTmdb],['admitting',6,'900075'],'counted, never terminal, the intent is kept');
  // (2b-legacy) a `needs_review` written by the old source cap (source_unavailable, six attempts) is reopened lazily to pending and goes through the ordinary source reacquisition; an evidence review stays
  reset();
- seedRow(row('rc2c','900086','/film/fixture-rc-86/','Fixture RDC',2011,{state:'needs_review',reason:'source_unavailable',sourceAttempts:6,intendedTmdb:null}));add('rc2c','fixture-rc-86','900086','Fixture RDC',2011);
+ seedRow(row('rc2c','900086','/film/fixture-rc-86/','Fixture RDC',2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']),sourceReason:'not_found',sourceAttempts:6,intendedTmdb:null}));add('rc2c','fixture-rc-86','900086','Fixture RDC',2011);
  const reopened=await step();
- assert.notEqual(rowOf('rc2c').state,'needs_review','the cap-written review is reopened and goes through the ordinary source reacquisition: '+JSON.stringify(reopened));
+ assert.equal(reopened.reopened,true,JSON.stringify(reopened));assert.equal(rowOf('rc2c').state,'pending','the cap-written review is given back to the queue (no fetch in that step)');
+ const reacquired=await step();
+ assert.notEqual(rowOf('rc2c').state,'needs_review','then it goes through the ordinary source reacquisition: '+JSON.stringify(reacquired));
  reset();
  seedRow(row('rc2d','900087','/film/fixture-rc-87/','Fixture RDD',2011,{state:'needs_review',reason:'source_changed',sourceAttempts:6,intendedTmdb:null}));
  await step();

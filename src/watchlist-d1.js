@@ -635,15 +635,45 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
 }
-// ADR 0252 decision 10: a legacy `terminal` row is reopened, lazily and boundedly, by ONE fenced write that moves it back to `pending` only while its observed state, attempts, reason and `updated_at` still match, the Sync epoch
-// fence of `ctx` holds and its id is still on the CURRENT Watchlist (class 1: a row whose id left the list is never reopened; membership is preserved, never recreated). Attempts, reason and the proof stay (the existing
-// settlement then runs unchanged). An owner decision (`owner_dismissed`) stays terminal whatever its attempts; every other terminal reason (the cap's `history_exhausted`, the charged `gone`/`definite` reasons,
-// `age_exceeded`, a reason this code does not know) is reopened, because since ADR 0252 nothing ends an item by attempts, age or receipt exhaustion: the normal check classifies it again and its typed outcome decides.
-// A concurrent owner dismissal, requeue or supersession changes the token, so the write matches nothing and the owner's decision stands. At most `limit` rows per call, oldest first (the existing queue order).
-// -> {ok:true,reopened:n,seen:n} | {ok:false,reason}
+// ADR 0252 decision 10: a legacy `terminal` row of the Watchlist ledger is classified POSITIVELY, mutually exclusively, in this order (the first match wins), from its stored last reason:
+//   1 not reopened   the id is no longer on the CURRENT Watchlist (membership is preserved, never recreated); the row is also not `terminal` any more (resolved, superseded, requeued).
+//   2 owner          `owner_dismissed` (the only business terminal this writer records: settlement writes `terminal` for an owner dismissal and, before ADR 0252, for the attempt cap). Stays, whatever its attempts.
+//   3 age-only       `age_exceeded`, whatever the attempts, while the id is still on the list.
+//   4 exhaustion     a reason in LEGACY_EXHAUSTION_REASONS: the cap wrote `terminal` for a transport stop, a not-now answer, `not_found` (gone) or a charged `definite` check reason, or `history_exhausted`.
+//   5 unknown        everything else, including a NULL reason. NOT reopened in bulk: one reconciliation check per call, only for a row whose last write is older than the last backoff tier (UNKNOWN_RECHECK_MS), so
+//                    the cadence is the last tier's; the check's typed outcome then classifies it (settlement runs unchanged on the reopened row and records the outcome).
+// Classes 3 and 4 are reopened lazily, at most `limit` per call, oldest first, by ONE fenced write that moves `terminal` -> `pending` only while the observed state, attempts, reason and `updated_at` still match, the
+// Sync epoch fence of `ctx` holds, and the id is STILL on the current Watchlist (the on-list predicate is part of the UPDATE itself, so a membership change in between matches nothing). Attempts, reason, retry time
+// and resolved_by are preserved (nothing is cleared or reset); only the state and `updated_at` move. A concurrent owner dismissal, requeue or supersession changes the row token: the write matches nothing and the
+// owner's decision stands. -> {ok:true,reopened,seen,classes:{age,exhaustion,unknown,owner}} | {ok:false,reason}
 // The attempt count above which a row is a legacy/worn row for the selection's fairness only (the former cap of 6; it ends nothing).
 const LEGACY_ATTEMPTS=6;
 export const LEGACY_OWNER_TERMINAL_REASONS=Object.freeze(['owner_dismissed']);
+export const LEGACY_AGE_REASONS=Object.freeze(['age_exceeded']);
+// The known reasons the attempt cap wrote (inventory of the reason vocabulary of the shared check, `letterboxd-diary-identity.js`, the admission writers and the legacy report).
+export const LEGACY_EXHAUSTION_REASONS=Object.freeze([
+ // transport (and the legacy ambiguous pair)
+ 'forbidden','challenge','rate_limited','timeout','network_error','upstream_5xx','tmdb_unavailable','upstream_cooldown','fetch_failed','oversized','tmdb_fetch_failed',
+ // not now (restated on a capped row)
+ 'deferred','unavailable','admission_closed','admission_unavailable','in_flight','admission_skipped','admission_held','diary_cap','epoch_fenced','persist_failed','owner_requeued','entry_changed','checking','ownership_changed','contended',
+ // gone
+ 'not_found',
+ // charged definite reasons
+ 'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','tmdb_multiple','title_missing','slug_missing','slug_mismatch','shortlink_mismatch','page_missing',
+ 'other_tmdb_claim','other_code_on_film','code_on_other_film','lid_claim_conflict','canonical_mismatch','film_id_taken','identity_not_tmdb','invalid_lid','lid_unverified','film_missing','evidence_unrecorded','link_interrupted',
+ 'settled_unexpected','attach_not_recorded','attach_root_invalid','admission_missing','lid_only_present','lid_only_page','lid_only_ownership_incomplete','lid_only_intent','ratings_tmdb_link','linking','check_failed','intent_moved',
+ 'source_changed','unresolved','acquire_failed','cooldown_invalid','page_tools_missing',
+ // the receipt-history exhaustion of ADR 0219/0207 (the refusal this record removes)
+ 'history_exhausted','operation_key_history_exhausted','operation_key_history_oversized',
+]);
+export const UNKNOWN_RECHECK_MS=48*3600000;
+export function classifyLegacyTerminal(reason){
+ const r=reason==null?null:String(reason);
+ if(r!==null&&LEGACY_OWNER_TERMINAL_REASONS.includes(r))return 'owner';
+ if(r!==null&&LEGACY_AGE_REASONS.includes(r))return 'age';
+ if(r!==null&&LEGACY_EXHAUSTION_REASONS.includes(r))return 'exhaustion';
+ return 'unknown';
+}
 export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -654,19 +684,28 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
  try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
- const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=a.lid)";
+ const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=lid_ref)";
+ const onListOf=ref=>onList.replace('lid_ref',ref);
+ const quoted=list=>list.map(reason=>"'"+reason+"'").join(',');
  let rows;
- try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+LEGACY_OWNER_TERMINAL_REASONS.map(()=>'?').join(',')+")) AND "+onList+" ORDER BY a.first_seen_version, a.lid LIMIT ?",[...LEGACY_OWNER_TERMINAL_REASONS,size]);}
+ // known classes first (3, 4), then unknown (5); never the owner class; the id must be on the current list
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" ORDER BY CASE WHEN a.last_reason IN ("+quoted([...LEGACY_AGE_REASONS,...LEGACY_EXHAUSTION_REASONS])+") THEN 0 ELSE 1 END, a.first_seen_version, a.lid LIMIT ?",[size+1]);}
  catch{return {ok:false,reason:'unavailable'};}
+ const classes={age:0,exhaustion:0,unknown:0,owner:0};
  let reopened=0;
  for(const row of rows){
+  const kind=classifyLegacyTerminal(row.last_reason);
+  if(kind==='owner')continue;
+  if(reopened>=size)break;
+  // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
+  if(kind==='unknown'&&(reopened>0||!(Date.parse(row.updated_at)<=now-UNKNOWN_RECHECK_MS)))continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-   ["UPDATE watchlist_admission_pending SET state='pending', next_retry_at=NULL, resolved_by=NULL, updated_at=? WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ?",[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=? WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);
-  if(outcome==='ok')reopened++;
+  if(outcome==='ok'){reopened++;classes[kind]++;}
   else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
  }
- return {ok:true,reopened,seen:rows.length};
+ return {ok:true,reopened,seen:rows.length,classes};
 }
 // AIR-599: the film URLs the CURRENT Watchlist snapshot lists for some ids (read only): the authoritative same-lid evidence of the film slug when the first-seen snapshot is pruned. A pending id that left the list
 // is not returned (it is superseded by the removal effect). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}

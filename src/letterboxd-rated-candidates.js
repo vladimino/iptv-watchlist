@@ -1089,18 +1089,21 @@ const LetterboxdRatedCandidates = (() => {
   // One pending code, or one enrichment continuation. A stop is stored and the next code is not fetched.
   // `code` selects that one pending or admitting row and does not walk the rest of the queue.
   // `lidOnlyRules` (AIR-673, tests and the owner's step 8 only): the H1 page rules of the dormant lid-only branch; omitted, the shipped EMPTY rules apply and no page can prove a lid-only Film.
-  // ADR 0252 decision 10 (rated candidates): a legacy `needs_review` row WRITTEN BY THE SOURCE CAP (reason `source_unavailable` with six or more source attempts: the exhaustion-only class) is reopened, lazily (one row per
-  // step) and by one compare-and-swap on the document, back to `pending`, keeping its attempts and source reason. A `needs_review` row with any other reason is an evidence review (a changed source, a historical alias
-  // conflict, a refuted claim): it stays. The step then re-acquires the page like any pending row, and its typed outcome decides.
+  // ADR 0252 decision 10 (rated candidates): a legacy `needs_review` row WRITTEN BY THE SOURCE CAP is positively identified by ALL of: state `needs_review`, reason `source_unavailable`, the exact reasons list and reason kind
+  // the cap wrote, six or more source attempts and the stored `sourceReason`. Anything else is an evidence review (a changed source, a historical alias conflict, a refuted claim) and stays. The step reopens one such
+  // row ONLY when it has nothing else to do (no stop is stored, no requested code, no pending or enrichment work: the same selection the step makes), by ONE compare-and-swap on the document that matches the row
+  // exactly as it was observed (every field, so a changed source, requeue, supersession or reason/evidence change in between matches nothing). The row keeps its attempts, reason, reasons, reason kind and source
+  // reason (audit); only `state` moves back to `pending`. The next step re-acquires the page like any pending row and its typed outcome decides.
+  const capReview = row => { const capReasons = reviewReasons('source_unavailable'); return row && row.state === 'needs_review' && row.reason === 'source_unavailable' && JSON.stringify(row.reasons) === JSON.stringify(capReasons.reasons)
+    && row.reasonKind === capReasons.reasonKind && Number.isInteger(row.sourceAttempts) && row.sourceAttempts >= 6 && typeof row.sourceReason === 'string'; };
   async function reopenSourceCapReview(env, key, doc) {
-    const capReview = row => row && row.state === 'needs_review' && row.reason === 'source_unavailable' && Number.isInteger(row.sourceAttempts) && row.sourceAttempts >= 6;
     const code = Object.keys(doc.candidates || {}).sort().find(candidate => capReview(doc.candidates[candidate]));
     if (!code) return false;
+    const observed = JSON.stringify(doc.candidates[code]);
     const saved = await casDoc(env, key, null, current => {
       const row = current.candidates[code];
-      if (!capReview(row)) return null;
-      const {reason, reasons, reasonKind, ...rest} = row;
-      current.candidates[code] = {...rest, state: 'pending'};
+      if (!capReview(row) || JSON.stringify(row) !== observed) return null;
+      current.candidates[code] = {...row, state: 'pending'};
       return current;
     }, {extra: []});
     return saved.changed === true;
@@ -1121,7 +1124,6 @@ const LetterboxdRatedCandidates = (() => {
     let opened = await readDoc(env, key);
     if (opened.value === undefined) return {error: 'storage_unavailable'};
     if (!opened.value) return {error: 'not_eligible'};
-    if (atD1 && await reopenSourceCapReview(env, key, opened.value).catch(() => false)) opened = await readDoc(env, key);
     if (opened.value === undefined) return {error: 'storage_unavailable'};
     const doc = opened.value;
     if (doc.checkpoint?.stopped && !resume) return withWrites({pending: true, fetched: false, stop: doc.checkpoint.stopped, code: doc.checkpoint.stopped.code || null, phase: doc.checkpoint.stopped.phase || 'identity'}, false, 'none');
@@ -1135,7 +1137,11 @@ const LetterboxdRatedCandidates = (() => {
     } else {
       const checkpoint = resume ? {cursor: doc.checkpoint?.cursor || null, stopped: null} : doc.checkpoint;
       const view = LetterboxdRatedAdmission.resumePending(checkpoint, doc.candidates);
-      if (!view.next) return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
+      if (!view.next) {
+        // nothing else to do: one cap-written review is given back to the queue (no fetch in this step; the next step acquires it)
+        if (atD1 && !resume && await reopenSourceCapReview(env, key, doc).catch(() => false)) return withWrites({pending: true, fetched: false, stop: null, remaining: 1, phase: 'identity', reopened: true}, true, 'document');
+        return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
+      }
       code = view.next;
       item = doc.candidates[code];
       phase = view.phase;
