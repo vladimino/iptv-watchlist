@@ -1232,7 +1232,7 @@ function eventFilmRefs(events){
 }
 async function presentEventFilmTitles(env,events){
  try{
-  if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function')return;
+  if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
   const refs=[],queries=[];
   for(const ref of eventFilmRefs(events)){
    const id=typeof ref.id==='string'?ref.id:'',tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id),stated=ref.film.tmdb!=null&&/^[1-9]\d{0,11}$/.test(String(ref.film.tmdb))?String(ref.film.tmdb):null;
@@ -1242,7 +1242,8 @@ async function presentEventFilmTitles(env,events){
    refs.push(ref);
   }
   if(!refs.length)return;
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries.slice(0,CanonicalCatalogReader.EVENT_FILM_MAX));
+  const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
   for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
  }catch{}
 }

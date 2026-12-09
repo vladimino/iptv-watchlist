@@ -197,19 +197,20 @@ export async function catalogFilmIdentityBridge(env,id){
  return found;
 }
 
-// AIR-721. The current localized title of the Films that stored events refer to (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
-// A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare
-// movie id is no proof by itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity
-// agreeing) and carry the SAME claim as the reference; a Letterboxd reference that also states a TMDB id must agree with the owner's movie claim. The title is the owner's reviewed localization, else its provisional
-// one (the rule of catalogStartedFilm). Returns Map<'scheme:value',title>; a reference that is unknown, ambiguous, conflicting, retired, redirected or without a localization is absent (the caller keeps the stored
-// text). Called at `open` only: any other marker state throws before a statement. A fixed number of statements per chunk of EVENT_FILM_CHUNK references (no per-Film statement); a moved generation is refused.
+// AIR-721. The Films that stored events refer to, and their CURRENT display title (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
+// A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare movie id is no proof by
+// itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity agreeing) and carry the SAME
+// claim as the reference; a Letterboxd reference that also states a TMDB id must agree with the owner's movie claim. The TITLE is not chosen here: it comes from the injected `titleReader(filmIds)`, the shared canonical
+// display-title responsibility (`displayTitles` of the canonical read model module: current owner evidence, owner_conflict as a typed outcome with no lower tier chosen, then the shared localization policy), asked in chunks of
+// EVENT_FILM_CHUNK Films. A Film whose resolution has no value or is an owner conflict has no title (the caller keeps the stored text). Returns Map<eventFilmKey,title>; a reference that is unknown, ambiguous,
+// conflicting, retired, redirected or without a resolved title is absent. There is no cap on the references of a page: they are deduplicated by their full key and read in chunks, a fixed number of statements per chunk
+// (no per-Film statement). Called at `open` only: any other marker state throws before a statement; a generation that moved during the reads is refused.
 export const EVENT_FILM_CHUNK=80;
-export const EVENT_FILM_MAX=400;
 // The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
 export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
 const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
-const EVENT_TITLES_SQL="SELECT d.film_id AS film_id,d.value AS value,d.status AS status FROM film_dimension d WHERE d.film_id IN (SELECT value FROM json_each(?)) AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>''";
-export async function catalogEventFilmTitles(env,refs){
+export async function catalogEventFilmTitles(env,refs,titleReader){
+ if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
  const out=new Map(),wanted=new Map();
  for(const ref of Array.isArray(refs)?refs:[]){
   const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
@@ -218,7 +219,6 @@ export async function catalogEventFilmTitles(env,refs){
   wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
  }
  if(!wanted.size)return out;
- if(wanted.size>EVENT_FILM_MAX)throw failed('canonical_read_unavailable');
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const db=database(env);
@@ -246,15 +246,16 @@ export async function catalogEventFilmTitles(env,refs){
  }
  if(!proven.size)return out;
  const films=[...new Set(proven.values())],names=new Map();
- try{
-  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
-   for(const row of await many(db,EVENT_TITLES_SQL,[JSON.stringify(films.slice(at,at+EVENT_FILM_CHUNK))])){
-    const kept=names.get(row.film_id),title=typeof row.value==='string'?row.value.trim():'';
-    if(title&&(!kept||(kept.status!=='reviewed'&&row.status==='reviewed')))names.set(row.film_id,{title,status:row.status});
-   }
+ for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
+  const answer=await titleReader(films.slice(at,at+EVENT_FILM_CHUNK));
+  const titles=answer?.titles instanceof Map?answer.titles:null;
+  if(!titles)throw failed('canonical_read_invalid');
+  for(const film of films.slice(at,at+EVENT_FILM_CHUNK)){
+   const resolved=titles.get(film),value=typeof resolved?.value==='string'?resolved.value.trim():'';
+   if(value&&resolved.tier!=='owner_conflict')names.set(film,value);
   }
- }catch(error){throw failed('canonical_read_unavailable',error);}
- for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name.title);}
+ }
+ for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);}
  await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
  return out;
 }
