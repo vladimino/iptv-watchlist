@@ -544,6 +544,17 @@ export async function outboxAdmission(authority,{kind,identity,event,journalKey,
  // original ones and the preserved row stays the documented no-op (no event is supplied for it by the caller).
  return {eventKey,digest,at,stamp,expectInsert,statements:[...guardsFor(authority,null,{fence:writer?'writer':'target',writer}),['INSERT INTO prediction_event_outbox (event_key, kind, event_id, at, journal_key, run_id, state, attempts, since, last_attempt_at, settled_at, payload_digest, payload_compacted, event_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING',[eventKey,kind,String(event.id),at,journalKey,runId,'pending',0,stamp,null,null,digest,0,JSON.stringify(event)]],...(expectInsert?[['UPDATE prediction_aux_cas SET ok=(SELECT (count(*)=1) FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND since=? AND state=\'pending\' AND payload_compacted=0 AND journal_key IS ?) WHERE id=1',[eventKey,digest,stamp,journalKey??null]]]:[])]};
 }
+// AIR-786: the EXACT admission verdict of a payload, from the real statement builder and the real byte and bind budget (`assertStatements`, the same check `runBatch` applies). It builds the admission INSERT through
+// `outboxAdmission` and measures it; nothing is written. `{admissible, reason, statementBytes}`: the character bound of the column (65,536) and the statement bound of the batch.
+export async function admissionVerdict({kind='stop',identity='sizing',event,journalKey=null,runId=null,now=Date.now}){
+ const chars=[...JSON.stringify(event)].length;
+ const built=await outboxAdmission({generation:0,journalActive:false},{kind,identity,event,journalKey,runId,now});
+ const insert=built.statements[built.statements.length-1];
+ const statementBytes=encoder.encode(insert[0]).length+insert[1].reduce((sum,value)=>sum+literalBytes(value),0);
+ if(chars>65536)return {admissible:false,reason:'event_chars',chars,statementBytes};
+ try{assertStatements([insert]);}catch(error){return {admissible:false,reason:error.detail||error.code,chars,statementBytes};}
+ return {admissible:true,reason:null,chars,statementBytes};
+}
 // The target run must not have been recovered by a successor in the meantime: a compare-and-swap on the run's OWN row, in the same batch as its terminal write.
 export const runNotSupersededGuard=runId=>["UPDATE prediction_aux_cas SET ok=(SELECT count(*)=0 FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL) WHERE id=1",[String(runId)]];
 // Settles a record after the journal proved the write (or a recovering run superseded it). Monotone and idempotent: a settled row stays as it is.

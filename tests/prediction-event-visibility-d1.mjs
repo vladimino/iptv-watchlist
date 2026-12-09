@@ -37,16 +37,35 @@ function world({events='d1',journal=false}={}){
 const terminal=(runId,over={})=>({id:'enrichment-'+runId,type:'enrichment',runId,at:'2026-12-09T09:30:00.000Z',queueSchemaVersion:6,stage:'complete',title:'Пакет прогнозов завершён',reason:'manifest_spent',trigger:'scheduled',added:2,updated:1,failed:0,checked:3,presentation:'batch_v2_terminal',protocol:'batch_v2',
  details:{processed:3,success:[{filmId:'film:1',title:'Один',year:2001,status:'created',rating:4,source:{kinds:['metadata']}},{filmId:'film:2',title:'Два',year:2002,status:'created',rating:3.5,source:{kinds:['metadata','web_research'],accesses:['full_text']}},{filmId:'film:3',title:'Три',status:'recalculated',source:{}}],failure:[]},...over});
 const skipped=(id,over={})=>({id:'enrichment-skipped-'+id,type:'enrichment',at:'2026-12-09T09:31:00.000Z',stage:'skipped',protocol:'batch_v2',presentation:'batch_v2_skipped',reason:'already_running',requestId:id,...over});
-const admitStop=async(w,runId,event=terminal(runId))=>(await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:runId,event,journalKey:'events/items/'+runId+'.json',runId,guard:GUARD})).row;
-const admitSkip=async(w,id,event=skipped(id))=>Aux.admitOutbox(w.db,await w.auth(),{kind:'skipped',identity:id,event,journalKey:'events/items/skip-'+id+'.json',fence:'target'});
+const admitStop=async(w,runId,event=terminal(runId))=>(await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:runId,event,journalKey:V.journalKeyOf(event),runId,guard:GUARD})).row;
+const admitSkip=async(w,id,event=skipped(id))=>Aux.admitOutbox(w.db,await w.auth(),{kind:'skipped',identity:id,event,journalKey:V.journalKeyOf(event),fence:'target'});
 const outboxRow=(file,key)=>sql(file,`SELECT * FROM prediction_event_outbox WHERE event_key='${key}'`)[0];
+// A TEST-LOCAL stand-in for the orchestration that stays in src/enrichment.js (auxDeliverPending/auxFlushRow): the existing bounded snapshot, up to 3 attempts per row through the primitive, the existing failure accounting and compaction.
+// The module under test exports ONLY the primitive; this is the wiring contract the future slice must honour (a fresh authority per row; settled outcomes count as delivered).
+const SETTLED=['published','confirmed','already_delivered','superseded','compacted'];
+async function drive(w,{runId=null,limit=Aux.AUX_LIMITS.drainLimit,guard=GUARD,fence=null,now=Date.now}={}){
+ const report={checked:0,delivered:0,failed:0,quarantined:0,codes:{}};
+ const snapshot=await Aux.drainSnapshot(w.db,{runId,limit,now});
+ for(const row of snapshot.pending){
+  report.checked++;let done=false,last=null;
+  for(let attempt=0;attempt<3&&!done;attempt++){
+   try{const out=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:fence?null:guard,fence,now});done=SETTLED.includes(out.outcome);if(done)report.delivered++;}
+   catch(error){last=error;}
+  }
+  if(!done){report.failed++;report.codes[last?.code||'unknown']=(report.codes[last?.code||'unknown']||0)+1;
+   const fresh=await Aux.readOutboxRow(w.db,row.eventKey);
+   try{if(fresh&&fresh.state==='pending'&&await Aux.failOutbox(w.db,await w.auth(),fresh,{guard:fence?null:guard,fence,now})==='quarantined')report.quarantined++;}catch{}}
+ }
+ if(snapshot.compactable.length)await Aux.compactSettled(w.db,await w.auth(),{keys:snapshot.compactable,now});
+ return report;
+}
 const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,child_count,source_count FROM event_record ORDER BY seq');
 
 // ---- the mapping ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
- const row={eventId:'enrichment-r1',at:STAMP,compacted:false,event:{...terminal('r1'),pub:2}};
+ const row={eventId:'enrichment-r1',at:'2026-12-09T09:30:00.000Z',journalKey:'events/pub/enrichment-r1.json',compacted:false,event:{...terminal('r1'),pub:2}};
  const input=V.eventInputOf(row);
- assert.deepEqual([input.id,input.type,input.occurredAt,input.phase,input.refs,input.sources],['enrichment-r1','enrichment',STAMP,null,[],[]]);
+ assert.deepEqual([input.id,input.type,input.occurredAt,input.phase,input.refs,input.sources],['enrichment-r1','enrichment','2026-12-09T09:30:00.000Z',null,[],[]]);
  assert.equal('pub' in input.details||'id' in input.details||'type' in input.details||'at' in input.details,false,'identity fields and the R2 transport marker are not Event content');
  assert.deepEqual(input.details.details.success.length,3,'every film row stays inside details, nothing is moved or dropped');
  assert.equal(input.details.stage,'complete');
@@ -87,7 +106,7 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  const auth=await w.auth();// the authority read is itself a batch: read it before arming a hook
  w.hooks.afterBatch=async()=>{throw new Error('D1_ERROR: network connection lost');};
  const out=await V.publishOutboxRow(w.env,auth,admitted,{guard:GUARD});
- assert.equal(out.outcome,'already_delivered','the stored row decides: delivered with its Event');
+ assert.equal(out.outcome,'confirmed','the stored row decides: delivered with its Event proven');
  assert.equal(count(w.file,'event_record'),1);assert.equal(outboxRow(w.file,'stop:r2').state,'delivered');
  // a lost reply BEFORE the commit (the batch never ran): nothing is visible and the row is still pending
  const w2=world();const a2=await admitStop(w2,'r2');const auth2=await w2.auth();
@@ -116,12 +135,24 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  const a4=await admitStop(legacy,'r3');
  assert.equal(await code(V.publishOutboxRow(legacy.env,await legacy.auth(),a4,{guard:GUARD})),'event_authority_legacy');
  assert.equal(count(legacy.file,'event_record'),0);assert.equal(outboxRow(legacy.file,'stop:r3').state,'pending');
- // 5. concurrent replay: the same identity delivered by a twin between our read and our batch. The batch's own `changes()=1` fails closed, nothing of ours is written, the stored row answers.
+ // 5. a row flipped to `delivered` by another path (the legacy R2 delivery, or any settle) between our read and our batch has NO D1 Event: it is never acknowledged, the call fails closed
  const c=world();const a5=await admitStop(c,'r5');const auth5=await c.auth();
  c.hooks.beforeBatch=async()=>{sql(c.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:r5'");};
- const raced=await V.publishOutboxRow(c.env,auth5,a5,{guard:GUARD});
- assert.equal(raced.outcome,'already_delivered');
- assert.equal(count(c.file,'event_record'),0,'the losing batch rolled its Event back with it');
+ assert.equal(await code(V.publishOutboxRow(c.env,auth5,a5,{guard:GUARD})),'event_visibility_unproven');
+ assert.equal(count(c.file,'event_record'),0,'the losing batch rolled back and no Event is claimed');
+ // 5b. a row stored as `delivered` with no Event (legacy-delivered) is not acknowledged either
+ const c2=world();await admitStop(c2,'r5b');sql(c2.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:r5b'");
+ assert.equal(await code(V.publishOutboxRow(c2.env,await c2.auth(),'stop:r5b',{guard:GUARD})),'event_visibility_unproven');
+ // 5c. a twin that delivered the SAME identity through this primitive between our read and our batch is confirmed with its Event proven
+ const c3=world();const a5c=await admitStop(c3,'r5c');const auth5c=await c3.auth();
+ c3.hooks.beforeBatch=async()=>{await V.publishOutboxRow(c3.env,await c3.auth(),a5c,{guard:GUARD});};
+ const twin=await V.publishOutboxRow(c3.env,auth5c,a5c,{guard:GUARD});
+ assert.equal(twin.outcome,'confirmed');assert.equal(count(c3.file,'event_record'),1);
+ // 5d. delivered row whose Event body differs (conflicting Event of the same id): a conflict, never acknowledged
+ const c4=world();const a5d=await admitStop(c4,'r5d');
+ await Store.publishEvent(c4.env,{...V.eventInputOf(a5d),details:{stage:'other'}});
+ sql(c4.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:r5d'");
+ assert.equal(await code(V.publishOutboxRow(c4.env,await c4.auth(),'stop:r5d',{guard:GUARD})),'event_identity_conflict');
  // 6. two concurrent callers of one identity: exactly one Event, one delivered row
  const d=world();const a6=await admitStop(d,'r6');
  const both=await Promise.all([V.publishOutboxRow(d.env,await d.auth(),a6,{guard:GUARD}).catch(e=>({outcome:e.code})),V.publishOutboxRow(d.env,await d.auth(),a6,{guard:GUARD}).catch(e=>({outcome:e.code}))]);
@@ -138,15 +169,17 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
 {
  const w=world();
  const admitted=await admitStop(w,'r8');
- // the run was recovered by a successor: a pending stop row is refused in the SAME batch, nothing becomes visible
+ // the run was recovered by a successor: the PRIMITIVE settles the row superseded itself (no Event, no attempt counted)
  sql(w.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('r8',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
- assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})),'prediction_aux_cas');
- assert.equal(count(w.file,'event_record'),0);assert.equal(outboxRow(w.file,'stop:r8').state,'pending');
- // the existing settle records the supersession; the adapter then publishes nothing for it
- await Aux.settleOutbox(w.db,await w.auth(),'stop:r8','superseded',{guard:GUARD,supersededRun:'r8'});
  const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
  assert.equal(out.outcome,'superseded');assert.equal(count(w.file,'event_record'),0);
- assert.equal(outboxRow(w.file,'stop:r8').state,'superseded');
+ assert.equal(outboxRow(w.file,'stop:r8').state,'superseded');assert.equal(outboxRow(w.file,'stop:r8').attempts,0,'a supersession is not a failure');
+ assert.equal((await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})).outcome,'superseded','idempotent');
+ // recovery wins the race AFTER our read: the guard aborts the batch, the primitive re-checks and settles superseded
+ const r=world();const ar=await admitStop(r,'r8b');const authr=await r.auth();
+ r.hooks.beforeBatch=async()=>{sql(r.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('r8b',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");};
+ const raced=await V.publishOutboxRow(r.env,authr,ar,{guard:GUARD});
+ assert.equal(raced.outcome,'superseded');assert.equal(count(r.file,'event_record'),0);assert.equal(outboxRow(r.file,'stop:r8b').state,'superseded');
 }
 
 // ---- quarantined: a hold, not visible until an explicit replay ---------------------------------------------------------------------------------------------------------------------------------------
@@ -157,7 +190,7 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  row=await Aux.readOutboxRow(w.db,'stop:r10');assert.equal(row.state,'quarantined');
  const held=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD});
  assert.equal(held.outcome,'held');assert.equal(count(w.file,'event_record'),0,'a quarantined row is not visible');
- const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD});
+ const swept=await drive(w);
  assert.equal(swept.checked,0,'quarantined rows never take a drain slot');
  const replayed=await V.publishOutboxRow(w.env,await w.auth(),row,{guard:GUARD,replay:true});
  assert.equal(replayed.outcome,'published');assert.equal(outboxRow(w.file,'stop:r10').state,'delivered');assert.equal(count(w.file,'event_record'),1);
@@ -196,13 +229,13 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
 {
  const w=world();
  for(const id of ['a','b','c'])await admitStop(w,'run-'+id);
- const report=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD,runId:'run-b'});
+ const report=await drive(w,{runId:'run-b'});
  assert.deepEqual([report.checked,report.delivered,report.failed],[3,3,0]);
  assert.equal(count(w.file,'event_record'),3);
  // settled for less than 14 days: the payload stays
  assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=0'),3);
  const later=()=>Date.parse('2026-12-24T10:00:00.000Z');
- const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD,now:later});
+ const swept=await drive(w,{now:later});
  assert.equal(swept.checked,0);
  assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=1 AND event_json IS NULL'),3,'compacted only after 14 days from settled_at');
  const kept=outboxRow(w.file,'stop:run-a');
@@ -210,7 +243,7 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  // a compacted identity replays as a no-op; its Event stays; nothing is rebuilt
  const stored=await Aux.readOutboxRow(w.db,'stop:run-a');
  assert.equal((await V.publishOutboxRow(w.env,await w.auth(),stored,{guard:GUARD})).outcome,'compacted');
- const replayAdmit=await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:'run-a',event:terminal('run-a'),journalKey:'x',runId:'run-a',guard:GUARD});
+ const replayAdmit=await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:'run-a',event:terminal('run-a'),journalKey:V.journalKeyOf(terminal('run-a')),runId:'run-a',guard:GUARD});
  assert.equal(replayAdmit.row.compacted,true);assert.equal(count(w.file,'event_record'),3);
  // a tampered payload is corruption: never published
  const t=world();const row=await admitStop(t,'tampered');
@@ -225,27 +258,27 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
 {
  const row=(i,title,authors=[])=>({filmId:'film:'+('0'.repeat(10)+i).slice(-10),title,year:1990+(i%30),status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],...(authors.length?{authors}:{})}});
  const build=(titleOf,authorsOf)=>terminal('size',{details:{processed:100,success:Array.from({length:100},(_,i)=>row(i,titleOf(i),authorsOf(i))),failure:[]}});
- const realistic=V.measureOutboxEvent(build(i=>'Фильм номер '+i+' и его длинное русское название',()=>[]));
+ const realistic=await V.measureOutboxEvent(build(i=>'Фильм номер '+i+' и его длинное русское название',()=>[]));
  assert.equal(realistic.fits,true,'100 films with realistic Cyrillic titles fit the inline path: '+realistic.detailsBytes+' bytes of '+realistic.inlineBoundBytes);
  // The contract-bound maximum itself (100 films x title 200 x three authors of 80) is over the outbox's admission bounds (65,536 characters, one 100 KB statement): the outbox refuses it before this adapter is ever asked.
- const full=V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(80),'ж'.repeat(80),'ж'.repeat(80)]));
+ const full=await V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(80),'ж'.repeat(80),'ж'.repeat(80)]));
  assert.deepEqual([full.admissible,full.fits],[false,false],'the cap maximum is not admissible ('+full.eventChars+' characters, '+full.detailsBytes+' bytes)');
  // A window remains: payloads the outbox ADMITS (under 65,536 characters and under its 100 KB statement) whose mapped details are still above the 90,000-byte inline bound. Characters are not bytes, so the column bound does not prove the inline path.
- const cyr=V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)]));
- const four=V.measureOutboxEvent(build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]));
+ const cyr=await V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)]));
+ const four=await V.measureOutboxEvent(build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]));
  for(const item of [cyr,four]){assert.equal(item.admissible,true,'admissible: '+item.eventChars+' characters');assert.equal(item.fits,false,'but '+item.detailsBytes+' bytes exceed the inline bound of '+item.inlineBoundBytes);}
  // Refused whole, never truncated: nothing visible, the row stays pending, the drain counts the attempt.
  const huge=build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]);
  const w=world();
  const admitted=await admitStop(w,'big',huge);
  assert.ok(admitted,'the 65,536-character column bound admits it');
- const measured=V.measureOutboxEvent(admitted.event);assert.equal(measured.fits,false);assert.equal(measured.admissible,true);
+ const measured=await V.measureOutboxEvent(admitted.event);assert.equal(measured.fits,false);assert.equal(measured.admissible,true);
  const stored=outboxRow(w.file,'stop:big').event_json;
  assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})),'event_inline_bound_exceeded');
  assert.equal(count(w.file,'event_record'),0);assert.equal(outboxRow(w.file,'stop:big').state,'pending');assert.equal(outboxRow(w.file,'stop:big').event_json,stored,'the payload is untouched');
- const swept=await V.deliverVisible(w.env,await w.auth(),{guard:GUARD});
+ const swept=await drive(w);
  assert.deepEqual([swept.checked,swept.delivered,swept.failed,swept.codes.event_inline_bound_exceeded],[1,0,1,1]);
- assert.equal(outboxRow(w.file,'stop:big').attempts,1,'the existing failure accounting applies: the 8th attempt quarantines');
+ assert.equal(outboxRow(w.file,'stop:big').attempts,1,'the existing failure accounting applies: one counted failure per drain delivery (3 attempts inside it), the 8th quarantines');
 }
 
 // ---- P18 journal: active journaling composes with the visibility batch -----------------------------------------------------------------------------------------------------------------------------
@@ -266,6 +299,45 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  sql(w2.file,"UPDATE prediction_aux_authority SET generation=generation+1 WHERE id=1");
  assert.equal(await code(V.publishOutboxRow(w2.env,stale,a2,{guard:GUARD})),'prediction_aux_cas');
  assert.equal(count(w2.file,'event_record'),0);assert.equal(outboxRow(w2.file,'stop:j2').state,'pending');
+}
+
+// ---- identity: the stored journal key and the original `at` must name the event ------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const good=terminal('idk');
+ const row=await admitStop(w,'idk',good);
+ assert.equal(V.journalKeyOf(good),'events/items/'+String(9999999999999-Date.parse(good.at)).padStart(13,'0')+'-'+good.id+'.json');
+ assert.throws(()=>V.eventInputOf({...row,journalKey:'events/items/0000000000000-other.json'}),{code:'event_publication_identity'},'a journal key that does not name the event is refused');
+ assert.throws(()=>V.eventInputOf({...row,at:'2026-12-09T09:59:59.000Z'}),{code:'event_publication_identity'},'the original at is the event at');
+ const pub2={...terminal('idp'),pub:2};
+ assert.equal(V.journalKeyOf(pub2),'events/pub/enrichment-idp.json');
+}
+
+// ---- equivalence with the history import: the same payload maps to the same Event body --------------------------------------------------------------------------------------------------------------
+{
+ const {mapLegacyObject}=await import('../src/event-history-import.js');
+ const event=terminal('eq');
+ const key=V.journalKeyOf(event);
+ const imported=mapLegacyObject(key,new TextEncoder().encode(JSON.stringify(event)));
+ assert.equal(imported.ok,true,JSON.stringify(imported));
+ const mine=V.eventInputOf({eventId:event.id,at:event.at,event,compacted:false});
+ const theirs=imported.input||imported.event||imported.mapped;
+ assert.ok(theirs,'the import returns its mapped input: '+Object.keys(imported));
+ assert.equal(await Store.admissionDigest(mine),await Store.admissionDigest(theirs),'the live adapter and the history import agree on the Event body');
+}
+
+// ---- P18 journal with several rows: a fresh authority per row ------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world({journal:true});
+ await admitStop(w,'m1');await admitStop(w,'m2');await admitStop(w,'m3');
+ const first=await w.auth();
+ const r1=await V.publishOutboxRow(w.env,first,'stop:m1',{guard:GUARD});assert.equal(r1.outcome,'published');
+ // the aux generation moved with the journaled settle: the SAME authority is now stale for the next row
+ assert.equal(await code(V.publishOutboxRow(w.env,first,'stop:m2',{guard:GUARD})),'prediction_aux_cas');
+ assert.equal(count(w.file,'event_record'),1);
+ for(const key of ['stop:m2','stop:m3'])assert.equal((await V.publishOutboxRow(w.env,await w.auth(),key,{guard:GUARD})).outcome,'published');
+ assert.equal(count(w.file,'event_record'),3);
+ const rep=await drive(w);assert.equal(rep.checked,0);
 }
 
 // ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
