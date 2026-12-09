@@ -30,6 +30,8 @@ function database({owner='d1'}={}){
  fs.copyFileSync(template,file);
  exec(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"+BASELINE);
  if(owner==='d1')exec(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ // These suites pin the legacy (v1) reconciler and writer behaviour, which is exactly what an absent 0060 schema keeps (AIR-877 S4 stage 1); the maintained index path is covered by film-localization-reconciler-index.mjs.
+ exec(file,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
  return file;
 }
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";

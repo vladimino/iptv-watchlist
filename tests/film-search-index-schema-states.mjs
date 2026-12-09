@@ -1,8 +1,9 @@
-// AIR-808 dark compatibility gate (ADR 0243): while the static gate of src/film-search-index-writer.js is closed (the shipped state), migration 0060 can be applied without any writer
-// changing behavior. For every deployed writer path that plans the search index unit (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach, and the owner apply/revoke/conflict commit), on the
-// sqlite3-CLI D1 stand-in over the real migration chain, the statements and the reads are IDENTICAL with the tables absent, both present or partial: no index planning, no owner
-// evidence read for the index, no term or sort write, no refusal because of a partial schema; the index tables stay empty. The active path has its own offline tests behind the
-// explicit offline test mode (tests/film-search-index-offline-mode.mjs), which this file deliberately does not import. No production access.
+// AIR-877 stage 1 (ADR 0243): the AIR-808 static dark gate is retired, so the schema state alone decides what a writer does. For every deployed writer path that plans the search index unit
+// (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach, the owner commit and
+// mergeFilms), on the real migration chain over the sqlite3-CLI D1 stand-in: (a) with the 0060 tables ABSENT (the real v59 chain, and the current chain with both tables dropped) the statements and
+// the bound mutation batches, the domain reads, the outcome and the canonical rows equal the legacy domain behaviour of the real v59 chain (both runs execute the CURRENT code, so this compares the absent-schema path with the pre-0060 schema, not with the pre-retirement writer byte for byte; the one `sqlite_master` index-schema probe is common to both and is disclosed in the evidence): no index planning, no owner evidence read made only for the index, no term or sort write; (b) with a PARTIAL schema (one table dropped) the
+// writer fails closed with the typed `film_search_index_schema_inconsistent` and writes nothing (the existing term rows included; a receipted coordinator may only leave its own reserved receipt); (c) with BOTH tables present and a non-D1 owner marker the Film writers refuse with `localization_owner_unavailable` and write nothing (section 1d: the deploy precondition). Seeds of historical Films commit under a valid D1 owner marker and are asserted. The active path with both tables present has its own tests (the film-search-index-*-writers files).
+// The last section proves nothing in src or the built Worker carries a maintenance override. No production access.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,8 +25,6 @@ import {admitUnified} from '../src/film-admission-unified.js';
 import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
-import {filmSearchIndexMaintenanceActive,FILM_SEARCH_INDEX_MAINTENANCE} from '../src/film-search-index-writer.js';
-import {closeFilmSearchGate} from '../scripts/bundle-scope.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-index-unit-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -57,9 +56,9 @@ function template(kind,owner){
  if(owner==='d1')sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  sqlite(file,BASELINE);
  for(const item of upTo.filter(item=>item.number>LEGACY_LAST))sqlite(file,fs.readFileSync('migrations/'+item.name,'utf8'));
- if(kind==='v67partial')sqlite(file,'DROP TABLE film_search_sort');
+ // 'v67partial' is the full chain: the runs seed on it with both tables present, then drop one table (partialize) right before the writer under test.
+ if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
  if(kind==='v59')assert.equal(rows(file,"SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('film_search_term','film_search_sort')")[0].c,0,'v59 has no index tables');
- if(kind==='v67')assert.equal(rows(file,"SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('film_search_term','film_search_sort')")[0].c,2,'v67 has both index tables');
  return templates[key]=file;
 }
 let n=0;
@@ -77,6 +76,9 @@ function traced(kind,owner='d1',from=null){
  const DB={...base,prepare,batch:async list=>{batches.push(list.map(item=>[item.__sql??item.text??item.sql,item.__params??[]]));return base.batch(list);}};
  return {file,env:{DB},reads,batches};
 }
+const partialize=(kind,file)=>{if(kind==='v67partial')sqlite(file,'DROP TABLE film_search_sort');};
+const withoutReceipts=rowsByTable=>Object.fromEntries(Object.entries(rowsByTable).filter(([table])=>!/^canonical_(write_)?receipt/.test(table)));
+const indexTables=file=>rows(file,"SELECT name FROM sqlite_master WHERE name IN ('film_search_term','film_search_sort') ORDER BY name").map(row=>row.name);
 const revisionOf=(file,id)=>Number(rows(file,`SELECT revision r FROM canonical_revision WHERE kind='film' AND id='${id}'`)[0]?.r??0);
 // The canonical rows and revision a writer left, for every canonical table of v59 (the same list on every schema).
 let canonicalTables=null;
@@ -109,35 +111,45 @@ const receipted=async(env,rev)=>{
 };
 const allCalls={...calls,receiptedMutateFilm:receipted};
 
-// 0. The shipped gate is closed and static.
-assert.equal(FILM_SEARCH_INDEX_MAINTENANCE,false,'the static gate is closed');
-assert.equal(filmSearchIndexMaintenanceActive(),false,'maintenance is dark in this process');
-
 // 1. Every writer path, on the real v59 fixture and on v67 (0060 applied for real, both tables) and on v67 with a partial index schema, with the owner domain open or not: the same bound batches, the same bound reads,
 // the same outcome, the same canonical rows and revision; the index tables are empty. Ordinary Film writers are not blocked when the owner domain is not D1; the projection keeps its own owner requirement.
 for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  const runs={};
- for(const kind of ['v59','v67','v67partial']){
-  const w=traced(kind,owner);
+ for(const kind of ['v59','v67absent','v67partial']){
+  // The historical Film is seeded under a VALID D1 owner marker on every schema (a seed that refused would leave an empty database and prove a different scenario); the intended owner marker is established after it.
+  const w=traced(kind,'d1');
   const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'The Matrix'}));
+  assert.equal(seeded.error,undefined,name+'/'+owner+'/'+kind+': the historical Film seed commits: '+JSON.stringify(seeded));
   const rev=revisionOf(w.file,ID);
+  assert.equal(rev,1,name+'/'+owner+'/'+kind+': the seeded Film is at revision 1');
+  assert.equal(rows(w.file,"SELECT COUNT(*) c FROM film WHERE id='"+ID+"'")[0].c,1,name+'/'+owner+'/'+kind+': the seeded Film exists');
+  if(kind==='v67partial')assert.ok(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c>0,name+'/'+owner+': the maintained seed wrote term rows before the partial schema is made');
+  if(owner==='r2')sqlite(w.file,"UPDATE owner_review_authority SET mode='r2',generation=0 WHERE id=1");
+  partialize(kind,w.file);
+  const before=canonical(w.file);
+  const termsBefore=kind==='v67partial'?rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)):null;
   w.batches.length=0;w.reads.length=0;
   const outcome=await outcomeOf(()=>allCalls[name](w.env,rev));
-  runs[kind]={seeded:Object.keys(seeded),outcome:outcome.error?{error:outcome.error}:{ok:true},batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file),revision:revisionOf(w.file,ID)};
-  if(kind==='v67'){
-   assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,name+'/'+owner+': v67 has no term row');
-   assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,name+'/'+owner+': v67 has no sort row');
-  }
-  if(kind==='v67partial')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,name+'/'+owner+': partial: no term row');
+  runs[kind]={rev,before,seeded:Object.keys(seeded),outcome:outcome.error?{error:outcome.error}:{ok:true},batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file),revision:revisionOf(w.file,ID)};
+  if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],name+'/'+owner+': the absent schema stays absent (no index table is created)');
+  if(kind==='v67partial')assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+'/'+owner+': partial: the existing term rows themselves are unchanged');
  }
  const label=name+'/'+owner;
  if(owner==='d1')assert.equal(runs.v59.outcome.ok,true,label+': the writer commits on the legacy schema');
  if(owner==='r2'&&name!=='writeFilmLocalizationProjection'&&name!=='recordLocalizationSources')assert.equal(runs.v59.outcome.ok,true,label+': an ordinary Film writer is not blocked when the owner domain is not D1');
  if(owner==='r2'&&name==='writeFilmLocalizationProjection')assert.deepEqual(runs.v59.outcome,{error:'localization_owner_unavailable'},label+': the projection keeps its own owner requirement');
- for(const kind of ['v67','v67partial']){
+ {
+  // A PARTIAL index schema fails closed: the typed refusal (the projection keeps its own owner requirement when the owner domain is not D1), no canonical row or revision change; a receipted write may only
+  // leave its own reserved (never applied) receipt behind.
+  const partial=runs.v67partial,code=owner==='r2'&&name==='writeFilmLocalizationProjection'?'localization_owner_unavailable':'film_search_index_schema_inconsistent';
+  assert.deepEqual(partial.outcome,{error:code},label+' partial: the typed refusal');
+  assert.deepEqual(withoutReceipts(partial.rows),withoutReceipts(partial.before),label+' partial: no canonical row written');
+  assert.equal(partial.revision,partial.rev,label+' partial: the revision did not move');
+ }
+ for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcome,runs.v59.outcome,label+' '+kind+': the same outcome as the legacy schema');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,label+' '+kind+': the very same bound batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no schema probe, name or owner evidence read for the index)');
+  assert.deepEqual(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no name or owner evidence read made for the index; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].revision,runs.v59.revision,label+' '+kind+': the same canonical revision');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,label+' '+kind+': the same canonical rows');
  }
@@ -145,8 +157,33 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  if(runs.v59.outcome.ok)assert.ok(runs.v59.reads.some(([,params])=>params.length>0),label+': the tracer records BOUND direct reads');
 }
 
+// 1d. The deployment precondition, proved on its own: with BOTH index tables present the Film writers require the owner review domain open in D1 (readOwnerReviewToken). A non-D1 owner marker is a typed
+// refusal `localization_owner_unavailable` with no Film, revision or index row written; with the owner open the same call commits. (This is the enable-time precondition the Controller verifies live; the fixtures
+// elsewhere open the owner marker on purpose, never indiscriminately: the absent-schema runs above keep the non-D1 marker and prove the legacy behaviour is untouched by it.)
+{
+ for(const [name,call] of [['mutateFilm',calls.mutateFilm],['writeFilmFacts',calls.writeFilmFacts],['admitRatedFilm',calls.admitRatedFilm]]){
+  const w=traced('v67partial','d1');   // the full chain, both tables present (v67partial is only made partial by partialize)
+  const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'The Matrix'}));
+  assert.equal(seeded.error,undefined,name+': the historical Film seed commits under a valid owner marker');
+  assert.equal(revisionOf(w.file,ID),1);
+  const termsBefore=rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row));
+  const sortBefore=rows(w.file,'SELECT * FROM film_search_sort ORDER BY 1').map(row=>JSON.stringify(row));
+  sqlite(w.file,"UPDATE owner_review_authority SET mode='r2',generation=0 WHERE id=1");
+  const before=canonical(w.file);
+  const refused=await outcomeOf(()=>calls[name==='admitRatedFilm'?'admitRatedFilm':name](w.env,1));
+  assert.deepEqual(refused,{error:'localization_owner_unavailable'},name+': a non-D1 owner marker with both tables present is the typed refusal: '+JSON.stringify(refused));
+  assert.deepEqual(withoutReceipts(canonical(w.file)),withoutReceipts(before),name+': nothing canonical was written');
+  assert.equal(revisionOf(w.file,ID),1,name+': the revision did not move');
+  assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+': the term rows are unchanged');
+  assert.deepEqual(rows(w.file,'SELECT * FROM film_search_sort ORDER BY 1').map(row=>JSON.stringify(row)),sortBefore,name+': the sort rows are unchanged');
+  sqlite(w.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+  const opened=await outcomeOf(()=>calls[name](w.env,1));
+  assert.equal(opened.error,undefined,name+': with the owner marker open the same call commits: '+JSON.stringify(opened));
+ }
+}
+
 // 1b. The admission writers of AIR-808 S3.5 on the D1 admission route (unified mint and attach, the D1 rated writer, the lid-only mint): the same bound batches, the same bound reads, the same outcome (receipts,
-// both unified tails and the revision included) and the same canonical rows on v59, v67 and v67 with a partial index schema. No search-only read or write, no refusal, the index tables stay empty.
+// both unified tails and the revision included) and the same canonical rows on v59, v67 and v67 with a partial index schema. No search-only read or write on the absent schema, the typed refusal on the partial one, the absent index tables stay absent.
 {
  // The admission fixtures are the ones of tests/film-search-index-admission-writers.mjs: the real chain (through v59, or through v67), then the open authorities and the receipt baseline, then the D1 admission route.
  const OPEN_ADMISSION="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -159,7 +196,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   const upTo=chain.filter(name=>kind==='v59'?Number(name.slice(0,4))<=LEGACY_LAST:true);
   sqlite(file,upTo.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
   sqlite(file,OPEN_ADMISSION);
-  if(kind==='v67partial')sqlite(file,'DROP TABLE film_search_sort');
+  if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
   return admissionTemplates[kind]=file;
  };
  const sha=c=>c.repeat(64);
@@ -180,42 +217,61 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  const cases={unifiedMint:{run:unified,expect:'admitted'},unifiedAttach:{run:unified,seed:true,expect:'attached'},ratedD1:{run:ratedD1,expect:'admitted'},lidOnly:{run:lidOnly,expect:'admitted_lid_only'}};
  for(const [name,spec] of Object.entries(cases)){
   const runs={};
-  for(const kind of ['v59','v67','v67partial']){
+  for(const kind of ['v59','v67absent','v67partial']){
    const w=traced(kind,'d1',admissionTemplate(kind));
-   if(spec.seed)await seed(w.env,{originalTitle:'Seed'});
+   if(spec.seed){
+    // The existing-Film case proves its setup: the historical Film is committed (revision 1, maintained term rows on the full schema) BEFORE the partial schema is made.
+    const seeded=await outcomeOf(()=>seed(w.env,{originalTitle:'Seed'}));
+    assert.equal(seeded.error,undefined,name+'/'+kind+': the historical Film seed commits: '+JSON.stringify(seeded));
+    assert.equal(revisionOf(w.file,ID),1,name+'/'+kind+': the seeded Film is at revision 1');
+    if(kind==='v67partial')assert.ok(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c>0,name+': the seed wrote term rows before the partial schema is made');
+   }
+   partialize(kind,w.file);
+   const before=canonical(w.file);
+   const termsBefore=kind==='v67partial'?rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)):null;
    w.batches.length=0;w.reads.length=0;
    const out=await outcomeOf(()=>spec.run(w.env));
-   runs[kind]={outcome:JSON.parse(JSON.stringify(out)),batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file)};
-   if(kind!=='v59'){
-    assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,name+' '+kind+': no term row');
-    if(kind==='v67')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,name+' '+kind+': no sort row');
+   runs[kind]={before,outcome:JSON.parse(JSON.stringify(out)),batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file)};
+   if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],name+': the absent schema stays absent');
+   if(kind==='v67partial'){
+    // Fail closed: the typed refusal (never a success that silently skipped the index), the existing term rows unchanged, and no Film, identity, link or revision fact written. The only tables that may change are the
+    // receipt and control tables of the coordinator (its reserved attempt/receipt rows), named explicitly.
+    assert.deepEqual(out,{error:'film_search_index_schema_inconsistent'},name+': partial: the typed refusal, not a success');
+    assert.deepEqual(rows(w.file,'SELECT * FROM film_search_term ORDER BY 1,2,3,4').map(row=>JSON.stringify(row)),termsBefore,name+': partial: the existing term rows themselves are unchanged');
+    const after=runs[kind].rows;
+    const changed=Object.keys(after).filter(table=>JSON.stringify(after[table])!==JSON.stringify(before[table]));
+    assert.deepEqual(changed.filter(table=>table!=='canonical_write_receipt'),[],name+': partial: only the reserved canonical_write_receipt may change, changed: '+changed.join(','));
+    assert.equal(revisionOf(w.file,ID),spec.seed?1:0,name+': partial: the Film revision did not move');
+    if(!spec.seed)assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film')[0].c,0,name+': partial: no Film was created');
    }
   }
   const legacy=runs.v59;
   const text=JSON.stringify(legacy.outcome);
-  assert.ok(text.includes(spec.expect),name+': the closed-gate call commits on the legacy schema: '+text.slice(0,300));
+  assert.ok(text.includes(spec.expect),name+': the call commits on the legacy schema: '+text.slice(0,300));
   assert.ok(legacy.batches.some(batch=>batch.some(([sql])=>/^\s*INSERT INTO film \(/i.test(sql))||(spec.seed&&batch.some(([sql])=>/canonical_revision/.test(sql)))),name+': a Film batch ran');
   assert.equal(legacy.batches.flat().some(([sql])=>/film_search_/.test(sql)),false,name+': the legacy batch names no index table');
-  for(const kind of ['v67','v67partial']){
+  for(const kind of ['v67absent']){
    assert.deepEqual(runs[kind].outcome,legacy.outcome,name+' '+kind+': the same outcome (receipts, tails and revision semantics)');
    assert.deepEqual(runs[kind].batches,legacy.batches,name+' '+kind+': the very same bound batches');
-   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read)');
+   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
    assert.deepEqual(runs[kind].rows,legacy.rows,name+' '+kind+': the same canonical rows, receipts and revision');
   }
  }
 }
 
-// 1c. The owner apply, revoke and conflict path (AIR-808 S3.6) with the gate closed: the very same owner batches, bound reads, outcome and rows on v59, v67 and v67 with a partial index schema, whatever the
+// 1c. The owner apply, revoke and conflict path (AIR-808 S3.6) on an absent index schema: the very same owner batches, bound reads, outcome and rows on v59, v67 and v67 with a partial index schema, whatever the
 // owner edit does to a Film title (apply, change, conflict, revoke); no index statement, no Film proof, empty index tables.
 {
  const loc=value=>({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:T}});
  const steps=[{tmdb_603:loc('Матрица')},{tmdb_603:loc('Матрица'),matrix:loc('Нео')},{tmdb_603:loc('Другое')},{}];
  const runs={};
- for(const kind of ['v59','v67','v67partial']){
+ for(const kind of ['v59','v67absent','v67partial']){
   const w=traced(kind,'d1');
   sqlite(w.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
   await seed(w.env,{originalTitle:'The Matrix'});
   sqlite(w.file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+ID+"','letterboxd','matrix',1,0,'{}')");
+  partialize(kind,w.file);
+  const termsBefore=kind==='v67partial'?rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c:null;
   w.batches.length=0;w.reads.length=0;
   const env={DB:w.env.DB,BUCKET:new MemoryBucket()};
   const outcomes=[];
@@ -224,65 +280,65 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
    outcomes.push(JSON.parse(JSON.stringify(await outcomeOf(()=>commitOwnerReview(env,{expectedRevision:ownerReviewRevision(generation),document:{contractVersion:1,films,people:{}}})))));
   }
   runs[kind]={outcomes,batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),owners:rows(w.file,'SELECT kind,source_key,identity_link,identity_state,generation FROM owner_review_entry ORDER BY 1,2'),rows:canonical(w.file)};
-  assert.ok(outcomes.every(item=>item.ok?.ok===true),kind+': every owner commit succeeds: '+JSON.stringify(outcomes));
-  assert.equal(runs[kind].batches.flat().some(([sql])=>/film_search_|film_person_cas/.test(sql)),false,kind+': the owner batch names no index table and no Film proof');
-  if(kind!=='v59')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,kind+': no term row');
-  if(kind==='v67')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_sort')[0].c,0,kind+': no sort row');
+  if(kind==='v67partial'){
+   // The owner commit fails closed on a partial schema: every step is refused, no owner row is written, the index is left alone.
+   assert.ok(outcomes.every(item=>item.ok?.ok===false&&item.ok.reason==='owner_review_unavailable'),kind+': every owner commit is refused: '+JSON.stringify(outcomes));
+   assert.equal(rows(w.file,'SELECT COUNT(*) c FROM owner_review_entry')[0].c,0,kind+': no owner row written');
+  }
+  if(kind!=='v67partial'){
+   assert.ok(outcomes.every(item=>item.ok?.ok===true),kind+': every owner commit succeeds: '+JSON.stringify(outcomes));
+   assert.equal(runs[kind].batches.flat().some(([sql])=>/film_search_|film_person_cas/.test(sql)),false,kind+': the owner batch names no index table and no Film proof');
+  }
+  if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],kind+': the absent schema stays absent');
+  if(kind==='v67partial')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,termsBefore,kind+': partial: the index is left alone');
  }
- for(const kind of ['v67','v67partial']){
+ for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcomes,runs.v59.outcomes,kind+': the same owner outcomes');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the very same owner batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read)');
+  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].owners,runs.v59.owners,kind+': the same owner rows');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the same canonical rows');
  }
 }
 
-// 2. A merge at v59 and at v67 (both tables, partial): the legacy merge, no index or merged-name statement, empty index, normal outcome and canonical rows.
+// 2. A merge: with the schema absent (v59, or the current chain with both tables dropped) the legacy merge: no index or merged-name statement, same outcome and canonical rows; with a partial index
+// schema it fails closed with the typed refusal and writes nothing.
 {
  const runs={};
- for(const kind of ['v59','v67','v67partial']){
+ for(const kind of ['v59','v67absent','v67partial']){
   const w=traced(kind);
   await seed(w.env,{originalTitle:'The Matrix'});
   await mutateFilm(w.env,{id:'film:tmdb:604',expectedRevision:0,at:T,film:{contractVersion:1,originalTitle:'Reloaded',externalIds:[{scheme:'tmdb',value:'604',trusted:true}]}});
+  partialize(kind,w.file);
+  const before=canonical(w.file);
   w.batches.length=0;w.reads.length=0;
-  await mergeFilms(w.env,{from:'film:tmdb:604',to:ID,expected:{from:revisionOf(w.file,'film:tmdb:604'),to:revisionOf(w.file,ID)},at:T,evidence:{verified:true}});
+  const outcome=await outcomeOf(()=>mergeFilms(w.env,{from:'film:tmdb:604',to:ID,expected:{from:revisionOf(w.file,'film:tmdb:604'),to:revisionOf(w.file,ID)},at:T,evidence:{verified:true}}));
   runs[kind]={batches:JSON.parse(JSON.stringify(w.batches)),reads:JSON.parse(JSON.stringify(w.reads)),rows:canonical(w.file)};
+  if(kind==='v67partial'){
+   assert.deepEqual(outcome,{error:'film_search_index_schema_inconsistent'},kind+': the merge fails closed with the typed refusal');
+   assert.deepEqual(runs[kind].rows,before,kind+': the refused merge wrote no canonical row');
+   continue;
+  }
+  assert.equal(outcome.error,undefined,kind+': the legacy merge commits: '+JSON.stringify(outcome));
   assert.equal(w.batches.flat().some(([text])=>/film_search_|merged_title|merged_owner_candidate/.test(text)),false,kind+': the merge writes no index or merged-name statement');
   assert.equal(rows(w.file,"SELECT COUNT(*) c FROM film_alias WHERE kind LIKE 'merged_%'")[0].c,0,kind+': no merged-name alias');
-  if(kind!=='v59')assert.equal(rows(w.file,'SELECT COUNT(*) c FROM film_search_term')[0].c,0,kind+': no term row after the merge');
+  if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],kind+': the absent schema stays absent after the merge');
  }
- for(const kind of ['v67','v67partial']){
+ for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the merge batches equal the legacy ones');
   assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the merge reads equal the legacy ones');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the merge leaves the same canonical rows');
  }
 }
 
-// 3. No override in the deployed code: only the seam knows the slot; nothing in src or the Worker bundle imports the offline mode or sets the slot; the gate reads no environment.
+// 3. No override in the deployed code: the AIR-808 gate (constant, function, offline test slot) is gone from src, the tests, the build transform and the built Worker.
 {
  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(dir+'/'+entry.name):[dir+'/'+entry.name]);
- const sources=[...walk('src'),...walk('public')].filter(file=>/\.(m?js|html)$/.test(file));
- const referencing=sources.filter(file=>/offline-test-mode|film-search-index-offline-mode/.test(fs.readFileSync(file,'utf8')));
- assert.deepEqual(referencing,['src/film-search-index-writer.js'],'only the gate itself names the offline slot');
- const text=fs.readFileSync('src/film-search-index-writer.js','utf8');
- const gate=text.slice(text.indexOf('export function filmSearchIndexMaintenanceActive'),text.indexOf('}',text.indexOf('export function filmSearchIndexMaintenanceActive'))+1);
- assert.ok(!/process|env\b|Symbol\.for\(['"][^'"]*['"]\)\s*\]\s*=/.test(gate),'the gate reads no environment and sets nothing');
- assert.ok(/FILM_SEARCH_INDEX_MAINTENANCE=false/.test(text),'the constant is the literal false');
-}
-
-// 3b. The production bundle cannot open the gate: the build transform replaces the test expression with the static literal and removes the slot; it fails when the source shape changes.
-{
- const text=fs.readFileSync('src/film-search-index-writer.js','utf8');
- const closed=closeFilmSearchGate(text);
- assert.ok(!/OFFLINE_TEST_SLOT|offline-test-mode/.test(closed),'the bundled gate does not name the test slot');
- assert.ok(/export function filmSearchIndexMaintenanceActive\(\)\{\s*return FILM_SEARCH_INDEX_MAINTENANCE===true;\s*\}/.test(closed),'the bundled gate is the static literal only');
- assert.throws(()=>closeFilmSearchGate(text.replace('globalThis[OFFLINE_TEST_SLOT]===true','globalThis[OFFLINE_TEST_SLOT]===true||false')),/offline test slot/,'a changed gate shape fails the build');
+ const names=/FILM_SEARCH_INDEX_MAINTENANCE|filmSearchIndexMaintenanceActive|OFFLINE_TEST_SLOT|offline-test-mode|film-search-index-offline-mode|closeFilmSearchGate/;
+ const files=[...walk('src'),...walk('public'),'build.mjs','scripts/bundle-scope.mjs'].filter(file=>/\.(m?js|html)$/.test(file));
+ assert.deepEqual(files.filter(file=>names.test(fs.readFileSync(file,'utf8'))),[],'no source, build script or page names the retired maintenance gate or its test slot');
+ assert.equal(fs.existsSync('tests/film-search-index-offline-mode.mjs'),false,'the offline test mode file is gone');
  const built=path.resolve('dist/server/index.js');
- if(fs.existsSync(built)){const bundle=fs.readFileSync(built,'utf8');assert.ok(!/iptv\.film-search-index\.offline-test-mode/.test(bundle),'the built Worker names no offline slot');}
+ if(fs.existsSync(built))assert.equal(names.test(fs.readFileSync(built,'utf8')),false,'the built Worker carries no maintenance gate or slot');
 }
-
-// 4. The explicit offline mode opens the gate for this process only (last: it affects nothing else in this file).
-await import('./film-search-index-offline-mode.mjs');
-assert.equal(filmSearchIndexMaintenanceActive(),true,'the offline test mode opens the gate');
-console.log('film-search-index-dark-gate: ok');
+console.log('film-search-index-schema-states: ok');

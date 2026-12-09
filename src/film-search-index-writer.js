@@ -1,9 +1,7 @@
 // AIR-808 (ADR 0243 decision 3, slice S3, first inert slice): the ONE maintenance seam of the derived Film search index.
 //
-// INERT: no Worker, browser or Admin path imports this module yet and the build does not bundle it. It is the single place that turns the authoritative name inputs of ONE
-// Film into the statements that replace that Film's term rows and sort row as one unit (the pure builder `src/domain/film-search-index.js`, S2), that preserves the names of a
-// merged Film as alias facts, and that proves the stored rows against the authority (exact readback). Every writer of the inventory (tests/film-search-writer-inventory.mjs) will
-// call it in its own fenced batch in the slices that follow; none does yet, and with `film_search_term` absent a writer would add nothing (`filmSearchIndexPresent`).
+// Every writer of the inventory (tests/film-search-writer-inventory.mjs) calls it in its own fenced batch; with `film_search_term` absent a writer adds nothing (`filmSearchIndexPresent`).
+// No reader, route or consumer uses the index yet (ADR 0243): the writers maintain it while the reader stays dark.
 //
 // It decides no title. The authoritative display title (the output of the canonical title resolution over owner evidence, the reviewed dictionary and the automatic sources,
 // ADR 0243 decision 2) is an INPUT, resolved by the caller under its own fence; the index is never read back as an input. It imports no module that writes (no `fenced`, no
@@ -48,17 +46,9 @@ export async function filmSearchIndexSchemaState(db){
  return sameColumns(term,TERM_COLUMNS)&&sameColumns(sort,SORT_COLUMNS)?'present':'inconsistent';
 }
 
-// AIR-808 dark compatibility gate (ADR 0243). Migration 0060 must be applicable without switching the writers over to the index: while this gate is closed (the shipped state) every
-// writer keeps its exact legacy behavior whatever the schema looks like (tables absent, both present, or partial): no index planning, no owner-evidence read made only for the index,
-// no merged-name addition, no term or sort write or cleanup, and no refusal because of the index schema. The gate is a static constant, not a runtime flag, route, table or schedule;
-// there is no override in the deployed code. Exit (a later, separately reviewed change): the constant is removed only when every writer on the inventory
-// (tests/film-search-writer-inventory.mjs) is covered, independently of backfill and of reader activation (ADR 0243). The offline test mode below lets the executable tests of the
-// active path run; it is a slot nothing in the Worker sets, and the production bundle removes it at build time (closeFilmSearchGate in scripts/bundle-scope.mjs).
-export const FILM_SEARCH_INDEX_MAINTENANCE=false;
-const OFFLINE_TEST_SLOT=Symbol.for('iptv.film-search-index.offline-test-mode');
-export function filmSearchIndexMaintenanceActive(){
- return FILM_SEARCH_INDEX_MAINTENANCE===true||globalThis[OFFLINE_TEST_SLOT]===true;
-}
+// AIR-877 stage 1 (ADR 0243): the AIR-808 static dark maintenance gate and its offline test slot are retired. Every inventory writer (tests/film-search-writer-inventory.mjs) now maintains the
+// derived index inside its own fenced batch whenever the 0060 tables are present; a genuinely absent (pre-0060) schema keeps the exact legacy writer behavior, and a partial schema fails closed
+// (`film_search_index_schema_inconsistent`). There is no flag, slot or override: the reader, route and consumers stay dark independently of the writers (ADR 0243).
 
 // True when the index exists, false only for a genuinely absent (pre-0060) schema. A partial or inconsistent schema FAILS CLOSED: a writer must not update the authority silently
 // without the index it believes it maintains.
