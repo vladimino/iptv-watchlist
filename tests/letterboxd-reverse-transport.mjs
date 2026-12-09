@@ -51,9 +51,12 @@ const assertRequestShape=calls=>{
 // ===== 1. dormant surface, closed identity, fail closed without composition =====
 {
  assert.deepEqual(Object.keys(TRANSPORT).sort(),['REVERSE_TRANSPORT_IMPORT_MS','REVERSE_TRANSPORT_MAX_BYTES','REVERSE_TRANSPORT_MAX_REQUESTS','REVERSE_TRANSPORT_OPERATION_MS','REVERSE_TRANSPORT_PAGE_MS','createReverseTransport','searchFilmPaths'].sort());
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('letterboxd-reverse-transport'),false,'not bundled');
+ // AIR-825 S4b composition: bundled only for the inactive Phase 1 verification, whose module is the ONLY importer and always composes allowImport:false without a recognizer.
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-reverse-transport/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant transport');
+ assert.deepEqual(importers.map(file=>String(file).replace(/\\/g,'/')),['letterboxd-reverse-verification.js'],'only the inactive Phase 1 verification module imports the transport');
+ const composed=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
+ assert.match(composed,/createReverseTransport\(\{authorized:true,allowImport:false,/,'always composed read-only');
+ assert.equal(/allowImport:true|recognizeZeroResult/.test(composed),false,'no import and no recognizer in the composition');
  for(const options of [{},{authorized:true},{fetchImpl:async()=>fakeResponse(200,REAL)}]){
   const transport=createReverseTransport(options);
   assert.equal(transport.authorized,false,'not composed without authorized:true and a fetch');
