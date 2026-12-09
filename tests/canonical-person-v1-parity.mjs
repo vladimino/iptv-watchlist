@@ -18,24 +18,32 @@ const now = () => AT;
 const sha = V1.operatorSha256();
 assert.match(sha, /^[0-9a-f]{64}$/);
 assert.notEqual(sha, O2.operatorSha256(), 'V1 has its own exact-file pin');
-const stop = async (promise, reason) => { try { await promise; } catch (error) { assert.equal(error.reason, reason, String(error.reason)); return error; } assert.fail('expected ' + reason); };
+const stop = async (promise, reason) => { try { await promise; } catch (error) { assert.equal(error.reason, reason, String(error.reason) + ' ' + String(error.stack).slice(0, 400)); return error; } assert.fail('expected ' + reason); };
 const A = (...args) => ['node', 'v1', ...args];
 
 // ---- arguments ----
+const TREEARG = 'a'.repeat(40);
+const vargs = (...extra) => A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREEARG, '--state-dir', '/tmp/o2', '--work-dir', '/tmp/w', ...extra);
 assert.deepEqual(V1.parseArgs(A()), {report: {configured: false, writes: false, writeState: 'none'}});
 assert.deepEqual(V1.parseArgs(A('--target', 'iptv')), {command: 'status', params: {}});
 assert.deepEqual(V1.parseArgs(A('--target', 'iptv', '--estimate')), {command: 'estimate', params: {}});
-assert.deepEqual(V1.parseArgs(A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', '/tmp/o2')), {command: 'verify', params: {operatorSha256: sha, stateDir: '/tmp/o2', readerScope: 'all', keyProbes: 'competing'}});
-assert.equal(V1.parseArgs(A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', '/tmp/o2', '--reader-scope', 'multi', '--key-probes', 'claims', '--report-file', '/tmp/v1/report.json')).params.reportFile, '/tmp/v1/report.json');
+{
+  const parsed = V1.parseArgs(vargs());
+  assert.equal(parsed.command, 'verify');
+  assert.equal(parsed.params.keyProbes, 'claims'); assert.equal(parsed.params.witnessesPerClass, 3); assert.equal(parsed.params.keepReplica, false);
+  assert.equal(V1.parseArgs(vargs('--keep-replica', '--witnesses-per-class', '5', '--key-probes', 'competing', '--report-file', '/tmp/v1/report.json')).params.reportFile, '/tmp/v1/report.json');
+}
 for (const bad of [
   A('--verify'), A('--target', 'other'), A('--target', 'iptv', '--verify'), A('--target', 'iptv', '--verify', '--operator-sha256', sha),
-  A('--target', 'iptv', '--verify', '--operator-sha256', 'abc', '--state-dir', '/tmp/o2'),
-  A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', '/tmp/o2', '--reader-scope', 'some'),
-  A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', '/tmp/o2', '--key-probes', 'none'),
+  vargs('--key-probes', 'none'), vargs('--witnesses-per-class', 'x'), vargs('--reader-scope', 'all'),
+  A('--target', 'iptv', '--verify', '--operator-sha256', 'abc', '--tree', TREEARG, '--state-dir', '/tmp/o2', '--work-dir', '/tmp/w'),
+  A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', 'xyz', '--state-dir', '/tmp/o2', '--work-dir', '/tmp/w'),
   A('--target', 'iptv', '--estimate', '--state-dir', '/tmp/o2'), A('--target', 'iptv', '--status', '--operator-sha256', sha),
   A('--target', 'iptv', '--seed'), A('--target', 'iptv', '--run'), A('--target', 'iptv', '--status', '--verify'), A('--bogus'),
 ]) assert.throws(() => V1.parseArgs(bad), error => error.name === 'OperatorStop' && error.exit === 2, JSON.stringify(bad));
-assert.throws(() => V1.parseArgs(A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', '/tmp/o2', '--report-file', '/tmp/o2/baseline.json')), error => error.reason === 'report_file_in_state_dir', 'the O2 state directory is never a report target');
+for (const [extra, reason] of [[['--report-file', '/tmp/o2/baseline.json'], 'report_file_in_state_dir']]) assert.throws(() => V1.parseArgs(vargs(...extra)), error => error.reason === reason, reason);
+assert.throws(() => V1.parseArgs(A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREEARG, '--state-dir', '/tmp/o2', '--work-dir', '/tmp/o2/replica')), error => error.reason === 'work_dir_invalid', 'the replica never lives in the O2 state directory');
+assert.throws(() => V1.parseArgs(A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREEARG, '--state-dir', '/tmp/o2', '--work-dir', path.resolve('scratch-replica'))), error => error.reason === 'work_dir_invalid', 'nor inside the repository');
 
 // ---- the transport guard: one SELECT/WITH statement or a GET, nothing else ----
 {
@@ -95,12 +103,20 @@ assert.equal(ran.validation.ok, true);
 const membership = Object.fromEntries(sql(file, 'SELECT record_id,person_id FROM person_record ORDER BY record_id').map(row => [row.record_id, row.person_id]));
 assert.equal(new Set([LA('clint-eastwood'), LD('clint-eastwood'), TA(190), TD(190)].map(id => membership[id])).size, 1, 'O2 merged the clint group');
 
+// ---- helpers for the replica design ----
 const dump = () => sqliteSync(['-bail', file], {input: '.dump', encoding: 'utf8', maxBuffer: 1 << 28}).stdout;
 const digestOfFile = target => crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
 const stateBytes = () => [path.join(stateDir, 'baseline.json'), path.join(stateDir, 'facts.json')].map(digestOfFile);
 const o2State = V1.loadO2State(stateDir);
+const TREE = 'a'.repeat(40);
+const gitProbe = () => ({tree: TREE, commit: 'b'.repeat(40), clean: true});
+const work = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'air763-w-')), 'replica');
+const verifyArgs = (extra = {}) => ({operatorSha256: sha, tree: TREE, stateDir, workDir: work(), keyProbes: 'claims', witnessesPerClass: 3, keepReplica: false, ...extra});
+const run = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs(extra), now, gitProbe, ...more});
+const copyWorld = tag => { const copy = file.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(file, copy); return copy; };
+const firstRecursive = (copy, effect) => { let done = false; return d1Standin(copy, {onQuery: text => { if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; effect(); } }}); };
 
-// ---- status and estimate: read-only, exact counts ----
+// ---- status and estimate: read-only, exact counts, no reader census ----
 {
   const batches = db.calls.batches;
   const status = await V1.execute('status', {binding: db, now});
@@ -109,127 +125,187 @@ const o2State = V1.loadO2State(stateDir);
   assert.equal(status.operatorSha256, sha);
   const est = await V1.execute('estimate', {binding: db, now});
   assert.equal(est.writes, false);
-  assert.equal(est.counts.shadowRecord, ALL.length);
+  assert.equal(est.counts.person_record, ALL.length);
   assert.equal(est.counts.holders, new Set(Object.values(membership)).size);
-  assert.equal(est.counts.multiRecordHolders, 2, 'the clint group and the b-actor pair: ' + JSON.stringify(est.counts));
-  assert.equal(est.readerScopes.all.holders, est.counts.holders);
-  assert.equal(est.readerScopes.multi.holders, est.counts.multiRecordHolders);
-  assert.ok(est.readerScopes.all.readerRequestsMin <= est.readerScopes.all.readerRequestsMax);
+  assert.equal(est.counts.multiRecordHolders, 2);
+  assert.equal(est.capture.tables, V1.EXTRACT_TABLES.length);
+  assert.ok(est.capture.keysetPages >= V1.EXTRACT_TABLES.length);
+  assert.equal(est.fence.fences, 3);
+  assert.ok(est.productionReadsTotal < 200, 'a bulk capture, not a per-holder census: ' + est.productionReadsTotal);
   assert.equal(db.calls.batches, batches, 'status/estimate send no batch');
 }
 
-// ---- the reader request bounds are measured, not guessed ----
-{
-  const trace = [];
-  const traced = d1Standin(file, {onQuery: text => trace.push(text)});
-  const R = V1.READER_REQUESTS;
-  const within = (value, low, high, what) => assert.ok(value >= low && value <= high, what + ': ' + value + ' not in [' + low + ',' + high + ']');
-  const seen = {person: new Set(), page: new Set(), key: new Set()};
-  for (const id of new Set(Object.values(membership))) {
-    trace.length = 0; await Reader.readCanonicalPerson({DB: traced}, id); within(trace.length, R.personMin, R.personMax, 'readCanonicalPerson ' + id); seen.person.add(trace.length);
-    trace.length = 0; const page = await Reader.readPersonFilmography({DB: traced}, {personId: id, limit: Reader.FILMOGRAPHY_MAX_LIMIT}); within(trace.length, R.pageMin, R.pageMax, 'filmography page ' + id); seen.page.add(trace.length);
-    assert.equal(page.complete, true, 'one page holds the whole fixture filmography');
-  }
-  for (const [scheme, value] of [['tmdb_person', '190'], ['wikidata', 'Q43203'], ['tmdb_person', '999'], ['imdb_nm', 'nm0000999']]) {
-    trace.length = 0; await Reader.resolvePersonByKey({DB: traced}, {scheme, value}); within(trace.length, R.keyMin, R.keyMax, 'resolvePersonByKey ' + scheme); seen.key.add(trace.length);
-  }
-  assert.equal(Math.min(...seen.person), R.personMin); assert.equal(Math.max(...seen.person), R.personMax);
-  assert.equal(Math.min(...seen.page), R.pageMin); assert.equal(Math.max(...seen.page), R.pageMax);
-  assert.equal(Math.min(...seen.key), R.keyMin); assert.equal(Math.max(...seen.key), R.keyMax);
-}
-
-// ---- verify: the passing report ----
+// ---- the passing run: replica replay of EVERY holder + live grounding ----
 const before = {dump: dump(), state: stateBytes()};
 const trace = [];
 const traced = d1Standin(file, {onQuery: text => trace.push(text)});
-const report = await V1.execute('verify', {binding: traced, params: {operatorSha256: sha, stateDir, readerScope: 'all', keyProbes: 'claims'}, now});
+const dir1 = work();
+const report = await V1.execute('verify', {binding: traced, params: verifyArgs({workDir: dir1}), now, gitProbe});
+const holders = new Set(Object.values(membership)).size;
 assert.equal(report.writes, false);
 assert.equal(report.ok, true, JSON.stringify(report.findings.filter(f => f.class === 'loss' || f.class === 'regression'), null, 1));
-assert.equal(report.passed, true, JSON.stringify(report.findings.filter(f => f.class === 'incomplete'), null, 1));
-assert.equal(report.scope.passEligible, true);
-assert.equal(report.scope.holders, report.scope.cohortHolders);
+assert.equal(report.passed, true, JSON.stringify([report.findings.filter(f => f.class === 'incomplete'), report.liveObservation.mismatches, report.readerUnserved]));
+assert.equal(report.replay.source, 'offline_replay');
+assert.equal(report.replay.holders, holders, 'EVERY holder went through the real S7 on the replica');
 assert.equal(report.reader.complete, true);
 assert.equal(report.snapshot.match, true, 'supplied digests equal the recomputed ones');
-assert.equal(report.summary.loss, 0);
-assert.equal(report.summary.regression, 0);
+assert.equal(report.facts.lost, 0);
 assert.deepEqual(report.readerUnserved, []);
-assert.equal(report.facts.lost, 0, 'facts vs the O2 baseline are lossless');
-assert.equal(report.legacy?.supplied ?? true, true);
-assert.ok(report.baseline.manifest.movedPersons.length > 0, 'the O2 merges moved Persons since the baseline, named per Person');
-assert.ok(report.summary.expected_dedup >= 1, 'the legacy groups the shadow joined are expected dedup: ' + JSON.stringify(report.summary));
-assert.ok(report.scope.keyProbed > 0, 'claims probed through the S7 resolver');
-assert.equal(report.watermark.revisionsDigest, report.finalRevisionsDigest, 'the snapshot was stable across the whole read');
+assert.equal(report.liveObservation.source, 'live_observation');
+assert.match(report.liveObservation.scope, /not a census/);
+assert.deepEqual(report.liveObservation.mismatches, []);
+assert.ok(report.liveObservation.calls > 0, 'the replica was grounded in the live reader');
+assert.ok(report.liveObservation.missingShapes.includes('multi_page_filmography'), 'a shape the data lacks is reported missing, never faked');
+assert.equal(report.production.writes, 0);
+assert.ok(report.production.statements > 0 && report.production.statements < 400, 'a bounded number of production reads: ' + report.production.statements);
+assert.ok(report.replay.statements > holders * 5, 'the replay statements ran on the replica, not production');
 assert.equal(report.operatorSha256, sha);
+assert.equal(report.evidence.pins.tree, TREE);
+assert.equal(report.evidenceSha256, V1.evidenceSha256(report.evidence));
+assert.equal(V1.verifyEvidence(report), true);
+assert.equal(V1.verifyEvidence({...report, evidence: {...report.evidence, tables: {}}}), false, 'a tampered evidence block no longer matches its digest');
+assert.equal(report.evidence.schema.differing.length, 0);
+assert.equal(report.evidence.fences.before.personDigest, report.evidence.fences.afterGrounding.personDigest, 'same fence before, after the capture and after the grounding');
+assert.equal(report.evidence.tables.person_record.rows, ALL.length);
+assert.equal(report.replica.deleted, true);
+assert.equal(fs.existsSync(dir1), false, 'the replica is deleted when the run ends');
 
-// no side effects: only reads, no batch, the database and the O2 state are byte-identical afterwards
-assert.ok(trace.length > 100 && trace.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'every statement of the whole run is a read: ' + trace.find(text => !/^\s*(SELECT|WITH)\b/i.test(text)));
+// production side: reads only, bounded, byte-identical afterwards
+assert.ok(trace.length > 20 && trace.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'every production statement is a read: ' + trace.find(text => !/^\s*(SELECT|WITH)\b/i.test(text)));
 assert.equal(traced.calls.batches, 0);
 assert.equal(dump(), before.dump, 'the database is unchanged');
 assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are never rewritten');
 
-// ---- the diagnostic scope is never a pass ----
+// keep-replica keeps it; a non-empty work dir is refused
 {
-  const diagnostic = await V1.execute('verify', {binding: db, params: {operatorSha256: sha, stateDir, readerScope: 'multi', keyProbes: 'competing'}, now});
-  assert.equal(diagnostic.scope.passEligible, false);
-  assert.equal(diagnostic.ok, true);
-  assert.equal(diagnostic.passed, false, 'a subset of holders cannot pass');
-  assert.ok(diagnostic.findings.some(f => f.kind === 'reader_coverage_missing' && f.class === 'incomplete'));
-  assert.equal(diagnostic.scope.holders, diagnostic.scope.multiRecordHolders);
+  const kept = work();
+  const out = await run(db, {workDir: kept, keepReplica: true});
+  assert.equal(out.replica.kept, true);
+  assert.equal(fs.existsSync(path.join(kept, 'replica.sqlite')), true);
+  await stop(run(db, {workDir: kept}), 'work_dir_not_empty');
 }
 
-// ---- refusals: pin, missing O2 state, no baseline before seed ----
-await stop(V1.execute('verify', {binding: db, params: {operatorSha256: '0'.repeat(64), stateDir}, now}), 'operator_sha256_mismatch');
-await stop(V1.execute('verify', {binding: db, params: {operatorSha256: sha, stateDir: path.join(stateDir, 'nowhere')}, now}), 'o2_state_missing');
+// ---- the replica equals production for the reader: a different live schema is refused ----
 {
-  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-bad-'));
-  fs.copyFileSync(path.join(stateDir, 'facts.json'), path.join(bad, 'facts.json'));
-  fs.writeFileSync(path.join(bad, 'baseline.json'), JSON.stringify({plan: {version: 0}}));
-  await stop(V1.execute('verify', {binding: db, params: {operatorSha256: sha, stateDir: bad}, now}), 'baseline_unreadable');
-  const pre = JSON.parse(fs.readFileSync(path.join(stateDir, 'baseline.json'), 'utf8')); pre.diagnostics = {missingRecords: 5};
-  fs.writeFileSync(path.join(bad, 'baseline.json'), JSON.stringify(pre));
-  await stop(V1.execute('verify', {binding: db, params: {operatorSha256: sha, stateDir: bad}, now}), 'baseline_before_seed');
+  const copy = copyWorld('schema');
+  const idx = sql(copy, "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name IN ('person_record','film_person_credit_record','person_record_alias','person_key_claim') AND sql IS NOT NULL LIMIT 1")[0]?.name;
+  assert.ok(idx, 'the fixture has an index to drop');
+  exec(copy, 'DROP INDEX ' + idx + ';');
+  const error = await stop(run(d1Standin(copy)), 'schema_definition_mismatch');
+  assert.ok(error.details.differing.some(item => item.includes(idx)));
 }
 
-// ---- a regression is reported, not rounded up: a shadow credit and an alias vanish after O2 ----
+// ---- consistency fence: Person movement, Film-only movement and marker movement stop the run ----
 {
-  const copy = file.replace(/\.sqlite$/, '-lossy.sqlite'); fs.copyFileSync(file, copy);
+  const copy = copyWorld('move-person'); let moved = false;
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); } }});
+  const error = await stop(run(live), 'snapshot_moved_during_capture');
+  assert.equal(moved, true); assert.ok(error.details.persons.includes(TA(600)));
+}
+{
+  const copy = copyWorld('move-film'); let moved = false;
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}');`); } }});
+  const error = await stop(run(live), 'snapshot_moved_during_capture');
+  assert.equal(error.details.movedFilms, 1, 'a Film-only revision movement is a stop');
+}
+{
+  const copy = copyWorld('move-redirect'); let moved = false;
+  const live = d1Standin(copy, {onQuery: text => { if (!moved && /FROM film_person_credit_record/.test(text)) { moved = true; exec(copy, `UPDATE owner_review_authority SET writes='held' WHERE id=1;`); } }});
+  const error = await stop(run(live), 'snapshot_moved_during_capture');
+  assert.equal(error.details.markersMoved, true, 'an authority/owner marker movement is a stop');
+}
+{
+  const copy = copyWorld('move-ground');
+  const live = firstRecursive(copy, () => exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(190)}';`));
+  await stop(run(live), 'snapshot_moved_during_grounding');
+}
+
+// ---- grounding: a replica that differs from the live reader without any fence movement is a mismatch, never a pass ----
+{
+  const copy = copyWorld('ground');
+  const live = firstRecursive(copy, () => exec(copy, `UPDATE person_record_alias SET value='Clint Eastwood (live only)' WHERE record_id='${TA(190)}' AND kind='name';`));
+  const out = await run(live);
+  assert.ok(out.liveObservation.mismatches.length > 0, 'a live answer unequal to the replica is reported');
+  assert.equal(out.ok, false);
+  assert.equal(out.passed, false);
+}
+
+// ---- no witnesses means no pass ----
+{
+  const out = await run(db, {witnessesPerClass: 0});
+  assert.equal(out.passed, false, 'a replay-only run is not a pass');
+}
+
+// ---- a regression is reported, not rounded up ----
+{
+  const copy = copyWorld('lossy');
   exec(copy, `DELETE FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND role='actor' AND record_id='${TA(700)}'; DELETE FROM person_record_alias WHERE record_id='${TA(601)}' AND kind='name';`);
-  const lossy = await V1.execute('verify', {binding: d1Standin(copy), params: {operatorSha256: sha, stateDir, readerScope: 'all', keyProbes: 'competing'}, now});
+  const lossy = await run(d1Standin(copy));
   assert.equal(lossy.ok, false);
   assert.equal(lossy.passed, false);
-  assert.ok(lossy.summary.loss + lossy.summary.regression > 0, JSON.stringify(lossy.summary));
-  assert.ok(lossy.facts.lost > 0, 'the lost credit/alias is named against the O2 baseline facts: ' + JSON.stringify(lossy.facts));
+  assert.ok(lossy.facts.lost > 0, 'the lost credit/alias is named against the O2 facts: ' + JSON.stringify(lossy.facts));
 }
 
-// ---- a Person moving during the read is refused, never reported as parity ----
+// ---- a transient overload on a live grounding read retries once with the bounded backoff ----
 {
-  const copy = file.replace(/\.sqlite$/, '-moving.sqlite'); fs.copyFileSync(file, copy);
-  let moved = false;
-  const moving = d1Standin(copy, {onQuery: text => { if (!moved && /^\s*WITH RECURSIVE/i.test(text)) { moved = true; exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); } }});
-  const error = await stop(V1.execute('verify', {binding: moving, params: {operatorSha256: sha, stateDir, readerScope: 'all', keyProbes: 'competing'}, now}), 'snapshot_moved_during_verification');
-  assert.equal(moved, true);
-  assert.ok(error.details.moved.includes(TA(600)), 'the moved Person is named: ' + JSON.stringify(error.details));
-}
-
-// ---- a transient overload on a reader statement retries; the run still passes ----
-{
-  let failed = false;
+  let failed = false; const slept = [];
   const flaky = d1Standin(file, {onQuery: text => { if (!failed && /^\s*WITH RECURSIVE/i.test(text)) { failed = true; throw new Error('D1_ERROR: overloaded, retry within a 10 second window'); } }});
-  const slept = [];
-  const out = await V1.execute('verify', {binding: flaky, params: {operatorSha256: sha, stateDir, readerScope: 'all', keyProbes: 'competing'}, now, sleep: async ms => { slept.push(ms); }});
-  assert.equal(failed, true);
-  assert.deepEqual(slept, [500], 'one bounded backoff');
-  assert.equal(out.passed, true);
+  const out = await run(flaky, {}, {sleep: async ms => { slept.push(ms); }});
+  assert.equal(failed, true); assert.deepEqual(slept, [500]); assert.equal(out.passed, true);
 }
 
-// ---- the main entry: report file is new, outside the state dir, and never overwritten ----
+// ---- multi-page holder: the replay follows filmography cursors and alias continuations; nothing is truncated ----
 {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-out-')), target = path.join(dir, 'v1', 'report.json');
-  const argv = A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--state-dir', stateDir, '--report-file', target);
-  const out = await V1.runCanonicalPersonV1Parity({argv, deps: {binding: db, now}});
-  assert.equal(out.exit, 0);
+  const copy = copyWorld('pages');
+  const films = Array.from({length: 250}, (_, i) => 'film:tmdb:' + (1000 + i));
+  exec(copy, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ${films.map((id, i) => `('${id}',1,'tmdb:${1000 + i}','${AT}')`).join(',')};
+    INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ${films.map(id => `('${id}','${TA(190)}','actor',0)`).join(',')};
+    INSERT INTO film_person_credit_record (film_id,person_id,record_id,role,source,source_ordinal,observed_at) VALUES ${films.map(id => `('${id}','${membership[TA(190)]}','${TA(190)}','actor','tmdb',0,'${AT}')`).join(',')};`);
+  const holder = membership[TA(190)];
+  const out = await V1.replayHolder({DB: d1Standin(copy)}, holder);
+  assert.ok(out.snapshot, JSON.stringify(out));
+  assert.ok(out.filmographyPages > 1, 'more than one filmography page: ' + out.filmographyPages);
+  assert.equal(out.snapshot.filmography.length, 251, 'the original film plus 250 more: all of them, a display cap is not a storage cap');
+  assert.equal(out.snapshot.filmographyComplete, true);
+}
+
+// ---- witness selection: deterministic, per class, missing shapes reported ----
+{
+  const membershipX = {'a': 'p1', 'b': 'p2', 'c': 'p2', 'd': 'p3'};
+  const args = {membership: membershipX, filmCounts: new Map([['p1', 1], ['p2', 5], ['p3', 3]]), aliasCounts: new Map([['p3', 40]]), capped: [], redirects: [{fromId: 'old1', toId: 'p1'}],
+    claims: {'tmdb_person:10': 'p1', 'wikidata:Q5': 'p2', 'imdb_nm:nm0000001': 'p3'}, competing: [{key: 'wikidata:Q9'}], perClass: 2};
+  const a = V1.selectWitnesses(args), b = V1.selectWitnesses(args);
+  assert.deepEqual(a, b, 'deterministic');
+  assert.deepEqual(a.selected.filter(item => item.class === 'multi_page_filmography').map(item => item.id), ['p3', 'p2'], 'the smallest multi-page shapes first');
+  assert.deepEqual(a.selected.filter(item => item.class === 'unknown_key').map(item => item.id), ['tmdb_person:11']);
+  assert.ok(a.missingShapes.includes('capped_collection'));
+  assert.equal(a.coverage.merged.selected, 1);
+  const lowest = V1.groundingCalls({class: 'multi_page_filmography', id: 'p2'}, {films: 5});
+  assert.equal(lowest.find(call => call.name === 'readPersonFilmography').paged, true);
+}
+
+// ---- static pin: every src writer of the captured tables bumps canonical_revision (the fence premise) ----
+{
+  const tables = V1.EXTRACT_TABLES.map(spec => spec.name).filter(name => !['film', 'owner_review_entry'].includes(name));
+  const writers = new RegExp('(INSERT( OR [A-Z]+)? INTO|UPDATE|DELETE FROM)\\s+(' + tables.join('|') + ')\\b');
+  const bare = fs.readdirSync('src', {recursive: true}).map(String).filter(name => name.endsWith('.js')).filter(name => { const text = fs.readFileSync(path.join('src', name), 'utf8'); return writers.test(text) && !/canonical_revision/.test(text); });
+  assert.deepEqual(bare, [], 'a writer of a captured table that never mentions canonical_revision would defeat the fence');
+}
+
+// ---- refusals: pin, tree, missing O2 state ----
+await stop(V1.execute('verify', {binding: db, params: verifyArgs({operatorSha256: '0'.repeat(64)}), now, gitProbe}), 'operator_sha256_mismatch');
+await stop(V1.execute('verify', {binding: db, params: verifyArgs({tree: 'c'.repeat(40)}), now, gitProbe}), 'tree_mismatch');
+await stop(V1.execute('verify', {binding: db, params: verifyArgs(), now, gitProbe: () => ({tree: TREE, commit: 'b'.repeat(40), clean: false})}), 'worktree_not_clean');
+await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path.join(stateDir, 'nowhere')}), now, gitProbe}), 'o2_state_missing');
+
+// ---- the main entry: a NEW report file outside the state dir, never overwritten ----
+{
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-out-')), target = path.join(out, 'v1', 'report.json');
+  const argv = A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', work(), '--report-file', target);
+  const res = await V1.runCanonicalPersonV1Parity({argv, deps: {binding: db, now, gitProbe}});
+  assert.equal(res.exit, 0, JSON.stringify(res.result).slice(0, 300));
   assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).passed, true);
-  const again = await V1.runCanonicalPersonV1Parity({argv, deps: {binding: db, now}});
+  const again = await V1.runCanonicalPersonV1Parity({argv: A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', work(), '--report-file', target), deps: {binding: db, now, gitProbe}});
   assert.notEqual(again.exit, 0, 'an existing report is never overwritten');
   assert.deepEqual(stateBytes(), before.state);
 }
