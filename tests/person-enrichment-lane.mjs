@@ -92,8 +92,11 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const lease='lease-x';
  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
  const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
- assert.equal(await PStore.rearmRechecks(w.env,{generation:gen,leaseId:lease,now:new Date(Date.parse(wake)+1000).toISOString()}),1);
- assert.equal(states(w.file).find(r=>r.source==='tmdb').status,'due');
+ // the earliest wake is the portrait unit's retry, not the name recheck: rearm at the name unit's own durable recheck time
+ const nameRecheck=rows(w.file,"SELECT recheck_at FROM person_enrichment_state WHERE part='name' AND source='tmdb'")[0].recheck_at;
+ assert.ok(nameRecheck,'the finished name unit carries its recheck time');
+ assert.equal(await PStore.rearmRechecks(w.env,{generation:gen,leaseId:lease,now:new Date(Date.parse(nameRecheck)+1000).toISOString()}),1);
+ assert.equal(states(w.file).find(r=>r.part==='name'&&r.source==='tmdb').status,'due');
  // a stale generation never re-arms
  assert.equal(await PStore.rearmRechecks(w.env,{generation:gen+7,leaseId:lease,now:new Date(Date.parse(wake)+1000).toISOString()}),0);
 }
@@ -163,7 +166,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const tmdb=seen.filter(item=>item.url.startsWith('https://api.themoviedb.org/'));
  assert.ok(tmdb.length>=2&&tmdb.every(item=>item.init.headers.authorization==='Bearer tok-123'),'every TMDB person request carries the read-access token');
  const wiki=seen.filter(item=>item.url.startsWith('https://www.wikidata.org/'));
- assert.ok(wiki.length===1&&/WatchlistAirtime/.test(wiki[0].init.headers['user-agent']),'the Wikidata request carries the identifying User-Agent');
+ assert.ok(wiki.length>=1&&wiki.every(item=>/WatchlistAirtime/.test(item.init.headers['user-agent'])),'every Wikidata request carries the identifying User-Agent (the name and portrait rounds of Q70)');
  assert.ok(seen.every(item=>item.init.signal&&typeof item.init.signal.aborted==='boolean'),'every request runs under a timeout signal');
  assert.ok(names(w.file).some(r=>r.source==='wikidata'&&r.value==='Семьдесят'),'the Wikidata label is stored');
 }
@@ -204,7 +207,9 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  // no runner: nothing runnable for the AI rows, no lookup of source ai, no model call
  const askedBefore=asked;
  const off=await run(w,impl,{clock:(()=>{let t=Date.parse(T)+3*3600e3;return()=>new Date(t+=1000).toISOString();})()});
- assert.equal(asked,askedBefore);assert.equal(seen.length,urls,'no request without a runner');
+ assert.equal(asked,askedBefore);
+ // the off run still does the other lane's work that is due by then (the portrait retries of the two Persons); what it must never do is call the model or look up source ai
+ assert.ok(seen.slice(urls).every(url=>!/person\/ai|source=ai/.test(url)),'no AI lookup without a runner (the portrait retries are ordinary lane work)');
  const later=new Date(Date.parse(T)+3*3600e3).toISOString();
  assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:false}),false,'with no AI runner the due AI rows are not runnable');
  assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:true}),true,'with a runner they are');

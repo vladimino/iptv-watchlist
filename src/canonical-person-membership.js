@@ -101,6 +101,18 @@ const parentGuard = (ids, parent) => assertion('(SELECT merge_id FROM person_mer
 // The claims of every key a Person evidences, recomputed from the evidence (a pure function of it, decision 2). `revision` is the revision the Person has after this batch.
 // The claims of every key a set of Persons touches (their evidence keys and the native keys of their records) are re-derived by claimsOfKeys of the store: native first, the holder's own revision, unchanged claims left alone.
 const CHILD_TABLES = Object.freeze(['person_record_external_id', 'person_record_alias', 'film_person_credit_record']);
+// AIR-757: the portrait source rows are membership child rows too (their denormalized person_id follows the record), but the table is staged
+// schema: a database without it is the proven inert state and merge/split simply have no portrait copy to move. One existence probe per
+// membership decision (these writers already read the whole neighbourhood), read ONCE and reused for every group of the decision. A SUCCESSFUL
+// absence (the probe answered: no table) is the inert state; an UNREADABLE probe is not absence - it propagates, because merging membership
+// while portrait rows exist and then silently keeping their stale person_id would diverge the denormalized copy the same batch must move.
+async function childTables(db) {
+  let row;
+  try {
+    row = await one(db, "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='person_portrait_source'");
+  } catch (error) { throw failed('film_person_unavailable', error); }
+  return row ? [...CHILD_TABLES, 'person_portrait_source'] : CHILD_TABLES;
+}
 
 async function personFacts(db, ids) {
   const out = [];
@@ -375,7 +387,7 @@ export async function mergePersons(env, input) {
   // The claims of every key the set evidences go first: a claim may not stay with a Person the evidence row is leaving (the schema trigger refuses it).
   statements.push(['DELETE FROM person_key_claim WHERE person_id IN (' + marks(ids) + ') OR EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.scheme=person_key_claim.scheme AND e.value=person_key_claim.value AND e.person_id IN (' + marks(ids) + '))', [...ids, ...ids]]);
   statements.push(['UPDATE person_record SET person_id=?,updated_at=? WHERE person_id IN (' + marks(losers) + ')', [survivor, at, ...losers]]);
-  for (const table of CHILD_TABLES) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
+  for (const table of await childTables(db)) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
   // A redirect that already points at a retired Person is repointed, so a chain of merges stays one hop.
   statements.push(['UPDATE person_redirect SET to_person_id=? WHERE to_person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
   statements.push(['INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ' + losers.map(() => '(?,?,?)').join(','), losers.flatMap(id => [id, survivor, at])]);
@@ -455,10 +467,11 @@ export async function splitPerson(env, input) {
     statements.push(assertion('EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND reverted_by=?)', [reverts, splitId]));
   }
   statements.push(['DELETE FROM person_key_claim WHERE person_id=?', [person]]);
+  const tables = await childTables(db); // one probe for the whole decision, read before any statement of it is committed (and reused for every group)
   for (const group of groups) {
     const list = boundedJson(group.recordIds);
     statements.push(['UPDATE person_record SET person_id=?,updated_at=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, at, list]]);
-    for (const table of CHILD_TABLES) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
+    for (const table of tables) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
   }
   statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
