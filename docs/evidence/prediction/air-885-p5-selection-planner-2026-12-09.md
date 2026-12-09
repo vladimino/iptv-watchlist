@@ -73,3 +73,8 @@ Correction: the 103,353-step prefix case excludes pointer-present rows in SQL wh
 Real owner grounding (reference, "Grounding in the real owner facts"): no single indexed canonical admission-time column exists (`discovery_admission` has none, `film_lid_admission.admitted_at` is unindexed and LID-only, `catalog_enrichment_member (scope, admitted_at)` is indexed per scope), and X3 availability is the 0069 `published_epg_show` rows, not an earliest-start table.
 Exact-P0 replacement of the shipped Cold access path remains to be done once the admission-time and ordered-availability contracts are settled.
 
+## Round 3 continuation (Controller answer on the order key)
+
+Order key is `discoveredAt` descending with the `0` fallback (typed unknown in evidence), not `catalog_enrichment_member` or an earliest admission across origins. Test block 25 generates the flat Cold statement from the planner's own predicate text and measures it: a populated partition 37,823 VM steps at both 2,000 and 8,000 Films with one index walk and no co-routine;
+an empty partition driven from the admission index 1,216,036 steps at 8,000 Films (walks the admitted set), so tiers 2 and 4 need their own owner relation as the driver. The owner-contract gap note and the missing-fact proposal are in the reference. Not delivered: the lazy partition walk in the planner, exact 61-case P0 parity of it, the F1 boundary across streams and groups beyond `pageCeiling`.
+

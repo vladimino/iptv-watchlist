@@ -692,5 +692,42 @@ const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqli
  assert.ok(recoverySteps[8000].vmSteps<recoverySteps[2000].vmSteps*1.2,'the recovery driver walks its own relation, not the admitted set');
 }
 
+// 25. Round 3 direction (Controller): the flat statement is GENERATED FROM THE PLANNER'S OWN predicate text (the shared full predicates: pointer states including conflict, every freshness axis, recovery exclusion, readiness), not hand-written:
+// the ctx CTE becomes literals, the COUNT window is dropped (uniqueness is the owner key of each provider, checked separately) and a partition filter plus the owner order (discovered DESC, film_id) replace the computed ORDER BY. SQLite then flattens the
+// chain into ONE index walk. Measured on the 0064 schema with the labelled fixture provider and the PROPOSED fixture index `fx_adm_disc`; the real admission-time owner fact is an open contract (see the reference).
+{
+ const lit=v=>typeof v==='number'?String(v):v===null?'NULL':"'"+String(v).replace(/'/g,"''")+"'";
+ const generated=(planner,context,partition)=>{
+  const {text,binds}=planner.planStatements(context).ready_work_by_category;
+  const names=['now_iso','profile_hash','fp_schema','fp_prompt','pred_prompt','profile_version','budget'],vals=binds.slice(0,7),rest=binds.slice(7);
+  let n=0;
+  return text.replace(/WITH ctx\([^)]*\) AS \(VALUES \(\?,\?,\?,\?,\?,\?,\?\)\),\n/,'WITH ').replace(/COUNT\(\*\) OVER \(PARTITION BY a\.film_id\) AS rows_per_film/,'1 AS rows_per_film')
+   .replace(/CROSS JOIN ctx c/g,'').replace(/FROM ctx c CROSS JOIN/,'FROM')
+   .replace(/\bc\.(now_iso|profile_hash|fp_schema|fp_prompt|pred_prompt|profile_version|budget)\b/g,(m,name)=>lit(vals[names.indexOf(name)]))
+   .replace(/ORDER BY tier,k2,k3,k4,k5,k6,k7,film_id LIMIT \?/,`AND ${partition} ORDER BY discovered_ms DESC,film_id LIMIT 100`).replace(/\?/g,()=>lit(rest[n++]));
+ };
+ const measure=(file,text)=>{const o=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\nEXPLAIN QUERY PLAN '+text+';\n',encoding:'utf8'});if(o.status!==0)throw new Error(o.stderr);const out=String(o.stdout);return {steps:Number(/VM-steps:\s*(\d+)/.exec(out)?.[1]),plan:out.split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/^SCAN|TEMP B-TREE|CO-ROUTINE/.test(l)&&!/SCAN nd|CONSTANT/.test(l))};};
+ const res={};
+ for(const films of [2000,8000]){
+  const rows=Array.from({length:films},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
+  const w=world(rows);sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
+  res['unknown-watched partition, pointer absent, '+films+' Films']=measure(w.file,generated(w.planner,w.context,'tier=3 AND k5=0'));
+  if(films===8000)res['proven-false partition (empty here), pointer absent, 8000 Films']=measure(w.file,generated(w.planner,w.context,'tier=2 AND k5=0'));
+ }
+ console.log('generated flat statement (shared predicates), VM steps and plan:',JSON.stringify(res));
+ const a=res['unknown-watched partition, pointer absent, 2000 Films'],b=res['unknown-watched partition, pointer absent, 8000 Films'];
+ assert.equal(a.steps,b.steps,'a populated partition fills early without growing with the catalog');
+ assert.equal(b.plan.some(l=>/CO-ROUTINE/.test(l)),false,'no co-routine: the chain is flattened into ONE index walk');assert.ok(/^SCAN fx_admission USING INDEX fx_adm_disc/.test(b.plan[0]));
+ // the two TEMP B-TREE lines are the per-Film, role-ordered basis lookups (`ORDER BY role LIMIT 1` inside the LEFT JOIN of the version and generation basis); without the basis provider the plan has none
+ {
+  const rows=Array.from({length:2000},(_,n)=>R('c'+String(n+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(n+1)*HOUR}));
+  const {basis,...noBasis}=PROVIDERS;void basis;
+  const w=world(rows,P0.CTX,{providers:noBasis});sql(w.file,'CREATE INDEX fx_adm_disc ON fx_admission(discovered_ms DESC,film_id)');
+  const plain=measure(w.file,generated(w.planner,w.context,'tier=3 AND k5=0'));
+  assert.equal(plain.plan.some(l=>/TEMP B-TREE|CO-ROUTINE/.test(l)),false,'without the basis lookups: '+plain.plan.join(' | '));
+ }
+ assert.ok(res['proven-false partition (empty here), pointer absent, 8000 Films'].steps>b.steps*10,'honest measurement: an empty or rare partition driven from the admission index walks the whole admitted set, so tier 2 and tier 4 need their own owner relation as the driver');
+}
+
 fs.rmSync(dir,{recursive:true,force:true});
 console.log('film-prediction-selection: ok');
