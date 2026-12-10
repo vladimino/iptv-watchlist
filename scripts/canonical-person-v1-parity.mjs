@@ -77,13 +77,16 @@ export function readOnlyFetch(fetchImpl){
 
 // ---- strict reads over a binding, with statement/row accounting ----
 // `counted` wraps a binding and counts every statement and every row it returns; the totals are part of the evidence (actual accounting, not an estimate).
+// `counts.guard`, when set, runs BEFORE each statement is sent and may throw: the work envelope is enforced at the binding, so no statement beyond it is ever sent. A guard stop is also kept in
+// `counts.guardStop`, because a reader may normalize any error into its own answer; the caller re-raises the kept stop so the distinct reason survives.
 export function counted(binding){
- const counts={statements:0,rows:0};
+ const counts={statements:0,rows:0,guard:null,guardStop:null};
+ const admit=()=>{if(counts.guard){try{counts.guard();}catch(error){counts.guardStop??=error;throw error;}}};
  const wrap=sql=>({bind:(...params)=>{
   const inner=binding.prepare(sql).bind(...params);
   return {...inner,
-   async all(){counts.statements++;const out=await inner.all();counts.rows+=Array.isArray(out?.results)?out.results.length:0;return out;},
-   async first(){counts.statements++;const row=await inner.first();counts.rows+=row?1:0;return row;},
+   async all(){admit();counts.statements++;const out=await inner.all();counts.rows+=Array.isArray(out?.results)?out.results.length:0;return out;},
+   async first(){admit();counts.statements++;const row=await inner.first();counts.rows+=row?1:0;return row;},
   };
  }});
  return {binding:{...binding,prepare:wrap},counts};
@@ -687,14 +690,14 @@ export function groundingCalls(witness,{films=0,aliases=0}={}){
  const calls=[];
  if(['singleton','merged','multi_page_filmography','multi_page_aliases','capped_collection','former_id'].includes(witness.class)){
   const personId=witness.id;
-  calls.push({name:'readCanonicalPerson',run:env=>readCanonicalPerson(env,personId)});
+  calls.push({name:'readCanonicalPerson',args:{personId},run:env=>readCanonicalPerson(env,personId)});
   const filmLimit=witness.class==='multi_page_filmography'?limitFor(films):FILMOGRAPHY_MAX_LIMIT;
-  calls.push({name:'readPersonFilmography',paged:true,run:async(env,cursor)=>readPersonFilmography(env,{personId,limit:filmLimit,...(cursor?{cursor}:{})})});
+  calls.push({name:'readPersonFilmography',paged:true,args:{personId,limit:filmLimit},run:async(env,cursor)=>readPersonFilmography(env,{personId,limit:filmLimit,...(cursor?{cursor}:{})})});
   const aliasLimit=witness.class==='multi_page_aliases'?limitFor(aliases):FILMOGRAPHY_MAX_LIMIT;
-  calls.push({name:'readPersonAliases',paged:true,run:async(env,cursor)=>readPersonAliases(env,{personId,limit:aliasLimit,...(cursor?{cursor}:{})})});
+  calls.push({name:'readPersonAliases',paged:true,args:{personId,limit:aliasLimit},run:async(env,cursor)=>readPersonAliases(env,{personId,limit:aliasLimit,...(cursor?{cursor}:{})})});
  }else{
   const key=claimKey(witness.id);
-  calls.push({name:'resolvePersonByKey',run:env=>resolvePersonByKey(env,key)});
+  calls.push({name:'resolvePersonByKey',args:{scheme:key.scheme,value:key.value},run:env=>resolvePersonByKey(env,key)});
  }
  return calls;
 }
@@ -728,7 +731,7 @@ export function classifyFailure(error){
  return {category,code,status,kind};
 }
 const errorInfo=new WeakMap(); // answer record -> classification; kept out of the answer so equality is unchanged
-const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){const out={error:error?.code??error?.message??'error'};errorInfo.set(out,classifyFailure(error));return out;}};
+const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){if(error?.name==='OperatorStop'||error instanceof OperatorStop)throw error;const out={error:error?.code??error?.message??'error'};errorInfo.set(out,classifyFailure(error));return out;}};
 // What a shared report may say of an error: the safe reader code when there is one, else the closed category. Never provider text.
 const publicError=answer=>{const info=errorInfo.get(answer);return info?(info.code??info.category):'error';};
 // The shape of one successful answer: scalar header fields (name and short value only when boolean), list lengths. No row values, ids or cursors.
@@ -836,28 +839,29 @@ export function phasedCall(tracker,call,ordinal,witnessClass){
 // A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
 // their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed. Every failure carries a structured
 // `diagnosis` (side-specific state, error classification, mismatch kind and bounded counts); the exact-equality verdict is unchanged.
-export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{},tracker=createStatementTracker(),ordinalBase=0,prior=new Map()}){
+export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{},tracker=createStatementTracker(),ordinalBase=0,prior=new Map(),pass=1,ledger=null}){
  const failures=[],records=[],superseded=[];
  const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0,retained:0};
- const countedSleep=async ms=>{observed.readerRetries++;await sleep(ms);};
+ const countedSleep=async ms=>{observed.readerRetries++;if(ledger)ledger.readerRetries++;await sleep(ms);};
  const liveTracked=tracker.wrap(live);
  for(const [index,witness] of witnesses.entries()){
   const ordinal=ordinalBase+index;
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   const key=witness.class+'|'+witness.id+'|'+call.name;
+   const argsDigest=sha256(stableJson(call.args??null));
+   const key=witness.class+'|'+witness.id+'|'+call.name+'|'+argsDigest;
    // the local answer comes first: it is the contract of this call at the CURRENT replica. A previous successful live observation is retained only when the exact same call (witness, call,
    // arguments, every page and cursor of the traversal) gives the exact same complete answer locally now; anything else is observed live again. A failed observation is never retained.
    const r=await runCall(call,{DB:replica},{sleep,retry:false});
    const replicaDigest=sha256(stableJson(r.answers));
    const before=prior.get(key);
    observed.attempted++;observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
-   if(before&&before.ok&&r.observed&&before.replicaDigest===replicaDigest&&before.livePages===r.answers.length){
+    if(before&&before.ok&&r.observed&&before.argsDigest===argsDigest&&before.replicaDigest===replicaDigest&&before.livePages===r.answers.length){
     observed.retained++;observed.observed++;observed.pages+=before.livePages;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;
     records.push({...before,retained:true});
     continue;
    }
-   if(before&&!before.ok)superseded.push({class:witness.class,call:call.name,reason:before.reason});
+   if(before&&!before.ok)superseded.push({class:witness.class,id:witness.id,call:call.name,argsDigest,reason:before.reason,pass:before.pass});
    const l=await runCall(phasedCall(tracker,call,ordinal,witness.class),{DB:liveTracked},{sleep:countedSleep,retry:true});
    observed.pages+=l.answers.length;
    const base={witness:ordinal,class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
@@ -865,8 +869,9 @@ export async function ground({live,replica,witnesses,counts,sleep=realSleep,prog
    if(stableJson(l.answers)!==stableJson(r.answers))failure={...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest,diagnosis:mismatchDiagnosis(l,r)};
    else if(l.errored||r.errored)failure={...base,reason:'error',liveError:l.answers.find(item=>item.error)?publicError(l.answers.find(item=>item.error)):null,replicaError:r.answers.find(item=>item.error)?publicError(r.answers.find(item=>item.error)):null,diagnosis:mismatchDiagnosis(l,r)};
    else if(!l.observed||!r.observed)failure={...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal',diagnosis:mismatchDiagnosis(l,r)};
-   if(failure){failures.push(failure);records.push({key,ok:false,reason:failure.reason,replicaDigest,livePages:l.answers.length});}
-   else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;records.push({key,ok:true,replicaDigest,livePages:l.answers.length});}
+   const identity={key,class:witness.class,id:witness.id,call:call.name,argsDigest,pass};
+   if(failure){failures.push(failure);records.push({...identity,ok:false,reason:failure.reason,diagnosisKind:failure.diagnosis?.kind??null,replicaDigest,livePages:l.answers.length});}
+   else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;records.push({...identity,ok:true,replicaDigest,livePages:l.answers.length});}
   }
   progress({witness:witness.class});
  }
@@ -1041,15 +1046,20 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   sink.finish();
   const captureEnd=now();
   trail.intervals.captureEndedAt=captureEnd;trail.phase='fence_after_capture';
-  // The envelope for following movement is twice what a restart would cost (the statements of the capture plus those of the first grounding pass, known once it ran): beyond that a restart is the cheaper way to a result. Statements spent
-  // following (fence reads, closure refreshes, grounding calls observed again) are counted against it; exhausting it is reported as its own reason, not as an integrity finding.
+  // Provisional cost policy, not a convergence proof: following movement may spend at most twice the statements of the capture plus the first grounding pass (the latter counted once it exists; before it the envelope is twice the capture).
+  // Fence reads, closure refreshes, whole-table reads and grounding calls observed again are counted and the limit is enforced at the binding BEFORE each such statement, so none beyond it is sent; exhausting it is reported as its own
+  // reason (`reconcile_budget_exhausted`), never as an integrity finding. The initial capture and the first grounding pass are accounted separately.
   const captureStatements=live.counts.statements,followBase=captureStatements;
   let firstGroundingStatements=0;
   const budget={spent:()=>live.counts.statements-followBase-firstGroundingStatements,get limit(){return reconcileBudget??2*(captureStatements+firstGroundingStatements);}};
-  const settle=async(phase,reason,before)=>{
+  // The envelope is enforced at the binding before each following statement. The first grounding pass is not part of it (it is accounted separately: it defines the envelope), so the guard is off while it runs.
+  let armed=true;
+  live.counts.guard=()=>{if(armed&&budget.spent()+1>budget.limit)throw stop('reconcile_budget_exhausted',{statements:budget.spent(),limit:budget.limit,enforcedAt:'binding'});};
+  const keepStop=async fn=>{try{return await fn();}catch(error){throw live.counts.guardStop??error;}};
+  const settle=async(phase,reason,before)=>keepStop(async()=>{
    const rounds=trail.reconcile[phase]??=[];
    return reconcileReplica({live:live.binding,replica,before,after:await readFence(live.binding,{now}),reason,now,observe:observer(phase),rules:reconcileRules,rounds,budget});
-  };
+  });
   const adjudged1=await settle('AfterCapture','snapshot_moved_during_capture',fence0);
   const fence1=adjudged1.fence;
   let reflected=fence1;
@@ -1112,16 +1122,22 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   const tracker=createStatementTracker();
   const emptyGrounding=()=>({observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0,retained:0},failures:[],mismatches:[],statements:{scope:'none',logicalStatements:0,byOutcome:{},statements:[],failureDetail:[],failureDetailCap:0,failureDetailDropped:0},records:[],superseded:[]});
   let priorCalls=new Map();
-  const superseded=[],passes=[];
+  const superseded=[],passes=[],ledger={readerRetries:0,attempted:0};
   const groundPlan=async()=>{
    const before=live.counts.statements;
-   const out=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress,tracker,prior:priorCalls}):emptyGrounding();
+   const out=witnessesPerClass>0?await keepStop(()=>ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress,tracker,prior:priorCalls,pass:passes.length+1,ledger})):emptyGrounding();
+   ledger.attempted+=out.observed.attempted-out.observed.retained;
+   // a prior failed observation whose call is no longer in the cohort is still accounted (sanitized: identity, reason, pass), never silently dropped
+   const nowKeys=new Set(out.records.map(record=>record.key));
+   for(const [key,record] of priorCalls)if(!record.ok&&!nowKeys.has(key))superseded.push({class:record.class,id:record.id,call:record.call,argsDigest:record.argsDigest,reason:record.reason,pass:record.pass,leftCohort:true});
    priorCalls=new Map(out.records.map(record=>[record.key,record]));
    superseded.push(...out.superseded);
    passes.push({pass:passes.length+1,calls:out.observed.attempted,retained:out.observed.retained,liveStatements:live.counts.statements-before,failures:out.failures.length});
    return out;
   };
+  armed=false;
   let grounded=await groundPlan();
+  armed=true;
   firstGroundingStatements=passes[0].liveStatements;
   let adjudged2;
   for(;;){
@@ -1178,7 +1194,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
    revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedAtCapture:revisionRowsLoaded,capturePersonRows:fence0.personRows,captureFilmRows:fence0.filmRows,personRows:fence2.personRows,filmRows:fence2.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence2.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
     baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
-   grounding:{finalCalls:grounded.observed.attempted,retainedCalls:grounded.observed.retained,attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries,failureKinds:grounded.failures.reduce((acc,item)=>{const kind=item.diagnosis?.kind??item.reason;acc[kind]=(acc[kind]??0)+1;return acc;},{}),liveStatements:grounded.statements},
+   grounding:{finalCalls:grounded.observed.attempted,retainedCalls:grounded.observed.retained,attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries,cumulative:{livePassesRun:passes.length,liveCallsAttempted:ledger.attempted,readerRetries:ledger.readerRetries,note:'actual live work over every grounding pass (the tracker spans all passes); finalCalls/observed above are terminal required-call coverage'},records:{count:grounded.records.length,sha256:sha256(stableJson(grounded.records)),items:grounded.records.map(({key,class:c,id,call,argsDigest,ok,pass,retained,replicaDigest,livePages,reason})=>({key,class:c,id,call,argsDigest,ok,pass,retained:retained===true,replicaDigest,livePages,reason:reason??null}))},failureKinds:grounded.failures.reduce((acc,item)=>{const kind=item.diagnosis?.kind??item.reason;acc[kind]=(acc[kind]??0)+1;return acc;},{}),liveStatements:grounded.statements},
    typedLegacy,
    eligibility:{v1Passed:passedFinal,ok:okFinal,parityPassed:report.passed,readerUnserved:unserved.length,groundingComplete,witnessesPerClass,keyProbes},
    filmProof:filmProof?proofSummary(filmProof):null,
@@ -1189,7 +1205,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    passed:passedFinal,
    replay:{source:'offline_replay',holders:cohort.all.length,aliasPages,filmographyPages,keyProbes:probes.length,keyProbeScope:keyProbes,statements:captured.counts.statements,rowsRead:captured.counts.rows,note:'the real S7 reader over a local replica of the extracted rows; every holder and every probed key'},
    liveObservation:{source:'live_observation',scope:'contract witnesses only, not a census',witnessHolders:plan.selected.filter(item=>!/_key$/.test(item.class)).length,witnessKeys:plan.selected.filter(item=>/_key$/.test(item.class)).length,attempted:grounded.observed.attempted,observed:grounded.observed.observed,pages:grounded.observed.pages,byClass:grounded.observed.byClass,observedByClass:grounded.observed.observedByClass,failures:grounded.failures,mismatches:grounded.mismatches,missingShapes:plan.missingShapes,complete:groundingComplete},
-   production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:grounded.observed.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
+   production:{logicalStatements:live.counts.statements,statements:live.counts.statements,rowsRead:live.counts.rows,writes:0,readerRetries:ledger.readerRetries,physicalRequests:'not observable at the binding: transport retries (up to '+READ_RETRY_DELAYS.length+' per request) happen below it; run with a request-counting fetch wrapper to measure physical requests'},
    consistency:{guarantee:'baseline + causal delta: the replica was captured in bulk against a baseline fence and then followed every movement the existing revision fences named (the dependency closure of each moved Person/Film re-read from live, small bump-less tables re-read whole), until a refresh interval saw no covered movement; its per-table row counts equal the live counts of the converged fence; authority/owner markers and schema were equal throughout; each retained live grounding observation was kept only because the exact complete local answer of its call is unchanged at the terminal replica. The converged state is a boundary after the last refresh reads and before the confirming fence scan, not a global snapshot',captureInterval:[captureStart,captureEnd],groundingInterval:[groundingStart,groundingEnd],o3Rechecks:'the three fence summaries, the terminal per-table digests and the snapshot/membership digests in evidence; how O3 consumes the terminal state after ongoing changes is the decision recorded in the AIR-763 evidence (not implemented here)'},
    replica:{file:keepReplica?replica.file:null,kept:keepReplica,deleted:!keepReplica,migrationsApplied:replica.applied.files},
    typedLegacy,limitations,readerUnserved:unserved,

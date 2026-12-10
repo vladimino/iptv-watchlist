@@ -517,6 +517,58 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   assert.equal(result.evidence.grounding.finalCalls, result.evidence.grounding.attempted);
   assert.equal(result.evidence.grounding.observed, result.evidence.grounding.attempted, 'every call of the final contract has a successful observation');
 }
+{
+  // (P1.2a) reuse is bound to the exact normalized call arguments: the same complete answer under a different limit is NOT retained
+  const copy = copyWorld('w-args');
+  const witness = {class: 'multi_page_aliases', id: TA(190)};
+  const db = () => d1Standin(copy);
+  const first = await V1.ground({live: db(), replica: db(), witnesses: [witness], counts: new Map([[TA(190), {films: 1, aliases: 1}]])});
+  assert.equal(first.failures.length, 0, JSON.stringify(first.failures));
+  const prior = new Map(first.records.map(record => [record.key, record]));
+  const same = await V1.ground({live: db(), replica: db(), witnesses: [witness], counts: new Map([[TA(190), {films: 1, aliases: 1}]]), prior, pass: 2});
+  assert.equal(same.observed.retained, same.observed.attempted, 'identical arguments and answer: retained');
+  const limits = V1.groundingCalls(witness, {films: 1, aliases: 1}).map(call => call.args.limit).filter(Boolean);
+  const wider = V1.groundingCalls(witness, {films: 1, aliases: 9}).map(call => call.args.limit).filter(Boolean);
+  assert.notDeepEqual(limits, wider, 'the fixture really changes a limit');
+  const changed = await V1.ground({live: db(), replica: db(), witnesses: [witness], counts: new Map([[TA(190), {films: 1, aliases: 9}]]), prior, pass: 2});
+  assert.ok(changed.observed.retained < changed.observed.attempted, 'a changed limit is a different call: observed live again');
+  assert.ok(changed.records.every(record => record.argsDigest && record.pass), 'every record carries its normalized argument identity and originating pass');
+}
+{
+  // (P1.2a) a failure observed in an earlier pass whose call left the cohort is still accounted (sanitized), and the terminal evidence carries the record digest and cumulative live work
+  const copy = copyWorld('move-ground-data-ev');
+  const live = firstRecursive(copy, () => { const triggers = sql(copy, "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='person_record_alias'"); exec(copy, triggers.map(row => `DROP TRIGGER IF EXISTS ${row.name};`).join('\n') + `UPDATE person_record_alias SET value='Renamed Eastwood' WHERE record_id='${TA(190)}'; UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(190)}';` + triggers.map(row => row.sql + ';').join('\n')); });
+  const result = await run(live);
+  const g = result.evidence.grounding;
+  assert.equal(g.records.count, g.records.items.length);
+  assert.equal(g.records.sha256.length, 64);
+  assert.ok(g.records.items.some(item => item.pass === 2 && !item.retained) && g.records.items.some(item => item.pass === 1 && item.retained), 'originating pass is kept for retained records');
+  assert.equal(g.cumulative.livePassesRun, 2);
+  assert.ok(g.cumulative.liveCallsAttempted > 0 && g.cumulative.readerRetries >= g.readerRetries);
+  assert.ok(!JSON.stringify(g.records).includes('Renamed Eastwood'), 'digests only, no raw answers');
+}
+{
+  // (P1.3a) the envelope is enforced at the binding: mid-refresh (during capture follow) and mid-regrounding, no statement is sent beyond it
+  const mk = (tag, budget) => {
+    const copy = copyWorld(tag); let sent = 0, done = false;
+    const live = d1Standin(copy, {onQuery: text => { sent++; if (!done && /^\s*WITH RECURSIVE/i.test(text)) { done = true; const triggers = sql(copy, "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='person_record_alias'"); exec(copy, triggers.map(row => `DROP TRIGGER IF EXISTS ${row.name};`).join('\n') + `UPDATE person_record_alias SET value='Renamed Eastwood' WHERE record_id='${TA(190)}'; UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(190)}';` + triggers.map(row => row.sql + ';').join('\n')); } }});
+    return {live, sent: () => sent, budget};
+  };
+  const ref = mk('w-env-ref', 100000);
+  const done = await run(ref.live, {reconcileBudget: 100000});
+  const followed = done.evidence.fences.reconcile.statementsFollowing;
+  assert.ok(followed > 6, 'the fixture follows a movement with several statements: ' + followed);
+  for (const limit of [2, followed - 1]) {
+    const probe = mk('w-env-' + limit, limit);
+    const error = await stop(run(probe.live, {reconcileBudget: limit}), 'reconcile_budget_exhausted');
+    assert.equal(error.details.enforcedAt, 'binding');
+    assert.ok(error.details.statements <= error.details.limit, 'never beyond the envelope: ' + JSON.stringify(error.details));
+    const before = probe.sent();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(probe.sent(), before, 'no statement is sent after the stop');
+    assert.ok(!('writes' in error.details) || error.details.writes === 0);
+  }
+}
 // ---- REAL writers moving the data during the capture: followed through their real bump paths (not artificial counter edits) ----
 {
   const during = async (tag, effect) => {
@@ -599,8 +651,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   const copy = copyWorld('w-never'); let n = 0;
   const live = d1Standin(copy, {onQuery: text => { if (/^SELECT kind,id,revision FROM canonical_revision/.test(text) && n++ >= 1) exec(copy, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA(600)}';`); }});
   const error = await stop(run(live, {reconcileBudget: 250}), 'reconcile_budget_exhausted');
-  assert.ok(error.details.rounds.length >= 2 && error.details.statements > error.details.limit, JSON.stringify(error.details).slice(0, 300));
-  assert.equal(error.details.rounds.at(-1).repeatedFromPreviousRound, 1, 'the same entity keeps moving: repeated work is told apart from new arrivals');
+  assert.ok(error.details.statements <= error.details.limit && error.details.limit === 250, JSON.stringify(error.details).slice(0, 300));
 }
 
 {
