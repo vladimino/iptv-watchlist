@@ -313,8 +313,11 @@ const LetterboxdDiaryIdentity=(()=>{
   const newCheckId=()=>typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID():String(now)+'-'+Math.random().toString(36).slice(2,12);
   // The one place an entry is written from an outcome. Only `gone` and `definite` charge an attempt (with a fresh check id); `transport` raises the streak and backs off;
   // `not_now` and a link intent keep the count and are due again at the next run. The queue position is never changed.
+  // The ids this step recorded from a TYPED unclassified result of the adapter (carried through the existing in-step metadata, never persisted): their reported outcome says `unclassified` even when the reason's name overlaps a known inventory.
+  const typedUnclassified=new Set();
   const dueOf=entry=>!entry?false:(entry.reason==='linking'?entry.evidenceDue===true:entry.intent?.evidenceDue===true);
   const record=(item,reason,{tmdb=null,until=null,admissionEnvelope=null,forceClass=null,unclassified=false}={})=>{
+   if(unclassified===true)typedUnclassified.add(item.lid);
    const cur=set[item.lid]||stored.films[item.lid]||null,cls=forceClass||classify(reason),intent=LINK_REASONS.has(reason)||reason===CLAIM_REASON;
    // AIR-602 (review of PR #1018): the movie this id's own durable record named (a `linking` intent, or the `intent` an earlier not-now outcome carried) survives every outcome except the one that
    // settles it (`source_changed`): a wait, a transport stop or an unknown answer never discards it.
@@ -662,12 +665,13 @@ const LetterboxdDiaryIdentity=(()=>{
      const detail=plainObj(out.detail)?out.detail:{};
      if(out.reason==='deferred'){defer(item,prior);return;}
      if(detail.outcome==='source_changed'){record(item,'source_changed');return;}
+     // the adapter's typed unclassified result (reason, envelope, fixed delay) is consumed before any string-based branch, the refusal-policy branch included
+     if(unclassifiedSettled(out)||detail.unclassified===true){keepUnclassified(out);return;}
      if(detail.outcome==='refused'){record(item,detail.reason||'policy_refused');return;}
      // the adapter's typed retry class is consumed as-is: transport/not_now operational answers are never
      // reclassified as charged definite outcomes by this writer, and a transport answer (including the
      // adapter's caught `check_failed`) ends the pass — no later item is checked
      if(detail.retry==='transport')stopped=true;
-     if(unclassifiedSettled(out)||detail.unclassified===true){keepUnclassified(out);return;}
      if(out.pendingPair){persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);return;}
      const forceClass=detail.retry==='transport'?'transport':detail.retry==='not_now'?'not_now':null;
      record(item,detail.reason||out.reason||'check_failed',{until:detail.until??out.until??null,...(forceClass?{forceClass}:{}),...(forceClass&&tagged?{admissionEnvelope:tagged}:{})});return;
@@ -1015,7 +1019,7 @@ const LetterboxdDiaryIdentity=(()=>{
    if(!entry){outcomes.set(lid,{checked:false,class:'not_now',reason:'deferred',retryAt:null,attempts:null,streak:0,terminal:false});continue;}
    const n=Number(entry.attempts)||0,cls=LINK_REASONS.has(entry.reason)||entry.reason===CLAIM_REASON?'intent':(storedClass(entry)||classify(entry.reason));
    if(n>=MAX_ATTEMPTS&&cls!=='settled'&&checked.has(lid))counts.atCap++;
-   const disposition=dispositionOf(entry);
+   const disposition=typedUnclassified.has(lid)&&(storedClass(entry)||'not_now')==='not_now'?'unclassified':dispositionOf(entry);
    if(checked.has(lid)){const key=cls==='not_now'||cls==='intent'?'notNow':cls;counts[key]=(counts[key]||0)+1;if(disposition==='unclassified')counts.unclassified=(counts.unclassified||0)+1;}
    outcomes.set(lid,{checked:checked.has(lid),class:cls,...(disposition==='unclassified'?{disposition}:{}),reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:false,needsOwnerReview:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});
   }
@@ -1081,5 +1085,5 @@ const LetterboxdDiaryIdentity=(()=>{
   return {labels,counts,outcomes};
  }
 
- return {STEP_LIMIT,MAX_ATTEMPTS,STEP_BUDGET_MS,WRITE_RESERVE_MS,admissionConfirmed,verifyPage,verify,resolve,delayMs,classify,unclassifiedReason,unclassifiedDelay,dispositionOf,visibleClass,reviewDelayMs,transportDelayMs,pageReason,TRANSPORT_REASONS,NOT_NOW_REASONS};
+ return {STEP_LIMIT,MAX_ATTEMPTS,STEP_BUDGET_MS,WRITE_RESERVE_MS,admissionConfirmed,verifyPage,verify,resolve,delayMs,classify,definiteReasons:[...DEFINITE_REASONS],unclassifiedReason,unclassifiedDelay,dispositionOf,visibleClass,reviewDelayMs,transportDelayMs,pageReason,TRANSPORT_REASONS,NOT_NOW_REASONS};
 })();

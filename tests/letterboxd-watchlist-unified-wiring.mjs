@@ -805,8 +805,17 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
     assert.equal(entry.attempts, 0); assert.equal(entry.reason, 'brand_new_unlisted_conflict'); assert.equal(Date.parse(entry.nextAttemptAt) - NOW, FIXED); assert.equal(entry.admissionEnvelope?.pair?.tmdb, '900301');
     const known = await run('W24f', {outcome: 'conflict', reason: 'ledger_refuted'});
     assert.equal(known.entry.attempts, 0, 'a business conflict stays a mutable canonical decision: uncharged, envelope retained'); assert.equal(known.entry.admissionEnvelope?.pair?.tmdb, '900301');
-    const src = await run('W24g', {outcome: 'source_unavailable', reason: 'check_failed', detail: {retry: 'not_now', unclassified: true, reason: 'brand_new_unlisted_source'}});
+    // P1.2e: the ACTUAL adapter mapping (no hand-added flag) of an unfamiliar source answer, through the real resolve
+    const src = await run('W24g', {outcome: 'source_unavailable', reason: 'brand_new_unlisted_source'});
     assert.equal(src.entry.attempts, 0); assert.equal(Date.parse(src.entry.nextAttemptAt) - NOW, FIXED);
+    // the source refusal branch (detail.outcome refused), an unfamiliar policy answer: same uncharged 48 h, never definite
+    const ref = await run('W24h', {outcome: 'source_unavailable', reason: 'source_unavailable', detail: {outcome: 'refused', reason: 'brand_new_policy_answer'}});
+    assert.equal(ref.entry.attempts, 0); assert.equal(Date.parse(ref.entry.nextAttemptAt) - NOW, FIXED);
+    assert.equal(ref.out.outcomes?.W24h?.disposition ?? ref.out.outcomes?.get?.('W24h')?.disposition, 'unclassified');
+    // overlapping Diary reason name carried by a TYPED unclassified settlement: reported as unclassified, attempts unchanged
+    const ovl = await run('W24i', {outcome: 'source_unavailable', reason: 'source_unavailable', detail: {outcome: 'refused', reason: 'detail_missing', retry: 'not_now', unclassified: true}});
+    assert.equal(ovl.entry.attempts, 0); assert.equal(Date.parse(ovl.entry.nextAttemptAt) - NOW, FIXED);
+    assert.equal(ovl.out.outcomes?.W24i?.disposition ?? ovl.out.outcomes?.get?.('W24i')?.disposition, 'unclassified');
   }
 }
 

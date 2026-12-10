@@ -826,4 +826,10 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   assert.equal(Identity.classify('not_found'), 'gone');
 }
 
+// P1.2e parity: the Watchlist adapter's positive source inventory equals the Diary definite inventory (one vocabulary).
+{
+  const {DEFINITE_SOURCE_REASONS} = await import('../src/watchlist-admission-unified.js');
+  for (const reason of Identity.definiteReasons) assert.equal(DEFINITE_SOURCE_REASONS.includes(reason), true, 'parity: ' + reason);
+  for (const reason of DEFINITE_SOURCE_REASONS) assert.equal(Identity.definiteReasons.includes(reason), true, 'parity: ' + reason);
+}
 console.log('letterboxd-diary-identity: ok');

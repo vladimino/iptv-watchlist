@@ -93,16 +93,22 @@ const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const clockOf=now=>typeof now==='function'?now:()=>now||new Date().toISOString();
 const sha256Hex=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
 
+// ADR 0252 decision 6: the positive inventory of the actual source answers that are definite. Kept in parity with the Diary inventory (tests/watchlist-admission-unified.mjs).
+export const DEFINITE_SOURCE_REASONS=Object.freeze(['acquire_failed','admission_conflict','admission_failed','admission_missing','admission_not_confirmed','attach_not_recorded','attach_root_invalid','bridge_conflict','bridge_retired','canonical_mismatch','check_failed','code_on_other_film','cooldown_invalid','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','duplicate_tmdb','evidence_not_in_force','evidence_unrecorded','export_year_missing','fetch_failed','film_id_taken','film_missing','finalize_refused','historical_alias_conflict','identity_not_tmdb','intent_conflict','intent_moved','invalid_lid','ledger_ambiguous','ledger_candidate_differs','lid_claim_conflict','lid_only_ownership_incomplete','lid_only_page','lid_only_present','lid_unverified','link_conflict','link_interrupted','metadata_unparsed','needs_owner_review','not_fetched','not_proved','off_site','other_code','other_code_on_film','other_tmdb_claim','oversized','owner_review','ownership_incomplete','page_incomplete','page_missing','page_tools_missing','page_unreadable','page_year_inconsistent','page_year_missing','parser_defect','pending_pair_incomplete','pending_pair_mismatch','queue_incomplete','ratings_tmdb_link','redirect','redirect_loop','same_title_year','settled_unexpected','shortlink_mismatch','shortlink_missing','slug_mismatch','slug_missing','source_changed','source_unavailable','title_alias_only','title_differs','title_missing','tmdb_already_imported','tmdb_contradiction','tmdb_fetch_failed','tmdb_invalid','tmdb_missing','tmdb_multiple','tmdb_not_movie','tmdb_tv','tmdb_type_missing','unparsable_page','unresolved','verified_conflict','year_disagrees','year_off_by_one']);
+const DEFINITE_SOURCE_SET=new Set([...DEFINITE_SOURCE_REASONS,'check_unreadable','invalid_observation_time','proof_root_unavailable','refusal_digest_missing','refusal_policy_unknown','landing_invalid','check_not_provided','not_found_page']);
+const knownSourceReason=value=>TRANSPORT_REASONS.has(value)||NOT_NOW_REASONS.has(value)||GONE_REASONS.has(value)||DEFINITE_SOURCE_SET.has(value);
+// Pure. True when a reason is in no positive inventory (it is then an uncharged not_now, never an implicit definite).
+export const unfamiliarWatchlistReason=reason=>!knownSourceReason(String(reason||''));
 // Pure. The ADR 0207 decision 4b class of one answer reason.
 export function classifyWatchlistReason(reason){
  const value=String(reason||'');
  if(TRANSPORT_REASONS.has(value))return 'transport';
  if(NOT_NOW_REASONS.has(value))return 'not_now';
  if(GONE_REASONS.has(value))return 'gone';
- return 'definite';
+ return DEFINITE_SOURCE_SET.has(value)?'definite':'not_now';
 }
 const untilOf=(...answers)=>{for(const answer of answers){if(plain(answer)&&answer.until!==undefined)return answer.until;}return undefined;};
-const unresolved=(reason,extra={})=>({state:'unresolved',reason,retry:classifyWatchlistReason(reason),...extra});
+const unresolved=(reason,extra={})=>({state:'unresolved',reason,retry:classifyWatchlistReason(reason),...(unfamiliarWatchlistReason(reason)?{unclassified:true}:{}),...extra});
 const conflict=(reason,extra={})=>({state:'conflict',reason,retry:'definite',...extra});
 
 // The catalogue of one follow answer: a URL object (the live follow returns one) or its href string.
@@ -237,7 +243,7 @@ export function createWatchlistAcquire(options={}){
  const item=options.item,clock=clockOfValue(options.now);
  const source=watchlistSourceOf(item);
  return async function acquire(ctx){
-  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...(classifyWatchlistReason(reason)==='transport'?{stop:true}:{}),...extra});
+  const stop=(reason,extra={})=>({ok:false,reason,retry:classifyWatchlistReason(reason),...(unfamiliarWatchlistReason(reason)?{unclassified:true}:{}),...(classifyWatchlistReason(reason)==='transport'?{stop:true}:{}),...extra});
   if(!source||typeof source.lid!=='string'||!LID.test(source.lid))return stop('invalid_lid');
   if(typeof source.slug!=='string'||!SLUG.test(source.slug))return stop('slug_missing');
   if(typeof options.check!=='function')return stop('check_not_provided');
@@ -326,7 +332,10 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
  if(outcome.outcome==='source_unavailable'){
   const detail=plain(outcome.detail)?outcome.detail:null;
   const until=detail?.until;
-  return pending(outcome.reason??'source_unavailable',detail?.retry||classifyWatchlistReason(outcome.reason),{
+  const unclassified=detail?.unclassified===true||(!detail?.retry&&unfamiliarWatchlistReason(outcome.reason))||(!detail?.retry&&detail?.outcome==='refused'&&unfamiliarWatchlistReason(detail.reason));
+  const klass=detail?.retry||(unclassified?'not_now':classifyWatchlistReason(outcome.reason));
+  return pending(outcome.reason??'source_unavailable',klass,{
+   ...(unclassified&&klass==='not_now'?{unclassified:true}:{}),
    ...(detail?.stop===true?{stop:true}:{}),
    ...(until!==undefined?{until,...(typeof until==='string'?{retryAt:until}:Number.isFinite(until)?{retryAt:new Date(until).toISOString()}:{})}:{}),
    ...(detail?.outcome?{answerOutcome:detail.outcome}:{}),...(detail?.refusalRecorded!==undefined?{refusalRecorded:detail.refusalRecorded,refusalNotRecorded:detail.refusalNotRecorded??null,policy:detail.policy??null}:{})});
