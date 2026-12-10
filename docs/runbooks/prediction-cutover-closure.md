@@ -8,7 +8,7 @@ Schema version, the domain, aux and recovery markers, the control row and the jo
 
 ## P8: journal consumption and parity
 
-The operator protocol, the pinned snapshot token, the two separate owner envelopes (ENABLE L2, bounded shadow write L3) and the findings that must be closed before the L3 request are in the [shadow backfill reference](../reference/data/prediction-shadow-backfill.md); its module is dormant and this page authorizes nothing.
+The operator protocol, the pinned snapshot token, the two separate owner envelopes (ENABLE L2, bounded shadow write L3) and the findings that must be closed before the L3 request are in the [shadow backfill reference](../reference/data/prediction-shadow-backfill.md); its module is dormant and this page authorizes nothing. The dormant legacy-holder loader (gap G3, [AIR-923](https://trello.com/c/3zG448wh)) produces the P4 input and the `source` pin of the snapshot token from injected handles; running it against the real D1 and R2 is a production read that needs its own owner authorization in [AIR-926](https://trello.com/c/5osYjpA7), and the loader's `moved` flag and typed refusals (`loader_incomplete`, `page_row_budget`, `read_failed`) are stop reasons, never retried automatically.
 
 
 1. After ENABLE record `activated_seq` and the baselines; `startPass` derives the pass identity from them.

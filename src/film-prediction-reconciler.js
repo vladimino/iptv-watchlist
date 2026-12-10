@@ -64,6 +64,14 @@ export function fingerprintContentHashOf(body){
  const {fingerprintHash:_own,evidence:_evidence,...features}=body;
  return sha256Hex(canonicalJson(features));
 }
+// AIR-923: the LEGACY fingerprint identity is the SAME formula as `fingerprintIdentityOf` of the repository: SHA-256 of the canonical body without its own `fingerprintHash`, the inline `evidence` map INCLUDED
+// (src/enrichment.js writeFingerprint hashes `{...content, filmId}`). A stored legacy body is therefore verified by EITHER identity: the features-only one above (evidence kept separate) or the full-body one.
+// Both recompute a digest of the stored bytes; a mutated body satisfies neither.
+export function fingerprintBodyIdentityOk(body,hash){
+ if(!plain(body)||typeof hash!=='string'||!hash)return false;
+ const {fingerprintHash:_own,...whole}=body;
+ return fingerprintContentHashOf(body)===hash||sha256Hex(canonicalJson(whole))===hash;
+}
 // The fingerprint the assessor reads: the bound occurrence's verified features plus ITS OWN evidence map (`generation.evidence`, else `body.evidence`), never anything carried next to the version.
 export function qualityFingerprintOf(generation){
  if(!plain(generation?.body))return null;
@@ -118,7 +126,7 @@ export function bindingProblem({film,version,generation,holder=null,spelling=nul
  if(!plain(generation))return 'missing_generation';
  if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
  if(plain(generation.body)){
-  if(fingerprintContentHashOf(generation.body)!==generation.contentHash)return 'fingerprint_mismatch';
+  if(!fingerprintBodyIdentityOk(generation.body,generation.contentHash))return 'fingerprint_mismatch';
   if(generation.body.fingerprintHash!==undefined&&generation.body.fingerprintHash!==generation.contentHash)return 'fingerprint_mismatch';
   if(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)return 'fingerprint_mismatch';
   if(generation.evidence!==undefined&&generation.body.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';

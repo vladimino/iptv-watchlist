@@ -487,7 +487,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isDirectory())walk(file);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(file,'utf8').includes('film-prediction-reconciler'))importers.push(file);}};
  for(const dir of ['src','scripts','public'])if(fs.existsSync(dir))walk(dir);
- assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'),[],'no runtime, script or page imports the dry-run reconciler');
+ assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/prediction-legacy-holder-loader.js'),[],'no runtime, script or page imports the dry-run reconciler except the dormant AIR-923 loader (itself imported by nothing, proved by its own test)');
  assert.ok(!fs.readFileSync('build.mjs','utf8').includes('film-prediction-reconciler'));
 }
 console.log('film-prediction-reconciler: ok');
