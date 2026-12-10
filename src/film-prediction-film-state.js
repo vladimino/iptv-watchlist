@@ -43,7 +43,7 @@ function parseFeatures(content){
 const generationFacts=row=>({generationId:row.generation_event_id,fingerprintHash:row.fingerprint_hash,schemaVersion:Number(row.schema_version),promptVersion:Number(row.prompt_version),origin:row.origin??null,produced:row.produced??null,generatedAt:row.generated_at??null,invalidatedAt:row.invalidated_at??null});
 
 // The current usable generation (independent of the bound one) with its parsed content. A failure of this evidence is the fingerprint's alone.
-function fingerprintOf(current,generation){
+function currentFingerprintOf(current,generation){
  if(!current.currentGenerationId)return {fingerprint:null,currentGenerationId:null};
  const problem=fingerprintProblem=>({fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem});
  if(!generation||generation.state==='missing')return problem('current_generation_unreadable');
@@ -99,7 +99,7 @@ function presentState(filmId,answer){
  if(g.fingerprint_hash!==current.boundFingerprintHash||(!lacks(payload.fingerprintHash)&&payload.fingerprintHash!==g.fingerprint_hash))return unknown('binding_mismatch',{detail:'fingerprint_hash'});
  if(Number(g.schema_version)!==Number(current.boundSchemaVersion)||(!lacks(payload.fingerprintSchemaVersion)&&Number(payload.fingerprintSchemaVersion)!==Number(g.schema_version)))return unknown('binding_mismatch',{detail:'fingerprint_schema'});
  const prediction={versionId:current.versionId,payload,boundGenerationId:current.boundGenerationId,generatedAt:current.generatedAt??null,payloadSha256:current.payloadSha256??null};
- const f=fingerprintOf(current,currentGeneration);
+ const f=currentFingerprintOf(current,currentGeneration);
  return {state:'present',filmId,prediction,bound:generationFacts(g),sameGeneration:current.currentGenerationId===current.boundGenerationId,...f,...(proof?{payloadFilmSpelling:proof}:{})};
 }
 
@@ -112,7 +112,7 @@ function typedFrom(filmId,answer){
   case 'redirected':return {state:'redirected',filmId,to:current.to,...cost};
   case 'unknown_film':return {state:'unknown_film',filmId,reason:current.reason,...cost};
   case 'unknown':return unknown(current.reason||'read_failed',{filmId,...(current.detail?{detail:current.detail}:{}),...cost});
-  case 'conflict':return {state:'conflict',filmId,reason:current.reason??null,...fingerprintOf(current,answer.currentGeneration),...cost};
+  case 'conflict':return {state:'conflict',filmId,reason:current.reason??null,...currentFingerprintOf(current,answer.currentGeneration),...cost};
   case 'present':{const out=presentState(filmId,answer);return {...out,filmId,...cost};}
   default:return unknown('state_invalid',{filmId});
  }
