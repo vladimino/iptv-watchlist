@@ -33,8 +33,8 @@ const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_gene
 {
   const walk = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
   const hits = [...walk('src'), ...walk('scripts')]
-    .filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => f !== path.join('src', 'film-prediction-repository.js')).filter(f => /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(fs.readFileSync(f, 'utf8')));
-  assert.deepEqual(hits, [], 'no runtime source or script references the new tables (the dormant P2 repository is the single allowed exception; tests/film-prediction-repository.mjs proves nothing imports it)');
+    .filter(f => /\.(m?js|html|sql)$/.test(f)).filter(f => ![path.join('src', 'film-prediction-repository.js'), path.join('src', 'film-prediction-selection.js')].includes(f)).filter(f => /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(fs.readFileSync(f, 'utf8')));
+  assert.deepEqual(hits, [], 'no runtime source or script references the new tables (the dormant P2 repository and the dormant P5 selection planner, SELECT only, are the allowed exceptions; tests/film-prediction-repository.mjs and tests/film-prediction-selection.mjs prove nothing imports them)');
 }
 
 // ---- Refusals and an additive, inert apply -------------------------------------------------------------------------------------------------------------------
