@@ -196,13 +196,26 @@ const selectFor=item=>{
 // immutable column still matches AND the authoritative Film claims (trusted, non-conflicting) say the claimed id belongs to the Film now named;
 // anything else (a wrong Film, a status change without a claim, a changed reason) is a conflict that stops the run for reconciliation.
 const SETTLEABLE=new Set(['pending','conflict']);
-const claimSql='SELECT 1 AS ok FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0';
+// The authoritative claim contract is conservative: a settlement is accepted only when the claimed id has EXACTLY ONE claim row of any trust state
+// and that row is this Film, trusted and non-conflicting. Several rows for one id (another Film's claim, an untrusted or conflicting one) refuse for reconciliation.
+const claimSql="SELECT COUNT(*) AS n,COALESCE(SUM(CASE WHEN film_id=? AND trusted=1 AND conflicting=0 THEN 1 ELSE 0 END),0) AS ok FROM film_external_id WHERE scheme=? AND value=?";
+// A readback must come back whole: exact response cardinality, a successful slot with a result array and at most one row per keyed read.
+// Anything else is a typed `readback_malformed` (an UNKNOWN state, never treated as absence).
+function slots(out,count,what){
+ if(!Array.isArray(out)||out.length!==count)throw refuse('readback_malformed',what+': response cardinality');
+ return out.map((slot,i)=>{
+  if(!slot||typeof slot!=='object'||slot.success===false||!Array.isArray(slot.results)||slot.results.length>1)throw refuse('readback_malformed',what+': response slot '+i);
+  const row=slot.results[0]??null;
+  if(row!==null&&(typeof row!=='object'||Array.isArray(row)))throw refuse('readback_malformed',what+': row '+i);
+  return row;
+ });
+}
 export async function classifyChunk(db,chunk){
- const out=await db.batch(chunk.items.map(item=>{const [sql,params]=selectFor(item);return db.prepare(sql).bind(...params);}));
- const rows=chunk.items.map((item,i)=>({item,row:out[i]?.results?.[0]??null}));
+ const out=slots(await db.batch(chunk.items.map(item=>{const [sql,params]=selectFor(item);return db.prepare(sql).bind(...params);})),chunk.items.length,'chunk '+chunk.no);
  const settleCandidates=[];
  let present=0,absent=0;const conflicts=[];
- rows.forEach(({item,row})=>{
+ chunk.items.forEach((item,i)=>{
+  const row=out[i];
   if(!row){absent++;return;}
   const different=Object.keys(item.expect).filter(c=>!same(row[c],item.expect[c]));
   if(!different.length){present++;return;}
@@ -213,10 +226,11 @@ export async function classifyChunk(db,chunk){
  });
  let settled=0;
  if(settleCandidates.length){
-  const claims=await db.batch(settleCandidates.map(({item,row})=>db.prepare(claimSql).bind(row.film_id,item.expect.claimed_scheme,item.expect.claimed_value)));
+  const claims=slots(await db.batch(settleCandidates.map(({item,row})=>db.prepare(claimSql).bind(row.film_id,item.expect.claimed_scheme,item.expect.claimed_value))),settleCandidates.length,'settlement claims');
   settleCandidates.forEach(({item},i)=>{
-   if(claims[i]?.results?.[0]?.ok===1)settled++;
-   else conflicts.push({table:item.table,key:item.key,columns:['status','film_id'],reason:'settlement_without_authoritative_claim'});
+   const c=claims[i];
+   if(c&&Number.isInteger(c.n)&&Number.isInteger(c.ok)&&c.n===1&&c.ok===1)settled++;
+   else conflicts.push({table:item.table,key:item.key,columns:['status','film_id'],reason:'settlement_without_exclusive_authoritative_claim'});
   });
   present+=settled;
  }
@@ -242,35 +256,49 @@ export async function createImportRun(pkg,plan,{packageDigest}={}){
  const verified=JSON.parse(canonicalJson(pkg)); // a private copy: later mutation of the caller's object cannot change what runs
  const count=verified.chunks.length;
  const refusal=(chunk,state)=>refuse('chunk_'+state.state,JSON.stringify({chunk:chunk.no,present:state.present,absent:state.absent,conflicts:state.conflicts.slice(0,5)}));
- async function runChunk(db,no){
-  if(!Number.isInteger(no)||no<0||no>=count)throw refuse('chunk_out_of_range',String(no));
-  const chunk=verified.chunks[no];
-  if(no>0){
-   const previous=await classifyChunk(db,verified.chunks[no-1]);
-   if(previous.state!=='applied')throw refuse('out_of_order',JSON.stringify({chunk:no,previous:previous.state}));
+ const done=(no,outcome)=>({chunk:no,digest:verified.chunks[no].digest,outcome,rows:verified.chunks[no].items.length});
+ // The classification of EVERY chunk, before any write. The only admissible shape is applied chunks, then absent chunks. A partial or conflicting chunk,
+ // a gap or an applied chunk behind an absent one refuses here, so a refusal never follows a write. A malformed readback is an unknown state and refuses too.
+ async function preflight(db){
+  const states=[];let firstAbsent=count;
+  for(let no=0;no<count;no++){
+   const state=await classifyChunk(db,verified.chunks[no]);
+   if(state.state==='applied'){if(firstAbsent<count)throw refuse('out_of_order',JSON.stringify({chunk:no,state:'applied_after_absent',firstAbsent}));}
+   else if(state.state==='absent'){if(firstAbsent===count)firstAbsent=no;}
+   else throw refusal(verified.chunks[no],state);
+   states.push(state.state);
   }
-  const before=await classifyChunk(db,chunk);
-  if(before.state==='applied')return {chunk:no,digest:chunk.digest,outcome:'already_applied',rows:chunk.items.length};
-  if(before.state!=='absent')throw refusal(chunk,before);
+  return {states,firstAbsent};
+ }
+ // Writes ONE chunk whose own state (and whose prefix) the caller has already proven. A readback that cannot be trusted after the write is an
+ // UNKNOWN outcome (`chunk_outcome_unknown`): neither proven applied nor proven absent, never retried here.
+ async function write(db,no){
+  const chunk=verified.chunks[no];
   const missing=await missingFilms(db,chunk);
   if(missing.length)throw refuse('film_missing',missing.slice(0,5).join(','));
   let failure=null;
   try{await db.batch(chunk.statements.map(([sql,params])=>db.prepare(sql).bind(...params)));}catch(error){failure=error;}
-  const after=await classifyChunk(db,chunk);
-  if(after.state==='applied')return {chunk:no,digest:chunk.digest,outcome:failure?'applied_after_error':'applied',rows:chunk.items.length};
+  let after;
+  try{after=await classifyChunk(db,chunk);}
+  catch(error){throw refuse('chunk_outcome_unknown',JSON.stringify({chunk:no,write:failure?'errored':'returned',readback:error.code??String(error?.message??error)}));}
+  if(after.state==='applied')return done(no,failure?'applied_after_error':'applied');
   if(failure&&after.state==='absent')throw refuse('chunk_failed',String(failure?.cause?.message??failure?.message??failure));
   throw refusal(chunk,after);
  }
- // Resume: applied chunks are skipped by readback, the first absent chunk starts the run, and any state after the first absent chunk other than absent is out of order.
+ // One chunk by number. The WHOLE prefix must read applied and the whole suffix absent, classified before the write.
+ async function runChunk(db,no){
+  if(!Number.isInteger(no)||no<0||no>=count)throw refuse('chunk_out_of_range',String(no));
+  const {states}=await preflight(db);
+  for(let i=0;i<no;i++)if(states[i]!=='applied')throw refuse('out_of_order',JSON.stringify({chunk:no,prefix:i,state:states[i]}));
+  if(states[no]==='applied')return done(no,'already_applied');
+  return write(db,no);
+ }
+ // Resume: preflight the entire package first; then write from the first absent chunk, in order.
  async function resume(db,{stopAfter=Infinity}={}){
-  const results=[];let started=false;
-  for(let no=0;no<count&&results.filter(r=>r.outcome!=='already_applied').length<stopAfter;no++){
-   const state=await classifyChunk(db,verified.chunks[no]);
-   if(state.state==='applied'){if(started)throw refuse('out_of_order',JSON.stringify({chunk:no,state:'applied_after_absent'}));results.push({chunk:no,digest:verified.chunks[no].digest,outcome:'already_applied',rows:verified.chunks[no].items.length});continue;}
-   if(state.state!=='absent')throw refusal(verified.chunks[no],state);
-   started=true;
-   results.push(await runChunk(db,no));
-  }
+  const {states,firstAbsent}=await preflight(db);
+  const results=states.slice(0,firstAbsent).map((_,no)=>done(no,'already_applied'));
+  let written=0;
+  for(let no=firstAbsent;no<count&&written<stopAfter;no++){results.push(await write(db,no));written++;}
   return results;
  }
  return {packageDigest,chunks:count,runChunk,resume,runAll:db=>resume(db)};
@@ -279,7 +307,13 @@ export async function createImportRun(pkg,plan,{packageDigest}={}){
 // Whole-package acceptance. Every chunk reads applied (a settled observation only through the claim check), the tables hold NO extra rows
 // beyond the package, and the floor parity is read over EVERY floor row of the table (keyset pages, terminal page) and must equal the plan.
 const TABLES={personal_fact:'facts',personal_floor:'floors',personal_rating_history:'history',personal_source_observation:'observations',personal_lineage:'lineage'};
+const countRow=async(db,table)=>{
+ const row=await db.prepare('SELECT COUNT(*) AS n FROM '+table).first();
+ if(!row||typeof row!=='object'||!Number.isInteger(row.n)||row.n<0)throw refuse('readback_malformed','count of '+table);
+ return row.n;
+};
 export async function verifyImported(db,pkg,{pageSize=500}={}){
+ if(!pkg||!Array.isArray(pkg.chunks)||!Number.isInteger(pkg.accounting?.counts?.floors))throw refuse('package_invalid','chunks and the planned floor count are required');
  const counts={};let applied=0,settled=0;const bad=[];
  for(const chunk of pkg.chunks){
   const state=await classifyChunk(db,chunk);
@@ -288,17 +322,19 @@ export async function verifyImported(db,pkg,{pageSize=500}={}){
  }
  const extraRows={};
  for(const table of Object.keys(TABLES)){
-  const n=Number((await db.prepare('SELECT COUNT(*) AS n FROM '+table).first())?.n??0);
+  const n=await countRow(db,table);
   if(n!==(counts[table]||0))extraRows[table]=n-(counts[table]||0);
  }
  let checked=0,missing=0,older=0,after=null;
  for(;;){
   const page=await floorParity({DB:db},{after,limit:pageSize});
+  if(!page||![page.checked,page.missing,page.older].every(v=>Number.isInteger(v)&&v>=0))throw refuse('readback_malformed','floor parity page');
   checked+=page.checked;missing+=page.missing;older+=page.older;
   if(!page.next)break;
+  if(page.checked===0||page.next===after)throw refuse('readback_malformed','floor parity cursor did not advance');
   after=page.next;
  }
- const floorsExpected=pkg.accounting?.counts?.floors??0;
+ const floorsExpected=pkg.accounting.counts.floors;
  const parity={checked,expected:floorsExpected,missingFact:missing,olderThanFloor:older};
  const complete=bad.length===0&&Object.keys(extraRows).length===0&&checked===floorsExpected&&missing===0&&older===0;
  return {complete,chunks:pkg.chunks.length,applied,settled,counts,extraRows,parity,bad};
@@ -344,8 +380,14 @@ export async function planBaselineDelta(basePlan,nextPlan){
  // The full imported source-evidence set: open observations and the settled evidence rows of attributed, non-effective observations.
  const baseEvidence=keyed([...openEvidence(basePlan),...settledEvidence(basePlan)],evKey);
  const nextEvidence=keyed([...openEvidence(nextPlan),...settledEvidence(nextPlan)],evKey);
- const promoted=new Set([...nextPlan.plannedFacts,...nextPlan.plannedFloors].map(f=>f.observationId));
- const evidence={unchanged:0,added:[],settled:[],promoted:[],removed:[],immutableChanged:[],attributionChanged:[]};
+ const payloadKey=o=>canonicalJson({value:o.value,observedAt:o.observedAt,source:o.source,sourceRef:o.sourceRef??null,ingestedAt:o.ingestedAt??null});
+ const nextRowsById=new Map();
+ for(const f of [...nextPlan.plannedFacts,...nextPlan.plannedFloors]){if(!nextRowsById.has(f.observationId))nextRowsById.set(f.observationId,[]);nextRowsById.get(f.observationId).push(f);}
+ // A promotion is matched on the EXACT source identity, kind and immutable payload, and on a justified Film attribution (the later plan attributes
+ // the same observation to that Film, and a settled row keeps its Film); an id match alone certifies nothing.
+ const promotedBy=old=>(nextRowsById.get(old.observationId)||[]).find(f=>f.sourceKey===old.sourceKey&&f.kind===old.kind&&payloadKey(f)===payloadKey(old)&&(old.filmId==null||old.filmId===f.filmId)
+  &&nextPlan.dispositions.some(d=>d.sourceKey===old.sourceKey&&d.kind===old.kind&&d.observationId===old.observationId&&d.disposition==='attributed'&&d.filmId===f.filmId));
+ const evidence={unchanged:0,added:[],settled:[],promoted:[],removed:[],promotionMismatch:[],immutableChanged:[],attributionChanged:[]};
  for(const [key,row] of nextEvidence){
   const old=baseEvidence.get(key);
   if(!old){evidence.added.push(key);continue;}
@@ -356,19 +398,24 @@ export async function planBaselineDelta(basePlan,nextPlan){
   else evidence.attributionChanged.push(key);
  }
  for(const [key,old] of baseEvidence)if(!nextEvidence.has(key)){
-  if(promoted.has(old.observationId))evidence.promoted.push(key);else evidence.removed.push(key);
+  if(promotedBy(old))evidence.promoted.push(key);
+  else if(nextRowsById.has(old.observationId))evidence.promotionMismatch.push(key);
+  else evidence.removed.push(key);
  }
- for(const k of ['added','settled','promoted','removed','immutableChanged','attributionChanged'])evidence[k].sort(text);
+ for(const k of ['added','settled','promoted','removed','promotionMismatch','immutableChanged','attributionChanged'])evidence[k].sort(text);
  // An effective fact or floor that was superseded must still be accounted by the later plan (as evidence, a recorded disposition or, for a rating, its history entry).
- const dispositionKeys=new Set(nextPlan.dispositions.map(d=>d.filmId+'|'+d.kind+'|'+d.observationId));
- const historyIds=new Set(nextPlan.plannedHistory.flatMap(h=>[h.observationId,h.previous?.observationId].filter(Boolean))); // the append-only rating history keeps a superseded rating's provenance
+ const histEq=(a,b)=>canonicalJson({value:a.value,observedAt:a.observedAt,source:a.source})===canonicalJson({value:b.value,observedAt:b.observedAt,source:b.source});
+ // retained = the later plan still holds the SAME observation, for the SAME Film and kind, with the same immutable payload: as a recorded disposition,
+ // or (for a rating) as a history entry or its `previous`.
+ const retained=old=>nextPlan.dispositions.some(d=>d.filmId===old.filmId&&d.kind===old.kind&&d.observationId===old.observationId&&d.payload&&payloadKey(d.payload)===payloadKey(old))
+  ||(old.kind==='rating'&&nextPlan.plannedHistory.some(h=>h.filmId===old.filmId&&((h.observationId===old.observationId&&histEq(h,old))||(h.previous&&h.previous.observationId===old.observationId&&histEq(h.previous,old)))));
  const evidenceLost=[];
  for(const name of ['facts','floors']){
   const baseRows=keyed(name==='facts'?basePlan.plannedFacts:basePlan.plannedFloors,f=>f.filmId+'|'+f.kind);
   const nextRows=keyed(name==='facts'?nextPlan.plannedFacts:nextPlan.plannedFloors,f=>f.filmId+'|'+f.kind);
   for(const [key,old] of baseRows){
    const now=nextRows.get(key);
-   if(now&&now.observationId!==old.observationId&&!dispositionKeys.has(old.filmId+'|'+old.kind+'|'+old.observationId)&&!(old.kind==='rating'&&historyIds.has(old.observationId)))evidenceLost.push(name+':'+key);
+   if(now&&now.observationId!==old.observationId&&!retained(old))evidenceLost.push(name+':'+key);
   }
  }
  evidenceLost.sort(text);
@@ -379,11 +426,12 @@ export async function planBaselineDelta(basePlan,nextPlan){
  }
  for(const name of ['history','lineage'])if(rows[name].changed.length)blockers.push({table:name,reason:'immutable_row_changed',keys:rows[name].changed.slice(0,20)});
  if(evidence.removed.length)blockers.push({table:'sourceObservations',reason:'evidence_removed_since_baseline',keys:evidence.removed.slice(0,20)});
+ if(evidence.promotionMismatch.length)blockers.push({table:'sourceObservations',reason:'promotion_mismatch',keys:evidence.promotionMismatch.slice(0,20)});
  if(evidence.immutableChanged.length)blockers.push({table:'sourceObservations',reason:'immutable_payload_changed',keys:evidence.immutableChanged.slice(0,20)});
  if(evidence.attributionChanged.length)blockers.push({table:'sourceObservations',reason:'attribution_changed',keys:evidence.attributionChanged.slice(0,20)});
  if(evidenceLost.length)blockers.push({table:'evidence',reason:'superseded_without_evidence',keys:evidenceLost.slice(0,20)});
  const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,regressed:v.regressed.length,removed:v.removed.length,immutableChanged:v.immutableChanged.length}]));
- summary.sourceObservations={unchanged:evidence.unchanged,added:evidence.added.length,settled:evidence.settled.length,promoted:evidence.promoted.length,removed:evidence.removed.length,immutableChanged:evidence.immutableChanged.length,attributionChanged:evidence.attributionChanged.length};
+ summary.sourceObservations={unchanged:evidence.unchanged,added:evidence.added.length,settled:evidence.settled.length,promoted:evidence.promoted.length,removed:evidence.removed.length,promotionMismatch:evidence.promotionMismatch.length,immutableChanged:evidence.immutableChanged.length,attributionChanged:evidence.attributionChanged.length};
  const delta={tool:'personal-baseline-delta',version:2,readOnly:true,liveExecution:false,basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,
   manifests:{base:basePlan.manifestId,next:nextPlan.manifestId},rows:summary,detail:{...rows,sourceObservations:evidence},blockers,safeForCatchUp:blockers.length===0};
  delta.digest=await sectionDigest(delta);

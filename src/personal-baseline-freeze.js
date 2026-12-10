@@ -6,14 +6,17 @@
 // assembler. The Watchlist raw section is the same shape AIR-901 consumes (`documents.watchlist`); both cards share this one assembler so that
 // there are not two incompatible freezes.
 //
-// Consistency and completeness. D1 offers no read snapshot across statements, so one freeze is trusted only through INDEPENDENT pins and
-// completeness receipts, read BEFORE and AFTER the data reads and required to be identical: the ratings authority row (mode, cutover, generation),
-// the Film claim authority row (`film_person_authority`), the Watchlist pointer row (version, snapshot id, revision, drained version) and an
-// inventory of what exists (document parts, keys and bytes; claim rows with their trusted and conflicting totals; Watchlist snapshot, member,
-// change and ledger counts). The assembler then proves the rows it was given equal that inventory, so a dropped page, a missing terminal part,
-// a concurrent claim or Watchlist publication or pruning, or an arbitrary subset all refuse (`freeze_unstable` when the pins moved,
-// `freeze_incomplete` when the rows do not equal the inventory or a required document is absent, `freeze_inconsistent` for malformed rows).
-// Nothing is repaired, defaulted or guessed: the links document is required and an absent optional document is recorded as absent.
+// Consistency and completeness. D1 offers no read snapshot across statements, and counts or a generation number cannot prove that a same-size
+// replacement (a claim moved to another Film, a trusted flag swapped, a ledger state changed) did not happen mid-read. The freeze therefore reads
+// every row set (document parts, Film claims, Watchlist snapshots, members, changes, ledger) TWICE, in two complete passes, and keeps an order
+// independent canonical digest of each set per pass; the two passes must be identical, set by set. Semantics: each set is unchanged over the
+// interval between its own two reads, and because the second pass starts after the first one ended, all sets were simultaneously unchanged at one
+// common instant (the end of pass one): a coherent snapshot, with no requirement that producers are inactive or that counts are stable. The
+// authority rows (ratings, Film claim authority) and the Watchlist pointer are provenance pins read before pass one and after pass two and must
+// not move either; the assembler also proves that the rows it was given equal the first-pass digests and the inventory. Refusals:
+// `freeze_unstable` (a pin or a row-set digest moved), `freeze_incomplete` (rows differ from the digests or the inventory, or a required document
+// is absent), `freeze_inconsistent` (malformed rows or documents, a required document with malformed content, a read result of the wrong shape).
+// Nothing is repaired, defaulted or guessed: the links document is required and must be a JSON object; an absent optional document is recorded as absent.
 import {canonicalJson,sectionDigest} from './personal-baseline.js';
 
 export const FREEZE_VERSION=1;
@@ -57,13 +60,27 @@ export const isReadOnlyStatement=sql=>/^\s*SELECT\b/i.test(sql)&&!/\b(INSERT|UPD
 
 // ---- collection (read-only; takes an explicit database handle, performs no write and is run only by an approved freeze) ----
 const one=async(db,[sql,params])=>{if(!isReadOnlyStatement(sql))throw refuse('non_read_only_statement',sql.slice(0,40));return (await db.prepare(sql).bind(...params).first())??null;};
-const all=async(db,[sql,params])=>{if(!isReadOnlyStatement(sql))throw refuse('non_read_only_statement',sql.slice(0,40));return (await db.prepare(sql).bind(...params).all()).results||[];};
+const all=async(db,[sql,params])=>{
+ if(!isReadOnlyStatement(sql))throw refuse('non_read_only_statement',sql.slice(0,40));
+ const result=await db.prepare(sql).bind(...params).all();
+ if(!isObject(result)||!Array.isArray(result.results))throw refuse('freeze_inconsistent','read result of the wrong shape');
+ if(result.results.some(row=>!isObject(row)))throw refuse('freeze_inconsistent','read row of the wrong shape');
+ return result.results;
+};
+const cmpKey=(a,b)=>{for(const k of Object.keys(a)){if(a[k]<b[k])return -1;if(a[k]>b[k])return 1;}return 0;};
+// Keyset paging: pages are bounded, the cursor key of every row is unique and strictly increasing across and inside pages, and the terminal page is the first short page.
 async function pages(db,build,cursorOf,pageSize){
- const out=[];let after;
+ const out=[];let after,previous=null;
  for(;;){
   const rows=await all(db,after===undefined?build(undefined,pageSize):build(after,pageSize));
+  if(rows.length>pageSize)throw refuse('freeze_inconsistent','page larger than its limit');
+  for(const row of rows){
+   const key=cursorOf(row);
+   if(previous&&cmpKey(previous,key)>=0)throw refuse('freeze_inconsistent','cursor keys are not unique and strictly increasing');
+   previous=key;
+  }
   out.push(...rows);
-  if(rows.length<pageSize)return out; // the terminal page is the first short page
+  if(rows.length<pageSize)return out;
   after=cursorOf(rows.at(-1));
  }
 }
@@ -71,16 +88,28 @@ async function readPins(db){
  return {ratings:await one(db,FREEZE_READS.authority()),claimAuthority:await one(db,FREEZE_READS.claimAuthority()),watchlistCurrent:await one(db,FREEZE_READS.watchlistCurrent()),
   inventory:{documents:await one(db,FREEZE_READS.documentsInventory()),claims:await one(db,FREEZE_READS.claimsInventory()),watchlist:await one(db,FREEZE_READS.watchlistInventory())}};
 }
-export async function collectFreezeRaw(db,{pageSize=READ_PAGE}={}){
- if(!Number.isInteger(pageSize)||pageSize<1||pageSize>READ_PAGE)throw refuse('invalid_page_size');
- const before=await readPins(db);
- const documents=await pages(db,FREEZE_READS.documentsPage,r=>({key:r.key,part:r.part}),pageSize);
- const claims=await pages(db,FREEZE_READS.claimsPage,r=>({film_id:r.film_id,scheme:r.scheme,value:r.value}),pageSize);
- const watchlist={current:before.watchlistCurrent,snapshots:await all(db,FREEZE_READS.watchlistSnapshots()),
+async function readSets(db,pageSize){
+ return {documents:await pages(db,FREEZE_READS.documentsPage,r=>({key:r.key,part:r.part}),pageSize),
+  claims:await pages(db,FREEZE_READS.claimsPage,r=>({film_id:r.film_id,scheme:r.scheme,value:r.value}),pageSize),
+  snapshots:await all(db,FREEZE_READS.watchlistSnapshots()),
   members:await pages(db,FREEZE_READS.watchlistMembersPage,r=>({snapshot_id:r.snapshot_id,lid:r.lid}),pageSize),
   changes:await pages(db,FREEZE_READS.watchlistChangesPage,r=>({snapshot_id:r.snapshot_id,kind:r.kind,lid:r.lid}),pageSize),
   ledger:await all(db,FREEZE_READS.watchlistLedger())};
- return {pins:{before,after:await readPins(db)},documents,claims,watchlist};
+}
+// An order-independent canonical digest of one row set.
+export const rowSetDigest=rows=>sectionDigest([...rows].map(row=>canonicalJson(row)).sort());
+const SET_NAMES=['documents','claims','snapshots','members','changes','ledger'];
+const rowSets=async sets=>Object.fromEntries(await Promise.all(SET_NAMES.map(async name=>[name,await rowSetDigest(sets[name])])));
+export async function collectFreezeRaw(db,{pageSize=READ_PAGE}={}){
+ if(!Number.isInteger(pageSize)||pageSize<1||pageSize>READ_PAGE)throw refuse('invalid_page_size');
+ const before=await readPins(db);
+ const first=await readSets(db,pageSize);
+ before.rowSets=await rowSets(first);
+ const second=await readSets(db,pageSize);
+ const after=await readPins(db);
+ after.rowSets=await rowSets(second);
+ return {pins:{before,after},documents:first.documents,claims:first.claims,
+  watchlist:{current:before.watchlistCurrent,snapshots:first.snapshots,members:first.members,changes:first.changes,ledger:first.ledger}};
 }
 
 // ---- assembly ----
@@ -137,7 +166,8 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
  const {before:a,after:b}=pins;
  for(const side of [a,b])if(!isObject(side.ratings)||!isObject(side.claimAuthority)||!isObject(side.inventory)||!isObject(side.inventory.documents)||!isObject(side.inventory.claims)||!isObject(side.inventory.watchlist)||!isObject(side.watchlistCurrent))throw refuse('freeze_incomplete','pin or inventory absent');
  if(a.ratings.mode!=='d1'||a.ratings.cutover!=='open')throw refuse('freeze_unstable','ratings authority is not d1/open');
- if(canonicalJson(a)!==canonicalJson(b))throw refuse('freeze_unstable','a pin or the inventory moved between the first and last read');
+ if(!isObject(a.rowSets)||!isObject(b.rowSets)||SET_NAMES.some(name=>typeof a.rowSets[name]!=='string'||typeof b.rowSets[name]!=='string'))throw refuse('freeze_unstable','row-set digests of both passes are required');
+ if(canonicalJson(a)!==canonicalJson(b))throw refuse('freeze_unstable','a pin, the inventory or a row set differs between the first and the second pass');
  const inv=a.inventory,enc=new TextEncoder();
  const need=(ok,what)=>{if(!ok)throw refuse('freeze_incomplete',what);};
  if(!Array.isArray(raw.documents))throw refuse('freeze_inconsistent','documents');
@@ -157,9 +187,9 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
   records.push({factKey,record:doc.value});
  }
  const links=get(DOCUMENT_KEYS.links);
- if(links!==null&&!isObject(links))throw refuse('freeze_inconsistent','links');
+ if(!isObject(links))throw refuse('freeze_inconsistent','the required links document is not a JSON object');
  const documents={
-  links:links??{},
+  links,
   records,
   claims:claimRows(raw.claims),
   filmsListScan:get(DOCUMENT_KEYS.filmsListScan),
@@ -175,9 +205,12 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
  need(w.snapshots.length===Number(inv.watchlist.snapshots)&&w.members.length===Number(inv.watchlist.members)&&w.changes.length===Number(inv.watchlist.changes)&&w.ledger.length===Number(inv.watchlist.ledger),'watchlist witness counts');
  const cur=a.watchlistCurrent;
  need(Number(cur.version)===(w.pointer?w.pointer.version:0)&&(cur.snapshot_id??null)===(w.pointer?w.pointer.snapshotId:null),'watchlist pointer pin');
+ // the rows in hand must be exactly the rows of the first pass (an order-independent digest per set)
+ const mine=await rowSets({documents:raw.documents,claims:raw.claims,snapshots:raw.watchlist.snapshots,members:raw.watchlist.members,changes:raw.watchlist.changes,ledger:raw.watchlist.ledger});
+ for(const name of SET_NAMES)need(isObject(a.rowSets)&&a.rowSets[name]===mine[name],'row set digest '+name);
  const sectionPins=[];
  for(const key of Object.keys(documents).sort(text))sectionPins.push({key,sha256:await sectionDigest(documents[key]??null)});
- const provenance={version:FREEZE_VERSION,authority:{ratings:a.ratings,claims:a.claimAuthority,watchlist:a.watchlistCurrent},inventory:a.inventory,
+ const provenance={version:FREEZE_VERSION,authority:{ratings:a.ratings,claims:a.claimAuthority,watchlist:a.watchlistCurrent},inventory:a.inventory,rowSets:a.rowSets,
   documents:[...docs].filter(([key])=>!key.startsWith(RECORD_PREFIX)).map(([key,d])=>({key,parts:d.parts,etag:d.etag})).sort((x,y)=>text(x.key,y.key)),
   recordDocuments:records.length,
   absent:Object.entries(DOCUMENT_KEYS).filter(([,key])=>!docs.has(key)).map(([name])=>name).sort(text),

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
-import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,manifestDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
+import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,rowSetDigest,manifestDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
 import {buildImportPackage,verifyPackage,verifyPlan,classifyChunk,createImportRun,verifyImported,planBaselineDelta,DEFAULT_CHUNK_STATEMENTS,GUARD_SQL} from '../src/personal-baseline-import.js';
 import {observe,floorParity,readFilms} from '../src/personal-facts.js';
 import {world,markerSql,sql,rows,filmSql} from './personal-facts-support.mjs';
@@ -54,25 +54,21 @@ async function rawLegacy({generation=7}={}){
  const claims=[claim('film:a','letterboxd','aaa'),claim('film:a','tmdb','101'),claim('film:b','letterboxd','bbb'),claim('film:b','tmdb','202'),claim('film:g','letterboxd','ggg'),claim('film:g','tmdb','606')];
  const watchlist={current:{version:2,snapshot_id:'s2',revision:3,effects_drained_version:2},snapshots:[{snapshot_id:'s1',version:1,observed_at:T(1)},{snapshot_id:'s2',version:2,observed_at:T(2)}],
   members:[{snapshot_id:'s1',lid:'aaa'},{snapshot_id:'s2',lid:'aaa'}],changes:[{snapshot_id:'s2',kind:'added',lid:'aaa'}],ledger:[{lid:'zzz',state:'pending',first_seen_version:2}]};
- const enc=new TextEncoder();
- const pin=()=>({ratings:{mode:'d1',cutover:'open',generation},claimAuthority:{mode:'r2',cutover:'open',generation:0},
-  watchlistCurrent:{version:2,snapshot_id:'s2',revision:3,effects_drained_version:2},
-  inventory:{documents:{parts:documents.length,keys:new Set(documents.map(d=>d.key)).size,bytes:documents.reduce((n,d)=>n+enc.encode(d.body).length,0)},
-   claims:{n:claims.length,trusted:claims.reduce((n,c)=>n+c.trusted,0),conflicting:claims.reduce((n,c)=>n+c.conflicting,0)},
-   watchlist:{snapshots:2,members:2,changes:1,ledger:1}}});
- return {pins:{before:pin(),after:pin()},documents,claims,watchlist};
+ return {pins:{before:{ratings:{mode:'d1',cutover:'open',generation},claimAuthority:{mode:'r2',cutover:'open',generation:0},watchlistCurrent:{version:2,snapshot_id:'s2',revision:3,effects_drained_version:2}},after:{}},documents,claims,watchlist};
 }
-// A synthetic legacy store that a test edits is re-pinned from its rows (what a consistent read of the edited store would report);
+// A synthetic legacy store that a test edits is re-pinned from its rows (what a consistent two-pass read of the edited store would report);
 // the refusal tests below call `assembleFreezeBundle` directly on a deliberately inconsistent raw instead.
-const repin=raw=>{
+const setsOf=raw=>({documents:raw.documents,claims:raw.claims,snapshots:raw.watchlist.snapshots,members:raw.watchlist.members,changes:raw.watchlist.changes,ledger:raw.watchlist.ledger});
+const digestsOf=async raw=>Object.fromEntries(await Promise.all(Object.entries(setsOf(raw)).map(async([k,v])=>[k,await rowSetDigest(v)])));
+const repin=async raw=>{
  const enc=new TextEncoder(),w=raw.watchlist;
  const pin={ratings:raw.pins.before.ratings,claimAuthority:raw.pins.before.claimAuthority,watchlistCurrent:raw.pins.before.watchlistCurrent,
   inventory:{documents:{parts:raw.documents.length,keys:new Set(raw.documents.map(d=>d.key)).size,bytes:raw.documents.reduce((n,d)=>n+enc.encode(d.body).length,0)},
    claims:{n:raw.claims.length,trusted:raw.claims.reduce((n,c)=>n+c.trusted,0),conflicting:raw.claims.reduce((n,c)=>n+c.conflicting,0)},
-   watchlist:{snapshots:w.snapshots.length,members:w.members.length,changes:w.changes.length,ledger:w.ledger.length}}};
+   watchlist:{snapshots:w.snapshots.length,members:w.members.length,changes:w.changes.length,ledger:w.ledger.length}},rowSets:await digestsOf(raw)};
  return {...raw,pins:{before:pin,after:JSON.parse(JSON.stringify(pin))}};
 };
-const freeze=async(raw,id='freeze-902')=>assembleFreezeBundle(repin(raw),{manifestId:id,frozenAt:T(7)});
+const freeze=async(raw,id='freeze-902')=>assembleFreezeBundle(await repin(raw),{manifestId:id,frozenAt:T(7)});
 async function planOf(raw,id){return planPersonalBaseline(await freeze(raw,id));}
 const FILMS=['film:a','film:b','film:g'];
 const scratch=(opts={})=>{const w=world({films:FILMS,stageA:false,...opts});return {...w,db:w.env.DB};};
@@ -105,7 +101,7 @@ const scratch=(opts={})=>{const w=world({films:FILMS,stageA:false,...opts});retu
  const plan=await planPersonalBaseline(bundle);
  assert.equal(plan.manifestId,'freeze-902');
  // refusals: the raw rows are handed over exactly as a consistent read would return them, then one thing is made wrong
- const strict=(mutate,code,label)=>(async()=>{const r=repin(await rawLegacy());await mutate(r);await assert.rejects(assembleFreezeBundle(r,{manifestId:'x',frozenAt:T(7)}),e=>e.code===code,label||code);})();
+ const strict=(mutate,code,label)=>(async()=>{const r=await repin(await rawLegacy());await mutate(r);await assert.rejects(assembleFreezeBundle(r,{manifestId:'x',frozenAt:T(7)}),e=>e.code===code,label||code);})();
  await strict(r=>{r.pins.after.ratings={...r.pins.after.ratings,generation:8};},'freeze_unstable','ratings generation moved');
  await strict(r=>{r.pins.after=undefined;},'freeze_unstable','after pin missing');
  await strict(r=>{r.pins.before.ratings={mode:'r2',cutover:'open',generation:7};r.pins.after.ratings={mode:'r2',cutover:'open',generation:7};},'freeze_unstable','ratings authority not d1/open');
@@ -181,6 +177,31 @@ const loadLegacy=(file,raw)=>{
     sql(w.file,`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('s3','a3',1,'${sha}','2026-12-06T09:00:00.000Z');INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('s3',3,'scan3','${T(3)}','2026-12-06T09:00:00.000Z',1,'${sha}',2);UPDATE watchlist_current SET version=3,snapshot_id='s3',list_sha256='${sha}',film_count=1,revision=revision+1,updated_at='2026-12-06T09:00:00.000Z' WHERE id=1;`);}return w.db.prepare(text);},batch:l=>w.db.batch(l)};
   await assert.rejects(async()=>assembleFreezeBundle(await collectFreezeRaw(wrapped,{pageSize:3}),{manifestId:'x',frozenAt:T(7)}),e=>e.code==='freeze_unstable');
   assert.ok(fired);}
+ // same-size mutations between the two passes (counts, pointer and authority rows all stay identical): a claim replaced by another value, a trusted flag
+ // swapped, a ledger state changed. The row-set digests of the two passes differ, so the freeze refuses.
+ for(const [label,pattern,mutation,nth] of [
+  ['claim replaced with the same count',/FROM film_external_id/,"UPDATE film_external_id SET value='999' WHERE scheme='tmdb' AND value='606'",4],
+  ['claim moved to another Film',/FROM film_external_id/,"UPDATE film_external_id SET film_id='film:b' WHERE scheme='tmdb' AND value='606'",4],
+  ['trusted flag swapped',/FROM film_external_id/,"DROP INDEX film_external_id_one_trusted;UPDATE film_external_id SET trusted=0 WHERE scheme='tmdb' AND value='606';UPDATE film_external_id SET conflicting=1 WHERE scheme='tmdb' AND value='101'",4],
+  ['ledger state changed',/FROM watchlist_admission_pending/,"UPDATE watchlist_admission_pending SET state='resolved' WHERE lid='zzz'",2],
+ ]){
+  const w=scratch();loadLegacy(w.file,legacy);let seen=0,fired=false;
+  const wrapped={prepare:text=>{if(pattern.test(text)&&/ORDER BY/.test(text)&&++seen===nth&&!fired){fired=true;sql(w.file,mutation);}return w.db.prepare(text);},batch:l=>w.db.batch(l)};
+  await assert.rejects(async()=>assembleFreezeBundle(await collectFreezeRaw(wrapped,{pageSize:3}),{manifestId:'x',frozenAt:T(7)}),e=>e.code==='freeze_unstable',label);
+  assert.ok(fired,label+' fired');
+ }
+ // malformed read results: a missing result array, a page larger than its limit, repeated cursor keys
+ {const w=scratch();loadLegacy(w.file,legacy);
+  const bad=(patch)=>({prepare:text=>{const st=w.db.prepare(text);if(!/FROM film_external_id/.test(text)||!/ORDER BY/.test(text))return st;return {bind:(...a)=>({first:()=>st.bind(...a).first(),all:async()=>patch(await st.bind(...a).all())})};},batch:l=>w.db.batch(l)});
+  await assert.rejects(collectFreezeRaw(bad(()=>({})),{pageSize:3}),e=>e.code==='freeze_inconsistent');
+  await assert.rejects(collectFreezeRaw(bad(r=>({results:[...r.results,...r.results,...r.results,...r.results]})),{pageSize:3}),e=>e.code==='freeze_inconsistent');
+  await assert.rejects(collectFreezeRaw(bad(r=>({results:r.results.length>1?[r.results[0],r.results[0]]:r.results})),{pageSize:3}),e=>e.code==='freeze_inconsistent');
+ }
+ // a required links document that is JSON null (or an array) is malformed content, never an empty index
+ for(const body of ['null','[]','"x"']){
+  const r=await rawLegacy();r.documents.find(d=>d.key===DOCUMENT_KEYS.links).body=body;
+  await assert.rejects(async()=>assembleFreezeBundle(await repin(r),{manifestId:'x',frozenAt:T(7)}),e=>e.code==='freeze_inconsistent','links '+body);
+ }
  // the ratings generation moving during the read
  {const w=scratch();loadLegacy(w.file,legacy);let fired=false;
   const wrapped={prepare:text=>{if(!fired&&/FROM ratings_document/.test(text)&&/ORDER BY/.test(text)){fired=true;sql(w.file,'UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1');}return w.db.prepare(text);},batch:l=>w.db.batch(l)};
@@ -264,6 +285,9 @@ const pkg0=await buildImportPackage(plan0,{at:AT});
 }
 
 // ================= C scratch D1 =================
+// a wrapper whose prepared statements remember whether they are writes, so a fault can target the write batch and not a readback batch of the same size
+const marked=db=>({prepare:q=>{const st=db.prepare(q);return {bind:(...a)=>{const b=st.bind(...a);b.__write=/^INSERT/.test(q);return b;},all:()=>st.all(),first:()=>st.first()};},batch:l=>db.batch(l)});
+const isWrite=list=>list.some(x=>x.__write);
 const runFor=(pkg=pkg0,plan=plan0)=>createImportRun(pkg,plan,{packageDigest:pkg.packageDigest});
 const apply=async(db,pkg=pkg0,plan=plan0)=>(await runFor(pkg,plan)).runAll(db);
 const TABLES5=['personal_fact','personal_floor','personal_rating_history','personal_source_observation','personal_lineage'];
@@ -384,12 +408,12 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
 }
 { // lost reply: the batch commits but the caller sees an error -> classified by readback, never retried blind
  const {file,db}=scratch();
- const flaky={prepare:q=>db.prepare(q),batch:async list=>{const out=await db.batch(list);if(list.length===pkg0.chunks[0].statements.length&&flaky.armed){flaky.armed=false;throw new Error('network: reply lost');}return out;},armed:true};
+ const m=marked(db);const flaky={prepare:m.prepare,batch:async list=>{const out=await db.batch(list);if(isWrite(list)&&list.length===pkg0.chunks[0].statements.length&&flaky.armed){flaky.armed=false;throw new Error('network: reply lost');}return out;},armed:true};
  const run=await runFor();
  const result=await run.runChunk(flaky,0);
  assert.equal(result.outcome,'applied_after_error');
  assert.equal(countOf(file,'personal_fact'),pkg0.chunks[0].items.filter(i=>i.table==='personal_fact').length);
- const dead={prepare:q=>db.prepare(q),batch:async list=>{if(list.length===pkg0.chunks[1].statements.length)throw new Error('D1_ERROR: boom');return db.batch(list);}};
+ const dead={prepare:m.prepare,batch:async list=>{if(isWrite(list)&&list.length===pkg0.chunks[1].statements.length)throw new Error('D1_ERROR: boom');return db.batch(list);}};
  await assert.rejects(run.runChunk(dead,1),e=>e.code==='chunk_failed');
  assert.equal((await classifyChunk(db,pkg0.chunks[1])).state,'absent');
 }
@@ -412,6 +436,86 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  const stray=pkg0.chunks.length-1;
  await d3.batch(pkg0.chunks[stray].statements.map(([q,params])=>d3.prepare(q).bind(...params)));
  await assert.rejects((await runFor()).resume(d3),e=>e.code==='out_of_order');
+}
+{ // a disordered suffix or a bad chunk further on is discovered BEFORE the first write: zero writes, not a rejection after writes
+ const total=f=>TABLES5.reduce((n,t)=>n+countOf(f,t),0);
+ const last=pkg0.chunks.length-1;
+ { // an applied chunk behind absent ones
+  const {file,db}=scratch();
+  await db.batch(pkg0.chunks[last].statements.map(([q,params])=>db.prepare(q).bind(...params)));
+  const before=total(file);
+  await assert.rejects((await runFor()).resume(db),e=>e.code==='out_of_order');
+  await assert.rejects((await runFor()).runChunk(db,0),e=>e.code==='out_of_order','a direct chunk run enforces the whole suffix, too');
+  await assert.rejects((await runFor()).runAll(db),e=>e.code==='out_of_order');
+  assert.equal(total(file),before,'nothing was written by any refused run');
+ }
+ { // a chunk applied in the middle while chunks 0 and 1 are absent (the review case, chunk 2)
+  const {file,db}=scratch();
+  await db.batch(pkg0.chunks[2].statements.map(([q,params])=>db.prepare(q).bind(...params)));
+  const before=total(file);
+  await assert.rejects((await runFor()).resume(db),e=>e.code==='out_of_order');
+  assert.equal(total(file),before);
+  assert.equal(countOf(file,'personal_fact'),0,'chunk 0 was not written');
+ }
+ { // a partial or conflicting chunk later in the package stops the run before chunk 0 is written
+  const {file,db}=scratch();
+  const [statement,params]=pkg0.chunks[last].statements[1];
+  let i=0;sql(file,statement.replace(/\?/g,()=>literal(params[i++])));
+  const before=total(file);
+  await assert.rejects((await runFor()).resume(db),e=>e.code==='chunk_partial');
+  assert.equal(total(file),before,'chunk 0 and the others were not written');
+ }
+ { // directly running chunk 2 with chunk 1 absent
+  const {file,db}=scratch();
+  const run=await runFor();
+  await run.runChunk(db,0);
+  const before=total(file);
+  await assert.rejects(run.runChunk(db,2),e=>e.code==='out_of_order');
+  assert.equal(total(file),before);
+ }
+}
+{ // malformed readbacks are an UNKNOWN state, never absence: refused before any write, and after a commit reported as an unknown outcome
+ const total=f=>TABLES5.reduce((n,t)=>n+countOf(f,t),0);
+ const corrupt={
+  truncated:out=>out.slice(0,-1),
+  empty:()=>[],
+  failedSlot:out=>out.map((x,i)=>i===0?{...x,success:false}:x),
+  missingResults:out=>out.map((x,i)=>i===0?{success:true}:x),
+  tooManyRows:out=>out.map((x,i)=>i===0?{...x,results:[{},{}]}:x),
+  notAnArray:()=>({}),
+ };
+ for(const [name,mutate] of Object.entries(corrupt)){
+  { // at preflight, before any write
+   const {file,db}=scratch();
+   const bad={prepare:marked(db).prepare,batch:async list=>{const out=await db.batch(list);return isWrite(list)?out:mutate(out);}};
+   await assert.rejects((await runFor()).resume(bad),e=>e.code==='readback_malformed',name);
+   await assert.rejects((await runFor()).runChunk(bad,0),e=>e.code==='readback_malformed',name);
+   assert.equal(total(file),0,name+': no write on an untrusted readback');
+  }
+  { // after the commit: the write may have landed, the readback cannot say
+   const {file,db}=scratch();
+   const m=marked(db);let wrote=false;
+   const bad={prepare:m.prepare,batch:async list=>{const out=await db.batch(list);if(isWrite(list)){wrote=true;return out;}return wrote?mutate(out):out;}};
+   await assert.rejects((await runFor()).runChunk(bad,0),e=>e.code==='chunk_outcome_unknown',name);
+   assert.ok(countOf(file,'personal_fact')>0,name+': the write did land, so the outcome was uncertain, not absent');
+  }
+ }
+ // the whole-package acceptance reads strict counts and parity: a missing or malformed answer is refused, and an empty package cannot pass
+ const {db}=scratch();
+ await assert.rejects(verifyImported(db,{chunks:[]}),e=>e.code==='package_invalid');
+ assert.equal((await verifyImported(db,{chunks:[],accounting:{counts:{floors:0}}})).complete,true,'an empty package on empty tables, with real strict counts');
+ assert.equal((await verifyImported(db,{chunks:[],accounting:{counts:{floors:3}}})).complete,false,'the planned floor count must equal the floors read');
+ const nullCount={prepare:q=>{const st=db.prepare(q);return /COUNT\(\*\)/.test(q)?{first:async()=>null}:st;},batch:l=>db.batch(l)};
+ await assert.rejects(verifyImported(nullCount,{chunks:[],accounting:{counts:{floors:0}}}),e=>e.code==='readback_malformed');
+ const nanCount={prepare:q=>{const st=db.prepare(q);return /COUNT\(\*\)/.test(q)?{first:async()=>({n:'0'})}:st;},batch:l=>db.batch(l)};
+ await assert.rejects(verifyImported(nanCount,{chunks:[],accounting:{counts:{floors:0}}}),e=>e.code==='readback_malformed');
+}
+{ // the settlement follows the exclusive-claim contract: a second claim row for the same id (any trust state) refuses the settlement
+ const open=plan0.sourceObservations.find(o=>o.status==='pending');
+ const {file,db}=scratch({films:[...FILMS,'film:c']});await apply(db);
+ sql(file,`INSERT INTO film_external_id VALUES ('film:c','${open.claimedScheme}','${open.claimedValue}',1,0,NULL);INSERT INTO film_external_id VALUES ('film:b','${open.claimedScheme}','${open.claimedValue}',0,0,NULL);UPDATE personal_source_observation SET status='attributed',film_id='film:c' WHERE source_key='${open.sourceKey}' AND kind='${open.kind}' AND observation_id='${open.observationId}'`);
+ const r=await verifyImported(db,pkg0);
+ assert.equal(r.complete,false);assert.ok(r.bad.some(x=>x.conflicts.some(c=>c.reason==='settlement_without_exclusive_authoritative_claim')));
 }
 { // resume after a stop: chunks 0..k applied, the runner picks up from the first absent chunk, the final accounting is complete
  const {db}=scratch();
@@ -543,6 +647,44 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   const r=await planBaselineDelta(plan0,mutated);
   assert.equal(r.safeForCatchUp,false);assert.ok(r.blockers.some(b=>b.reason==='superseded_without_evidence'));
  }
+ { // promotion is matched on exact identity and payload and on a justified Film, not on the observation id alone
+  const evid=evidenceDispositions(plan0)[0];
+  const promote=async(adjust)=>{
+   const m=clone(plan0);
+   m.dispositions=m.dispositions.filter(d=>!(d.sourceKey===evid.sourceKey&&d.kind===evid.kind&&d.observationId===evid.observationId));
+   const fact={filmId:evid.filmId,kind:evid.kind,value:evid.payload.value,observedAt:evid.payload.observedAt,source:evid.payload.source,sourceRef:evid.payload.sourceRef??null,sourceKey:evid.sourceKey,ingestedAt:evid.payload.ingestedAt??null,observationId:evid.observationId,effectiveOn:null};
+   const disposition={...evid,effective:true};
+   adjust(fact,disposition,m);
+   m.plannedFacts=m.plannedFacts.filter(f=>!(f.filmId===fact.filmId&&f.kind===fact.kind)).concat([fact]).sort((a,b)=>(a.filmId+a.kind<b.filmId+b.kind?-1:1));
+   m.dispositions.push(disposition);
+   await resign(m);return planBaselineDelta(plan0,m);
+  };
+  const ok=await promote(()=>{});
+  assert.ok(ok.detail.sourceObservations.promoted.length===1,'a faithful promotion is accepted: '+JSON.stringify(ok.blockers));
+  const wrongFilm=await promote((f,d)=>{f.filmId='film:zz';d.filmId='film:zz';});
+  assert.equal(wrongFilm.safeForCatchUp,false);assert.ok(wrongFilm.blockers.some(b=>b.reason==='promotion_mismatch'),'wrong-film promotion');
+  const alteredPayload=await promote(f=>{f.value=f.kind==='watched'?!f.value:(f.value===5?4.5:5);});
+  assert.equal(alteredPayload.safeForCatchUp,false);assert.ok(alteredPayload.blockers.some(b=>b.reason==='promotion_mismatch'),'same id with an altered payload during promotion');
+  const otherSource=await promote(f=>{f.sourceKey='tmdb:999';});
+  assert.equal(otherSource.safeForCatchUp,false);assert.ok(otherSource.blockers.some(b=>b.reason==='promotion_mismatch'),'another source identity');
+  const otherKind=await promote(f=>{f.kind=f.kind==='rating'?'watched':'rating';f.value=f.kind==='watched'?true:4;});
+  assert.equal(otherKind.safeForCatchUp,false);
+ }
+ { // a superseded effective fact is retained only by the SAME observation, Film, kind and payload
+  const fa=plan0.plannedFacts.find(f=>f.filmId==='film:b'&&f.kind==='rating');
+  const supersede=async(disposition)=>{
+   const m=clone(plan0);const f=m.plannedFacts.find(x=>x.filmId==='film:b'&&x.kind==='rating');
+   f.observationId=hex('8');f.observedAt=T(30);
+   m.dispositions=m.dispositions.filter(d=>!(d.filmId==='film:b'&&d.kind==='rating'&&d.observationId===fa.observationId));
+   if(disposition)m.dispositions.push({sourceKey:fa.sourceKey,kind:'rating',observationId:fa.observationId,origin:'record',factKey:'lb-bbb',disposition:'attributed',effective:false,...disposition});
+   await resign(m);return planBaselineDelta(plan0,m);
+  };
+  const payload={value:fa.value,observedAt:fa.observedAt,source:fa.source,sourceRef:fa.sourceRef??null,ingestedAt:fa.ingestedAt??null};
+  assert.equal((await supersede({filmId:'film:b',payload})).safeForCatchUp,true,'the same observation retained with its payload');
+  assert.equal((await supersede({filmId:'film:b',payload:{...payload,value:payload.value===5?4.5:5}})).safeForCatchUp,false,'an id match with another payload is not retention');
+  assert.equal((await supersede({filmId:'film:zz',payload})).safeForCatchUp,false,'another Film is not retention');
+  assert.equal((await supersede(null)).safeForCatchUp,false);
+ }
  // plans must be genuine
  await assert.rejects(planBaselineDelta({...plan0,digest:hex('1')},plan0),e=>e.code==='plan_digest_mismatch');
 }
@@ -557,7 +699,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   const reads=JSON.parse(printed.stdout);
   assert.equal(reads.readOnly,true);assert.equal(reads.liveExecution,false);
   assert.ok(Object.values(reads.reads).every(r=>isReadOnlyStatement(r.sql)));
-  const rawFile=path.join(dir,'raw.json');fs.writeFileSync(rawFile,JSON.stringify(await rawLegacy()));
+  const rawFile=path.join(dir,'raw.json');fs.writeFileSync(rawFile,JSON.stringify(await repin(await rawLegacy())));
   const rawBefore=fs.readFileSync(rawFile,'utf8');
   const frozen=run('scripts/personal-baseline-freeze.mjs',[rawFile,'--id','freeze-902','--at',T(7)]);
   assert.equal(frozen.status,0,frozen.stderr);
