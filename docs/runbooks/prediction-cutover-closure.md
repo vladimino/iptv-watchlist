@@ -8,6 +8,9 @@ Schema version, the domain, aux and recovery markers, the control row and the jo
 
 ## P8: journal consumption and parity
 
+The operator protocol, the pinned snapshot token, the two separate owner envelopes (ENABLE L2, bounded shadow write L3) and the findings that must be closed before the L3 request are in the [shadow backfill reference](../reference/data/prediction-shadow-backfill.md); its module is dormant and this page authorizes nothing.
+
+
 1. After ENABLE record `activated_seq` and the baselines; `startPass` derives the pass identity from them.
 2. Backfill the shadow rows and the ledger by `film.id`; run `boundedParityPage` for initial parity (separate, resumable).
 3. Consume the journal with `readJournalPage` (complete commit groups from a group boundary). P8 applies the page and durably persists `LedgerAck {passId, appliedSeq, lastCommitId}` with its ledger rows; only then `advance` with that acknowledgement. Verify coverage with `verifyCoverage`, keeping the module-stamped checkpoint. These passes are informational while the old authority is open.

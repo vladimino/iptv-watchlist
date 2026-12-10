@@ -54,6 +54,14 @@ export class FilmPredictionError extends Error{constructor(code,detail){super(co
 const refuse=(refusal,detail)=>({ok:false,refusal,detail:detail??null});
 
 // ---- the addressed read statements (exported: the query-plan tests explain exactly these) -------------------------------------------------------------------------------------------
+// The octets one projected row costs, computed inside the statement: the UTF-8 octets of every text column plus 8 per numeric column (an absent text column costs 0). Every history statement
+// below is bounded in the SAME statement: the rows are numbered by a running total of those octets and only the rows whose running total fits the allowance (the last parameter) are returned,
+// so a row beyond the allowance is never materialized. `total_rows` is the number of rows the statement matched before the allowance, so a cut is told apart from a smaller result.
+const octetsSql=(texts,numbers)=>'('+texts.map(c=>`COALESCE(LENGTH(CAST(${c} AS BLOB)),0)`).concat(numbers.length?[String(8*numbers.length)]:[]).join('+')+')';
+const guardedRows=(order,inner,texts,numbers)=>`SELECT g.* FROM (SELECT s.*,SUM(s.rb) OVER (ORDER BY ${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run,COUNT(*) OVER () AS total_rows FROM (SELECT r.*,${octetsSql(texts,numbers)} AS rb FROM (${inner}) r) s) g WHERE g.run<=? ORDER BY g.run`;
+const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?';
+const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
+const GENERATION_ORDER='s.generation_event_id';
 export const READ_STATEMENTS=Object.freeze({
  films:'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',
  redirects:'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',
@@ -68,6 +76,18 @@ export const READ_STATEMENTS=Object.freeze({
  basisOfGeneration:'SELECT * FROM film_prediction_basis WHERE film_id=? AND generation_event_id=?',
  lineage:'SELECT version_id,replaced_at,reason,detail_json FROM film_prediction_lineage WHERE film_id=? ORDER BY replaced_at DESC,version_id DESC LIMIT ?',
  lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage WHERE film_id=?',
+ // The history-only count: examined entries are bounded by the window + 1 ("more evidence than the window"), never the whole lineage.
+ lineageCountBounded:'SELECT l.version_id FROM film_prediction_lineage l WHERE l.film_id=? LIMIT ?',
+ // Generation FACTS of the occurrences a history names (the exact bound one of each version and the independent current one): provenance columns, `produced_fields_json` only up to a bound, never the legacy record or the evidence bodies.
+ generationFacts:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.prompt_version_source','r.origin','r.run_id','r.produced','r.produced_fields_json','r.generated_at','r.invalidated_at'],['r.schema_version','r.prompt_version','r.produced_fields_bytes']),
+ // The recheck of those occurrences: identity and the one mutable attribute (the one-way invalidation).
+ // How many of the named occurrences exist (at most the named ids): tells a cut by the allowance from a smaller answer when the allowance leaves no row at all.
+ generationCount:'SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ generationTokens:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.invalidated_at'],[]),
+ // The history read of the window (P17a): the version FACTS of each replaced version, never the payload body, and `detail_json` only up to a byte bound (its length is always reported).
+ lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
+ // The recheck of that window: only what identifies and fences it.
+ lineageTokens:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.payload_sha256','r.bound_fingerprint_generation_id'],['r.detail_bytes']),
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -180,6 +200,8 @@ function versionIdentityProblem(version,payload){
 
 export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[runId,filmId,inputDigest,String(discriminator)].join('|');
 
+// A counted database's budget refusal is a request-level fact, never a per-Film `unknown`: reads rethrow it so the caller types it.
+export const isBudgetError=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
 const rowsOf=result=>result?.results??[];
 const same=(a,b)=>canonicalJson(a)===canonicalJson(b);
 
@@ -211,7 +233,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      else if(!pointer.has(id))result[id]={state:'absent'};
      else result[id]=outcomeOf(pointer.get(id));
     }
-   }catch(error){for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+   }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
   }
   return result;
  }
@@ -237,7 +259,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    out.retry=(await readRetry([filmId]))[filmId];
    out.reconciliation=await readReconciliation(filmId);
    return out;
-  }catch(error){return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
  }
 
  async function readVersion(filmId,versionId){
@@ -250,7 +272,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const payload=JSON.parse(row.payload_json);
    if(versionIdOf(payload)!==row.version_id)return {state:'unknown',reason:'version_identity_mismatch'};
    return {state:'present',filmId,versionId,row,payload,assessment:assessment?JSON.parse(assessment.assessment_json):null,basis:basisMap(basis)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
  async function readGeneration(filmId,eventId){
   try{
@@ -259,7 +281,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const [content,basis]=await Promise.all([one(READ_STATEMENTS.content,[filmId,row.fingerprint_hash]),many(READ_STATEMENTS.basisOfGeneration,[filmId,eventId])]);
    if(contentRowProblem(content))return {state:'unknown',reason:'content_integrity'};
    return {state:'present',filmId,eventId,row,invalidated:row.invalidated_at!==null,content,basis:basisMap(basis)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
  async function readGenerationsByContent(filmId,fingerprintHash){return many(READ_STATEMENTS.generationsByContent,[filmId,fingerprintHash]);}
  // The history a reader returns is the existing retention window (80 newest); `total` counts every evidence row, which is never deleted.
@@ -267,12 +289,32 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const [rows,total]=await Promise.all([many(READ_STATEMENTS.lineage,[filmId,limit]),one(READ_STATEMENTS.lineageCount,[filmId])]);
   return {window:limit,total:total?.n??0,rows};
  }
+ // One batch (rows + evidence count). `tokensOnly` selects the identity projection of the recheck.
+ // The history read of the retention window, bounded in the statement by the byte allowance `maxBytes` (rows, the bounded probe included). Returns the rows that fit, the probe (`total` entries, at most window + 1),
+ // the octets actually materialized and `truncated` when the allowance cut the window short (the caller answers `over_cap`, never a shorter history).
+ const PROBE_ENTRY_OCTETS=64;
+ const octetsOf=rows=>rows.reduce((sum,row)=>sum+(Number(row.rb)||0),0);
+ const plain=rows=>rows.map(({rb,run,total_rows,...rest})=>rest);
+ async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false,maxBytes=2**31}={}){
+  const reserve=(limit+1)*PROBE_ENTRY_OCTETS,allowance=Math.max(0,maxBytes-reserve);
+  const [rows,probe]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit,allowance]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit,allowance]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]]]);
+  const total=probe.length,matched=rows.length?Number(rows[0].total_rows):Math.min(limit,total);
+  const probeOctets=probe.reduce((sum,row)=>sum+Buffer.byteLength(String(row.version_id),'utf8'),0);
+  return {window:limit,total,more:total>limit,rows:plain(rows),bytes:octetsOf(rows)+probeOctets,truncated:rows.length<Math.min(limit,Math.max(total,matched))};
+ }
+ async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000,maxBytes=2**31}={}){
+  const ids=[...new Set((eventIds||[]).filter(id=>typeof id==='string'&&id))];
+  if(!ids.length)return {rows:[],bytes:0,truncated:false};
+  const json=JSON.stringify(ids);
+  const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.generationTokens,[filmId,json,Math.max(0,maxBytes)]]:[READ_STATEMENTS.generationFacts,[producedFieldsMaxBytes,filmId,json,Math.max(0,maxBytes)]],[READ_STATEMENTS.generationCount,[filmId,json]]]);
+  return {rows:plain(rows),bytes:octetsOf(rows),truncated:rows.length<Number(count[0]?.n??0)};
+ }
  async function readRetry(filmIds){
   const out=Object.create(null);
   for(const id of filmIds)out[id]={state:'absent'};
   for(const chunk of chunksOf([...new Set(filmIds)])){
    try{for(const row of await many(READ_STATEMENTS.retry,[JSON.stringify(chunk)]))out[row.film_id]={state:'present',row};}
-   catch(error){for(const id of chunk)out[id]={state:'unknown',reason:'read_failed'};}
+   catch(error){if(isBudgetError(error))throw error;for(const id of chunk)out[id]={state:'unknown',reason:'read_failed'};}
   }
   return out;
  }
@@ -654,7 +696,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const body=chunks.map(chunk=>chunk.chunk_text).join('');
    if(chunks.length!==header.chunk_count||chunks.some((chunk,index)=>chunk.ordinal!==index)||bytesOf(body)!==header.total_bytes||sha256Hex(body)!==header.content_sha256)return {state:'unknown',reason:'profile_integrity'};
    return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:JSON.parse(header.lineage_json)};
-  }catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
 
  function ownerRefusal(read,expected){
@@ -664,7 +706,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 
