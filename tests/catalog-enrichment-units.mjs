@@ -156,6 +156,18 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
   const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
   assert.ok(['settled','noop'].includes(again.state),'the old applied receipt still settles: '+again.state);
   assert.equal(receipts(w.file,KEY).length,before,'nothing written for a settled unit behind 150 newer receipts');}
+ // caller level (review P1.4): the SAME-digest receipts behind the unit are many and NEWER than the one whose effect is in place (150 applied receipts of the unit's digest with foreign request ids). The old per-receipt walk
+ // validated every applied receipt and found the one in place; the witness path must give the SAME verdict (settled, nothing written) through the real unit.
+ {const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});assert.equal(first.state,'applied');
+  const digest=receipts(w.file,KEY)[0].content_digest;
+  const same=i=>old(i).replace(/'old-/g,"'same-").replace(/'[0-9a-f]{64}'/,`'${digest}'`);
+  const r=sqlite(w.file,Array.from({length:150},(_,i)=>same(2000+i)).join(''));assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const before=receipts(w.file,KEY).length;
+  const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the verdict equals the old walk: '+again.state);
+  assert.equal(receipts(w.file,KEY).length,before,'nothing written');
+  assert.deepEqual(metaOf(w.file),{year:1999,runtime:null},'the stored facts are untouched');}
  // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
