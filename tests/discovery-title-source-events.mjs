@@ -7,7 +7,7 @@ import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {admitDiscoveryFilms} from '../src/canonical-discovery-admission-producer.js';
 
-const proof={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-12-09T10:00:00.000Z'};
+const proof={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'};
 const entry={id:'tmdb_710295',tmdbId:710295,canonicalIdentity:'tmdb:710295',title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:proof};
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";

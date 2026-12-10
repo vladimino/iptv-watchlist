@@ -28,8 +28,11 @@ const MUTANTS=[
  ["the explicit language is dropped from the provenance","canonical-discovery-admission-producer.js","language:proof.language,languageBasis:proof.languageBasis,languageValue:proof.languageValue}","language:proof.language}"],
  ["the localized title is written as the original","canonical-discovery-admission-producer.js","title:titleSource?original:localized","title:localized"],
  ["the catch-up takes unproven historical admissions","canonical-discovery-admission-producer.js","json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND","1=1 AND"],
- ["the catch-up reselects a settled obligation","canonical-discovery-admission-producer.js","a.tmdb_id NOT IN (SELECT x.value","a.tmdb_id IN (SELECT x.value"],
- ["the catch-up ignores its bound","canonical-discovery-admission-producer.js","await many(database(env),PENDING_LOCALIZATION_SQL,[localizationLimit])","await many(database(env),PENDING_LOCALIZATION_SQL,[99])"]
+ ["the catch-up reselects a settled obligation","canonical-discovery-admission-producer.js","AND NOT EXISTS (SELECT 1 FROM film_localization_source s","AND EXISTS (SELECT 1 FROM film_localization_source s"],
+ ["a newer observation of the Film is not treated as settled","canonical-discovery-admission-producer.js","(s.observed_at>json_extract(a.payload_json,'$.titleSource.observedAt') OR ","("],
+ ["the catch-up ignores its bound","canonical-discovery-admission-producer.js","[after,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]","[after,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,99]"],
+ ["the catch-up window never advances","canonical-discovery-admission-producer.js","catchUpCursor.set(binding,ids.length<window?'':ids[ids.length-1])","catchUpCursor.set(binding,'')"],
+ ["the commit-time source fence is not written","film-localization-projection.js","if(witness)statements.push(witnessStatement(witness,id));","void witness;"]
 ];
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));

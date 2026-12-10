@@ -62,7 +62,7 @@ const {readFilms,displayTitles}=await load('canonical-read-model.js');
 const reader=await load('canonical-catalog-reader.js');
 const SOURCES="SELECT source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=";
 const WOLF='film:tmdb:710295';
-const wolfEntry=(over={})=>entry(710295,{title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-12-09T10:00:00.000Z'},...over});
+const wolfEntry=(over={})=>entry(710295,{title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'},...over});
 const world=(file)=>{seedFilm(file,WOLF,{title:'Wolf Man',identity:'tmdb:710295',ids:[['tmdb','710295'],['letterboxd','qzSI']]});};
 const titleOf=async(file,id=WOLF)=>(await displayTitles(envOf(file),[id])).titles.get(id);
 const sources=(file,id=WOLF)=>rows(file,SOURCES+q(id));
@@ -81,7 +81,10 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  const detail=(over={})=>({id:710295,title:'Вульфмен',original_title:'Wolf Man',release_date:'2025-01-15',runtime:103,genres:[],translations:{translations:[{iso_639_1:'ru',data:{title:'Вульфмен'}}]},...over});
  const proven=run(detail());
  assert.equal(proven.title,'Вульфмен');
- assert.deepEqual({...proven.titleSource,observedAt:'T'},{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'T'});
+ assert.deepEqual({...proven.titleSource,observedAt:'T'},{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'T'});
+ // a detail without original_title: the record's presentation `original` falls back to the candidate, the proof carries NO original
+ const noOriginal=run(detail({original_title:undefined}));
+ assert.equal(noOriginal.titleSource.originalTitle,undefined);assert.ok(noOriginal.original,'the legacy presentation fallback is still there');
  assert.ok(!Number.isNaN(Date.parse(proven.titleSource.observedAt)));
  // an unchanged value keeps its first observation time: a re-read is not a new observation
  assert.equal(run(detail(),proven).titleSource.observedAt,proven.titleSource.observedAt);
@@ -101,7 +104,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
 // 2. admissionInput carries the proof only when it is this entry's own, explicit, Russian title.
 {
  const ok=admissionInput('tmdb_710295',wolfEntry(),T);
- assert.deepEqual(ok.titleSource,{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-12-09T10:00:00.000Z'});
+ assert.deepEqual(ok.titleSource,{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'});
  assert.equal(await discoveryAdmissionDigest(ok),await discoveryAdmissionDigest({...ok,titleSource:undefined}),'the film_mutation digest is unchanged by the proof');
  for(const [name,over] of [
   ['no record (an old snapshot)',{titleSource:undefined}],
@@ -208,8 +211,9 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal(created.failed,0);assert.equal(film(file,WOLF).original_title,'Wolf Man','the localized title is not the original');
  assert.equal(one(file,"SELECT count(*) FROM film_localization_source WHERE film_id="+q(WOLF)),1);
  // no original evidence: the Film is admitted without an original title; the Russian title stays only a source candidate.
- const bare=database('open');commit(bare,wolfEntry({original:undefined}),1);
- assert.equal((await admitWolf(bare,['tmdb_710295'],{films:{tmdb_710295:wolfEntry({original:undefined})}})).failed,0);
+ const noOrig={original:'Вульфмен-кандидат',titleSource:{...wolfEntry().titleSource,originalTitle:undefined}};
+ const bare=database('open');commit(bare,wolfEntry(noOrig),1);
+ assert.equal((await admitWolf(bare,['tmdb_710295'],{films:{tmdb_710295:wolfEntry(noOrig)}})).failed,0);
  assert.equal(film(bare,WOLF).original_title,null);
  assert.equal(one(bare,"SELECT count(*) FROM film_localization_source WHERE film_id="+q(WOLF)),1);
  // the catch-up: the Film exists, the explicit observation is committed, the write never happened (interrupted before the receipt): a later call with NO new admission settles it; a second call finds nothing.
@@ -225,6 +229,55 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal((await admitWolf(held,[],{localizationLimit:0})).localizationSwept,undefined);assert.equal(sources(held).length,0);
  assert.equal((await admitWolf(held,[],{localizationLimit:5})).localized,1,'the deferred obligation is picked up later');
 }
+// P1.2a: the commit-time fence. The admission is superseded / replaced / its holder changed AFTER the unit was prepared and immediately BEFORE the projection batch: nothing is published.
+{
+ const interleave=(file,sql)=>{
+  const base=envOf(file);let armed=true;
+  return {...base,DB:{...base.DB,batch:async(...args)=>{if(armed){armed=false;assert.equal(sqlite(file,sql).status,0);}return base.DB.batch(...args);}}};
+ };
+ const run=async(label,sql,expectPublished)=>{
+  const file=database('open');world(file);commit(file,wolfEntry(),7);
+  const out=await admitDiscoveryFilms(interleave(file,sql),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0,localizationLimit:0});
+  assert.equal(sources(file).length,expectPublished?1:0,label);
+  assert.equal(rows(file,DIM+q(WOLF)).length,expectPublished?1:0,label+' (projection)');
+  return {file,out};
+ };
+ await run('the admission is superseded between the read and the batch',"UPDATE discovery_admission SET state='superseded' WHERE tmdb_id='710295'",false);
+ await run('the admission is re-admitted with a new generation',"UPDATE discovery_admission SET generation=8 WHERE tmdb_id='710295'",false);
+ await run('the admission is replaced by a payload without proof',"UPDATE discovery_admission SET payload_json=json_remove(payload_json,'$.titleSource') WHERE tmdb_id='710295'",false);
+ await run('the proven value changes',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource.languageValue','Другое') WHERE tmdb_id='710295'",false);
+ await run('the trusted tmdb claim is lost',"UPDATE film_external_id SET trusted=0 WHERE value='710295' AND scheme='tmdb'",false);
+ // an unrelated write between the read and the batch does not block it, and no interleaving: the control publishes
+ await run('control: nothing moved',"SELECT 1",true);
+ // after the refusal the obligation stays derivable: the next catch-up publishes the CURRENT observation of the new generation, once.
+ const {file}=await run('re-admitted',"UPDATE discovery_admission SET generation=8 WHERE tmdb_id='710295'",false);
+ const next=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:5});
+ assert.equal(next.localized,1);assert.equal(sources(file).length,1);
+ // the same content in a LATER generation is another operation identity: it is not replayed as the earlier one.
+ const receipts=rows(file,"SELECT request_id,state FROM canonical_write_receipt WHERE operation='film_localization_projection' ORDER BY request_id");
+ assert.equal(receipts.filter(item=>item.state==='applied').length,1,'exactly one applied publication');
+ assert.equal(new Set(receipts.map(item=>item.request_id)).size,receipts.length,'the refused attempt and the published one are different operations');
+}
+
+// P1.4a: the film_mutation recovery rebuilds exactly the input the proof-bearing admission opened its receipt with; a historical receipt (digest of the localized title) is abandoned, never reinterpreted.
+{
+ const file=database('open');commit(file,wolfEntry(),3);
+ const spec=discoveryAdmissionRegistry(envOf(file),()=>T).get('film_mutation');
+ const target={kind:'film',id:WOLF};
+ const fresh=admissionInput('tmdb_710295',wolfEntry(),T);
+ assert.equal(fresh.title,'Wolf Man');
+ const ok=await spec.readback(envOf(file),target,{contentDigest:await discoveryAdmissionDigest(fresh),target});
+ assert.notEqual(ok.disposition,'abandon','the new receipt is reproduced by the recovery');
+ const historical=await discoveryAdmissionDigest({tmdbId:'710295',title:'Вульфмен',at:T});
+ const old=await spec.readback(envOf(file),target,{contentDigest:historical,target});
+ assert.equal(old.disposition,'abandon','a historical receipt is not reinterpreted');
+ // a proof without a verified original: no original title is derived from the localized or the presentation value
+ commit(file,wolfEntry({original:'Вульфмен-кандидат',titleSource:{...wolfEntry().titleSource,originalTitle:undefined}}),4);
+ const bare=admissionInput('tmdb_710295',wolfEntry({original:'Вульфмен-кандидат',titleSource:{...wolfEntry().titleSource,originalTitle:undefined}}),T);
+ assert.equal(bare.title,null);
+ assert.notEqual((await spec.readback(envOf(file),target,{contentDigest:await discoveryAdmissionDigest(bare),target})).disposition,'abandon');
+}
+
 // The catch-up is bounded per call: two obligations, a limit of one.
 {
  const file=database('open');world(file);commit(file,wolfEntry(),4);
@@ -234,5 +287,22 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal(one1.localizationSwept,1);assert.equal(one(file,'SELECT count(*) FROM film_localization_source'),1);
  assert.equal((await admitWolf(file,[],{localizationLimit:1})).localizationSwept,1);assert.equal(one(file,'SELECT count(*) FROM film_localization_source'),2);
  assert.equal((await admitWolf(file,[],{localizationLimit:1})).localizationSwept,undefined);
+}
+// Settlement compares the full source evidence, and the window of one call is bounded but eventually covers every admission.
+{
+ const file=database('settle');world(file);commit(file,wolfEntry(),4);
+ // a NEWER observation of another value already holds the Film's discovery source: the older proof loses the writer's monotonic rule for good, so it is settled (never reselected forever)
+ assert.equal(sqlite(file,"INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('"+WOLF+"','discovery','Вульфмен 2','v-other','{\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Вульфмен 2\"}','seed','2999-01-01T00:00:00.000Z','"+U+"')").status,0);
+ assert.deepEqual(await M.pendingLocalizations(envOf(file),{limit:5}),[],'a newer observation settles an older proof');
+ assert.equal(sqlite(file,"UPDATE film_localization_source SET observed_at='2000-01-01T00:00:00.000Z' WHERE film_id='"+WOLF+"' AND source='discovery'").status,0);
+ assert.equal((await M.pendingLocalizations(envOf(file),{limit:5})).length,1,'an OLDER row of another value leaves the proof an open obligation');
+}
+{
+ const file=database('window');world(file);commit(file,wolfEntry(),4);
+ seedFilm(file,'film:tmdb:603',{title:'The Matrix',identity:'tmdb:603',ids:[['tmdb','603']]});
+ commit(file,{...wolfEntry({title:'Матрица',original:'The Matrix',titleSource:{...wolfEntry().titleSource,languageValue:'Матрица'}}),id:'tmdb_603',tmdbId:603,canonicalIdentity:'tmdb:603'},2,'current','tmdb_603');
+ const env=envOf(file),seen=new Set();
+ for(let call=0;call<4;call++)for(const row of await M.pendingLocalizations(env,{limit:5,window:1}))seen.add(String(row.tmdb_id));
+ assert.deepEqual([...seen].sort(),['603','710295'],'a window of one admission still reaches every obligation across calls');
 }
 console.log('discovery-title-source: ok');

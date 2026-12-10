@@ -165,6 +165,13 @@ export function planFilmLocalizationProjection(snapshot,token,input){
  return {...base,state:'write',statements,changes,localization:{sources,...(projection.kind==='write'?{dimension:ROW.row(projection.params)}:{})}};
 }
 
+// The source witness of a Discovery admission observation: {kind:'discovery_admission', tmdbId, generation, value, observedAt}. Validated here; the SQL is fixed text with bound parameters.
+export function witnessOf(witness){
+ if(witness===undefined||witness===null)return null;
+ if(!plain(witness)||witness.kind!=='discovery_admission'||!/^[1-9]\d{0,11}$/.test(String(witness.tmdbId??''))||!Number.isSafeInteger(witness.generation)||typeof witness.value!=='string'||!witness.value||typeof witness.observedAt!=='string'||!witness.observedAt)throw failed('film_person_invalid');
+ return {kind:witness.kind,tmdbId:String(witness.tmdbId),generation:witness.generation,value:witness.value,observedAt:witness.observedAt};
+}
+const witnessStatement=(witness,id)=>[fenced.assertSql("EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND generation=? AND json_extract(payload_json,'$.titleSource.languageBasis')='explicit' AND json_extract(payload_json,'$.titleSource.languageValue')=? AND json_extract(payload_json,'$.titleSource.observedAt')=?) AND EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0)"),[witness.tmdbId,witness.generation,witness.value,witness.observedAt,id,witness.tmdbId]];
 // The fenced projection write. Refuses before the database unless the Film/Person marker is open, the owner-review domain is D1-authoritative and the Film exists
 // directly (never created here, never a redirect). A call with nothing to write opens no batch. Named refusals: `localization_inputs_moved` (a resolver input changed since the
 // plan: replan, retryable), `localization_owner_moved` (the owner-review token was lost between plan and commit: replan), `film_person_revision_conflict` (the Film CAS).
@@ -187,6 +194,10 @@ export async function writeFilmLocalizationProjection(env,input){
  const statements=fenced.head(gate,entities);
  statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
  statements.push(...ownerTokenStatements(token));
+ // AIR-721: an optional SOURCE WITNESS fences the observation this write publishes. The batch refuses (`film_person_precondition`, retryable, replan decides) unless, at commit time, the committed Discovery admission
+ // is still the CURRENT row of that generation carrying exactly this proven value and observation time, and the Film still holds the trusted, non-conflicting tmdb claim of the admission. Nothing else about the batch changes.
+ const witness=witnessOf(input.witness);
+ if(witness)statements.push(witnessStatement(witness,id));
  statements.push(...plan.statements);
  // AIR-808 S3.2c: the effective title can change with the rows written here, so the derived search index unit is replaced in THIS batch. The owner evidence it consumes is the token
  // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the maintenance gate is closed or the index tables are absent.

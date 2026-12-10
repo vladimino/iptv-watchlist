@@ -392,7 +392,9 @@ function movieTitleSource(movie,old=null,now=()=>new Date().toISOString()){
  const hit=(movie?.translations?.translations||[]).some(item=>item?.iso_639_1==='ru'&&typeof item?.data?.title==='string'&&item.data.title.trim()===title);
  if(!hit)return null;
  const kept=old?.titleSource&&typeof old.titleSource==='object'&&old.titleSource.languageValue===title&&typeof old.titleSource.observedAt==='string'?old.titleSource.observedAt:null;
- return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:title,observedAt:kept||now()};
+ // The verified ORIGINAL title of the same response (never the legacy `candidate.title` fallback of the record's own `original`), so the canonical write never takes a localized or EPG title for it.
+ const original=typeof movie?.original_title==='string'&&movie.original_title.trim()?movie.original_title.trim():null;
+ return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:title,...(original?{originalTitle:original}:{}),observedAt:kept||now()};
 }
 function catalogFilmFromDetail(movie,candidate,old,programmeRunId,id,writeAvailability=true){
  // AIR-746: this record is written back whole; built from a projection it would drop every field the projection does not carry.
