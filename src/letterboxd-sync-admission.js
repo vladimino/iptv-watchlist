@@ -42,6 +42,17 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     // The film slug of each id comes from the Watchlist itself, never from a title: the snapshot that first listed the id (its member URL), else the CURRENT snapshot's member of the same id (the first one may be pruned),
     // else the slug the shared entry already holds (resolve falls back to it). A read that FAILS is unavailable evidence, not absence: that row is left due and unchanged this step (no attempt); only an answered read that
     // has no slug anywhere lets the check record `slug_missing`.
+    // ADR 0252 decision 10, class 5: a reopened UNKNOWN legacy row carries its obligation (`resolvedBy` mark). A check that did not ANSWER for it (no outcome, unreadable source, no attempt count, an undecided answer) keeps the
+    // mark, its reason (NULL included) and its attempts, charges nothing and waits the last tier before the next natural check: never re-offered every slot, never invented movement.
+    const MARK = repository.LEGACY_UNKNOWN_MARK || 'legacy_unknown_recheck';
+    const marked = row => row.resolvedBy === MARK;
+    const deferMarked = async row => {
+      const at = Math.max(now, ctx.now());
+      const delay = typeof identity.reviewDelayMs === 'function' ? identity.reviewDelayMs(Math.max(row.attempts, identity.MAX_ATTEMPTS)) : 48 * 3600000;
+      const done = await repository.settleAdmission(ctx.env, {lid: row.lid, now, state: 'pending', attempts: row.attempts, reason: row.lastReason, resolvedBy: MARK, nextRetryAt: new Date(at + delay).toISOString(), expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards});
+      if (!done.ok && done.reason === 'conflict') counts.rowChanged++;
+      return done;
+    };
     const items = [], unreadable = {}, needCurrent = [];
     const cache = new Map();
     for (const row of due.rows) {
@@ -67,6 +78,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     }
     const offered = items.filter(item => unreadable[item.lid] !== true);
     counts.notNow += items.length - offered.length;
+    for (const row of due.rows) if (unreadable[row.lid] === true && marked(row)) await deferMarked(row);
     if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
     let out;
     try { out = await identity.resolve(fenceEnv(ctx.env, ctx.epoch), offered, {clock: ctx.now, remaining: () => Math.max(0, ctx.deadline - ctx.now()), route: 'watchlist_admission'}); }
@@ -116,7 +128,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       // keeps the pending row due for the later authoritative decision — never an attempt-cap settlement.
       if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; continue; }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
-      if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; continue; }
+      if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;
       counts[cls === 'not_now' ? 'notNow' : cls] = (counts[cls === 'not_now' ? 'notNow' : cls] || 0) + 1;
       // The shared count, copied (never added to). ADR 0252 decision 6: NO attempt count, age or receipt exhaustion ends a row. Past the former cap the attempts keep counting for visibility (`atCap` is the legacy label of the
@@ -130,15 +142,11 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       let retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
       // Positive future retry (the rule of PR #1399): a charged outcome past the cap without its own retry time gets the last tier, strictly after the settlement clock, so the row is not re-selected in the same slot.
       if (retryAt === null && pastCap && outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite') && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
-      // ADR 0252 decision 10, class 5: a legacy row of an UNKNOWN reason that was reopened for its one reconciliation keeps that reason (and its attempts) until an ANSWERED check replaces it. An answer that did not decide
-      // (an unchecked deferral, a not-now) must not leave it due in every slot or erase its class: it keeps the unknown reason and waits at the last tier, strictly after the settlement clock (a durable future retry,
-      // not an invented movement).
+      // ADR 0252 decision 10, class 5: an undecided answer (an unchecked deferral, a not-now) for a row that owes its one reconciliation check keeps the mark, reason and attempts and waits the last tier (above).
       const undecided = !(outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite' || outcome.class === 'settled'));
-      // Unknown = a worn row (attempts > 0) whose stored reason is in NO known class (judged by reason alone: a known-vocabulary reason below the former cap is an ordinary row), a NULL reason only at or above the former cap (a fresh NULL-reason row is ordinary).
-      const unknownLegacy = (row.lastReason != null ? row.attempts > 0 : row.attempts >= identity.MAX_ATTEMPTS) && typeof repository.classifyLegacyTerminal === 'function' && repository.classifyLegacyTerminal(row.lastReason, Infinity) === 'unknown';
-      if (unknownLegacy && undecided) {
-        if (row.lastReason != null) reason = row.lastReason;
-        if (retryAt === null && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      if (marked(row) && undecided) {
+        await deferMarked(row);
+        continue;
       }
       const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.

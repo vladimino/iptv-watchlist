@@ -560,8 +560,8 @@ export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=nul
  if(!db)return {ok:false,reason:'unavailable'};
  if(!Array.isArray(exclude)||exclude.some(lid=>typeof lid!=='string'))return {ok:false,reason:'shape'};
  const cap=Math.min(Math.max(Number.isInteger(limit)?limit:3,1),20);
- const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,updatedAt:row.updated_at});
- const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, s.committed_at AS first_seen_at';
+ const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,resolvedBy:row.resolved_by??null,updatedAt:row.updated_at});
+ const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, a.resolved_by AS resolved_by, s.committed_at AS first_seen_at';
  try{
   // ADR 0252 decision 10 (fairness is a property of the selection): rows that already carry more than the former attempt cap (a reopened legacy backlog) share the oldest-first queue and the per-step limit with the
   // healthy due rows: they may take at most half of the slots while healthy due rows exist, and every slot a healthy row does not need.
@@ -633,7 +633,7 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=?, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
+  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=?, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?resolvedBy:(state==='pending'&&resolvedBy===LEGACY_UNKNOWN_MARK?LEGACY_UNKNOWN_MARK:null),iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
   ...(expect?[[FENCE,[]]]:[])]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
@@ -670,6 +670,9 @@ export const LEGACY_EXHAUSTION_REASONS=Object.freeze([
  'history_exhausted','operation_key_history_exhausted','operation_key_history_oversized',
 ]);
 export const UNKNOWN_RECHECK_MS=48*3600000;
+// The durable obligation of a reopened UNKNOWN legacy row (ADR 0252 decision 10, class 5), carried in the row's existing `resolved_by` column (null for every non-resolved row otherwise, and reset by an owner requeue): the row owes ONE
+// reconciliation check at the last tier's cadence. The class is not re-guessed from strings later; an answered check (a settlement, a charged outcome) clears it, an unanswered one keeps it and waits the next tier.
+export const LEGACY_UNKNOWN_MARK='legacy_unknown_recheck';
 // `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
 export function classifyLegacyTerminal(reason,attempts=Infinity){
  const r=reason==null?null:String(reason);
@@ -706,7 +709,7 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
   // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
   if(kind==='unknown'&&reopened>0)continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by='"+LEGACY_UNKNOWN_MARK+"'":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);
   if(outcome==='ok'){reopened++;classes[kind]++;}
   else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};

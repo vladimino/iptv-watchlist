@@ -289,7 +289,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const second=await WatchlistD1.reopenLegacyTerminal(env,{now:NOW,limit:3},ctx);
  assert.equal(ledger(db).f1.state,'pending','the aged unknown row is reconciled by ONE check at the last-tier cadence');
  assert.equal(ledger(db).f1.last_reason,'mystery_reason');assert.equal(ledger(db).f1.attempts,9);
- assert.equal(db.sql("SELECT resolved_by FROM watchlist_admission_pending WHERE lid='f1'")[0].resolved_by,'kept-proof','proof and reason are preserved');
+ assert.equal(db.sql("SELECT resolved_by FROM watchlist_admission_pending WHERE lid='f1'")[0].resolved_by,WatchlistD1.LEGACY_UNKNOWN_MARK,'a reopened unknown row carries its reconciliation obligation (reason and attempts are preserved)');
  assert.equal(ledger(db).f0.state,'terminal');void second;
  // ineligible unknown rows never mask an eligible older one: two fresh unknown rows and one aged unknown row at limit 1 -> the aged one is reconciled
  {
@@ -313,7 +313,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'su','2026-11-21T09:40:00.000Z');
  const old=new Date(NOW-49*3600000).toISOString();
- await db.prepare("UPDATE watchlist_admission_pending SET state='pending', last_reason='mystery_reason', attempts=9, next_retry_at=NULL, updated_at=? WHERE lid IN ('f0','f1')").bind(old).run();
+ await db.prepare("UPDATE watchlist_admission_pending SET state='pending', last_reason='mystery_reason', attempts=9, next_retry_at=NULL, resolved_by='legacy_unknown_recheck', updated_at=? WHERE lid IN ('f0','f1')").bind(old).run();
  const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,i.lid==='f0'?{checked:true,class:'not_now',reason:'deferred',retryAt:null,attempts:9,streak:0,terminal:false}:{checked:true,class:'definite',reason:'redirect_loop',retryAt:null,attempts:10,streak:0,terminal:false}]))})};
  await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
  assert.equal(ledger(db).f0.last_reason,'mystery_reason','an undecided answer keeps the unknown reason (the classification is retained)');
@@ -364,7 +364,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
 // 7d6c. ADR 0252 decision 10 (review): an unknown legacy row below the former cap keeps its reason and waits at the last tier on an undecided answer; reopening an unknown row clears a preexisting future retry so the one reconciliation check is not blocked.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0)],'s6c','2026-11-21T09:40:00.000Z');
- await db.prepare("UPDATE watchlist_admission_pending SET attempts=2, last_reason='mystery_reason' WHERE lid='f0'").run();
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=2, last_reason='mystery_reason', resolved_by='legacy_unknown_recheck' WHERE lid='f0'").run();
  const id={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:false,class:'not_now',reason:'deferred',attempts:2,retryAt:null,streak:0,terminal:false}]))})};
  await admissionStep({repository:WatchlistD1,identity:id,epochGuard})(ctx(env),{limit:3,now:NOW});
  const row=ledger(db).f0;assert.equal(row.last_reason,'mystery_reason','the unknown reason survives an undecided answer');assert.ok(row.next_retry_at&&Date.parse(row.next_retry_at)>NOW,'waits at the last tier');
@@ -372,6 +372,24 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  await d2.prepare("UPDATE watchlist_admission_pending SET state='terminal', attempts=3, last_reason=NULL, next_retry_at='2099-01-01T00:00:00.000Z', updated_at='2026-11-01T00:00:00.000Z' WHERE lid='f1'").run();
  const r=await WatchlistD1.reopenLegacyTerminal(e2,{now:NOW,limit:1},ctx(e2));
  assert.equal(r.classes.unknown,1);assert.equal(ledger(d2).f1.state,'pending');assert.equal(ledger(d2).f1.next_retry_at,null,'a future retry no longer blocks the reconciliation');
+}
+// 7d6d. ADR 0252 decision 10 (review P1.2c): a reopened unknown legacy row owes ONE check. No outcome, an unreadable source, an uncounted answer or an undecided one keeps the mark, the reason (NULL included) and the attempts,
+// charges nothing, invents no movement and waits the last tier, repeating; an answered check clears the mark.
+{
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2)],'s6e','2026-11-21T09:40:00.000Z');
+ const mark=WatchlistD1.LEGACY_UNKNOWN_MARK;
+ await db.prepare("UPDATE watchlist_admission_pending SET attempts=3, last_reason=NULL, resolved_by=? WHERE lid IN ('f0','f1','f2')").bind(mark).run();
+ const none={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.filter(i=>i.lid!=='f2').map(i=>[i.lid,i.lid==='f1'?{checked:false,class:'not_now',reason:'deferred',attempts:3,retryAt:null,streak:0,terminal:false}:null]).filter(x=>x[1]))})};
+ const out=await admissionStep({repository:WatchlistD1,identity:none,epochGuard})(ctx(env),{limit:3,now:NOW});
+ for(const lid of ['f0','f1','f2']){const row=ledger(db)[lid];
+  assert.equal(row.attempts,3,lid+' nothing charged');assert.equal(row.last_reason,null,lid+' a NULL reason is kept');assert.equal(row.resolved_by,mark,lid+' the obligation is kept');
+  assert.ok(row.next_retry_at&&Date.parse(row.next_retry_at)>NOW+24*3600000,lid+' waits the last tier: '+row.next_retry_at);}
+ assert.equal(out.counts.moved,0,'no manufactured movement');
+ // due again after the last tier: the natural check repeats, and an ANSWERED check clears the mark
+ const later=NOW+49*3600000;
+ const answered={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:true,class:'definite',reason:'redirect_loop',attempts:4,retryAt:null,streak:0,terminal:false}]))})};
+ await admissionStep({repository:WatchlistD1,identity:answered,epochGuard})({...ctx(env),now:()=>later,deadline:later+60000},{limit:3,now:later});
+ for(const lid of ['f0','f1','f2']){const row=ledger(db)[lid];assert.equal(row.resolved_by,null,lid+' an answered check clears the obligation');assert.equal(row.attempts,4,lid+' one charged check');}
 }
 // 7d9. ADR 0252 decision 5: the last-tier delay is a RESULT of a real charged check, never a fallback for an unchecked row: an old row whose outcome carries a count but no check gains no delay and no movement.
 {
