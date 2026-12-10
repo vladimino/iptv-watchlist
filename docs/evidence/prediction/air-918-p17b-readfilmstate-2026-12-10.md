@@ -33,6 +33,10 @@ Mutants killed: no end-of-operation route check, legacy decided from the route a
 
 ## Delivery evidence
 
-(recorded below once measured on the final tree)
+Tested tree: commit `0080b83` (code, tests and docs of this revision); the later commit differs only by this evidence file.
+
+* `node scripts/run-tests.mjs --suite all --isolate-measurements --jobs 3` on that tree: **EXIT 0**. Core suite 841 of 841 files, wall 990.0 s (summed 2,830 s); non-functional suite 38 of 38 files, wall 468.4 s (summed 1,122.6 s). Targeted runs, `npm run build` and the mutation preflight (138 anchors) were green as well.
+* **The two earlier non-functional timeouts, diagnosed.** With the default six-way parallelism the same run (EXIT 1) timed out at the 300 s per-file limit in `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` (13 later files were not started after the first failure). `--isolate-measurements` does not isolate these two: they are mutant-kill files, not measurement files. Run alone, one after the other on the same tree, both pass: 97 s and 90 s (exit 0). With three files at a time the whole suite passes. Cause: CPU contention of six concurrent mutant runners on this machine, not a defect of this change; these files do not read any file touched by this card. The `WEIGHTS` entries of the runner already record 175 s for the `-b` half on a loaded CI shard. No assertion, timeout or unrelated file was changed.
+* Limitation: the six-way default is not green on this executor's machine; the card's evidence is the three-way run above. CI runs the core suite as three shards (checked after the push).
 
 Documentation impact: this record, the [reader inventory](air-887-p17-reader-inventory-2026-12-09.md), [film-prediction-repository reference](../../reference/data/film-prediction-repository.md). No Mermaid diagram changed (no runtime topology change: the adapter is dormant). UI: none, no API response changed (the diagnostics snapshot gains the additive `addressed` field only under `film_id`).
