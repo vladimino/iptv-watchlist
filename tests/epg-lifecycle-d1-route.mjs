@@ -109,6 +109,24 @@ const plainOf=value=>JSON.parse(JSON.stringify(value));
  const boot=await run('bootstrapEvents',env).then(()=>null,error=>error.code);assert.equal(boot,'event_publication_unavailable');
  assert.deepEqual(plainOf(journalTouches),[],'a degraded marker reads no journal either');
 }
+// ---- 3b. P1.2a: prepareEpgCompletion proves delivery ONLY from an exactly visible record --------------------------------------------------------------
+{
+ const baseRun=()=>({runId:'run-1',stage:'complete',events:[epgEvent()]});
+ const prepare=async(env,runObj)=>{context.__env=env;context.__run=runObj;context.__report=report();return vm.runInContext('prepareEpgCompletion(__env,__run,__report)',context);};
+ // missing: not delivered, so the completion is stamped and the witness is parked
+ {const w=world();const runObj=baseRun();await prepare(envOf(w),runObj);assert.ok(runObj.completedAt,'missing: completion stamped');assert.ok(runObj.epgEventPending,'missing: pending witness kept');}
+ // visible: delivered, so nothing is re-stamped
+ {const w=world();await V.publishRunRecordEvent?.(w.env,epgEvent());const probe=await V.runRecordEventState(w.env,epgEvent());
+  if(probe.state==='missing'){await Store.publishEvent(w.env,V.runRecordEventInput(epgEvent()));}
+  const runObj=baseRun();await prepare(envOf(w),runObj);assert.equal(runObj.epgEventPending,undefined,'visible: no second event');}
+ // conflict / corrupt: a typed failure blocks the completion and leaves the witness untouched
+ {const w=world();await Store.publishEvent(w.env,V.runRecordEventInput(epgEvent()));
+  sql(w.file,"DROP TRIGGER IF EXISTS event_record_update_guard;");
+  sql(w.file,"UPDATE event_record SET details='{\"tampered\":true}' WHERE id='run-1-epg'");
+  const runObj=baseRun();const failure=await code(prepare(envOf(w),runObj));
+  assert.ok(failure,'a conflicting or corrupt record is a typed failure, never "delivered"');
+  assert.equal(runObj.completedAt,undefined,'the completion is not stamped over an invalid record');assert.equal(runObj.epgEventPending,undefined);}
+}
 // ---- 4. r2: the legacy lifecycle is unchanged (the journal IS read) ------------------------------------------------------------------------------------
 {
  const w=world({events:'r2'});
