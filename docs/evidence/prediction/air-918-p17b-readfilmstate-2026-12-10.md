@@ -54,6 +54,9 @@ Tested tree: commit `0080b83`; the later commit `d3e0bc9` differs only by the ev
 
 ### This revision (second review)
 
-(recorded below once measured on the final tree)
+Tested tree: commit `cbb7c46` (code, tests and docs of this revision); the later commit differs only by this evidence section.
+
+* `node scripts/run-tests.mjs --suite all --isolate-measurements --jobs 3`: **EXIT 0**. Core suite 841 of 841 files, wall 1,020.3 s (summed 2,932 s); non-functional suite 38 of 38 files, wall 480.6 s (summed 1,144.5 s). The two driver-mutation files that timed out at six-way parallelism in the first round passed in this run. `npm run build` and the targeted files named in the disposition passed before the commit.
+* The six-way default remains the known limitation recorded for the first revision (CPU contention on this executor); no assertion, timeout or unrelated file was changed.
 
 Documentation impact: this record, the [reader inventory](air-887-p17-reader-inventory-2026-12-09.md), [film-prediction-repository reference](../../reference/data/film-prediction-repository.md). No Mermaid diagram changed (no runtime topology change: the adapter is dormant). UI: none, no API response changed (the diagnostics snapshot gains the additive `addressed` field only under `film_id`).
