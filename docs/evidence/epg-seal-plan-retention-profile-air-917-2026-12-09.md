@@ -54,7 +54,7 @@ Idle heap before the load is 11.3 MiB.
 
 | Measure | Estimated effect on the retained set | Cost and risk |
 | --- | --- | --- |
-| Hold the scan as compact JSON text and parse per key in the merge | about -14 MiB heap (38 -> about 24 MiB), -10% of the first-slice peak | `holder.discovery` is read by the planner, `emit`, `publishD1Generation` and the Discovery handoff; `openDiscoveryMerge` groups every raw by key. About 150-250 ms CPU for one stringify and two lazy parses. Needs byte and order parity tests across every consumer. |
+| Hold the scan as compact JSON text and parse per key in the merge | estimated -14 MiB heap; **measured and not shipped, see [the 10 December record](epg-seal-compact-scan-rejected-air-917-2026-12-10.md): -3.4% peak, about -2 MiB live, because the records are almost all one description string** | `holder.discovery` is read by the planner, `emit`, `publishD1Generation` and the Discovery handoff; `openDiscoveryMerge` groups every raw by key. About 150-250 ms CPU for one stringify and two lazy parses. Needs byte and order parity tests across every consumer. |
 | Spool the merged active items from the collect pass and stream them in `emit` | drops the scan after the collect pass | An extra R2 object and lifecycle: new persisted state, which the compute-first principle makes the burden of proof. Not recommended without a concrete need. |
 | Lower in-flight segment memory (stream-encode instead of `JSON.stringify` then encode) | a few MiB of the external 28 | Small; the first slice already removed two of three copies. |
 
