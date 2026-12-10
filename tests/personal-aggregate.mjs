@@ -17,7 +17,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {world,before,after,obs,clock,sql,rows,one,plan,claimSql,markerSql,STAMP,STAGED_FILE} from './personal-facts-support.mjs';
+import {world,before,after,obs,clock,sql,rows,one,plan,claimSql,markerSql,STAMP,STAGED_SQL} from './personal-facts-support.mjs';
+import {PREDECESSOR_CHAIN} from './personal-g1-numbered.mjs';
 import {writeObservation,recordSourceObservation} from '../src/personal-facts.js';
 import {readPersonalAggregate,readPersonalAggregateSection,personalSectionFromRead,PERSONAL_AGGREGATE_SQL,PERSONAL_AGGREGATE_SOURCE} from '../src/personal-aggregate.js';
 import {readFilms} from '../src/personal-facts.js';
@@ -183,7 +184,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
  const AT='2026-11-25T10:00:00.000Z',RUN='run-1';
  const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+ const chain=PREDECESSOR_CHAIN;
  const schema=path.join(root,'schema.sqlite');
  const OPEN=[
   "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
@@ -195,7 +196,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
   "UPDATE watchlist_authority SET mode='d1' WHERE id=1",
  ].join(';\n');
  const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r;};
- sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+fs.readFileSync(STAGED_FILE,'utf8')+'\n'+OPEN);
+ sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+STAGED_SQL+'\n'+OPEN);
  const file=path.join(root,'world.sqlite');fs.copyFileSync(schema,file);
  const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
  const putDocument=(key,value)=>{const text=JSON.stringify(value),etag=sha256(text);sqlite(file,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)})`);};
