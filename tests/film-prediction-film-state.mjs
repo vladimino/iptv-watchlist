@@ -25,10 +25,11 @@ sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUE
 sql(file,"INSERT INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{\"runId\":\"run1\",\"epoch\":1,\"submitGate\":{\"token\":\"tok\"}}')");
 sql(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:3','film:1','"+T+"')");
 const statements=[];
+let batches=0,tamper=null,failBatch=null;
 const inner=d1Standin(file);
 const db={
  prepare(text){statements.push(text);return inner.prepare(text);},
- batch(list){return inner.batch(list);},
+ async batch(list){batches++;if(failBatch)throw failBatch;const out=await inner.batch(list);return tamper?tamper(out):out;},
 };
 const repo=R.createFilmPredictionRepository(db,{now:clock});
 const fence=()=>({control:{},lease:{runId:RUN,epoch:1,token:'tok'}});
@@ -58,7 +59,7 @@ for(let i=1;i<=6;i++)await commit('film:6',{content:'k'+i,expected:await current
 // ---- the facade: route injected, legacy branch is the sentinel --------------------------------------------------------------------------------------------------------------------------------------------------
 let route={route:'film_id',token:'m1'};
 let routeReads=0;
-const facade=F.createPredictionReadFacade({repository:repo,legacy:{state:S.legacySentinel.state},readRoute:async()=>{routeReads++;return route;}});
+const facade=F.createPredictionReadFacade({repository:repo,legacy:S.legacySentinel,readRoute:async()=>{routeReads++;return route;}});
 const bridge={'tmdb_11':{state:'ok',filmId:'film:1'},'tmdb_12':{state:'absent'},'tmdb_13':{state:'retired'},'tmdb_14':{state:'conflict'},'LID1':{state:'ok',filmId:'film:2'}};
 let resolved=[];
 const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.push(id);if(id==='tmdb_15')throw Object.assign(new Error('boom'),{code:'canonical_read_unavailable'});return bridge[id];}});
@@ -91,48 +92,143 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  assert.equal(out.state,'present');
  assert.ok(out.fingerprint.invalidatedAt,'the one-way invalidation is carried');
  assert.equal(out.bound.invalidatedAt,null);
- const legacy=(await reader.readLegacyShape('film:1')).value;
+ const legacy=S.legacyShapeOf(await reader.state('film:1'));
  assert.ok(legacy.fingerprint.invalidatedAt,'the legacy consumer sees `invalidatedAt` and judges the fingerprint not current');
 }
 
-// 3. bounded addressed read: the cost of one Film is fixed and independent of its lineage and of the catalog; no lineage, retry, reconciliation or whole-table read
+// 3. bounded addressed read: ONE coherent D1 batch of five keyed statements, a cost independent of lineage and catalog; no lineage, retry, reconciliation, assessment, basis or legacy table; content only for the current generation
 {
- const cost=async id=>{const before=statements.length;await reader.state(id);return statements.slice(before);};
- const small=await cost('film:1'),long=await cost('film:6');
- assert.equal(small.length,long.length,'a six-version lineage costs the same statements as a short one');
- assert.ok(small.length<=12,'at most the keyed pointer reads and six keyed row reads: '+small.length);
- for(const text of [...small,...long]){
-  assert.doesNotMatch(text,/film_prediction_lineage|film_prediction_retry|film_prediction_reconciliation|(?<![a-z_])prediction_(pointer|queue|profile|fingerprint)\b/,'no lineage, retry, reconciliation, legacy or queue table: '+text);
-  assert.match(text,/WHERE\s+(film_id|id|from_id|p\.film_id)|json_each|film_id=\?/i,'keyed by film.id: '+text);
+ const cost=async id=>{const before=statements.length,b0=batches;const out=await reader.state(id);return {text:statements.slice(before),batches:batches-b0,out};};
+ const small=await cost('film:1'),long=await cost('film:6'),absent=await cost('film:2');
+ for(const one of [small,long,absent]){assert.equal(one.text.length,5,'five keyed statements, no more');assert.equal(one.batches,1,'one D1 batch: one coherent observation');}
+ for(const text of [...small.text,...long.text]){
+  assert.doesNotMatch(text,/film_prediction_lineage|film_prediction_retry|film_prediction_reconciliation|film_prediction_assessment|film_prediction_basis|prediction_profile|(?<![a-z_])prediction_(pointer|queue|fingerprint)\b/,'no lineage, retry, reconciliation, assessment, basis, legacy or queue table: '+text);
+  assert.match(text,/json_each\(\?\)|WHERE p\.film_id=\?/,'keyed by film.id: '+text);
  }
- const lineage=(await repo.readLineage('film:6')).total;assert.ok(lineage>=6);
+ assert.ok(small.text.some(text=>/film_prediction_version/.test(text))&&small.text.some(text=>/film_prediction_fingerprint_generation/.test(text)));
+ assert.equal(small.text.filter(text=>/features_json/.test(text)).length,1,'the content body is selected by one statement, and only for the current generation');
+ assert.match(small.text.find(text=>/features_json/.test(text)),/CASE WHEN g\.generation_event_id=p\.current_fingerprint_generation_id THEN c\.features_json END/);
+ assert.equal(small.out.cost.statements,5);
+ assert.ok(small.out.cost.octets>0&&small.out.cost.octets<8000,'actual materialized octets are reported and small: '+small.out.cost.octets);
+ assert.ok(long.out.cost.octets<8000,'a six-version lineage does not grow the answer: '+long.out.cost.octets);
+ assert.ok(absent.out.cost.octets<400);
+ assert.ok((await repo.readLineage('film:6')).total>=6);
+ // coherence: pointer, version and generations come from one batch; the same Film read twice with no write between is identical
+ assert.deepEqual((await reader.state('film:6')).prediction,(await reader.state('film:6')).prediction);
 }
 
-// 4. the legacy route is not served here and nothing is read: the unchanged old read stays the caller's
+// 3b. evidence independence and occurrence provenance
 {
+ // equal content, different occurrences: the same fingerprint hash, two generation rows, each with ITS OWN generatedAt (the recovery fingerprint token names it)
+ const eq=gen({content:'c2',inputDigest:'d-c2-again',discriminator:1,generatedAt:'2026-12-11T10:00:00.000Z'});
+ assert.equal(eq.fingerprintHash,regenerated.fingerprintHash);
+ const before=await reader.state('film:1');
+ assert.equal((await repo.recordGeneration({filmId:'film:1',expected:await current('film:1'),generation:eq,basis:basis('g:c2b'),fence:fence()})).ok,true);
+ const after=await reader.state('film:1');
+ assert.equal(after.fingerprint.fingerprintHash,before.fingerprint.fingerprintHash);
+ assert.notEqual(after.fingerprint.generationId,before.fingerprint.generationId,'a different occurrence');
+ assert.equal(after.fingerprint.generatedAt,'2026-12-11T10:00:00.000Z','generatedAt comes from the generation row');
+ assert.notEqual(after.fingerprint.generatedAt,before.fingerprint.generatedAt);
+ const tokens=await Promise.all([before,after].map(async typed=>S.legacyShapeOf(typed).fingerprint));
+ assert.notEqual(tokens[0].generatedAt,tokens[1].generatedAt,'the legacy fingerprint distinguishes equal-content occurrences');
+ assert.equal(tokens[1].fingerprintHash,tokens[0].fingerprintHash);
+ // the bound generation is a different occurrence of different content: reported independently, with its own provenance
+ assert.equal(after.sameGeneration,false);assert.equal(after.bound.generatedAt,T);assert.notEqual(after.bound.generationId,after.fingerprint.generationId);
+ // a Film whose current generation IS its bound generation reads one generation row and says so
+ assert.equal((await reader.state('film:6')).sameGeneration,true);
+ // a generation recorded before any version is evidence, not a current generation: the Film has no pointer, so it is absent and no fingerprint is guessed from history
+ const lone=gen({content:'lone',inputDigest:'d-lone'});
+ assert.equal((await repo.recordGeneration({filmId:'film:2',expected:{state:'absent'},generation:lone,basis:basis('g:lone'),fence:fence()})).ok,true);
+ const none=await reader.state('film:2');
+ assert.deepEqual([none.state,none.fingerprint],['absent',undefined]);
+ assert.deepEqual(S.legacyShapeOf(none),{fingerprint:null,predictions:null});
+ // independent failure of the CURRENT generation evidence withdraws the fingerprint alone, never the prediction; the legacy boundary refuses rather than reading it as "no fingerprint"
+ tamper=out=>{const rows=out[4].results.map(row=>Number(row.is_current)===1?{...row,features_json:row.features_json.replace('twist','twisT')}:row);return out.map((one,i)=>i===4?{...one,results:rows}:one);};
+ const bad=await reader.state('film:1');
+ tamper=null;
+ assert.equal(bad.state,'present');assert.equal(bad.fingerprint,null);assert.equal(bad.fingerprintProblem,'current_content_unreadable');
+ assert.equal(bad.prediction.payload.filmId,'film:1','the prediction is not withdrawn by the fingerprint evidence');
+ assert.throws(()=>S.legacyShapeOf(bad),S.FilmStateError);
+ // a moved pointer between observations is impossible inside one batch; a batch that disagrees with itself (the version of another pointer) is a typed binding refusal
+ tamper=out=>out.map((one,i)=>i===3?{...one,results:one.results.map(row=>({...row,version_id:'moved'}))}:one);
+ const moved=await reader.state('film:1');tamper=null;
+ assert.deepEqual([moved.state,moved.reason],['unknown','version_identity_mismatch']);
+ assert.equal((await reader.state('film:1')).state,'present');
+}
+
+// 4. route pin, both directions and every failure: no wrong-authority read, no mixed or stale result
+const legacyCalls=[];
+const legacyRead=async()=>{legacyCalls.push('read');return {fingerprint:{legacy:'fingerprint'},predictions:{current:{legacy:'prediction'},history:[]}};};
+const refused=(promise,code)=>assert.rejects(promise,error=>error instanceof S.FilmStateError&&error.code===code,code);
+{
+ // legacy route: the caller's own read runs, nothing relational is read, the bridge is not called
  route={route:'legacy',token:'m1'};
- const before=statements.length;resolved=[];
- assert.deepEqual(await reader.state('film:1'),{handled:false,route:'legacy'});
- assert.deepEqual(await reader.stateByStorageId('tmdb_11'),{handled:false,route:'legacy'});
- assert.deepEqual(await reader.readLegacyShape('tmdb_11'),{handled:false,route:'legacy'});
+ const before=statements.length;resolved=[];legacyCalls.length=0;
+ assert.deepEqual(await reader.serve('tmdb_11',legacyRead),await legacyRead());
+ assert.equal(legacyCalls.length,2);
  assert.equal(statements.length,before,'the relational tables are not read under the legacy route');
  assert.deepEqual(resolved,[],'the identity bridge is not called under the legacy route');
+ assert.deepEqual(await reader.state('film:1'),{handled:false,route:'legacy'});
+ assert.deepEqual(await reader.stateByStorageId('tmdb_11'),{handled:false,route:'legacy'});
+ // film_id route: the legacy read is never made
+ route={route:'film_id',token:'m1'};legacyCalls.length=0;
+ assert.equal((await reader.serve('tmdb_11',legacyRead)).predictions.current.filmId,'film:1');
+ assert.deepEqual(legacyCalls,[],'the old authority is not read under film_id');
+}
+{
+ // legacy -> film_id while the ACTUAL legacy read is in flight (route and token change, and a same-mode token change): refused, the stale legacy answer is not returned
+ for(const after of [{route:'film_id',token:'m2'},{route:'legacy',token:'m2'}]){
+  route={route:'legacy',token:'m1'};legacyCalls.length=0;
+  await refused(reader.serve('tmdb_11',async()=>{legacyCalls.push('read');route=after;return {fingerprint:null,predictions:null};}),'route_moved');
+  assert.equal(legacyCalls.length,1);
+ }
+ // film_id -> legacy / other token while the identity bridge and the read run: refused, no mixed answer
+ for(const after of [{route:'legacy',token:'m1'},{route:'film_id',token:'m9'}]){
+  route={route:'film_id',token:'m1'};legacyCalls.length=0;
+  const moving=S.createFilmStateReader({facade,resolveFilmId:async()=>{route=after;return {state:'ok',filmId:'film:1'};}});
+  await refused(moving.serve('tmdb_11',legacyRead),'route_moved');
+  assert.deepEqual(legacyCalls,[],'a moved route never turns into a legacy read');
+  route={route:'film_id',token:'m1'};
+  const typed=await moving.stateByStorageId('tmdb_11');route={route:'film_id',token:'m1'};
+  assert.deepEqual([typed.state,typed.reason],['unknown','route_moved']);
+ }
+ // a failed legacy read propagates its own error, unchanged
+ route={route:'legacy',token:'m1'};
+ await assert.rejects(()=>reader.serve('film:1',async()=>{throw new Error('r2 down');}),/r2 down/);
+ // a failed or throwing relational branch under film_id is unknown/throws and the old authority is never read
+ route={route:'film_id',token:'m1'};legacyCalls.length=0;
+ failBatch=new Error('d1 down');
+ assert.equal((await reader.state('film:1')).state,'unknown');
+ await refused(reader.serve('film:1',legacyRead),'film_state_unknown');
+ failBatch=null;
+ assert.deepEqual(legacyCalls,[]);
+ // route unreadable / invalid / token-less: refused before anything is read, never a legacy fallback
+ for(const readRoute of [async()=>{throw new Error('down');},async()=>({route:'both',token:'x'}),async()=>({route:'film_id',token:''}),async()=>({route:'legacy',token:''})]){
+  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:repo,legacy:S.legacySentinel,readRoute}),resolveFilmId:async()=>({state:'ok',filmId:'film:1'})});
+  const before=statements.length;legacyCalls.length=0;
+  await refused(broken.serve('film:1',legacyRead),'route_unreadable');
+  await refused(broken.serve('tmdb_11',legacyRead),'route_unreadable');
+  assert.equal((await broken.stateByStorageId('tmdb_11')).reason,'route_unreadable');
+  assert.equal((await broken.state('film:1')).state,'unknown');
+  assert.equal(statements.length,before);assert.deepEqual(legacyCalls,[]);
+ }
+ // the typed state(): a route that moves or fails under an initial legacy route is unknown, not "legacy"
+ let n=0;
+ const flip=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:repo,legacy:S.legacySentinel,readRoute:async()=>({route:'legacy',token:'x'+(n++)})})});
+ const typed=await flip.state('film:1');
+ assert.deepEqual([typed.state,typed.reason],['unknown','route_moved']);assert.notEqual(typed.handled,false,'a moved legacy route does not authorize old reads');
+ const noBranch=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:repo,readRoute:async()=>({route:'legacy',token:'t'})})});
+ assert.equal((await noBranch.state('film:1')).state,'unknown','a legacy route with no sentinel branch is unknown, not served');
+ route={route:'film_id',token:'m1'};
 }
 
-// 5. route fences: a route that moves, cannot be read or is invalid is typed unknown and never answered from the other branch
+// 5. a missing installed adapter does not authorize a fallback (see the caller-level block); the identity fence
 {
- let n=0;
- const moving=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:repo,legacy:{state:S.legacySentinel.state},readRoute:async()=>({route:'film_id',token:'x'+(n++)})})});
- const out=await moving.state('film:1');
- assert.deepEqual([out.state,out.reason],['unknown','route_moved']);
- await assert.rejects(()=>moving.readLegacyShape('film:1'),error=>error instanceof S.FilmStateError&&error.state==='unknown');
- for(const readRoute of [async()=>{throw new Error('down');},async()=>({route:'both',token:'x'}),async()=>({route:'film_id',token:''})]){
-  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:repo,legacy:{state:S.legacySentinel.state},readRoute}),resolveFilmId:async()=>({state:'ok',filmId:'film:1'})});
-  assert.equal((await broken.state('film:1')).state,'unknown');
-  assert.equal((await broken.stateByStorageId('tmdb_11')).state,'unknown');
-  await assert.rejects(()=>broken.readLegacyShape('film:1'),S.FilmStateError);
- }
- route={route:'film_id',token:'m1'};
+ resolved=[];let calls=0;
+ const flaky=S.createFilmStateReader({facade,resolveFilmId:async()=>{calls++;return {state:'ok',filmId:calls===1?'film:1':'film:2'};}});
+ await refused(flaky.serve('tmdb_11',legacyRead),'film_state_unknown');
+ const out=await S.createFilmStateReader({facade,resolveFilmId:async()=>({state:'ok',filmId:calls++%2===0?'film:1':'film:2'})}).stateByStorageId('tmdb_11');
+ assert.deepEqual([out.state,out.reason],['unknown','identity_moved']);
 }
 
 // 6. storage spellings: resolved only through the injected canonical bridge, typed when it cannot prove one Film
@@ -145,32 +241,21 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
   const out=await reader.stateByStorageId(id);
   assert.deepEqual([out.state,out.reason],['unknown',reason],id);
  }
- const none=S.createFilmStateReader({facade});
- assert.equal((await none.stateByStorageId('tmdb_11')).reason,'identity_resolver_unavailable');
- await assert.rejects(()=>reader.stateByStorageId(''),S.FilmStateError);
+ assert.equal((await S.createFilmStateReader({facade}).stateByStorageId('tmdb_11')).reason,'identity_resolver_unavailable');
+ await refused(reader.serve('',legacyRead),'storage_id_required');
+ await refused(reader.serve('film:1'),'legacy_read_required');
 }
 
-// 7. the exact version binding is verified before an answer is served (adapter level: the repository tables are immutable, so a disagreement is injected into the repository answer)
+// 7. the exact version binding is verified before an answer is served (the tables are immutable, so a disagreement is injected into the batch result)
 {
- const real=await repo.readState('film:6');
- const tamper=(mutate)=>{const answer=structuredClone(real);mutate(answer);return S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:{readState:async()=>answer},readRoute:async()=>route})});};
- for(const [name,mutate,detail] of [
-  ['payload of another Film',a=>{a.version.payload.filmId='film:2';},'payload_film'],
-  ['payload hash differs from the bound generation',a=>{a.version.payload.fingerprintHash='f'.repeat(64);},'fingerprint_hash'],
-  ['payload schema differs',a=>{a.version.payload.fingerprintSchemaVersion=9;},'fingerprint_schema'],
-  ['pointer names another bound generation',a=>{a.current.boundGenerationId='other';},'bound_generation'],
-  ['version row is another version',a=>{a.version.row.version_id='other';},'version_row'],
- ]){
-  const out=await tamper(mutate).state('film:6');
-  assert.deepEqual([out.state,out.reason,out.detail],['unknown','binding_mismatch',detail],name);
- }
- const badContent=await tamper(a=>{a.currentGeneration.content.features_json='{not json';}).state('film:6');
- assert.equal(badContent.reason,'current_content_unreadable');
- const otherHash=await tamper(a=>{a.currentGeneration.row.fingerprint_hash='e'.repeat(64);}).state('film:6');
- assert.equal(otherHash.reason,'current_content_unreadable');
- // a pointer that names an unreadable version or generation is typed unknown by the repository itself, never a shorter state
- const unreadable=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:{readState:async()=>({filmId:'film:6',current:{state:'unknown',reason:'bound_generation_unreadable'}})},readRoute:async()=>route})});
- assert.equal((await unreadable.state('film:6')).reason,'bound_generation_unreadable');
+ const rewrite=(index,fn)=>out=>out.map((one,i)=>i===index?{...one,results:fn(one.results)}:one);
+ const check=async(name,transform,expected)=>{tamper=transform;const out=await reader.state('film:6');tamper=null;assert.deepEqual([out.state,out.reason,out.detail],expected,name);};
+ await check('payload of another Film',rewrite(3,rows=>rows.map(row=>({...row,payload_json:row.payload_json.replace('"filmId":"film:6"','"filmId":"film:2"')}))),['unknown','payload_digest_mismatch',undefined]);
+ await check('no bound generation row',rewrite(4,rows=>rows.map(row=>({...row,is_bound:0}))),['unknown','bound_generation_unreadable',undefined]);
+ await check('no current generation row',rewrite(4,rows=>rows.map(row=>({...row,is_current:0}))),['unknown','current_generation_unreadable',undefined]);
+ await check('pointer without its version',rewrite(3,()=>[]),['unknown','pointer_names_unreadable_version',undefined]);
+ await check('bound generation of another hash',rewrite(4,rows=>rows.map(row=>Number(row.is_bound)===1?{...row,fingerprint_hash:'e'.repeat(64)}:row)),['unknown','binding_mismatch','fingerprint_hash']);
+ await check('bound generation of another schema',rewrite(4,rows=>rows.map(row=>Number(row.is_bound)===1?{...row,schema_version:9}:row)),['unknown','binding_mismatch','fingerprint_schema']);
  const failing=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:{readState:async()=>{throw new Error('d1 down');}},readRoute:async()=>route})});
  assert.equal((await failing.state('film:6')).state,'unknown');
 }
@@ -181,12 +266,12 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  const counted=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:{readState:async()=>{throw budget;}},readRoute:async()=>route})});
  await assert.rejects(()=>counted.state('film:1'),error=>error.code==='budget_exceeded');
  const resolverBudget=S.createFilmStateReader({facade,resolveFilmId:async()=>{throw budget;}});
- await assert.rejects(()=>resolverBudget.stateByStorageId('tmdb_11'),error=>error.code==='budget_exceeded');
+ await assert.rejects(()=>resolverBudget.serve('tmdb_11',legacyRead),error=>error.code==='budget_exceeded');
 }
 
 // 9. the external contract boundary: the legacy shape, only for what it can express
 {
- const present=(await reader.readLegacyShape('film:6')).value;
+ const present=await reader.serve('film:6',legacyRead);
  assert.equal(present.predictions.current.filmId,'film:6');
  assert.equal(present.predictions.current.label,'v6');
  assert.equal(present.predictions.history,undefined,'the replaced versions are the lineage reads, not this adapter');
@@ -194,9 +279,11 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  assert.equal(present.fingerprint.fingerprintHash,present.predictions.current.fingerprintHash);
  assert.equal(present.fingerprint.fingerprintSchemaVersion,1);
  assert.equal(present.fingerprint.invalidatedAt,undefined);
- assert.deepEqual((await reader.readLegacyShape('film:2')).value,{fingerprint:null,predictions:null});
+ assert.equal(typeof present.fingerprint.generatedAt,'string');
+ assert.deepEqual(await reader.serve('film:404x',legacyRead).catch(error=>error.code),'film_state_unknown_film');
+ assert.deepEqual(await reader.serve('LID1',legacyRead),{fingerprint:null,predictions:null});
  for(const [id,state] of [['film:5','conflict'],['film:3','redirected'],['film:404','unknown_film']]){
-  await assert.rejects(()=>reader.readLegacyShape(id),error=>error instanceof S.FilmStateError&&error.state===state&&error.code==='film_state_'+state,id);
+  await assert.rejects(()=>reader.serve(id,legacyRead),error=>error instanceof S.FilmStateError&&error.state===state&&error.code==='film_state_'+state,id);
  }
 }
 
@@ -207,21 +294,27 @@ const context=vm.createContext({Date,Map,Set,JSON,Promise,encodeURIComponent,dec
 for(const name of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context,{filename:name});
 const env={};
 {
- // no seam (today's Worker bundle): the old key reads, unchanged
+ // no seam (today's bundle, genuinely unwired): the old key reads, unchanged
  const a=await context.readFilmState(env,'film:1');
  assert.equal(loads.length,2);assert.ok(loads[0][0].endsWith('/fingerprint.json')&&loads[1][0].endsWith('/predictions.json'));
  assert.equal(a.predictions.current.legacy,'prediction');
  loads.length=0;
- // seam defined but the route is legacy: still the old reads, and the identity bridge is not used
+ // seam defined, route legacy: the old reads happen inside the pin (`currentOnly` kept), no relational statement, no identity bridge
  route={route:'legacy',token:'m1'};resolved=[];
  context.PredictionFilmState={readerFor:()=>reader};
+ const before=statements.length;
  const legacyRead=await context.readFilmStateCurrent(env,'film:1');
  assert.equal(legacyRead.predictions.current.legacy,'prediction');
  assert.deepEqual(loads.map(l=>l[1]),[false,true],'currentOnly is preserved on the old path');
- assert.deepEqual(resolved,[]);
- loads.length=0;
+ assert.deepEqual(resolved,[]);assert.equal(statements.length,before);
+ // legacy -> film_id while the actual loadJSON runs: refused, the stale old answer is not returned
+ loads.length=0;route={route:'legacy',token:'m1'};
+ const moving=context.loadJSON;
+ context.loadJSON=async(...args)=>{const value=await moving(...args);route={route:'film_id',token:'m2'};return value;};
+ await assert.rejects(()=>context.readFilmState(env,'film:1'),error=>error.code==='route_moved');
+ context.loadJSON=moving;
  // film_id route: the addressed adapter answers; the old authority (R2 documents, queue, aliases) is never read
- route={route:'film_id',token:'m2'};
+ loads.length=0;route={route:'film_id',token:'m2'};
  const state=await context.readFilmState(env,'film:1');
  const currentOnly=await context.readFilmStateCurrent(env,'tmdb_11');
  assert.equal(loads.length,0,'no loadJSON (R2 / whole-document / alias) read under film_id');
@@ -230,19 +323,22 @@ const env={};
  // unknown never falls back: the existing callers' "unavailable" path takes it
  await assert.rejects(()=>context.readFilmState(env,'tmdb_12'),S.FilmStateError);
  await assert.rejects(()=>context.readFilmStateCurrent(env,'film:5'),S.FilmStateError);
+ failBatch=new Error('d1 down');
+ await assert.rejects(()=>context.readFilmState(env,'film:1'),S.FilmStateError);
+ failBatch=null;
+ route={route:'film_id',token:'m2'};
  assert.equal(loads.length,0,'an unknown Film is not answered from the old authority');
  assert.deepEqual((await context.readFilmState(env,'film:2')),{fingerprint:null,predictions:null});
- // the per-film diagnostic and recovery read side: `recorded` for a served Film, `unavailable` for one that cannot be proven
- const ok=await context.predictionDiagnosticReadRecord(env,'film:6');
- assert.equal(ok.status,'recorded');assert.equal(ok.predictions.current.filmId,'film:6');
- assert.equal((await context.predictionDiagnosticReadRecord(env,'film:5')).status,'unavailable');
+ // the per-film recovery read side expression (src/admin/prediction-recovery-intent.js) and the diagnostic record read
  const intent=await context.readFilmStateCurrent(env,'film:6').then(s=>({status:'recorded',prediction:s?.predictions?.current??null,fingerprint:s?.fingerprint??null}),()=>({status:'unavailable'}));
  assert.equal(intent.status,'recorded');
  assert.equal(await context.readFilmStateCurrent(env,'film:3').then(()=>'ok',()=>({status:'unavailable'})).then(x=>x.status),'unavailable');
- // a reader that is not provided (readerFor answers null) is the old path
+ assert.equal((await context.predictionDiagnosticReadRecord(env,'film:6')).status,'recorded');
+ assert.equal((await context.predictionDiagnosticReadRecord(env,'film:5')).status,'unavailable');
+ // a DEFINED global whose reader is missing is a misconfiguration, not an unwired bundle: it throws and reads nothing (no fallback)
  context.PredictionFilmState={readerFor:()=>null};
- await context.readFilmState(env,'film:1');
- assert.ok(loads.length>0);
+ await assert.rejects(()=>context.readFilmState(env,'film:1'),/prediction_film_state_reader_unavailable/);
+ assert.equal(loads.length,0);
  delete context.PredictionFilmState;
 }
 
@@ -250,7 +346,7 @@ const env={};
 {
  const source=fs.readFileSync('src/film-prediction-film-state.js','utf8');
  assert.doesNotMatch(source,/^\s*import\b/m,'the adapter imports nothing: the facade, the resolver and the identity bridge are injected');
- assert.doesNotMatch(source,/\b(BUCKET|loadJSON|saveJSON|INSERT|UPDATE|DELETE|prediction_queue|prediction_pointer)\b/i,'no R2, legacy document, write or alias access');
+ assert.doesNotMatch(source.replace(/\/\/.*$/gm,''),/\b(BUCKET|loadJSON|saveJSON|INSERT|UPDATE|DELETE|prediction_queue|prediction_pointer)\b/i,'no R2, legacy document or write access');
  assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-film-state/,'the adapter is not in the Worker bundle (P17e wires it)');
  // the traced callers of the two readers (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md): every one still goes through readFilmState / readFilmStateCurrent
  const enrichment=fs.readFileSync('src/enrichment.js','utf8').split('\n');

@@ -1,23 +1,26 @@
-// AIR-918 (ADR 0245 node P17b, Accepted). The DORMANT addressed per-Film state adapter of Predictions: what `readFilmState` / `readFilmStateCurrent` and the ordinary per-Film consumers (per-film diagnostics,
-// the admin recovery read side) ask, answered from the P17a read facade by canonical `film.id`.
-//   * route `legacy`  : NOT served here (`handled:false`). The caller keeps its own unchanged read of the old authority; this module does not read, wrap or compare it.
-//   * route `film_id` : the typed state of ONE Film from the relational tables through `facade.state` (a bounded addressed read: pointer, exact version, bound generation, current generation).
-// The route is decided by the facade (injected); this card defines no marker. Nothing here imports the repository, a Worker file or R2, and nothing writes (ADR 0107). It is not in the Worker bundle: wiring it
-// is P17e. P5 owns freshness and selection, P6 the runner and the writer; this adapter only reports facts and never decides whether a Film is current, due or queued.
+// AIR-918 (ADR 0245 node P17b, Accepted). The DORMANT addressed per-Film state adapter of Predictions: what `readFilmState` / `readFilmStateCurrent` and the ordinary per-Film consumers (per-film diagnostics, the admin
+// recovery read side) ask, answered from the P17a read facade by canonical `film.id`. Not in the Worker bundle: P17e wires it, P11 flips the route. P5 owns freshness and selection, P6 the runner and the writer, P17d the
+// queue-specific diagnostics; this adapter only reports facts and never decides whether a Film is current, due or queued.
+//
+// ONE AUTHORITY PER OPERATION. A consumer operation is pinned to the route and token observed at its start (`pinned`): the identity bridge, the addressed read AND the caller's own actual legacy read all run inside the pin,
+// the route is read again at the end, and a route that moved, changed token, cannot be read or is invalid refuses the whole operation (`FilmStateError route_moved|route_unreadable`). Nothing is answered from the other
+// authority, a stale answer is never returned, and a failed read or branch is never read as "legacy": the legacy branch is taken only when the pinned route IS `legacy`.
+//   * route `legacy`  : the caller's own unchanged read of the old authority runs inside the pin; this module neither reads, wraps nor compares it.
+//   * route `film_id` : the typed state of ONE Film from the relational tables through `facade.state` (one coherent D1 batch: pointer, exact version, bound and current generation).
 //
 // Contract:
-//  * `state(filmId)` is the TYPED, non-throwing per-Film answer: `present`, `conflict`, `absent`, `redirected`, `unknown_film`, `unknown`, or `{route:'legacy',handled:false}`. A failed, moved or unprovable read is `unknown`, never
-//    `absent`, and never answered from the other authority (no fallback on unknown).
-//  * Exact binding: a `present` answer is only returned when the pointer, the version row, the payload and the bound generation agree on Film, version, generation id, fingerprint hash and schema version. The fingerprint
-//    the consumer sees is the independent current usable generation (`currentGeneration`), with its own generation id and the one-way `invalidatedAt`; the prediction is the exact version, bound to its own generation.
-//    The two are reported side by side, never merged, so a consumer can tell "the prediction's fingerprint" (`bound`) from "the current fingerprint" (`fingerprint`).
-//  * `stateByStorageId(id)` accepts a canonical `film:*` id directly; any other spelling (a Letterboxd id, `tmdb_<n>`) is resolved ONLY through the injected `resolveFilmId` (the trusted canonical identity bridge), and
-//    only under the `film_id` route. An absent, retired, conflicting or unreadable identity is typed and never guessed from a title, a slug or an alias.
-//  * `readLegacyShape(storageId)` is the external contract boundary for callers that still consume the legacy `{fingerprint, predictions}` shape. `{handled:false}` means the legacy route (read the old
-//    authority yourself); a served answer is `{handled:true,value}`; everything the legacy shape cannot express honestly (`conflict`, `redirected`, `unknown_film`, `unknown`) throws `FilmStateError`, which an existing
-//    caller already treats as "unavailable" and never as "no prediction". `predictions.history` is deliberately not part of this adapter: the replaced versions are the lineage reads of the facade (history API), and the shape says so with `historyOmitted:true`. The one caller that
-//    reads it, the legacy submit writer (P6, src/enrichment.js), fails closed on that marker (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md).
-const ROUTE_LEGACY='legacy';
+//  * `state(filmId)` is the TYPED, non-throwing per-Film answer: `present`, `conflict`, `absent`, `redirected`, `unknown_film`, `unknown`, or `{handled:false}` ONLY when the facade explicitly answered the legacy sentinel.
+//    A failed, moved or unprovable read is `unknown`, never `absent`, and never answered from the other authority.
+//  * Exact binding: `present` is returned only when the pointer, the version row, its payload and the bound generation agree on Film, version, generation id, fingerprint hash and schema version. The prediction is the exact
+//    version bound to its own generation; the fingerprint is the independent current usable generation, reported side by side (`bound` / `fingerprint`, `sameGeneration`), never merged. The generation occurrence keeps its
+//    own provenance (`generatedAt`, `origin`, `produced`, `invalidatedAt` from the generation row, not from the content). A failure of the CURRENT generation evidence withdraws that fact alone
+//    (`fingerprintProblem`), never the prediction. A Film with no pointer is `absent`: no current generation is guessed from history.
+//  * Storage spellings (a Letterboxd id, `tmdb_<n>`) are resolved ONLY through the injected trusted canonical identity bridge, only under the `film_id` route, and the identity is fenced (resolved again after the read).
+//    An absent, retired, conflicting or unreadable identity is typed. No Ratings coverage, alias set or holder voting is consulted: one spelling resolves to one canonical Film.
+//  * `serve(storageId, legacyRead)` is the external contract boundary for callers that consume the legacy `{fingerprint, predictions}` shape; `conflict`, `redirected`, `unknown_film`, `unknown` and a withdrawn
+//    fingerprint throw `FilmStateError` (the callers' existing "unavailable" path), never an empty state. `predictions.history` is not part of this adapter (the replaced versions are the lineage reads of the facade):
+//    the shape says so with `historyOmitted:true` and the legacy submit writer (P6) fails closed on it.
+const ROUTE_LEGACY='legacy',ROUTE_FILM_ID='film_id';
 export const LEGACY_ROUTE=Object.freeze({handled:false,route:ROUTE_LEGACY});
 export class FilmStateError extends Error{constructor(code,state,detail){super(code+(detail?': '+detail:''));this.name='FilmStateError';this.code=code;this.state=state??null;}}
 
@@ -25,10 +28,11 @@ const text=value=>typeof value==='string'&&value.length>0;
 const unknown=(reason,extra={})=>({state:'unknown',reason,...extra});
 const FILM_ID=/^film:.+/;
 const BRIDGE_UNKNOWN={absent:'no_canonical_film',retired:'identity_retired',conflict:'identity_conflict'};
+const BRIDGE_IDENTITY={absent:'none',retired:'none',conflict:'conflict'};
 const isBudget=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
 
-// The legacy adapter handed to the facade: the sentinel only. The legacy route is fenced like any other (route read before and after), and answers "not served here".
-const SENTINEL={state:async()=>({state:'legacy_route'})};
+// The `legacy` adapter handed to the facade next to the repository: the route fence of the facade then also covers the "not served here" answer of the typed `state()`.
+export const legacySentinel=Object.freeze({state:async()=>({state:'legacy_route'})});
 
 function parseFeatures(content){
  try{
@@ -36,101 +40,146 @@ function parseFeatures(content){
   return body&&typeof body==='object'&&!Array.isArray(body)?body:null;
  }catch{return null;}
 }
+const generationFacts=row=>({generationId:row.generation_event_id,fingerprintHash:row.fingerprint_hash,schemaVersion:Number(row.schema_version),promptVersion:Number(row.prompt_version),origin:row.origin??null,produced:row.produced??null,generatedAt:row.generated_at??null,invalidatedAt:row.invalidated_at??null});
+
+// The current usable generation (independent of the bound one) with its parsed content. A failure of this evidence is the fingerprint's alone.
+function fingerprintOf(current,generation){
+ if(!current.currentGenerationId)return {fingerprint:null,currentGenerationId:null};
+ if(!generation||generation.state!=='present'||generation.row.generation_event_id!==current.currentGenerationId)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_generation_unreadable'};
+ if(generation.contentProblem)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_content_unreadable'};
+ const body=parseFeatures(generation.content);
+ if(!body||body.fingerprintHash!==generation.row.fingerprint_hash||generation.content.fingerprint_hash!==generation.row.fingerprint_hash)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_content_unreadable'};
+ return {currentGenerationId:current.currentGenerationId,fingerprint:{...generationFacts(generation.row),body}};
+}
 
 // The typed state of a `present` Film from the repository's addressed read, or `unknown` with the reason the binding failed.
 function presentState(filmId,answer){
  const {current,version,boundGeneration,currentGeneration}=answer;
- const row=version?.row,payload=version?.payload;
+ const payload=version?.payload;
  if(!payload||typeof payload!=='object'||payload.filmId!==filmId)return unknown('binding_mismatch',{detail:'payload_film'});
  if(!boundGeneration||boundGeneration.state!=='present')return unknown('bound_generation_unreadable');
  const g=boundGeneration.row;
- if(row.film_id!==filmId||row.version_id!==current.versionId)return unknown('binding_mismatch',{detail:'version_row'});
- if(row.bound_fingerprint_generation_id!==current.boundGenerationId||g.generation_event_id!==current.boundGenerationId)return unknown('binding_mismatch',{detail:'bound_generation'});
+ if(version.versionId!==current.versionId)return unknown('binding_mismatch',{detail:'version_row'});
+ if(g.generation_event_id!==current.boundGenerationId)return unknown('binding_mismatch',{detail:'bound_generation'});
  if(g.fingerprint_hash!==current.boundFingerprintHash||payload.fingerprintHash!==g.fingerprint_hash)return unknown('binding_mismatch',{detail:'fingerprint_hash'});
  if(Number(g.schema_version)!==Number(current.boundSchemaVersion)||Number(payload.fingerprintSchemaVersion)!==Number(g.schema_version))return unknown('binding_mismatch',{detail:'fingerprint_schema'});
- const bound={generationId:g.generation_event_id,fingerprintHash:g.fingerprint_hash,schemaVersion:Number(g.schema_version),promptVersion:Number(g.prompt_version),invalidatedAt:g.invalidated_at??null};
  const prediction={versionId:current.versionId,payload,boundGenerationId:current.boundGenerationId,generatedAt:current.generatedAt??null,payloadSha256:current.payloadSha256??null};
- return {state:'present',filmId,prediction,bound,...fingerprintOf(filmId,current,currentGeneration)};
-}
-
-// The current usable generation (independent of the bound one) with its parsed content; null when the pointer names none.
-function fingerprintOf(filmId,current,generation){
- if(!current.currentGenerationId)return {fingerprint:null,currentGenerationId:null};
- if(!generation||generation.state!=='present'||generation.row.generation_event_id!==current.currentGenerationId)return {fingerprintProblem:'current_generation_unreadable'};
- const body=parseFeatures(generation.content);
- if(!body||body.fingerprintHash!==generation.row.fingerprint_hash||generation.content.fingerprint_hash!==generation.row.fingerprint_hash)return {fingerprintProblem:'current_content_unreadable'};
- return {currentGenerationId:current.currentGenerationId,fingerprint:{
-  generationId:current.currentGenerationId,fingerprintHash:generation.row.fingerprint_hash,schemaVersion:Number(generation.row.schema_version),promptVersion:Number(generation.row.prompt_version),
-  invalidatedAt:generation.row.invalidated_at??null,body}};
+ const f=fingerprintOf(current,currentGeneration);
+ return {state:'present',filmId,prediction,bound:generationFacts(g),sameGeneration:current.currentGenerationId===current.boundGenerationId,...f};
 }
 
 function typedFrom(filmId,answer){
  const current=answer?.current;
- if(!current)return unknown('state_missing');
+ if(!current)return unknown('state_missing',{filmId});
+ const cost=answer.cost?{cost:answer.cost}:{};
  switch(current.state){
-  case 'absent':return {state:'absent',filmId};
-  case 'redirected':return {state:'redirected',filmId,to:current.to};
-  case 'unknown_film':return {state:'unknown_film',filmId,reason:current.reason};
-  case 'unknown':return unknown(current.reason||'read_failed',{filmId,...(current.detail?{detail:current.detail}:{})});
-  case 'conflict':{
-   const out={state:'conflict',filmId,reason:current.reason??null};
-   const f=fingerprintOf(filmId,current,answer.currentGeneration);
-   if(f.fingerprintProblem)return unknown(f.fingerprintProblem,{filmId});
-   return {...out,...f};
-  }
-  case 'present':{
-   const out=presentState(filmId,answer);
-   if(out.state==='unknown')return {...out,filmId};
-   if(out.fingerprintProblem)return unknown(out.fingerprintProblem,{filmId});
-   return out;
-  }
+  case 'absent':return {state:'absent',filmId,...cost};
+  case 'redirected':return {state:'redirected',filmId,to:current.to,...cost};
+  case 'unknown_film':return {state:'unknown_film',filmId,reason:current.reason,...cost};
+  case 'unknown':return unknown(current.reason||'read_failed',{filmId,...(current.detail?{detail:current.detail}:{}),...cost});
+  case 'conflict':return {state:'conflict',filmId,reason:current.reason??null,...fingerprintOf(current,answer.currentGeneration),...cost};
+  case 'present':{const out=presentState(filmId,answer);return {...out,filmId,...cost};}
   default:return unknown('state_invalid',{filmId});
  }
 }
 
+// The pure legacy-shape conversion of a typed state; throws for what the legacy shape cannot express honestly.
+export function legacyShapeOf(typed){
+ if(typed.state==='absent')return {fingerprint:null,predictions:null};
+ if(typed.state!=='present')throw new FilmStateError('film_state_'+typed.state,typed.state,typed.reason);
+ if(typed.fingerprintProblem)throw new FilmStateError('film_state_unknown','unknown',typed.fingerprintProblem);
+ const f=typed.fingerprint;
+ // generatedAt is the occurrence's own provenance (the generation row), the one the recovery fingerprint token names; equal content regenerated later is a different occurrence.
+ const fingerprint=f?{...f.body,fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.schemaVersion,fingerprintPromptVersion:f.promptVersion,...(f.generatedAt?{generatedAt:f.generatedAt}:{}),...(f.invalidatedAt?{invalidatedAt:f.invalidatedAt}:{})}:null;
+ return {fingerprint,predictions:{current:typed.prediction.payload,historyOmitted:true}};
+}
+
 export function createFilmStateReader({facade,resolveFilmId=null}={}){
  if(!facade||typeof facade.state!=='function'||typeof facade.route!=='function')throw new FilmStateError('facade_required');
- // The one addressed read of a canonical Film. `facade` is built with the repository for `film_id` and `legacySentinel` for `legacy`.
+
+ // The pin: the route and token of the whole operation. `branches[route](pin)` runs inside it; the route is read again afterwards.
+ async function pinned(branches){
+  const first=await facade.route();
+  if(first.problem)throw new FilmStateError('route_unreadable','unknown',first.problem);
+  const branch=branches[first.route];
+  if(typeof branch!=='function')throw new FilmStateError('route_branch_unavailable','unknown',first.route);
+  const value=await branch(first);
+  const second=await facade.route();
+  if(second.problem||second.route!==first.route||second.token!==first.token)throw new FilmStateError('route_moved','unknown');
+  return value;
+ }
+
+ // The addressed read of a canonical Film (no pin of its own).
+ async function stateOf(filmId,pin){
+  if(!text(filmId)||!FILM_ID.test(filmId))return {state:'unknown_film',filmId,reason:'not_a_film_id'};
+  const result=await facade.state(filmId);
+  if(result.route!==ROUTE_FILM_ID||result.token!==pin.token||(result.state?.state==='unknown'&&result.state.reason==='route_moved'))throw new FilmStateError('route_moved','unknown');
+  return {...typedFrom(filmId,result.state),route:result.route,token:result.token};
+ }
+ const identityOf=async storageId=>{
+  try{return {bridge:await resolveFilmId(storageId)};}
+  catch(error){if(isBudget(error))throw error;return {problem:typeof error?.code==='string'?error.code:'identity_unreadable'};}
+ };
+ // One storage spelling to its canonical Film and its typed state, under the pin. The identity is resolved before and after the read (fenced): a moved identity is unknown.
+ async function addressedIn(storageId,pin){
+  if(!text(storageId))throw new FilmStateError('storage_id_required');
+  if(FILM_ID.test(storageId)){
+   const state=await stateOf(storageId,pin);
+   const identity=state.state==='unknown_film'?{status:'none',reason:state.reason,filmId:null}:state.state==='unknown'?{status:'unavailable',reason:state.reason,filmId:null}:{status:'present',reason:null,filmId:state.state==='redirected'?state.to:storageId,redirectedFrom:state.state==='redirected'?[storageId]:[]};
+   return {identity,state};
+  }
+  if(typeof resolveFilmId!=='function')return {identity:{status:'unavailable',reason:'identity_resolver_unavailable',filmId:null},state:unknown('identity_resolver_unavailable',{storageId})};
+  const first=await identityOf(storageId);
+  const refuse=(status,reason)=>({identity:{status,reason,filmId:null},state:unknown(reason,{storageId})});
+  if(first.problem)return refuse('unavailable','identity_unreadable');
+  if(first.bridge?.state!=='ok'||!text(first.bridge.filmId)||!FILM_ID.test(first.bridge.filmId)){
+   const reason=BRIDGE_UNKNOWN[first.bridge?.state]??'identity_unknown';
+   return refuse(BRIDGE_IDENTITY[first.bridge?.state]??'unavailable',reason);
+  }
+  const filmId=first.bridge.filmId;
+  const state=await stateOf(filmId,pin);
+  const again=await identityOf(storageId);
+  if(again.problem||again.bridge?.state!=='ok'||again.bridge.filmId!==filmId)return refuse('unavailable','identity_moved');
+  return {identity:{status:'present',reason:null,filmId,redirectedFrom:[]},state:{...state,storageId}};
+ }
+
+ // The typed, non-throwing answer for a canonical Film. `{handled:false}` only for the explicit legacy sentinel; an unknown answer under any route is unknown.
  async function state(filmId){
   if(!text(filmId)||!FILM_ID.test(filmId))return {state:'unknown_film',filmId,reason:'not_a_film_id'};
   const result=await facade.state(filmId);
-  if(result.route===ROUTE_LEGACY)return {...LEGACY_ROUTE};
-  const answer=result.state;
-  if(answer?.state==='legacy_route')return {...LEGACY_ROUTE};
-  if(result.route===null||answer?.state==='unknown'&&!answer.current)return {...(answer||unknown('route_unreadable')),filmId,route:result.route};
-  return {...typedFrom(filmId,answer),route:result.route,token:result.token};
+  if(result.state?.state==='legacy_route'&&result.route===ROUTE_LEGACY)return {...LEGACY_ROUTE};
+  if(result.route===null)return unknown(result.state?.reason||'route_unreadable',{filmId,route:null});
+  if(result.route!==ROUTE_FILM_ID)return unknown(result.state?.reason||'route_branch_unavailable',{filmId,route:result.route});
+  return {...typedFrom(filmId,result.state),route:result.route,token:result.token};
  }
 
- // A storage spelling resolved to its canonical Film, only when the film_id route serves.
+ // The typed answer for any storage spelling, one pinned operation.
  async function stateByStorageId(storageId){
-  if(!text(storageId))throw new FilmStateError('storage_id_required');
-  if(FILM_ID.test(storageId))return state(storageId);
-  const route=await facade.route();
-  if(route.problem)return unknown(route.problem,{storageId});
-  if(route.route===ROUTE_LEGACY)return {...LEGACY_ROUTE};
-  if(typeof resolveFilmId!=='function')return unknown('identity_resolver_unavailable',{storageId,route:route.route});
-  let bridge;
-  try{bridge=await resolveFilmId(storageId);}
-  catch(error){if(isBudget(error))throw error;return unknown('identity_unreadable',{storageId,route:route.route,detail:typeof error?.code==='string'?error.code:undefined});}
-  if(bridge?.state!=='ok'||!text(bridge.filmId)||!FILM_ID.test(bridge.filmId))return unknown(BRIDGE_UNKNOWN[bridge?.state]??'identity_unknown',{storageId,route:route.route});
-  const typed=await state(bridge.filmId);
-  return typed.handled===false?typed:{...typed,storageId};
+  try{return await pinned({[ROUTE_LEGACY]:async()=>({...LEGACY_ROUTE}),[ROUTE_FILM_ID]:async pin=>({...(await addressedIn(storageId,pin)).state,route:ROUTE_FILM_ID,token:pin.token})});}
+  catch(error){if(error instanceof FilmStateError)return unknown(error.code,{storageId});throw error;}
  }
 
- // The external contract boundary: the legacy `{fingerprint, predictions}` shape, only for a state it can express.
- // `readFilmState` and `readFilmStateCurrent` read the same bounded state (neither carries the replaced versions). `fingerprint` is the independent current usable generation as the legacy fingerprint record (its body, hash, schema, prompt version and the one-way `invalidatedAt`); `predictions.current` is the exact version payload.
- async function readLegacyShape(storageId){
-  const typed=await stateByStorageId(storageId);
-  if(typed.handled===false)return typed;
-  if(typed.state==='absent')return {handled:true,value:{fingerprint:null,predictions:null}};
-  if(typed.state!=='present')throw new FilmStateError('film_state_'+typed.state,typed.state,typed.reason);
-  const f=typed.fingerprint;
-  const fingerprint=f?{...f.body,fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.schemaVersion,fingerprintPromptVersion:f.promptVersion,...(f.invalidatedAt?{invalidatedAt:f.invalidatedAt}:{})}:null;
-  return {handled:true,value:{fingerprint,predictions:{current:typed.prediction.payload,historyOmitted:true}}};
+ // The external contract boundary for a consumer of the legacy shape. `legacyRead()` is the caller's own unchanged read of the old authority; it runs inside the pin, so a route that moved while it ran refuses the
+ // operation instead of returning a stale answer. Under `film_id` it is never called.
+ async function serve(storageId,legacyRead){
+  if(typeof legacyRead!=='function')throw new FilmStateError('legacy_read_required');
+  return pinned({
+   [ROUTE_LEGACY]:()=>legacyRead(),
+   [ROUTE_FILM_ID]:async pin=>{
+    const {state:typed}=await addressedIn(storageId,pin);
+    return legacyShapeOf(typed);
+   },
+  });
  }
 
- return {state,stateByStorageId,readLegacyShape};
+ // The identity and prediction record of one spelling for a consumer that needs the typed facts (per-Film diagnostics): `legacy(pin)` and `filmId(pin, addressed)` run under ONE pin.
+ // `addressed(storageId)` answers `{identity,state}`; the legacy branch is the caller's own unchanged composition.
+ async function operation({legacy,filmId}){
+  return pinned({
+   [ROUTE_LEGACY]:pin=>legacy(pin),
+   [ROUTE_FILM_ID]:pin=>filmId(pin,storageId=>addressedIn(storageId,pin)),
+  });
+ }
+
+ return {state,stateByStorageId,serve,operation,pinned,legacyShape:legacyShapeOf};
 }
-
-// The `legacy` adapter to give the P17a facade next to the repository: it makes the legacy route answer "not served here" inside the facade's own route fence.
-export const legacySentinel=SENTINEL;

@@ -88,6 +88,11 @@ export const READ_STATEMENTS=Object.freeze({
  lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
  // The recheck of that window: only what identifies and fences it.
  lineageTokens:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.payload_sha256','r.bound_fingerprint_generation_id'],['r.detail_bytes']),
+ // P17b (AIR-918): the narrow addressed projections of `readState`, keyed through the pointer in the SAME D1 batch as the pointer reads (one coherent observation, no second round trip that a concurrent commit could split).
+ // The version: its payload and the digests that verify it, never the assessment or the basis. The generations: the current usable one and the one the version is bound to (one row when they are the same occurrence),
+ // their identity and provenance columns; the content body (`features_json`) only for the CURRENT generation, the bound one is identified by its hash and schema and needs no body.
+ stateVersion:'SELECT v.version_id,v.payload_json,v.payload_sha256 FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id=?',
+ stateGenerations:'SELECT g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.origin,g.produced,g.generated_at,g.invalidated_at,(g.generation_event_id=p.current_fingerprint_generation_id) AS is_current,(g.generation_event_id=v.bound_fingerprint_generation_id) AS is_bound,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN c.features_json END AS features_json,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN c.content_sha256 END AS content_sha256,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN c.fingerprint_hash END AS content_hash FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND (g.generation_event_id=p.current_fingerprint_generation_id OR g.generation_event_id=v.bound_fingerprint_generation_id) LEFT JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash WHERE p.film_id=?',
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -262,26 +267,48 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
  }
 
- // P17b (AIR-918): the BOUNDED addressed state of ONE Film for an ordinary per-Film consumer: the pointer outcome, and for a present Film the exact version with its payload, the generation the version is bound to
-// and the independent current usable generation with its content. No lineage window, no retry row, no reconciliation page, no basis of a collection: at most the three keyed pointer statements and six keyed row
-// reads, whatever the history of the Film. A pointer that names an unreadable version or generation is typed `unknown`, never a shorter state.
+ // P17b (AIR-918): the BOUNDED addressed state of ONE Film for an ordinary per-Film consumer. ONE D1 batch of five keyed statements (the film, redirect and pointer rows of `readCurrent`, the version by the pointer, the
+ // generations by the pointer), so the pointer, the exact version and both generations are one coherent observation. No lineage window, retry row, reconciliation page, assessment or basis; the content body is read
+ // for the current generation only. The version payload and the current content are verified exactly as every other read verifies them (digest, canonical identity, hash); a failure of the CURRENT generation evidence
+ // withdraws that fact alone (`fingerprintProblem`), never the prediction, and a failure of the version withdraws the Film state (`unknown`). `cost` reports the statements and the octets actually materialized.
+ // A Film without a pointer is `absent`: a generation occurrence recorded before any version is evidence, never a current generation guessed from history.
+ const OCTETS=new TextEncoder();
+ const rowOctets=rows=>rows.reduce((sum,row)=>sum+Object.values(row).reduce((inner,value)=>inner+(value==null?0:typeof value==='string'?OCTETS.encode(value).length:8),0),0);
  async function readState(filmId){
-  const current=(await readCurrent([filmId]))[filmId];
-  if(current.state!=='present'&&current.state!=='conflict')return {filmId,current};
+  if(!text(filmId)||!filmId.startsWith('film:'))return {filmId,current:{state:'unknown_film',reason:'not_a_film_id'}};
+  let batch;
   try{
-   const out={filmId,current,version:null,boundGeneration:null,currentGeneration:null};
+   const json=JSON.stringify([filmId]);
+   batch=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[READ_STATEMENTS.pointers,[json]],[READ_STATEMENTS.stateVersion,[filmId]],[READ_STATEMENTS.stateGenerations,[filmId]]]);
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+  const [films,redirects,pointers,versions,generations]=batch;
+  const cost={statements:5,octets:rowOctets(films)+rowOctets(redirects)+rowOctets(pointers)+rowOctets(versions)+rowOctets(generations)};
+  if(redirects.length)return {filmId,current:{state:'redirected',to:redirects[0].to_film_id},cost};
+  if(!films.length)return {filmId,current:{state:'unknown_film',reason:'no_film_row'},cost};
+  if(!pointers.length)return {filmId,current:{state:'absent'},cost};
+  const current=outcomeOf(pointers[0]);
+  const out={filmId,current,version:null,boundGeneration:null,currentGeneration:null,cost};
+  const unknown=reason=>({filmId,current:{state:'unknown',reason},cost});
+  try{
    if(current.state==='present'){
-    out.version=await readVersion(filmId,current.versionId);
-    if(out.version.state!=='present')return {filmId,current:{state:'unknown',reason:'pointer_names_unreadable_version'}};
-    out.boundGeneration=await readGeneration(filmId,current.boundGenerationId);
-    if(out.boundGeneration.state!=='present')return {filmId,current:{state:'unknown',reason:'bound_generation_unreadable'}};
+    const row=versions[0];
+    if(!row)return unknown('pointer_names_unreadable_version');
+    if(sha256Hex(row.payload_json)!==row.payload_sha256)return unknown('payload_digest_mismatch');
+    const payload=JSON.parse(row.payload_json);
+    if(versionIdOf(payload)!==row.version_id)return unknown('version_identity_mismatch');
+    out.version={state:'present',versionId:row.version_id,payload};
+    const bound=generations.find(g=>Number(g.is_bound)===1);
+    if(!bound)return unknown('bound_generation_unreadable');
+    out.boundGeneration={state:'present',row:bound};
    }
    if(current.currentGenerationId){
-    out.currentGeneration=await readGeneration(filmId,current.currentGenerationId);
-    if(out.currentGeneration.state!=='present')return {filmId,current:{state:'unknown',reason:'current_generation_unreadable'}};
+    const row=generations.find(g=>Number(g.is_current)===1);
+    if(!row)return unknown('current_generation_unreadable');
+    const content={fingerprint_hash:row.content_hash,content_sha256:row.content_sha256,features_json:row.features_json};
+    out.currentGeneration={state:'present',row,invalidated:row.invalidated_at!==null,content,contentProblem:row.features_json==null||contentRowProblem(content)?'content_integrity':null};
    }
    return out;
-  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)},cost};}
  }
 
  async function readVersion(filmId,versionId){
