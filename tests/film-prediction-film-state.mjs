@@ -185,6 +185,89 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  assert.throws(()=>S.legacyShapeOf(over),S.FilmStateError);
 }
 
+// 3d. AIR-918 third review. (a) an imported historical version keeps its ORIGINAL hashed payload (never rewritten, the version id stays the sha256 of that payload) and is bound by row ownership plus the verified
+// generation binding, with a bounded trusted identity proof of a historical payload spelling; (b) the current occurrence's own provenance and evidence (produced incl. unknown, producedFields, separate evidence, legacy
+// record) are carried from the generation row and overlay the content body.
+{
+ const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
+ const nul=value=>value==null?'NULL':q(value);
+ sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+[8,9,10,11,12,13,14,15,16,17,18].map(i=>`('film:${i}',1,'Film ${i}','${T}')`).join(','));
+ // Direct rows of the shapes the P2 repository defines for an import / a submit occurrence (the importer itself is not on main): no repository write, no payload rewrite.
+ function seed(filmId,{origin='legacy_import',payload,body={},produced='generated',producedFields=null,evidence=null,legacy=null,stamp='recorded',generated=T}){
+  const fp=R.fingerprintIdentityOf({kind:'fixture',plotMechanics:['t:'+filmId],fingerprintSchemaVersion:1,...body});
+  const payloadJson=canonicalJson({...payload,...(payload.fingerprintHash==='@'?{fingerprintHash:fp.fingerprintHash}:{})});
+  const versionId=sha256Hex(payloadJson),gid='gen:'+filmId;
+  const fixed=JSON.parse(payloadJson);
+  const sub=origin==='submit';
+  sql(file,'PRAGMA foreign_keys=ON;INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES ('+[q(filmId),q(fp.fingerprintHash),q(fp.featuresJson),q(fp.contentSha256),q(T)].join(',')+')');
+  sql(file,'INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,input_digest,discriminator,produced,produced_fields_json,generated_at,legacy_record_json,evidence_json,created_at) VALUES ('+[q(filmId),q(gid),q(fp.fingerprintHash),1,1,q(stamp),q(origin),sub?q('rs-'+filmId):'NULL',sub?q('ds-'+filmId):'NULL',0,q(produced),nul(producedFields&&JSON.stringify(producedFields)),nul(produced==='unknown'?null:generated),nul(legacy&&JSON.stringify(legacy)),nul(evidence&&JSON.stringify(evidence)),q(T)].join(',')+')');
+  sql(file,'INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES ('+[q(filmId),q(versionId),3.5,0.45,q('medium'),1,q(H('profile')),1,'NULL',q(T),q(gid),q(fp.fingerprintHash),1,q(payloadJson),q(sha256Hex(payloadJson)),q(T)].join(',')+')');
+  sql(file,'INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES ('+[q(filmId),q('present'),q(versionId),q(gid),q(T)].join(',')+')');
+  return {fp,versionId,payload:fixed};
+ }
+ const base={predictedRating:3.5,probability4Plus:0.45,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:H('profile'),predictionPromptVersion:1,generatedAt:T};
+ bridge.tmdb_91={state:'ok',filmId:'film:9'};bridge.tmdb_92={state:'ok',filmId:'film:2'};bridge.tmdb_93={state:'conflict'};bridge.tmdb_94={state:'ok',filmId:'film:12'};
+ const reads=()=>statements.length;
+
+ // film:8, an import whose payload names no Film, no hash and no schema: owned by the row, served exactly, produced stays unknown and the legacy record keeps its `previous`.
+ const a=seed('film:8',{payload:{...base},produced:'unknown',legacy:{filmId:'tmdb_80',produced:'restored',previous:{fingerprintHash:'9'.repeat(64),generatedAt:T}},body:{evidence:{inline:true}}});
+ const s8=await reader.state('film:8');
+ assert.equal(s8.state,'present',JSON.stringify(s8));
+ assert.deepEqual(s8.prediction.payload,a.payload,'the original payload, not rewritten');assert.equal(s8.prediction.versionId,a.versionId);assert.equal(sha256Hex(canonicalJson(s8.prediction.payload)),a.versionId,'the version id is still the digest of the original payload');
+ assert.equal(s8.bound.origin,'legacy_import');assert.equal(s8.fingerprint.produced,'unknown');assert.equal(s8.fingerprint.previous.generatedAt,T);assert.equal(s8.fingerprint.legacyRecord.produced,'restored');
+ const shape8=S.legacyShapeOf(s8).fingerprint;
+ assert.equal(shape8.produced,'unknown','the authoritative produced overlays the body, a body key never stands for it');assert.deepEqual(shape8.evidence,{inline:true},'verified inline evidence of the imported body');assert.equal(shape8.previous.generatedAt,T);
+
+ // film:9, a historical spelling in the payload: proved by the trusted bridge (resolved twice) under canonical and historical addressing; film:2 owns a foreign spelling; a conflicting, absent or moved identity is unproved.
+ const b=seed('film:9',{payload:{filmId:'tmdb_91',...base,fingerprintHash:'@',fingerprintSchemaVersion:1}});
+ resolved=[];
+ const s9=await reader.state('film:9');
+ assert.equal(s9.state,'present');assert.deepEqual(s9.prediction.payload,b.payload);assert.equal(s9.prediction.payload.filmId,'tmdb_91','the historical spelling is kept in the payload');assert.deepEqual(resolved,['tmdb_91','tmdb_91'],'resolved twice, fenced');
+ resolved=[];route={route:'film_id',token:'m1'};
+ await reader.state('film:9');
+ const foreign=seed('film:10',{payload:{filmId:'tmdb_92',...base}});
+ assert.deepEqual([(await reader.state('film:10')).reason,(await reader.state('film:10')).detail],['payload_film_unproved','identity_foreign']);
+ seed('film:11',{payload:{filmId:'tmdb_93',...base}});
+ assert.equal((await reader.state('film:11')).detail,'identity_conflict');
+ seed('film:12',{payload:{filmId:'tmdb_94',...base}});
+ let flips=0;const saved=bridge.tmdb_94;Object.defineProperty(bridge,'tmdb_94',{configurable:true,get(){return ++flips===1?saved:{state:'ok',filmId:'film:2'};}});
+ assert.equal((await reader.state('film:12')).detail,'identity_moved','an identity that moved between the two resolutions is unproved');
+ Object.defineProperty(bridge,'tmdb_94',{configurable:true,writable:true,value:saved});
+ seed('film:13',{payload:{filmId:'tmdb_15',...base}});
+ assert.equal((await reader.state('film:13')).detail,'identity_unreadable');
+ const noResolver=S.createFilmStateReader({facade});
+ const bare=await noResolver.state('film:9');assert.deepEqual([bare.state,bare.reason,bare.detail],['unknown','payload_film_unproved','identity_resolver_unavailable']);
+ // a payload naming ANOTHER canonical Film is never an alias, imported or not; a native payload stays strict
+ seed('film:14',{payload:{filmId:'film:2',...base}});
+ assert.deepEqual([(await reader.state('film:14')).reason,(await reader.state('film:14')).detail],['binding_mismatch','payload_film']);
+ seed('film:15',{origin:'submit',produced:'generated',payload:{filmId:'tmdb_95',...base,fingerprintHash:'@',fingerprintSchemaVersion:1}});
+ assert.deepEqual([(await reader.state('film:15')).reason,(await reader.state('film:15')).detail],['binding_mismatch','payload_film'],'a native payload names its canonical Film exactly');
+ // an imported payload that carries a hash or schema must still agree with its bound generation
+ seed('film:16',{payload:{...base,fingerprintHash:'0'.repeat(64),fingerprintSchemaVersion:1}});
+ assert.deepEqual([(await reader.state('film:16')).reason,(await reader.state('film:16')).detail],['binding_mismatch','fingerprint_hash']);
+
+ // (b) a real partial occurrence of a native submit: authoritative produced/producedFields and the SEPARATE evidence overlay a body that names provenance keys itself
+ const evidence={execution:{pace:[{basis:'metadata',refs:['synopsis'],confidence:'high'}]}};
+ const p17=seed('film:17',{origin:'submit',produced:'partial',producedFields:['execution','plotMechanics'],evidence,payload:{filmId:'film:17',...base,fingerprintHash:'@',fingerprintSchemaVersion:1},body:{produced:'generated',fields:['everything'],previous:{lie:true},evidence:{inline:'body'}}});
+ const s17=await reader.state('film:17');
+ assert.equal(s17.state,'present',JSON.stringify(s17));
+ assert.deepEqual([s17.fingerprint.produced,s17.fingerprint.producedFields,s17.fingerprint.promptVersionSource],['partial',['execution','plotMechanics'],'recorded']);
+ const shape17=S.legacyShapeOf(s17).fingerprint;
+ assert.equal(shape17.produced,'partial');assert.deepEqual(shape17.fields,['execution','plotMechanics']);assert.deepEqual(shape17.evidence,evidence,'the separately stored evidence of the occurrence, not the body key');
+ assert.equal(shape17.previous,undefined,'a body key never stands for occurrence provenance');
+ assert.equal(s17.fingerprint.body.produced,undefined);assert.equal(s17.fingerprint.body.fields,undefined);
+ assert.equal(shape17.fingerprintHash,p17.fp.fingerprintHash,'the content identity is exact');assert.deepEqual(s17.prediction.payload,p17.payload);
+ const rec17=S.recordOf(s17);assert.equal(rec17.fingerprint.produced,'partial');
+ // an oversize evidence body withdraws the current fingerprint alone and is typed, never truncated; the exact version stays
+ seed('film:18',{origin:'submit',produced:'generated',evidence:{blob:'я'.repeat(60000)},payload:{filmId:'film:18',...base,fingerprintHash:'@',fingerprintSchemaVersion:1}});
+ const s18=await reader.state('film:18');
+ assert.equal(s18.state,'present');assert.equal(s18.fingerprint,null);assert.equal(s18.fingerprintProblem,'current_provenance_too_large');assert.equal(s18.prediction.payload.filmId,'film:18');
+ assert.ok(s18.cost.octets<R.STATE_PAYLOAD_BYTES*4+4000,'the projected payload is bounded by the same allowance per body: '+s18.cost.octets);
+ assert.equal(S.recordOf(s18).partial,true);
+ const withEvidence=await reader.state('film:17');
+ assert.ok(withEvidence.cost.observedBodyOctets>0&&withEvidence.cost.allowance===R.STATE_PAYLOAD_BYTES,'the projected octets are reported against the allowance');
+}
+
 // 4. route pin, both directions and every failure: no wrong-authority read, no mixed or stale result
 const legacyCalls=[];
 const legacyRead=async()=>{legacyCalls.push('read');return {fingerprint:{legacy:'fingerprint'},predictions:{current:{legacy:'prediction'},history:[]}};};

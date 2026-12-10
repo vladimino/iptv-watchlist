@@ -162,6 +162,32 @@ const pendingLegacy=await (async()=>{
 })();
 void pendingLegacy;
 
+// H. AIR-918 third review: the legacy RECOVERY overlay is a second authority of currency; under film_id the diagnostic never consults it. A NON-EMPTY active old intent denies the old prediction version under the legacy
+// tokens; the relational diagnostic neither reads that intent nor asserts currency it could not prove (compatibility only, current/stale unknown), and a pure "not current" would stay final.
+{
+ route={route:'legacy',token:'m1'};
+ const none=await diag('tmdb_1');
+ const old=sql(w.file,"SELECT json_extract(display_json,'$.generatedAt')||'|'||json_extract(display_json,'$.fingerprintHash')||'|'||ifnull(json_extract(display_json,'$.tasteProfileHash'),'') AS t FROM prediction_pointer WHERE film_id='tmdb_1'")[0].t;
+ const cohort='pr_'+'a'.repeat(24);
+ sql(w.file,`INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('${cohort}','owner-key-0000000h','${'1'.repeat(64)}','${'2'.repeat(64)}','prediction_only',1,'active','2026-12-10T10:00:00.000Z','2999-01-01T00:00:00.000Z')`);
+ sql(w.file,`INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,mode,prediction_token,state,created_at,expires_at) VALUES ('${cohort}','tmdb_1','film:tmdb:1','1','prediction_only','${old}','active','2026-12-10T10:00:00.000Z','2999-01-01T00:00:00.000Z')`);
+ sql(w.file,"UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1");
+ assert.equal(intents(w).filter(i=>i.state==='active').length,1,'a non-empty active old intent');
+ route={route:'legacy',token:'m1'};
+ const legacy=await observe(()=>diag('tmdb_1'));
+ assert.ok(legacy.recovery.length>0,'the legacy composition reads the recovery overlay');
+ assert.notDeepEqual(legacy.out.prediction,none.prediction,'the active old intent changes the legacy verdict: '+JSON.stringify(legacy.out.prediction));
+ route={route:'film_id',token:'m1'};
+ const rel=await observe(()=>diag('tmdb_1'));
+ assert.deepEqual(rel.recovery.filter(text=>/prediction_recovery_/.test(text)),[],'no recovery token, key or marker is consulted for a new-authority currency assertion');
+ assert.deepEqual([rel.d1,rel.r2],[[],[]]);
+ assert.equal(rel.out.prediction.current,null);assert.equal(rel.out.prediction.stale,'unknown');assert.equal(rel.out.prediction.cause,'recovery_unread');assert.equal(rel.out.prediction.currency,'compatibility_only');assert.equal(rel.out.prediction.compatible,true);
+ // the intent is closed again so no later section depends on it
+ sql(w.file,"UPDATE prediction_recovery_intent SET state='cancelled',closed_at='2026-12-10T10:00:01.000Z' WHERE state='active'");
+ sql(w.file,"UPDATE prediction_recovery_cohort SET state='cancelled',cancelled_at='2026-12-10T10:00:01.000Z'");
+ sql(w.file,"UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1");
+}
+
 // B. film_id: two spellings of ONE Film are one canonical Film, one prediction, no holder voting; no Ratings requirement
 {
  route={route:'film_id',token:'m1'};

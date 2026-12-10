@@ -913,12 +913,15 @@ async function predictionVerdictRule(profile){
  const verdict=(prediction,fingerprint,genres)=>predictionTransitionCompatibility(prediction,fingerprint,{genres},profile,FINGERPRINT_TRANSITIONS,fingerprintTarget(),modes,transitionOptions);
  return {mode,fingerprintMode,registry,transitionOptions,modes,verdict};
 }
-async function predictionFreshness(env,profile){
- const recovery=await predictionRecoveryOverlay(env);
+// `options.recovery==='excluded'` (the addressed `film_id` diagnostics, AIR-918): the legacy recovery overlay is NOT read, so the verdict is the pure compatibility rule and says so (`recoveryExcluded`); recovery
+// can only deny currency, never grant it, so a consumer may report a pure "not current" as final and a pure "current" only as compatible-with-recovery-unread.
+async function predictionFreshness(env,profile,options={}){
+ const excluded=options?.recovery==='excluded';
+ const recovery=excluded?NO_RECOVERY_OVERLAY:await predictionRecoveryOverlay(env);
  const {mode,fingerprintMode,registry,transitionOptions,modes,verdict}=await predictionVerdictRule(profile);
  const fingerprintVerdict=(fingerprint,genres)=>fingerprintCompatibility(fingerprint,{genres},FINGERPRINT_TRANSITIONS,fingerprintTarget(),fingerprintMode,transitionOptions);
  // `filmId` (optional) lets the recovery overlay deny that film's exact stored version; without it the ordinary rule alone answers.
- return {mode,fingerprintMode,needsGenres:true,registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
+ return {mode,fingerprintMode,needsGenres:true,...(excluded?{recoveryExcluded:true}:{}),registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
   state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
   indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
   // The evaluator's own verdict for an indexed item ({outcome:'current'|'compatible'|'stale',reason}); the film page shows its reason, it never re-derives one from a version number.

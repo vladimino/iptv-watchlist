@@ -51,23 +51,56 @@ function fingerprintOf(current,generation){
  if(generation.contentProblem)return problem(generation.contentProblem==='content_too_large'?'current_content_too_large':'current_content_unreadable');
  const body=parseFeatures(generation.content);
  if(!body||body.fingerprintHash!==generation.row.fingerprint_hash||generation.content.fingerprint_hash!==generation.row.fingerprint_hash)return problem('current_content_unreadable');
- return {currentGenerationId:current.currentGenerationId,fingerprint:{...generationFacts(generation.row),body}};
+ const occurrence=occurrenceOf(generation.row);
+ if(occurrence.problem)return problem(occurrence.problem);
+ // The body is content; what produced THIS occurrence is the generation row's own provenance. Body keys that name provenance never stand for it.
+ const {produced:_p,fields:_f,previous:_v,evidence:inline,...content}=body;
+ const evidence=occurrence.evidence!==undefined?occurrence.evidence:inline;
+ return {currentGenerationId:current.currentGenerationId,fingerprint:{...generationFacts(generation.row),...occurrence.facts,body:{...content,...(evidence!==undefined?{evidence}:{})}}};
+}
+
+// The authoritative current-occurrence provenance and evidence of the generation row: bounded by the same allowance as every body, a malformed or oversize value withdraws the current fact alone.
+function occurrenceOf(row){
+ const parse=(name,kind)=>{
+  const bytes=row[name+'_bytes'];
+  if(row[name]==null)return bytes!=null&&Number(bytes)>0?{problem:'current_provenance_too_large'}:{value:undefined};
+  try{
+   const value=JSON.parse(row[name]);
+   if(kind==='array'&&!Array.isArray(value))return {problem:'current_provenance_unreadable'};
+   if(kind==='object'&&(!value||typeof value!=='object'||Array.isArray(value)))return {problem:'current_provenance_unreadable'};
+   return {value};
+  }catch{return {problem:'current_provenance_unreadable'};}
+ };
+ const ev=parse('evidence_json'),pf=parse('produced_fields_json','array'),lr=parse('legacy_record_json','object');
+ const problem=ev.problem||pf.problem||lr.problem;
+ if(problem)return {problem};
+ const facts={promptVersionSource:row.prompt_version_source??null,producedFields:pf.value??null,legacyRecord:lr.value??null,previous:lr.value?.previous??null};
+ return {facts,evidence:ev.value};
 }
 
 // The typed state of a `present` Film from the repository's addressed read, or `unknown` with the reason the binding failed.
 function presentState(filmId,answer){
  const {current,version,boundGeneration,currentGeneration}=answer;
  const payload=version?.payload;
- if(!payload||typeof payload!=='object'||payload.filmId!==filmId)return unknown('binding_mismatch',{detail:'payload_film'});
+ if(!payload||typeof payload!=='object')return unknown('binding_mismatch',{detail:'payload_film'});
  if(!boundGeneration||boundGeneration.state!=='present')return unknown('bound_generation_unreadable');
  const g=boundGeneration.row;
+ // A native (submit) payload names its own canonical Film, hash and schema exactly. A historical import keeps its ORIGINAL hashed payload (never rewritten): the Film is owned by the row (the version and its bound
+ // generation are rows of this Film, bound by the foreign key) and a payload fact is compared only where the payload carries it; a payload spelling of the Film that is not the canonical id needs the trusted identity proof.
+ const imported=g.origin==='legacy_import';
+ let proof=null;
+ if(payload.filmId!==filmId){
+  if(!imported||(payload.filmId!==undefined&&(typeof payload.filmId!=='string'||!payload.filmId||FILM_ID.test(payload.filmId))))return unknown('binding_mismatch',{detail:'payload_film'});
+  if(payload.filmId!==undefined)proof=payload.filmId;
+ }
  if(version.versionId!==current.versionId)return unknown('binding_mismatch',{detail:'version_row'});
  if(g.generation_event_id!==current.boundGenerationId)return unknown('binding_mismatch',{detail:'bound_generation'});
- if(g.fingerprint_hash!==current.boundFingerprintHash||payload.fingerprintHash!==g.fingerprint_hash)return unknown('binding_mismatch',{detail:'fingerprint_hash'});
- if(Number(g.schema_version)!==Number(current.boundSchemaVersion)||Number(payload.fingerprintSchemaVersion)!==Number(g.schema_version))return unknown('binding_mismatch',{detail:'fingerprint_schema'});
+ const lacks=value=>imported&&value===undefined;
+ if(g.fingerprint_hash!==current.boundFingerprintHash||(!lacks(payload.fingerprintHash)&&payload.fingerprintHash!==g.fingerprint_hash))return unknown('binding_mismatch',{detail:'fingerprint_hash'});
+ if(Number(g.schema_version)!==Number(current.boundSchemaVersion)||(!lacks(payload.fingerprintSchemaVersion)&&Number(payload.fingerprintSchemaVersion)!==Number(g.schema_version)))return unknown('binding_mismatch',{detail:'fingerprint_schema'});
  const prediction={versionId:current.versionId,payload,boundGenerationId:current.boundGenerationId,generatedAt:current.generatedAt??null,payloadSha256:current.payloadSha256??null};
  const f=fingerprintOf(current,currentGeneration);
- return {state:'present',filmId,prediction,bound:generationFacts(g),sameGeneration:current.currentGenerationId===current.boundGenerationId,...f};
+ return {state:'present',filmId,prediction,bound:generationFacts(g),sameGeneration:current.currentGenerationId===current.boundGenerationId,...f,...(proof?{payloadFilmSpelling:proof}:{})};
 }
 
 function typedFrom(filmId,answer){
@@ -92,7 +125,7 @@ export function legacyShapeOf(typed){
  if(typed.fingerprintProblem)throw new FilmStateError('film_state_unknown','unknown',typed.fingerprintProblem);
  const f=typed.fingerprint;
  // generatedAt is the occurrence's own provenance (the generation row), the one the recovery fingerprint token names; equal content regenerated later is a different occurrence.
- const fingerprint=f?{...f.body,fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.schemaVersion,fingerprintPromptVersion:f.promptVersion,...(f.generatedAt?{generatedAt:f.generatedAt}:{}),...(f.invalidatedAt?{invalidatedAt:f.invalidatedAt}:{})}:null;
+ const fingerprint=f?{...f.body,...(f.produced!=null?{produced:f.produced}:{}),...(f.producedFields?{fields:f.producedFields}:{}),...(f.previous?{previous:f.previous}:{}),fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.schemaVersion,fingerprintPromptVersion:f.promptVersion,...(f.generatedAt?{generatedAt:f.generatedAt}:{}),...(f.invalidatedAt?{invalidatedAt:f.invalidatedAt}:{})}:null;
  return {fingerprint,predictions:{current:typed.prediction.payload,historyOmitted:true}};
 }
 
@@ -125,7 +158,22 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   if(!text(filmId)||!FILM_ID.test(filmId))return {state:'unknown_film',filmId,reason:'not_a_film_id'};
   const result=await facade.state(filmId);
   if(result.route!==ROUTE_FILM_ID||result.token!==pin.token||(result.state?.state==='unknown'&&result.state.reason==='route_moved'))throw new FilmStateError('route_moved','unknown');
-  return {...typedFrom(filmId,result.state),route:result.route,token:result.token};
+  const typed={...typedFrom(filmId,result.state),route:result.route,token:result.token};
+  return typed.payloadFilmSpelling?proveSpelling(typed,filmId):typed;
+ }
+ // A historical payload spelling of an imported version is proved by the injected trusted bridge, resolved twice (fenced): it must resolve to exactly this canonical Film. No resolver, an unreadable, absent,
+ // retired, conflicting, foreign or moved identity leaves the version unproved (typed unknown); nothing is guessed from the spelling.
+ async function proveSpelling(typed,filmId){
+  const {payloadFilmSpelling:spelling,...rest}=typed;
+  const withhold=detail=>unknown('payload_film_unproved',{filmId,detail,...(rest.cost?{cost:rest.cost}:{}),route:rest.route,token:rest.token});
+  if(typeof resolveFilmId!=='function')return withhold('identity_resolver_unavailable');
+  const first=await identityOf(spelling);
+  if(first.problem)return withhold('identity_unreadable');
+  if(first.bridge?.state!=='ok')return withhold(BRIDGE_UNKNOWN[first.bridge?.state]??'identity_unknown');
+  if(first.bridge.filmId!==filmId)return withhold('identity_foreign');
+  const again=await identityOf(spelling);
+  if(again.problem||again.bridge?.state!=='ok'||again.bridge.filmId!==filmId)return withhold('identity_moved');
+  return rest;
  }
  const identityOf=async storageId=>{
   try{return {bridge:await resolveFilmId(storageId)};}
@@ -161,7 +209,8 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   if(result.state?.state==='legacy_route'&&result.route===ROUTE_LEGACY)return {...LEGACY_ROUTE};
   if(result.route===null)return unknown(result.state?.reason||'route_unreadable',{filmId,route:null});
   if(result.route!==ROUTE_FILM_ID)return unknown(result.state?.reason||'route_branch_unavailable',{filmId,route:result.route});
-  return {...typedFrom(filmId,result.state),route:result.route,token:result.token};
+  const typed={...typedFrom(filmId,result.state),route:result.route,token:result.token};
+  return typed.payloadFilmSpelling?proveSpelling(typed,filmId):typed;
  }
 
  // The typed answer for any storage spelling, one pinned operation.
