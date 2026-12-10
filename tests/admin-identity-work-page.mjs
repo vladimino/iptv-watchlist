@@ -89,6 +89,25 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   assert.match(api.iwEmptyText({rows: [], nextCursor: 'c', coverage}), /нажмите «Показать ещё»/);
   assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage}), /Перечисление архивов частичное, поэтому это не означает, что работы нет/);
   assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage}), /пустота не доказана/);
+  // The archive evidence page coverage (ADR 0234). The route does not send it yet; when it does, an incomplete or degraded page never reads as an exhausted scan or an empty queue.
+  const evidenceLane = evidence => ({letterboxd_rated_candidate: {enumeration: {state: 'complete'}, counts: {state: 'absent', byStatus: {pending: 0, admitting: 0, needs_review: 0, verified: 0, removed: 0}}, page: {state: 'read_whole', archiveSha256: SHA, evidence}}});
+  const retry = api.iwCoverageHtml(evidenceLane({status: 'incomplete', reason: 'retry_alone', blocked: 'Aa1<', verified: 0, unreadable: 0, byReason: {}, complete: false}));
+  assert.match(retry, /Проверка evidence не завершена/); assert.match(retry, /Код Aa1&lt; не удалось проверить/); assert.match(retry, /проверить отдельно/); assert.match(retry, /нажмите «Показать ещё»/);
+  assert.match(retry, /не завершённый обход и не пустая очередь/);
+  const final = api.iwCoverageHtml(evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1', verified: 0, unreadable: 0, byReason: {}, complete: false}));
+  assert.match(final, /один код не помещается в бюджет запросов/); assert.doesNotMatch(final, /нажмите «Показать ещё»/);
+  const degraded = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 3, byReason: {evidence_read: 3}, complete: false}));
+  assert.match(degraded, /Evidence прочитан не полностью/); assert.match(degraded, /У 3 из 50 проверенных кандидатов показан вердикт только по admission/); assert.match(degraded, /ошибка чтения хранилища: 3/);
+  const stopped = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 0, byReason: {}, stoppedBy: 'budget', complete: true}));
+  assert.match(stopped, /остановлена по бюджету запросов/); assert.doesNotMatch(stopped, /не завершена|не полностью/);
+  const clean = api.iwCoverageHtml(evidenceLane({status: 'ok', verified: 50, unreadable: 0, byReason: {}, stoppedBy: null, complete: true}));
+  assert.doesNotMatch(clean, /Проверка evidence|Evidence прочитан|остановлена/);
+  assert.doesNotMatch(api.iwCoverageHtml(evidenceLane(undefined)), /Проверка evidence|Evidence прочитан/);
+  assert.match(api.iwVerdict({mode: 'ready', rows: [], nextCursor: null, coverage: evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1'})}), /Покрытие частичное/);
+  assert.match(api.iwVerdict({mode: 'ready', rows: [1], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 1, byReason: {evidence_read: 1}})}), /Покрытие частичное/);
+  assert.doesNotMatch(api.iwVerdict({mode: 'ready', rows: [1], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 0, byReason: {}})}), /Покрытие частичное/);
+  assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1'})}), /Проверка evidence не завершена или прочитана не полностью, пустота не доказана/);
+  assert.doesNotMatch(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 0, byReason: {}})}), /Проверка evidence/);
   assert.match(api.iwErrorText('storage_unavailable'), /Хранилище сейчас недоступно/); assert.match(api.iwErrorText('weird<'), /weird&lt;/);
 }
 // client: params, pin only with a cursor, stale and error mapping, no write
@@ -138,6 +157,67 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   view.nodes['iw-more'].listeners.click(); await view.settle();
   assert.match(view.calls[1], /cursor=n1/); assert.match(view.calls[1], /pin=P1/);
   assert.equal((view.nodes['iw-results'].innerHTML.match(/data-iw-key=/g) || []).length, 2); assert.equal(view.nodes['iw-more'].hidden, true);
+}
+// The archive evidence coverage across appended pages of one query (ADR 0234). Rows are appended, coverage is the page just loaded, so what an earlier page
+// of the same query left undecided must stay flagged, a retry_alone page must not leave a stale warning, and a new query starts clean.
+{
+  const counts = {pending: 0, admitting: 0, needs_review: 0, verified: 5, removed: 0};
+  const evPage = (rows, next, evidence, archive = SHA) => ({status: 200, body: {pin: 'P1', snapshot: {}, rows, nextCursor: next, coverage: {film: {state: 'partial'}, letterboxd_rated_candidate: {enumeration: {state: 'complete'}, counts: {state: 'absent', byStatus: counts}, page: {state: 'read_whole', archiveSha256: archive, evidence}}}}});
+  const degradedEv = (unreadable, reason = 'evidence_read') => ({status: 'ok', verified: 50, unreadable, byReason: {[reason]: unreadable}, stoppedBy: null, complete: false});
+  const cleanEv = {status: 'ok', verified: 10, unreadable: 0, byReason: {}, stoppedBy: null, complete: true};
+  const coverageOf = view => view.nodes['iw-coverage-body'].innerHTML;
+  const more = async view => {view.nodes['iw-more'].listeners.click(); await view.settle();};
+  // a degraded EMPTY page, then a clean terminal page: the warning and the non-proof stay
+  {
+    const view = await runController([evPage([], 'n1', degradedEv(3)), evPage([], null, cleanEv, 'b'.repeat(64))]);
+    assert.match(coverageOf(view), /Evidence прочитан не полностью/);
+    await more(view);
+    assert.match(coverageOf(view), /Раньше в этом списке/); assert.match(coverageOf(view), /у 3 проверенных кандидатов показан вердикт только по admission/); assert.match(coverageOf(view), /ошибка чтения хранилища: 3/);
+    assert.doesNotMatch(coverageOf(view), /Evidence прочитан не полностью/, 'the clean current page is not described as degraded');
+    assert.equal(view.nodes['iw-empty'].hidden, false); assert.match(view.nodes['iw-empty-text'].textContent, /пустота не доказана/);
+    assert.match(view.nodes['iw-verdict'].textContent, /Покрытие частичное/);
+  }
+  // a degraded page WITH rows, then a clean page with rows: the accumulated list stays flagged
+  {
+    const view = await runController([evPage([row()], 'n1', degradedEv(2)), evPage([row({key: 'lbc:' + SHA + ':Bb2', shortCode: 'Bb2'})], null, cleanEv)]);
+    await more(view);
+    assert.equal((view.nodes['iw-results'].innerHTML.match(/data-iw-key=/g) || []).length, 2);
+    assert.match(coverageOf(view), /Раньше в этом списке/); assert.match(view.nodes['iw-verdict'].textContent, /Покрытие частичное/);
+  }
+  // retry_alone, then success: no stale incomplete warning and no flag
+  {
+    const view = await runController([evPage([], 'n1', {status: 'incomplete', reason: 'retry_alone', blocked: 'Aa1', verified: 0, unreadable: 0, byReason: {}, complete: false}), evPage([row()], null, cleanEv)]);
+    assert.match(coverageOf(view), /Проверка evidence не завершена/); assert.match(coverageOf(view), /нажмите «Показать ещё»/);
+    assert.equal(view.nodes['iw-more'].hidden, false);
+    await more(view);
+    assert.doesNotMatch(coverageOf(view), /Проверка evidence не завершена|Раньше в этом списке|Evidence прочитан/);
+    assert.doesNotMatch(view.nodes['iw-verdict'].textContent, /Покрытие частичное/); assert.equal(view.nodes['iw-empty'].hidden, true);
+  }
+  // degraded, then a FINAL incomplete: both are on screen, the current one and the earlier one
+  {
+    const view = await runController([evPage([row()], 'n1', degradedEv(4)), evPage([], null, {status: 'incomplete', reason: 'code_over_budget', blocked: 'Zz9', verified: 0, unreadable: 0, byReason: {}, complete: false})]);
+    await more(view);
+    assert.match(coverageOf(view), /Проверка evidence не завершена/); assert.match(coverageOf(view), /Код Zz9/); assert.match(coverageOf(view), /Раньше в этом списке/);
+  }
+  // across archives: unreadable counts of different archives add up, and an earlier final incomplete code is named
+  {
+    const view = await runController([evPage([row()], 'n1', degradedEv(3)), evPage([], 'n2', degradedEv(2, 'invalid_value'), 'b'.repeat(64)), evPage([], null, cleanEv, 'c'.repeat(64))]);
+    await more(view); await more(view);
+    assert.match(coverageOf(view), /у 5 проверенных кандидатов/); assert.match(coverageOf(view), /ошибка чтения хранилища: 3/); assert.match(coverageOf(view), /значение вне схемы: 2/);
+  }
+  // a new query (first page) starts clean; so does a reload after a stale read
+  {
+    const view = await runController([evPage([row()], 'n1', degradedEv(3)), evPage([row()], null, cleanEv)]);
+    view.nodes['iw-form'].listeners.submit({preventDefault() {}}); await view.settle();
+    assert.doesNotMatch(coverageOf(view), /Раньше в этом списке|Evidence прочитан/);
+  }
+  {
+    const view = await runController([evPage([row()], 'n1', degradedEv(3)), {status: 409, body: {error: 'stale_pin'}}, evPage([row()], null, cleanEv)]);
+    await more(view);
+    assert.equal(view.live.mode, 'stale');
+    view.nodes['iw-reload'].listeners.click(); await view.settle();
+    assert.doesNotMatch(coverageOf(view), /Раньше в этом списке|Evidence прочитан/);
+  }
 }
 {
   const view = await runController([ok([row()], 'n1'), {status: 409, body: {error: 'stale_pin'}}, ok([row()], null, 'P2')]);

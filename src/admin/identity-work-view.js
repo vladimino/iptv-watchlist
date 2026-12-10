@@ -8,6 +8,35 @@ const IW_DISPOSITION_TONES={retryable:'provisional',blocked:'conflict',needs_own
 const IW_STATUS_LABELS={entry:'запись проверки',backlog:'в очереди ожидания',pending:'ожидает проверки',admitting:'идёт admission',needs_review:'нужна проверка',verified:'проверен',removed:'снят',retry_eligible:'можно повторить',stalled:'застряло',backoff:'ждёт по backoff',manual_review:'нужен ручной разбор',stale_projection:'устаревшая проекция',external_archive:'нужен внешний архив',unknown:'неизвестно'};
 const IW_REASON_TEXT={diary_cap:'таблица проверок заполнена: id ждёт места в очереди',entry_changed:'запись изменилась во время проверки: попытка не списана',owner_requeued:'возвращено владельцем',owner_dismissed:'закрыто владельцем',not_found:'страница не найдена (404)',admission_unconfirmed:'в D1 нет admission, совпадающего и по архиву, и по короткому коду',admission_unreadable:'admission в D1 прочитать не удалось: итог неизвестен',same_title_year:'то же название и год, что у другого фильма',tmdb_unavailable:'остановка: TMDB недоступен',tmdb_fetch_failed:'не удалось получить страницу фильма'};
 const IW_PAGE_TEXT={read_whole:'документ архива прочитан целиком',registry_stale:'документ изменился после записи реестра: счётчики реестра устарели',oversized:'документ архива больше 2 МиБ: строки не показаны',unreadable:'документ архива не удалось прочитать: строки не показаны',absent:'документа кандидатов у архива нет',not_read:'в этом ответе документ архива не читался'};
+// The archive evidence read (ADR 0234) reports on the page it served. Absent until the route serves it, and then never a reason to say the queue is empty.
+const IW_EVIDENCE_TEXT={retry_alone:'часть запроса ушла на пробу крупных групп, код нужно проверить отдельно',code_over_budget:'один код не помещается в бюджет запросов',budget_too_small:'бюджет запросов слишком мал для одного кода',budget:'бюджет запросов',evidence_read:'ошибка чтения хранилища',redirect_read:'ошибка чтения хранилища',invalid_value:'значение вне схемы',not_in_read:'код не был прочитан'};
+function iwEvidenceText(evidence){return Object.entries(evidence?.byReason||{}).map(([reason,count])=>iwEscape(IW_EVIDENCE_TEXT[reason]||reason)+': '+iwEscape(String(count))).join(', ');}
+function iwEvidenceIncomplete(evidence){return Boolean(evidence)&&evidence.status==='incomplete';}
+// `earlier` is what the pages before this one left behind for the same query (see iwEvidenceRecord); it is part of the list on screen.
+function iwEvidenceEarlier(evidence){const e=evidence?.earlier;return Boolean(e)&&(Number(e.unreadable)>0||(Array.isArray(e.blocked)&&e.blocked.length>0));}
+function iwEvidenceDegraded(evidence){return Boolean(evidence)&&(iwEvidenceIncomplete(evidence)||Number(evidence.unreadable)>0||iwEvidenceEarlier(evidence));}
+// What a finished page leaves for the pages after it, for the SAME query: its unreadable candidates and a final incomplete code. A `retry_alone`
+// page leaves nothing (the page after it is the retry), and a clean page leaves nothing. Rows of an earlier page stay on screen, so what was
+// not fully decided on it stays flagged. A new query starts from null.
+function iwEvidenceRecord(history,evidence){
+ const next={pages:history?.pages||0,verified:history?.verified||0,unreadable:history?.unreadable||0,byReason:{...(history?.byReason||{})},blocked:[...(history?.blocked||[])]};
+ if(!evidence)return next;
+ let left=false;
+ if(Number(evidence.unreadable)>0){
+  left=true;next.unreadable+=Number(evidence.unreadable);next.verified+=Number(evidence.verified)||0;
+  for(const [reason,count] of Object.entries(evidence.byReason||{}))next.byReason[reason]=(next.byReason[reason]||0)+Number(count);
+ }
+ if(evidence.status==='incomplete'&&evidence.reason!=='retry_alone'&&evidence.blocked){left=true;next.blocked.push(String(evidence.blocked));}
+ if(left)next.pages+=1;
+ return next;
+}
+// The coverage shown for the page just loaded, with what the pages before it left behind. The candidate lane is only touched when it is there.
+function iwWithEarlier(coverage,history){
+ if(!history||!(history.unreadable>0||history.blocked.length))return coverage;
+ const lane=coverage?.letterboxd_rated_candidate;
+ if(!lane)return coverage;
+ return {...coverage,letterboxd_rated_candidate:{...lane,page:{...(lane.page||{}),evidence:{...(lane.page?.evidence||{}),earlier:{pages:history.pages,unreadable:history.unreadable,verified:history.verified,byReason:history.byReason,blocked:history.blocked}}}}};
+}
 const IW_ENUMERATION_TEXT={listing_truncated:'листинг префиксов обрезан на 1000',unindexed_archives:'есть архивы, которых нет в реестре',registry_orphans:'в реестре есть архивы, которых нет в хранилище',listing_unavailable:'листинг префиксов не прочитан',registry_unreadable:'реестр не читается',registry_invalid:'реестр неизвестного формата',registry_oversized:'реестр больше допустимого'};
 const IW_ERROR_TEXT={unknown_type:'Неизвестный тип.',unknown_disposition:'Неизвестное состояние.',invalid_query:'Запрос поиска не подходит.',invalid_limit:'Недопустимый размер страницы.',storage_unavailable:'Хранилище сейчас недоступно.',network:'Запрос не дошёл до сервера.',method_not_allowed:'Метод не разрешён.',stale_pin:'Данные изменились после первой страницы.',stale_cursor:'Страница больше не соответствует документу.'};
 
@@ -91,6 +120,18 @@ function iwCandidateSummary(entry){
  const p=entry.page||{};
  const pageText=IW_PAGE_TEXT[p.state]||p.state||'';
  lines.push('<li><b>Страница'+(p.archiveSha256?' (архив '+iwEscape(iwShort(p.archiveSha256))+(p.indexed===false?', не в реестре':'')+')':'')+':</b> '+iwEscape(pageText)+'. Снимок — по каждому архиву отдельно, не один на всё.</li>');
+ const ev=p.evidence;
+ if(iwEvidenceIncomplete(ev)){
+  lines.push('<li class="iw-warn"><b>Проверка evidence не завершена.</b> Код '+iwEscape(String(ev.blocked||''))+' не удалось проверить ('+iwEscape(IW_EVIDENCE_TEXT[ev.reason]||ev.reason||'причина не указана')+'). Это не завершённый обход и не пустая очередь; решение по этому коду не принято.'+(ev.reason==='retry_alone'?' Повторная проверка выполнится на следующей странице: нажмите «Показать ещё».':'')+'</li>');
+ }else if(ev&&Number(ev.unreadable)>0){
+  lines.push('<li class="iw-warn"><b>Evidence прочитан не полностью.</b> У '+iwEscape(String(ev.unreadable))+' из '+iwEscape(String(ev.verified))+' проверенных кандидатов показан вердикт только по admission ('+iwEvidenceText(ev)+'). Это не полное решение.</li>');
+ }else if(ev&&ev.stoppedBy==='budget'){
+  lines.push('<li><b>Страница остановлена по бюджету запросов.</b> Проверенная часть решена полностью; продолжите «Показать ещё».</li>');
+ }
+ if(iwEvidenceEarlier(ev)){
+  const e=ev.earlier;
+  lines.push('<li class="iw-warn"><b>Раньше в этом списке:</b> '+(Number(e.unreadable)>0?'у '+iwEscape(String(e.unreadable))+' проверенных кандидатов показан вердикт только по admission ('+iwEvidenceText(e)+')':'')+(Number(e.unreadable)>0&&e.blocked?.length?'; ':'')+(e.blocked?.length?'не проверены коды: '+e.blocked.map(code=>iwEscape(String(code))).join(', '):'')+'. Это относится к уже загруженным страницам этого запроса и не является полным решением.</li>');
+ }
  if(entry.selected)lines.push('<li><b>Выбран один архив '+iwEscape(iwShort(entry.selected))+'.</b> Это не покрытие всех архивов.</li>');
  return lines.join('');
 }
@@ -108,7 +149,7 @@ function iwVerdict(view){
  if(view.mode==='error')return 'Очередь не прочитана.';
  const count=view.rows.length;
  const lane=view.coverage?.letterboxd_rated_candidate;
- const partial=lane&&(lane.enumeration?.state!=='complete'||lane.page?.state==='registry_stale'||['oversized','unreadable'].includes(lane.page?.state));
+ const partial=lane&&(lane.enumeration?.state!=='complete'||lane.page?.state==='registry_stale'||['oversized','unreadable'].includes(lane.page?.state)||iwEvidenceDegraded(lane.page?.evidence));
  const more=view.nextCursor?' Есть следующая страница.':'';
  return 'Показано записей: '+count+'.'+more+(partial?' Покрытие частичное, подробности ниже.':'');
 }
@@ -120,5 +161,6 @@ function iwEmptyText(view){
  else notes.push('В прочитанной части записей, подходящих под фильтр, нет.');
  if(lane&&lane.enumeration?.state!=='complete')notes.push('Перечисление архивов частичное, поэтому это не означает, что работы нет.');
  if(unread.length)notes.push('Часть источников не прочитана, пустота не доказана.');
+ if(iwEvidenceDegraded(lane?.page?.evidence))notes.push('Проверка evidence не завершена или прочитана не полностью, пустота не доказана.');
  return notes.join(' ');
 }
