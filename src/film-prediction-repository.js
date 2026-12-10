@@ -262,6 +262,28 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
  }
 
+ // P17b (AIR-918): the BOUNDED addressed state of ONE Film for an ordinary per-Film consumer: the pointer outcome, and for a present Film the exact version with its payload, the generation the version is bound to
+// and the independent current usable generation with its content. No lineage window, no retry row, no reconciliation page, no basis of a collection: at most the three keyed pointer statements and six keyed row
+// reads, whatever the history of the Film. A pointer that names an unreadable version or generation is typed `unknown`, never a shorter state.
+ async function readState(filmId){
+  const current=(await readCurrent([filmId]))[filmId];
+  if(current.state!=='present'&&current.state!=='conflict')return {filmId,current};
+  try{
+   const out={filmId,current,version:null,boundGeneration:null,currentGeneration:null};
+   if(current.state==='present'){
+    out.version=await readVersion(filmId,current.versionId);
+    if(out.version.state!=='present')return {filmId,current:{state:'unknown',reason:'pointer_names_unreadable_version'}};
+    out.boundGeneration=await readGeneration(filmId,current.boundGenerationId);
+    if(out.boundGeneration.state!=='present')return {filmId,current:{state:'unknown',reason:'bound_generation_unreadable'}};
+   }
+   if(current.currentGenerationId){
+    out.currentGeneration=await readGeneration(filmId,current.currentGenerationId);
+    if(out.currentGeneration.state!=='present')return {filmId,current:{state:'unknown',reason:'current_generation_unreadable'}};
+   }
+   return out;
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+ }
+
  async function readVersion(filmId,versionId){
   try{
    const row=await one(READ_STATEMENTS.version,[filmId,versionId]);
@@ -706,7 +728,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readState,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 
