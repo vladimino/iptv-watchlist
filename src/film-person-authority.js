@@ -29,6 +29,19 @@ export async function many(db,sql,params=[]){
  if(binding(db))return (await db.prepare(sql).bind(...params).all()).results||[];
  return (await db.all(sql,params))||[];
 }
+// AIR-877 S4 (Controller disposition D): ONE binding round trip for several INDEPENDENT read-only statements of the same unit. `specs` is a list of [sql, params, 'one'|'many']; the
+// answer is the list of rows (one row or null for 'one', an array for 'many') in order. A binding with db.batch answers them in one call (a D1 batch of SELECTs returns every statement's
+// results, in order); a binding without it (the test stand-in over db.get/db.all) answers them concurrently, exactly as the callers did before. A batch is transactional and fails whole:
+// callers that must attribute one statement's failure (a missing optional table) fall back to single reads on error.
+export async function readBatch(db,specs){
+ if(binding(db)&&typeof db.batch==='function'){
+  const answers=await db.batch(specs.map(([sql,params=[]])=>db.prepare(sql).bind(...params)));
+  // A missing, failed or malformed per-statement result is never an empty answer: an authoritative read that did not answer refuses.
+  if(!Array.isArray(answers)||answers.length!==specs.length||answers.some(answer=>!answer||typeof answer!=='object'||answer.success===false||!Array.isArray(answer.results)))throw failed('film_person_unavailable');
+  return specs.map(([, ,kind],index)=>{const rows=answers[index].results;return kind==='one'?(rows[0]??null):rows;});
+ }
+ return Promise.all(specs.map(([sql,params=[],kind])=>kind==='one'?one(db,sql,params):many(db,sql,params)));
+}
 
 function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,held:false,generation:0,version,baseline:null};}
 

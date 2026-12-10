@@ -1597,6 +1597,9 @@ export const FILES={
  "film-search-backfill.mjs": {
   "suite": "core"
  },
+ "film-search-parity-roundtrips.mjs": {
+  "suite": "core"
+ },
  "film-search.mjs": {
   "suite": "core"
  },
