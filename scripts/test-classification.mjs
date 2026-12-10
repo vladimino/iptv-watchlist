@@ -752,6 +752,9 @@ export const FILES={
  "personal-baseline.mjs": {
   "suite": "core"
  },
+ "personal-baseline-import.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },
