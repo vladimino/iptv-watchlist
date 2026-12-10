@@ -238,13 +238,15 @@ export async function readFilmEvents(env,{filmId,cursor=null,limit=null,titles=n
 // ---- child continuation -------------------------------------------------------------------------------------------------------
 // readEventRefs(env, {id, role, ord, titles}) -> {refs, more}: the references of the CURRENT generation of one Event strictly after the primary-key
 // position (role, ord) a page returned as `refsMore`; `more` is the next position or null. Start with {role:'', ord:-1}.
-export async function readEventRefs(env,{id,role='',ord=-1,titles=null}={}){
+export async function readEventRefs(env,{id,role='',ord=-1,titles=null,expectRev=null}={}){
  if(!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id??''))||(role!==''&&!ROLE.test(String(role)))||!Number.isInteger(ord)||ord<-1)throw fault('invalid_cursor');
  await requireD1Route(env);
  const db=sessionOf(env);
- const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,child_count FROM event_record WHERE id=?").bind(String(id))]);
+ const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,rev,child_count FROM event_record WHERE id=?").bind(String(id))]);
  requireActive(probe);
  if(!parent.length)return null;
+ // AIR-720 (second review, P1.1a): a caller that pinned the revision of the page it holds refuses a MOVED revision (a fill-once mutation changed child data in place under the same generation) instead of joining pages of two revisions.
+ if(expectRev!==null&&Number(parent[0].rev)!==Number(expectRev))throw fault('event_record_moved');
  // The parent (immutable generation and declared count) is read first; the count before the position and the page are then read in ONE batch. The count before is a
  // primary-key range inside one generation, bounded by the inline bound (INLINE_MAX_REFS); a staged generation (deferred, ADR 0240 decision 7)
  // would verify against the sealed set's `expected` counter instead. A generation that does not add up to the declared cardinality is a fault.

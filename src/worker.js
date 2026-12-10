@@ -1285,16 +1285,21 @@ async function eventPage(env,cursor,after){
   const route=await eventsRoute(env);
   if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
   if(route==='d1'){
+   const degraded=()=>{const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';return wrapped;};
+   // A page is only ever emitted COMPLETE and of ONE revision: every continuation is pinned to the revision of the first page; a moved revision re-reads the whole page (bounded), a missing or failing continuation is the explicit degraded answer, never a partial success.
    let page;
-   try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
-   catch(error){if(error?.code==='invalid_cursor')throw error;const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';throw wrapped;}
-   // P1.1 (review of PR 1434): complete any continuation of a large Event (CHILD_PAGE is a transport bound, never a product cap), restore the legacy presentation shape with the ONE
-   // inverse of the import mapper, then run the same shaping and presentation the legacy and merged readers use.
-   page.events=await Promise.all(page.events.map(async event=>{
-    let refs=event.refs,more=event.refsMore;
-    while(more){const next=await EventRecordReader.readEventRefs(env,{id:event.id,role:more.role,ord:more.ord});if(!next)break;refs=refs.concat(next.refs);more=next.more;}
-    return EventLegacyShape.legacyShape(event,refs);
-   }));
+   for(let attempt=1;;attempt++){
+    try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
+    catch(error){if(error?.code==='invalid_cursor')throw error;throw degraded();}
+    try{
+     page.events=await Promise.all(page.events.map(async event=>{
+      let refs=event.refs,more=event.refsMore;
+      while(more){const next=await EventRecordReader.readEventRefs(env,{id:event.id,role:more.role,ord:more.ord,expectRev:event.rev});if(!next)throw degraded();refs=refs.concat(next.refs);more=next.more;}
+      return EventLegacyShape.legacyShape(event,refs);
+     }));
+     break;
+    }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
+   }
    shapeListedEvents(page.events);
    await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
    return page;

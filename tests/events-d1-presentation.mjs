@@ -74,4 +74,24 @@ assert.match(toast(started),/Фильм 1/,'an imported Started shows its film i
 assert.match(toast(liveStarted),/Новый 50/,'a new Started shows its film in the toast');
 assert.equal(client.api.watchlistFilms(JSON.parse(JSON.stringify(big))).added.length,300,'the full Watchlist view receives all 300 films');
 assert.equal(client.api.watchlistFilms(JSON.parse(JSON.stringify(liveWl))).removed.length,1);
+// ---- second review P1.1a: a page is complete and of ONE revision, or an explicit degraded answer -----------------------------------------------------------------
+{
+ const bigEvent=byId.get('wl-wide');
+ // the real reader refuses a continuation pinned to another revision
+ const moved=await Reader.readEventRefs(w.env,{id:'wl-wide',expectRev:bigEvent.rev+1}).then(()=>null,error=>error.code);
+ assert.equal(moved,'event_record_moved');
+ const pinned=await Reader.readEventRefs(w.env,{id:'wl-wide',role:'',ord:-1,expectRev:bigEvent.rev});assert.ok(pinned.refs.length>0);
+ const serve=async reader=>{context.EventRecordReader=reader;try{return await page(null).then(v=>({ok:v}),e=>({code:e.code}));}finally{context.EventRecordReader=Reader;}};
+ // a revision that moves once is re-read and then served COMPLETE
+ let moves=0;
+ const once={...Reader,readEventRefs:async(env,args)=>{if(moves++===0)throw Object.assign(new Error('event_record_moved'),{code:'event_record_moved'});return Reader.readEventRefs(env,args);}};
+ const retried=await serve(once);assert.ok(retried.ok,'one moved revision is retried');
+ assert.equal(retried.ok.events.find(e=>e.id==='wl-wide')?.added?.length,300,'the retried page is complete');
+ // a revision that keeps moving, a missing continuation and a failing continuation never produce a partial success
+ for(const [name,fn] of [['always moved',async()=>{throw Object.assign(new Error('event_record_moved'),{code:'event_record_moved'});}],['missing',async()=>null],['failing',async()=>{throw new Error('boom');}]]){
+  const out=await serve({...Reader,readEventRefs:fn});
+  assert.equal(out.code,'event_publication_unavailable',name+': explicit degraded answer, no partial event');
+ }
+}
+
 console.log('events-d1-presentation: ok');
