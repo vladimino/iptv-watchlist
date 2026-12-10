@@ -881,6 +881,12 @@ export const FILES={
  "film-aggregate-activation-preflight-production.mjs": {
   "suite": "core"
  },
+ "film-aggregate-prediction-route.mjs": {
+  "suite": "core"
+ },
+ "film-history-prediction-route.mjs": {
+  "suite": "core"
+ },
  "film-aggregate-route-audit.mjs": {
   "suite": "core"
  },
@@ -1720,6 +1726,9 @@ export const FILES={
   "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-read-facade.mjs": {
   "suite": "core"
  },
  "film-prediction-reconciler.mjs": {
