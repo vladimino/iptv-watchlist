@@ -676,7 +676,10 @@ export const LEGACY_UNKNOWN_MARK='legacy_unknown_recheck';
 // Retained proof (ADR 0252: no evidence is destroyed): a row that already holds a `resolved_by` value keeps it behind the mark (`legacy_unknown_recheck|<value>`, bounded to the column's 200 characters); a row without one carries the bare mark.
 // Releasing the mark (an answered check) restores the retained value, or NULL when there was none. No new column, no new schema.
 export const legacyUnknownMarked=value=>typeof value==='string'&&(value===LEGACY_UNKNOWN_MARK||value.startsWith(LEGACY_UNKNOWN_MARK+'|'));
-const RELEASE_MARK="CASE WHEN resolved_by LIKE '"+LEGACY_UNKNOWN_MARK+"|%' THEN substr(resolved_by,"+(LEGACY_UNKNOWN_MARK.length+2)+") WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' THEN NULL ELSE resolved_by END";
+const MARK_PREFIX=LEGACY_UNKNOWN_MARK+'|';
+// A proof the row already holds is retained VERBATIM behind the marker; one that cannot be encoded inside the column's 200 characters is never truncated (`MAX_RETAINED_PROOF`): the row is isolated instead (see `reopenLegacyTerminal`).
+const MAX_RETAINED_PROOF=200-MARK_PREFIX.length;
+const RELEASE_MARK="CASE WHEN substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN substr(resolved_by,"+(MARK_PREFIX.length+1)+") WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' THEN NULL ELSE resolved_by END";
 // `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
 export function classifyLegacyTerminal(reason,attempts=Infinity){
  const r=reason==null?null:String(reason);
@@ -702,9 +705,12 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
  // known classes first (3, 4), then unknown (5) ONLY when its last write is older than the last tier (the eligibility is part of the query, so ineligible rows never mask an eligible one); never the owner class; the id must be on the current list
  const knownSql="(a.last_reason IN ("+quoted(LEGACY_AGE_REASONS)+") OR (a.attempts>="+LEGACY_ATTEMPTS+" AND a.last_reason IN ("+quoted(LEGACY_EXHAUSTION_REASONS)+")))";
  const recheckBefore=iso(now-UNKNOWN_RECHECK_MS);
- try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" AND ("+knownSql+" OR a.updated_at<=?) ORDER BY CASE WHEN "+knownSql+" THEN 0 ELSE 1 END, a.updated_at, a.first_seen_version, a.lid LIMIT ?",[recheckBefore,size]);}
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" AND ("+knownSql+" OR (a.updated_at<=? AND (a.resolved_by IS NULL OR length(a.resolved_by)<="+MAX_RETAINED_PROOF+"))) ORDER BY CASE WHEN "+knownSql+" THEN 0 ELSE 1 END, a.updated_at, a.first_seen_version, a.lid LIMIT ?",[recheckBefore,size]);}
  catch{return {ok:false,reason:'unavailable'};}
- const classes={age:0,exhaustion:0,unknown:0,owner:0};
+ const classes={age:0,exhaustion:0,unknown:0,owner:0,isolated:0};
+ // Visible isolation (never truncation, never repair): an eligible UNKNOWN row whose existing `resolved_by` proof cannot be retained behind the marker inside the column's 200 characters stays `terminal` and untouched;
+ // it is counted here every call and is still reported as an unknown terminal row by the owner report.
+ try{const iso=await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND NOT ("+knownSql+") AND a.updated_at<=? AND length(a.resolved_by)>"+MAX_RETAINED_PROOF+" AND "+onListOf('a.lid'),[recheckBefore]);classes.isolated=Number(iso?.n)||0;}catch{/* visibility only */}
  let reopened=0;
  for(const row of rows){
   const kind=classifyLegacyTerminal(row.last_reason,row.attempts);
@@ -713,7 +719,7 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
   // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
   if(kind==='unknown'&&reopened>0)continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by=CASE WHEN resolved_by IS NULL THEN '"+LEGACY_UNKNOWN_MARK+"' WHEN resolved_by LIKE '"+LEGACY_UNKNOWN_MARK+"%' THEN resolved_by ELSE substr('"+LEGACY_UNKNOWN_MARK+"|'||resolved_by,1,200) END":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by=CASE WHEN resolved_by IS NULL THEN '"+LEGACY_UNKNOWN_MARK+"' WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' OR substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN resolved_by ELSE '"+MARK_PREFIX+"'||resolved_by END":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);
   if(outcome==='ok'){reopened++;classes[kind]++;}
   else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};

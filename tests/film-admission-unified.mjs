@@ -728,10 +728,10 @@ for(const mode of ['r2','closed']){
   return {out,error,lines,parsed:lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(Boolean)};
  };
  // history rows go through the same triggers as production: a receipt is inserted `pending` under the live marker generation, then moved by an allowed transition
- const seedHistory=(file,key,{abandoned,unknown=0})=>{
+ const seedHistory=(file,key,{abandoned,unknown=0,from=0})=>{
   const list=[];
-  for(let i=0;i<abandoned+unknown;i++){
-   const last=i>=abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
+  for(let i=from;i<from+abandoned+unknown;i++){
+   const last=i>=from+abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
    list.push("INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('"+id+"','film_admission','"+UNIFIED_ADMISSION_ORIGIN+"','film','film:tmdb:603','"+sha('d')+"',0,(SELECT generation FROM film_person_authority WHERE id=1),'pending',1,'"+at+"','"+at+"','"+at+"','"+key+"')");
    list.push(last
     ?"UPDATE canonical_write_receipt SET state='unknown',error_class='film_person_unavailable',next_attempt_at='2026-12-09T10:41:32.766Z',updated_at='"+at+"' WHERE request_id='"+id+"'"
@@ -776,6 +776,20 @@ for(const mode of ['r2','closed']){
   assert.equal(receipts(f.file).filter(item=>item.state==='pending'||item.state==='unknown').length,0,'nothing is left unresolved');
   const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
   assert.equal(again.out.outcome,'present','the next run settles from the applied receipt above the former cap');
+ }
+ // 2b'. caller level (review round 7, P1.4): the admission evidence is found by AUTHORITY, not by position. After the admission, 150 further abandoned receipts of other attempts land on BOTH keys; the replay still
+ // settles from the applied receipts (`present`), reads the history through bounded witnesses, writes nothing and mints nothing.
+ {
+  const f=fresh();
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  seedHistory(f.file,lidKey,{abandoned:150,from:500});seedHistory(f.file,tmdbKey,{abandoned:150,from:500});
+  const before=snapshot(f.file);
+  const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(again.error,null,String(again.error?.stack));
+  assert.equal(again.out.outcome,'present','the replay settles from the applied receipts behind 150 newer abandoned ones: '+JSON.stringify(again.out));
+  assert.equal(films(f.file).length,1,'nothing is minted again');
+  assert.equal(JSON.stringify(snapshot(f.file)),JSON.stringify(before),'a settled replay writes nothing');
  }
  // 2c. HELD-FIRST (the Watchlist LID-first path): the first key above its former cap no longer blocks the upstream acquisition; an acquire fault is attributed to `acquire`; a stale role from an earlier round never leaks
  {

@@ -23,7 +23,14 @@ const chunks = ids => {
 
 // `knownTerminalReasons` (optional): the reasons the ledger's own classifier (watchlist-d1 `classifyLegacyTerminal`: owner, age, exhaustion at or above the cap) recognises; every other terminal row is the UNKNOWN bucket of ADR 0252
 // decision 10 (class 5), reported explicitly (never folded into another bucket) because it is reconciled by a scheduled check, not reopened in bulk. Without it only the report's own legacy sets count as known.
-export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = false, knownTerminalReasons = [], classify = null} = {}) {
+// The durable obligation marker of the Watchlist ledger (`legacy_unknown_recheck`, kept in `resolved_by`; src/watchlist-d1.js `legacyUnknownMarked`): a reopened unknown row that still owes its one reconciliation check. Literal prefix
+// comparison, the same rule as the writer (an underscore is not a wildcard). A proof too long to be retained behind the marker (more than 177 characters) isolates its terminal row instead (never truncated).
+const OBLIGATION_MARK = 'legacy_unknown_recheck';
+const marked = value => typeof value === 'string' && (value === OBLIGATION_MARK || value.startsWith(OBLIGATION_MARK + '|'));
+const MAX_RETAINED_PROOF = 200 - (OBLIGATION_MARK.length + 1);
+// `diaryDisposition` (optional): the derived Diary disposition function of the shared classifier (`LetterboxdDiaryIdentity.dispositionOf`); entries it calls `unclassified` form the Diary unknown bucket (stored as an uncharged
+// `not_now` with the fixed last-tier delay; nothing persisted, no owner terminal). `census` says which inputs this run actually had: a missing input is reported as unavailable, never as zero.
+export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = false, knownTerminalReasons = [], classify = null, diaryDisposition = null} = {}) {
   const films = diary && typeof diary.films === 'object' && diary.films ? diary.films : {};
   const atCap = Object.entries(films).filter(([, entry]) => entry && entry.reason !== 'owner_dismissed' && (Number(entry.attempts) || 0) >= maxAttempts).map(([lid, entry]) => ({lid, reason: String(entry.reason || 'unknown')}));
   const rows = (Array.isArray(ledger) ? ledger : []).filter(row => row && typeof row.lid === 'string');
@@ -37,6 +44,12 @@ export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = fal
   const unknownTerminal = rows.filter(row => row.state === 'terminal' && (typeof classify === 'function'
     ? row.onWatchlist !== false && classify(row.lastReason ?? null, Number(row.attempts) || 0) === 'unknown'
     : (row.lastReason == null || !knownReasons.has(row.lastReason))));
+  // Pending unknown obligations (rows reopened by the recovery that still owe their check) and isolated terminal rows (a proof that cannot be retained behind the marker) are part of the owner view, not only terminal rows.
+  const obligations = rows.filter(row => row.state === 'pending' && marked(row.resolvedBy));
+  const isolated = unknownTerminal.filter(row => typeof row.resolvedBy === 'string' && row.resolvedBy.length > MAX_RETAINED_PROOF);
+  const unclassifiedEntries = typeof diaryDisposition === 'function'
+    ? Object.entries(films).filter(([, entry]) => entry && diaryDisposition(entry) === 'unclassified').map(([lid, entry]) => ({lid, reason: String(entry.reason || 'unknown')}))
+    : null;
   const recoverEntries = atCap.filter(item => LEGACY_TRANSPORT.includes(item.reason)).map(item => item.lid).sort();
   const recoverRows = [...new Set([...aged.filter(row => row.onWatchlist === true).map(row => row.lid), ...exhaustedTransport.map(row => row.lid)])].sort();
   const report = {
@@ -45,6 +58,9 @@ export function legacyReport({diary, ledger = [], maxAttempts = 6, withIds = fal
     ledgerAgeExceeded: {count: aged.length, onWatchlist: aged.filter(row => row.onWatchlist === true).length, offWatchlist: aged.filter(row => row.onWatchlist === false).length, unknown: aged.filter(row => typeof row.onWatchlist !== 'boolean').length},
     ledgerExhaustedTransport: {count: exhaustedTransport.length, byLastReason: countBy(exhaustedTransport, row => row.lastReason)},
     ledgerUnknownTerminal: {count: unknownTerminal.length, onWatchlist: unknownTerminal.filter(row => row.onWatchlist === true).length, byLastReason: countBy(unknownTerminal, row => String(row.lastReason ?? 'null'))},
+    ledgerUnknownObligation: {count: obligations.length, isolatedTerminal: isolated.length, byLastReason: countBy(obligations, row => String(row.lastReason ?? 'null'))},
+    diaryUnclassified: unclassifiedEntries === null ? {available: false} : {available: true, count: unclassifiedEntries.length, byReason: countBy(unclassifiedEntries, item => item.reason)},
+    census: {diary: diary && typeof diary.films === 'object' ? 'supplied' : 'unavailable', ledger: Array.isArray(ledger) && ledger.length ? 'supplied' : 'unavailable', note: 'Counts are of the supplied exports only; a missing export is unavailable, never zero. No production read is made by this report.'},
     ledgerExhaustedAmbiguous: {count: exhaustedAmbiguous.length, byLastReason: countBy(exhaustedAmbiguous, row => row.lastReason)},
     recovery: {entries: recoverEntries.length, rows: recoverRows.length, batches: chunks(recoverEntries).length + chunks(recoverRows).length, batchLimit: BATCH},
   };

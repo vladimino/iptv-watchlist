@@ -314,7 +314,7 @@ const LetterboxdDiaryIdentity=(()=>{
   // The one place an entry is written from an outcome. Only `gone` and `definite` charge an attempt (with a fresh check id); `transport` raises the streak and backs off;
   // `not_now` and a link intent keep the count and are due again at the next run. The queue position is never changed.
   const dueOf=entry=>!entry?false:(entry.reason==='linking'?entry.evidenceDue===true:entry.intent?.evidenceDue===true);
-  const record=(item,reason,{tmdb=null,until=null,admissionEnvelope=null,forceClass=null}={})=>{
+  const record=(item,reason,{tmdb=null,until=null,admissionEnvelope=null,forceClass=null,unclassified=false}={})=>{
    const cur=set[item.lid]||stored.films[item.lid]||null,cls=forceClass||classify(reason),intent=LINK_REASONS.has(reason)||reason===CLAIM_REASON;
    // AIR-602 (review of PR #1018): the movie this id's own durable record named (a `linking` intent, or the `intent` an earlier not-now outcome carried) survives every outcome except the one that
    // settles it (`source_changed`): a wait, a transport stop or an unknown answer never discards it.
@@ -322,7 +322,7 @@ const LetterboxdDiaryIdentity=(()=>{
    const carriedLid=reason==='source_changed'||reason==='lid_only_intent'?null:lidIntentOf(cur);
    const before=Math.max(cur?Number(cur.attempts)||0:0,item.seed||0),streakBefore=Number(cur?.streak)||0;
    let attempts=before,streak=streakBefore,next=now,checkId=cur?.checkId||null;
-   if(intent||cls==='not_now'){/* no attempt, place kept; due at the next run, but an UNCLASSIFIED reason (no typed class from the adapter) waits the fixed last-tier delay */if(!intent&&!forceClass&&unclassifiedReason(reason))next=now+unclassifiedDelay();}
+   if(intent||cls==='not_now'){/* no attempt, place kept; due at the next run, but an UNCLASSIFIED reason (no typed class from the adapter) waits the fixed last-tier delay */if(!intent&&((!forceClass&&unclassifiedReason(reason))||unclassified===true))next=now+unclassifiedDelay();}
    else if(cls==='transport'){streak=streakBefore+1;next=Math.max(now+transportDelayMs(streak),Number.isFinite(until)?until:0);}// AIR-604: the later of the local backoff and the shared cooldown end
    else{attempts=before+1;streak=0;next=now+reviewDelayMs(attempts);checkId=cur?.reservation?.checkId||newCheckId();}
    set[item.lid]={reason:String(reason).slice(0,64),class:intent?'intent':cls,slug:item.slug||cur?.slug||null,attempts,streak,queuedAt:(cur&&queuePos(cur))||item.queuedAt||iso(now),lastAttemptAt:iso(now),nextAttemptAt:iso(next),route,...(checkId?{checkId}:{}),...(carriedLid?{lidIntent:{proofDigest:carriedLid}}:{}),...(tmdb?{tmdb:String(tmdb)}:{}),...(cur?.requeued?{requeued:cur.requeued}:{}),...(carried?{intent:{tmdb:carried,...(dueOf(cur)?{evidenceDue:true}:{})},...(cur?.pendingEvidence?{pendingEvidence:cur.pendingEvidence}:{})}:{}),...(admissionEnvelope?{admissionEnvelope}:{})};
@@ -596,6 +596,14 @@ const LetterboxdDiaryIdentity=(()=>{
     const detail=await watchlistTransport.movieDetail({tmdb});
     return {fetched:fetchedPage,detail,observedAt:iso(clock())};
    };
+   const settlementOf=result=>plainObj(result?.settlement)?result.settlement:null;
+   const unclassifiedSettled=result=>settlementOf(result)?.unclassified===true&&settlementOf(result)?.retry==='not_now';
+   // An unclassified typed result: the adapter's own reason is kept (never reclassified by string), the retained envelope (the returned pair, else the tagged one) rides along, nothing is charged, the delay is fixed.
+   const keepUnclassified=result=>{
+    const reason=String(settlementOf(result)?.reason||result.reason||'deferred');
+    const envelope=result.pendingPair?{v:1,route:'watchlist_admission',pair:result.pendingPair,evidence:result.pendingEvidence,source:result.source??null}:(tagged||null);
+    record(item,reason,{forceClass:'not_now',unclassified:true,...(envelope?{admissionEnvelope:envelope}:{})});
+   };
    let out;
    try{
     if(tagged){
@@ -638,6 +646,7 @@ const LetterboxdDiaryIdentity=(()=>{
      // ledger-offered step re-decides through S2 itself (zero fetches on resubmit). No charge is manufactured
      // by re-entering S2 or by a bridge-read guard, and a pure definite source refusal is the only adapter
      // refusal charged in this switch.
+     if(unclassifiedSettled(out)){keepUnclassified(out);return;}
      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
      else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
      else record(item,'deferred');
@@ -658,6 +667,7 @@ const LetterboxdDiaryIdentity=(()=>{
      // reclassified as charged definite outcomes by this writer, and a transport answer (including the
      // adapter's caught `check_failed`) ends the pass — no later item is checked
      if(detail.retry==='transport')stopped=true;
+     if(unclassifiedSettled(out)||detail.unclassified===true){keepUnclassified(out);return;}
      if(out.pendingPair){persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);return;}
      const forceClass=detail.retry==='transport'?'transport':detail.retry==='not_now'?'not_now':null;
      record(item,detail.reason||out.reason||'check_failed',{until:detail.until??out.until??null,...(forceClass?{forceClass}:{}),...(forceClass&&tagged?{admissionEnvelope:tagged}:{})});return;
@@ -668,6 +678,16 @@ const LetterboxdDiaryIdentity=(()=>{
      // UNCHARGED with the exact envelope retained when one exists — with or without a new pair, the tagged
      // proof is never dropped by a no-pair refusal; a pure definite source refusal charges once as before
      if(out.reason==='pending_pair_mismatch'||out.reason==='pending_pair_incomplete'){record(item,'deferred');return;}
+     // ADR 0252 (review round 7): the adapter's typed settlement is consumed as returned, never re-derived from the reason string. An UNCLASSIFIED refusal keeps its reason and the retained envelope, charges nothing and waits
+     // the fixed last-tier delay; a known operational (uncharged) refusal is re-read at once with the envelope retained; a typed transport answer stops the pass; only a typed business (definite) refusal charges.
+     if(unclassifiedSettled(out)){keepUnclassified(out);return;}
+     if(settlementOf(out)?.retry==='not_now'){
+      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
+      else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});
+      else record(item,'deferred');
+      return;
+     }
+     if(settlementOf(out)?.retry==='transport'){stopped=true;record(item,out.reason||'check_failed',{forceClass:'transport',until:out.until??settlementOf(out).until??null,...(tagged?{admissionEnvelope:tagged}:{})});return;}
      if(['not_proved','evidence_not_in_force','evidence_ledger_absent'].includes(out.reason)){
       if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
       else if(tagged)record(item,'deferred',{admissionEnvelope:tagged});

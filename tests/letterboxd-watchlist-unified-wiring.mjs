@@ -747,4 +747,67 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.ok(!lines.join('\n').match(/W22a|w22a|900241/), 'no id, slug or bound value in any logged line');
 }
 
+// ===== 24. review round 7 (P1.2e): the ACTUAL Watchlist route consumes the adapter's typed settlement =====
+// The adapter is injected (the real `admitWatchlistItem` returns its classification nested in `out.settlement`); the resolve-level wiring must keep an UNCLASSIFIED refusal uncharged with a fixed positive 48 h delay and the
+// retained envelope, re-read a known operational refusal at once, charge only a typed business refusal, and never re-derive the class from the reason string.
+{
+  const adapter = vm.runInContext('WatchlistAdmissionUnified', world);
+  const realAdmit = adapter.admitWatchlistItem, settlementOf = adapter.watchlistSettlementOf;
+  assert.equal(typeof settlementOf, 'function', 'the typed mapping is bundled');
+  const PAIR = {tmdb: '900301', proofDigest: 'a'.repeat(64), title: 'Fixture W24', year: 2024};
+  const run = async (lid, outcome, over = {}) => {
+    resetNet();
+    const f = fresh();
+    await Facts.applyDiaryEvidence(f.env, [{lid, watchedDate: '2026-12-07', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:24' + lid}]);
+    const result = {...outcome, pendingPair: PAIR, pendingEvidence: {row: {sourceRoot: 'b'.repeat(64)}}, source: {lid, slug: 'fixture-' + lid.toLowerCase() + '-2024'}};
+    result.settlement = over.settlement ?? settlementOf(result, {lid});
+    adapter.admitWatchlistItem = async () => result;
+    try {
+      const out = await Identity.resolve(f.env, [{lid, slug: 'fixture-' + lid.toLowerCase() + '-2024', ...OCC}], opts());
+      return {f, out, entry: await pendingOf(f.env, lid)};
+    } finally {adapter.admitWatchlistItem = realAdmit;}
+  };
+  const HOUR = 3600000, FIXED = 48 * HOUR;
+  // (a) an UNFAMILIAR refusal reason: uncharged, reason and envelope kept, a positive fixed 48 h delay
+  {
+    const {f, entry} = await run('W24a', {outcome: 'refused', reason: 'brand_new_unlisted_refusal'});
+    assert.equal(entry.attempts, 0, 'no charge: ' + JSON.stringify(entry));
+    assert.equal(entry.class, 'not_now'); assert.equal(entry.reason, 'brand_new_unlisted_refusal', 'the adapter reason is kept, never admission_failed');
+    assert.equal(Date.parse(entry.nextAttemptAt) - NOW, FIXED, 'the fixed last-tier delay (48 h), strictly positive');
+    assert.equal(entry.admissionEnvelope?.pair?.tmdb, '900301', 'the retained envelope is kept');
+    // the next natural check after the delay behaves the same (uncharged, again 48 h from then)
+    const later = NOW + 49 * HOUR;
+    adapter.admitWatchlistItem = async () => ({outcome: 'refused', reason: 'brand_new_unlisted_refusal', pendingPair: PAIR, pendingEvidence: {row: {sourceRoot: 'b'.repeat(64)}}, source: {lid: 'W24a'}, settlement: settlementOf({outcome: 'refused', reason: 'brand_new_unlisted_refusal'}, {lid: 'W24a'})});
+    try {await Identity.resolve(f.env, [{lid: 'W24a', slug: 'fixture-w24a-2024', ...OCC}], opts(later));} finally {adapter.admitWatchlistItem = realAdmit;}
+    const again = await pendingOf(f.env, 'W24a');
+    assert.equal(again.attempts, 0, 'still no charge at the repetition'); assert.equal(Date.parse(again.nextAttemptAt) - later, FIXED, 'again the fixed 48 h');
+  }
+  // (b) a known OPERATIONAL refusal: uncharged and re-read at once (no delay), envelope kept
+  {
+    const {entry} = await run('W24b', {outcome: 'refused', reason: 'contended'});
+    assert.equal(entry.attempts, 0); assert.equal(entry.class, 'not_now'); assert.ok(Date.parse(entry.nextAttemptAt) <= NOW + 1000, 'due again at the next run: ' + entry.nextAttemptAt);
+    assert.equal(entry.admissionEnvelope?.pair?.tmdb, '900301');
+  }
+  // (c) a genuine BUSINESS refusal is the one charged answer
+  {
+    const {entry} = await run('W24c', {outcome: 'refused', reason: 'identity_collision'});
+    assert.equal(entry.attempts, 1, 'a typed business refusal charges once: ' + JSON.stringify(entry)); assert.equal(entry.class, 'definite');
+  }
+  // (d) the adapter's typed `unclassified` result wins over an overlapping Diary inventory name: no string reclassification, no charge
+  {
+    const {entry} = await run('W24d', {outcome: 'refused', reason: 'tmdb_missing'}, {settlement: {state: 'pending', terminal: false, reason: 'tmdb_missing', retry: 'not_now', unclassified: true}});
+    assert.equal(entry.attempts, 0, 'not charged although the name is in the Diary definite inventory: ' + JSON.stringify(entry));
+    assert.equal(Date.parse(entry.nextAttemptAt) - NOW, FIXED, 'the fixed delay');
+  }
+  // (e) the conflict branch and the typed source_unavailable branch keep the rule too
+  {
+    const {entry} = await run('W24e', {outcome: 'conflict', reason: 'brand_new_unlisted_conflict'});
+    assert.equal(entry.attempts, 0); assert.equal(entry.reason, 'brand_new_unlisted_conflict'); assert.equal(Date.parse(entry.nextAttemptAt) - NOW, FIXED); assert.equal(entry.admissionEnvelope?.pair?.tmdb, '900301');
+    const known = await run('W24f', {outcome: 'conflict', reason: 'ledger_refuted'});
+    assert.equal(known.entry.attempts, 0, 'a business conflict stays a mutable canonical decision: uncharged, envelope retained'); assert.equal(known.entry.admissionEnvelope?.pair?.tmdb, '900301');
+    const src = await run('W24g', {outcome: 'source_unavailable', reason: 'check_failed', detail: {retry: 'not_now', unclassified: true, reason: 'brand_new_unlisted_source'}});
+    assert.equal(src.entry.attempts, 0); assert.equal(Date.parse(src.entry.nextAttemptAt) - NOW, FIXED);
+  }
+}
+
 console.log('letterboxd-watchlist-unified-wiring: ok');

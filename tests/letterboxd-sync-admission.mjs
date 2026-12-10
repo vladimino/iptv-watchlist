@@ -417,6 +417,33 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
   await admissionStep({repository:WatchlistD1,identity:answered,epochGuard})(ctx(env),{limit:3,now:NOW});
   assert.equal(ledger(db).f0.resolved_by,'kept-proof','an answered check releases the mark and RESTORES the retained proof');assert.equal(ledger(db).f1.resolved_by,null);}
 }
+// 7d6f. ADR 0252 (review round 7, P1.2d): an existing proof is retained VERBATIM behind the marker or not at all: the longest proof the column allows with the marker (177 characters) is kept and restored exactly; a longer one is
+// never truncated: its row is isolated (stays terminal, counted as `isolated`, never masks an eligible row); marker recognition is a literal prefix (an underscore is not a wildcard).
+{
+ const mark=WatchlistD1.LEGACY_UNKNOWN_MARK,MAX=200-(mark.length+1);
+ assert.equal(MAX,177);
+ const {db}=open(),env={DB:db};await publish(env,[film(0),film(1),film(2)],'s6j','2026-11-21T09:40:00.000Z');
+ const longest='p'.repeat(MAX),tooLong='q'.repeat(MAX+1),oldAt='2026-11-01T00:00:00.000Z';
+ await db.prepare("UPDATE watchlist_admission_pending SET state='terminal', attempts=9, last_reason='mystery_reason', next_retry_at=NULL, updated_at=?, resolved_by=CASE lid WHEN 'f0' THEN ? WHEN 'f1' THEN ? ELSE NULL END WHERE lid IN ('f0','f1','f2')").bind(oldAt,longest,tooLong).run();
+ const r=await WatchlistD1.reopenLegacyTerminal(env,{now:NOW,limit:3},ctx(env));
+ assert.equal(r.ok,true);assert.equal(r.classes.isolated,1,'the non-encodable proof is visibly isolated: '+JSON.stringify(r));
+ assert.equal(ledger(db).f1.state,'terminal','a proof that cannot be retained is never truncated and the row is not reopened');assert.equal(ledger(db).f1.resolved_by,tooLong,'the evidence is untouched');
+ // the isolated row does not mask the eligible ones (one unknown row is reconciled per call, oldest first)
+ const reopened=['f0','f2'].filter(lid=>ledger(db)[lid].state==='pending');assert.equal(reopened.length,1,'one eligible unknown row is reopened per call: '+JSON.stringify(reopened));
+ const lid=reopened[0],kept=lid==='f0'?mark+'|'+longest:mark;
+ assert.equal(ledger(db)[lid].resolved_by,kept,'the longest allowed proof is kept verbatim behind the marker');assert.ok(ledger(db)[lid].resolved_by.length<=200);
+ // release: an answered check restores the exact proof
+ const answered={...identity({}),resolve:async(e,items)=>({labels:new Map(),counts:{},outcomes:new Map(items.map(i=>[i.lid,{checked:true,class:'definite',reason:'redirect_loop',attempts:10,retryAt:null,streak:0,terminal:false}]))})};
+ await admissionStep({repository:WatchlistD1,identity:answered,epochGuard})(ctx(env),{limit:3,now:NOW});
+ assert.equal(ledger(db)[lid].resolved_by,lid==='f0'?longest:null,'the released mark restores the exact proof');
+ // exact recognition: neither a wildcard look-alike nor a prefix without the separator is the marker
+ for(const lookAlike of ['legacyXunknownXrecheck|x','legacy_unknown_recheckX','xlegacy_unknown_recheck|x'])assert.equal(WatchlistD1.legacyUnknownMarked(lookAlike),false,lookAlike);
+ const {db:db2}=open(),env2={DB:db2};await publish(env2,[film(0)],'s6k','2026-11-21T09:40:00.000Z');
+ await db2.prepare("UPDATE watchlist_admission_pending SET attempts=3, last_reason=NULL, resolved_by='legacyXunknownXrecheck|keep' WHERE lid='f0'").run();
+ const none={...identity({}),resolve:async()=>({labels:new Map(),counts:{},outcomes:new Map([['f0',{checked:true,class:'definite',reason:'redirect_loop',attempts:4,retryAt:null,streak:0,terminal:false}]])})};
+ await admissionStep({repository:WatchlistD1,identity:none,epochGuard})(ctx(env2),{limit:3,now:NOW});
+ assert.equal(ledger(db2).f0.resolved_by,'legacyXunknownXrecheck|keep','a look-alike value is not released as a marker (SQL LIKE wildcard no longer used)');
+}
 // 7d9. ADR 0252 decision 5: the last-tier delay is a RESULT of a real charged check, never a fallback for an unchecked row: an old row whose outcome carries a count but no check gains no delay and no movement.
 {
  const {db}=open(),env={DB:db};await publish(env,[film(0),film(1)],'s9','2026-11-21T09:40:00.000Z');
