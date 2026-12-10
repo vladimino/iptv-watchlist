@@ -24,6 +24,7 @@ const xml=`<tv><channel id="c1"><display-name>Кино</display-name></channel><
 async function scenario({sealed}){
  const context=loadWorker();
  const call=code=>vm.runInContext(code,context);
+ const lines=[];context.console.log=line=>lines.push(String(line));
  context.fetch=async url=>{
   const href=String(url);
   if(href==='https://epg.test/guide.xml')return new Response(xml);
@@ -68,12 +69,17 @@ async function scenario({sealed}){
  const run={runId:'new-run',stage:'epg',startedAt:'2026-11-03T15:59:24.928Z',pages:1,pending:[],watchlist:[film]};
  const env={BUCKET:bucket,LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml'};
  const result=await call('epgSync')(env,run);
- return {result,entered,weak:Object.keys(weak)};
+ const trail=lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(event=>event?.event==='epg_memory_boundary');
+ return {result,entered,weak:Object.keys(weak),trail};
 }
 
 // Sealed publication: the heavy span is entered without the mirrors, the scan result and the catalog.
 {
- const {result,entered,weak}=await scenario({sealed:true});
+ const {result,entered,weak,trail}=await scenario({sealed:true});
+ // AIR-917: the markers that bound the span between the feed fetch and the hand-over to seal_stage, in order, with integer counters only and nothing per film.
+ assert.deepEqual(trail.map(event=>event.boundary+':'+event.edge),['epg_scan_fetch:exit','epg_scan_inputs:exit','epg_scan_parse:enter','epg_scan_parse:exit','epg_programme_read:enter','epg_programme_read:exit','epg_report_build:exit','epg_pre_seal:exit']);
+ for(const event of trail)for(const [key,value] of Object.entries(event))if(!['event','runId','boundary','edge','at'].includes(key))assert.ok(Number.isSafeInteger(value)&&value>=0,key+' is a bounded counter');
+ assert.equal(trail.find(event=>event.boundary==='epg_scan_inputs').count,800,'the cached catalog size is reported as a count');
  assert.equal(result.stage,'seal');
  assert.deepEqual(weak.sort(),['catalogIn','catalogOut','people','titles'],'every probe must have been armed, or the test proves nothing');
  assert.deepEqual(entered.alive,{catalogIn:false,catalogOut:false,people:false,titles:false},'dead data must not be held through seal_stage');
