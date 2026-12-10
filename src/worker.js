@@ -1216,13 +1216,44 @@ async function presentRatingsEvents(env,events){
   }
  }catch{}
 }
+// AIR-721: read-side presentation only. Every structured film reference of a listed event (Started/Unstarted `film`, Watchlist `added`/`removed`, Ratings `details.added/updated/rated/resolved`, Prediction `details.success/failure`)
+// is shown with the Film's CURRENT localized title when its identity is proven (one trusted owner of its TMDB or Letterboxd claim, bulk identity proof, no retirement or conflict, same claim as the reference). Anything else keeps
+// the stored text. Nothing is written and the stored event, its id, key, cursor and order are untouched; a later localization changes only the next read. One batched read per page, no per-film statement, no external call.
+function eventFilmRefs(events){
+ const refs=[],take=(film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey]});};
+ for(const event of events||[]){
+  if(!event||typeof event!=='object')continue;
+  if(event.type==='started'||event.type==='unstarted')take(event.film,'id');
+  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(film,'id');}
+  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'id');}
+  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'filmId');}
+ }
+ return refs;
+}
+async function presentEventFilmTitles(env,events){
+ try{
+  if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
+  const refs=[],queries=[];
+  for(const ref of eventFilmRefs(events)){
+   const id=typeof ref.id==='string'?ref.id:'',tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id),stated=ref.film.tmdb!=null&&/^[1-9]\d{0,11}$/.test(String(ref.film.tmdb))?String(ref.film.tmdb):null;
+   if(tmdb){if(stated!==null&&stated!==tmdb[1])continue;ref.key=CanonicalCatalogReader.eventFilmKey('tmdb',tmdb[1]);queries.push({scheme:'tmdb',value:tmdb[1]});}
+   else if(/^[A-Za-z0-9_-]{1,80}$/.test(id)&&!id.startsWith('tmdb_')){ref.key=CanonicalCatalogReader.eventFilmKey('letterboxd',id,stated);queries.push({scheme:'letterboxd',value:id,tmdb:stated});}
+   else continue;
+   refs.push(ref);
+  }
+  if(!refs.length)return;
+  const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
+  for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
+ }catch{}
+}
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
-async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
+async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);await presentEventFilmTitles(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
 async function eventPage(env,cursor,after){
  // No D1 binding is the legacy-only fixture environment. Production always binds DB. A bound database that cannot be read is not this path: the merged reader answers 503.
  if(typeof readMergedEventPage==='function'&&env?.DB){
   const merged=await readMergedEventPage(env,{cursor,after,shape:shapeListedEvents});
-  if(merged){await presentRatingsEvents(env,merged.events);return merged;}
+  if(merged){await presentRatingsEvents(env,merged.events);await presentEventFilmTitles(env,merged.events);return merged;}
  }
  if(after!=null&&after!==''){const error=new Error('invalid_cursor');error.code='invalid_cursor';throw error;}
  return legacyEventPage(env,cursor);
@@ -1740,12 +1771,15 @@ async function copyEpgGeneration(env,runId){
 // the published pointer, the lease and the commit's run are unchanged. Any fence loss throws before anything is published.
 // `timing`, when given, receives the milliseconds of the bucket put alone (AIR-444): the fence and the serialization are not in it.
 async function writeLedgerSegment(env,key,value,fence,timing=null){
- await fence();const text=JSON.stringify(value);
+ // AIR-917: the body is encoded ONCE and these same bytes are hashed, stored and counted. Before, the JSON text was encoded for the digest, encoded again for its length and converted a third
+ // time by the bucket, three transient copies of every archive segment (about 1.5 MB each, 64 per commit) that the isolate holds until a collection. The stored object, its sha256 and
+ // its byte length are exactly what they were.
+ await fence();const bytes=new TextEncoder().encode(JSON.stringify(value));
  const putAt=Date.now();
- const saved=await env.BUCKET.put(key,text,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+ const saved=await env.BUCKET.put(key,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
  if(timing)timing.putMs+=Date.now()-putAt;
  if(saved===null)throw new Error('Discovery archive version already exists');
- return {sha256:await textSha256(text),bytes:new TextEncoder().encode(text).length};
+ return {sha256:await bytesSha256(bytes),bytes:bytes.byteLength};
 }
 async function readLedgerManifest(env,manifestId){return manifestId?loadJSON(env,ledgerArchiveManifestKey(manifestId)):null;}
 async function readLedgerSegment(env,manifest,segment){const entry=manifest?.segments?.[segment];return entry?.object?(await loadJSON(env,entry.object))?.items||{}:{};}
@@ -2765,18 +2799,21 @@ async function epgSync(env,run){
  if(run.events){const committed=await loadJSON(env,'programme.json');if(committed?.runId===run.runId){await tracedPhase(run.runId,'generation_copy',()=>copyEpgGeneration(env,run.runId));await queueCommittedDiscovery(env,run);return completeWithRatings(env,run,committed);}}
  await epgWindowPrecheck(env);
  const freeze=await frozenCanonicalMirrorsLocked(env);
- const titles=freeze?{}:await loadJSON(env,'titles.json')||{};
+ // AIR-917: `titles`, `people`, `scanned` and the catalog of a sealed publication are dead once localization and the scan are done, but they live in this frame until the step returns, that is
+ // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
+ let titles=freeze?{}:await loadJSON(env,'titles.json')||{};
  const wikidata=upstreamCoordinator(env,'epg-localization');
  try{await localizeFilmTitles(run.watchlist,titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
- const people=freeze?{}:await loadJSON(env,'people.json')||{};
+ titles=null;
+ let people=freeze?{}:await loadJSON(env,'people.json')||{};
  try{await localizeByLetterboxd(run.watchlist,people,wikidata);await saveCanonicalMirror(env,'people.json',people);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
  recordUpstreamEvidence(run,wikidata);
- applyEpgLocalization(run.watchlist,people);
+ applyEpgLocalization(run.watchlist,people);people=null;
  // AIR-263: the source fetch and the scan are one traced phase; an error logs `error` and rethrows unchanged.
  const sources=sourceConfig(env);
  const channelPolicy=await loadEpgChannelPolicy(env),registration={value:null};
- const scanned=await tracedPhase(run.runId,'epg_input_scan',async()=>{const now=Date.now(),r=await fetch(sources.epg,{signal:AbortSignal.timeout(110000)});if(!r.ok)throw new Error('EPG HTTP '+r.status);const cache=await loadJSON(env,'epg/discovered-films.json')||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const result=await scanEPG(r.body,[...run.watchlist,...Object.values(cache).filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});return {now,cache,result};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:Object.keys(value.cache).length}));
- const now=scanned.now,result=scanned.result;let cache=scanned.cache;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
+ let scanned=await tracedPhase(run.runId,'epg_input_scan',async()=>{const now=Date.now(),r=await fetch(sources.epg,{signal:AbortSignal.timeout(110000)});if(!r.ok)throw new Error('EPG HTTP '+r.status);const cache=await loadJSON(env,'epg/discovered-films.json')||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const result=await scanEPG(r.body,[...run.watchlist,...Object.values(cache).filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});return {now,cache,result};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:Object.keys(value.cache).length}));
+ const now=scanned.now,result=scanned.result;let cache=scanned.cache;scanned=null;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
  if(result.stats.policy){if(channelPolicy.mode==='filtered')result.stats.policy={...result.stats.policy,revision:channelPolicy.revision,digest:channelPolicy.digest,registration:registration.value};else if(channelPolicy.mode==='degraded')result.stats.policy={...result.stats.policy,reason:channelPolicy.reason};}
  let previous=await loadJSON(env,'programme.json');assertEPGContinuity(result,previous,run.watchlist.length,now);
  const byId=new Map();for(const film of result.films){film.shows=dedupeShows(film.shows).sort((a,b)=>a.start-b.start);byId.set(String(film.id),film);}
@@ -2797,7 +2834,7 @@ async function epgSync(env,run){
  const liveCatalog=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;
  const pending={'discovered-films.json':replaceCatalogAvailability(cache,discoveryHolder.discovery,run.runId,{writeAvailability:!liveCatalog}).catalog,'programme.json':report};
  cache=null;
- if(await sealedPublishAvailable(env)){const publication=await PublishedEpg.currentGeneration(env);if(publication)return await tracedPhase(run.runId,'seal_stage',()=>stageSealedGeneration(env,run,{holder:discoveryHolder,meta:{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist,uncertain:result.uncertain,publication}));}
+ if(await sealedPublishAvailable(env)){const publication=await PublishedEpg.currentGeneration(env);if(publication){/* AIR-917: the staged generation reads only `programme.json` of `pending`; the catalog is brought up to date by the seal's own difference step, so it is not held through the seal. */delete pending['discovered-films.json'];return await tracedPhase(run.runId,'seal_stage',()=>stageSealedGeneration(env,run,{holder:discoveryHolder,meta:{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist,uncertain:result.uncertain,publication}));}}
  let published;try{published=await tracedPhase(run.runId,'generation_publish',()=>publishGenerationWithLedger(env,run.runId,discoveryHolder,{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist));}catch(e){run.discoveryError=String(e.message).slice(0,160);throw e;}
  await queueCommittedDiscovery(env,run);
  if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});await saveJSON(env,'uncertain.json',{updatedAt:report.updatedAt,items:result.uncertain});return completeWithRatings(env,run,report);

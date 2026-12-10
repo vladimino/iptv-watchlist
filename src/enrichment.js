@@ -4552,7 +4552,9 @@ async function writePredictionVersion(env,filmId,prediction){
 }
 // The one-time materialization route of historical prediction versions is retired (ADR 0050); the plan rule stays in
 // src/domain/prediction-versions.js for the offline tools.
-async function textSha256(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('');}
+// AIR-917: the digest of bytes the caller already holds, so a writer that has encoded a body once does not encode it again to hash it. `textSha256` is the digest of the UTF-8 bytes of a string, as before.
+async function bytesSha256(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');}
+async function textSha256(text){return bytesSha256(new TextEncoder().encode(text));}
 function ratingsStatusView(stored,enabled){
  const empty={schemaVersion:1,state:'idle',lastSuccessAt:null,lastFailureAt:null,nextRetryAt:null,generationId:null,pages:null,watched:null,attempt:null,diary:{state:'unchecked',cause:null,error:null}};
  return {...(stored||empty),enabled:!!enabled};
