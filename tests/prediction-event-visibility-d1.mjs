@@ -237,7 +237,7 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  assert.equal(count(w.file,'event_record'),3);
  // settled for less than 14 days: the payload stays
  assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=0'),3);
- const later=()=>Date.parse('2026-12-24T10:00:00.000Z');
+ const later=()=>Date.now()+15*86400000; // settled_at is the real delivery clock: a fixed calendar date expired once 14 days passed it
  const swept=await drive(w,{now:later});
  assert.equal(swept.checked,0);
  assert.equal(count(w.file,'prediction_event_outbox','payload_compacted=1 AND event_json IS NULL'),3,'compacted only after 14 days from settled_at');
