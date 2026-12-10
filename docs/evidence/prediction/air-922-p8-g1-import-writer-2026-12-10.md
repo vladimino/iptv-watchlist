@@ -1,0 +1,7 @@
+# AIR-922 Predictions P8/G1: guarded historical import writer (dormant), 2026-12-10
+
+- **Scope.** Offline only. No production read or write, no migration number or apply, no ENABLE, no live corpus, no backfill, no model, no retry. The writer has no runtime caller.
+- **Delivered.** `planHistoricalImport`, `importHistorical`, `composeImportPlans` in `src/film-prediction-repository.js`; contract in [the repository reference](../../reference/data/film-prediction-repository.md).
+- **Verification.** `tests/film-prediction-import.mjs` over the migrated sqlite D1 stand-in on the real 0064/0068 chain: decision to rows, replay and immutability, lineage, conflict and pointer transitions, fail-closed refusals, atomic rollback with a concurrent writer and a failing last statement, retry and hold, recovery mapping, exact fences, statement and byte accounting, composition with the P8 acknowledgement in one batch, dormancy. `tests/film-prediction-repository.mjs` gained plan evidence for the six new indexed reads.
+- **Findings.** G4: recovery intent and revision records have no relational home in 0064 (mapped and reported only). Reconciliation rows are immutable, so a changed later decision is reported (`decisionChanged`) rather than rewritten.
+- **Not proven.** No production conformance, no real corpus, no timing; the loader (G3) and the ack home (G2) are separate deliveries; production import remains the AIR-926 scoped L3 operation.

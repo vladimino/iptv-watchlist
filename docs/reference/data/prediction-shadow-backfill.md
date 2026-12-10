@@ -50,7 +50,9 @@ The three gaps are findings of this preparation, not deferrals of convenience: e
 
 ## Gaps found by this preparation
 
-### G1. The dormant P2 repository has no lease-free import path
+### G1. The dormant P2 repository has no lease-free import path (DELIVERED by AIR-922, dormant)
+
+**Status:** `importHistorical` and `planHistoricalImport` are delivered in the P2 repository, see [the import writer contract](film-prediction-repository.md). The text below is the original finding.
 
 `createFilmPredictionRepository` writes a version only through `commitVersion`, which requires the runner **lease** fence (`fence_required: lease`), a `generated_with` **basis**, and a lineage reason of the new-submit path. A shadow import of historical versions has no run and no lease, must not invent a `generated_with` basis ([B1, ADR 0245 decision 7](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md): the baseline is observed in P10, never `generated_with`), must set the pointer to the comparator's chosen version **together with** its bound generation, and must record the comparator's lineage reasons. The schema allows this (an import generation has no submit identity; `film_prediction_basis` is a separate table), so **no new schema is needed**, but a guarded **import writer** is.
 
@@ -89,6 +91,12 @@ The separate row keeps the safety-critical control row untouched and its migrati
 3. **G2 schema** (after the decision above): migration, its own schema apply card, the owner assigning the number.
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
+
+### G4. Recovery intent and revision records have no relational home (found by AIR-922)
+
+The G1 writer validates and reports mapped recovery intents and revisions (`recovery:{mapped,sourceKeys}`) but writes nothing: 0064 has no recovery table and ADR 0245 keeps the existing recovery family. Their migration is a separate decision and card; no schema number is reserved here.
+
+**Integration contract with the P8 protocol.** The statements of `planHistoricalImport` and `composeImportPlans` are the body of the P8 `apply(groups)` and travel in ONE batch with `ackStatements(...)`, with no dependency on an installed ack table (the table exists only in tests). The G3 loader must supply `promptSource` per generation and a profile version per version.
 
 ### G3. The legacy-holder loader does not exist yet
 

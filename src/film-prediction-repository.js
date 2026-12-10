@@ -23,6 +23,10 @@
 //    (`stageSettleStatements` with `expectDelete`) in the SAME batch: the delete must remove exactly that row (`changes()=1`), so a wrong, changed or missing stage refuses the whole composed
 //    mutation and a commit removes exactly its row.
 //  * Identity (2): the fingerprint hash, the content digest and the version id are verified against the canonical body with the existing canonical JSON contract; they are never accepted as claims.
+//  * Historical import (AIR-922, ADR 0245 node P8 gap G1): `planHistoricalImport` / `importHistorical` are the LEASE-FREE writer of the P4 decision for one Film. No runner lease, no fabricated `generated_with`
+//    basis or run identity, no model call, no timestamp winner. The structured fence is the migration-control guard only (the activation bit it observed is pinned and a lease is refused); the owner and pointer guards
+//    are the same as every write. Generations are imported as `legacy_import` occurrences with the provenance they prove, versions with their exact binding, non-chosen versions as typed lineage, every P4 record as a
+//    reconciliation row whose relational target exists in the same batch, retry or hold state as the ADR 0152 row. The plan is a list of statements that composes with the P8 apply and acknowledgement in one batch.
 //  * Bounds: a statement carries at most 100 bound parameters and 100 KB (the D1 constraints the existing writers already honour); a payload that does not fit is a typed refusal
 //    `payload_too_large`, never a truncation. There is no row cap, no stop ceiling and no statement count ceiling invented here.
 import {sha256Hex} from './sha256-sync.js';
@@ -91,6 +95,13 @@ export const READ_STATEMENTS=Object.freeze({
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
+ // the historical import (AIR-922): every read is keyed by the Film primary-key prefix or by `json_each` over primary keys, never a scan
+ versionsByIds:'SELECT * FROM film_prediction_version WHERE film_id=? AND version_id IN (SELECT value FROM json_each(?))',
+ assessmentsByIds:'SELECT * FROM film_prediction_assessment WHERE film_id=? AND version_id IN (SELECT value FROM json_each(?))',
+ generationsByIds:'SELECT * FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
+ contentsByHashes:'SELECT * FROM film_prediction_fingerprint WHERE film_id=? AND fingerprint_hash IN (SELECT value FROM json_each(?))',
+ lineageByIds:'SELECT * FROM film_prediction_lineage WHERE film_id=? AND version_id IN (SELECT value FROM json_each(?))',
+ reconciliationOfFilm:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? ORDER BY historical_key,version_ref',
  profileHeader:'SELECT * FROM prediction_profile_record WHERE version=?',
  profileChunks:'SELECT ordinal,chunk_text FROM prediction_profile_chunk WHERE version=? ORDER BY ordinal',
 });
@@ -699,6 +710,162 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
 
+ // ------------------------------------------------------------------ the lease-free historical import (AIR-922, ADR 0245 node P8 gap G1)
+ // The retry or hold record of one Film as the typed ADR 0152 row. `undefined` leaves the stored row alone, `null` says the historical source holds none (a stored row is removed under a compare-and-swap on exactly
+ // what was read), an object sets it. An ambiguous mapping (the comparator's `mapControlRecords` found differing records of several spellings) holds the WHOLE Film: no timestamp winner, nothing written.
+ function importControlOf(filmId,records){
+  const none={retry:undefined,recovery:{mapped:0,sourceKeys:[]}};
+  if(records==null)return none;
+  if(!plainObject(records))return {refusal:refuse('invalid_input','control_records')};
+  const ambiguous=[...(records.retryAmbiguous?[records.retryAmbiguous]:[]),...(Array.isArray(records.recovery?.ambiguous)?records.recovery.ambiguous:[])];
+  if(ambiguous.length)return {refusal:refuse('control_ambiguous',ambiguous.flatMap(item=>(Array.isArray(item?.sources)?item.sources:[]).map(source=>String(source?.key))).sort().join(','))};
+  const mapped=Array.isArray(records.recovery?.mapped)?records.recovery.mapped:[];
+  if(mapped.some(item=>item?.filmId!==filmId))return {refusal:refuse('mixed_identity','recovery')};
+  const recovery={mapped:mapped.length,sourceKeys:mapped.flatMap(item=>Array.isArray(item.sourceKeys)?item.sourceKeys:[]).sort()};
+  if(records.retry===undefined)return {retry:undefined,recovery};
+  if(records.retry===null)return {retry:null,recovery};
+  const entry=records.retry,r=entry?.record;
+  if(!plainObject(entry)||entry.filmId!==filmId)return {refusal:refuse('mixed_identity','retry')};
+  if(!plainObject(r)||!integer(r.attempts,1)||(r.retryAt!=null&&!iso(r.retryAt))||!iso(r.failedAt)||!text(r.kind)||r.kind.length>80||(r.lastRunId!=null&&(!text(r.lastRunId)||r.lastRunId.length>100)))return {refusal:refuse('invalid_input','retry_record')};
+  let summary=null;
+  if(r.validationSummary!=null){summary=typeof r.validationSummary==='string'?r.validationSummary:canon(r.validationSummary);try{JSON.parse(summary);}catch{return {refusal:refuse('invalid_input','retry_summary')};}}
+  return {retry:{attempts:r.attempts,retry_at:r.retryAt??null,failed_at:r.failedAt,kind:r.kind,last_run_id:r.lastRunId??null,validation_summary_json:summary},recovery};
+ }
+ const sameRetry=(stored,want)=>['attempts','retry_at','failed_at','kind','last_run_id'].every(key=>(stored[key]??null)===(want[key]??null))&&evidenceKey(stored.validation_summary_json)===evidenceKey(want.validation_summary_json);
+ const retryCas=stored=>cas('SELECT COUNT(*) FROM film_prediction_retry WHERE film_id=? AND attempts=? AND retry_at IS ? AND failed_at=? AND kind=? AND last_run_id IS ? AND validation_summary_json IS ?',[stored.film_id,stored.attempts,stored.retry_at,stored.failed_at,stored.kind,stored.last_run_id,stored.validation_summary_json]);
+
+ // One keyed read serves the plan: the owner, the pointer and, by primary key only, the stored rows the import would insert (versions, assessments, generations, content, lineage, retry, the Film's reconciliation rows).
+ async function importRead(filmId,set,replacedId){
+  const ids=JSON.stringify([...new Set([...set.versions.map(v=>v.versionId),...(replacedId?[replacedId]:[])])]);
+  const events=JSON.stringify(set.generations.map(g=>g.eventId)),hashes=JSON.stringify([...new Set(set.generations.map(g=>g.hash))]),film=JSON.stringify([filmId]);
+  const [films,redirects,pointers,versions,assessments,generations,contents,lineage,retry,reconciliation]=await batchRead([[READ_STATEMENTS.films,[film]],[READ_STATEMENTS.redirects,[film]],[READ_STATEMENTS.pointers,[film]],
+   [READ_STATEMENTS.versionsByIds,[filmId,ids]],[READ_STATEMENTS.assessmentsByIds,[filmId,ids]],[READ_STATEMENTS.generationsByIds,[filmId,events]],[READ_STATEMENTS.contentsByHashes,[filmId,hashes]],[READ_STATEMENTS.lineageByIds,[filmId,ids]],
+   [READ_STATEMENTS.retry,[film]],[READ_STATEMENTS.reconciliationOfFilm,[filmId]]]);
+  const by=(rows,key)=>new Map(rows.map(row=>[row[key],row]));
+  return {exists:films.length===1,redirect:redirects[0]??null,pointer:pointers[0]?outcomeOf(pointers[0]):{state:'absent'},versions:by(versions,'version_id'),assessments:by(assessments,'version_id'),generations:by(generations,'generation_event_id'),contents:by(contents,'fingerprint_hash'),
+   lineage:by(lineage,'version_id'),retry:retry[0]??null,reconciliation:new Map(reconciliation.map(row=>[row.historical_key+'\u0000'+row.version_ref,row]))};
+ }
+
+ // Plans one Film's import as statements. It writes nothing. `holders` are the stored facts the comparator decided on and `reconciled` its output (see `historicalImportSetOf`); `expected` is the pointer the caller read.
+ // The plan is idempotent (every row that already exists is an exact replay and is not written again; a different row under the same identity is a collision), fail-closed on a stale owner or pointer, a lost fence,
+ // an ambiguous mapping, an unprovable fact and a decision that does not match the rows, and it never touches another Film. `body` (everything after `fence`) is what a caller composes with the acknowledgement.
+ async function planHistoricalImport({filmId,expected:observed,holders,reconciled,controlRecords=null,fence,now:at=stamp()}){
+  const g=gate(filmId,observed,fence,null,at,{run:false});
+  if(g.refusal)return g.refusal;
+  if(fence.lease!==undefined&&fence.lease!==null)return refuse('invalid_input','fence_lease_forbidden');   // an import has no run: a lease would be a fabricated one
+  if(typeof fence.control.journalActive!=='boolean')return refuse('fence_required','control.journalActive');   // the import pins the activation bit it observed
+  const expected=g.expected;
+  const set=historicalImportSetOf({filmId,holders,reconciled});
+  if(!set.ok)return refuse(set.refusal,set.detail);
+  const control=importControlOf(filmId,controlRecords);
+  if(control.refusal)return control.refusal;
+  const rowsIn=importReconciliationRowsOf(set,reconciled),wanted=[];
+  for(const r of rowsIn){
+   if(r.versionRef.length>200||r.historicalKey.length>200||r.reason.length>80)return refuse('invalid_input','reconciliation_row');
+   wanted.push({film_id:filmId,historical_key:r.historicalKey,version_ref:r.versionRef,kind:r.kind,content_hash:r.contentHash,source_object_key:r.sourceObjectKey,classification:r.classification,reason:r.reason,version_id:r.versionId??null,generation_event_id:r.generationEventId??null,comparator_version:r.comparatorVersion,explanation_json:canon(r.explanation)});
+  }
+  if(wanted.some(row=>row.explanation_json===null))return refuse('invalid_input','reconciliation_explanation');
+  let read;
+  try{read=await importRead(filmId,set,expected.state==='present'?expected.versionId:null);}catch(error){if(isBudgetError(error))throw error;return refuse('unavailable','pre_read_failed');}
+  const stale=ownerRefusal({redirect:read.redirect,exists:read.exists,pointer:read.pointer},expected);
+  if(stale)return stale;
+  const body=[],decisionChanged=[],rows={fingerprint:0,generation:0,invalidation:0,version:0,assessment:0,lineage:0,pointer:0,retry:0,reconciliation:0},reused={fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0};
+  const decision=set.decision,chosen=set.versions.find(v=>v.klass==='chosen')??null;
+  // ---- content, then occurrences: exact replay or collision, forward-only invalidation
+  const contentDone=new Set();
+  for(const gen of set.generations){
+   if(!contentDone.has(gen.hash)){
+    contentDone.add(gen.hash);
+    const stored=read.contents.get(gen.hash);
+    if(stored){if(stored.features_json!==gen.content.featuresJson||stored.content_sha256!==gen.content.contentSha256)return refuse('idempotency_collision','fingerprint_content');reused.fingerprint++;}
+    else{body.push(contentInsert(filmId,gen.content,at));rows.fingerprint++;}
+   }
+   const stored=read.generations.get(gen.eventId);
+   if(stored){
+    if(!sameGeneration(stored,gen.row))return refuse('idempotency_collision','generation');
+    reused.generation++;
+    // the one legitimate mutation, forward only: the source says the occurrence is invalidated and the stored one is not yet. A stored invalidation is never undone and keeps its first timestamp.
+    if(stored.invalidated_at===null&&gen.row.invalidated_at!==null){body.push(['UPDATE film_prediction_fingerprint_generation SET invalidated_at=? WHERE film_id=? AND generation_event_id=? AND invalidated_at IS NULL',[gen.row.invalidated_at,filmId,gen.eventId]],cas('changes()'));rows.invalidation++;}
+   }else{body.push(generationInsert({film_id:filmId,...gen.row,created_at:at}));rows.generation++;}
+  }
+  // ---- versions (and their optional assessment): exact replay or collision
+  for(const v of set.versions){
+   const stored=read.versions.get(v.versionId),storedAssessment=read.assessments.get(v.versionId)??null;
+   if(stored){
+    if(!Object.entries(v.row).every(([key,value])=>stored[key]===value))return refuse('idempotency_collision','version');
+    if((storedAssessment?storedAssessment.assessment_json:null)!==v.assessmentJson)return refuse('idempotency_collision','version_assessment');
+    reused.version++;if(storedAssessment)reused.assessment++;
+   }else{
+    body.push(['INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+     [filmId,v.versionId,v.row.predicted_rating,v.row.probability_4plus,v.row.confidence,v.row.profile_version,v.row.profile_hash,v.row.prediction_prompt_version,v.row.run_id,v.row.generated_at,v.row.bound_fingerprint_generation_id,v.row.bound_fingerprint_hash,v.row.bound_fingerprint_schema_version,v.row.payload_json,v.row.payload_sha256,at]]);rows.version++;
+    if(v.assessmentJson!==null){body.push(['INSERT INTO film_prediction_assessment (film_id,version_id,assessment_json,created_at) VALUES (?,?,?,?)',[filmId,v.versionId,v.assessmentJson,at]]);rows.assessment++;}
+   }
+   // a chosen version is never also a replaced one: lineage is immutable, so an earlier lineage row for it is a conflict for the owner, not something to overwrite
+   if(v.klass==='chosen'&&read.lineage.has(v.versionId))return refuse('lineage_conflict',v.versionId);
+  }
+  // ---- the pointer: only the transitions the reconciler owns. Anything else is a typed hold, never a guess.
+  const lineage=new Map();   // versionId -> {reason, detail}: the replaced and the non-chosen versions
+  for(const v of set.versions)if(v.klass!=='chosen')lineage.set(v.versionId,{reason:v.klass,detail:{comparatorVersion:decision.comparatorVersion,historicalKeys:v.records.map(r=>r.holder).sort(),explanation:v.records.map(r=>r.explanation)}});
+  const usableGeneration=chosen?(set.generations.find(gen=>gen.eventId===chosen.boundEventId)?.row.invalidated_at===null?chosen.boundEventId:null):null;
+  const pointerStatements=[];
+  if(decision.outcome==='chosen'){
+   if(expected.state==='absent'){pointerStatements.push(["INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (?,'present',?,?,NULL,?)",[filmId,chosen.versionId,usableGeneration,at]]);}
+   else if(expected.state==='present'&&expected.versionId===chosen.versionId){/* the pointer already names the chosen version: nothing to move */}
+   else{
+    pointerStatements.push(["UPDATE film_prediction_pointer SET state='present',version_id=?,current_fingerprint_generation_id=?,reason=NULL,updated_at=? WHERE film_id=?",[chosen.versionId,usableGeneration,at,filmId]],cas('changes()'));
+    if(expected.state==='present'&&!lineage.has(expected.versionId))lineage.set(expected.versionId,{reason:'superseded',detail:{comparatorVersion:decision.comparatorVersion,replacedBy:chosen.versionId}});
+   }
+  }else if(decision.outcome==='unresolvable'){
+   if(expected.state==='absent')pointerStatements.push(["INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,reason,updated_at) VALUES (?,'conflict',NULL,NULL,?,?)",[filmId,IMPORT_CONFLICT_REASON,at]]);
+   else if(expected.state==='conflict'){if(expected.reason!==IMPORT_CONFLICT_REASON)return refuse('pointer_transition_unsupported','conflict_reason_differs');}
+   else{
+    pointerStatements.push(["UPDATE film_prediction_pointer SET state='conflict',version_id=NULL,current_fingerprint_generation_id=?,reason=?,updated_at=? WHERE film_id=?",[expected.currentGenerationId,IMPORT_CONFLICT_REASON,at,filmId]],cas('changes()'));
+    if(!lineage.has(expected.versionId))lineage.set(expected.versionId,{reason:'conflict_evidence',detail:{comparatorVersion:decision.comparatorVersion,replacedByConflict:true}});
+   }
+  }   // unproven: no version is proven, the pointer is not touched
+  body.push(...pointerStatements);if(pointerStatements.length)rows.pointer++;
+  // ---- lineage (after the pointer move: the schema refuses a lineage row for the current version)
+  for(const [versionId,item] of [...lineage].sort((a,b)=>cmp(a[0],b[0]))){
+   const detailJson=canon(item.detail),stored=read.lineage.get(versionId);
+   if(stored){if(stored.reason!==item.reason||evidenceKey(stored.detail_json)!==evidenceKey(detailJson))return refuse('idempotency_collision','lineage');reused.lineage++;continue;}
+   body.push(['INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (?,?,?,?,?)',[filmId,versionId,at,item.reason,detailJson]]);rows.lineage++;
+  }
+  // ---- retry or hold control state
+  if(control.retry!==undefined){
+   const stored=read.retry,want=control.retry;
+   if(want===null){if(stored){body.push(retryCas(stored),['DELETE FROM film_prediction_retry WHERE film_id=?',[filmId]]);rows.retry++;}}
+   else if(!stored){body.push(['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?)',[filmId,want.attempts,want.retry_at,want.failed_at,want.kind,want.last_run_id,want.validation_summary_json,at]]);rows.retry++;}
+   else if(sameRetry(stored,want))reused.retry++;
+   else{body.push(retryCas(stored),['UPDATE film_prediction_retry SET attempts=?,retry_at=?,failed_at=?,kind=?,last_run_id=?,validation_summary_json=?,updated_at=? WHERE film_id=?',[want.attempts,want.retry_at,want.failed_at,want.kind,want.last_run_id,want.validation_summary_json,at,filmId]]);rows.retry++;}
+  }
+  // ---- reconciliation evidence (append-only)
+  for(const row of wanted){
+   const stored=read.reconciliation.get(row.historical_key+'\u0000'+row.version_ref);
+   if(stored){
+    // The identity of the observed SOURCE is immutable: the same historical reference naming other bytes is a collision. The DECISION columns are the comparator's classification at the time of the observation; a row has no
+    // decision dimension in its key and is never rewritten, so a later different decision (new evidence moved the pointer) is carried by the pointer and the lineage rows and REPORTED here, never silently dropped.
+    if(stored.kind!==row.kind||(stored.content_hash??null)!==row.content_hash||(stored.source_object_key??null)!==row.source_object_key)return refuse('idempotency_collision','reconciliation_source');
+    const sameDecision=['classification','reason','version_id','generation_event_id','comparator_version'].every(key=>(stored[key]??null)===(row[key]??null))&&evidenceKey(stored.explanation_json)===evidenceKey(row.explanation_json);
+    if(sameDecision)reused.reconciliation++;
+    else decisionChanged.push({historicalKey:row.historical_key,versionRef:row.version_ref,kind:row.kind,stored:{classification:stored.classification,reason:stored.reason},decided:{classification:row.classification,reason:row.reason}});
+    continue;
+   }
+   body.push(['INSERT INTO film_prediction_reconciliation (film_id,historical_key,version_ref,kind,content_hash,source_object_key,classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [row.film_id,row.historical_key,row.version_ref,row.kind,row.content_hash,row.source_object_key,row.classification,row.reason,row.version_id,row.generation_event_id,row.comparator_version,row.explanation_json,at]]);rows.reconciliation++;
+  }
+  const statements=body.length?[...g.fence,ownerCas(filmId),pointerCas(filmId,expected),...body]:[];
+  const bodyOut=body.length?[ownerCas(filmId),pointerCas(filmId,expected),...body]:[];
+  const accounting={reads:10,statements:statements.length,bytes:statements.reduce((sum,item)=>sum+statementBytes(item),0),rows,reused,decisionChanged:decisionChanged.length,evidenceOnly:set.evidenceOnly.length,fenced:set.fenced.length};
+  return {ok:true,outcome:body.length?'planned':'replay',wrote:false,filmId,decision,fence:g.fence,body:bodyOut,statements,expected,accounting,decisionChanged,evidenceOnly:set.evidenceOnly,fenced:set.fenced,recovery:control.recovery};
+ }
+ // Plans and commits ONE Film in its own guarded batch. A refusal leaves no row; an exact replay writes nothing; an uncertain receipt (`unavailable`) is read back by the caller and never retried here.
+ async function importHistorical(input){
+  const plan=await planHistoricalImport(input);
+  if(!plan.ok||!plan.statements.length)return plan;
+  const refusal=await commit(plan.statements,{filmId:plan.filmId,expected:plan.expected});
+  return refusal??{...plan,outcome:'committed',wrote:true};
+ }
+
  function ownerRefusal(read,expected){
   if(read.redirect)return refuse('stale_owner','redirected_to '+read.redirect.to_film_id);
   if(!read.exists)return refuse('stale_owner','unknown_film');
@@ -707,7 +874,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
 
  return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
-  recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
+  recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 
 // ---- pure helpers -------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -727,4 +894,189 @@ export function chunkText(value,max=PROFILE_CHUNK_BYTES){
  }
  if(current!==''||!out.length)out.push(current);
  return out;
+}
+
+// ---- AIR-922 (ADR 0245 node P8, gap G1): the typed mapping of one P4 decision to the rows of a lease-free historical import -------------------------------------------------------------------------
+// PURE: no I/O, no clock. Inputs are the stored facts a loader handed to the comparator (`holders`) and the comparator's own output (`reconciled`: `result` and `records`). Every record is bound to the exact raw
+// stored entry it was decided on (its `factDigest`), so a fact that changed after the decision refuses the import (`import_facts_changed`) and a holder entry without a record is never silently dropped. Everything the
+// writer stores is re-verified here from the bodies: the fingerprint identity, the version identity, the outcome, the exact binding and the provenance. Nothing is inferred (an absent legacy fact is a typed
+// non-importable reason, never a default) and no relational owner is invented: a record that cannot be a row stays evidence with a null target.
+export const IMPORT_CONFLICT_REASON='reconciler_unresolvable';
+const IMPORT_LINEAGE=['reconciled_dominated','reconciled_equivalent','stale_vs_compatible','conflict_evidence'];
+const PROMPT_SOURCES=['recorded','defaulted_absent'];
+const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const recordKey=(kind,holder,ref)=>kind+'\u0000'+holder+'\u0000'+ref;
+const canon=value=>{try{return canonicalJson(value);}catch{return null;}};
+
+function importGenerationShape(entry,record){
+ const bad=problem=>({problem});
+ if(!plainObject(entry))return bad('generation_unreadable');
+ if(!text(entry.eventId)||entry.eventId.length>300||entry.eventId!==record.ref)return bad('generation_identity');
+ if(!HEX64.test(entry.contentHash||'')||(record.contentHash!==undefined&&record.contentHash!==entry.contentHash))return bad('generation_content_hash');
+ if(!plainObject(entry.body))return bad('generation_body_missing');
+ const {fingerprintHash:own,evidence:embedded,...features}=entry.body;
+ if(own!==undefined&&own!==entry.contentHash)return bad('fingerprint_identity_mismatch');
+ let identity;try{identity=fingerprintIdentityOf(features);}catch{return bad('fingerprint_content_invalid');}
+ if(identity.fingerprintHash!==entry.contentHash)return bad('fingerprint_identity_mismatch');
+ if(identity.featuresJson.length>12000||identity.featuresJson.length<2)return bad('fingerprint_too_large');
+ if(!integer(entry.schema,1)||!integer(entry.prompt,1))return bad('generation_versions_invalid');
+ if(features.fingerprintSchemaVersion!==undefined&&features.fingerprintSchemaVersion!==entry.schema)return bad('fingerprint_schema_mismatch');
+ if(!PROMPT_SOURCES.includes(entry.promptSource)||(entry.promptSource==='defaulted_absent'&&entry.prompt!==1))return bad('prompt_version_source');
+ if(!['generated','partial','unknown'].includes(entry.produced))return bad('generation_produced');
+ if(entry.generatedAt!=null&&!iso(entry.generatedAt))return bad('generation_generated_at');
+ if(entry.produced!=='unknown'&&entry.generatedAt==null)return bad('generation_provenance_incomplete');
+ const fields=entry.producedFields==null?null:entry.producedFields;
+ if(fields!==null&&(entry.produced!=='partial'||!Array.isArray(fields)))return bad('generation_fields');
+ if(entry.invalidatedAt!=null&&!iso(entry.invalidatedAt))return bad('generation_invalidated_at');
+ if(entry.legacyRecord!=null&&!plainObject(entry.legacyRecord))return bad('generation_legacy_record');
+ const evidence=entry.evidence!==undefined?entry.evidence:embedded;
+ const evidenceJson=evidence==null?null:canon(evidence),legacyJson=entry.legacyRecord==null?null:canon(entry.legacyRecord);
+ if((evidence!=null&&evidenceJson===null)||(entry.legacyRecord!=null&&legacyJson===null))return bad('generation_evidence');
+ return {eventId:entry.eventId,hash:entry.contentHash,content:{fingerprintHash:identity.fingerprintHash,featuresJson:identity.featuresJson,contentSha256:identity.contentSha256},
+  row:{generation_event_id:entry.eventId,fingerprint_hash:entry.contentHash,schema_version:entry.schema,prompt_version:entry.prompt,prompt_version_source:entry.promptSource,origin:'legacy_import',run_id:null,input_digest:null,discriminator:0,
+   produced:entry.produced,produced_fields_json:fields===null?null:JSON.stringify(fields),generated_at:entry.generatedAt??null,legacy_record_json:legacyJson,evidence_json:evidenceJson,invalidated_at:entry.invalidatedAt??null}};
+}
+
+function importVersionShape(filmId,entry,record,bound){
+ const bad=problem=>({problem});
+ const payload=entry?.payload;
+ if(!plainObject(payload))return bad('payload_required');   // a proof-only version has no body to store: it stays evidence
+ const payloadJson=canon(payload);
+ if(payloadJson===null)return bad('payload_unserializable');
+ const versionId=sha256Hex(payloadJson);
+ if(versionId!==entry.versionId||record.ref!==entry.versionId)return bad('version_identity_mismatch');
+ const o=entry.outcome;
+ if(!plainObject(o)||payload.predictedRating!==o.predictedRating||payload.probability4Plus!==o.probability4Plus||payload.confidence!==o.confidence)return bad('payload_outcome_mismatch');
+ if(!(o.predictedRating>=0.5&&o.predictedRating<=5&&o.predictedRating*2===Math.round(o.predictedRating*2))||!(o.probability4Plus>=0&&o.probability4Plus<=1)||!CONFIDENCE.includes(o.confidence))return bad('outcome_invalid');
+ const pick=(payloadValue,entryValue)=>payloadValue!==undefined?(entryValue!==undefined&&entryValue!==payloadValue?Symbol.for('contradiction'):payloadValue):entryValue;
+ const profileVersion=pick(payload.tasteProfileVersion,entry.profileVersion),profileHash=pick(payload.tasteProfileHash,entry.tasteProfileHash),promptVersion=pick(payload.predictionPromptVersion,entry.predictionPromptVersion);
+ if([profileVersion,profileHash,promptVersion].some(value=>typeof value==='symbol'))return bad('class_mismatch');
+ if(!integer(profileVersion,1))return bad('profile_version_missing');
+ if(!HEX64.test(profileHash||''))return bad('profile_hash_invalid');
+ if(!integer(promptVersion,1))return bad('prediction_prompt_version_missing');
+ if(payload.runId!==undefined&&(!text(payload.runId)||payload.runId.length>100))return bad('version_run_id');
+ if(payload.generatedAt!==undefined&&!iso(payload.generatedAt))return bad('version_generated_at');
+ // the exact binding: the payload facts that are present must be the facts of the bound occurrence, and a Film spelling of another canonical Film is a mixed identity
+ if(payload.fingerprintHash!==undefined&&payload.fingerprintHash!==bound.hash)return bad('payload_fingerprint');
+ if(payload.fingerprintSchemaVersion!==undefined&&payload.fingerprintSchemaVersion!==bound.row.schema_version)return bad('payload_fingerprint_schema');
+ if(typeof payload.filmId==='string'&&payload.filmId.startsWith('film:')&&payload.filmId!==filmId)return bad('mixed_identity');
+ let assessmentJson=null;
+ if(entry.assessment!=null){assessmentJson=typeof entry.assessment==='string'?entry.assessment:canon(entry.assessment);try{JSON.parse(assessmentJson);}catch{return bad('assessment_json');}if(bytesOf(assessmentJson)<2||bytesOf(assessmentJson)>3000)return bad('assessment_bytes');}
+ return {versionId,payloadJson,assessmentJson,boundEventId:bound.eventId,
+  row:{predicted_rating:o.predictedRating,probability_4plus:o.probability4Plus,confidence:o.confidence,profile_version:profileVersion,profile_hash:profileHash,prediction_prompt_version:promptVersion,run_id:payload.runId??null,generated_at:payload.generatedAt??null,
+   bound_fingerprint_generation_id:bound.eventId,bound_fingerprint_hash:bound.hash,bound_fingerprint_schema_version:bound.row.schema_version,payload_json:payloadJson,payload_sha256:sha256Hex(payloadJson)}};
+}
+
+export function historicalImportSetOf({filmId,holders,reconciled}){
+ const bad=(refusal,detail)=>({ok:false,refusal,detail:detail??null});
+ if(!text(filmId)||!filmId.startsWith('film:'))return bad('invalid_input','film_id');
+ if(!Array.isArray(holders)||!plainObject(reconciled)||!plainObject(reconciled.result)||!Array.isArray(reconciled.records))return bad('invalid_input','import_source');
+ const result=reconciled.result;
+ if(!['chosen','unresolvable','unproven'].includes(result.outcome))return bad('import_unavailable',String(result.reason??result.outcome));
+ if(!integer(result.comparatorVersion,1))return bad('invalid_input','comparator_version');
+ const byHolder=new Map();let entries=0;
+ for(const h of holders){
+  if(!plainObject(h)||!text(h.key)||byHolder.has(h.key))return bad('import_source_inconsistent','holder');
+  const versions=Array.isArray(h.versions)?h.versions:[],generations=Array.isArray(h.generations)?h.generations:[];
+  entries+=versions.length+generations.length;
+  byHolder.set(h.key,{versions:new Map(versions.map(v=>[v?.versionId,v])),gens:new Map(generations.map(g=>[g?.eventId,g]))});
+ }
+ // parity by record: every stored entry has exactly one record and every record names a stored entry, so nothing is dropped and nothing is invented
+ if(reconciled.records.length!==entries)return bad('import_facts_changed','records_do_not_cover_inventory');
+ const seen=new Set(),versionCandidates=[],generationCandidates=[],evidenceOnly=[],fenced=[];
+ for(const r of reconciled.records){
+  if(!plainObject(r)||!['prediction','generation'].includes(r.kind)||!text(r.holder)||!text(r.ref)||typeof r.classification!=='string')return bad('import_facts_changed','record');
+  const key=recordKey(r.kind,r.holder,r.ref);
+  if(seen.has(key))return bad('import_facts_changed','duplicate_record');
+  seen.add(key);
+  const holder=byHolder.get(r.holder),entry=holder?(r.kind==='prediction'?holder.versions.get(r.ref):holder.gens.get(r.ref)):undefined,digest=entry===undefined?null:canon(entry);
+  if(digest===null||sha256Hex(digest)!==r.factDigest)return bad('import_facts_changed',r.kind+':'+r.holder+':'+r.ref);
+  if(r.classification.startsWith('fenced:')){fenced.push({kind:r.kind,holder:r.holder,ref:r.ref,fence:r.classification.slice(7)});continue;}
+  if(r.kind==='prediction'){
+   if(r.classification==='unproven'){evidenceOnly.push({kind:'prediction',holder:r.holder,ref:r.ref,reason:'unproven'});continue;}
+   if(r.classification!=='chosen'&&!IMPORT_LINEAGE.includes(r.classification))return bad('import_classification_invalid',r.classification);
+   if(r.integrity!=='ok')return bad('import_integrity_not_ok',r.holder+':'+r.ref);
+   versionCandidates.push({record:r,entry});
+  }else{
+   if(r.classification!=='bound'&&r.classification!=='lineage')return bad('import_classification_invalid',r.classification);
+   generationCandidates.push({record:r,entry});
+  }
+ }
+ // generations first (a version binds to one): the same occurrence seen under several holders is one row and must agree exactly
+ const generations=new Map(),generationProblems=new Map();
+ for(const {record,entry} of generationCandidates){
+  const shaped=importGenerationShape(entry,record);
+  if(shaped.problem){generationProblems.set(recordKey('generation',record.holder,record.ref),shaped.problem);evidenceOnly.push({kind:'generation',holder:record.holder,ref:record.ref,reason:shaped.problem});continue;}
+  const key=recordKey('generation',record.holder,record.ref),prior=generations.get(shaped.eventId);
+  if(prior){if(canon(prior.row)!==canon(shaped.row)||canon(prior.content)!==canon(shaped.content))return bad('import_generation_conflict',shaped.eventId);prior.keys.push(key);}
+  else generations.set(shaped.eventId,{...shaped,keys:[key]});
+ }
+ const versions=new Map();
+ for(const {record,entry} of versionCandidates){
+  const bound=generations.get(entry.boundGeneration)??null;
+  const own=bound&&bound.keys.includes(recordKey('generation',record.holder,entry.boundGeneration));
+  const shaped=own?importVersionShape(filmId,entry,record,bound):{problem:generationProblems.get(recordKey('generation',record.holder,entry.boundGeneration))??'bound_generation_not_importable'};
+  if(shaped.problem){
+   if(record.classification==='chosen')return bad('chosen_not_importable',shaped.problem);
+   evidenceOnly.push({kind:'prediction',holder:record.holder,ref:record.ref,reason:shaped.problem});
+   continue;
+  }
+  const key=recordKey('prediction',record.holder,record.ref),prior=versions.get(shaped.versionId);
+  if(prior){
+   if(canon(prior.row)!==canon(shaped.row)||prior.assessmentJson!==shaped.assessmentJson||prior.boundEventId!==shaped.boundEventId)return bad('import_version_conflict',shaped.versionId);
+   prior.records.push(record);prior.keys.push(key);
+  }else versions.set(shaped.versionId,{...shaped,records:[record],keys:[key]});
+ }
+ // one lineage class per version: the chosen record wins over a duplicate of itself under another spelling; differing lineage classes of one version are ambiguous (lineage is immutable, no guess)
+ for(const v of versions.values()){
+  const classes=new Set(v.records.map(r=>r.classification));
+  if(classes.has('chosen'))v.klass='chosen';
+  else if(classes.size===1)v.klass=[...classes][0];
+  else return bad('import_classification_ambiguous',v.versionId);
+ }
+ const list=[...versions.values()].sort((a,b)=>cmp(a.versionId,b.versionId)),chosen=list.filter(v=>v.klass==='chosen');
+ if(result.outcome==='chosen'){
+  const p=result.pointer;
+  if(!plainObject(p)||p.filmId!==filmId||chosen.length!==1||chosen[0].versionId!==p.predictionVersion||chosen[0].boundEventId!==p.fingerprintGeneration)return bad('import_decision_mismatch','chosen_version');
+ }else if(chosen.length||(result.outcome==='unproven'&&list.length))return bad('import_decision_mismatch',result.outcome);
+ const importable=new Set([...list.flatMap(v=>v.keys),...[...generations.values()].flatMap(g=>g.keys)]);
+ return {ok:true,filmId,decision:{outcome:result.outcome,comparatorVersion:result.comparatorVersion,versionId:chosen[0]?.versionId??null,generationEventId:chosen[0]?.boundEventId??null},
+  versions:list,generations:[...generations.values()].sort((a,b)=>cmp(a.eventId,b.eventId)),evidenceOnly,fenced,recordKeys:importable};
+}
+const cmp=(a,b)=>a<b?-1:a>b?1:0;
+
+// The reconciliation rows of one import: one row per non-fenced comparator record (parity by record), the relational target only when this import stores that row, the observed source identity kept separate
+// from the reference. Equal to the comparator's own row builder for the same targets (asserted by the test); a demoted record carries the reason it could not become a row.
+export function importReconciliationRowsOf(set,reconciled){
+ const rows=[],demoted=new Map(set.evidenceOnly.map(e=>[recordKey(e.kind,e.holder,e.ref),e.reason]));
+ for(const r of reconciled.records){
+  if(r.classification.startsWith('fenced:'))continue;
+  const key=recordKey(r.kind,r.holder,r.ref),stored=set.recordKeys.has(key),chosen=r.classification==='chosen'||r.classification==='bound';
+  const classification=chosen?'chosen_current':r.classification==='unproven'?'unproven':'lineage';
+  const source=plainObject(r.source)?r.source:{};
+  const hash=r.kind==='prediction'?(source.contentHash??null):(HEX64.test(r.contentHash||'')?r.contentHash:null);
+  const base={historicalKey:r.holder,versionRef:r.ref,kind:r.kind==='prediction'?'prediction':'fingerprint',contentHash:HEX64.test(hash||'')?hash:null,sourceObjectKey:typeof source.objectKey==='string'&&source.objectKey?source.objectKey:null,classification,reason:r.classification,comparatorVersion:set.decision.comparatorVersion};
+  const note=demoted.has(key)&&r.classification!=='unproven'?{notImported:demoted.get(key)}:{};
+  rows.push(r.kind==='prediction'
+   ?{...base,versionId:stored?r.ref:null,explanation:{...(r.explanation??{step:0}),integrity:r.integrity??null,boundGeneration:r.boundGeneration??null,...note}}
+   :{...base,generationEventId:stored?r.ref:null,explanation:{generation:true,schema:r.schema??null,prompt:r.prompt??null,produced:r.produced??null,invalidated:r.invalidatedAt!=null,sourceDigest:HEX64.test(source.contentHash||'')?source.contentHash:null,...note}});
+ }
+ return rows;
+}
+
+// Composes the plans of several Films into ONE statement list for a single D1 batch: the shared fence once, then the body of each Film that has something to write (a replay carries nothing). The caller appends
+// the P8 acknowledgement statements; the batch is atomic, so the Films and the acknowledgement commit or roll back together. Plans with another fence cannot be composed.
+const statementBytes=([sql,params=[]])=>bytesOf(sql)+params.reduce((sum,value)=>sum+literalBytes(value),0);
+export function composeImportPlans(plans){
+ if(!Array.isArray(plans))throw new FilmPredictionError('invalid_input','plans');
+ let fence=null;const statements=[],films=[];
+ for(const plan of plans){
+  if(!plan||plan.ok!==true||!Array.isArray(plan.body)||!Array.isArray(plan.fence)||!text(plan.filmId))throw new FilmPredictionError('invalid_input','plan');
+  if(films.includes(plan.filmId))throw new FilmPredictionError('invalid_input','duplicate_film');
+  if(!plan.body.length)continue;
+  const key=canonicalJson(plan.fence);
+  if(fence===null){fence=key;statements.push(...plan.fence);}else if(fence!==key)throw new FilmPredictionError('invalid_input','fence_mismatch');
+  statements.push(...plan.body);films.push(plan.filmId);
+ }
+ return {statements,films,accounting:{statements:statements.length,bytes:statements.reduce((sum,item)=>sum+statementBytes(item),0)}};
 }
