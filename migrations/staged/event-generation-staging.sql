@@ -110,6 +110,10 @@ BEGIN
   SELECT 1 FROM event_ref c WHERE c.event_id = NEW.event_id AND c.gen = NEW.gen AND c.role = NEW.role AND c.ord = NEW.ord
    AND c.source_kind = NEW.source_kind AND c.source_ref = NEW.source_ref AND c.title IS NEW.title AND c.year IS NEW.year AND c.tmdb IS NEW.tmdb
    AND c.previous_rating IS NEW.previous_rating
+   -- Once the parent is visible a legitimate fill-once revision may have filled the rating columns, so a replay of the ORIGINAL admission ignores them (as in 0059).
+   -- BEFORE the parent exists (an OPEN staged set) a replay must be EXACT: a row that differs in any column is a conflict, never accepted on count alone.
+   AND (EXISTS (SELECT 1 FROM event_record e WHERE e.id = NEW.event_id AND e.gen = NEW.gen)
+    OR (c.rating IS NEW.rating AND c.rating_observed_at IS NEW.rating_observed_at AND c.explained_by IS NEW.explained_by AND c.film_id IS NEW.film_id))
  );
  SELECT RAISE(ABORT, 'event_ref_conflict') WHERE EXISTS (SELECT 1 FROM event_ref c WHERE c.event_id = NEW.event_id AND c.gen = NEW.gen AND c.role = NEW.role AND c.ord = NEW.ord);
  SELECT RAISE(ABORT, 'event_ref_orphan') WHERE NOT EXISTS (SELECT 1 FROM event_record e WHERE e.id = NEW.event_id AND e.gen = NEW.gen)

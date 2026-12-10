@@ -385,9 +385,12 @@ async function attemptStaged(env,input,gen,witness,registerLegacyKey,authority){
  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const state=await snapshot(env,input.id);
  if(state){
-  // Already visible. The same admission (or its current revision) is a settled replay; any other body is a conflict (an oversize Event has no lifecycle mutation).
-  if(gen===state.row.gen||gen===state.row.rev_digest)return finish(env,input.id,'replayed');
-  throw fault('event_identity_conflict');
+  // Already visible: the SAME verified replay / settled / permitted-mutation plan as an inline Event (original generation, immutable seq, allowed revision steps, the witness
+  // acknowledged INSIDE the batch with its commit-time proof), never a shortcut that skips the witness. Nothing is staged again.
+  const fence=fenceStatement(env,d1BatchCondition(authority));
+  const plan=await existingPlan(env,state,input,gen,fence,witnessStatements(env,witness));
+  await runBatch(env,plan.statements);
+  return finish(env,input.id,plan.outcome);
  }
  const fence=()=>fenceStatement(env,d1BatchCondition(authority));
  await runBatch(env,[fence(),env.DB.prepare(STAGE_OPEN).bind(input.id,gen,input.refs.length,input.sources.length)]);

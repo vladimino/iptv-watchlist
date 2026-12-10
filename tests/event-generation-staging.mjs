@@ -119,4 +119,33 @@ const G=c=>c.repeat(64);
  assert.equal(count(f,'event_stage'),0);assert.equal(count(f,'event_ref'),0);
  assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES ('ab','${gen}',450,0);`),null);
 }
+
+// ---- 7. (review P1.4b) lifecycle of a WIDE Event is the inline lifecycle: witness on first visibility, rollback, replay, fill-once mutation, exact open-set replay -----
+{
+ const w=world();const f=w.file;
+ assert.equal(exec(f,"CREATE TABLE witness (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO witness VALUES ('w1','pending'),('w2','pending'),('w3','pending');"),null);
+ const flip=id=>w.env.DB.prepare("UPDATE witness SET state='delivered' WHERE id=?").bind(id);
+ const N=1200,ID='slot-wide-watchlist';
+ const wide=(over={})=>({id:ID,type:'watchlist',occurredAt:AT,details:{outcome:'ok',added:N-1,removed:1},refs:[...refs(N-1),{role:'removed',ord:0,sourceKind:'letterboxd',sourceRef:'gone',title:'Ушёл',year:1999,...over}],sources:[]});
+ // a failing finalization (a witness that cannot prove its change) rolls the parent AND the seal back: nothing is visible, nothing is acknowledged, the set stays open
+ const failed=await code(Store.publishEvent(w.env,wide(),{witness:[{statement:w.env.DB.prepare("UPDATE witness SET state='delivered' WHERE id='nope'").bind()}]}));
+ assert.equal(failed,'event_witness_unmatched');
+ assert.equal(count(f,'event_record'),0);assert.equal(sql(f,"SELECT state FROM event_stage")[0].state,'open');
+ // the retry resumes the open set (identical rows are replays) and publishes with the witness acknowledged in the SAME batch
+ const first=await Store.publishEvent(w.env,wide(),{witness:[flip('w1')]});
+ assert.equal(first.outcome,'published');assert.equal(sql(f,"SELECT state FROM witness WHERE id='w1'")[0].state,'delivered');
+ // a replay with a still-owed witness SETTLES it (a lost reply after visibility), it is not skipped
+ const replay=await Store.publishEvent(w.env,wide(),{witness:[{statement:flip('w2'),settled:{sql:"SELECT 0"}}]});
+ assert.equal(replay.outcome,'replayed');assert.equal(sql(f,"SELECT state FROM witness WHERE id='w2'")[0].state,'delivered','the owed witness is acknowledged on replay');
+ // the permitted fill-once removal rating of a wide Watchlist: same seq, rev 1, original generation kept, witness acknowledged
+ const m=await Store.publishEvent(w.env,wide({rating:4.5,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}),{witness:[flip('w3')]});
+ assert.equal(m.outcome,'mutated');assert.equal(m.seq,first.seq);assert.equal(m.rev,1);assert.equal(sql(f,"SELECT state FROM witness WHERE id='w3'")[0].state,'delivered');
+ assert.equal((await Store.publishEvent(w.env,wide())).outcome,'replayed','the ORIGINAL admission replays after a revision');
+ assert.equal(await code(Store.publishEvent(w.env,wide({rating:3,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}))),'event_identity_conflict');
+ // an OPEN set accepts only an EXACT replay: the same admission columns with another rating column is a conflict before sealing
+ const g=G('d');
+ assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES ('op','${g}',2,0);INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',4);`),null);
+ assert.match(exec(f,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',3);`),/event_ref_conflict/);
+ assert.equal(exec(f,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',4);`),null);
+}
 console.log('event-generation-staging: ok');
