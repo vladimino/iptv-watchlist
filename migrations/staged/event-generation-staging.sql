@@ -32,11 +32,13 @@ CREATE TABLE event_stage (
  sources_appended INTEGER NOT NULL DEFAULT 0 CHECK (sources_appended >= 0),
  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'sealed', 'claimed')),
  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+ -- The last durable progress (every real child insert moves it): the reaper tells a LIVE slow attempt from an ABANDONED one by this, never by the creation time.
+ touched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
  PRIMARY KEY (event_id, gen)
 ) STRICT, WITHOUT ROWID;
 
--- The reaper's index: the oldest ABANDONED (open) set first.
-CREATE INDEX event_stage_open_by_age ON event_stage (created_at, event_id, gen) WHERE state = 'open';
+-- The reaper's index: the least recently progressed (open) set first.
+CREATE INDEX event_stage_open_by_age ON event_stage (touched_at, event_id, gen) WHERE state = 'open';
 
 -- Opening a set. An existing Event of that id with ANOTHER gen is a conflict and nothing is staged; the same gen already visible, or the same set
 -- already opened (identical expectations), is a replay (ignored, also after sealing); the same key with other expectations is a conflict.
@@ -129,7 +131,7 @@ CREATE TRIGGER event_ref_stage_count
 AFTER INSERT ON event_ref
 FOR EACH ROW
 BEGIN
- UPDATE event_stage SET refs_appended = refs_appended + 1 WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
+ UPDATE event_stage SET refs_appended = refs_appended + 1, touched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
 END;
 
 DROP TRIGGER event_source_insert_guard;
@@ -151,7 +153,7 @@ CREATE TRIGGER event_source_stage_count
 AFTER INSERT ON event_source
 FOR EACH ROW
 BEGIN
- UPDATE event_stage SET sources_appended = sources_appended + 1 WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
+ UPDATE event_stage SET sources_appended = sources_appended + 1, touched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
 END;
 
 -- A child is deleted only for a CLAIMED, never-published generation (no parent carries that gen): the reaper's bounded range delete. A published child

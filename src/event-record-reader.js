@@ -251,7 +251,9 @@ export async function readEventRefs(env,{id,role='',ord=-1,titles=null,expectRev
  // primary-key range inside one generation, bounded by the inline bound (INLINE_MAX_REFS); a staged generation (deferred, ADR 0240 decision 7)
  // would verify against the sealed set's `expected` counter instead. A generation that does not add up to the declared cardinality is a fault.
  const gen=String(parent[0].gen),declared=Number(parent[0].child_count);
- const [before,rows]=await batch(db,()=>[db.prepare(REFS_BEFORE_SQL).bind(String(id),gen,String(role),Number(ord)),db.prepare(REFS_AFTER_SQL).bind(String(id),gen,String(role),Number(ord))]);
+ // The pinned revision is asserted in the SAME batch (one transaction) as the child reads, so a fill-once mutation between the parent read and the child read cannot mix two revisions.
+ const [before,rows,fence]=await batch(db,()=>[db.prepare(REFS_BEFORE_SQL).bind(String(id),gen,String(role),Number(ord)),db.prepare(REFS_AFTER_SQL).bind(String(id),gen,String(role),Number(ord)),db.prepare("SELECT rev FROM event_record WHERE id=?").bind(String(id))]);
+ if(expectRev!==null&&Number(fence[0]?.rev)!==Number(expectRev))throw fault('event_record_moved');
  const prior=Number(before[0]?.n);
  if(!Number.isInteger(prior))throw unavailable();
  const total=prior+rows.length;
