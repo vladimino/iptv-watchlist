@@ -92,6 +92,10 @@ const cloneJson=value=>{try{return value===undefined?null:JSON.parse(JSON.string
 // Same derivation as the legacy films-list summary: the floor observation of one lid, hashed over its fact key.
 const floorObservation=async(factKey,fact,value,scan)=>({...await observe({factKey,fact,value,observedAt:scan.observedAt,source:'letterboxd_films_list',sourceRef:scan.scanId}),sourceRef:scan.scanId});
 
+// The shared manifest digest: ONE explicit projection of the manifest (id, frozenAt, the section pins and the freeze receipt), canonical-JSON SHA-256, so the freeze export and the listing
+// inventory pin the same bytes; properties outside the projection do not enter it, a changed or absent `freeze` receipt does. An absent receipt is the null member.
+export const MANIFEST_DIGEST_PROJECTION='manifest-projection/1: {id, frozenAt, documents, freeze}';
+export const manifestDigest=manifest=>sectionDigest({id:manifest.id,frozenAt:manifest.frozenAt,documents:manifest.documents,freeze:manifest.freeze});
 async function checkManifest(bundle){
  if(!isObject(bundle))throw refuse('invalid_bundle','bundle');
  const {manifest,documents}=bundle;
@@ -781,7 +785,7 @@ export async function planPersonalBaseline(bundle,{legacyInventory=false}={}){
   // The frozen NON-legacy witnesses of the same freeze (the plan's own `watchlistSeed` selection, no second definition): retention may prune them between the freeze and the seed.
   const frozenWitnesses=watchlistSeed.filter(row=>row.witnessKind!=='legacy_fact');
   const frozenExcluded=seedExcludedList.filter(item=>!String(item.source).startsWith('legacy_fact'));
-  plan.legacyInventory={manifestDigest:await sectionDigest(manifest),facts:legacyEntries,digest:identity.digest,chosen:identity.chosen.length,degradedTime:identity.degradedKeys,excluded:identity.excluded,duplicateWithinInput:identity.duplicateWithinInput,
+  plan.legacyInventory={manifestDigest:await manifestDigest(manifest),facts:legacyEntries,digest:identity.digest,chosen:identity.chosen.length,degradedTime:identity.degradedKeys,excluded:identity.excluded,duplicateWithinInput:identity.duplicateWithinInput,
    frozen:{witnesses:frozenWitnesses,excluded:frozenExcluded,pinnedPointerVersion,knownKeys:knownKeys.size,seededKeys:seededByKey.size}};
  }
  return plan;

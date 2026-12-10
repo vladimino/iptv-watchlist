@@ -238,7 +238,8 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  const pins={pointerVersion:params.pointerVersion,generation:params.generation,capturedThrough:params.capturedThrough??null,authorityGeneration:params.authorityGeneration,frozenPointerVersion:params.frozenPointerVersion};
  const verdict=decide(command,current,pins);
  if(verdict.decision==='already_sealed'){
-  // A replay is a read-only answer, but never on the generation alone: a coherent sealed observation (joined and separate reads agree, prefix at the pointer and not below the pin)
+  // A replay is a HISTORICAL read-only observation, not a current-authority acceptance: it proves the sealed coverage and parity and reports the authority it observed (`after.authority`),
+  // and never claims the authority is open now. A replay is a read-only answer, but never on the generation alone: a coherent sealed observation (joined and separate reads agree, prefix at the pointer and not below the pin)
   // with complete keyed parity over the pinned inventory, and the state observed again after the parity read.
   const seen=await sealedObservation(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses,pinnedPointerVersion:pins.pointerVersion,pinnedGeneration:pins.generation,first:current});
   if(!seen.ok)throw new OperatorStop(seen.reason==='sealed_lagged'?'sealed_lagged':'sealed_unverified',3,{reason:seen.reason,state:view(seen.state)});
@@ -306,6 +307,8 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
   if(!seen.ok)problems.push(seen.reason);
   else if(!seen.parity.ok)problems.push('parity_unreadable');else if(seen.parity.missing>0)problems.push('parity:'+seen.parity.missing);
   if(seen.state)after=seen.state;
+  // The state that is RETURNED is the state that is judged: its authority must still be the preflight authority (d1, the pinned generation, writes open), not only the earlier readback's.
+  if(!after.authority||stable(after.authority)!==stable(current.authority))problems.push('authority_moved_at_final_read');
  }else{
   if(result.accountingProven!==true)problems.push('accounting_unproven');
   if(command==='seed'&&result.accounting?.reconciled===false)problems.push('accounting_unreconciled:'+result.accounting.inputDistinct+'!='+result.accounting.seeded+'+'+result.accounting.alreadyPresent);

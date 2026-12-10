@@ -538,13 +538,17 @@ const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB
  await tamper(doc=>{doc.inventorySha256='0'.repeat(64);},'inventory_digest_mismatch');
  // shared freeze provenance: the SAME plan with different freeze receipts in the manifest has a different manifest digest, hence a different inventory pin
  const baseBundle=await bundleFrom(made.file);
- const receipted={...baseBundle,manifest:{...baseBundle.manifest,freezeReceipt:{operator:'a',at:at(11)}}};
- const otherReceipt={...baseBundle,manifest:{...baseBundle.manifest,freezeReceipt:{operator:'b',at:at(12)}}};
+ const receipted={...baseBundle,manifest:{...baseBundle.manifest,freeze:{operator:'a',at:at(11)}}};
+ const otherReceipt={...baseBundle,manifest:{...baseBundle.manifest,freeze:{operator:'b',at:at(12)}}};
  const planA=await planPersonalBaseline(receipted),planB=await planPersonalBaseline(otherReceipt);
  assert.equal(planA.digest,planB.digest,'the plan digest alone does not bind the freeze provenance');
  const invA=await Inventory.buildInventory(receipted),invB=await Inventory.buildInventory(otherReceipt);
  assert.notEqual(invA.bundle.manifestDigest,invB.bundle.manifestDigest);assert.notEqual(invA.inventorySha256,invB.inventorySha256,'the manifest digest is inside the pin');
- assert.equal(invA.bundle.manifestDigest,await sectionDigest(receipted.manifest),'the shared canonical manifest digest');
+ assert.equal(invA.bundle.manifestDigest,await sectionDigest({id:receipted.manifest.id,frozenAt:receipted.manifest.frozenAt,documents:receipted.manifest.documents,freeze:receipted.manifest.freeze}),'the shared canonical manifest projection');
+ // extra manifest properties outside the shared projection do not change the digest (the same definition as the freeze export), the freeze receipt does
+ const extra={...baseBundle,manifest:{...baseBundle.manifest,note:'extra',freeze:{operator:'a',at:at(11)}}};
+ assert.equal((await Inventory.buildInventory(extra)).bundle.manifestDigest,invA.bundle.manifestDigest);
+ const none=await Inventory.buildInventory(baseBundle);assert.equal(none.bundle.manifestDigest,await sectionDigest({id:baseBundle.manifest.id,frozenAt:baseBundle.manifest.frozenAt,documents:baseBundle.manifest.documents,freeze:undefined}),'an absent freeze receipt is the null member of the projection');
  await assert.rejects(()=>Inventory.buildInventory(otherReceipt,{expectedManifestDigest:invA.bundle.manifestDigest}),error=>error.code==='manifest_digest_pin_mismatch');
  assert.equal((await Inventory.buildInventory(receipted,{expectedManifestDigest:invA.bundle.manifestDigest})).inventorySha256,invA.inventorySha256);
  const readA=await InventoryFormat.readInventory(JSON.stringify(invA));assert.equal(readA.ok,true);assert.match(readA.fileSha256,/^[0-9a-f]{64}$/);
@@ -655,6 +659,17 @@ const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB
  let afterP=false;
  await stopped(run('seal',regress,replayPins(regress),{binding:lie(regress,(sql,rows)=>{if(/COUNT\(DISTINCT/.test(sql))afterP=true;return afterP&&JOINED.test(sql)?rows.map(r=>({...r,captured_through:r.captured_through-1})):rows;})}),'sealed_lagged');
  // the fresh seal itself: a joined/separate disagreement at readback is a readback mismatch, never a committed PASS
+ // authority held between the readback and the final sealed observation: the returned state must not violate the preflight authority
+ const held=await g1World();
+ const seedH=await run('seed',held,pins(held));
+ let wroteH=false,authReads=0;
+ const heldDb={...lie(held,(sql,rows)=>{if(wroteH&&/FROM watchlist_authority/.test(sql)){authReads++;if(authReads>=2)return rows.map(r=>({...r,writes:'held'}));}return rows;}),async batch(statements){const out=await held.db.batch(statements);if(isWrite(statements))wroteH=true;return out;}};
+ const heldStop=await stopped(run('seal',held,pins(held,{expectedLegacyDigest:seedH.legacyDigest}),{binding:heldDb}),'write_uncertain');
+ assert.ok(heldStop.details.problems.includes('authority_moved_at_final_read'),JSON.stringify(heldStop.details.problems));
+ // a replay is a historical read-only observation: it reports the authority it saw and does not claim the authority is open now
+ const hist=await sealedWorld();
+ const replayed=await run('seal',hist,replayPins(hist));
+ assert.equal(replayed.after.authority.mode,'d1');assert.equal(replayed.writes,false);
  const fresh=await g1World();
  const seed=await run('seed',fresh,pins(fresh));
  const ctxS=ctxOf();let sealedWrite=false;
