@@ -204,7 +204,7 @@ function measureRepeated({dir,departures,returns,heapMb,repeat}){
  const phaseNames=[...new Set(ok.flatMap(run=>Object.keys(run.report.memoryMiB.phasePeakMiB||{})))];
  const metric=pick=>stat(ok.map(run=>pick(run.report)));
  console.log(JSON.stringify({command:'measure',repeat,heapMb,departures,returns,exactRuns:ok.length,failedRuns:runs.length-ok.length,oomRuns:runs.filter(run=>run.oom).length,
-  stageMs:metric(r=>r.stageMs),
+  stageMs:metric(r=>r.stageMs),paritySha256:[...new Set(ok.map(run=>run.verified.parity.sha256))],parityParts:ok[0]?.verified.parity||null,
   sealPeakTotalMiB:metric(r=>r.memoryMiB.sealPeak.total),sealPeakHeapMiB:metric(r=>r.memoryMiB.sealPeak.heapUsed),sealPeakExternalMiB:metric(r=>r.memoryMiB.sealPeak.external),sealPeakArrayBuffersMiB:metric(r=>r.memoryMiB.sealPeak.arrayBuffers),
   retainedScanHeapMiB:metric(r=>r.memoryMiB.retainedScan.heapUsed),
   r2:{puts:metric(r=>r.r2.puts),gets:metric(r=>r.r2.gets),bytesWritten:metric(r=>r.r2.bytesWritten),bytesRead:metric(r=>r.r2.bytesRead)},
@@ -214,7 +214,15 @@ function verifySeal(work,report){
  const r2=path.join(work,'r2'),read=key=>JSON.parse(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8'));
  const doc=read('epg/generations/'+RUN(3)+'/discovery-latest.json'),manifest=read('epg/discovery-archive/v1/manifests/'+read(POINTER).manifestId+'.json');
  const expected=report.activeBefore-report.departures+report.returns;
- return {expectedItems:expected,scanItems:report.scanItems,ledgerItemsAfter:doc.items.length,upsertedKeys:(manifest.upsertedKeys||[]).length,departures:report.departures,archiveItemsAfter:manifest.totals.items,
+ // AIR-917 (B, compact scan): the verdict above counts items; this is the CONTENT. The staged generation ledger, the manifest the pointer names, every segment it names and the seal publication, with
+ // the values that are random or wall-clock per run masked (UUIDs other than the fixed run ids, a segment digest that covers its write id, ISO times), hashed in a fixed order. Two builds that
+ // produce the same bytes give the same digest, so a before/after pair is compared on the objects themselves and not only on their counts.
+ const mask=text=>text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,uuid=>uuid.startsWith('00000000-0000-4000-8000-')?uuid:'<uuid>').replace(/"sha256":"[0-9a-f]{64}"/g,'"sha256":"<digest>"').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g,'<time>');
+ const text=key=>mask(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8')),sha=value=>createHash('sha256').update(value).digest('hex');
+ const parts={ledger:sha(text('epg/generations/'+RUN(3)+'/discovery-latest.json')),manifest:sha(text('epg/discovery-archive/v1/manifests/'+read(POINTER).manifestId+'.json')),publication:sha(text('epg/seal/'+RUN(3)+'/publication.json'))};
+ const segments=manifest.segments.filter(entry=>entry.object).map(entry=>sha(text(entry.object)));
+ const parity={sha256:sha([parts.ledger,parts.manifest,parts.publication,...segments].join('\n')),...parts,segments:segments.length};
+ return {parity,expectedItems:expected,scanItems:report.scanItems,ledgerItemsAfter:doc.items.length,upsertedKeys:(manifest.upsertedKeys||[]).length,departures:report.departures,archiveItemsAfter:manifest.totals.items,
   exact:report.scanItems===expected&&doc.items.length===expected&&(manifest.upsertedKeys||[]).length===report.departures};
 }
 async function child({dir,departures,returns}){

@@ -881,6 +881,12 @@ export const FILES={
  "film-aggregate-activation-preflight-production.mjs": {
   "suite": "core"
  },
+ "film-aggregate-prediction-route.mjs": {
+  "suite": "core"
+ },
+ "film-history-prediction-route.mjs": {
+  "suite": "core"
+ },
  "film-aggregate-route-audit.mjs": {
   "suite": "core"
  },
@@ -1722,10 +1728,16 @@ export const FILES={
  "film-person.mjs": {
   "suite": "core"
  },
+ "film-prediction-read-facade.mjs": {
+  "suite": "core"
+ },
  "film-prediction-reconciler.mjs": {
   "suite": "core"
  },
  "film-prediction-repository.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-selection.mjs": {
   "suite": "core"
  },
  "film-retention.mjs": {

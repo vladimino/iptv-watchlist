@@ -9,5 +9,6 @@
 - [Prediction comparator and dry-run reconciler](film-prediction-reconciler.md) — the offline N-candidate comparator (C3/C3a), holder attribution, version-and-generation parity and control-state mapping of ADR 0245 section 9 (node P4, AIR-884). Pure, no caller, no write.
 - [ADR-0001](../../adr/0001-d1-schema-v1.md): why this schema is versioned and frozen.
 - [Staged generation import](d1-schema.md#staged-generation-import-schema-v2) — schema v2 (`migrations/0002_generation_stage.sql`) and the executor's staged path for [ADR-0021](../../adr/0021-staged-atomic-generation-import.md); not applied to any database.
+- [Computed selection planner](film-prediction-selection.md) — the dormant SELECT-only planner of ADR 0245 node P5 (AIR-885): SQL-exact readiness, one keyset traversal, Hot/Watchlist/Not watched/Watched ranking, recovery and migration composition, typed endings, provider relations of the other domains. No live caller.
 
 No migration, binding or production access is authorized by this reference.
