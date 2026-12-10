@@ -10,5 +10,6 @@
 - [ADR-0001](../../adr/0001-d1-schema-v1.md): why this schema is versioned and frozen.
 - [Staged generation import](d1-schema.md#staged-generation-import-schema-v2) — schema v2 (`migrations/0002_generation_stage.sql`) and the executor's staged path for [ADR-0021](../../adr/0021-staged-atomic-generation-import.md); not applied to any database.
 - [Computed selection planner](film-prediction-selection.md) — the dormant SELECT-only planner of ADR 0245 node P5 (AIR-885): SQL-exact readiness, one keyset traversal, Hot/Watchlist/Not watched/Watched ranking, recovery and migration composition, typed endings, provider relations of the other domains. No live caller.
+- [Runner and submit contract](film-prediction-runner.md) — the dormant runner of ADR 0245 node P6 (AIR-886): start with previous-run recovery and a pinned manifest, digest-fenced transferable stage, per-film isolated submit with commit-time pin and compare-and-set, durable failure before retry, single terminal Event. No live caller.
 
 No migration, binding or production access is authorized by this reference.

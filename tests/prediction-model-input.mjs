@@ -514,7 +514,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  const hits=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+entry.name;if(entry.isDirectory())walk(p);else if(/\.(js|mjs)$/.test(entry.name)&&!p.endsWith('prediction-model-input.js')&&/(?:from\s*|import\s*\(\s*|require\(\s*)['"][^'"]*prediction-model-input/.test(fs.readFileSync(p,'utf8')))hits.push(p);}};
  walk('src');walk('scripts');
- assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository is the one allowed importer, itself proven unimported)');
+ assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'&&p!=='src/film-prediction-runner.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository and the dormant P6 runner are the allowed importers, each itself proven unimported)');
  const source=fs.readFileSync('src/prediction-model-input.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/\b(INSERT|UPDATE|DELETE)\s+(INTO|FROM)?\s*[a-z_]+/i.test(source.replace(/'[^']*'/g,"''")),false,'no write statement');
  assert.equal(/fetch\(|BUCKET|\bR2\b/.test(source),false,'no R2 and no network');
