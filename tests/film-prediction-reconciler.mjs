@@ -254,6 +254,19 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  assert.equal(large.classifications['prediction:chosen'],2000);assert.equal(large.classifications['prediction:reconciled_equivalent'],2000);
  assert.equal(large.predictionVersions,4000);assert.equal(large.fingerprintGenerations,4000);
  assert.equal((await Rec.reconcileCorpus(corpus(20),{resolve,assess})).manifestDigest,small.manifestDigest,'the manifest is reproducible');
+ // AIR-923: the fingerprint identity scheme is bound by the source format (no fallback), and a partial corpus pass resumes to the counts and manifest of an unbroken one
+ {
+  const body={filmId:'film:1',moodLabels:['a'],evidence:{k:{v:1}}},{evidence:_e,...features}=body;
+  const whole=sha256Hex(canonicalJson(body)),sep=sha256Hex(canonicalJson(features));
+  assert.equal(Rec.fingerprintBodyIdentityOk(body,whole,'legacy_full_body'),true);assert.equal(Rec.fingerprintBodyIdentityOk({...body,evidence:{k:{v:2}}},whole,'legacy_full_body'),false);
+  assert.equal(Rec.fingerprintBodyIdentityOk(body,whole),false,'the default scheme does not accept the legacy formula');assert.equal(Rec.fingerprintBodyIdentityOk(body,sep),true,'separated evidence: the evidence map is not part of this digest');
+  assert.equal(Rec.fingerprintBodyIdentityOk(body,sep,'legacy_full_body'),false);assert.equal(Rec.fingerprintBodyIdentityOk(body,whole,'nope'),false);
+  const progress={},all=await Rec.reconcileCorpus(corpus(12),{resolve,assess,progress});
+  const first=[],rest=[];let n=0;for await(const f of corpus(12)){(n++<5?first:rest).push(f);}
+  const p1={},part=await Rec.reconcileCorpus(first,{resolve,assess,progress:p1}),resumed=await Rec.reconcileCorpus(rest,{resolve,assess,resume:p1.snapshot()});
+  assert.deepEqual(resumed,all,'the resumed pass has the counts and the manifest of the unbroken pass');assert.equal(part.films,5);void progress;
+  await assert.rejects(Rec.reconcileCorpus([],{resolve,assess,resume:{comparatorVersion:99}}),/resume_invalid/);
+ }
  const changed=await Rec.reconcileCorpus((function*(){for(let n=0;n<20;n++)yield n===9?filmOf(8):filmOf(n%7);})(),{resolve,assess});
  assert.notEqual(changed.manifestDigest,small.manifestDigest,'one changed Film changes the digest');
  // the corpus is consumed lazily, one Film at a time (an async source works the same way)
