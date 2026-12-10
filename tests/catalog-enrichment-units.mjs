@@ -168,6 +168,25 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
   assert.ok(['settled','noop'].includes(again.state),'the verdict equals the old walk: '+again.state);
   assert.equal(receipts(w.file,KEY).length,before,'nothing written');
   assert.deepEqual(metaOf(w.file),{year:1999,runtime:null},'the stored facts are untouched');}
+ // caller level (review P1.4), person and credits: authority first. With the effect in place and 150 newer same-digest receipts of foreign request ids behind it, the unit settles or no-ops and writes nothing (the old
+ // walk's verdict); with the effect REMOVED the same applied receipts are historical and the unit writes again (never settled on a receipt alone).
+ {const w=world();seedFilm(w.file);
+  const person=id=>({id,at:T,person:{roleId:id.slice('person:'.length),contractVersion:2,externalIds:[{scheme:'tmdb_person',value:id.split('/')[1],trusted:true,conflicting:false}]}});
+  const pid='person:tmdb_actor/9',pk=U.unitKeys.person(pid);
+  const first=await U.runUnit(w.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});assert.equal(first.state,'applied');
+  const dig=rows(w.file,`SELECT content_digest AS d FROM canonical_write_receipt WHERE operation_key='${pk}'`)[0].d;
+  const same=i=>old(i).replace(`'${KEY}'`,`'${pk}'`).replace(/'old-/g,"'psame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  const r=sqlite(w.file,Array.from({length:150},(_,i)=>same(3000+i)).join(''));assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const count=()=>rows(w.file,`SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation_key='${pk}'`)[0].n;
+  const before=count();
+  const again=await U.runUnit(w.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'person: '+again.state);assert.equal(count(),before,'nothing written');
+  // the effect absent: in another world the same applied receipts exist but the Person does not, so they are historical and the unit writes
+  const w2=world();seedFilm(w2.file);
+  assert.equal(sqlite(w2.file,Array.from({length:3},(_,i)=>same(4000+i)).join('')).status,0);
+  const written=await U.runUnit(w2.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});
+  assert.equal(written.state,'applied','applied receipts of the digest without the effect are historical: '+written.state);
+  assert.equal(rows(w2.file,`SELECT COUNT(*) AS n FROM person WHERE id='${pid}'`)[0].n,1,'the Person is written');}
  // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
