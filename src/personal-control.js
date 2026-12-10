@@ -24,7 +24,7 @@ import {applyFailure,applyProgress,emptyBudget,BUDGET_CAPS,failureClass} from '.
 
 // The retained Diary identity decision code, loaded unchanged (the classifier the settle path charges from; see src/letterboxd-diary-identity.js).
 const retainedDiary=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-diary-identity.js',import.meta.url),'utf8')+'\n;LetterboxdDiaryIdentity',{crypto:globalThis.crypto,TextEncoder,fetch:globalThis.fetch});
-export const {classify:diaryClassOf,reviewDelayMs,transportDelayMs}=retainedDiary;
+export const {classify:diaryClassOf,reviewDelayMs,transportDelayMs,unclassifiedReason:diaryUnclassifiedReason,unclassifiedDelay:diaryUnclassifiedDelayMs,dispositionOf:diaryDispositionOf}=retainedDiary;
 
 export const DIARY_MAX_ATTEMPTS=retainedDiary.MAX_ATTEMPTS; // 6: only a `gone` or `definite` answer charges one (ADR 0207 decision 4b, retained).
 export const DIARY_IDENTITY_CAP=200,DIARY_BACKLOG_CAP=2000; // the retained document caps (src/letterboxd-facts.js), now row counts.
@@ -190,12 +190,10 @@ export async function reserveDiaryCheck(env,{lid,slug=null,checkId,now=nowIso,un
  return transact(db,()=>diaryRead(db,lid),state=>{
   const marker=openMarker(state.marker),entry=state.entry;
   if(entry?.reservation_check_id===checkId)return {value:{outcome:'already_reserved',replay:true,rev:Number(entry.rev)}};
-  if(entry&&Number(entry.attempts)>=DIARY_MAX_ATTEMPTS&&entry.class!=='settled')return {value:{outcome:'at_cap',attempts:Number(entry.attempts),rev:Number(entry.rev)}};
   if(entry?.class==='settled')return {value:{outcome:'settled',rev:Number(entry.rev)}};
   if(entry?.reservation_until&&Date.parse(entry.reservation_until)>atMs)return {value:{outcome:'in_flight',retryAt:entry.reservation_until,rev:Number(entry.rev)}};
   const guard=stageCAssertion(marker);
   if(entry)return {batch:[guard,revGuard('personal_diary_identity','lid=? AND rev=?',[lid,Number(entry.rev)]),['UPDATE personal_diary_identity SET reservation_check_id=?,reservation_until=?,rev=rev+1,updated_at=? WHERE lid=? AND rev=?',[checkId,untilIso,at,lid,Number(entry.rev)]],...compat(compatBump)],value:{outcome:'reserved',rev:Number(entry.rev)+1,reservationUntil:untilIso}};
-  if(state.backlog&&Number(state.backlog.attempts)>=DIARY_MAX_ATTEMPTS)return {value:{outcome:'at_cap',attempts:Number(state.backlog.attempts),rev:Number(state.backlog.rev)}};
   if(state.entryCount>=DIARY_IDENTITY_CAP)return {value:{outcome:'diary_cap',count:state.entryCount}};
   const insert=['INSERT INTO personal_diary_identity ('+ENTRY_COLS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
    [lid,slug??state.backlog?.slug??null,null,'checking','not_now',state.backlog?Number(state.backlog.attempts):0,0,state.backlog?.queued_at??at,at,null,null,null,null,null,null,checkId,untilIso,1,at]];
@@ -230,12 +228,13 @@ export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldo
    return {value:{outcome:'entry_changed',rev:Number(entry.rev)}};
   }
   const charged=cls==='gone'||cls==='definite';
-  if(charged&&Number(entry.attempts)>=DIARY_MAX_ATTEMPTS)return {batch:[stageCAssertion(marker),revGuard('personal_diary_identity','lid=? AND rev=? AND reservation_check_id=?',[lid,Number(entry.rev),checkId]),['UPDATE personal_diary_identity SET reservation_check_id=NULL,reservation_until=NULL,rev=rev+1,updated_at=? WHERE lid=? AND rev=?',[at,lid,Number(entry.rev)]],...compat(compatBump)],value:{outcome:'at_cap',attempts:Number(entry.attempts),terminal:true,class:cls,reservationReleased:true,rev:Number(entry.rev)+1}};
   let attempts=Number(entry.attempts),streak=Number(entry.streak),next=entry.next_attempt_at??at;
   if(cls==='transport'){streak+=1;next=toIso(Math.max(atMs+transportDelayMs(streak),cooldownUntil?isoMs(cooldownUntil):0));}
   else if(charged){attempts+=1;streak=0;next=toIso(atMs+reviewDelayMs(attempts));}
   else if(cls==='settled')next=null;
-  const terminal=charged&&attempts>=DIARY_MAX_ATTEMPTS;
+  // ADR 0252 (review round 6): an UNCLASSIFIED reason (outside every positive inventory) is an uncharged `not_now` that waits the fixed last-tier delay, never immediately due again; a known `not_now` reason keeps its place as before.
+  else if(cls==='not_now'&&diaryUnclassifiedReason(reason))next=toIso(atMs+diaryUnclassifiedDelayMs());
+  const terminal=false; // ADR 0252: the attempt cap ends nothing; `needs_owner_review` is a visibility label the reader derives
   return {batch:[stageCAssertion(marker),revGuard('personal_diary_identity','lid=? AND rev=? AND reservation_check_id=?',[lid,Number(entry.rev),checkId]),['UPDATE personal_diary_identity SET reason=?,class=?,attempts=?,streak=?,next_attempt_at=?,last_attempt_at=?,tmdb=COALESCE(?,tmdb),check_id=?,reservation_check_id=NULL,reservation_until=NULL,rev=rev+1,updated_at=? WHERE lid=? AND rev=? AND reservation_check_id=?',
    [short,cls,attempts,streak,next,at,tmdb,checkId,at,lid,Number(entry.rev),checkId]],...compat(compatBump)],
   value:{outcome:'settled',class:cls,reason:short,attempts,streak,nextAttemptAt:next,terminal,rev:Number(entry.rev)+1}};
@@ -244,7 +243,7 @@ export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldo
 // Queue an id the full identity table could not take (the retained backlog: an id already queued keeps its record; an id with an entry is never queued).
 export async function enqueueDiaryBacklog(env,{lid,slug=null,queuedAt,attempts=0,now=nowIso,compatBump=true}={}){
  checkLid(lid);checkSlug(slug);checkIso(queuedAt,'queuedAt');
- if(!Number.isInteger(attempts)||attempts<0||attempts>DIARY_MAX_ATTEMPTS)throw refuse('invalid_attempts');
+ if(!Number.isInteger(attempts)||attempts<0)throw refuse('invalid_attempts');
  const db=handle(env),at=now();
  return transact(db,async()=>{
   const out=await readBatch(db,[[markerRow,['C']],['SELECT rev FROM personal_diary_identity WHERE lid=?',[lid]],['SELECT rev FROM personal_diary_backlog WHERE lid=?',[lid]],['SELECT COUNT(*) AS n FROM personal_diary_backlog',[]]]);
@@ -288,7 +287,7 @@ export async function ownerDiaryAction(env,{action,lid,expectedRev,by,why=null,n
 // The due ids of one step, in the retained stable order (next attempt, then queue position): indexed, bounded, reservation-aware.
 export async function dueDiaryEntries(env,{now=nowIso,limit=50}={}){
  const db=handle(env),at=now(),size=Math.max(1,Math.min(Number(limit)||50,500));
- const out=await readBatch(db,[[markerRow,['C']],['SELECT '+ENTRY_COLS+' FROM personal_diary_identity WHERE next_attempt_at IS NOT NULL AND next_attempt_at<=? AND attempts<? AND (reservation_until IS NULL OR reservation_until<=?) ORDER BY next_attempt_at,queued_at,lid LIMIT ?',[at,DIARY_MAX_ATTEMPTS,at,size]]]);
+ const out=await readBatch(db,[[markerRow,['C']],['SELECT '+ENTRY_COLS+' FROM personal_diary_identity WHERE next_attempt_at IS NOT NULL AND next_attempt_at<=? AND (reservation_until IS NULL OR reservation_until<=?) ORDER BY next_attempt_at,queued_at,lid LIMIT ?',[at,at,size]]]);
  openMarker(out[0].results?.[0]??null);
  return out[1].results||[];
 }
@@ -379,12 +378,7 @@ export async function chargeRatedSourceAttempt(env,{archiveSha,code,expectedRev,
   if(row.state!=='admitting')return {value:{outcome:'not_eligible',state:row.state,rev:Number(row.rev)}};
   if(history&&!state.historyOk)return {value:{outcome:'refused',reason:'history_moved',rev:Number(row.rev)}};
   const attempts=Number(row.source_attempts)+1;
-  const terminal=attempts>=RATED_SOURCE_MAX_ATTEMPTS;
-  if(terminal){
-   if(!terminalReason)return {value:{outcome:'refused',reason:'terminal_reason_required',attempts:Number(row.source_attempts),rev:Number(row.rev)}};
-   if(!history)return {value:{outcome:'refused',reason:'history_required',attempts:Number(row.source_attempts),rev:Number(row.rev)}};
-   if(!state.manifestPin)return {value:{outcome:'refused',reason:state.manifestReason||'manifest_incomplete',attempts:Number(row.source_attempts),rev:Number(row.rev)}};
-  }
+  const terminal=false; // ADR 0252 decision 6: the source attempt cap ends nothing; the attempts keep counting for visibility
   const batch=[stageCAssertion(marker),revGuard('personal_rated_candidate','archive_sha256=? AND code=? AND rev=? AND source_attempts=?',[archiveSha,code,expectedRev,Number(row.source_attempts)]),revGuard('personal_rated_archive','archive_sha256=? AND revision=?',[archiveSha,Number(state.archive.revision)])];
   if(history)batch.push(historyStatement(history));
   if(terminal)batch.push(manifestGuardStatement(state.manifestPin));

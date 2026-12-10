@@ -236,6 +236,10 @@ export function continuationGate(initial, facts, effects) {
   if (initial.pending === 0) return {go: false, reason: 'drained'};
   const durable = (Number(initial.resolved) || 0) + (Number(initial.terminal) || 0) + (Number(counts.moved) || 0) > 0;
   const recovery = facts?.drained === false && effects?.drained === true;
+  // ADR 0252 decision 5: an INITIAL admission step cut short by its resource envelope (`stopped: budget`, due rows remain, its cursor of offered ids) is incomplete, not a non-moving pass. The continuation starts from that
+  // cursor, so the rows behind the offered ones are reached; the error, transport and unknown-pending gates above still win.
+  const cursor = initial.stopped === 'budget' && Array.isArray(initial.cursor) && initial.cursor.length ? initial.cursor : null;
+  if (cursor) return {go: true, cursor};
   return durable || recovery ? {go: true} : {go: false, reason: 'no_progress'};
 }
 // AIR-783 / ADR 0240 decision 5 (class (a)): the D1 Event form of the two frozen slot payloads. The Event is built from the SAME fitted payload the
@@ -862,18 +866,21 @@ export async function run(env, payload, step, hooks = {}) {
   // wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
   // the existing step cap and the slot deadline. Every step result is kept and aggregated into the slot summary with the reason it stopped. It never changes an Event outcome and never delays the close past the deadline.
   let admissionStop = null;
+  let admissionCursor = null;
   const admissionSteps = [];
   const admissionRan = isPort(ports.watchlist) && ['committed', 'no_change'].includes(watchlist.outcome);
   if (admissionRan && typeof ports.watchlist.continueAdmission === 'function') {
     const gate = continuationGate(watchlist.admission, watchlist.facts, effectsResult);
     if (!gate.go) admissionStop = gate.reason;
     else {
+      admissionCursor = Array.isArray(gate.cursor) ? gate.cursor : null;
       admissionStop = 'step_cap';
       for (let i = 0; i < LIMITS.stepCap; i++) {
         if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
-        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
+        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx, {cursor: admissionCursor}).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
         admissionSteps.push(result);
+        admissionCursor = Array.isArray(result.cursor) ? result.cursor : null;
         // Every stop has a typed reason: a step that neither continues nor says why is not "drained".
         if (result.more !== true) { admissionStop = result.reason || 'unclassified'; break; }
       }

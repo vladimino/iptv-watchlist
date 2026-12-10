@@ -210,6 +210,10 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // the early facts diagnostic is persisted with its code and never turns the outcome into a failure
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[],{facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});
  assert.deepEqual(summaryOf(r).facts,{drained:false,code:'effect_failed'});assert.equal(r.result.status,'finished');
+ // a budget-cut step's cursor reaches the NEXT admission step and is dropped when a step returns none
+ {const seen=[];const cuts=[done({more:true,pending:5,cursor:['a','b']}),done({more:true,resolved:1,pending:3,counts:{moved:1}}),done({more:false,reason:'drained',pending:0})];
+  order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{...wl('committed',[]),continueAdmission:async(c,o)=>{seen.push(o?.cursor??null);return cuts.shift();}},reconcile:mkp('reconcile')});
+  assert.deepEqual(seen,[null,['a','b'],null],'cursor carried one step, then reset');}
  // an unobserved value stays unknown: a failing step leaves `pending` null, records the code and ends the continuation (never reported as drained)
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true,resolved:3,pending:3,counts:{moved:3}}),new Error('d1')]),reconcile:mkp('reconcile')});
  sum=summaryOf(r).admission;assert.equal(r.result.reason,'complete');assert.deepEqual([sum.pending,sum.stop,sum.steps,sum.resolved],[null,'admission_failed',2,6]);assert.ok(order.includes('reconcile'));
@@ -237,6 +241,23 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // the pure helpers
  assert.deepEqual(Sync.aggregateAdmission(null,[],null),null);
  assert.deepEqual(Sync.continuationGate(adm(),null,null),{go:true});
+ // P1.3c: an INITIAL step cut short by its budget (zero movement, rows remain, a cursor) opens the continuation with that cursor; error, transport and unknown pending still close first.
+ {const cut=adm({resolved:0,terminal:0,pending:5,stopped:'budget',cursor:['a','b','c'],counts:{moved:0,checked:12,transport:0}});
+  assert.deepEqual(Sync.continuationGate(cut,null,null),{go:true,cursor:['a','b','c']});
+  assert.equal(Sync.continuationGate({...cut,counts:{moved:0,transport:1}},null,null).reason,'transport');
+  assert.equal(Sync.continuationGate({...cut,error:'admission_failed'},null,null).go,false);
+  assert.equal(Sync.continuationGate({...cut,pending:null},null,null).reason,'pending_unknown');
+  assert.equal(Sync.continuationGate({...cut,pending:0},null,null).reason,'drained');
+  assert.equal(Sync.continuationGate({...cut,stopped:'moved'},null,null).reason,'no_progress','only a budget cut is incomplete');
+  assert.equal(Sync.continuationGate({...cut,cursor:[]},null,null).reason,'no_progress','without a cursor nothing is carried');
+  // end to end through the real slot: initial scan -> budget-cut admission -> actual continuation(cursor) -> healthy tail
+  const seen=[];const steps=[{more:true,resolved:1,pending:0,counts:{moved:1}}];
+  const w2={run:async()=>({done:true,outcome:'committed',admission:cut,facts:null,snapshotVersion:5,total:9}),afterRecorded:async()=>({drained:true}),
+   continueAdmission:async(c,o)=>{seen.push(o?.cursor??null);return steps.shift()||{more:false,reason:'drained',resolved:0,terminal:0,pending:0,counts:{}};}};
+  const r2=await wholeRun({ratings:mkp('ratings'),watchlist:w2,reconcile:mkp('reconcile')});
+  assert.deepEqual(seen[0],['a','b','c'],'the first continuation is seeded from the initial cursor');
+  const s2=JSON.parse(r2.f.db.sql("SELECT watchlist_summary AS s FROM letterboxd_slot")[0].s).admission;
+  assert.notEqual(s2.stop,'no_progress','the slot does not close as no_progress before the healthy tail is offered');assert.ok(s2.resolved>=1);}
 }
 // 5c4. AIR-697 (review of PR #1101, second round): the final state is an AUTHORITATIVE read of the ledger, and an unknown value is typed and never read as drained. Everything below goes through the real close path.
 {
