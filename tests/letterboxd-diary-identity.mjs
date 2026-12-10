@@ -45,6 +45,15 @@ const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContex
 // AIR-670 / ADR 0217 decision 3: the typed outcomes ride the existing retry contract (ADR 0207 decision 4b): charged ones are `definite`, the unavailable one is `transport`; nothing new is `gone` or settled.
 for (const reason of ['tmdb_contradiction', 'page_unreadable', 'tmdb_fetch_failed', 'tmdb_not_movie']) assert.equal(Identity.classify(reason), 'definite', reason);
 assert.equal(Identity.classify('tmdb_unavailable'), 'transport');
+// ADR 0252 (review round 6): a reason outside every positive inventory is NOT a charged answer. It is an uncharged `not_now` with the fixed last-tier delay; the persisted class enum is unchanged and the report disposition is derived.
+for (const reason of ['brand_new_reason', 'x', '']) { assert.equal(Identity.classify(reason), 'not_now', reason); assert.equal(Identity.unclassifiedReason(reason), true, reason); }
+for (const reason of ['not_found', 'redirect_loop', 'tmdb_contradiction', 'timeout', 'deferred', 'verified', 'linking', 'claim_pending']) assert.equal(Identity.unclassifiedReason(reason), false, reason);
+assert.equal(Identity.unclassifiedDelay(), 48 * 3600000, 'the fixed last tier, the same at every repetition');
+assert.equal(Identity.dispositionOf({reason: 'brand_new_reason', class: 'not_now'}), 'unclassified');
+assert.equal(Identity.dispositionOf({reason: 'brand_new_reason', class: 'definite'}), 'definite', 'a previous typed evidence entry keeps its stored class');
+assert.equal(Identity.dispositionOf({reason: 'deferred', class: 'not_now'}), 'not_now');
+assert.equal(Identity.dispositionOf({reason: 'brand_new_reason'}), 'unclassified', 'a legacy entry without a stored class is derived');
+assert.equal(Identity.dispositionOf({reason: 'not_found', class: 'gone'}), 'gone');
 const env = {BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
 
 const filmPage = ({lid, slug, title, year, tmdbIds = ['900001'], type = 'movie', shortlink = true, canonicalSlug = slug}) => {

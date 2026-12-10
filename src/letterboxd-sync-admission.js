@@ -45,11 +45,11 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     // ADR 0252 decision 10, class 5: a reopened UNKNOWN legacy row carries its obligation (`resolvedBy` mark). A check that did not ANSWER for it (no outcome, unreadable source, no attempt count, an undecided answer) keeps the
     // mark, its reason (NULL included) and its attempts, charges nothing and waits the last tier before the next natural check: never re-offered every slot, never invented movement.
     const MARK = repository.LEGACY_UNKNOWN_MARK || 'legacy_unknown_recheck';
-    const marked = row => row.resolvedBy === MARK;
+    const marked = row => typeof repository.legacyUnknownMarked === 'function' ? repository.legacyUnknownMarked(row.resolvedBy) : row.resolvedBy === MARK || (typeof row.resolvedBy === 'string' && row.resolvedBy.startsWith(MARK + '|'));
     const deferMarked = async row => {
       const at = Math.max(now, ctx.now());
       const delay = typeof identity.reviewDelayMs === 'function' ? identity.reviewDelayMs(Math.max(row.attempts, identity.MAX_ATTEMPTS)) : 48 * 3600000;
-      const done = await repository.settleAdmission(ctx.env, {lid: row.lid, now, state: 'pending', attempts: row.attempts, reason: row.lastReason, resolvedBy: MARK, nextRetryAt: new Date(at + delay).toISOString(), expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards});
+      const done = await repository.settleAdmission(ctx.env, {lid: row.lid, now, state: 'pending', attempts: row.attempts, reason: row.lastReason, resolvedBy: row.resolvedBy, nextRetryAt: new Date(at + delay).toISOString(), expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards});
       if (!done.ok && done.reason === 'conflict') counts.rowChanged++;
       return done;
     };
@@ -82,7 +82,11 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
     let out;
     try { out = await identity.resolve(fenceEnv(ctx.env, ctx.epoch), offered, {clock: ctx.now, remaining: () => Math.max(0, ctx.deadline - ctx.now()), route: 'watchlist_admission'}); }
-    catch { return {resolved: 0, pending: due.pending, terminal: 0, error: 'identity_check_failed', counts}; }
+    catch {
+      // A check that threw answered nothing: a row that owes its reconciliation check keeps the mark and waits the last tier (no charge, no inferred settlement); the step still reports the typed failure.
+      for (const row of due.rows) if (unreadable[row.lid] !== true && marked(row)) await deferMarked(row);
+      return {resolved: 0, pending: due.pending, terminal: 0, error: 'identity_check_failed', counts};
+    }
     for (const key of ['capRefused', 'backlogFull']) counts[key] += Number(out?.counts?.[key]) || 0;
     const links = await identity.diaryLinks(ctx.env, offered.map(item => item.lid)).catch(() => new Map());
     // Every settle carries the row's token as read with the due list (AIR-599, review of PR #1009): a row an owner requeued or dismissed since cannot be overwritten by the outcome of a check that started before.
@@ -114,7 +118,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
         const by = (label?.lidOnly === true && !tmdb ? LID_ONLY_RESOLVED_BY : 'identity:' + (tmdb || 'verified')).slice(0, 200);
         // AIR-673: a lid-only success settles the row with the SAME current-ownership assertion in the ledger batch; a failed settlement leaves the row due (the row, not the label, is what the ledger trusts).
         const ownerGuard = label?.lidOnly === true && !tmdb && Array.isArray(outcome?.ownerGuard) ? outcome.ownerGuard : null;
-        if (label?.lidOnly === true && !tmdb && !ownerGuard) { counts.notNow++; continue; }
+        if (label?.lidOnly === true && !tmdb && !ownerGuard) { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
         const done = await settle(row, {state: 'resolved', attempts: row.attempts, resolvedBy: by}, ownerGuard);
         if (done.ok) { resolved++; counts.resolved++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
@@ -126,7 +130,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       }
       // Ambiguous completion is not a charged answer: a settled/linked outcome rejected above (owed or unknown obligation)
       // keeps the pending row due for the later authoritative decision — never an attempt-cap settlement.
-      if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; continue; }
+      if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
       if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;

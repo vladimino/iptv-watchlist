@@ -270,6 +270,20 @@ const file=fresh('d1'),env=world(file);
   seedRow(base);
   const pair=await Promise.all([step(),step()]);
   assert.equal(rowOf('rc2').sourceAttempts,4,'two concurrent checks of the same row charge exactly once: '+JSON.stringify(pair.map(x=>[x.reason,x.writes])));
+  // P1.5b: the deterministic interleaving. B reads attempts=3 and starts its external check; A then reads 3 and charges 4 BEFORE B's reply returns. B's reply is stale (its token is the row it read before the check): it charges nothing and is not rebased onto 4.
+  {seedRow({...base,sourceAttempts:3});
+   let open;const gate=new Promise(r=>{open=r});let started;const began=new Promise(r=>{started=r});
+   const pendingB=Candidates.identityStep(env,{sha:SHA,fetchImpl:async(...args)=>{started();await gate;return fetchImpl(...args)}});
+   await began;
+   const a=await step();assert.equal(rowOf('rc2').sourceAttempts,4,'A charged first: '+JSON.stringify(a));
+   open();const b=await pendingB;
+   assert.equal(rowOf('rc2').sourceAttempts,4,'the stale reply of B charges nothing (not 5): '+JSON.stringify(b));assert.equal(b.writes,false);
+   // a lost reply with the same original token: the same stale check cannot charge twice either
+   seedRow({...base,sourceAttempts:3});
+   let open2;const gate2=new Promise(r=>{open2=r});let started2;const began2=new Promise(r=>{started2=r});
+   const lostB=Candidates.identityStep(env,{sha:SHA,fetchImpl:async(...args)=>{started2();await gate2;return fetchImpl(...args)}});
+   await began2;await step();await step();
+   open2();await lostB;assert.equal(rowOf('rc2').sourceAttempts,5,'two later checks charge twice; the stale one adds nothing');}
   seedRow({...base,sourceAttempts:5});
   const race=await Promise.all([step(),step(),step()]);
   assert.equal(rowOf('rc2').sourceAttempts,6,'the loser of the race to the cap never charges the parked row again');assert.ok(Date.parse(rowOf('rc2').sourceRetryAt)>Date.now());
@@ -332,6 +346,25 @@ const file=fresh('d1'),env=world(file);
   reset();setDocD1(file,KEY,docOf(2));
   const even=await step();
   assert.notEqual(even.reopened,true);assert.equal(rowOf('rc9b').state,'needs_review','an even revision serves the healthy queue first');
+ }
+ // (2b-fair2) review round 6: a backlog of legacy cap-written rows far above one per step never starves a healthy pending row, and the backlog drains by one reopening per step (alternating with the healthy queue by revision parity: about one reopening per two steps, never in bulk), each reopened row then following the ordinary delayed retry
+ {
+  const kind=vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']);
+  const legacy=n=>row('rcL'+n,'9001'+(20+n),'/film/fixture-rcl-'+n+'/','Fixture Legacy '+n,2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,sourceReason:'not_found',sourceAttempts:6+n,intendedTmdb:null});
+  const healthy={...row('rcLh',null,null,'Fixture Healthy',2011),state:'pending',intendedTmdb:null,filmPath:null};
+  const candidates={rcLh:healthy};for(let n=0;n<6;n++)candidates['rcL'+n]=legacy(n);
+  reset();setDocD1(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',revision:2,candidates,checkpoint:{cursor:null,stopped:null}});
+  const reopenedAfter=[];let healthyServedAt=null;
+  for(let n=1;n<=16;n++){
+   const before=Object.values(getDocD1(file,KEY).candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
+   await step();
+   const doc=getDocD1(file,KEY),after=Object.values(doc.candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
+   assert.ok(before-after<=1,'step '+n+': at most ONE legacy row is reopened per step (never in bulk)');
+   reopenedAfter.push(after);
+   if(healthyServedAt===null&&doc.candidates.rcLh.state!=='pending')healthyServedAt=n;
+  }
+  assert.ok(healthyServedAt!==null&&healthyServedAt<=2,'the healthy pending row is served within two steps although six legacy rows wait: '+healthyServedAt+' '+JSON.stringify(reopenedAfter));
+  assert.equal(reopenedAfter[reopenedAfter.length-1],0,'the whole legacy backlog was given back to the queue, one per step: '+JSON.stringify(reopenedAfter));
  }
  // (2c) a PENDING row's terminal review (the page cannot be reviewed) reconciles first and is guarded the same way: the row stays pending
  reset();

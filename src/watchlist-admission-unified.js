@@ -82,6 +82,8 @@ const NOT_NOW_REASONS=new Set(['deferred','unavailable','admission_closed','admi
 const GONE_REASONS=new Set(['not_found']);
 // The typed BUSINESS conflict/refusal reasons of the unified admission (a proven identity fact about the source, not an operational state). Everything else is operational or unclassified and spends no attempt.
 const BUSINESS_ADMISSION_REASONS=new Set(['lid_only_present','claim_held_untrusted_or_conflicting','split_owners','tmdb_retired','second_trusted_value','film_has_untrusted_claim','canonical_identity_mismatch','code_on_other_film','other_code_on_film','ledger_refuted','not_proved','evidence_not_in_force','identity_collision','mint_id_occupied','redirect_survivor_missing','not_verified']);
+// The known OPERATIONAL (uncharged, immediately re-readable) refusal reasons. A refusal reason in neither this set nor the business set is UNCLASSIFIED: uncharged, non-terminal, and marked so the caller applies the fixed last-tier delay.
+const OPERATIONAL_ADMISSION_REASONS=new Set(['in_flight','contended','deferred','unavailable','admission_closed','admission_unavailable','admission_held','epoch_fenced','persist_failed','ownership_changed','entry_changed','old_writer_not_fenced','write_contention','evidence_ledger_absent','admission_not_d1','checking','diary_cap']);
 export const RETRY_CLASSES=Object.freeze({transport:'transport',not_now:'not_now',gone:'gone',definite:'definite'});
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -316,7 +318,8 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
  // unlisted reason is an uncharged not-now answer that stays non-terminal and is read again, never an implicit definite.
  if(outcome.outcome==='conflict'||outcome.outcome==='refused'){
   const reason=outcome.reason??outcome.outcome;
-  return pending(reason,BUSINESS_ADMISSION_REASONS.has(reason)?'definite':'not_now');
+  if(BUSINESS_ADMISSION_REASONS.has(reason))return pending(reason,'definite');
+  return pending(reason,'not_now',OPERATIONAL_ADMISSION_REASONS.has(reason)?{}:{unclassified:true});
  }
  if(outcome.outcome==='wait')return pending('in_flight','not_now',{...(outcome.dueAt?{retryAt:outcome.dueAt}:{})});
  if(outcome.outcome==='redirect')return pending('redirect','not_now');

@@ -96,6 +96,10 @@ const HOUR=3600000,MINUTE=60000;
  assert.deepEqual([s.class,s.attempts,s.nextAttemptAt],['definite',2,'2026-12-08T10:00:00.000Z']);
  s=await settle('chg-b006','deferred');
  assert.deepEqual([s.class,s.attempts,s.nextAttemptAt],['not_now',2,'2026-12-08T10:00:00.000Z']);
+ // ADR 0252 (review round 6): an UNCLASSIFIED reason (outside every positive inventory) charges nothing and waits the fixed last-tier delay (48 h), at every repetition; it is never terminal and never immediately due again
+ for(const id of ['chg-b006b','chg-b006c']){s=await settle(id,'brand_new_unlisted_reason');
+  assert.deepEqual([s.class,s.attempts,s.streak,s.nextAttemptAt,s.terminal],['not_now',2,0,'2026-12-09T10:00:00.000Z',false],id);}
+ assert.equal(diaryRow(w.file,'lidB').class,'not_now','the persisted class stays inside the existing enum');
  s=await settle('chg-b007','verified');
  assert.deepEqual([s.class,s.attempts,s.nextAttemptAt,s.terminal],['settled',2,null,false]);
  // a settled entry is not fresh-check work: the owner's requeue (resetting the budget) reopens it

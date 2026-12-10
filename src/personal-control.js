@@ -24,7 +24,7 @@ import {applyFailure,applyProgress,emptyBudget,BUDGET_CAPS,failureClass} from '.
 
 // The retained Diary identity decision code, loaded unchanged (the classifier the settle path charges from; see src/letterboxd-diary-identity.js).
 const retainedDiary=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-diary-identity.js',import.meta.url),'utf8')+'\n;LetterboxdDiaryIdentity',{crypto:globalThis.crypto,TextEncoder,fetch:globalThis.fetch});
-export const {classify:diaryClassOf,reviewDelayMs,transportDelayMs}=retainedDiary;
+export const {classify:diaryClassOf,reviewDelayMs,transportDelayMs,unclassifiedReason:diaryUnclassifiedReason,unclassifiedDelay:diaryUnclassifiedDelayMs,dispositionOf:diaryDispositionOf}=retainedDiary;
 
 export const DIARY_MAX_ATTEMPTS=retainedDiary.MAX_ATTEMPTS; // 6: only a `gone` or `definite` answer charges one (ADR 0207 decision 4b, retained).
 export const DIARY_IDENTITY_CAP=200,DIARY_BACKLOG_CAP=2000; // the retained document caps (src/letterboxd-facts.js), now row counts.
@@ -232,6 +232,8 @@ export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldo
   if(cls==='transport'){streak+=1;next=toIso(Math.max(atMs+transportDelayMs(streak),cooldownUntil?isoMs(cooldownUntil):0));}
   else if(charged){attempts+=1;streak=0;next=toIso(atMs+reviewDelayMs(attempts));}
   else if(cls==='settled')next=null;
+  // ADR 0252 (review round 6): an UNCLASSIFIED reason (outside every positive inventory) is an uncharged `not_now` that waits the fixed last-tier delay, never immediately due again; a known `not_now` reason keeps its place as before.
+  else if(cls==='not_now'&&diaryUnclassifiedReason(reason))next=toIso(atMs+diaryUnclassifiedDelayMs());
   const terminal=false; // ADR 0252: the attempt cap ends nothing; `needs_owner_review` is a visibility label the reader derives
   return {batch:[stageCAssertion(marker),revGuard('personal_diary_identity','lid=? AND rev=? AND reservation_check_id=?',[lid,Number(entry.rev),checkId]),['UPDATE personal_diary_identity SET reason=?,class=?,attempts=?,streak=?,next_attempt_at=?,last_attempt_at=?,tmdb=COALESCE(?,tmdb),check_id=?,reservation_check_id=NULL,reservation_until=NULL,rev=rev+1,updated_at=? WHERE lid=? AND rev=? AND reservation_check_id=?',
    [short,cls,attempts,streak,next,at,tmdb,checkId,at,lid,Number(entry.rev),checkId]],...compat(compatBump)],

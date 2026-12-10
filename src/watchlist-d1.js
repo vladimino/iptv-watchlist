@@ -633,7 +633,7 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=?, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?resolvedBy:(state==='pending'&&resolvedBy===LEGACY_UNKNOWN_MARK?LEGACY_UNKNOWN_MARK:null),iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
+  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=CASE ? WHEN 'resolved' THEN ? WHEN 'keep' THEN resolved_by ELSE "+RELEASE_MARK+" END, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?'resolved':(state==='pending'&&legacyUnknownMarked(resolvedBy)?'keep':'release'),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
   ...(expect?[[FENCE,[]]]:[])]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
@@ -673,6 +673,10 @@ export const UNKNOWN_RECHECK_MS=48*3600000;
 // The durable obligation of a reopened UNKNOWN legacy row (ADR 0252 decision 10, class 5), carried in the row's existing `resolved_by` column (null for every non-resolved row otherwise, and reset by an owner requeue): the row owes ONE
 // reconciliation check at the last tier's cadence. The class is not re-guessed from strings later; an answered check (a settlement, a charged outcome) clears it, an unanswered one keeps it and waits the next tier.
 export const LEGACY_UNKNOWN_MARK='legacy_unknown_recheck';
+// Retained proof (ADR 0252: no evidence is destroyed): a row that already holds a `resolved_by` value keeps it behind the mark (`legacy_unknown_recheck|<value>`, bounded to the column's 200 characters); a row without one carries the bare mark.
+// Releasing the mark (an answered check) restores the retained value, or NULL when there was none. No new column, no new schema.
+export const legacyUnknownMarked=value=>typeof value==='string'&&(value===LEGACY_UNKNOWN_MARK||value.startsWith(LEGACY_UNKNOWN_MARK+'|'));
+const RELEASE_MARK="CASE WHEN resolved_by LIKE '"+LEGACY_UNKNOWN_MARK+"|%' THEN substr(resolved_by,"+(LEGACY_UNKNOWN_MARK.length+2)+") WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' THEN NULL ELSE resolved_by END";
 // `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
 export function classifyLegacyTerminal(reason,attempts=Infinity){
  const r=reason==null?null:String(reason);
@@ -709,7 +713,7 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
   // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
   if(kind==='unknown'&&reopened>0)continue;
   const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by='"+LEGACY_UNKNOWN_MARK+"'":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by=CASE WHEN resolved_by IS NULL THEN '"+LEGACY_UNKNOWN_MARK+"' WHEN resolved_by LIKE '"+LEGACY_UNKNOWN_MARK+"%' THEN resolved_by ELSE substr('"+LEGACY_UNKNOWN_MARK+"|'||resolved_by,1,200) END":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
    [FENCE,[]]]);
   if(outcome==='ok'){reopened++;classes[kind]++;}
   else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};

@@ -484,6 +484,12 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
   const a=watchlistSettlementOf({outcome:'conflict',reason},{lid:'1Vuo'}),b=watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'});
   assert.deepEqual([a.retry,a.terminal,a.state,b.retry,b.terminal,b.state],['not_now',false,'pending','not_now',false,'pending'],String(reason));
  }
+ // review round 6: only an UNFAMILIAR reason is marked `unclassified` (the caller applies the fixed last-tier delay, no charge); a known operational one is re-readable at once; a business one is charged
+ for(const [reason,marked] of [['evidence_ledger_absent',false],['contended',false],['in_flight',false],['something_new',true],['revision_moved',true],['history_exhausted',true]]){
+  const out=watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'});
+  assert.equal(out.unclassified===true,marked,reason);assert.equal(out.retry,'not_now',reason);
+ }
+ assert.equal(watchlistSettlementOf({outcome:'refused',reason:'ledger_refuted'},{lid:'1Vuo'}).unclassified,undefined);
 }
 
 console.log('watchlist-admission-unified: ok');

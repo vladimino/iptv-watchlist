@@ -34,8 +34,28 @@ const LetterboxdDiaryIdentity=(()=>{
   if(NOT_NOW_REASONS.has(r))return 'not_now';
   if(GONE_REASONS.has(r))return 'gone';
   if(SETTLED_REASONS.has(r))return 'settled';
-  return 'definite';
+  if(DEFINITE_REASONS.has(r))return 'definite';
+  // ADR 0252 (review round 6): a reason this classifier does not know is NOT a charged source answer. It is an uncharged `not_now` that waits the fixed last-tier delay (see `unclassifiedDelay`), never terminal and never
+  // immediately due again. The persisted class enum is unchanged (migration 0073); the disposition `unclassified` is derived from the stored class and reason (`dispositionOf`), not persisted.
+  return 'not_now';
  }
+ // The positive inventory of the reasons that are a charged source answer (`definite`): the page or TMDB answered, and the answer disagrees or cannot be used. One list for every caller (the Ratings Diary phase, the Personal
+ // settlement and the Watchlist admission handoff); a reason absent from every list is `unclassified`.
+ const DEFINITE_REASONS=new Set([
+  'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','title_missing','slug_missing','page_missing','invalid_lid','lid_unverified','film_missing',
+  'evidence_unrecorded','settled_unexpected','attach_not_recorded','attach_root_invalid','admission_missing','lid_only_present','lid_only_page','lid_only_ownership_incomplete','ratings_tmdb_link','check_failed','intent_moved',
+  'unresolved','acquire_failed','cooldown_invalid','page_tools_missing','fetch_failed','tmdb_fetch_failed','oversized','link_interrupted',
+  'admission_conflict','admission_failed','admission_not_confirmed','canonical_mismatch','link_conflict','not_proved','other_code','page_year_inconsistent','page_year_missing','pending_pair_incomplete','pending_pair_mismatch',
+  // the review vocabulary of the shared page/identity evidence (src/letterboxd-identity.js) and the typed outcomes of AIR-670
+  'tmdb_contradiction','page_unreadable','duplicate_tmdb','export_year_missing','historical_alias_conflict','intent_conflict','ledger_ambiguous','ledger_candidate_differs','metadata_unparsed','not_fetched','off_site','owner_review','page_incomplete','queue_incomplete','same_title_year','shortlink_missing','title_alias_only','title_differs','tmdb_already_imported','verified_conflict','year_disagrees','year_off_by_one',
+  'bridge_conflict','bridge_retired','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','identity_not_tmdb','lid_claim_conflict','film_id_taken','code_on_other_film','other_code_on_film','other_tmdb_claim','tmdb_tv','parser_defect','tmdb_contradiction','shortlink_mismatch','slug_mismatch','source_changed','tmdb_multiple','tmdb_not_movie','tmdb_type_missing','unparsable_page','evidence_not_in_force','needs_owner_review',
+ ]);
+ // The fixed positive delay of an unclassified reason: the last review tier (48 h), the same at every repetition; it charges no attempt.
+ const unclassifiedDelay=()=>reviewDelayMs(MAX_ATTEMPTS);
+ const knownReason=reason=>{const r=String(reason||'');return TRANSPORT_REASONS.has(r)||NOT_NOW_REASONS.has(r)||GONE_REASONS.has(r)||SETTLED_REASONS.has(r)||DEFINITE_REASONS.has(r)||LINK_REASONS.has(r)||r===CLAIM_REASON;};
+ const unclassifiedReason=reason=>!knownReason(reason);
+ // The derived diagnostic disposition of a stored entry (never persisted, not an owner terminal): `unclassified` when the entry's own reason is outside every inventory; otherwise its stored/derived class.
+ const dispositionOf=entry=>{if(!entry)return null;const stored=['transport','not_now','gone','definite','settled','intent'].includes(entry.class)?entry.class:null;return (stored===null||stored==='not_now')&&unclassifiedReason(entry.reason)?'unclassified':(stored||classify(entry.reason));};
  // The class an owner sees: an entry at the attempt cap is terminal and visible (`needs_owner_review`), never dropped.
  // The PERSISTED typed class (recorded by the writer that charged/backed off the entry) wins over re-deriving a
  // class from the reason string: operational reasons (acquire_failed, cooldown_invalid, page_tools_missing)
@@ -302,7 +322,7 @@ const LetterboxdDiaryIdentity=(()=>{
    const carriedLid=reason==='source_changed'||reason==='lid_only_intent'?null:lidIntentOf(cur);
    const before=Math.max(cur?Number(cur.attempts)||0:0,item.seed||0),streakBefore=Number(cur?.streak)||0;
    let attempts=before,streak=streakBefore,next=now,checkId=cur?.checkId||null;
-   if(intent||cls==='not_now'){/* no attempt, place kept, due at the next run */}
+   if(intent||cls==='not_now'){/* no attempt, place kept; due at the next run, but an UNCLASSIFIED reason (no typed class from the adapter) waits the fixed last-tier delay */if(!intent&&!forceClass&&unclassifiedReason(reason))next=now+unclassifiedDelay();}
    else if(cls==='transport'){streak=streakBefore+1;next=Math.max(now+transportDelayMs(streak),Number.isFinite(until)?until:0);}// AIR-604: the later of the local backoff and the shared cooldown end
    else{attempts=before+1;streak=0;next=now+reviewDelayMs(attempts);checkId=cur?.reservation?.checkId||newCheckId();}
    set[item.lid]={reason:String(reason).slice(0,64),class:intent?'intent':cls,slug:item.slug||cur?.slug||null,attempts,streak,queuedAt:(cur&&queuePos(cur))||item.queuedAt||iso(now),lastAttemptAt:iso(now),nextAttemptAt:iso(next),route,...(checkId?{checkId}:{}),...(carriedLid?{lidIntent:{proofDigest:carriedLid}}:{}),...(tmdb?{tmdb:String(tmdb)}:{}),...(cur?.requeued?{requeued:cur.requeued}:{}),...(carried?{intent:{tmdb:carried,...(dueOf(cur)?{evidenceDue:true}:{})},...(cur?.pendingEvidence?{pendingEvidence:cur.pendingEvidence}:{})}:{}),...(admissionEnvelope?{admissionEnvelope}:{})};
@@ -433,7 +453,7 @@ const LetterboxdDiaryIdentity=(()=>{
    const envU=late()?null:guarded(lid);
    if(!envU){defer(item,prior);return;}
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
-   const persistEnvelope=(pair,evidence,source)=>record(item,'deferred',{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
+   const persistEnvelope=(pair,evidence,source,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
    const linkSettled=async(tmdb,src)=>{
     if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
@@ -506,9 +526,11 @@ const LetterboxdDiaryIdentity=(()=>{
      // when S2 handed one back, else the prior tag unchanged); a pure definite source refusal charges once
      if(out.reason==='pending_pair_mismatch'||out.reason==='pending_pair_incomplete'){record(item,'deferred');return;}
      if(out.retry==='not_now'){
-      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);
-      else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source);
-      else record(item,'deferred');
+      // ADR 0252 (review round 6): an UNCLASSIFIED refusal reason (the unified Watchlist handoff marks it) is kept as the entry's reason and waits the fixed last-tier delay; it is never charged and never terminal.
+      const kept=out.unclassified===true&&typeof out.reason==='string'?out.reason:'deferred';
+      if(out.pendingPair)persistEnvelope(out.pendingPair,out.pendingEvidence,out.source,kept);
+      else if(tagged)persistEnvelope(tagged.pair,tagged.evidence,tagged.source,kept);
+      else record(item,kept);
       return;
      }
      if(out.pendingPair&&(out.reason==='not_proved'||out.reason==='evidence_not_in_force'||out.reason==='evidence_ledger_absent')){persistEnvelope(out.pendingPair,out.pendingEvidence,out.source);return;}
@@ -557,7 +579,7 @@ const LetterboxdDiaryIdentity=(()=>{
    }
    if(!envU){defer(item,prior);return;}
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
-   const persistEnvelope=(pair,evidence,src)=>record(item,'deferred',{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
+   const persistEnvelope=(pair,evidence,src,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
    const linkSettled=async(tmdb,src)=>{
     if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
@@ -973,8 +995,9 @@ const LetterboxdDiaryIdentity=(()=>{
    if(!entry){outcomes.set(lid,{checked:false,class:'not_now',reason:'deferred',retryAt:null,attempts:null,streak:0,terminal:false});continue;}
    const n=Number(entry.attempts)||0,cls=LINK_REASONS.has(entry.reason)||entry.reason===CLAIM_REASON?'intent':(storedClass(entry)||classify(entry.reason));
    if(n>=MAX_ATTEMPTS&&cls!=='settled'&&checked.has(lid))counts.atCap++;
-   if(checked.has(lid)){const key=cls==='not_now'||cls==='intent'?'notNow':cls;counts[key]=(counts[key]||0)+1;}
-   outcomes.set(lid,{checked:checked.has(lid),class:cls,reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:false,needsOwnerReview:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});
+   const disposition=dispositionOf(entry);
+   if(checked.has(lid)){const key=cls==='not_now'||cls==='intent'?'notNow':cls;counts[key]=(counts[key]||0)+1;if(disposition==='unclassified')counts.unclassified=(counts.unclassified||0)+1;}
+   outcomes.set(lid,{checked:checked.has(lid),class:cls,...(disposition==='unclassified'?{disposition}:{}),reason:entry.reason,retryAt:entry.nextAttemptAt??null,attempts:n,streak:Number(entry.streak)||0,terminal:false,needsOwnerReview:n>=MAX_ATTEMPTS&&cls!=='settled',...(entry.checkId&&checked.has(lid)?{checkId:entry.checkId}:{})});
   }
   // The history guard each terminal write of this step carried (a statement a caller's OWN batch can ride with): the Watchlist ledger settles its row with it, so a competing attempt that reserved or applied between
   // this write and that settlement refuses the settlement (the row stays as it was and is read again).
@@ -1038,5 +1061,5 @@ const LetterboxdDiaryIdentity=(()=>{
   return {labels,counts,outcomes};
  }
 
- return {STEP_LIMIT,MAX_ATTEMPTS,STEP_BUDGET_MS,WRITE_RESERVE_MS,admissionConfirmed,verifyPage,verify,resolve,delayMs,classify,visibleClass,reviewDelayMs,transportDelayMs,pageReason,TRANSPORT_REASONS,NOT_NOW_REASONS};
+ return {STEP_LIMIT,MAX_ATTEMPTS,STEP_BUDGET_MS,WRITE_RESERVE_MS,admissionConfirmed,verifyPage,verify,resolve,delayMs,classify,unclassifiedReason,unclassifiedDelay,dispositionOf,visibleClass,reviewDelayMs,transportDelayMs,pageReason,TRANSPORT_REASONS,NOT_NOW_REASONS};
 })();

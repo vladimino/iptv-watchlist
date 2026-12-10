@@ -187,6 +187,45 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
   const written=await U.runUnit(w2.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});
   assert.equal(written.state,'applied','applied receipts of the digest without the effect are historical: '+written.state);
   assert.equal(rows(w2.file,`SELECT COUNT(*) AS n FROM person WHERE id='${pid}'`)[0].n,1,'the Person is written');}
+ // caller level (review round 6, P1.4): the REAL facts named-source request-dependent plan. With a localization source the Film's own replay marker is the stored source row's `request_id`: the plan is a no-op ONLY for the
+ // receipt that row names. The applied receipt that row names is OLDER than 150 newer same-digest receipts of foreign request ids; the unit must still settle through the real caller (the named receipt is a witness of
+ // its own), and write nothing. When the named receipt is absent (the row names an id no receipt carries) the foreign receipts are historical and the unit writes again.
+ {const sourced=()=>facts({localization:{sources:[{source:'tmdb',value:'Named source',sourceVersion:'tmdb:1',observedAt:T}]}});
+  const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:sourced(),now:clock()});assert.equal(first.state,'applied');
+  const named=rows(w.file,"SELECT request_id FROM film_localization_source WHERE film_id='film:tmdb:1'")[0].request_id;
+  assert.equal(named,first.requestId,'the stored source row names the applying receipt');
+  const dig=receipts(w.file,KEY)[0].content_digest;
+  const same=i=>old(i).replace(/'old-/g,"'nsame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  assert.equal(sqlite(w.file,Array.from({length:150},(_,i)=>same(5000+i)).join('')).status,0);
+  const count=()=>receipts(w.file,KEY).length,before=count();
+  const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:sourced(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the named receipt settles the unit behind 150 newer same-digest receipts: '+again.state);
+  assert.equal(count(),before,'nothing written');
+  assert.equal(rows(w.file,"SELECT request_id FROM film_localization_source WHERE film_id='film:tmdb:1'")[0].request_id,named,'the source row is untouched');
+  // Honest limit: for the same observation time the planner skips a repeated source as `stale` whatever the request id, so the replay marker and the stale rule give the SAME no-op verdict; the named witness changes no verdict here, it only guarantees that the receipt the row names is always one of the checked witnesses.
+  {const named2=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:{...sourced(),localization:{sources:[{source:'tmdb',value:'Named source',sourceVersion:'tmdb:1',observedAt:'2026-12-01T00:00:00.000Z'}]}},now:clock()});
+   assert.equal(named2.state,'applied','a NEWER observation is new work: it is written, not settled by the older receipts');}}
+ // caller level (review round 6, P1.4), credits: the same authority-first verdict through the real credits unit. With the credit in place and 150 newer same-digest receipts of foreign request ids behind it the unit
+ // settles or no-ops and writes nothing; in another world the same applied receipts exist but the credit does not, so they are historical and the unit writes (never settled on a receipt alone).
+ {const w=world();seedFilm(w.file);
+  const person=id=>({id,at:T,person:{roleId:id.slice('person:'.length),contractVersion:2,externalIds:[{scheme:'tmdb_person',value:id.split('/')[1],trusted:true,conflicting:false}]}});
+  const credits=ids=>({id:'film:tmdb:1',at:T,credits:ids.map(personId=>({personId,role:'actor'}))});
+  const pid='person:tmdb_actor/8',ck=U.unitKeys.credits('film:tmdb:1','tmdb',0);
+  assert.equal((await U.runUnit(w.env,{kind:'person',unitKey:U.unitKeys.person(pid),input:person(pid),now:clock()})).state,'applied');
+  const first=await U.runUnit(w.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});assert.equal(first.state,'applied');
+  const dig=rows(w.file,`SELECT content_digest AS d FROM canonical_write_receipt WHERE operation_key='${ck}'`)[0].d;
+  const same=i=>old(i).replace(`'${KEY}'`,`'${ck}'`).replace(/'old-/g,"'csame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  assert.equal(sqlite(w.file,Array.from({length:150},(_,i)=>same(7000+i)).join('')).status,0);
+  const count=()=>rows(w.file,`SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation_key='${ck}'`)[0].n,before=count();
+  const again=await U.runUnit(w.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'credits: '+again.state);assert.equal(count(),before,'nothing written');
+  const w2=world();seedFilm(w2.file);
+  assert.equal((await U.runUnit(w2.env,{kind:'person',unitKey:U.unitKeys.person(pid),input:person(pid),now:clock()})).state,'applied');
+  assert.equal(sqlite(w2.file,Array.from({length:3},(_,i)=>same(8000+i)).join('')).status,0);
+  const written=await U.runUnit(w2.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});
+  assert.equal(written.state,'applied','applied receipts of the digest without the credit are historical: '+written.state);
+  assert.equal(rows(w2.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:1'")[0].n,1,'the credit is written');}
  // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
