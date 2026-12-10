@@ -14,6 +14,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Authority from '../src/discovery-authority.js';
 import {admissionBounds} from '../src/domain/epg-priority-pause.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -27,7 +28,7 @@ class Bucket extends MemoryBucket{
  async delete(key){this.writes.push('delete:'+key);return super.delete(key);}
 }
 const file=root+'/branch2-route.sqlite';fs.copyFileSync(scenario.dbFile,file);
-const db=d1Standin(file);db.sql(OPEN);
+const db=d1Standin(file);db.sql(OPEN);db.sql(POST_G1_CAPTURE_SQL); // production after G1: the numbered file's batch also inserts the capture row
 {const lines=fs.readFileSync('migrations/0010_ratings_authority.sql','utf8').split('\n');db.sql([...lines.slice(53,84),...lines.slice(92,95)].join('\n'));}
 db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open'");
 const bucket=new Bucket();

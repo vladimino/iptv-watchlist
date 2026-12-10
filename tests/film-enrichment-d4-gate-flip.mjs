@@ -52,7 +52,8 @@ const populate=(file,moves=true)=>{
  ].join('\n'));
  if(moves)for(const revision of [2,3,4])sql(file,"UPDATE film_metadata_provenance_control SET mode='"+(revision===4?'hold':'enforce')+"',revision="+revision+",updated_at='"+AT+"',updated_by='fixture' WHERE id=1");
 };
-const world=(version=Infinity,moves=true)=>{const file=migrated(version);populate(file,moves);return {file,db:d1Standin(file)};};
+// the operator under test is pinned to schema 72 (--expect-schema-version 72), so its world is the chain 0001..0072 whatever is admitted later
+const world=(version=72,moves=true)=>{const file=migrated(version);populate(file,moves);return {file,db:d1Standin(file)};};
 const control=file=>sql(file,'SELECT id,mode,revision,updated_at,updated_by,measure_gate,measure_gate_revision FROM film_metadata_provenance_control');
 const snapshot=file=>({
  receipts:sql(file,'SELECT * FROM canonical_write_receipt ORDER BY request_id'),
@@ -348,7 +349,7 @@ const rejects=(file,text)=>{try{sql(file,text);}catch(error){return String(error
 
 // ---- the mode-off case: with the provenance mode `off` the writer's classification is unmeasured/mode_off, and it still commits under `require` (live mode and the post-flip control revision) ----
 {
- const {file,db}=world(Infinity,false);
+ const {file,db}=world(72,false);
  assert.deepEqual(control(file)[0].mode,'off');
  await Op.execute('set-gate',{binding:db,params:P('require','off',1,1)});
  const live=control(file)[0];assert.deepEqual([live.mode,live.revision,live.measure_gate,live.measure_gate_revision],['off',2,'require',2]);

@@ -12,6 +12,7 @@ import {listDigest,normalizeFilms,readCurrent,pinForEpg,readAuthority,publishSna
 import {membershipDigest} from '../src/watchlist-bootstrap.js';
 import {transitionStatements,exportGuards,TRANSITIONS} from '../src/watchlist-cutover.js';
 import * as LbSync from '../src/letterboxd-sync.js';
+import {postG1CaptureSql} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-wl-cut-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -55,6 +56,8 @@ async function imported(){
  const db=d1Standin(file);
  const done=await Boot.execute('bootstrap',{binding:db,args:{run:RUN,epgGeneration:515,count:30,membersSha256:MEMBERS,sha256:SHA},now:NOW,ctx:{snapshotId:'snap-1'}});
  assert.equal(done.writeState,'committed');
+ // production after G1: the capture row is inserted by the G1 batch at the then-current pointer version (here the bootstrap import's version)
+ sqlite(file,postG1CaptureSql(Number(rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version)));
  // O4: the forward path needs the EPG checkpoint authority cut over to d1 and open first.
  sqlite(file,"UPDATE epg_checkpoint_authority SET mode='d1'");
  // the root watchlist mirror in R2 (the list the EPG published) and a write-store factory that allows only that key

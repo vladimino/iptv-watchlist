@@ -1,19 +1,20 @@
 // AIR-836: shared fixtures of the Personal relational facts tests. Synthetic data only. Every world is a scratch SQLite file built from the REAL active migration chain (migrations/NNNN_*.sql) plus the STAGED
-// Personal schema (migrations/staged/personal-facts-relational.sql), which nothing applies anywhere else.
+// Personal schema (the I1+I4 carrier section of migrations/0073_personal_facts_g1_candidate.sql, tests/personal-g1-numbered.mjs).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {observe} from '../src/personal-facts.js';
+import {ALL_ACTIVE,PREDECESSOR_CHAIN,FACTS_SQL} from './personal-g1-numbered.mjs';
 
 export const T0='2026-12-06T10:00:00.000Z';
 export const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-personal-facts-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 
-export const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-export const STAGED_FILE='migrations/staged/personal-facts-relational.sql';
-const STAGED=fs.readFileSync(STAGED_FILE,'utf8');
+export const ACTIVE=ALL_ACTIVE;
+// The I1+I4 carrier section of the numbered G1 file (verbatim), applied alone on the predecessor chain, as the former staged file was.
+export const STAGED_SQL=FACTS_SQL;
 
 export const run=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 export const sql=(file,text)=>{const r=run(file,text);if(r.status!==0)throw new Error(r.stderr);return r;};
@@ -22,9 +23,9 @@ export const one=(file,text)=>rows(file,text)[0];
 
 // The "before" schema (the active chain only) and the "after" schema (plus the staged Personal objects).
 export const before=path.join(root,'before.sqlite');
-sql(before,ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sql(before,PREDECESSOR_CHAIN.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 export const after=path.join(root,'after.sqlite');
-fs.copyFileSync(before,after);sql(after,STAGED);
+fs.copyFileSync(before,after);sql(after,STAGED_SQL);
 
 let counter=0;
 export const STAMP='2026-12-06T09:00:00.000Z';
