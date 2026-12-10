@@ -5,3 +5,18 @@
 - **Verification.** `tests/film-prediction-import.mjs` over the migrated sqlite D1 stand-in on the real 0064/0068 chain: decision to rows, replay and immutability, lineage, conflict and pointer transitions, fail-closed refusals, atomic rollback with a concurrent writer and a failing last statement, retry and hold, recovery mapping, exact fences, statement and byte accounting, composition with the P8 acknowledgement in one batch, dormancy. `tests/film-prediction-repository.mjs` gained plan evidence for the six new indexed reads.
 - **Findings.** G4: recovery intent and revision records have no relational home in 0064 (mapped and reported only). Reconciliation rows are immutable, so a changed later decision is reported (`decisionChanged`) rather than rewritten.
 - **Not proven.** No production conformance, no real corpus, no timing; the loader (G3) and the ack home (G2) are separate deliveries; production import remains the AIR-926 scoped L3 operation.
+
+## Review round 1 (Controller HOLD on head 9ad32d5): what changed
+
+- **Identity.** One whole-body fingerprint identity shared by P4 and the writer, the same one the legacy `writeFingerprint` hashes (inline evidence and `filmId` included); no stripping, no dual-hash fallback. The decision is bound to the facts (record source, binding, outcome, prompt, timestamps), and the body `filmId` is checked against the pinned spelling set. Fixtures now carry a real-writer-shaped body.
+- **Fencing.** The plan needs the activation bit ON and the exact P8 operation pin; the batch carries the exact operation guard. Replays compose to guards (owner, pointer, retry state) behind one shared fence; every plan is validated; the statement limit applies on the plan and composition path.
+- **Incremental.** The relied-on generation honours a stored invalidation and is guarded against a concurrent one; an unproven decision over an existing pointer is a typed hold (`pointer_no_longer_proven`).
+- **Control state.** Recovery records are validated and returned as `deferred_not_applied` (G4 blocker); the legacy numeric `retryAt` is converted and a journal descriptor is refused.
+- **Bounded reads.** Keyed reconciliation read, actual rows and bytes accounted, typed stop when a binding does not fit one statement.
+- **Open (explicit blockers, not delivered parity).** G4 (recovery family application) and G5 (immutable reconciliation observations, lineage-to-winner re-promotion), see [the P8 contract](../../reference/data/prediction-shadow-backfill.md). The G3 loader and G2 ack are not modified here.
+
+## Delivery evidence (tested commit)
+
+- Tested commit `f56b0398863f5335755030b926708ffdcbb395d4`, tree `f44f295008a62f0c74daedbb79f47b2244c963fa` (this evidence file is added afterwards in a docs-only commit).
+- `npm run test:all` on that tree: core suite 842 of 842 files passed (wall 679.8 s); `npm run build` passed.
+- Non-functional suite: `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` timed out at the 300 s per-file limit in both local runs; neither references the repository, reconciler or import writer. The pre-push hook then ran both suites with a 1800 s per-file limit; the nightly set is not a deploy gate. The timeout cause was not isolated further (no run of those files on a clean `main` in this session).
