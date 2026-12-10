@@ -247,11 +247,19 @@ export async function readEvent(env,id){
  return state?await verified(state):null;
 }
 
-function childStatements(env,event,gen,{skipSources=0,skipRefs=0}={}){
- // skip*: the length of the durable PREFIX of the deterministic order already appended to a staged set (resume); the rows themselves are bound to `gen`, so the stored prefix is the same body by construction.
- const refs=[...event.refs].sort(refOrder).slice(skipRefs),sources=[...event.sources].sort(sourceOrder).slice(skipSources);
- const statements=[];
- for(const source of sources){const body=sourceOf(source);statements.push(env.DB.prepare(SOURCE_STATEMENT).bind(event.id,gen,body.kind,body.ord,body.ref));}
+const ORDERED=new WeakMap();
+// The deterministic child order is computed once per input (sorting is CPU, not D1 work).
+function orderedOf(event){
+ let hit=ORDERED.get(event);
+ if(!hit){hit={refs:[...event.refs].sort(refOrder),sources:[...event.sources].sort(sourceOrder)};ORDERED.set(event,hit);}
+ return hit;
+}
+// skip*: the length of the durable PREFIX of the deterministic order already appended to a staged set (resume); `limit`: build ONLY the next unit (at most that many statements), never the whole remainder.
+// -> the statements plus how many sources and references they carry, so the caller advances its position without rereading.
+function childStatements(env,event,gen,{skipSources=0,skipRefs=0,limit=Infinity}={}){
+ const {refs:allRefs,sources:allSources}=orderedOf(event);
+ const statements=[];let sourceCount=0,refCount=0;
+ for(let at=skipSources;at<allSources.length&&statements.length<limit;at++){const body=sourceOf(allSources[at]);statements.push(env.DB.prepare(SOURCE_STATEMENT).bind(event.id,gen,body.kind,body.ord,body.ref));sourceCount++;}
  // Rows are grouped by the parameter count and by the bytes of bound text, so a statement stays inside the transport budget.
  let part=[],bytes=0;
  const flush=()=>{
@@ -259,16 +267,17 @@ function childStatements(env,event,gen,{skipSources=0,skipRefs=0}={}){
   const binds=[];
   for(const ref of part){const body=refOf(ref);binds.push(event.id,gen,body.role,body.ord,body.sourceKind,body.sourceRef,body.title,body.year,body.tmdb,body.rating,body.previousRating,body.ratingObservedAt,body.explainedBy,ref.filmId??null);}
   statements.push(env.DB.prepare(refStatement(part.length)).bind(...binds));
+  refCount+=part.length;
   part=[];bytes=0;
  };
- for(const ref of refs){
-  const body=refOf(ref);
+ if(sourceCount===allSources.length-skipSources)for(let at=skipRefs;at<allRefs.length&&statements.length<limit;at++){
+  const ref=allRefs[at],body=refOf(ref);
   const size=[body.sourceRef,body.title,body.tmdb,body.ratingObservedAt,body.explainedBy,ref.filmId].reduce((sum,value)=>sum+(value==null?0:bytesOf(value)),0)+200;
-  if(part.length>=REFS_PER_STATEMENT||(part.length&&bytes+size>STATEMENT_BYTES))flush();
+  if(part.length>=REFS_PER_STATEMENT||(part.length&&bytes+size>STATEMENT_BYTES)){flush();if(statements.length>=limit)break;}
   part.push(ref);bytes+=size;
  }
  flush();
- return statements;
+ return {statements,sources:sourceCount,refs:refCount};
 }
 function parentStatement(env,event,gen,archive=null){
  const refs=event.refs,sources=event.sources;
@@ -278,7 +287,7 @@ function parentStatement(env,event,gen,archive=null){
 }
 const legacyKeyStatement=(env,event,legacyKey,archive)=>env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(legacyKey,event.id,archive?.etag??null,archive?.uploadedAt??null);
 function insertStatements(env,event,gen,legacyKey,archive=null){
- const statements=[parentStatement(env,event,gen,archive),...childStatements(env,event,gen)];
+ const statements=[parentStatement(env,event,gen,archive),...childStatements(env,event,gen).statements];
  if(legacyKey)statements.push(legacyKeyStatement(env,event,legacyKey,archive));
  return statements;
 }
@@ -372,7 +381,7 @@ export async function classifyAgainstVisible(state,event){
 // Event is refused whole with the typed `event_inline_bound_exceeded` and the producer's pending mark keeps it owed.
 // STAGE_BATCH_STATEMENTS is a PROVISIONAL chunk size (7 references per statement): D1's real batch limits are measured at delivery (docs/reference/domain/events.md).
 export const STAGE_BATCH_STATEMENTS=50;
-export const STAGING_OBJECTS=Object.freeze(['event_stage','event_stage_open_by_age','event_stage_insert_guard','event_stage_update_guard','event_stage_no_delete','event_record_stage_seal','event_ref_stage_count','event_source_stage_count']);
+export const STAGING_OBJECTS=Object.freeze(['event_stage','event_stage_open_by_age','event_stage_claimed_by_age','event_stage_insert_guard','event_stage_update_guard','event_stage_no_delete','event_record_stage_seal','event_ref_stage_count','event_source_stage_count']);
 const STAGING_PROBE="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+names(STAGING_OBJECTS)+")) AS objects,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('event_record_insert_guard','event_ref_insert_guard','event_source_insert_guard','event_ref_no_delete','event_source_no_delete') AND sql LIKE '%event_stage%') AS guards";
 export async function stagingSchemaInstalled(env){
@@ -380,121 +389,170 @@ export async function stagingSchemaInstalled(env){
  try{row=await env.DB.prepare(STAGING_PROBE).first();}catch{throw fault('event_record_unavailable');}
  return Number(row?.objects)===STAGING_OBJECTS.length&&Number(row?.guards)===5;
 }
-const STAGE_OPEN="INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES (?,?,?,?)";
-const STAGE_PROGRESS="SELECT state,expected_refs,expected_sources,refs_appended,sources_appended FROM event_stage WHERE event_id=? AND gen=?";
-// Counter-based completeness of a SEALED set (no child count scan, no full reread): the set's own counters equal the parent's declared counts.
+const STAGE_OPEN="INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES (?,?,?,?,?)";
+const STAGE_PROGRESS="SELECT state,attempt,expected_refs,expected_sources,refs_appended,sources_appended FROM event_stage WHERE event_id=? AND gen=?";
+// Counter-based completeness of a SEALED set (no child count scan, no full reread): the set's own counters equal the parent's declared counts. The counters are a progress witness only a real,
+// ordered child append can move (the update guard of the staged carrier), and the seal is bound to the parent of this generation, so this is acknowledged without rereading the children.
 const SEALED_COMPLETE="EXISTS (SELECT 1 FROM event_record e JOIN event_stage s ON s.event_id=e.id AND s.gen=e.gen WHERE e.id=? AND e.gen=? AND s.state='sealed' AND s.refs_appended=e.child_count AND s.sources_appended=e.source_count)";
 const STAGE_OPEN_COMPLETE="EXISTS (SELECT 1 FROM event_stage WHERE event_id=? AND gen=? AND state='open' AND refs_appended=expected_refs AND sources_appended=expected_sources)";
+// The position premise of ONE append batch, asserted at commit in the same transaction as the rows: THIS incarnation of the set is still OPEN and holds exactly the prefix the batch continues.
+const STAGE_POSITION="EXISTS (SELECT 1 FROM event_stage WHERE event_id=? AND gen=? AND attempt=? AND state='open' AND refs_appended=? AND sources_appended=?)";
 
-// Stage (open and append) the children of an oversize Event, RESUMABLE and BOUNDED PER CALL. Progress is durable: the set's counters are the length of the appended prefix of the
-// deterministic child order, so a retry sends only the remainder (never replays the prefix) and a lost reply costs nothing. `budget` is the maximum number of D1 batches this call may
-// run (STAGE_BATCH_STATEMENTS statements each); when it is exhausted the call stops with the typed, retryable `event_stage_in_progress` (error.progress = {refs, sources, expectedRefs,
-// expectedSources}) and the caller continues in its next invocation. Returns {gen, complete:true} when the set holds every child and is ready for the finalization batch.
-export async function stageEvent(env,event,{budget=Infinity,authority=null}={}){
+// A budget bounds the D1 round trips (and, optionally, the wall time) of ONE publication across ALL of its internal retries; exhausting it is the typed, retryable `event_stage_in_progress`, an OWED
+// publication (the producer keeps its witness and pending mark), never a failed delivery. `limit` is a call count; the default is finite and provisional (measured at delivery).
+export const STAGE_DEFAULT_CALLS=60;
+export function makeStageBudget(limit=STAGE_DEFAULT_CALLS,{deadline=null}={}){
+ if(limit&&typeof limit==='object'&&typeof limit.spend==='function')return limit;
+ if(!Number.isInteger(limit)||limit<1)throw fault('event_stage_budget_invalid');
+ const budget={limit,used:0,deadline,progress:null,
+  spend(){
+   if(budget.used>=budget.limit||(budget.deadline!==null&&Date.now()>budget.deadline)){
+    const error=fault('event_stage_in_progress');error.owed=true;error.progress=budget.progress;error.calls=budget.used;
+    throw error;
+   }
+   budget.used++;
+  }};
+ return budget;
+}
+const newAttempt=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+const schemaCall=(env,budget)=>async()=>{budget.spend();return stagingSchemaInstalled(env);};
+
+// Stage (open and append) the children of an oversize Event: RESUMABLE, FENCED and BOUNDED. The set is opened under a fresh incarnation token (an existing OPEN set is adopted with its own), every
+// append batch asserts at commit that THIS incarnation is still open and holds exactly the prefix the batch continues (a delayed writer of a reaped or reopened set, or a concurrent twin that lost the
+// race, aborts the whole batch and re-reads; a lost reply costs nothing), and only the NEXT unit of children is built. The call stops with the typed, retryable, owed `event_stage_in_progress` when its budget
+// is spent. Returns {gen,complete:true,visible:false,attempt} when the set holds every child, or {gen,visible:true,head} when the Event is already visible (nothing is staged: the composition decides replay,
+// settlement or a permitted mutation of the visible Event).
+export async function stageEvent(env,event,{budget=null,authority=null}={}){
  const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
  if(!input.oversize)throw fault('event_stage_not_required');
- if(!await stagingSchemaInstalled(env))throw fault('event_inline_bound_exceeded');
+ budget=makeStageBudget(budget??STAGE_DEFAULT_CALLS);
+ budget.progress={refs:0,sources:0,expectedRefs:input.refs.length,expectedSources:input.sources.length};
+ if(!await schemaCall(env,budget)())throw fault('event_inline_bound_exceeded');
  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  const route=authority??await requireD1Route(env);
  const fence=()=>fenceStatement(env,d1BatchCondition(route));
- const visible=await env.DB.prepare("SELECT gen,rev_digest FROM event_record WHERE id=?").bind(input.id).first();
- if(visible){if(gen===visible.gen||gen===visible.rev_digest)return {gen,complete:true,visible:true};throw fault('event_identity_conflict');}
- await runBatch(env,[fence(),env.DB.prepare(STAGE_OPEN).bind(input.id,gen,input.refs.length,input.sources.length)]);
- const progress=await env.DB.prepare(STAGE_PROGRESS).bind(input.id,gen).first();
- if(!progress||progress.state!=='open')throw fault('event_record_contended');
- const children=childStatements(env,input,gen,{skipSources:Number(progress.sources_appended),skipRefs:Number(progress.refs_appended)});
- let batches=0;
- for(let at=0;at<children.length;at+=STAGE_BATCH_STATEMENTS){
-  if(batches>=budget){
-   const now=await env.DB.prepare(STAGE_PROGRESS).bind(input.id,gen).first();
-   const error=fault('event_stage_in_progress');error.progress={refs:Number(now?.refs_appended),sources:Number(now?.sources_appended),expectedRefs:input.refs.length,expectedSources:input.sources.length};
-   throw error;
-  }
-  await runBatch(env,[fence(),...children.slice(at,at+STAGE_BATCH_STATEMENTS)]);batches++;
+ budget.spend();
+ const head=await env.DB.prepare("SELECT gen,rev_digest FROM event_record WHERE id=?").bind(input.id).first();
+ if(head)return {gen,visible:true,head};
+ budget.spend();
+ let progress=await env.DB.prepare(STAGE_PROGRESS).bind(input.id,gen).first();
+ if(!progress){
+  budget.spend();
+  await runBatch(env,[fence(),env.DB.prepare(STAGE_OPEN).bind(input.id,gen,input.refs.length,input.sources.length,newAttempt())]);
+  budget.spend();
+  progress=await env.DB.prepare(STAGE_PROGRESS).bind(input.id,gen).first();
  }
- return {gen,complete:true,visible:false};
+ // A claimed set is being removed by the reaper (a new incarnation can only open after its row is gone); a sealed one means the parent became visible meanwhile. Both re-enter through the retry.
+ if(!progress||progress.state!=='open')throw fault('event_record_contended');
+ const attempt=String(progress.attempt);
+ let refs=Number(progress.refs_appended),sources=Number(progress.sources_appended);
+ for(;;){
+  budget.progress={refs,sources,expectedRefs:input.refs.length,expectedSources:input.sources.length};
+  const unit=childStatements(env,input,gen,{skipSources:sources,skipRefs:refs,limit:STAGE_BATCH_STATEMENTS});
+  if(!unit.statements.length)break;
+  budget.spend();
+  await runBatch(env,[fence(),assertStatement(env,STAGE_POSITION,[input.id,gen,attempt,refs,sources],'moved'),...unit.statements]);
+  refs+=unit.refs;sources+=unit.sources;
+ }
+ budget.progress={refs,sources,expectedRefs:input.refs.length,expectedSources:input.sources.length};
+ return {gen,complete:true,visible:false,attempt};
 }
 
-// The COMPOSITION SEAM for a producer whose own durable write (a checkpoint save, an outbox CAS) must share the finalization batch: the statements of the ONE atomic finalization of an
-// already staged set (stageEvent returned complete): the fence, the set-open-and-complete assertion (or the parent already visible with this gen: a replay), the parent insert (whose
-// insertion seals the set), the derived legacy key and the counter-based sealed-complete assertion. NOTHING is executed. The caller appends its OWN transition and witness
-// postconditions to the SAME batch and runs it once; `insertedIndex` is the statement index whose result tells first visibility from a replay. Not a second publisher: attemptStaged uses it.
-export async function planStagedFinalization(env,event,{registerLegacyKey=true,authority=null}={}){
+// The ONE COMPOSITION CONTRACT for a producer whose own durable write (a checkpoint save, an outbox CAS) must share the publication batch of a staged Event. Nothing is executed. The producer passes its
+// `witness` (the publishEvent witness items: checked statements with their exact change counts and settled proofs) and receives the statements of ONE atomic batch to run once:
+//   first visibility       fence, the set-open-and-complete assertion, the parent insert (its insertion seals the set), the derived legacy key, the counter-based sealed-complete assertion, the witness;
+//   replay (original or    fence, the visible-generation / current-revision premise, the counter-based sealed-complete assertion of the visible generation, the witness;
+//   current revision)
+//   settled / permitted    the verified lifecycle plan of the ONE implementation (existingPlan), with the witness inside it.
+//   mutation
+// -> {id, gen, outcome ('published'|'replayed' is decided by `outcomeOf(results)`; 'settled'|'mutated' are fixed), statements, insertedIndex, outcomeOf}. A typed defer (`event_stage_in_progress`) leaves the witness owed.
+export async function planStagedFinalization(env,event,{registerLegacyKey=true,authority=null,witness=[],budget=null,head=undefined}={}){
  const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
  if(!input.oversize)throw fault('event_stage_not_required');
- if(!await stagingSchemaInstalled(env))throw fault('event_inline_bound_exceeded');
+ budget=makeStageBudget(budget??STAGE_DEFAULT_CALLS);
+ if(!await schemaCall(env,budget)())throw fault('event_inline_bound_exceeded');
  const route=authority??await requireD1Route(env);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
- const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
- const statements=[fenceStatement(env,d1BatchCondition(route)),
-  assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?) OR "+STAGE_OPEN_COMPLETE,[input.id,gen,input.id,gen],'incomplete'),
-  parentStatement(env,input,gen),env.DB.prepare('SELECT changes() AS inserted').bind()];
- if(legacyKey)statements.push(legacyKeyStatement(env,input,legacyKey,null));
- statements.push(assertStatement(env,SEALED_COMPLETE,[input.id,gen],'incomplete'));
- return {id:input.id,gen,statements,insertedIndex:3};
+ const fence=fenceStatement(env,d1BatchCondition(route));
+ const acknowledge=witnessStatements(env,witness);
+ if(head===undefined){budget.spend();head=await env.DB.prepare("SELECT gen,rev_digest FROM event_record WHERE id=?").bind(input.id).first();}
+ if(!head){
+  const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
+  const statements=[fence,assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?) OR "+STAGE_OPEN_COMPLETE,[input.id,gen,input.id,gen],'incomplete'),
+   parentStatement(env,input,gen),env.DB.prepare('SELECT changes() AS inserted').bind()];
+  if(legacyKey)statements.push(legacyKeyStatement(env,input,legacyKey,null));
+  statements.push(assertStatement(env,SEALED_COMPLETE,[input.id,gen],'incomplete'),...acknowledge);
+  return {id:input.id,gen,statements,insertedIndex:3,outcomeOf:results=>Number(results?.[3]?.results?.[0]?.inserted)===1?'published':'replayed'};
+ }
+ if(gen===head.gen||gen===head.rev_digest){
+  const premise=gen===head.gen?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved'):assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
+  return {id:input.id,gen,statements:[fence,premise,assertStatement(env,SEALED_COMPLETE,[input.id,head.gen],'incomplete'),...acknowledge],insertedIndex:null,outcomeOf:()=>'replayed'};
+ }
+ // Another body of a visible Event: the verified lifecycle plan (it reads the Event whole: the width of a wide mutation is bounded by the Event, see docs/reference/domain/events.md).
+ budget.spend();
+ const state=await snapshot(env,input.id);
+ if(!state)throw fault('event_record_contended');
+ const plan=await existingPlan(env,state,input,gen,fence,acknowledge);
+ return {id:input.id,gen,statements:plan.statements,insertedIndex:null,outcomeOf:()=>plan.outcome};
 }
 const finishLight=async(env,id,outcome)=>{
  const row=await env.DB.prepare(READ_RECORD).bind(id).first();
  if(!row)throw fault('event_record_not_read_back');
  return resultOf(row,outcome);
 };
-async function attemptStaged(env,input,gen,witness,registerLegacyKey,authority,budget){
- if(!await stagingSchemaInstalled(env))throw fault('event_inline_bound_exceeded');
- if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
- const head=await env.DB.prepare("SELECT gen,rev_digest FROM event_record WHERE id=?").bind(input.id).first();
- if(head){
-  const fence=fenceStatement(env,d1BatchCondition(authority));
-  if(gen===head.gen||gen===head.rev_digest){
-   // A replay of a visible wide Event: ONE counter-based batch, no child read and no re-hash, the owed witness acknowledged inside it with its commit-time proof.
-   const premise=gen===head.gen?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved'):assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
-   await runBatch(env,[fence,premise,assertStatement(env,SEALED_COMPLETE,[input.id,head.gen],'incomplete'),...witnessStatements(env,witness)]);
-   return finishLight(env,input.id,'replayed');
-  }
-  // Another body of a visible Event: the verified settled / permitted-mutation plan (needs the references), with the witness acknowledged inside the checked batch.
-  const state=await snapshot(env,input.id);
-  const plan=await existingPlan(env,state,input,gen,fence,witnessStatements(env,witness));
-  await runBatch(env,plan.statements);
-  return finish(env,input.id,plan.outcome);
- }
- await stageEvent(env,input,{budget,authority});
- const plan=await planStagedFinalization(env,input,{registerLegacyKey,authority});
+async function attemptStaged(env,input,witness,registerLegacyKey,authority,budget){
+ const stagedSet=await stageEvent(env,input,{budget,authority});
+ const plan=await planStagedFinalization(env,input,{registerLegacyKey,authority,witness,budget,head:stagedSet.visible?stagedSet.head:null});
+ budget.spend();
  let results;
- try{results=await env.DB.batch([...plan.statements,...witnessStatements(env,witness)]);}catch(error){throw errorOf(error).error;}
- return finishLight(env,input.id,Number(results?.[plan.insertedIndex]?.results?.[0]?.inserted)===1?'published':'replayed');
+ try{results=await env.DB.batch(plan.statements);}
+ catch(error){
+  const mapped=errorOf(error).error;
+  // A set that is no longer open and complete (claimed by the reaper, or reopened) is a lost incarnation: the retry restarts from the durable state, it is not a corrupt Event.
+  throw mapped.code==='event_record_incomplete'?fault('event_record_contended'):mapped;
+ }
+ budget.spend();
+ return finishLight(env,input.id,plan.outcomeOf(results));
 }
 
-// The reaper (a NAMED writer, not wired to a schedule by this change): claims the oldest ABANDONED open set (older than `olderThan`, or one whose id was finalized with
-// another gen), which fences a late chunk and a late finalization, deletes its children in BOUNDED RANGES (never one statement over an unbounded set), then the set row.
-// Never touches a sealed set or a visible Event. Returns {claimed, deleted, done}; call again while `done` is false.
+// The reaper (a NAMED writer, not wired to a schedule by this change). ONE bounded step per call: it finishes a CLAIMED set (children removed in bounded ranges, then the set row), else claims the least recently
+// progressed OPEN set whose last progress is older than `olderThan`. The abandonment premise is a TIME heuristic, and it is explicitly safe to be wrong: a claim is a fenced TAKEOVER. The claim asserts at commit
+// that the set is still open with the same incarnation and still that old; from then on every append and the finalization of that incarnation is refused (state), a late delete of its children is refused once
+// the row is gone or reopened (state and incarnation), and a new incarnation can open only after the claimed row and all its children are gone. A paused live writer therefore loses its work and restarts; it never
+// corrupts a fresh incarnation. Candidate selection reads the partial indexes (`event_stage_claimed_by_age`, `event_stage_open_by_age`) with LIMIT 1. Returns {claimed, deleted, done}; call again while `done` is false.
 export const REAP_RANGE=200;
 export async function reapAbandonedStage(env,{olderThan,authority=null}={}){
  if(!await stagingSchemaInstalled(env))throw fault('event_stage_schema_absent');
  const route=authority??await requireD1Route(env);
  const fence=()=>fenceStatement(env,d1BatchCondition(route));
- let set=(await env.DB.prepare("SELECT event_id,gen FROM event_stage WHERE state='claimed' ORDER BY touched_at LIMIT 1").first())??null;
+ let set=(await env.DB.prepare(REAP_CLAIMED).first())??null;
  if(!set){
   const cutoff=String(olderThan??'');
   if(!cutoff)return {claimed:0,deleted:0,done:true};
-  await runBatch(env,[fence(),env.DB.prepare("UPDATE event_stage SET state='claimed' WHERE state='open' AND (event_id,gen) IN (SELECT s.event_id,s.gen FROM event_stage s WHERE s.state='open' AND (s.touched_at<? OR EXISTS (SELECT 1 FROM event_record e WHERE e.id=s.event_id AND e.gen<>s.gen)) ORDER BY s.touched_at LIMIT 1)").bind(cutoff)]);
-  set=(await env.DB.prepare("SELECT event_id,gen FROM event_stage WHERE state='claimed' ORDER BY created_at LIMIT 1").first())??null;
-  if(!set)return {claimed:0,deleted:0,done:true};
+  const candidate=(await env.DB.prepare(REAP_CANDIDATE).bind(cutoff).first())??null;
+  if(!candidate)return {claimed:0,deleted:0,done:true};
+  await runBatch(env,[fence(),env.DB.prepare("UPDATE event_stage SET state='claimed' WHERE event_id=? AND gen=? AND attempt=? AND state='open' AND touched_at<?").bind(candidate.event_id,candidate.gen,candidate.attempt,cutoff)]);
+  set=(await env.DB.prepare("SELECT event_id,gen,attempt FROM event_stage WHERE event_id=? AND gen=? AND attempt=? AND state='claimed'").bind(candidate.event_id,candidate.gen,candidate.attempt).first())??null;
+  if(!set)return {claimed:0,deleted:0,done:false};
  }
- const {event_id:id,gen}=set;
- let deleted=0;
+ const {event_id:id,gen,attempt}=set;
  for(const [table,columns,keyOf] of [['event_ref','role,ord',row=>[row.role,row.ord]],['event_source','kind,ord',row=>[row.kind,row.ord]]]){
   const group=table==='event_ref'?'role':'kind';
   const page=(await env.DB.prepare("SELECT "+columns+" FROM "+table+" WHERE event_id=? AND gen=? ORDER BY "+columns+" LIMIT "+REAP_RANGE).bind(id,gen).all()).results??[];
   if(!page.length)continue;
   const ranges=[];
   for(const row of page){const [g,o]=keyOf(row),last=ranges[ranges.length-1];if(last&&last.g===g)last.to=o;else ranges.push({g,from:o,to:o});}
-  await runBatch(env,[fence(),...ranges.map(range=>env.DB.prepare("DELETE FROM "+table+" WHERE event_id=? AND gen=? AND "+group+"=? AND ord>=? AND ord<=?").bind(id,gen,range.g,range.from,range.to))]);
-  deleted+=page.length;
-  return {claimed:1,deleted,done:false};
+  // The premise (this claimed incarnation) is asserted in the same batch as the deletes, so a delayed range delete cannot touch a reopened set.
+  await runBatch(env,[fence(),assertStatement(env,"EXISTS (SELECT 1 FROM event_stage WHERE event_id=? AND gen=? AND attempt=? AND state='claimed')",[id,gen,attempt],'moved'),
+   ...ranges.map(range=>env.DB.prepare("DELETE FROM "+table+" WHERE event_id=? AND gen=? AND "+group+"=? AND ord>=? AND ord<=?").bind(id,gen,range.g,range.from,range.to))]);
+  return {claimed:1,deleted:page.length,done:false};
  }
- await runBatch(env,[fence(),env.DB.prepare("DELETE FROM event_stage WHERE event_id=? AND gen=? AND state='claimed'").bind(id,gen)]);
- return {claimed:1,deleted,done:true};
+ await runBatch(env,[fence(),env.DB.prepare("DELETE FROM event_stage WHERE event_id=? AND gen=? AND attempt=? AND state='claimed'").bind(id,gen,attempt)]);
+ return {claimed:1,deleted:0,done:true};
 }
+export const REAP_CLAIMED="SELECT event_id,gen,attempt FROM event_stage WHERE state='claimed' ORDER BY touched_at LIMIT 1";
+export const REAP_CANDIDATE="SELECT event_id,gen,attempt FROM event_stage WHERE state='open' AND touched_at<? ORDER BY touched_at LIMIT 1";
 
 // ---- publishEvent ---------------------------------------------------------------------------------------------------------
 // event: {id, type, occurredAt, phase?, details, refs:[{role, ord, sourceKind, sourceRef, title?, year?, tmdb?, rating?, previousRating?,
@@ -502,15 +560,17 @@ export async function reapAbandonedStage(env,{olderThan,authority=null}={}){
 // write (a foreign key refuses an unknown one); it is stored apart from the reference as written and never enters the digest. A source
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
-export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=Infinity}={}){
+export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null}={}){
  const input=validate(event,{staged:!archive});
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).
  // AIR-793: `archive` ({authority, legacyKey, etag, uploadedAt}) is the history import's entry: a LEGACY-fenced archive admission or lifecycle mutation (the marker must prove `r2`).
  const authority=archive?archive.authority:await requireD1Route(env);
+ // ONE budget for the whole publication, shared by every internal retry (a retry never resets it).
+ const budget=input.oversize?makeStageBudget(stageBudget??STAGE_DEFAULT_CALLS):null;
  for(let attempt=1;;attempt++){
-  try{return await(input.oversize?attemptStaged(env,input,gen,witness,registerLegacyKey,authority,stageBudget):attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive));}
+  try{return await(input.oversize?attemptStaged(env,input,witness,registerLegacyKey,authority,budget):attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive));}
   catch(error){
    if(error?.code==='event_record_contended'&&attempt<MAX_ATTEMPTS)continue;
    throw error;

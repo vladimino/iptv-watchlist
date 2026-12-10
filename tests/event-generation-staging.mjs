@@ -18,6 +18,10 @@ const AT='2026-12-05T10:00:00.000Z';
 const refs=(n,tag='a')=>Array.from({length:n},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`${tag}-${i}`,title:`Фильм ${i}`,year:2000+(i%25),tmdb:String(100000+i)}));
 const big=(n,{id='slot-2026-12-05T1800-watchlist',tag='a'}={})=>({id,type:'watchlist',occurredAt:AT,details:{outcome:'ok',added:n,removed:0},refs:refs(n,tag),sources:[]});
 const G=c=>c.repeat(64);
+// Test-only: backdating `touched_at` is not a legal transition (the update guard refuses it), so the fixture drops and restores the guard around the raw UPDATE.
+const GUARD=CARRIER.match(/CREATE TRIGGER event_stage_update_guard[\s\S]*?\nEND;/)[0];
+const backdate=(file,where,at)=>exec(file,`DROP TRIGGER event_stage_update_guard; UPDATE event_stage SET touched_at='${at}' WHERE ${where}; ${GUARD}`);
+const TOKEN='0123456789abcdef0123456789abcdef';
 
 // ---- 1. the staging schema is probed; without it an oversize Event is refused whole and nothing is written -----------------------------------------------------
 {
@@ -63,7 +67,7 @@ const G=c=>c.repeat(64);
 {
  const w=world();const f=w.file;
  const ref=(id,gen,ord,src='x')=>`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) VALUES ('${id}','${gen}','added',${ord},'letterboxd','${src}');`;
- const open=(id,gen,n)=>`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES ('${id}','${gen}',${n},0);`;
+ const open=(id,gen,n)=>`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES ('${id}','${gen}',${n},0,'${TOKEN}');`;
  // a chunk on a MISSING set is refused (orphan)
  assert.match(exec(f,ref('e1',G('a'),0)),/event_ref_orphan/);
  // two same-count different-body attempts are two different sets that never merge
@@ -92,9 +96,9 @@ const G=c=>c.repeat(64);
  assert.match(exec(f,ref('e1',G('a'),2,'late')),/event_ref_sealed/);
  // an exact replay after sealing is read-only
  assert.equal(exec(f,ref('e1',G('a'),1,'y1')),null);
- // the other (never finalized) set of the same id is now superseded dead data: the reaper claims it as a superseded generation
- assert.match(exec(f,`UPDATE event_stage SET state='sealed' WHERE event_id='e1' AND gen='${G('b')}'`),/event_stage_incomplete/);
- const superseded=await Store.reapAbandonedStage(w.env,{olderThan:'2000-01-01T00:00:00.000Z'});
+ // the other (never finalized) set of the same id is now superseded dead data that no writer can progress: it goes stale and the reaper claims it
+ assert.match(exec(f,`UPDATE event_stage SET state='sealed' WHERE event_id='e1' AND gen='${G('b')}'`),/event_stage_counter/);
+ const superseded=await Store.reapAbandonedStage(w.env,{olderThan:'2999-01-01T00:00:00.000Z'});
  assert.equal(superseded.claimed,1);
  let k=0,st=superseded;while(!st.done&&k++<5)st=await Store.reapAbandonedStage(w.env,{});
  assert.equal(st.done,true);assert.equal(count(f,'event_stage'),1,'only the sealed, published set remains');
@@ -106,12 +110,12 @@ const G=c=>c.repeat(64);
  const w=world();const f=w.file;
  // an abandoned set: opened and partially appended, never finalized
  const gen=G('c');
- assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,created_at,touched_at) VALUES ('ab','${gen}',450,0,'2020-01-01T00:00:00.000Z','2020-01-01T00:00:00.000Z');`),null);
+ assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt,created_at,touched_at) VALUES ('ab','${gen}',450,0,'${TOKEN}','2020-01-01T00:00:00.000Z','2020-01-01T00:00:00.000Z');`),null);
  const rows=Array.from({length:450},(_,i)=>`('ab','${gen}','added',${i},'letterboxd','s${i}')`);
  assert.equal(exec(f,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) VALUES ${rows.slice(0,449).join(',')};`),null);
  // a LIVE slow attempt (recent progress) is not abandoned even when it was opened long ago
  assert.deepEqual(await Store.reapAbandonedStage(w.env,{olderThan:'2021-01-01T00:00:00.000Z'}),{claimed:0,deleted:0,done:true});
- assert.equal(exec(f,`UPDATE event_stage SET touched_at='2020-01-01T00:00:00.000Z' WHERE event_id='ab'`),null);
+ assert.equal(backdate(f,"event_id='ab'",'2020-01-01T00:00:00.000Z'),null);
  // a visible Event is never reaped, a young set is not abandoned
  const noop=await Store.reapAbandonedStage(w.env,{olderThan:'2019-01-01T00:00:00.000Z'});assert.deepEqual(noop,{claimed:0,deleted:0,done:true});
  // claim: fences a late chunk and a late finalization
@@ -122,7 +126,7 @@ const G=c=>c.repeat(64);
  let guard=0;while(!step.done&&guard++<10)step=await Store.reapAbandonedStage(w.env,{});
  assert.equal(step.done,true);assert.ok(guard>=1,'more than one bounded call was needed');
  assert.equal(count(f,'event_stage'),0);assert.equal(count(f,'event_ref'),0);
- assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES ('ab','${gen}',450,0);`),null);
+ assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES ('ab','${gen}',450,0,'ffffffffffffffffffffffffffffffff');`),null);
 }
 
 // ---- 7. (review P1.4b) lifecycle of a WIDE Event is the inline lifecycle: witness on first visibility, rollback, replay, fill-once mutation, exact open-set replay -----
@@ -149,51 +153,235 @@ const G=c=>c.repeat(64);
  assert.equal(await code(Store.publishEvent(w.env,wide({rating:3,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}))),'event_identity_conflict');
  // an OPEN set accepts only an EXACT replay: the same admission columns with another rating column is a conflict before sealing
  const g=G('d');
- assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES ('op','${g}',2,0);INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',4);`),null);
+ assert.equal(exec(f,`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES ('op','${g}',2,0,'${TOKEN}');INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',4);`),null);
  assert.match(exec(f,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',3);`),/event_ref_conflict/);
  assert.equal(exec(f,`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref,rating) VALUES ('op','${g}','removed',0,'letterboxd','x',4);`),null);
 }
 
 // ---- 8. (review P1.4c) bounded durable resume, counter-based finalization, the composition seam ------------------------------------------------------------------
+const CHUNK=Store.STAGE_BATCH_STATEMENTS*Store.REFS_PER_STATEMENT;
+const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:0,sqls:[]};
+ const DB=new Proxy(env.DB,{get(t,k){
+  if(k==='batch')return async list=>{log.batches++;log.statements+=list.length;if(onBatch){const r=await onBatch(list,log);if(r)return r.value;}return t.batch(list);};
+  if(k==='prepare')return text=>{log.sqls.push(text);return t.prepare(text);};
+  const v=t[k];return typeof v==='function'?v.bind(t):v;}});
+ return {env:{DB},log};};
 {
  const w=world();const f=w.file;
  const N=2000,ID='slot-resume';
  const ev=()=>({id:ID,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(N,'r'),sources:[]});
- // a per-call budget: the call stops with a typed, retryable fault, progress is durable, the prefix is never replayed
- const e1=await Store.publishEvent(w.env,ev(),{stageBudget:1}).then(()=>null,error=>error);
- assert.equal(e1.code,'event_stage_in_progress');
- assert.equal(e1.progress.refs,Store.STAGE_BATCH_STATEMENTS*Store.REFS_PER_STATEMENT);assert.equal(e1.progress.expectedRefs,N);
+ // the budget counts D1 CALLS (schema probe, head read, set read/open, every append batch, finalization, read-back): a spent budget is the typed, owed, retryable fault and progress is durable
+ const e0=await Store.publishEvent(w.env,ev(),{stageBudget:2}).then(()=>null,error=>error);
+ assert.equal(e0.code,'event_stage_in_progress');assert.equal(e0.owed,true);assert.equal(count(f,'event_stage'),0,'the budget stopped the call before any write');
+ const e1=await Store.publishEvent(w.env,ev(),{stageBudget:7}).then(()=>null,error=>error);
+ assert.equal(e1.code,'event_stage_in_progress');assert.equal(e1.progress.refs,2*CHUNK);assert.equal(e1.progress.expectedRefs,N);
  assert.equal(count(f,'event_record'),0,'an unsealed set is invisible');
- const e2=await Store.publishEvent(w.env,ev(),{stageBudget:1}).then(()=>null,error=>error);
- assert.equal(e2.progress.refs,2*Store.STAGE_BATCH_STATEMENTS*Store.REFS_PER_STATEMENT,'the retry resumed from the durable counter');
- // a statement counting spy: the resumed call sends ONLY the remainder
- let sent=0;const spy={DB:new Proxy(w.env.DB,{get(t,k){if(k==='batch')return async list=>{sent+=list.length;return t.batch(list);};const v=t[k];return typeof v==='function'?v.bind(t):v;}})};
- const done=await Store.publishEvent(spy,ev());
+ const e2=await Store.publishEvent(w.env,ev(),{stageBudget:5}).then(()=>null,error=>error);
+ assert.equal(e2.progress.refs,e1.progress.refs+2*CHUNK,'the retry resumed from the durable position: three read calls, then two more appends');
+ // the resumed call sends ONLY the remainder
+ const sp=spyOf(w.env);
+ const done=await Store.publishEvent(sp.env,ev());
  assert.equal(done.outcome,'published');
- const remaining=Math.ceil((N-2*Store.STAGE_BATCH_STATEMENTS*Store.REFS_PER_STATEMENT)/Store.REFS_PER_STATEMENT);
- assert.ok(sent<=remaining+20&&sent<Math.ceil(N/Store.REFS_PER_STATEMENT),`resume sent ${sent} statements for ${remaining} remaining child statements`);
+ const remaining=Math.ceil((N-e2.progress.refs)/Store.REFS_PER_STATEMENT);
+ assert.ok(sp.log.statements<=remaining+3*Math.ceil(remaining/Store.STAGE_BATCH_STATEMENTS)+12&&sp.log.statements<Math.ceil(N/Store.REFS_PER_STATEMENT),`resume sent ${sp.log.statements} statements for ${remaining} remaining child statements`);
  assert.equal(count(f,'event_ref',`event_id='${ID}'`),N);
- // a visible wide Event replays through ONE counter-based batch: no child read, no re-hash
- let reads=0;
- const spy2={DB:new Proxy(w.env.DB,{get(t,k){if(k==='batch')return async list=>{reads+=list.length;return t.batch(list);};const v=t[k];return typeof v==='function'?v.bind(t):v;}})};
- assert.equal((await Store.publishEvent(spy2,ev())).outcome,'replayed');
- assert.ok(reads<=6,`a replay ran ${reads} statements, independent of the ${N} children`);
- // the composition seam: a producer joins the finalization batch with its OWN durable write
+ // a visible wide Event replays through ONE counter-based batch: no stored-child read, no stored-child statement (the input is still hashed: that is CPU in the producer, not D1 work)
+ const sp2=spyOf(w.env);
+ assert.equal((await Store.publishEvent(sp2.env,ev())).outcome,'replayed');
+ assert.ok(sp2.log.statements<=6,`a replay ran ${sp2.log.statements} statements, independent of the ${N} children`);
+ assert.ok(!sp2.log.sqls.some(text=>/FROM event_ref/.test(text)),'a replay reads no stored child');
+}
+{
+ // the ONE composition contract: the producer passes its witness; first visibility, a lost reply after commit, and a wrong witness
+ const w=world();const f=w.file;
+ const N=1500;
+ const mk=id=>({id,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(N,id),sources:[]});
+ exec(f,"CREATE TABLE owner (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO owner VALUES ('o','pending'),('p','delivered');");
+ const mark=(id)=>({statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id=? AND state='pending'").bind(id),changes:1,settled:{sql:"SELECT state='done' FROM owner WHERE id=?",binds:[id]}});
+ const ev=mk('slot-seam');
+ const set=await Store.stageEvent(w.env,ev);
+ assert.equal(set.complete,true);assert.match(set.attempt,/^[0-9a-f]{32}$/);
+ const plan=await Store.planStagedFinalization(w.env,ev,{witness:[mark('o')]});
+ // a lost reply AFTER the commit: the batch commits, the caller sees an error; the retry replays and the witness is acknowledged by its settled proof, not applied twice
+ await w.env.DB.batch(plan.statements);
+ assert.equal(sql(f,"SELECT state FROM owner WHERE id='o'")[0].state,'done');assert.equal(sql(f,"SELECT state FROM event_stage")[0].state,'sealed');
+ const lost=await Store.publishEvent(w.env,ev,{witness:[mark('o')]});
+ assert.equal(lost.outcome,'replayed');
+ // a witness that matches nothing and carries no settled proof aborts the WHOLE composition: nothing visible, the set stays open for the retry
+ const ev3=mk('slot-seam-fail');
+ const set3=await Store.stageEvent(w.env,ev3);
+ assert.equal(set3.complete,true);
+ const bad={statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id='p' AND state='pending'").bind(),changes:1};
+ const plan3=await Store.planStagedFinalization(w.env,ev3,{witness:[bad]});
+ const failed=await w.env.DB.batch(plan3.statements).then(()=>null,error=>String(error.message));
+ assert.match(failed,/event_witness_unmatched/);assert.equal(count(f,'event_record',"id='slot-seam-fail'"),0);
+ assert.equal(sql(f,"SELECT state FROM event_stage WHERE event_id='slot-seam-fail'")[0].state,'open');
+ // an INCOMPLETE set is refused before the witness settles
+ const ev4=mk('slot-seam-incomplete');
+ await Store.stageEvent(w.env,ev4,{budget:6}).then(()=>null,()=>null);
+ const plan4=await Store.planStagedFinalization(w.env,ev4,{witness:[mark('o')]});
+ assert.match(await w.env.DB.batch(plan4.statements).then(()=>'committed',error=>String(error.message)),/event_incomplete/);
+}
+
+// ---- 10. (review 2, P1.4c.1) a fenced incarnation: no ABA, contiguous progress, convergence, bounded reaper -----------------------------------------------------------
+{
+ const w=world();const f=w.file;
+ const N=2000,ID='slot-aba';
+ const ev=()=>({id:ID,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(N,'z'),sources:[]});
+ const OLD='2020-01-01T00:00:00.000Z';
+ // A appends its first chunk and pauses with the next chunk prepared; the reaper claims, deletes and the SAME generation is reopened by B, who appends ITS first chunk; A then resumes
+ let hits=0,B=null;
+ const sp=spyOf(w.env,{onBatch:async list=>{
+  hits++;
+  if(hits!==3)return null;                       // batches: 1 open, 2 first chunk, 3 = A's SECOND chunk (the paused one)
+  assert.equal(backdate(f,"event_id='slot-aba'",OLD),null);
+  let step=await Store.reapAbandonedStage(w.env,{olderThan:'2021-01-01T00:00:00.000Z'});let guard=0;
+  while(!step.done&&guard++<40)step=await Store.reapAbandonedStage(w.env,{});
+  assert.equal(count(f,'event_stage'),0);assert.equal(count(f,'event_ref'),0);
+  B=await Store.stageEvent(w.env,ev(),{budget:6}).then(()=>null,error=>error);   // B reopens the same generation and appends ITS first chunk
+  return null;
+ }});
+ const a=await Store.stageEvent(sp.env,ev(),{budget:30}).then(()=>null,error=>error);
+ assert.equal(B.code,'event_stage_in_progress');assert.equal(B.progress.refs,CHUNK);
+ assert.equal(a.code,'event_record_contended','A\'s delayed append was refused as a whole (the incarnation premise), typed retryable');
+ // B's incarnation is untouched: exactly its first chunk, in order, with B's token
+ assert.equal(count(f,'event_ref'),CHUNK);
+ assert.equal(Number(sql(f,"SELECT refs_appended AS n FROM event_stage")[0].n),CHUNK);
+ assert.equal(sql(f,"SELECT last_ref_ord AS n FROM event_stage")[0].n,CHUNK-1);
+ // A's recovery and B's continuation converge on ONE complete Event, with no duplicate and no gap
+ const twins=await Promise.allSettled([Store.publishEvent(w.env,ev()),Store.publishEvent(w.env,ev())]);
+ assert.ok(twins.every(item=>item.status==='fulfilled'),JSON.stringify(twins.map(i=>i.reason?.code)));
+ assert.deepEqual(twins.map(item=>item.value.outcome).sort(),['published','replayed']);
+ assert.equal(count(f,'event_record',`id='${ID}'`),1);assert.equal(count(f,'event_ref',`event_id='${ID}'`),N);
+ assert.equal(Number(sql(f,"SELECT max(ord) AS n FROM event_ref")[0].n),N-1);
+}
+{
+ // a delayed FINALIZATION of a claimed incarnation is refused; a delayed range delete of a claimed incarnation cannot touch a reopened set
+ const w=world();const f=w.file;
+ const ev=id=>({id,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,id),sources:[]});
+ const e=ev('late-final');
+ await Store.stageEvent(w.env,e);
+ const plan=await Store.planStagedFinalization(w.env,e);
+ assert.equal(backdate(f,"event_id='late-final'",'2020-01-01T00:00:00.000Z'),null);
+ const claim=await Store.reapAbandonedStage(w.env,{olderThan:'2021-01-01T00:00:00.000Z'});assert.equal(claim.claimed,1);
+ assert.match(await w.env.DB.batch(plan.statements).then(()=>'committed',error=>String(error.message)),/event_incomplete|event_stage_closed/);
+ assert.equal(count(f,'event_record'),0);
+ let step=claim,guard=0;while(!step.done&&guard++<30)step=await Store.reapAbandonedStage(w.env,{});
+ assert.equal(count(f,'event_stage'),0);
+}
+{
+ // the reaper's own range delete carries the incarnation premise: a DELAYED delete of a claimed incarnation, issued after that incarnation was removed and the generation reopened, is refused whole
+ const w=world();const f=w.file;
+ const e={id:'late-delete',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'ld'),sources:[]};
+ await Store.stageEvent(w.env,e,{budget:7}).then(()=>null,()=>null);
+ assert.equal(backdate(f,"event_id='late-delete'",'2020-01-01T00:00:00.000Z'),null);
+ let hits=0,B=null;
+ const sp=spyOf(w.env,{onBatch:async()=>{
+  hits++;
+  if(hits!==2)return null;                       // 1 = the claim, 2 = the first range delete of the claimed incarnation
+  // meanwhile: the claimed incarnation is fully removed by another reaper and the same generation is reopened by a new incarnation
+  const gen=sql(f,"SELECT gen FROM event_stage")[0].gen;
+  assert.equal(exec(f,`DELETE FROM event_ref WHERE event_id='late-delete' AND gen='${gen}'; DELETE FROM event_stage WHERE event_id='late-delete';`),null);
+  B=await Store.stageEvent(w.env,e,{budget:6}).then(()=>null,error=>error);
+  return null;}});
+ const stale=await Store.reapAbandonedStage(sp.env,{olderThan:'2021-01-01T00:00:00.000Z'}).then(()=>null,error=>error);
+ assert.ok(stale&&stale.code,'the delayed delete was refused');
+ assert.equal(B.code,'event_stage_in_progress');
+ assert.equal(count(f,'event_ref'),CHUNK,'the reopened incarnation kept every row it appended');
+ assert.equal(sql(f,"SELECT state FROM event_stage")[0].state,'open');
+}
+
+// ---- 11. (review 2, P1.4c.2) the counters are a progress witness only an ordered child append can move; a false seal is refused ---------------------------------------
+{
+ const w=world();const f=w.file;
+ const open=`INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES ('c1','${G('d')}',3,0,'${TOKEN}');`;
+ assert.equal(exec(f,open),null);
+ const child=(ord)=>`INSERT INTO event_ref (event_id,gen,role,ord,source_kind,source_ref) VALUES ('c1','${G('d')}','added',${ord},'letterboxd','s${ord}');`;
+ assert.match(exec(f,`UPDATE event_stage SET refs_appended=3 WHERE event_id='c1'`),/event_stage_counter/,'a direct bump to the expectation');
+ assert.match(exec(f,`UPDATE event_stage SET refs_appended=1 WHERE event_id='c1'`),/event_stage_counter/,'a direct +1 naming no child');
+ assert.match(exec(f,`UPDATE event_stage SET state='sealed' WHERE event_id='c1'`),/event_stage_counter/,'a seal without its parent');
+ assert.match(exec(f,`UPDATE event_stage SET attempt='${'1'.repeat(32)}' WHERE event_id='c1'`),/event_stage_immutable/,'the incarnation never changes');
+ assert.equal(exec(f,child(0)+child(1)),null);
+ assert.match(exec(f,`UPDATE event_stage SET refs_appended=3, last_ref_role='added', last_ref_ord=1 WHERE event_id='c1'`),/event_stage_counter/,'a jump of more than one');
+ assert.match(exec(f,`UPDATE event_stage SET refs_appended=3, last_ref_role='added', last_ref_ord=0 WHERE event_id='c1'`),/event_stage_counter/,'a key that does not advance');
+ assert.match(exec(f,`UPDATE event_stage SET refs_appended=refs_appended+1, last_ref_role='added', last_ref_ord=2 WHERE event_id='c1'`),/event_stage_counter/,'a key that names no stored child');
+ // a late key in the ORDER: a child below the last appended key is a gap-filling out of order append, refused as non-advancing
+ assert.equal(exec(f,child(2)),null);
+ assert.equal(Number(sql(f,"SELECT refs_appended AS n FROM event_stage")[0].n),3);
+ // the seal is bound to the exact parent: a parent with other counts is refused by the parent guard, the exact one seals
+ const lit=v=>v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'";
+ const parent=(n)=>{const vals=['c1','watchlist',AT,G('d'),G('d'),null,'{}',n,0];let i=0;return Store.RECORD_INSERT.replace(/\?/g,()=>lit(vals[i++]))+';';};
+ assert.match(exec(f,parent(2)),/event_stage_incomplete/);
+ assert.equal(exec(f,parent(3)),null);
+ assert.equal(sql(f,"SELECT state FROM event_stage")[0].state,'sealed');
+}
+
+// ---- 12. (review 2, P1.4c.2) the composition contract covers original/current replay after a revision, a legal wide mutation and a wrong witness ------------------------
+{
+ const w=world();const f=w.file;
+ const N=1200;
+ const body=(fill)=>({id:'slot-wide',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:[...refs(N-2,'w'),
+  {role:'removed',ord:0,sourceKind:'letterboxd',sourceRef:'gone-0',title:'Ушёл 0',year:1999,...(fill>=1?{rating:4,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}:{})},
+  {role:'removed',ord:1,sourceKind:'letterboxd',sourceRef:'gone-1',title:'Ушёл 1',year:1998,...(fill>=2?{rating:3.5,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}:{})}],sources:[]});
+ const first=await Store.publishEvent(w.env,body(0));assert.equal(first.outcome,'published');
+ // a fill through the standalone publisher: the revision moves, the visible head now has rev_digest H != gen G
+ const second=await Store.publishEvent(w.env,body(1));assert.equal(second.outcome,'mutated');assert.equal(second.rev,1);
+ exec(f,"CREATE TABLE owner (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO owner VALUES ('r1','pending'),('r2','pending'),('r3','pending');");
+ const mark=id=>({statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id=? AND state='pending'").bind(id),changes:1});
+ const compose=async(event,witness)=>{
+  const set=await Store.stageEvent(w.env,event);
+  const plan=await Store.planStagedFinalization(w.env,event,{witness,head:set.visible?set.head:null});
+  const results=await w.env.DB.batch(plan.statements);return plan.outcomeOf(results);
+ };
+ // replay of the CURRENT revision (H) and of the ORIGINAL (G), each with its checked acknowledgement, through the composed plan
+ assert.equal(await compose(body(1),[mark('r1')]),'replayed');
+ assert.equal(await compose(body(0),[mark('r2')]),'replayed');
+ // the next legal fill-once body is a permitted MUTATION of the wide Event, composed (the lifecycle of the one implementation), acknowledged in the same batch
+ assert.equal(await compose(body(2),[mark('r3')]),'mutated');
+ assert.equal(sql(f,"SELECT rev FROM event_record WHERE id='slot-wide'")[0].rev,2);
+ assert.deepEqual(sql(f,"SELECT id,state FROM owner ORDER BY id").map(r=>r.state),['done','done','done']);
+ // a wrong witness (it changes nothing and proves nothing) aborts the composed mutation whole: the revision does not move
+ exec(f,"INSERT INTO owner VALUES ('r4','delivered');");
+ const refused=await compose(body(2),[{statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id='r4' AND state='pending'").bind(),changes:1}]).then(()=>null,error=>String(error.message));
+ assert.match(refused,/event_witness_unmatched/);assert.equal(sql(f,"SELECT rev FROM event_record WHERE id='slot-wide'")[0].rev,2);
+ // the envelope of a wide mutation: statements grow with the FILLS (two per fill), never with the untouched references; no cap is invented here
+ const plan=await Store.planStagedFinalization(w.env,body(2),{});
+ assert.ok(plan.statements.length<=10,`a replay of a wide Event composes ${plan.statements.length} statements`);
+}
+
+// ---- 13. (review 2, P1.4c.3) a finite default budget shared by every retry, deadline, owed (never failed) delivery ----------------------------------------------------------
+{
+ const w=world();
+ const N=21000,ID='slot-huge';
+ const ev=()=>({id:ID,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(N,'h'),sources:[]});
+ // the default budget is FINITE: a very wide Event needs more than one invocation and says so with the owed, typed fault
+ const first=await Store.publishEvent(w.env,ev()).then(()=>null,error=>error);
+ assert.equal(first.code,'event_stage_in_progress');assert.equal(first.owed,true);assert.ok(first.calls<=Store.STAGE_DEFAULT_CALLS);
+ assert.ok(first.progress.refs>0&&first.progress.refs<N);
+ const next=await Store.publishEvent(w.env,ev());
+ assert.equal(next.outcome,'published');assert.equal(count(w.file,'event_ref'),N);
+ // a deadline is a budget too
  const w2=world();
- exec(w2.file,"CREATE TABLE owner (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO owner VALUES ('o','pending');");
- const ev2={...ev(),id:'slot-seam'};
- await Store.stageEvent(w2.env,ev2);
- const plan=await Store.planStagedFinalization(w2.env,ev2);
- const results=await w2.env.DB.batch([...plan.statements,w2.env.DB.prepare("UPDATE owner SET state='done' WHERE id='o' AND state='pending'").bind(),w2.env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1,'witness'").bind()]);
- assert.equal(Number(results[plan.insertedIndex].results[0].inserted),1);
- assert.equal(sql(w2.file,"SELECT state FROM owner")[0].state,'done');assert.equal(sql(w2.file,"SELECT state FROM event_stage")[0].state,'sealed');
- // a failing producer write rolls the Event back with it: nothing visible, the set stays open for the retry
- const w3=world();exec(w3.file,"CREATE TABLE owner (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO owner VALUES ('o','delivered');");
- const ev3={...ev(),id:'slot-seam-fail'};
- await Store.stageEvent(w3.env,ev3);
- const plan3=await Store.planStagedFinalization(w3.env,ev3);
- const failed=await w3.env.DB.batch([...plan3.statements,w3.env.DB.prepare("UPDATE owner SET state='done' WHERE id='o' AND state='pending'").bind(),w3.env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1,'witness'").bind()]).then(()=>null,error=>String(error.message));
- assert.match(failed,/event_witness_unmatched/);assert.equal(count(w3.file,'event_record'),0);assert.equal(sql(w3.file,"SELECT state FROM event_stage")[0].state,'open');
+ const late=await Store.publishEvent(w2.env,{id:'slot-deadline',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'d'),sources:[]},{stageBudget:Store.makeStageBudget(60,{deadline:Date.now()-1})}).then(()=>null,error=>error);
+ assert.equal(late.code,'event_stage_in_progress');assert.equal(count(w2.file,'event_stage'),0);
+ // ONE budget across the internal retries: a contended finalization retries and the spent calls are NOT reset
+ const w3=world();let fail=true;
+ const budget=Store.makeStageBudget(60);
+ const sp=spyOf(w3.env,{onBatch:async list=>{
+  if(fail&&list.length>2&&list.some(item=>/INSERT INTO event_record/.test(item?.sql??item?.query??item?.statement??''))){fail=false;throw new Error('event_stage_closed');}
+  return null;}});
+ const ok=await Store.publishEvent(sp.env,{id:'slot-retry',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'k'),sources:[]},{stageBudget:budget}).then(item=>item,error=>error);
+ assert.ok(ok.outcome==='published'||ok.outcome==='replayed',JSON.stringify(ok.code??ok));
+ assert.ok(budget.used>=7,`the shared budget accumulated across the retry (${budget.used})`);
+}
+
+// ---- 14. (review 2) the reaper selects through its partial indexes and is bounded ----------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const plan=query=>sqliteSync([w.file],{input:'EXPLAIN QUERY PLAN '+query.replace('?',"'2999-01-01T00:00:00.000Z'")+';',encoding:'utf8'}).stdout;
+ assert.match(plan(Store.REAP_CLAIMED),/USING (COVERING )?INDEX event_stage_claimed_by_age/);
+ assert.match(plan(Store.REAP_CANDIDATE),/USING (COVERING )?INDEX event_stage_open_by_age/);
+ assert.doesNotMatch(plan(Store.REAP_CANDIDATE)+plan(Store.REAP_CLAIMED),/SCAN event_stage(?! USING)/,'no full scan of the staging table');
 }
 
 // ---- 9. (review P1.1a primitive) the child read is fenced by the pinned revision IN the child batch: a real interleaved fill-once mutation never mixes revisions ---------
@@ -216,4 +404,60 @@ const G=c=>c.repeat(64);
  assert.equal(fresh.rev,served.rev+1);
  assert.ok((await Reader.readEventRefs(w.env,{id:ID,role:'',ord:-1,expectRev:fresh.rev})).refs.length>0);
 }
+// ---- 15. (review 2) reader: the FIRST child page and an omitted expectRev are fenced too; staged pagination is bounded by the sealed counters, not the prefix --------------
+{
+ const w=world();
+ const N=2500,ID='slot-read';
+ const FILL={rating:4.5,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']};
+ const wide=(fills)=>({id:ID,type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:[...refs(N-2,'q'),
+  {role:'removed',ord:0,sourceKind:'letterboxd',sourceRef:'gone-0',title:'Ушёл 0',year:1999,...(fills>=1?FILL:{})},
+  {role:'removed',ord:1,sourceKind:'letterboxd',sourceRef:'gone-1',title:'Ушёл 1',year:1998,...(fills>=2?FILL:{})}],sources:[]});
+ await Store.publishEvent(w.env,wide(0));
+ // the first page: a fill-once mutation between the parent batch and the child batch of the FEED is refused (no small Event with children of another revision)
+ let hits=0,fired=false;
+ const racingFeed=spyOf(w.env,{onBatch:async()=>{hits++;if(hits===2&&!fired){fired=true;await Store.publishEvent(w.env,wide(1));}return null;}});
+ assert.equal(await code(Reader.readEventFeed(racingFeed.env,{})),'event_record_moved');assert.equal(fired,true,'the interleaved mutation really ran');
+ // a continuation WITHOUT expectRev pins the revision of its own parent read
+ const served=(await Reader.readEventFeed(w.env,{})).events.find(e=>e.id===ID);
+ assert.equal(served.rev,1);
+ hits=0;fired=false;
+ const racingRefs=spyOf(w.env,{onBatch:async()=>{hits++;if(hits===2&&!fired){fired=true;await Store.publishEvent(w.env,wide(2));}return null;}});
+ assert.equal(await code(Reader.readEventRefs(racingRefs.env,{id:ID,role:served.refsMore.role,ord:served.refsMore.ord})),'event_record_moved');assert.equal(fired,true);
+ // staged pagination: a deep page never counts the prefix (no count(*) over the preceding range) and is verified by the sealed set's counters
+ const fresh=(await Reader.readEventFeed(w.env,{})).events.find(e=>e.id===ID);
+ assert.equal(fresh.rev,2);
+ const deep=spyOf(w.env);
+ const page=await Reader.readEventRefs(deep.env,{id:ID,role:'added',ord:2000,expectRev:fresh.rev});
+ assert.ok(page.refs.length>0);
+ assert.ok(!deep.log.sqls.some(text=>/count\(\*\)\s+AS\s+n\s+FROM\s+event_ref/i.test(text)),'a staged page reads no prefix count');
+ assert.ok(deep.log.sqls.some(text=>/FROM event_stage/.test(text)),'completeness is evidenced by the sealed counters');
+ // every reference is still served through the continuation, none cut and none repeated
+ let all=fresh.refs,more=fresh.refsMore;
+ while(more){const next=await Reader.readEventRefs(w.env,{id:ID,role:more.role,ord:more.ord,expectRev:fresh.rev});all=all.concat(next.refs);more=next.more;}
+ assert.equal(all.length,N);assert.equal(new Set(all.map(r=>r.role+':'+r.ord)).size,N);
+}
+
+// ---- 16. (review 2) apply compatibility fixtures: the inline path is identical on the carrier schema; a partial apply (a guard dropped) fails closed ---------------------------------
+{
+ const small=n=>({id:`slot-compat-${n}`,type:'watchlist',occurredAt:AT,details:{outcome:'ok',added:2},refs:refs(2,`c${n}`),sources:[{kind:'run',ref:`run-${n}`}]});
+ const dump=file=>JSON.stringify(['event_record','event_ref','event_source','event_legacy_key'].map(table=>sql(file,`SELECT * FROM ${table} ORDER BY 1,2,3,4`).map(row=>{const copy={...row};delete copy.published_at;delete copy.sort_key;return copy;})));
+ const plain=world({staging:false}),carrier=world({staging:true});
+ for(const w of [plain,carrier]){
+  const a=await Store.publishEvent(w.env,small(1));assert.equal(a.outcome,'published');
+  assert.equal((await Store.publishEvent(w.env,small(1))).outcome,'replayed');
+  assert.equal(await code(Store.publishEvent(w.env,{...small(1),details:{outcome:'ok',added:99}})),'event_identity_conflict');
+  const b=await Store.publishEvent(w.env,small(2));assert.equal(b.outcome,'published');
+  assert.equal((await Store.readEvent(w.env,'slot-compat-2')).refs.length,2);
+ }
+ assert.equal(dump(plain.file),dump(carrier.file),'the inline path stores byte-identical rows with and without the carrier');
+ assert.equal(count(carrier.file,'event_stage'),0,'the inline path never writes a stage row');
+ // a partial apply (the file stopped between a DROP and its CREATE) is NOT active: every writer and reader fails closed, nothing is admitted unguarded
+ const half=world({staging:true});
+ assert.equal(exec(half.file,'DROP TRIGGER event_ref_insert_guard;'),null);
+ assert.equal(await Store.stagingSchemaInstalled(half.env),false);
+ assert.ok(await code(Store.publishEvent(half.env,small(3))),'a publication on a half-applied schema is refused');
+ assert.equal(count(half.file,'event_record'),0);
+ assert.ok(await code(Reader.readEventFeed(half.env,{})),'a read on a half-applied schema is refused');
+}
+
 console.log('event-generation-staging: ok');

@@ -1,36 +1,50 @@
-# Events staging: apply preparation and isolated measurement envelope (AIR-720, prepared, not executed)
+# Events staging: apply preparation, offline measurement and recovery (AIR-720, prepared, not executed)
 
-Prepared for the owner-assigned admission number **0074** ([ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 7). **Nothing here is authorized**: no live apply, no measurement against production, no activation. The staged carrier [`migrations/staged/event-generation-staging.sql`](../../migrations/staged/event-generation-staging.sql) stays outside the numbered chain until this package, the then-actual predecessor and the owner's apply approval are all in hand. Whether the predecessor is really version 73 is read live (schema_contract, migration registry apply history) immediately before numbering; the registry alone is not proof.
+Prepared for the owner-assigned admission number **0074** ([ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 7). **Nothing here is authorized**: no live apply, no provider measurement, no activation, no scheduler. The staged carrier [`migrations/staged/event-generation-staging.sql`](../../migrations/staged/event-generation-staging.sql) stays outside the numbered chain; the numbered file, the live predecessor and the owner's exact apply approval are the later admission boundary, not a blocker to the offline code. The migration registry is **not** a live pin: the predecessor is read from `schema_contract` immediately before numbering.
 
-## Compatibility (code delivered before the apply is inert)
+## What can be run today (offline only)
 
-- Without the schema, `stagingSchemaInstalled` is false and an oversize Event is refused whole (`event_inline_bound_exceeded`): behaviour of every deployed binary is unchanged. The new binary needs no schema to run.
-- With the schema applied and an OLD binary deployed: the re-created guards keep every 0059 rule for the inline path (parent first, children under the existing parent, replay ignored, conflict aborts, sealed rejects). The only added cases are an OPEN `event_stage` set (which an old binary never creates) and the controlled delete of a CLAIMED, unpublished generation. An old binary therefore behaves identically.
-- The numbered file must keep the five guard names (`event_record_insert_guard`, `event_ref_insert_guard`, `event_source_insert_guard`, `event_ref_no_delete`, `event_source_no_delete`) so the 0059 schema probe (`eventRecordSchemaVerdict`) still reports `active`; the new objects are outside its reserved list.
+```bash
+node tests/event-generation-staging.mjs
+```
 
-## Apply (owner-gated, by the existing migration-window operator)
+The fixtures: carrier apply and refusal, the fenced incarnation (pause before append, claim, delete and reopen the same generation, delayed append, delayed finalize, delayed range delete, lost reply, concurrent twins), the counter guard (direct bump, jump, non-advancing key, false seal), the composition contract (first visibility, original and current replay, legal wide mutation, wrong witness), budget and deadline, the reaper query plans, the reader fences, and the apply compatibility fixtures (section 16).
 
-1. Preflight reads: `schema_contract.version` equals the expected predecessor, no `event_stage*` object exists, Events marker readable, no staged object of this carrier already present (the first statement of the file refuses otherwise).
-2. The numbered file is the carrier byte for byte plus a predecessor guard and the `schema_contract` version bump to the assigned number. Whether the provider applies a migration file as ONE atomic unit (so the DROP/CREATE trigger pairs have no window without a guard) is **not assumed**: it is read from the isolated measurement below; if it is not atomic the apply runs with Events admission held (the Events hold of the C2 runbook, or a maintenance window with writers quiet).
-3. Readbacks after apply: version, the 8 staging objects (`STAGING_OBJECTS`), the 5 re-created guards contain `event_stage`, `eventRecordSchemaVerdict` still `active`, `stagingSchemaInstalled` true, zero `event_stage` rows.
-4. Recovery: the file only adds objects and replaces five triggers; a failed apply is a forward fix. A replaced trigger can be restored from 0059 verbatim (kept in the registry) if the apply stopped between a DROP and its CREATE.
+```bash
+node scripts/events-staging-measure.mjs --refs 1001,5000,20000
+```
 
-## Isolated provider measurement envelope (scratch D1, never production)
+The harness runs the real composed paths over scratch SQLite and prints one JSON document: calls, batches, statements, bound values and rendered bytes per statement, sqlite rows read and written (index writes are not counted offline), wall time and the reaper steps. It has **no provider option** and refuses one. Hard budget per case: `--max-statements-per-case` (default 40000) and `--max-seconds-per-case` (default 240), exit code 2 when exceeded.
 
-On a scratch D1 database created for the purpose, with 0059 and the carrier applied, measure the COMPOSED paths, not synthetic refs alone:
+## Compatibility with old and new binaries
 
-| Case | What is built | Record |
-| --- | --- | --- |
-| Wide EPG Watchlist diff | the real `watchlistEvent` builder output for 1001, 5000 and 20000 added films with real title lengths, composed through `stageEvent` + `planStagedFinalization` with the checkpoint-style witness | statements and bound parameters per batch, bytes per statement, rows written (index writes included), wall time per batch and in total, requests, the largest accepted batch size |
-| Wide Watchlist fill-once mutation | `existingPlan` mutation for one removed film of a 20000-ref Event | statements, rows, wall time |
-| Visible replay | the counter-based replay batch of a 20000-ref Event | statements, wall time (must not grow with children) |
-| Oversized Prediction details | the ~93 KB admissible details payload; the stored representation decision belongs to the shared package (details are one parent statement today) | accepted or refused by the provider, statement envelope |
-| Failure and resume | a batch that fails on a later row, a lost reply after finalization, a resume with `stageBudget` | rollback behaviour, durable counter, retry cost |
-| Reaper | a claimed 20000-ref abandoned set | bounded calls and wall time per call |
-| Apply atomicity | the carrier file applied with a concurrent writer | whether guards are ever absent |
+| Binary | Schema | Behavior | Fixture |
+| --- | --- | --- | --- |
+| new | no carrier | `stagingSchemaInstalled` is false; an oversize Event is refused whole (`event_inline_bound_exceeded`), nothing written; every inline Event is unchanged | section 1 |
+| old or new | carrier applied | the inline path stores byte-identical rows and never writes a stage row; the re-created guards keep every 0059 rule | section 16 (plain and carrier worlds compared row by row) |
+| any | partial apply (a trigger dropped, its replacement not yet created) | `eventRecordSchemaVerdict` is not `active`: publication and reads fail closed, nothing is admitted unguarded | section 16 |
 
-`STAGE_BATCH_STATEMENTS` (provisional 50 statements, 350 references) is confirmed or changed from this record. The record is dated evidence under `docs/evidence/`; no measurement has been executed.
+The numbered file must keep the five guard names so the 0059 probe still reports `active`.
 
-## Operational recovery (exact maintenance procedure, no new scheduler)
+## Apply (owner-gated; the existing operator, a new manifest entry at numbering time)
 
-`reapAbandonedStage(env,{olderThan})` is a named recovery writer run on owner request, not on a schedule. It claims the set that made no durable progress since `olderThan` (`touched_at`, moved by every real child insert, so a live slow attempt is never claimed) or a generation whose id was finalized with another gen; a claim fences a late chunk and a late finalization; it deletes in bounded ranges of at most `REAP_RANGE` rows per call and continues a CLAIMED set first; after the set row is gone a fresh attempt reopens the same generation. Each call is a bounded unit; the procedure repeats until `done`.
+The only existing apply mechanism is `scripts/d1-migration-window-production.mjs --window <vNN>`: a pinned manifest of unchanged numbered files, one atomic D1 batch per file with a guard first statement (the exact predecessor) and the version update last, a before/after reference fingerprint, a Time Travel bookmark, `--status` read-only and `--apply` with exact pins (see the [0068 apply plan](prediction-migration-control-0068-apply.md) for the full shape). Atomicity of the transport is not assumed: a partial outcome is visible as an unmoved version with present objects and stops the operator. None of that is created now, because it needs the numbered file. At numbering time, in the same owner-approved operation:
+
+1. Numbered file = the carrier byte for byte, plus a predecessor guard (the live version) as its first statement and the `schema_contract` bump as its last.
+2. A `v74` manifest entry (file blob and SHA-256), the reference fingerprint regenerated by `scripts/d1-migration-window-reference.mjs` from the unchanged chain, and its test, as for every previous window.
+3. `--status`, then `--apply` with the exact pins. Preflight additionally requires: Events marker readable, no staged object present, no open `event_stage` row.
+4. Readback: version, the 9 staging objects (`STAGING_OBJECTS`), the five re-created guards contain `event_stage`, `eventRecordSchemaVerdict` is `active`, `stagingSchemaInstalled` is true, zero `event_stage` rows.
+5. Recovery: the file adds objects and replaces five triggers. A trigger replaced and not recreated is visible (not `active`, writers fail closed). Restoring a trigger is a forward fix from 0059 verbatim, an owner decision, never an automatic retry.
+
+## Provider measurement (separately gated, not executed)
+
+It needs an owner-approved scratch database, distinct from production by account, name and id. The offline harness above is the fixture and accounting a provider run must reproduce; a provider run additionally records the provider's own `meta.rows_written` (index writes included), the largest accepted batch and the statement-size limits. A hard budget (statements, requests, wall time) is written into that approval and enforced by its operator, not by this document. The cases are the harness cases plus the Prediction details payload once its representation is settled with the integration PR. `STAGE_BATCH_STATEMENTS` (provisional 50) and `STAGE_DEFAULT_CALLS` (provisional 60) are confirmed or changed from that record, kept as dated evidence under `docs/evidence/`.
+
+## Recovery: the reaper (a named writer, not scheduled, not wired)
+
+`reapAbandonedStage(env, {olderThan})` runs one bounded step per call, on owner request, through whatever operator entrypoint the integration PR provides (none exists yet). The order inside a call is fixed:
+
+1. If a CLAIMED set exists (oldest by `touched_at`, partial index `event_stage_claimed_by_age`), continue it: delete up to `REAP_RANGE` (200) children in one batch whose first assertion is that this incarnation is still claimed, then, with no children left, delete the set row.
+2. Otherwise select ONE open set whose last durable progress `touched_at` is older than `olderThan` (partial index `event_stage_open_by_age`, `LIMIT 1`, no table scan) and claim it with a commit-time premise (same incarnation, still open, still older than the cutoff).
+
+**Abandonment premise.** Time since the last append is a heuristic, not proof that the writer ended. It is safe to be wrong: a claim is a fenced takeover. From the claim on, every append and the finalization of that incarnation is refused (typed retryable `event_record_contended`), a delayed delete cannot touch a reopened set (incarnation premise) and a new incarnation opens only after the claimed row and its children are gone. A paused live writer loses its work and restarts from the durable state; it never corrupts a fresh incarnation. Choose `olderThan` well above the budget of one producer invocation so a healthy slow attempt is not wasted.
