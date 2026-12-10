@@ -20,3 +20,10 @@
 - Tested commit `f56b0398863f5335755030b926708ffdcbb395d4`, tree `f44f295008a62f0c74daedbb79f47b2244c963fa` (this evidence file is added afterwards in a docs-only commit).
 - `npm run test:all` on that tree: core suite 842 of 842 files passed (wall 679.8 s); `npm run build` passed.
 - Non-functional suite: `canonical-producer-driver-mutation.mjs` and `canonical-producer-driver-mutation-b.mjs` timed out at the 300 s per-file limit in both local runs; neither references the repository, reconciler or import writer. The pre-push hook then ran both suites with a 1800 s per-file limit; the nightly set is not a deploy gate. The timeout cause was not isolated further (no run of those files on a clean `main` in this session).
+
+
+## Review round 2 (Controller HOLD on head b20e597): what changed
+
+See the "review round 2 contract" in [the repository reference](../../reference/data/film-prediction-repository.md#historical-import-writer-review-round-2-contract-air-922-g1). The round-1 global whole-body change to P4 was reverted: P4 keeps its accepted `features_only` identity and gains a declared `whole_body` scheme; the writer requires a declared scheme and separate evidence integrity, an independent recomputed decision, the operation pin and digest, blocked plans, guarded replays and the independent current generation. Open: G3 source digest/`legacyRecord`, G4, G5 design, and the budget items listed there.
+
+Targeted verification on the working tree: `film-prediction-import`, `film-prediction-repository`, `film-prediction-reconciler`, `prediction-shadow-backfill` and `test-classification` all pass. The same-tree `test:all` report (SHA, tree, counts, timeouts) is recorded in the PR comment for the final head.

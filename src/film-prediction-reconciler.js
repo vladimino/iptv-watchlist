@@ -58,11 +58,15 @@ export function declaredEvidenceOf(assessment){
 // The canonical identity of a prediction body: the same formula as `versionIdOf` of the repository (asserted equal by the test).
 export const versionIdOfPayload=payload=>sha256Hex(canonicalJson(payload));
 
-// The fingerprint identity of a stored legacy body, the SAME contract as `fingerprintIdentityOf` of the repository and as the real writer (src/enrichment.js writeFingerprint hashes `{...content, filmId}`): SHA-256 of the
-// canonical WHOLE body without its own `fingerprintHash`, the inline `evidence` and `filmId` included. One identity, no second formula and no fallback: a body that does not hash to its recorded identity is unproven.
-export function fingerprintContentHashOf(body){
- const {fingerprintHash:_own,...whole}=body;
- return sha256Hex(canonicalJson(whole));
+// The fingerprint identity of a stored body, the same contract as `fingerprintIdentityOf` of the repository: SHA-256 of the canonical features (the body without its own `fingerprintHash` and without the
+// occurrence's separately stored `evidence` map). The evidence map is not part of the content identity; it belongs to the occurrence and is bound separately.
+// The identity scheme is DECLARED by the source (`generation.hashScheme`), never guessed and never tried in turn: `features_only` (the default, the accepted separated-evidence contract: the evidence map is bound separately)
+// or `whole_body` (the legacy `writeFingerprint` hash of `{...content, filmId}`: inline evidence and `filmId` included). A body is verified exactly under ITS scheme.
+export const HASH_SCHEMES=['features_only','whole_body'];
+export function fingerprintContentHashOf(body,scheme='features_only'){
+ const {fingerprintHash:_own,evidence:_evidence,...features}=body;
+ if(scheme==='whole_body'){const {fingerprintHash:_o,...whole}=body;return sha256Hex(canonicalJson(whole));}
+ return sha256Hex(canonicalJson(features));
 }
 // The fingerprint the assessor reads: the bound occurrence's verified features plus ITS OWN evidence map (`generation.evidence`, else `body.evidence`), never anything carried next to the version.
 export function qualityFingerprintOf(generation){
@@ -118,7 +122,11 @@ export function bindingProblem({film,version,generation,holder=null,spelling=nul
  if(!plain(generation))return 'missing_generation';
  if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
  if(plain(generation.body)){
-  if(fingerprintContentHashOf(generation.body)!==generation.contentHash)return 'fingerprint_mismatch';
+  const scheme=generation.hashScheme??'features_only';
+  if(!HASH_SCHEMES.includes(scheme))return 'fingerprint_mismatch';
+  if(fingerprintContentHashOf(generation.body,scheme)!==generation.contentHash)return 'fingerprint_mismatch';
+  // under the whole-body scheme the evidence IS part of the hash: a separate evidence value that is not exactly the hashed inline one (or any value beside a body without it) is an override
+  if(scheme==='whole_body'&&generation.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
   if(generation.body.fingerprintHash!==undefined&&generation.body.fingerprintHash!==generation.contentHash)return 'fingerprint_mismatch';
   if(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)return 'fingerprint_mismatch';
   if(generation.evidence!==undefined&&generation.body.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
