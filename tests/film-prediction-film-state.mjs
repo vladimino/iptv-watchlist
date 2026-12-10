@@ -21,7 +21,7 @@ const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
 
 // ---- a world: the real chain, canonical Films, a live runner lease, a spying D1 binding --------------------------------------------------------------------------------------------------------------------------
 const file=migrated();
-sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+[1,2,3,4,5,6].map(i=>`('film:${i}',1,'Film ${i}','${T}')`).join(','));
+sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+[1,2,3,4,5,6,7].map(i=>`('film:${i}',1,'Film ${i}','${T}')`).join(','));
 sql(file,"INSERT INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{\"runId\":\"run1\",\"epoch\":1,\"submitGate\":{\"token\":\"tok\"}}')");
 sql(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:3','film:1','"+T+"')");
 const statements=[];
@@ -107,8 +107,10 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  }
  assert.ok(small.text.some(text=>/film_prediction_version/.test(text))&&small.text.some(text=>/film_prediction_fingerprint_generation/.test(text)));
  assert.equal(small.text.filter(text=>/features_json/.test(text)).length,1,'the content body is selected by one statement, and only for the current generation');
- assert.match(small.text.find(text=>/features_json/.test(text)),/CASE WHEN g\.generation_event_id=p\.current_fingerprint_generation_id THEN c\.features_json END/);
- assert.equal(small.out.cost.statements,5);
+ assert.match(small.text.find(text=>/features_json/.test(text)),/CASE WHEN g\.generation_event_id=p\.current_fingerprint_generation_id AND LENGTH\(CAST\(c\.features_json AS BLOB\)\)<=\? THEN c\.features_json END/,'the content body is bounded in the statement and only for the current generation');
+ assert.match(small.text.find(text=>/payload_json/.test(text)),/CASE WHEN LENGTH\(CAST\(v\.payload_json AS BLOB\)\)<=\? THEN v\.payload_json END/,'the payload is bounded in the statement');
+ assert.equal(small.out.cost.statements,5);assert.equal(small.out.cost.allowance,R.STATE_PAYLOAD_BYTES);
+ assert.ok(small.out.cost.observedBodyOctets>0&&small.out.cost.observedBodyOctets<small.out.cost.octets);
  assert.ok(small.out.cost.octets>0&&small.out.cost.octets<8000,'actual materialized octets are reported and small: '+small.out.cost.octets);
  assert.ok(long.out.cost.octets<8000,'a six-version lineage does not grow the answer: '+long.out.cost.octets);
  assert.ok(absent.out.cost.octets<400);
@@ -154,6 +156,33 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  const moved=await reader.state('film:1');tamper=null;
  assert.deepEqual([moved.state,moved.reason],['unknown','version_identity_mismatch']);
  assert.equal((await reader.state('film:1')).state,'present');
+}
+
+// 3c. the payload allowance is measured in UTF-8 octets at the statement boundary, on the real migrated schema: a larger stored body is a typed resource answer, never read into the Worker and never truncated
+{
+ const big=n=>({label:'Ж'.repeat(n)});                       // two octets per character: the octet count, not the character count, is what is bounded
+ // a large body the existing writers accept (below the per-statement write bound) is returned whole, and the cost reports what was really materialized
+ await commit('film:4',{content:'big',extra:big(40000)});
+ const large=await reader.state('film:4');
+ assert.equal(large.state,'present');assert.equal(large.prediction.payload.label.length,40000);
+ assert.ok(large.cost.observedBodyOctets>80000&&large.cost.observedBodyOctets<=R.STATE_PAYLOAD_BYTES,'observed body octets: '+large.cost.observedBodyOctets);
+ assert.ok(large.cost.octets>=large.cost.observedBodyOctets,'the materialized octets include the body: '+large.cost.octets);
+ // the writer itself refuses a body it could not bind in one statement: no writer can create a record above the allowance
+ const g7=gen({content:'o',inputDigest:'d-o'});
+ const refusedWrite=await repo.commitVersion({filmId:'film:7',expected:{state:'absent'},version:versionFor('film:7',g7,big(60000)),generation:g7,basis:basis('v:o'),generationBasis:basis('g:o'),fence:fence()});
+ assert.equal(refusedWrite.ok,false);assert.match(JSON.stringify(refusedWrite),/payload_too_large/,'the writer refuses a body it cannot bind in one statement: '+JSON.stringify(refusedWrite));
+ // a historical or imported row can still exceed it (payload_json has no length constraint in 0064): a normal Film is rewritten in place, with the immutability trigger lifted for this fixture only
+ await commit('film:7',{content:'o'});
+ sql(file,'DROP TRIGGER film_prediction_version_no_update');
+ sql(file,`UPDATE film_prediction_version SET payload_json='${JSON.stringify(big(60000))}' WHERE film_id='film:7'`);
+ sql(file,"CREATE TRIGGER film_prediction_version_no_update BEFORE UPDATE ON film_prediction_version BEGIN SELECT RAISE(ABORT, 'film_prediction_immutable'); END;");
+ const before=statements.length;
+ const over=await reader.state('film:7');
+ assert.deepEqual([over.state,over.reason],['unknown','payload_too_large'],'typed resource refusal, not an absence');
+ assert.match(over.detail,/^12\d{4} > 102400$/,'the observed octets and the allowance are reported: '+over.detail);
+ assert.ok(over.cost.octets<2000,'the oversized body was not materialized: '+over.cost.octets);assert.ok(over.cost.observedBodyOctets>R.STATE_PAYLOAD_BYTES);
+ assert.equal(statements.length-before,5,'still five statements and one batch');
+ assert.throws(()=>S.legacyShapeOf(over),S.FilmStateError);
 }
 
 // 4. route pin, both directions and every failure: no wrong-authority read, no mixed or stale result
@@ -252,7 +281,25 @@ const refused=(promise,code)=>assert.rejects(promise,error=>error instanceof S.F
  const check=async(name,transform,expected)=>{tamper=transform;const out=await reader.state('film:6');tamper=null;assert.deepEqual([out.state,out.reason,out.detail],expected,name);};
  await check('payload of another Film',rewrite(3,rows=>rows.map(row=>({...row,payload_json:row.payload_json.replace('"filmId":"film:6"','"filmId":"film:2"')}))),['unknown','payload_digest_mismatch',undefined]);
  await check('no bound generation row',rewrite(4,rows=>rows.map(row=>({...row,is_bound:0}))),['unknown','bound_generation_unreadable',undefined]);
- await check('no current generation row',rewrite(4,rows=>rows.map(row=>({...row,is_current:0}))),['unknown','current_generation_unreadable',undefined]);
+
+ // the CURRENT generation is independent evidence: a missing row (or malformed content) withdraws the current fingerprint ALONE; the exact version and its bound generation stay available, and a missing BOUND row stays a refusal
+ {
+  tamper=rewrite(4,rows=>rows.map(row=>({...row,is_current:0})));
+  const out=await reader.state('film:6');tamper=null;
+  assert.equal(out.state,'present');assert.equal(out.fingerprint,null);assert.equal(out.fingerprintProblem,'current_generation_unreadable');
+  assert.equal(out.prediction.payload.filmId,'film:6','the exact version stays available');assert.equal(out.bound.generationId,out.prediction.boundGenerationId);
+  assert.throws(()=>S.legacyShapeOf(out),S.FilmStateError,'the legacy shape cannot express the distinction and refuses');
+  const record=S.recordOf(out);
+  assert.deepEqual([record.status,record.partial,record.fingerprintProblem,record.fingerprint,record.predictions.current.filmId],['recorded',true,'current_generation_unreadable',null,'film:6'],'the typed reader keeps the version facts and names the problem');
+  // film:1 has two DIFFERENT occurrences: the bound row is sound while the current row is missing
+  tamper=rewrite(4,rows=>rows.filter(row=>Number(row.is_current)!==1));
+  const split=await reader.state('film:1');tamper=null;
+  assert.deepEqual([split.state,split.fingerprintProblem,split.prediction.payload.filmId],['present','current_generation_unreadable','film:1']);
+  // malformed current content
+  tamper=rewrite(4,rows=>rows.map(row=>Number(row.is_current)===1?{...row,features_json:'{not json'}:row));
+  const malformed=await reader.state('film:1');tamper=null;
+  assert.deepEqual([malformed.state,malformed.fingerprintProblem],['present','current_content_unreadable']);
+ }
  await check('pointer without its version',rewrite(3,()=>[]),['unknown','pointer_names_unreadable_version',undefined]);
  await check('bound generation of another hash',rewrite(4,rows=>rows.map(row=>Number(row.is_bound)===1?{...row,fingerprint_hash:'e'.repeat(64)}:row)),['unknown','binding_mismatch','fingerprint_hash']);
  await check('bound generation of another schema',rewrite(4,rows=>rows.map(row=>Number(row.is_bound)===1?{...row,schema_version:9}:row)),['unknown','binding_mismatch','fingerprint_schema']);

@@ -1,6 +1,6 @@
 // AIR-918 (ADR 0245 node P17b): the REAL per-film callers over the 0064 relational tables. The Worker world of tests/prediction-recovery-intent.mjs (real Worker code, queue, runner, canonical identity, sqlite D1 stand-in)
 // with the dormant `PredictionFilmState` global defined over the REAL P2 repository and P17a facade:
-//  * the actual `prediction_film_diagnostics` composition (MCP handler -> loadPredictionDiagnosticSnapshot -> predictionDiagnosticFilmRead): two spellings of one Film, Ratings unavailable or moved, redirected /
+//  * the actual `prediction_film_diagnostics` composition (MCP handler -> loadPredictionDiagnosticSnapshot, the whole load under one route pin): two spellings of one Film, Ratings unavailable or moved, redirected /
 //    unknown / conflict / absent, a moved or failed route, a missing reader, queue facts left to P17d, the legacy branch unchanged;
 //  * the actual admin recovery-intent PREVIEW (GET /api/admin/prediction-recovery-intent/preview): its per-film state read comes from the addressed adapter under `film_id` and from the old documents under `legacy`.
 // Nothing calls a model, TMDB, Cloudflare or production, and no write runs in any read.
@@ -117,16 +117,27 @@ assert.equal((await writer.markConflict({filmId:'film:tmdb:3',expected:R.expecte
 
 
 // ---- the reader over the REAL repository and facade, route and failures controllable, every read statement observed ------------------------------------------------------------------------------------------------------
-let route={route:'film_id',token:'m1'},failRead=null;
+let route={route:'film_id',token:'m1'},failRead=null,routeScript=null,batchTamper=null;
 const readStatements=[];
 const inner=d1Standin(w.file);
-const readDb={prepare(text){readStatements.push(text);return inner.prepare(text);},async batch(list){if(failRead)throw failRead;return inner.batch(list);}};
-const facade=F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>({...route})});
+const readDb={prepare(text){readStatements.push(text);return inner.prepare(text);},async batch(list){if(failRead)throw failRead;const out=await inner.batch(list);return batchTamper?batchTamper(out):out;}};
+const facade=F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>routeScript?routeScript():({...route})});
 let bridgeHook=null;
 const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{if(bridgeHook)await bridgeHook();return CanonicalCatalogReader.catalogFilmIdentityBridge(w.env,id);}});
 w.ctx.PredictionFilmState={readerFor:()=>reader};
 const relational=()=>readStatements.filter(text=>/film_prediction_/.test(text)).length;
 const legacyTables=/(?<![a-z_])prediction_(pointer|fingerprint|lineage|queue)\b/;
+// every old-authority read of an operation: D1 statements of the old prediction tables (and the recovery rows) and R2 reads of the old per-film, queue and view-index documents
+const bucketName=Object.keys(w.env).find(name=>typeof w.env[name]?.get==='function'&&typeof w.env[name]?.put==='function');
+const bucketGet=w.env[bucketName].get.bind(w.env[bucketName]);
+const r2Seen=[];w.env[bucketName].get=async key=>{r2Seen.push(String(key));return bucketGet(key);};
+const d1Seen=[];
+// `recovery`: the recovery rows and the prediction authority marker (the ordinary freshness rule of a diagnostic reads them; the recovery preview on the unimplemented branch must not)
+const oldAuthority=()=>({d1:d1Seen.filter(text=>!/sqlite_master/.test(text)&&legacyTables.test(text)),r2:r2Seen.filter(key=>/queue|view-index|predictions\.json|fingerprint\.json/.test(key)),recovery:d1Seen.filter(text=>/prediction_recovery_|prediction_domain_authority/.test(text))});
+async function observe(fn){
+ d1Seen.length=0;r2Seen.length=0;const r0=relational(),prior=w.hooks.query;w.hooks.query=text=>{d1Seen.push(text);return prior?.(text);};
+ try{const out=await fn();return {out,...oldAuthority(),relational:relational()-r0};}finally{w.hooks.query=prior;}
+}
 
 // A. route legacy: the old composition and the old preview, byte for byte, with no relational statement and no identity bridge
 {
@@ -136,6 +147,20 @@ const legacyTables=/(?<![a-z_])prediction_(pointer|fingerprint|lineage|queue)\b/
  assert.deepEqual(plain(await preview('tmdb_1,tmdb_2')),unwiredPreview,'recovery preview: the legacy branch is unchanged');
  assert.equal(relational(),before,'no relational read under the legacy route');
 }
+
+// A2. the OLD queue and index hold work for tmdb_1: pending in the hot lane with a retry record. The legacy branch reports it; the addressed branch must neither read nor reinterpret it
+const pendingLegacy=await (async()=>{
+ const key=vm.runInContext('predictionQueueKey',w.ctx),q=structuredClone(await vm.runInContext('loadJSON',w.ctx)(w.env,key));
+ q.hotPending=[...(q.hotPending||[]),'tmdb_1'];
+ q.retries={...(q.retries||{}),tmdb_1:{attempts:2,kind:'validation_error',scope:'item',failedAt:'2026-12-10T09:00:00.000Z',retryAt:'2099-01-01T00:00:00.000Z',lastRunId:'r0'}};
+ await PredictionD1.saveMutable(w.env,key,q);
+ route={route:'legacy',token:'m1'};
+ const out=plain(await diag('tmdb_1'));
+ assert.equal(out.lane,'hot','the old queue holds tmdb_1');assert.equal(out.retry.classification,'validation_error');assert.equal(out.index,'agreed');
+ assert.equal(out.identity.pointer.queue,'tmdb_1');
+ return out;
+})();
+void pendingLegacy;
 
 // B. film_id: two spellings of ONE Film are one canonical Film, one prediction, no holder voting; no Ratings requirement
 {
@@ -161,6 +186,16 @@ const legacyTables=/(?<![a-z_])prediction_(pointer|fingerprint|lineage|queue)\b/
  // queue-specific facts are P17d: no queue computation is claimed here, and nothing leaks from the legacy holders
  const q=await diag('tmdb_1',{membership:true});
  assert.equal(q.membership.status,'not_comparable');assert.equal(q.membership.notComparableReason,'queue_computation_p17d');
+ // the actual MCP output over a NON-EMPTY old pending / retry / index fixture: every queue-derived fact is unknown or not comparable (never a false absence), the deferred interface is published, and the old queue, index and
+ // Prediction documents are not read at all on this branch
+ const seen=await observe(()=>diag('tmdb_1'));
+ const o=seen.out;
+ assert.deepEqual([o.lane,o.eligibleNow,o.cause],['unknown',null,'queue_computation_p17d'],'lane, eligibility and cause are not claimed');
+ assert.equal(o.retry.classification,'unknown');assert.equal(o.index,'unknown');assert.equal(o.identity.pointer.queue,'unknown');assert.equal(o.identity.pointer.record,'film:tmdb:1');
+ assert.deepEqual([o.snapshot.consistent,o.snapshot.partial,o.snapshot.reasons],[false,true,['queue_computation_p17d']],'the snapshot is not consistent: the queue computation is P17d');
+ assert.deepEqual([o.addressed.state,o.addressed.queueComputation],['present','p17d'],'the addressed marker is in the public output');
+ assert.deepEqual([seen.d1,seen.r2],[[],[]],'no old queue, index, pointer, fingerprint or recovery document is read under film_id');
+ assert.ok(seen.relational>0);
  // absent: the Film exists, no prediction was ever stored
  const absent=await diag('tmdb_4');
  assert.deepEqual([absent.identity.status,absent.fingerprint.presence],['present','not_recorded']);
@@ -196,14 +231,23 @@ const legacyTables=/(?<![a-z_])prediction_(pointer|fingerprint|lineage|queue)\b/
  bridgeHook=null;
  // legacy -> film_id during the old composition
  route={route:'legacy',token:'m1'};
- // armed when the diagnostic asks for its reader (the pin is taken right after); the first old-authority statement of the composition then moves the route
- const hook=w.hooks.query;let armed=false,fired=0;
- w.ctx.PredictionFilmState={readerFor:()=>{armed=true;return reader;}};
- w.hooks.query=text=>{if(armed&&/prediction_(pointer|fingerprint)/.test(text)){armed=false;fired++;route={route:'film_id',token:'m3'};}return hook?.(text);};
- const lateOut=await diag('tmdb_1');
- w.hooks.query=hook;w.ctx.PredictionFilmState={readerFor:()=>reader};
- assert.ok(fired>0,'the route moved inside the legacy composition');
+ // The route is SCRIPTED per read: the first read (the pin) says `legacy`, every later read says `film_id`. A legacy composition that selected a route of its own for a nested record read would read the relational tables here;
+ // the pin's own legacy reads select none, so the route is read exactly twice (start and end of the operation), nothing relational is read and the late answer is refused.
+ let reads=0;routeScript=()=>{reads++;return {route:reads===1?'legacy':'film_id',token:reads===1?'m1':'m3'};};
+ const late=await observe(()=>diag('tmdb_1'));routeScript=null;const lateOut=late.out;
+ assert.equal(reads,2,'no nested route selection: the route is read at the start and at the end of the pinned operation only');
  assert.equal(lateOut.identity.reason,'route_moved','a legacy composition that outlived its route is refused, not returned');
+ assert.equal(late.relational,0,'the nested record reads are the pin\'s own legacy reads: the opposite (relational) authority is never read after the route moved');
+ assert.deepEqual([lateOut.lane,lateOut.eligibleNow,lateOut.retry.classification],['unknown',null,'unknown'],'a refused answer carries no queue claim of the old authority');
+ assert.ok(late.d1.length>0,'the old composition did run inside the pin (its reads are discarded with the refused answer)');
+ // same-mode token change: refused the same way, still no relational read and no nested route read
+ reads=0;routeScript=()=>{reads++;return {route:'legacy',token:reads===1?'m1':'m2'};};
+ const sameMode=await observe(()=>diag('tmdb_1'));routeScript=null;
+ assert.equal(reads,2);assert.equal(sameMode.out.identity.reason,'route_moved');assert.equal(sameMode.relational,0);
+ // an unchanged pin answers from the old authority (the route is read twice, nothing relational)
+ reads=0;routeScript=()=>{reads++;return {route:'legacy',token:'m1'};};
+ const steady=await observe(()=>diag('tmdb_1'));routeScript=null;
+ assert.equal(reads,2);assert.equal(steady.relational,0);assert.equal(steady.out.lane,'hot','the old queue answers under a steady legacy pin');
  // an unreadable route
  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>{throw new Error('down');}})});
  w.ctx.PredictionFilmState={readerFor:()=>broken};
@@ -218,31 +262,82 @@ const legacyTables=/(?<![a-z_])prediction_(pointer|fingerprint|lineage|queue)\b/
  assert.equal(failed.identity.status,'present');assert.equal(failed.fingerprint.presence,'unknown');
 }
 
-// E. the actual admin recovery-intent PREVIEW: the per-film state comes from the addressed adapter under film_id
+// E. the actual admin recovery-intent PREVIEW and CONFIRMATION under film_id: ONE route pin for the whole request, the addressed canonical facts per Film, and a refusal that does not depend on any token comparison
 {
  route={route:'film_id',token:'m1'};
- const start=readStatements.length;
- const data=await preview('tmdb_1,tmdb_2,tmdb_5,tmdb_6,tmdb_99');
- const by=Object.fromEntries(data.films.map(f=>[f.filmId,f]));
- // The Film state is the relational one (its fingerprint hash is the canonical one of the relational copy). The recovery token BINDING still compares it with the legacy pointer row that the recovery writer owns, so the two
- // authorities disagree and the preview fails closed (`pointer_mismatch`, no eligible Film, nothing confirmable) instead of mixing them: moving that binding is the recovery-writer / P17d interface, not this card.
- assert.deepEqual([by.tmdb_1.outcome,by.tmdb_1.reason],['conflict','pointer_mismatch']);
- assert.equal(data.counts.eligible,0);assert.equal(data.confirmable,false);
- assert.equal(unwiredPreview.films[0].outcome,'eligible','the legacy route classifies the same Film eligible');
- assert.equal(by.tmdb_1.canonicalFilmId,'film:tmdb:1');
- // an identity the addressed state cannot prove (conflicting or retired claim) is an unreadable Film state, blocked before the identity classification (the old documents answered those from the alias holders)
- assert.deepEqual([by.tmdb_5.outcome,by.tmdb_5.reason],['blocked','film_unreadable']);
- assert.deepEqual([by.tmdb_6.outcome,by.tmdb_6.reason],['blocked','film_unreadable']);
- assert.equal(by.tmdb_99.reason,'film_unreadable','no canonical Film: unreadable, not "no prediction"');
- assert.ok(readStatements.slice(start).some(text=>/film_prediction_version/.test(text)),'the Film state was read from the relational tables');
- // a Film the adapter cannot prove is `film_unreadable`, never "no prediction" and never read from the old documents
+ // make the OLD recovery tokens equal the relational ones: if the old token binding were still consulted, the preview of tmdb_1 could now match and become eligible
+ const rel=await reader.state('film:tmdb:1'),pl=rel.prediction.payload;
+ sql(w.file,`UPDATE prediction_pointer SET display_json=json_set(display_json,'$.generatedAt','${pl.generatedAt}','$.fingerprintHash','${pl.fingerprintHash}','$.tasteProfileHash','${pl.tasteProfileHash}') WHERE film_id='tmdb_1'`);
+ sql(w.file,`UPDATE prediction_fingerprint SET fingerprint_hash='${rel.fingerprint.fingerprintHash}',generated_at='${rel.fingerprint.generatedAt}' WHERE film_id='tmdb_1'`);
+ const tokens=sql(w.file,"SELECT json_extract(display_json,'$.generatedAt')||'|'||json_extract(display_json,'$.fingerprintHash')||'|'||ifnull(json_extract(display_json,'$.tasteProfileHash'),'') AS t FROM prediction_pointer WHERE film_id='tmdb_1'")[0].t;
+ assert.equal(tokens,Intent.predictionToken(pl),'the old and the relational prediction tokens are EQUAL');
+ const seen=await observe(()=>preview('tmdb_1,tmdb_2,tmdb_5,tmdb_6,tmdb_99'));
+ const data=seen.out,by=Object.fromEntries(data.films.map(f=>[f.filmId,f]));
+ assert.equal(data.confirmable,false);assert.equal(data.refusal,'recovery_film_id_route_not_ready');assert.equal(data.counts.eligible,0);assert.equal(data.budget.films,0);assert.equal(data.expectedEffect,'none');
+ assert.deepEqual([by.tmdb_1.outcome,by.tmdb_1.reason],['blocked','recovery_film_id_route_not_ready'],'refused although the old and the relational tokens are equal');
+ assert.deepEqual([by.tmdb_1.canonicalFilmId,by.tmdb_1.addressed.state,by.tmdb_1.addressed.versionId],['film:tmdb:1','present',rel.prediction.versionId],'the addressed canonical facts come through the seam');
+ assert.deepEqual([by.tmdb_2.outcome,by.tmdb_2.addressed.state],['blocked','present']);
+ assert.deepEqual([by.tmdb_5.outcome,by.tmdb_5.reason],['conflict','identity_conflict']);
+ assert.deepEqual([by.tmdb_6.outcome,by.tmdb_6.reason],['blocked','identity_retired']);
+ assert.deepEqual([by.tmdb_99.outcome,by.tmdb_99.reason],['blocked','identity_absent'],'no canonical Film: absent identity, not "no prediction"');
+ assert.deepEqual([seen.d1,seen.r2,seen.recovery],[[],[],[]],'no legacy pointer, fingerprint, token, queue, marker or recovery row is read on the unimplemented branch');
+ assert.ok(seen.relational>0,'the Film state was read from the relational tables');
+ // the CONFIRMATION runs the same preview and refuses, writes nothing and calls no writer, with the same equal tokens
+ const writes0=w.stats.writeBatches,before=sql(w.file,'SELECT COUNT(*) AS n FROM prediction_recovery_intent')[0].n;
+ const confirmBody={films:['tmdb_1'],mode:'prediction_only',ttlHours:72,idempotencyKey:'owner-key-00000042'};
+ const scope=(await preview('tmdb_1')).scopeHash;
+ const refusedConfirm=await w.admin('confirm',{method:'POST',body:{...confirmBody,scopeHash:scope}});
+ assert.equal(refusedConfirm.status,409,JSON.stringify(refusedConfirm.data));assert.equal(refusedConfirm.data.refusal,'recovery_film_id_route_not_ready');
+ assert.equal(w.stats.writeBatches,writes0,'no write');assert.equal(sql(w.file,'SELECT COUNT(*) AS n FROM prediction_recovery_intent')[0].n,before);
+ // one pin for the request: the route moves while the FIRST Film's identity is resolved, and EVERY Film is refused with the same typed reason, not some of them from the old route and some from the new
+ let calls=0;bridgeHook=async()=>{if(calls++===0)route={route:'film_id',token:'m2'};};
+ const moved=await preview('tmdb_1,tmdb_2,tmdb_4');bridgeHook=null;route={route:'film_id',token:'m1'};
+ assert.equal(moved.refusal,'route_moved');assert.equal(moved.confirmable,false);assert.deepEqual(moved.films.map(f=>[f.outcome,f.reason]),[['blocked','route_moved'],['blocked','route_moved'],['blocked','route_moved']]);
+ // an identity that cannot be read is typed for that Film; the request stays refused
+ calls=0;bridgeHook=async()=>{if(calls++===0)throw Object.assign(new Error('down'),{code:'identity_down'});};
+ const unreadable=await preview('tmdb_1,tmdb_2');bridgeHook=null;
+ assert.equal(unreadable.confirmable,false);assert.equal(unreadable.films.filter(f=>f.reason==='identity_unavailable').length,1);
+ // a failed relational read: the Film state is unknown, never "no prediction", never read from the old documents
  failRead=new Error('d1 down');
- const down=await preview('tmdb_1');failRead=null;
- assert.equal(down.films[0].reason,'film_unreadable');
- // a moved route refuses the per-film state (unavailable), it does not mix authorities
- bridgeHook=async()=>{route={route:'film_id',token:'m9'};};
- const moved=await preview('tmdb_1');bridgeHook=null;route={route:'film_id',token:'m1'};
- assert.equal(moved.films[0].reason,'film_unreadable');
+ const down=await observe(()=>preview('tmdb_1'));failRead=null;
+ assert.deepEqual([down.out.films[0].outcome,down.out.films[0].addressed.state],['blocked','unknown']);assert.deepEqual([down.d1,down.r2,down.recovery],[[],[],[]]);
+ // a moved or unreadable route and a missing reader refuse the request
+ const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>{throw new Error('down');}})});
+ w.ctx.PredictionFilmState={readerFor:()=>broken};
+ assert.equal((await preview('tmdb_1')).refusal,'route_unreadable');
+ w.ctx.PredictionFilmState={readerFor:()=>null};
+ assert.equal((await preview('tmdb_1')).refusal,'reader_unavailable');
+ w.ctx.PredictionFilmState={readerFor:()=>reader};
+ // the legacy route keeps the old classification of the same Film, and a request that spans a legacy pin is not mixed: the old preview is unchanged
+ route={route:'legacy',token:'m1'};
+ const legacyAgain=plain(await preview('tmdb_2'));
+ assert.equal(legacyAgain.films[0].outcome,'eligible','the old route classifies from the old tokens');
+ route={route:'film_id',token:'m1'};
+}
+
+// G. the CURRENT generation is independent evidence, and a stored body above the allowance is a typed resource answer, at the actual MCP output (the batch result of the real repository is rewritten)
+{
+ route={route:'film_id',token:'m1'};
+ const rewrite=(index,fn)=>out=>out.map((one,i)=>i===index?{...one,results:fn(one.results)}:one);
+ const under=async tamper=>{batchTamper=tamper;try{return await diag('tmdb_1');}finally{batchTamper=null;}};
+ const intact=await diag('tmdb_1');
+ assert.deepEqual([intact.prediction.presence,intact.fingerprint.presence,intact.addressed.state,intact.addressed.fingerprintProblem],['recorded','recorded','present',null]);
+ // the current generation row is missing, the exact version and its bound generation are sound: the version stays available, the fingerprint alone is unknown (never "not recorded")
+ const missing=await under(rewrite(4,rows=>rows.map(row=>({...row,is_current:0}))));
+ assert.deepEqual([missing.prediction.presence,missing.fingerprint.presence,missing.addressed.state,missing.addressed.fingerprintProblem],['recorded','unknown','present','current_generation_unreadable']);
+ assert.equal(missing.prediction.cause,'fingerprint_unproved','the prediction is reported, its currency is not claimed');
+ assert.equal(missing.identity.status,'present');
+ // malformed current content: the same independent failure
+ const malformed=await under(rewrite(4,rows=>rows.map(row=>Number(row.is_current)===1?{...row,features_json:'{not json'}:row)));
+ assert.deepEqual([malformed.prediction.presence,malformed.fingerprint.presence,malformed.addressed.fingerprintProblem],['recorded','unknown','current_content_unreadable']);
+ // a missing BOUND row is a genuine refusal of the Film state (the version cannot be bound), not a partial answer
+ const unbound=await under(rewrite(4,rows=>rows.map(row=>({...row,is_bound:0}))));
+ assert.deepEqual([unbound.prediction.presence,unbound.fingerprint.presence,unbound.addressed.state,unbound.addressed.reason],['unknown','unknown','unknown','bound_generation_unreadable']);
+ // a stored payload above the allowance: typed resource answer (unknown), never an absence
+ const oversize=await under(rewrite(3,rows=>rows.map(row=>({...row,payload_bytes:R.STATE_PAYLOAD_BYTES+1,payload_json:null}))));
+ assert.deepEqual([oversize.prediction.presence,oversize.addressed.state,oversize.addressed.reason],['unknown','unknown','payload_too_large']);
+ // a Film that truly has no prediction is still reported as not recorded
+ assert.equal((await diag('tmdb_4')).prediction.presence,'not_recorded');
 }
 
 // F. read only: no statement of any read above wrote; the legacy composition above is the only reader of the legacy tables

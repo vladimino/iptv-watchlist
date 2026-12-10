@@ -48,15 +48,18 @@ function predictionDiagnosticStorage(filmId,identity,records,queue){
  const inQueue=identity.storageIds.filter(id=>{const lane=laneOf(id);return (lane!=='none'&&lane!=='unknown')||(queue?.retries&&typeof queue.retries[id]==='object'&&queue.retries[id]!==null);});
  return {recordId:holders.length===1?holders[0]:filmId,queueId:inQueue.length===1?inQueue[0]:filmId,candidates:identity.storageIds,holders,unreadable,inQueue,multipleRecords:holders.length>1,multipleQueue:inQueue.length>1};
 }
-async function predictionDiagnosticReadRecord(env,id){
- try{const state=await readFilmState(env,id);return {status:'recorded',fingerprint:state?.fingerprint??null,predictions:state?.predictions??null};}
+// `direct`: the caller already runs inside a pinned operation, so the record is read by the UNROUTED legacy read (no route or token of its own is selected inside the outer pin).
+async function predictionDiagnosticReadRecord(env,id,direct=false){
+ try{const state=await (direct?readFilmStateLegacy(env,id):readFilmState(env,id));return {status:'recorded',fingerprint:state?.fingerprint??null,predictions:state?.predictions??null};}
  catch{return {status:'unavailable',fingerprint:null,predictions:null};}
 }
 // One Film's identity, storage pointers and (optionally) rebuild membership, then the final fence over all of it. A moved or unreadable fence drops every canonical claim: only the requested spelling is reported, as a raw observation.
 async function predictionDiagnosticLegacyFilmRead(env,filmId,{queue,programme,profile,filmMembership,now}){
+ // Under a defined `PredictionFilmState` this composition only ever runs inside the reader's pin: every record read is the pin's own legacy read.
+ const direct=typeof PredictionFilmState!=='undefined';
  let identity=await predictionDiagnosticIdentity(env,filmId);
  const records={};
- for(const id of identity.storageIds)records[id]=await predictionDiagnosticReadRecord(env,id);
+ for(const id of identity.storageIds)records[id]=await predictionDiagnosticReadRecord(env,id,direct);
  let storage=predictionDiagnosticStorage(filmId,identity,records,queue);
  // Known conflicts and unreadable evidence are settled before anything is compared with them.
  if(storage.multipleRecords||storage.multipleQueue)identity={...identity,status:'conflict',reason:storage.multipleRecords?'multiple_pointers':'multiple_queue_entries'};
@@ -65,7 +68,7 @@ async function predictionDiagnosticLegacyFilmRead(env,filmId,{queue,programme,pr
  const moved=await predictionDiagnosticFence(env,identity).catch(()=>'identity_unreadable');
  if(moved){
   identity=predictionDiagnosticRawIdentity(filmId,'unavailable',moved);
-  if(!records[filmId])records[filmId]=await predictionDiagnosticReadRecord(env,filmId);
+  if(!records[filmId])records[filmId]=await predictionDiagnosticReadRecord(env,filmId,direct);
   storage=predictionDiagnosticStorage(filmId,identity,records,queue);
   if(membership)membership={status:'not_comparable',reason:moved,filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:moved};
  }
@@ -75,40 +78,67 @@ async function predictionDiagnosticLegacyFilmRead(env,filmId,{queue,programme,pr
  const {resolution,budget,ratings,...identityView}=identity;
  return {identity:identityView,storage,membership,record};
 }
-// AIR-918 (ADR 0245 node P17b): the per-Film record and identity under ONE route pin. `PredictionFilmState` is the DORMANT global of the Worker bundle (P17e); undefined (today's bundle) = the old composition above, unchanged.
-// Defined: the whole operation (the old composition included) runs inside the reader's pin, and a route that moved or cannot be read refuses it with a typed `route_*` identity, never a mixed answer.
-// Under `film_id` ONE spelling is ONE canonical Film (the trusted identity bridge, fenced): no alias set, no holder voting, no Ratings coverage, typed absence / conflict / unknown. The queue-specific facts are P17d (AIR-920):
-// `storage.queueComputation` names it, `inQueue` is empty and a requested membership is `not_comparable` with reason `queue_computation_p17d`; `addressed` carries the typed Film state for that card.
-function predictionDiagnosticRouteRefused(filmId,reason,{queue,filmMembership}){
- const identity=predictionDiagnosticRawIdentity(filmId,'unavailable',reason);
- return {identity,storage:predictionDiagnosticStorage(filmId,identity,{},queue),
-  membership:filmMembership?{status:'not_comparable',reason,filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:reason}:null,
-  record:{status:'unavailable',fingerprint:null,predictions:null},addressed:{state:'unknown',reason}};
-}
+// AIR-918 (ADR 0245 node P17b): under `film_id` ONE spelling is ONE canonical Film (the trusted identity bridge, fenced): no alias set, no holder voting, no Ratings coverage, typed absence / conflict / unknown.
+// The queue-specific facts are P17d (AIR-920): `storage.queueComputation` names it, `inQueue` is empty and a requested membership is `not_comparable` with reason `queue_computation_p17d`; `addressed` carries the typed Film state.
 async function predictionDiagnosticAddressedFilmRead(reader,addressed,filmId,options){
  const {identity:found,state}=await addressed(filmId);
  const target=found.filmId||filmId;
  const identity=found.status==='present'?{status:'present',reason:null,attribution:'canonical',survivor:found.filmId,redirectedFrom:found.redirectedFrom||[],storageIds:[found.filmId],coverage:null}:predictionDiagnosticRawIdentity(filmId,found.status,found.reason);
- let record;
- try{const shape=reader.legacyShape(state);record={status:'recorded',fingerprint:shape.fingerprint,predictions:shape.predictions};}
- catch(error){record={status:'unavailable',fingerprint:null,predictions:null,reason:typeof error?.code==='string'?error.code:'film_state_unknown'};}
+ // The typed record keeps the exact version when only the CURRENT fingerprint evidence failed (`partial` + `fingerprintProblem`); what cannot be proved is `unavailable`, never an absence.
+ const record=reader.record(state);
  const storage={recordId:target,queueId:target,candidates:[target],holders:state.state==='present'||state.state==='conflict'?[target]:[],unreadable:state.state==='unknown'?[target]:[],inQueue:[],multipleRecords:false,multipleQueue:false,queueComputation:'p17d'};
  const membership=options.filmMembership?{status:'not_comparable',reason:'queue_computation_p17d',filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:'queue_computation_p17d'}:null;
- return {identity,storage,membership,record,addressed:{state:state.state,reason:state.reason??null}};
+ return {identity,storage,membership,record,addressed:{state:state.state,reason:state.reason??null,fingerprintProblem:state.fingerprintProblem??null,queueComputation:'p17d'}};
 }
-async function predictionDiagnosticFilmRead(env,filmId,options){
- if(typeof PredictionFilmState==='undefined')return predictionDiagnosticLegacyFilmRead(env,filmId,options);
+// The route-pinned per-Film SNAPSHOT of the diagnostics (`loadPredictionDiagnosticSnapshot` with a Film). Unwired (global undefined): the old composition, unchanged. Defined: the WHOLE load runs inside ONE pin.
+//   `legacy`  the old composition, whose record reads are the pin's own unrouted legacy reads;
+//   `film_id` the addressed Film state; the legacy queue, the view index and every other legacy Prediction document are NOT read (the queue-specific facts are P17d, the bulk views P17c);
+//   a refusal (route moved or unreadable, missing reader) carries no claim from either authority.
+// The queue-derived facts of an addressed or refused snapshot are `unknown`/`not_comparable` in `predictionFilmDiagnostic`, never an absence.
+async function predictionDiagnosticPinnedSnapshot(env,filmId,options,{legacy}){
+ if(typeof PredictionFilmState==='undefined')return null;
  const reader=PredictionFilmState.readerFor(env);
- if(!reader)return predictionDiagnosticRouteRefused(filmId,'reader_unavailable',options);
+ if(!reader)return predictionDiagnosticRefusedSnapshot(filmId,'reader_unavailable',options);
  try{
   return await reader.operation({
-   legacy:()=>predictionDiagnosticLegacyFilmRead(env,filmId,options),
-   filmId:(pin,addressed)=>predictionDiagnosticAddressedFilmRead(reader,addressed,filmId,options),
+   legacy:()=>legacy(),
+   filmId:(pin,addressed)=>predictionDiagnosticAddressedSnapshot(env,reader,addressed,filmId,options),
   });
  }catch(error){
-  if(error?.name==='FilmStateError')return predictionDiagnosticRouteRefused(filmId,error.code,options);
+  if(error?.name==='FilmStateError')return predictionDiagnosticRefusedSnapshot(filmId,error.code,options);
   throw error;
  }
+}
+// A snapshot that holds no claim: identity unavailable with the reason, no record, every queue and index source `unavailable`.
+function predictionDiagnosticRefusedSnapshot(filmId,reason,options){
+ const identity=predictionDiagnosticRawIdentity(filmId,'unavailable',reason);
+ const membership=options?.filmMembership?{status:'not_comparable',reason,filmContext:'unknown',expectedLane:null,storedLane:null,parity:'not_comparable',notComparableReason:reason}:null;
+ return predictionDiagnosticAddressedShape({identity,storage:{recordId:filmId,queueId:filmId,candidates:[filmId],holders:[],unreadable:[filmId],inQueue:[],multipleRecords:false,multipleQueue:false,queueComputation:'p17d'},membership,
+  record:{status:'unavailable',fingerprint:null,predictions:null},addressed:{state:'unknown',reason,fingerprintProblem:null,queueComputation:'p17d'}},filmId,{profile:null,programme:null,catalog:null,publishedGeneration:null},{});
+}
+// The snapshot shape every consumer of `predictionFilmDiagnostic` reads, for an addressed or refused read: the sources it did not read are `unavailable` (never `not_recorded`).
+function predictionDiagnosticAddressedShape(filmRead,filmId,docs,freshnessParts){
+ const status=doc=>doc==null?'unavailable':doc.status;
+ return {
+  identity:filmRead.identity,storage:filmRead.storage,membership:filmRead.membership,addressed:filmRead.addressed,
+  freshness:freshnessParts.freshness||null,filmsById:new Map(freshnessParts.catalogFilms||[]),admissionFilmsById:null,registryDigest:freshnessParts.freshness?.registryDigest??null,target:freshnessParts.freshness?.target??null,
+  queue:null,queueStatus:'unavailable',profile:docs.profile?.value??null,profileStatus:status(docs.profile),index:null,indexStatus:'unavailable',
+  programme:docs.programme?.value??null,programmeStatus:status(docs.programme),catalog:docs.catalog?.value??null,catalogStatus:status(docs.catalog),
+  publishedGeneration:docs.publishedGeneration?.value??null,publishedGenerationStatus:status(docs.publishedGeneration),films:{[filmId]:filmRead.record},completedOnly:false,
+ };
+}
+// The addressed branch: the typed Film state under the pin, plus the Film-independent documents the currency verdict needs (profile, programme, catalog, published generation). Never the queue, the view index or the sync document.
+async function predictionDiagnosticAddressedSnapshot(env,reader,addressed,filmId,options){
+ let pinned=env;
+ try{pinned=await pinEpg(env);}catch{pinned=env;}
+ const read=async key=>{
+  try{const value=await loadJSON(pinned,key);return {status:value==null?'not_recorded':'recorded',value};}
+  catch{return {status:'unavailable',value:null};}
+ };
+ const [profile,programme,catalog,publishedGeneration]=await Promise.all([read(profileKey),read('programme.json'),read('epg/discovered-films.json'),read(EPG_GENERATION_KEY)]);
+ const filmRead=await predictionDiagnosticAddressedFilmRead(reader,addressed,filmId,options||{});
+ const freshness=await predictionFreshness(env,profile.value),catalogFilms=allEnrichmentFilms(programme.value?.films?programme.value:{films:[]},catalog.value);
+ return predictionDiagnosticAddressedShape(filmRead,filmId,{profile,programme,catalog,publishedGeneration},{freshness,catalogFilms:catalogFilms.map(film=>[String(film.id),film])});
 }
 // AIR-657. The queue membership of one Film by the queue rebuild's own contract: `buildPredictionQueue` run in memory (the recovery overlay, the Watchlist membership outside the programme, the lid-only deferral and the
 // stored retry records included), never a second copy of the rules. Read only: nothing is persisted, no model is called. It is compared with the stored queue only for a complete canonical identity; the queue revision, the live published
@@ -162,6 +192,10 @@ async function predictionDiagnosticMembership(env,{identity,storage,queue,progra
   recoveryRevision:expected.recoveryRevision??null,parity:blocker?'not_comparable':storedLane===expectedLane?'match':'differs',...(blocker?{notComparableReason:blocker}:{})};
 }
 async function loadPredictionDiagnosticSnapshot(env,filmId,options=null){
+ if(filmId&&typeof PredictionFilmState!=='undefined')return predictionDiagnosticPinnedSnapshot(env,filmId,options,{legacy:()=>predictionDiagnosticLegacySnapshot(env,filmId,options)});
+ return predictionDiagnosticLegacySnapshot(env,filmId,options);
+}
+async function predictionDiagnosticLegacySnapshot(env,filmId,options=null){
  let pinned=env;
  try{pinned=await pinEpg(env);}catch{pinned=env;}
  const read=async key=>{
@@ -173,7 +207,7 @@ async function loadPredictionDiagnosticSnapshot(env,filmId,options=null){
  ]);
  const films={};
  let filmRead=null;
- if(filmId){filmRead=await predictionDiagnosticFilmRead(env,filmId,{queue:queue.value,programme:programme.value,profile:profile.value,filmMembership:!!(options?.filmMembership),now:options?.now});films[filmId]=filmRead.record;}
+ if(filmId){filmRead=await predictionDiagnosticLegacyFilmRead(env,filmId,{queue:queue.value,programme:programme.value,profile:profile.value,filmMembership:!!(options?.filmMembership),now:options?.now});films[filmId]=filmRead.record;}
  // The same freshness rule (mode and profile snapshot) as the queue and the readers; strict unless switched.
  const freshness=await predictionFreshness(env,profile.value),catalogFilms=allEnrichmentFilms(programme.value?.films?programme.value:{films:[]},catalog.value);
  // AIR-478 (ADR 0186, ADR 0201): the recovery preview admits against the membership the queue rebuild uses (the live D1 watchlist snapshot over the completed programme,
@@ -438,7 +472,26 @@ function predictionDiagnosticFilmContext(snapshot,filmId){
  for(const id of [...new Set([storage?.recordId,storage?.queueId,filmId,...(storage?.candidates||[])])]){const film=id==null?null:snapshot.filmsById?.get(id);if(film)return film;}
  return null;
 }
+// The per-Film diagnostic of an ADDRESSED or REFUSED snapshot (AIR-918, P17b). The record facts (identity, the exact version, the fingerprint, currency) are the canonical Film's. Every queue-derived fact (lane, eligibility,
+// cause, queue pointer, retry, snapshot consistency, the view index) is P17d / P17c work and is NOT computed here and NOT read from the legacy queue: each is `unknown` / `not_comparable`, never a false absence,
+// and the snapshot says so (`reasons`). `addressed` names the typed state and the deferred interface.
+function predictionFilmDiagnosticAddressed(snapshot,filmId){
+ const storage=snapshot.storage,addressed=snapshot.addressed,record=snapshot.films?.[filmId];
+ const refused=addressed.state==='unknown'&&(String(addressed.reason||'').startsWith('route_')||addressed.reason==='reader_unavailable');
+ const reasons=[refused?addressed.reason:'queue_computation_p17d'];
+ const film=predictionDiagnosticFilmContext(snapshot,filmId),freshness=snapshot.freshness||strictFreshness(snapshot.profile);
+ return {
+  atomic:false,filmId,...(storage?.recordId&&storage.recordId!==filmId?{storageId:storage.recordId}:{}),lane:'unknown',eligibleNow:null,cause:refused?addressed.reason:'queue_computation_p17d',
+  snapshot:{...predictionDiagnosticSnapshotId(null),consistent:false,partial:true,reasons},
+  identity:{status:snapshot.identity.status,reason:snapshot.identity.reason??null,attribution:snapshot.identity.attribution,coverage:snapshot.identity.coverage??null,survivor:snapshot.identity.survivor??null,redirectedFrom:snapshot.identity.redirectedFrom||[],storageIds:snapshot.identity.storageIds||[],pointer:{record:storage?.holders?.length===1?storage.holders[0]:storage?.unreadable?.length?'unknown':'none',queue:'unknown'}},
+  ...(snapshot.membership?{membership:snapshot.membership}:{}),
+  addressed:{state:addressed.state,reason:addressed.reason??null,fingerprintProblem:addressed.fingerprintProblem??null,queueComputation:'p17d'},
+  fingerprint:predictionDiagnosticFingerprint(record,freshness,film),prediction:predictionDiagnosticPrediction(record,snapshot.profile,freshness,film),
+  index:'unknown',retry:{...predictionDiagnosticRetry(null,filmId),classification:'unknown'},
+ };
+}
 function predictionFilmDiagnostic(snapshot,filmId,now){
+ if(snapshot.addressed)return predictionFilmDiagnosticAddressed(snapshot,filmId);
  const storage=snapshot.storage,recordId=storage?.recordId??filmId,queueId=storage?.queueId??filmId;
  const record=snapshot.films?.[filmId];
  const queueConflict=!!storage?.multipleQueue;

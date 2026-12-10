@@ -420,9 +420,16 @@ async function readFilmStateRouted(env,id,legacyRead){
  if(!reader)throw new Error('prediction_film_state_reader_unavailable');
  return reader.serve(id,legacyRead);
 }
+// The caller's own UNROUTED read of the old authority. A consumer that already runs inside a pinned operation (per-Film diagnostics, the recovery preview) composes its legacy branch from THIS helper, never from the routed
+// `readFilmState*` below: a nested routed read would select a route and a token of its own inside the outer pin.
+async function readFilmStateLegacy(env,id,{currentOnly=false}={}){
+ const key=filmKey(id);
+ const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),currentOnly?loadJSON(env,key+'predictions.json',{currentOnly:true}):loadJSON(env,key+'predictions.json')]);
+ return {fingerprint,predictions};
+}
 // The state a batch start needs to decide freshness and to build a manifest: the fingerprint and the current prediction, without the replaced versions.
-async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,async()=>{const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json',{currentOnly:true})]);return {fingerprint,predictions};});}
-async function readFilmState(env,id){return readFilmStateRouted(env,id,async()=>{const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json')]);return {fingerprint,predictions};});}
+async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id,{currentOnly:true}));}
+async function readFilmState(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id));}
 function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){

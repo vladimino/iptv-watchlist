@@ -36,7 +36,52 @@ function pricLane(queue,id){
 }
 
 // The preview of one request. Every read; no write. `request` = parsed {films, mode, ttlHours}.
+// AIR-918 (ADR 0245 node P17b). The whole preview is ONE operation under ONE route pin (`PredictionFilmState`, the dormant global of the Worker bundle; undefined = today's bundle = the old composition, unchanged).
+//   `legacy`  the old composition below, whose Film state reads are the pin's own UNROUTED legacy reads (no nested route or token);
+//   `film_id` the addressed canonical facts of every requested Film through the P17b seam, and NOTHING else: no legacy pointer or fingerprint row, token, queue, marker or snapshot is read, no token is compared and no Film is
+//             eligible. The token binding (`d1` tokens) and the recovery writer are still bound to the legacy prediction rows, so the preview and a confirmation REFUSE (`recovery_film_id_route_not_ready`) whatever any
+//             token comparison would say. DEFERRED INTERFACE (P17d AIR-920 / the recovery writer / P17e AIR-921, all before the P11 marker flip): the intent token must be bound to the relational version and generation of the
+//             canonical Film (`prediction.versionId`, `fingerprint.generationId`), the cohort writer must act on `film.id`, and the queue facts must come from the P17d computation.
+//   a moved or unreadable route, or a missing reader, refuses with the typed `route_*` / `reader_unavailable` code and no claim from either authority.
 async function predictionRecoveryIntentPreview(env,request){
+ if(typeof PredictionFilmState==='undefined')return predictionRecoveryIntentPreviewLegacy(env,request,false);
+ const {env:readEnv}=recoveryReadOnlyEnv(env);
+ const reader=PredictionFilmState.readerFor(readEnv);
+ if(!reader)return predictionRecoveryIntentPreviewRefused(request,'reader_unavailable',null);
+ try{
+  return await reader.operation({
+   legacy:()=>predictionRecoveryIntentPreviewLegacy(env,request,true),
+   filmId:async(pin,addressed)=>predictionRecoveryIntentPreviewRefused(request,'recovery_film_id_route_not_ready',await Promise.all(request.films.map(id=>addressed(id)))),
+  });
+ }catch(error){
+  if(error?.name==='FilmStateError')return predictionRecoveryIntentPreviewRefused(request,error.code,null);
+  throw error;
+ }
+}
+// The refused preview: same envelope, nothing eligible, nothing confirmable, no legacy read. `addressed` (the typed canonical facts per requested Film, in request order) is present only on the `film_id` route.
+async function predictionRecoveryIntentPreviewRefused(request,refusal,addressed){
+ const nowMs=Date.now();
+ const films=request.films.map((filmId,i)=>{
+  const found=addressed?.[i],identity=found?.identity;
+  const [outcome,reason]=!found?['blocked',refusal]:identity.status==='conflict'?['conflict','identity_conflict']:identity.status==='none'?['blocked',identity.reason==='identity_retired'?'identity_retired':'identity_absent']:identity.status==='unavailable'?['blocked','identity_unavailable']:['blocked',refusal];
+  return {filmId,outcome,reason,plan:null,lane:'unknown',retry:null,activeIntent:null,
+   ...(found?{canonicalFilmId:identity.filmId??null,addressed:{identity:{status:identity.status,reason:identity.reason??null,filmId:identity.filmId??null},state:found.state.state,reason:found.state.reason??null,versionId:found.state.prediction?.versionId??null,currentGenerationId:found.state.fingerprint?.generationId??null}}:{})};
+ });
+ const counts=Object.fromEntries(PredictionRecoveryIntent.RECOVERY_OUTCOMES.map(name=>[name,films.filter(f=>f.outcome===name).length]));
+ const scopeHash=await PredictionRecoveryIntent.recoveryScopeHash({mode:request.mode,ttlHours:request.ttlHours,revision:null,authority:{mode:null},filmPerson:null,films});
+ return {
+  version:PredictionRecoveryIntent.RECOVERY_VERSION,evaluatedAt:new Date(nowMs).toISOString(),atomic:false,
+  mode:request.mode,ttlHours:request.ttlHours,
+  schema:{ready:null,revision:null},
+  authority:{prediction:{mode:null,writes:null,generation:null,queueGeneration:null},filmPerson:null},
+  runner:{lease:'unavailable',live:null,runId:null,expiresAt:null},
+  queue:{status:'unavailable',refreshedAt:null,recoveryRevision:null,hotRemaining:null,coldRemaining:null},
+  films,counts,
+  budget:{films:0,limit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxFilms,activeLimit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxActive,predictionOnly:0,fingerprintAndPrediction:0,modelCallsEstimate:0,manifestsEstimate:0,externalCalls:0},
+  expectedEffect:'none',scopeHash,confirmable:false,refusal,
+ };
+}
+async function predictionRecoveryIntentPreviewLegacy(env,request,direct){
  const nowMs=Date.now();
  const {env:readEnv}=recoveryReadOnlyEnv(env);
  const snapshot=await loadPredictionDiagnosticSnapshot(readEnv,null,{queueMembership:true});
@@ -45,7 +90,7 @@ async function predictionRecoveryIntentPreview(env,request){
   typeof PredictionD1==='undefined'?Promise.resolve({mode:'r2',writes:null,generation:null,queueGeneration:null}):PredictionD1.readPredictionAuthority(env.DB,env),
   PredictionRecoveryIntent.readFilmRows(env,request.films),
   recoveryRead(readEnv,RUNNER_LEASE_KEY),
-  Promise.all(request.films.map(id=>readFilmStateCurrent(readEnv,id).then(state=>({status:'recorded',prediction:state?.predictions?.current??null,fingerprint:state?.fingerprint??null}),()=>({status:'unavailable'})))),
+  Promise.all(request.films.map(id=>(direct?readFilmStateLegacy(readEnv,id,{currentOnly:true}):readFilmStateCurrent(readEnv,id)).then(state=>({status:'recorded',prediction:state?.predictions?.current??null,fingerprint:state?.fingerprint??null}),()=>({status:'unavailable'})))),
   Promise.all(request.films.map(id=>pricIdentity(env,id))),
  ]);
  let filmPerson;try{const gate=await FilmPersonAuthority.readAuthority(env);filmPerson={state:gate.state,generation:gate.generation};}catch(error){filmPerson={state:'unavailable',code:error?.code??null};}

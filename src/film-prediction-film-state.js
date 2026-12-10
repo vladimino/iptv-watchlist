@@ -45,10 +45,12 @@ const generationFacts=row=>({generationId:row.generation_event_id,fingerprintHas
 // The current usable generation (independent of the bound one) with its parsed content. A failure of this evidence is the fingerprint's alone.
 function fingerprintOf(current,generation){
  if(!current.currentGenerationId)return {fingerprint:null,currentGenerationId:null};
- if(!generation||generation.state!=='present'||generation.row.generation_event_id!==current.currentGenerationId)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_generation_unreadable'};
- if(generation.contentProblem)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_content_unreadable'};
+ const problem=fingerprintProblem=>({fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem});
+ if(!generation||generation.state==='missing')return problem('current_generation_unreadable');
+ if(generation.state!=='present'||generation.row.generation_event_id!==current.currentGenerationId)return problem('current_generation_unreadable');
+ if(generation.contentProblem)return problem(generation.contentProblem==='content_too_large'?'current_content_too_large':'current_content_unreadable');
  const body=parseFeatures(generation.content);
- if(!body||body.fingerprintHash!==generation.row.fingerprint_hash||generation.content.fingerprint_hash!==generation.row.fingerprint_hash)return {fingerprint:null,currentGenerationId:current.currentGenerationId,fingerprintProblem:'current_content_unreadable'};
+ if(!body||body.fingerprintHash!==generation.row.fingerprint_hash||generation.content.fingerprint_hash!==generation.row.fingerprint_hash)return problem('current_content_unreadable');
  return {currentGenerationId:current.currentGenerationId,fingerprint:{...generationFacts(generation.row),body}};
 }
 
@@ -92,6 +94,15 @@ export function legacyShapeOf(typed){
  // generatedAt is the occurrence's own provenance (the generation row), the one the recovery fingerprint token names; equal content regenerated later is a different occurrence.
  const fingerprint=f?{...f.body,fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.schemaVersion,fingerprintPromptVersion:f.promptVersion,...(f.generatedAt?{generatedAt:f.generatedAt}:{}),...(f.invalidatedAt?{invalidatedAt:f.invalidatedAt}:{})}:null;
  return {fingerprint,predictions:{current:typed.prediction.payload,historyOmitted:true}};
+}
+
+// The typed facts a per-Film DIAGNOSTIC needs (the legacy shape cannot express them): the exact version stays available when only the CURRENT fingerprint evidence failed, and that failure is typed as `partial` with its reason,
+// never as an absent fingerprint. A state that cannot be proved (conflict, unknown, redirected) is `unavailable` with its reason; a Film with no pointer is a genuinely empty record.
+export function recordOf(typed){
+ if(typed.state==='absent')return {status:'recorded',fingerprint:null,predictions:null};
+ if(typed.state!=='present')return {status:'unavailable',fingerprint:null,predictions:null,reason:'film_state_'+typed.state};
+ const shape=legacyShapeOf({...typed,fingerprintProblem:undefined,fingerprint:typed.fingerprintProblem?null:typed.fingerprint});
+ return {status:'recorded',fingerprint:shape.fingerprint,predictions:shape.predictions,...(typed.fingerprintProblem?{partial:true,fingerprintProblem:typed.fingerprintProblem}:{})};
 }
 
 export function createFilmStateReader({facade,resolveFilmId=null}={}){
@@ -181,5 +192,5 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   });
  }
 
- return {state,stateByStorageId,serve,operation,pinned,legacyShape:legacyShapeOf};
+ return {state,stateByStorageId,serve,operation,pinned,legacyShape:legacyShapeOf,record:recordOf};
 }
