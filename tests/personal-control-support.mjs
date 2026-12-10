@@ -1,20 +1,21 @@
 // AIR-841: shared fixtures of the Personal Stage C control tests. Synthetic data only. Every world is a scratch SQLite file built from the REAL active migration chain (migrations/NNNN_*.sql) plus the
-// STAGED Personal schemas in order (migrations/staged/personal-facts-relational.sql, then personal-control-relational.sql), which nothing applies anywhere else.
+// Personal carrier sections in order (I1+I4, then I5b) of migrations/0073_personal_facts_g1_candidate.sql (tests/personal-g1-numbered.mjs).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {ALL_ACTIVE,PREDECESSOR_CHAIN,FACTS_SQL,CONTROL_SQL} from './personal-g1-numbered.mjs';
 
 export const T0='2026-12-07T10:00:00.000Z';
 export const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-personal-control-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 
-export const ACTIVE=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-export const STAGED_FILE='migrations/staged/personal-control-relational.sql';
-export const STAGED_FACTS='migrations/staged/personal-facts-relational.sql';
-const STAGED_FACTS_SQL=fs.readFileSync(STAGED_FACTS,'utf8');
-const STAGED=fs.readFileSync(STAGED_FILE,'utf8');
+export const ACTIVE=ALL_ACTIVE;
+// The I1+I4 and I5b carrier sections of the numbered G1 file (verbatim), applied in order on the predecessor chain.
+export const STAGED_SQL=CONTROL_SQL;
+const STAGED_FACTS_SQL=FACTS_SQL;
+const STAGED=CONTROL_SQL;
 
 export const run=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 export const sql=(file,text)=>{const r=run(file,text);if(r.status!==0)throw new Error(r.stderr);return r;};
@@ -22,7 +23,7 @@ export const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input
 export const one=(file,text)=>rows(file,text)[0];
 
 export const before=path.join(root,'before.sqlite');
-sql(before,ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sql(before,PREDECESSOR_CHAIN.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 export const factsOnly=path.join(root,'facts.sqlite');
 fs.copyFileSync(before,factsOnly);sql(factsOnly,STAGED_FACTS_SQL);
 export const after=path.join(root,'after.sqlite');

@@ -8,12 +8,13 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';i
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Evidence from '../src/watchlist-listing-evidence.js';
+import {LISTING_SQL,predecessorSql} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-listing-evidence-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const chain=names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
-const STAGED=fs.readFileSync('migrations/staged/watchlist-listing-evidence.sql','utf8');
+// The predecessor chain (every active file below the numbered G1 file) and the I7 carrier section of that file, verbatim (tests/personal-g1-numbered.mjs).
+const chain=predecessorSql();
+const STAGED=LISTING_SQL;
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r;};
 const rawRun=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};

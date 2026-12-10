@@ -575,6 +575,9 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "run-record-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
  "discovery-event-visibility-d1.mjs": {
   "suite": "core"
  },
@@ -714,7 +717,20 @@ export const FILES={
   "suite": "support",
   "note": "AIR-836 shared fixtures of the Personal relational facts tests"
  },
+ "personal-g1-numbered.mjs": {
+  "suite": "support",
+  "note": "AIR-900 verbatim carrier sections of the numbered 0073 file and the predecessor chain, shared by the Personal and listing-evidence tests"
+ },
  "personal-facts-writer.mjs": {
+  "suite": "core"
+ },
+ "personal-g1-window.mjs": {
+  "suite": "core"
+ },
+ "personal-g1-candidate.mjs": {
+  "suite": "core"
+ },
+ "personal-g1-admitted-tree.mjs": {
   "suite": "core"
  },
  "personal-facts-reader.mjs": {
@@ -896,6 +912,9 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d1-measurement.mjs": {
+  "suite": "core"
+ },
+ "film-enrichment-d3-measured-writer-scoped.mjs": {
   "suite": "core"
  },
  "film-enrichment-d3-measured-writer.mjs": {
@@ -1409,6 +1428,10 @@ export const FILES={
  "epg-workflow-rollover.mjs": {
   "suite": "core"
  },
+ "epg-seal-retention.mjs": {
+  "suite": "core",
+  "note": "AIR-917: a WeakRef and forced-GC proof that dead mirrors, scan result and catalog are released before seal_stage."
+ },
  "epg-path-a-feasibility.mjs": {
   "suite": "core",
   "note": "The tiny-scale replay must be exact and must refuse bad paths. heapUsed>0 only proves a sample was recorded."
@@ -1478,6 +1501,16 @@ export const FILES={
   "suite": "core"
  },
  "event-feed.mjs": {
+  "suite": "core"
+ },
+ "event-film-titles.mjs": {
+  "suite": "core"
+ },
+ "event-film-titles-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
+ },
+ "event-film-titles-ui.mjs": {
   "suite": "core"
  },
  "event-reference-d1.mjs": {

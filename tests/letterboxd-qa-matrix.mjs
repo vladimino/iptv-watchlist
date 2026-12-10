@@ -19,12 +19,13 @@ import * as Mirror from '../src/watchlist-mirror.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import * as Slots from '../src/domain/letterboxd-slots.js';
 import {membershipDigest} from '../src/watchlist-bootstrap.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-qa-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const T=s=>Date.parse(s);
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-const chain=names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 const base=path.join(root,'base.sqlite');
 {const r=sqliteSync(['-bail',base],{input:'PRAGMA foreign_keys=ON;\n'+chain});if(r.status!==0)throw new Error(r.stderr);}
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text});if(r.status!==0)throw new Error(r.stderr);};

@@ -81,11 +81,13 @@ const holderOf=async(env,id,items)=>(await plannedHolderOf(env,await readShadowP
 export async function planPersonMutation(env,input){
  const content=personMutationContent(input);
  const db=database(env);
- const revision=await revisionOf(db,input.id);
- const row=await one(db,'SELECT role_id,contract_version FROM person WHERE id=?',[input.id]);
+ // AIR-916: the revision, the stored row and the role-collision probe come back in ONE statement (one snapshot, the same facts the three reads returned; nothing is kept between calls).
+ const head=await one(db,"SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0) AS revision,(SELECT 1 FROM person WHERE id=?) AS present,(SELECT role_id FROM person WHERE id=?) AS role_id,(SELECT contract_version FROM person WHERE id=?) AS contract_version,(SELECT 1 FROM person WHERE role_id=?) AS role_taken",[input.id,input.id,input.id,input.id,content.roleId]);
+ const revision=Number(head?.revision??0);
+ const row=head?.present?{role_id:head.role_id,contract_version:head.contract_version}:null;
  if(!row){
   if(content.mode==='existing')return {absent:true,noop:false,action:'none',revision,externalIds:[],aliases:[]};
-  if(await one(db,'SELECT 1 AS x FROM person WHERE role_id=?',[content.roleId]))throw failed('person_role_collision');
+  if(head?.role_taken)throw failed('person_role_collision');
   await assertNoOtherOwner(db,input.id,content.externalIds,()=>holderOf(env,input.id,content.externalIds));
   return {absent:false,noop:false,action:'create',revision,roleId:content.roleId,contractVersion:content.contractVersion,externalIds:content.externalIds,aliases:content.aliases};
  }

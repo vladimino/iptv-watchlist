@@ -1,0 +1,92 @@
+// AIR-917 / B: what the EPG step still holds when it enters the memory-heaviest span.
+//
+// `seal_stage` (plan, archive, emit) is where production hits `Worker exceeded memory limit`. `epgSync` used to enter it with the title and people mirrors it loaded for the localization, the
+// scan result object (and through it the whole catalog) and, for a sealed publication, the rebuilt catalog, all dead but still reachable from its frame. This test runs the REAL `epgSync`
+// over a stubbed feed, forces a collection at the moment it hands over to `stageSealedGeneration`, and requires that none of those objects survive. Weak references are the proof: nothing
+// here measures memory, so the result is exact and does not depend on the machine.
+//
+// It also keeps the handover itself honest: the staged generation still receives the programme report and the run it always received, the catalog bytes the stage never read are no longer
+// passed, and the non-sealed publication path still gets its catalog.
+import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
+import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
+import {MemoryBucket} from './memory-bucket.mjs';
+
+v8.setFlagsFromString('--expose-gc');
+const collect=vm.runInNewContext('gc');
+const settle=async()=>{for(let i=0;i<4;i++){collect();await new Promise(resolve=>setTimeout(resolve,0));}};
+
+const xmltv=time=>new Date(time).toISOString().replace(/[-:T]/g,'').slice(0,14)+' +0000';
+const start=Date.now()+10*3600000;
+const xml=`<tv><channel id="c1"><display-name>Кино</display-name></channel><programme channel="c1" start="${xmltv(start)}" stop="${xmltv(start+170*60000)}"><title>Heat (1995)</title><desc>Описание</desc></programme></tv>`;
+
+async function scenario({sealed}){
+ const context=loadWorker();
+ const call=code=>vm.runInContext(code,context);
+ context.fetch=async url=>{
+  const href=String(url);
+  if(href==='https://epg.test/guide.xml')return new Response(xml);
+  if(href.startsWith('https://query.wikidata.org/'))return Response.json({results:{bindings:[]}});
+  return new Response('',{status:404});
+ };
+ const bucket=new MemoryBucket();
+ const seed=async(key,value)=>bucket.put(key,JSON.stringify(value));
+ const film={id:'film1',title:'Heat',original:'Heat',year:1995,url:'https://letterboxd.com/film/heat-1995/',tmdbId:'165',runtime:170,aliases:['Heat']};
+ // Big, unique mirrors and catalog: the weak references below are taken on the objects the step itself parses out of these.
+ const titles={};for(let i=0;i<500;i++)titles['t'+i]={ru:'Название '+i,note:'x'.repeat(200)};
+ const people={};for(let i=0;i<500;i++)people['p'+i]={ru:'Имя '+i,note:'y'.repeat(200)};
+ const catalog={};for(let i=0;i<800;i++)catalog['tmdb_'+(1000+i)]={id:'tmdb_'+(1000+i),tmdbId:String(1000+i),title:'Каталог '+i,aliases:['a'+i],shows:[]};
+ await seed('titles.json',titles);await seed('people.json',people);await seed('epg/discovered-films.json',catalog);
+ await seed('programme.json',{runId:'old-run',updatedAt:'2026-11-02T00:00:00.000Z',films:[],stats:{epgEnd:start}});
+ await seed('watchlist.json',{updatedAt:'2026-11-01T00:00:00.000Z',films:[film]});
+ await seed('sync.json',{runId:'new-run',stage:'epg'});
+
+ // Weak references to the objects the step parsed, taken where they are handed to their last reader.
+ const weak={};
+ const wrap=(name,key,index)=>{const original=call(name);context[name]=function(...args){weak[key]=new WeakRef(args[index]);return original.apply(this,args);};};
+ wrap('localizeFilmTitles','titles',1);wrap('localizeByLetterboxd','people',1);
+ const replace=call('replaceCatalogAvailability');
+ context.replaceCatalogAvailability=function(...args){weak.catalogIn=new WeakRef(args[0]);const out=replace.apply(this,args);weak.catalogOut=new WeakRef(out.catalog);rebuilt=true;return out;};
+
+ const entered={};
+ context.sealedPublishAvailable=async()=>sealed;
+ // The published generation is reported only after the catalog was rebuilt, so every read before it takes the plain R2 path and only the sealed branch sees a live pin.
+ let rebuilt=false;
+ context.PublishedEpg={async currentGeneration(){return sealed&&rebuilt?{programmeRunId:'old-run',phase:'published',fence:'f1'}:null;}};
+ context.stageSealedGeneration=async(env,run,args)=>{
+  entered.pendingKeys=Object.keys(args.pending).sort();
+  entered.programmeRunId=args.pending['programme.json']?.runId;
+  await settle();
+  entered.alive=Object.fromEntries(Object.entries(weak).map(([key,ref])=>[key,ref.deref()!==undefined]));
+  return {runId:run.runId,stage:'seal',remaining:0};
+ };
+ context.publishGenerationWithLedger=async(env,runId,holder,meta,pending)=>{entered.legacyPendingKeys=Object.keys(pending).sort();entered.legacyCatalogAlive=pending['discovered-films.json']!=null;return {authoritative:false,mirrored:false};};
+ for(const name of ['queueCommittedDiscovery','persistScan','persistEvents','copyEpgGeneration','refreshPredictionQueue'])context[name]=async()=>{};
+ context.completeWithRatings=async(env,run)=>({runId:run.runId,stage:'complete'});
+
+ const run={runId:'new-run',stage:'epg',startedAt:'2026-11-03T15:59:24.928Z',pages:1,pending:[],watchlist:[film]};
+ const env={BUCKET:bucket,LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml'};
+ const result=await call('epgSync')(env,run);
+ return {result,entered,weak:Object.keys(weak)};
+}
+
+// Sealed publication: the heavy span is entered without the mirrors, the scan result and the catalog.
+{
+ const {result,entered,weak}=await scenario({sealed:true});
+ assert.equal(result.stage,'seal');
+ assert.deepEqual(weak.sort(),['catalogIn','catalogOut','people','titles'],'every probe must have been armed, or the test proves nothing');
+ assert.deepEqual(entered.alive,{catalogIn:false,catalogOut:false,people:false,titles:false},'dead data must not be held through seal_stage');
+ assert.equal(entered.programmeRunId,'new-run','the stage still receives the programme report');
+ assert.deepEqual(entered.pendingKeys,['programme.json'],'the catalog the stage never read is not handed over');
+}
+
+// The non-sealed publication still receives and publishes its catalog.
+{
+ const {result,entered}=await scenario({sealed:false});
+ assert.equal(result.stage,'complete');
+ assert.deepEqual(entered.legacyPendingKeys,['discovered-films.json','programme.json']);
+ assert.equal(entered.legacyCatalogAlive,true);
+}
+
+console.log('epg seal retention: the mirrors, the scan result and the catalog are released before seal_stage, and the handover to the stage and to the legacy publication is unchanged');
