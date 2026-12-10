@@ -339,18 +339,22 @@ const LetterboxdRatedCandidates = (() => {
       const peek = await readDoc(env, key);
       if (peek.value === undefined) throw new Error('storage_unavailable');
       const seen = peek.value && peek.value.candidates && peek.value.candidates[code];
-      if (!seen || seen.state !== 'admitting' || (original && !sameOriginal(seen, original))) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: false};
+      if (!seen || seen.state !== 'admitting' || (original && !sameOriginal(seen, original)) || delayedRow(seen, Date.now())) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: false};
+      // The observed check token: the attempt count this check read. A concurrent check that charged first (or parked a future retry) changes it, and this settlement then charges nothing and replans from the new row.
+      const observed = Number.isInteger(seen.sourceAttempts) ? seen.sourceAttempts : 0;
       let attempts = 0;
       const saved = await casDoc(env, key, null, current => {
         const row = current.candidates[code];
         if (!row || row.state !== 'admitting' || (original && !sameOriginal(row, original))) return null;
-        attempts = (Number.isInteger(row.sourceAttempts) ? row.sourceAttempts : 0) + 1;
+        if (delayedRow(row, Date.now()) || (Number.isInteger(row.sourceAttempts) ? row.sourceAttempts : 0) !== observed) return null;
+        attempts = observed + 1;
         // ADR 0252 decision 5/6: past the former cap the row is retried at the LAST backoff tier, a persisted positive future time (never an end, never an immediate re-selection by every step); below it the retry stays immediate.
         const {sourceRetryAt: _earlier, ...rest} = row;
         current.candidates[code] = {...rest, sourceAttempts: attempts, sourceReason: String(reason).slice(0, 60), ...(attempts >= SOURCE_LAST_TIER_AFTER ? {sourceRetryAt: new Date(Date.now() + SOURCE_LAST_TIER_MS).toISOString()} : {})};
         return current;
-      }, {extra: []});
+      }, {extra: guard ? [guard.statement] : []});
       if (saved.refused) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'in_flight', phase: 'identity', writes: false};
+      if (attempts === 0 && saved.changed !== true) continue; // the row moved under this check: replan from the new row, never charge on the stale observation
       return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: attempts > 0};
     }
     throw new Error('write_contention');
@@ -1138,6 +1142,8 @@ const LetterboxdRatedCandidates = (() => {
       if (!/^[A-Za-z0-9]{1,16}$/.test(requested)) return {error: 'invalid_request'};
       item = doc.candidates[requested];
       if (!item || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
+      // An explicit code is not an override: a row waiting for its persisted future source retry is not fetched or charged before that time.
+      if (delayedRow(item, Date.now())) return withWrites({pending: true, fetched: false, stop: null, code: requested, phase: 'identity', waiting: true, retryAt: item.sourceRetryAt}, false, 'none');
       code = requested;
       phase = item.state === 'verified' ? 'enrich' : 'identity';
     } else {
@@ -1234,7 +1240,7 @@ const LetterboxdRatedCandidates = (() => {
       return withWrites({pending: true, fetched: false, stop: stopped, code, verified: false, phase: 'identity'}, parked.changed === true, parked.changed ? 'stop' : 'none');
     }
     if (page.review && recovering) {
-      const kept = await retryAdmitting(env, key, code, page.review, recoverGuard, lidOnlyRow ? item : null);
+      const kept = await retryAdmitting(env, key, code, page.review, recoverGuard, item);
       return withWrites(kept, kept.writes === true, kept.writes ? 'review' : 'none');
     }
     if (page.review) return terminal(page.review, true);
@@ -1269,7 +1275,7 @@ const LetterboxdRatedCandidates = (() => {
     }
     const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.movieDetailAgrees(detail.detail, decision.tmdbId, evidence.title || item.name, (evidence.years && evidence.years[0]) || item.year);
     if (recovering && detail.review) {
-      const kept = await retryAdmitting(env, key, code, detail.review, recoverGuard, lidOnlyRow ? item : null);
+      const kept = await retryAdmitting(env, key, code, detail.review, recoverGuard, item);
       return withWrites(kept, kept.writes === true, kept.writes ? 'review' : 'none');
     }
     if (recovering && !agree.ok) {

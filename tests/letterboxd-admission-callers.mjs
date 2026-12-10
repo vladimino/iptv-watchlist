@@ -263,6 +263,19 @@ const file=fresh('d1'),env=world(file);
  // ADR 0252 decision 5/6: from the sixth attempt the retry is a PERSISTED positive future time (the last tier); every step before it is due answers `waiting` without a fetch and without a charge; once the time has passed the retry runs and counts again.
  {const at=rowOf('rc2').sourceRetryAt;assert.ok(at&&Date.parse(at)>Date.now()+24*3600000,'a future retry is stored at the cap');
   const waiting=await step();assert.deepEqual([waiting.waiting,waiting.pending,waiting.fetched,waiting.retryAt],[true,true,false,at],JSON.stringify(waiting));assert.equal(rowOf('rc2').sourceAttempts,6,'a waiting step charges nothing');}
+ // P1.5a: an explicit code is NOT an override (no fetch, no charge before the persisted time); a settlement charges only on the check token it read, so two concurrent checks charge once and a parked retry is never charged by the loser.
+ {const before=boxdCalls();const direct=await step(env,'rc2');
+  assert.deepEqual([direct.waiting,direct.fetched],[true,false],JSON.stringify(direct));assert.equal(boxdCalls(),before,'no fetch for a delayed explicit code');assert.equal(rowOf('rc2').sourceAttempts,6,'no charge');
+  const base=JSON.parse(JSON.stringify(rowOf('rc2')));delete base.sourceRetryAt;base.sourceAttempts=3;
+  seedRow(base);
+  const pair=await Promise.all([step(),step()]);
+  assert.equal(rowOf('rc2').sourceAttempts,4,'two concurrent checks of the same row charge exactly once: '+JSON.stringify(pair.map(x=>[x.reason,x.writes])));
+  seedRow({...base,sourceAttempts:5});
+  const race=await Promise.all([step(),step(),step()]);
+  assert.equal(rowOf('rc2').sourceAttempts,6,'the loser of the race to the cap never charges the parked row again');assert.ok(Date.parse(rowOf('rc2').sourceRetryAt)>Date.now());
+  seedRow({...base,sourceAttempts:6,sourceRetryAt:new Date(Date.now()+3600000).toISOString()});
+  const lost=await step();assert.equal(lost.waiting,true);assert.equal(rowOf('rc2').sourceAttempts,6,'a late reply of an earlier check finds the future retry and charges nothing');void race;
+  seedRow({...base,sourceAttempts:6,sourceRetryAt:'2020-01-01T00:00:00.000Z'});}
  for(let n=7;n<=9;n++){
   const doc=getDocD1(file,KEY);doc.candidates.rc2.sourceRetryAt='2020-01-01T00:00:00.000Z';setDocD1(file,KEY,doc);
   const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);
