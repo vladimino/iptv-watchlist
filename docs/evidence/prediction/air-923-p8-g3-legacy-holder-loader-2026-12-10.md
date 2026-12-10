@@ -28,6 +28,14 @@ With the review's strict provenance rule, a Film that has a lineage version with
 | P1.3a evidence provenance | P4 asserts the assessed quality vector in both schemes: evidence-only mutation, an injected map without inline evidence, an unverified separate map (all refused) and a legitimate map with its verified digest (same vector). The no-scheme default is unchanged. |
 | P1.4a control coherence and bounds | Mandatory identity; exact queue read with per-chunk sequence, generation and bytes and a closing aggregate and authority read (a swap between the reads is `queue_moved`); a plain `[]` or `null` queue is `queue_unreadable`; full retry facts in the descriptor; full intents (tmdb, lid, tokens) and cohort rows; `inventoryComplete` versus `mappingResolved`; control byte bound. Lineage distinct keys by index seek: 185 SQLite VM steps for 100 and for 5 000 duplicate rows, against a growing count for the former `GROUP BY`. Pin `count(*)` scans accounted separately; page SQL byte allowance enforced and its peak reported, with no peak-memory claim. |
 
+## Third review round (P1.1b, P1.2b, P1.4b on head 4a4cadc1)
+
+| Item | Result (asserted in `tests/prediction-legacy-holder-loader.mjs`) |
+| --- | --- |
+| P1.1b comparison pin | Options contract, evaluator version and metadata revision are required and in the pin; each variant fails a resume with `checkpoint_pin_mismatch`; metadata movement during a pass is `comparison_moved`. |
+| P1.2b binding | Restored current occurrence: evidence kept, version non-executable, dry run adopts 0. Contradictory or throwing journal: no fall-through (`journal_evidence_invalid` / `_unavailable`). Repeated eventId with different facts is invalid. `importGenerationProblem` is differentially tested from a real importable generation. |
+| P1.4b control state | `pin` mandatory; mapping digest checked at both ends; queue bytes bounded before and after materialisation; typed `deferred`, `mappingResolved` separate from `inventoryComplete`; intents of one Film in several cohorts mapped separately. |
+
 ## Delivery evidence (corrected head)
 
 - Tested tree: the working tree of the commit that carries this file (docs-only differences from the tested tree are covered by the pre-push record).

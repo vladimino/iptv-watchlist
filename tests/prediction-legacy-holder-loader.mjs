@@ -79,8 +79,8 @@ const MAPPING='mapping-digest-1';
 // the REAL ADR 0035 rule of src/domain, loaded as the Worker bundle loads it, with pinned inputs
 const domain=vm.runInNewContext(['profile-impact','prediction-compatibility','fingerprint-compatibility'].map(f=>fs.readFileSync('src/domain/'+f+'.js','utf8')).join('\n')+'\n;({predictionTransitionCompatibility})',{});
 const BASE=JSON.parse(fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=','').replace(/;\s*$/,''));
-const ruleOf=(target={fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:2},profile={version:3,profileHash:'taste-a',lineage:[{version:3,profileHash:'taste-a',changeImpact:null}]})=>
- L.ruleCompatibility({evaluate:domain.predictionTransitionCompatibility,registry:[],target,profile,mode:{fingerprint:'strict',prompt:'strict',profile:'strict'},options:{vocabulary:BASE,digest:()=>null}});
+const ruleOf=(target={fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:2},profile={version:3,profileHash:'taste-a',lineage:[{version:3,profileHash:'taste-a',changeImpact:null}]},extra={})=>
+ L.ruleCompatibility({evaluate:domain.predictionTransitionCompatibility,registry:[],target,profile,mode:{fingerprint:'strict',prompt:'strict',profile:'strict'},options:{vocabulary:BASE,digest:()=>null},optionsContract:'fingerprint-options-v1',evaluatorVersion:'adr0035-v1',metadataRevision:'genres-r1',...extra});
 const CMP=ruleOf().pin;
 const pinOf=async(w,mapping=MAPPING,mappingNow=()=>mapping,comparison=CMP)=>({identity:await L.readInventoryIdentity(w.db),mappingDigest:mapping,readMappingDigest:async()=>mappingNow(),comparison});
 // a stub provider carries a pin too (the comparison context is part of the source pin)
@@ -247,7 +247,7 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   assert.equal(v.compatible,true,'current fingerprint and prediction under the target');
   assert.equal(await neg({key:'tmdb_1',payload:v.payload,generation:g}),false,'a target schema the fingerprint is not current for is stale: a REAL negative verdict');
   const out=await L.dryRun(await options(w,{compatibility:neg}),{resolve,assess});assert.equal(out.reconcile.adopted,1,'an incompatible (false) fact is still a fact: the Film is reconciled, the version is not current');
-  assert.equal(await L.ruleCompatibility({evaluate:()=>({outcome:'unknown'}),registry:[],target:{},profile:{},mode:'strict',options:{}})({key:'tmdb_1',payload:v.payload,generation:g}),undefined,'a verdict that is neither fresh nor stale is an absent fact');
+  assert.equal(await L.ruleCompatibility({evaluate:()=>({outcome:'unknown'}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e',metadataRevision:'m'})({key:'tmdb_1',payload:v.payload,generation:g}),undefined,'a verdict that is neither fresh nor stale is an absent fact');
  }
 }
 
@@ -296,6 +296,33 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   assert.equal(gens[byId[pOld.digest].boundGeneration].evidenceKind,'journal_proven');assert.equal(gens[byId[p.digest].boundGeneration].evidenceKind,'observed_current');assert.equal(item.holders[0].generations.length,2);
   const j=gens[byId[pOld.digest].boundGeneration];assert.equal(j.source.commitId,'commit-'+f.hash.slice(0,8));assert.equal(j.promptSource,'recorded');assert.equal(j.importable,true);assert.equal(j.importBlock,null);
   assert.equal(gens[byId[p.digest].boundGeneration].importBlock,'produced_restored_not_importable','a restored occurrence is evidence only for the importer: typed, never silently imported');assert.equal(gens[byId[p.digest].boundGeneration].importable,false);
+ }
+ // P1.2b: a bound occurrence that the importer cannot import (restored) makes the version non-executable through the actual dry run; it never adopts a prediction
+ {
+  const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f);
+  w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-11-01T10:00:00.000Z',produced:'restored'});w.writePointer('tmdb_1',p,f);
+  const item=(await drain(L.createInventory(await options(w)).items))[0],v=item.holders[0].versions[0];
+  assert.notEqual(v.boundGeneration,null,'the evidence is kept');assert.ok(v.loaderProblem,'the version is flagged');
+  assert.ok(item.loader.problems.some(x=>x.code.startsWith('occurrence_not_executable:')),JSON.stringify(item.loader.problems));
+  const out=await L.dryRun(await options(w),{resolve,assess});assert.equal(out.reconcile.adopted,0,'a restored occurrence is never adopted');
+ }
+ // contradictory or unavailable journal evidence does not fall through to the current link
+ {
+  const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f);
+  w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-10-01T10:00:00.000Z'});w.writePointer('tmdb_1',p,f);w.put(f.key,f.body);
+  const base=(await drain(L.createInventory(await options(w)).items))[0].holders[0].versions[0];assert.notEqual(base.boundGeneration,null,'without a hook the proven current link binds');
+  for(const [label,hook,code] of [['contradictory',journalFor(f,{over:{contentHash:'0'.repeat(64)}}),'journal_evidence_invalid'],['throws',async()=>{throw new Error('offline');},'journal_evidence_unavailable']]){
+   const item=(await drain(L.createInventory(await options(w,{retained:hook})).items))[0],v=item.holders[0].versions[0];
+   assert.equal(v.boundGeneration,null,label+': no fall-through to the current row');assert.equal(v.loaderProblem,code,label);assert.ok(item.loader.problems.some(x=>x.code===code),label);
+  }
+ }
+ // the shared generation validator rejects exactly the shapes the importer would reject, starting from a REAL importable generation
+ {
+  const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f);
+  w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-10-01T10:00:00.000Z'});w.writePointer('tmdb_1',p,f);w.put(f.key,f.body);
+  const g=(await drain(L.createInventory(await options(w)).items))[0].holders[0].generations[0];
+  assert.equal(g.importable,true);assert.equal(L.importGenerationProblem(g),null,'a real importable generation passes');
+  for(const bad of [{...g,promptSource:'x'},{...g,produced:'restored'},{...g,produced:'partial',producedFields:undefined},{...g,producedFields:['a']},{...g,generatedAt:null},{...g,eventId:''},{...g,body:null}])assert.ok(L.importGenerationProblem(bad),JSON.stringify(bad).slice(0,120));
  }
  // the typed evidence-only vs importable shape of the generations the loader hands over (G1 shape: promptSource, producedFields, legacyRecord)
  {
@@ -524,7 +551,25 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   // the same provider resumes
   const rest=await L.dryRun({...await options(w,{limits:{pageKeys:2}})},{resolve,assess,resume:part.checkpoint});assert.equal(rest.loader.status,'complete');
   assert.notEqual(L.sourcePinOf(base.pin.identity,MAPPING,CMP).inventoryDigest,L.sourcePinOf(base.pin.identity,MAPPING,other.pin).inventoryDigest,'the comparison pin is part of the snapshot token source');
-  // the loader and the P4 comparison use ONE pinned resolution
+  // P1.1b: every input of the real decision is pinned: the rule options' data (the vocabulary), the metadata (genre) snapshot revision, the options contract and the evaluator version
+ {
+  const vocabulary2={...BASE,__changed:true};
+  const variants={vocabulary:ruleOf(undefined,undefined,{options:{vocabulary:vocabulary2,digest:()=>null}}),metadata:ruleOf(undefined,undefined,{metadataRevision:'genres-r2'}),optionsContract:ruleOf(undefined,undefined,{optionsContract:'fingerprint-options-v2'}),evaluator:ruleOf(undefined,undefined,{evaluatorVersion:'adr0035-v2'})};
+  for(const [name,v] of Object.entries(variants)){
+   assert.notEqual(v.pin,CMP,name+' changes the provider pin although the four hashed inputs of the first version are identical');
+   await assert.rejects(L.dryRun(await options(w,{limits:{pageKeys:2},compatibility:v}),{resolve,assess,resume:part.checkpoint}),/checkpoint_pin_mismatch/,name);
+  }
+  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},evaluatorVersion:'e',metadataRevision:'m'}),/optionsContract/);
+  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e'}),/metadataRevision/);
+  // the real rule really depends on those inputs (a changed vocabulary changes the verdict facts it reads), which is why they are pinned
+  assert.deepEqual(variants.vocabulary.pin===CMP,false);
+  // movement of the provider across a pass: the metadata revision is re-read at the closing observation and at the opening one
+  let revision='genres-r1';const live=ruleOf(undefined,undefined,{metadataRevision:()=>revision});
+  const inv=L.createInventory({...await options(w,{compatibility:live})});let n=0;for await(const x of inv.items){void x;if(++n===1)revision='genres-r2';}
+  assert.equal(inv.report().coverage.problem,'comparison_moved');assert.equal(L.baselineCountsOf({reconcile:{films:1},loader:inv.report()}).problem,'loader_coverage_unproven');
+  const opening=L.createInventory({...await options(w,{compatibility:live})});await drain(opening.items);assert.equal(opening.report().status,'pin_moved');assert.equal(opening.report().reason,'comparison_moved');
+ }
+ // the loader and the P4 comparison use ONE pinned resolution
   await assert.rejects(L.dryRun({...base,resolve:key=>resolve(key)},{resolve,assess}),/resolver_mismatch/);
   // the checkpoint self-digest is a trusted-consumer integrity check, not authentication
   assert.equal(L.verifyLoaderCheckpoint(part.checkpoint.loader,{pinDigest:base.pin.digest??L.inventoryDigestOf(base.pin.identity,MAPPING,CMP),limits:{...L.LOADER_LIMITS,pageKeys:2}}),null);
@@ -677,9 +722,9 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  for(let i=0;i<7;i++)sql(w.file,"UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1");
  sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','"+'k'.repeat(16)+"','"+'a'.repeat(64)+"','"+'b'.repeat(64)+"','prediction_only',3,'active','2026-12-01T00:00:00.000Z','2026-12-02T00:00:00.000Z')");
  intent('tmdb_1');intent('tmdb_4',{canonical:'film:x'});intent('tmdb_5',{state:'settled',closed:'2026-12-01T12:00:00.000Z'});
- const identity=await L.readInventoryIdentity(w.db);assert.equal(identity.authority.queueGeneration,4);assert.equal(identity.recovery.revision,7);
+ const pin=await pinOf(w),identity=pin.identity;assert.equal(identity.authority.queueGeneration,4);assert.equal(identity.recovery.revision,7);
  w.seen.length=0;
- const control=await L.loadControlState({db:w.db,resolve,identity});
+ const control=await L.loadControlState({db:w.db,resolve,pin});
  const queueReads=w.seen.filter(t=>/FROM prediction_queue/.test(t));assert.equal(queueReads.length,3,'one aggregate that proves contiguity, generation and size, ONE chunk read, and the aggregate again after the decode');assert.ok(queueReads.some(t=>/count\(\*\)/.test(t)));
  const a=control.accounting;assert.equal(a.queueDecodes,1);assert.equal(a.queueChunks,chunks);assert.equal(a.queueGeneration,4);assert.equal(a.retryRecords,4);assert.equal(a.recoveryRevision,7);assert.deepEqual(a.problems,[]);assert.deepEqual(a.notInventoried,['aux_batch_stage_holds']);assert.ok(a.sqlBytes>0);
  // retry: the parity descriptor maps to the Film, the EXACT record facts travel beside it; differing records of two spellings are ambiguous with every source
@@ -694,56 +739,85 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  const settled=control.recovery.facts.find(f=>f.key==='tmdb_5');assert.deepEqual([settled.state,settled.expiresAt,settled.closedAt,settled.cohortId.length],['settled','2026-12-02T00:00:00.000Z','2026-12-01T12:00:00.000Z',27]);
  assert.ok(w.seen.every(t=>/^\s*(SELECT|WITH RECURSIVE)/i.test(t)));
  // PINNED: the identity is mandatory; full intent and cohort facts are kept exactly (tmdb, lid, tokens, cohort rows), a conflicting source too; complete inventory is distinct from resolved mapping
- await assert.rejects(L.loadControlState({db:w.db,resolve}),/pin_required/);await assert.rejects(L.loadControlState({db:w.db,resolve,identity:{}}),/pin_required/);
+ await assert.rejects(L.loadControlState({db:w.db,resolve}),/pin_required/);await assert.rejects(L.loadControlState({db:w.db,resolve,pin:{}}),/pin_required/);
  assert.equal(control.recovery.cohorts.length,1);assert.deepEqual([control.recovery.cohorts[0].filmCount,control.recovery.cohorts[0].requestDigest.length,control.recovery.cohorts[0].idempotencyKey.length],[3,64,16]);
  assert.deepEqual(control.recovery.facts.find(f=>f.key==='tmdb_1').tokens,{prediction:'tok-tmdb_1',fingerprint:null});assert.ok('tmdb' in control.recovery.facts[0]&&'lid' in control.recovery.facts[0]);
  assert.deepEqual(control.recovery.conflicts[0].tokens,{prediction:'tok-tmdb_4',fingerprint:null},'a conflicting row keeps its tokens');assert.equal(control.recovery.inventoryComplete,true);assert.equal(control.recovery.mappingResolved,false);
+ // unresolved sources are typed and deferred, never certified: a fenced spelling and ambiguous retry records leave `mappingResolved` false although the inventory is complete
+ assert.equal(control.retry.complete,true);assert.equal(control.retry.mappingResolved,false);assert.ok(control.retry.deferred.some(d=>d.key==='tmdb_9'&&/^fenced:/.test(d.reason))&&control.retry.deferred.some(d=>d.reason==='ambiguous_retry_records'));
+ assert.ok(control.recovery.deferred.some(d=>d.key==='tmdb_4'&&d.reason==='canonical_film_contradiction'));
+ // the SAME pinned mapping observation covers the control read: a moved or unreadable mapping is typed and nothing is read
+ {
+  const moved=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>'other-mapping')});assert.deepEqual(moved.accounting.problems,['mapping_moved']);assert.equal(moved.retry,null);assert.equal(moved.recovery,null);
+  let calls=0;const late=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>++calls>1?'moved-late':MAPPING)});assert.ok(late.accounting.problems.includes('mapping_moved'),'re-read at the end');
+  await assert.rejects(L.loadControlState({db:w.db,resolve,pin:{...pin,mappingDigest:undefined}}),/pin_required/);
+ }
+ // the queue path is inside the control byte allowance: a queue-only breach returns no retry inventory, whatever the queue budgets say
+ {
+  queue({schemaVersion:3,retries:{tmdb_1:{kind:'storage_error',attempts:1,retryAt:1,pad:'x'.repeat(4000)}}},4,500);
+  const queueOnly=await L.loadControlState({db:w.db,resolve,pin,limits:{maxControlBytes:1500,maxQueueBytes:900000}});
+  assert.ok(queueOnly.accounting.problems.includes('control_byte_budget'),JSON.stringify(queueOnly.accounting.problems));assert.equal(queueOnly.retry,null);assert.equal(queueOnly.accounting.queueDecodes,0);
+  const afterRead=await L.loadControlState({db:w.db,resolve,pin,limits:{maxControlBytes:4200,maxQueueBytes:900000}});
+  assert.ok(afterRead.accounting.problems.includes('control_byte_budget'),'the aggregate and authority reads count too: nothing is decoded past the allowance');assert.equal(afterRead.retry,null);
+  queue({schemaVersion:3,pending:['a'],retries});
+ }
  // two spellings with the same journal parity fields but different attempts or last run are NOT equal
  queue({schemaVersion:3,retries:{tmdb_2:{kind:'storage_error',attempts:2,retryAt:1000,lastRunId:'r1'},lid_2:{kind:'storage_error',attempts:3,retryAt:1000,lastRunId:'r2'}}});
- const diff=await L.loadControlState({db:w.db,resolve,identity});assert.equal(diff.retry.ambiguous.length,1,'exact retry facts differ: ambiguous with every source');assert.equal(diff.retry.mapped.length,0);
+ const diff=await L.loadControlState({db:w.db,resolve,pin});assert.equal(diff.retry.ambiguous.length,1,'exact retry facts differ: ambiguous with every source');assert.equal(diff.retry.mapped.length,0);
  queue({schemaVersion:3,pending:['a'],retries});
  // the queue is pinned to the authority's queue generation, contiguous, one generation, present and well formed
  sql(w.file,'UPDATE prediction_queue SET generation=5'); // the queue was rewritten after the pin
- const moved=await L.loadControlState({db:w.db,resolve,identity});assert.ok(moved.accounting.problems.includes('queue_generation_moved'));assert.equal(moved.accounting.queueDecodes,0);assert.equal(moved.retry,null);
+ const moved=await L.loadControlState({db:w.db,resolve,pin});assert.ok(moved.accounting.problems.includes('queue_generation_moved'));assert.equal(moved.accounting.queueDecodes,0);assert.equal(moved.retry,null);
  sql(w.file,'UPDATE prediction_queue SET generation=4');
  {
   // a replacement between the aggregate and the chunk read is detected by the closing read of the same aggregate and authority
   queue({schemaVersion:3,retries},4,60);
   const swap={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/SELECT seq, generation, length/.test(text))sql(w.file,'UPDATE prediction_queue SET generation=5');return r;}})})};
-  const swapped=await L.loadControlState({db:swap,resolve,identity});assert.ok(swapped.accounting.problems.includes('queue_moved'),JSON.stringify(swapped.accounting.problems));assert.equal(swapped.retry,null,'unavailable, not a clean read');assert.equal(swapped.accounting.queueDecodes,0);
+  const swapped=await L.loadControlState({db:swap,resolve,pin});assert.ok(swapped.accounting.problems.includes('queue_moved'),JSON.stringify(swapped.accounting.problems));assert.equal(swapped.retry,null,'unavailable, not a clean read');assert.equal(swapped.accounting.queueDecodes,0);
   sql(w.file,'UPDATE prediction_queue SET generation=4');
   // the authority queue generation moving between the reads is the same typed fact
   const bump={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/SELECT seq, generation, length/.test(text))sql(w.file,'UPDATE prediction_domain_authority SET queue_generation=queue_generation+1 WHERE id=1');return r;}})})};
-  const bumped=await L.loadControlState({db:bump,resolve,identity});assert.ok(bumped.accounting.problems.includes('queue_moved'));sql(w.file,'UPDATE prediction_domain_authority SET queue_generation=4 WHERE id=1');
+  const bumped=await L.loadControlState({db:bump,resolve,pin});assert.ok(bumped.accounting.problems.includes('queue_moved'));sql(w.file,'UPDATE prediction_domain_authority SET queue_generation=4 WHERE id=1');
  }
- sql(w.file,'DELETE FROM prediction_queue WHERE seq=1');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_chunks_gapped'));
- queue({schemaVersion:3,retries},4,60);sql(w.file,'UPDATE prediction_queue SET generation=9 WHERE seq=0');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_generation_mixed'));
- sql(w.file,'DELETE FROM prediction_queue');const none=await L.loadControlState({db:w.db,resolve,identity});assert.ok(none.accounting.problems.includes('queue_absent'));assert.equal(none.retry,null,'an absent queue is unknown, not an empty retry set');
- queue({schemaVersion:3,retries:{tmdb_1:{attempts:'many',retryAt:1}}});const malformed=await L.loadControlState({db:w.db,resolve,identity});assert.ok(malformed.accounting.problems.includes('retry_record_malformed'));assert.equal(malformed.retry.complete,false);assert.equal(malformed.accounting.malformedRetries,1);
- queue('[]');{const bare=await L.loadControlState({db:w.db,resolve,identity});assert.ok(bare.accounting.problems.includes('queue_unreadable'));assert.equal(bare.retry,null,'a plain [] is unreadable, never a false empty retry set');}
- queue('null');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_unreadable'));
- queue({schemaVersion:3,retries:[1,2]});assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('retry_records_malformed'));
- queue('{broken');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_unreadable'));
+ sql(w.file,'DELETE FROM prediction_queue WHERE seq=1');assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('queue_chunks_gapped'));
+ queue({schemaVersion:3,retries},4,60);sql(w.file,'UPDATE prediction_queue SET generation=9 WHERE seq=0');assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('queue_generation_mixed'));
+ sql(w.file,'DELETE FROM prediction_queue');const none=await L.loadControlState({db:w.db,resolve,pin});assert.ok(none.accounting.problems.includes('queue_absent'));assert.equal(none.retry,null,'an absent queue is unknown, not an empty retry set');
+ queue({schemaVersion:3,retries:{tmdb_1:{attempts:'many',retryAt:1}}});const malformed=await L.loadControlState({db:w.db,resolve,pin});assert.ok(malformed.accounting.problems.includes('retry_record_malformed'));assert.equal(malformed.retry.complete,false);assert.equal(malformed.accounting.malformedRetries,1);
+ queue('[]');{const bare=await L.loadControlState({db:w.db,resolve,pin});assert.ok(bare.accounting.problems.includes('queue_unreadable'));assert.equal(bare.retry,null,'a plain [] is unreadable, never a false empty retry set');}
+ queue('null');assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('queue_unreadable'));
+ queue({schemaVersion:3,retries:[1,2]});assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('retry_records_malformed'));
+ queue('{broken');assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('queue_unreadable'));
  // the dict1 encoding is decoded by the production decoder
  sql(w.file,'DELETE FROM prediction_queue');
  sql(w.file,"INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (0,"+q('dict1:'+JSON.stringify({$queueEncoding:'dict1',$queueEncoded:['pending'],$queueIds:['tmdb_1','tmdb_2'],$queueTable:[],pending:[0,1],retries:{}}))+",4)");
- const c2=await L.loadControlState({db:w.db,resolve,identity});assert.equal(c2.accounting.queueDecodes,1);assert.equal(c2.accounting.retryRecords,0);assert.equal(c2.retry.complete,true);
+ const c2=await L.loadControlState({db:w.db,resolve,pin});assert.equal(c2.accounting.queueDecodes,1);assert.equal(c2.accounting.retryRecords,0);assert.equal(c2.retry.complete,true);
  // budgets are in BYTES, not characters, and are checked before a chunk is materialized
  queue({schemaVersion:3,retries:{tmdb_1:{kind:'ошибка хранилища '.repeat(8),attempts:1,retryAt:1}}},4,500);
- const chars=await L.loadControlState({db:w.db,resolve,identity,limits:{maxQueueBytes:150}});assert.ok(chars.accounting.problems.includes('queue_budget:bytes'));assert.equal(chars.accounting.queueDecodes,0);
+ const chars=await L.loadControlState({db:w.db,resolve,pin,limits:{maxQueueBytes:150}});assert.ok(chars.accounting.problems.includes('queue_budget:bytes'));assert.equal(chars.accounting.queueDecodes,0);
  assert.ok(chars.accounting.queueBytes>JSON.stringify({schemaVersion:3,retries:{tmdb_1:{kind:'ошибка хранилища '.repeat(8),attempts:1,retryAt:1}}}).length,'the multibyte queue is larger in bytes than in characters');
- queue({schemaVersion:3,retries:{}},4,2);assert.ok((await L.loadControlState({db:w.db,resolve,identity,limits:{maxQueueChunks:3}})).accounting.problems.includes('queue_budget:chunks'));
+ queue({schemaVersion:3,retries:{}},4,2);assert.ok((await L.loadControlState({db:w.db,resolve,pin,limits:{maxQueueChunks:3}})).accounting.problems.includes('queue_budget:chunks'));
  // recovery: absent revision, an intent traversal over the total budget, a revision that moves under the traversal, and an older schema without the tables
- const budget=await L.loadControlState({db:w.db,resolve,identity,limits:{intentPage:1,maxIntentRows:2}});assert.ok(budget.accounting.problems.includes('intent_budget'));assert.equal(budget.recovery,null);
+ const budget=await L.loadControlState({db:w.db,resolve,pin,limits:{intentPage:1,maxIntentRows:2}});assert.ok(budget.accounting.problems.includes('intent_budget'));assert.equal(budget.recovery,null);
  let moving=0;const mover={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/FROM prediction_recovery_intent/.test(text)&&!moving++)sql(w.file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');return r;}})})};
- const shifting=await L.loadControlState({db:mover,resolve,identity});assert.ok(shifting.accounting.problems.includes('recovery_revision_moved'));assert.equal(shifting.recovery.complete,false);
- const bytesCut=await L.loadControlState({db:w.db,resolve,identity,limits:{maxControlBytes:600}});assert.ok(bytesCut.accounting.problems.includes('control_byte_budget'),JSON.stringify(bytesCut.accounting.problems));assert.equal(bytesCut.recovery,null,'control bytes are bounded as well as rows');
- const pinned=await L.loadControlState({db:w.db,resolve,identity:{...identity,recovery:{installed:true,revision:1}}});assert.ok(pinned.accounting.problems.includes('recovery_revision_moved'));
+ const shifting=await L.loadControlState({db:mover,resolve,pin});assert.ok(shifting.accounting.problems.includes('recovery_revision_moved'));assert.equal(shifting.recovery.complete,false);
+ const bytesCut=await L.loadControlState({db:w.db,resolve,pin,limits:{maxControlBytes:600}});assert.ok(bytesCut.accounting.problems.includes('control_byte_budget'),JSON.stringify(bytesCut.accounting.problems));assert.equal(bytesCut.recovery,null,'control bytes are bounded as well as rows');
+ const pinned=await L.loadControlState({db:w.db,resolve,pin:{...pin,identity:{...identity,recovery:{installed:true,revision:1}}}});assert.ok(pinned.accounting.problems.includes('recovery_revision_moved'));
  sql(w.file,'DROP TRIGGER IF EXISTS prediction_recovery_revision_forward_only');
- try{sql(w.file,'DELETE FROM prediction_recovery_revision');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('recovery_revision_absent'));}catch{/* the schema forbids deleting the revision row: it cannot be absent */}
+ try{sql(w.file,'DELETE FROM prediction_recovery_revision');assert.ok((await L.loadControlState({db:w.db,resolve,pin})).accounting.problems.includes('recovery_revision_absent'));}catch{/* the schema forbids deleting the revision row: it cannot be absent */}
  const old=world({schema:23});
- const c4=await L.loadControlState({db:old.db,resolve,identity:await L.readInventoryIdentity(old.db)});assert.ok(c4.accounting.problems.includes('recovery_not_installed'),JSON.stringify(c4.accounting.problems));assert.equal(c4.recovery,null);
+ const c4=await L.loadControlState({db:old.db,resolve,pin:await pinOf(old)});assert.ok(c4.accounting.problems.includes('recovery_not_installed'),JSON.stringify(c4.accounting.problems));assert.equal(c4.recovery,null);
  assert.deepEqual((await L.readInventoryIdentity(old.db)).recovery,{installed:false,revision:null});
+ // the same historical Film with intents in SEVERAL cohorts is legitimate inventory, not a disagreement: separate typed rows, mapped within each cohort (run last: the rows are append-only)
+ {
+  const first='pr_'+'a'.repeat(24),second='pr_'+'b'.repeat(24);
+  queue({schemaVersion:3,pending:['a'],retries});
+  sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('"+second+"','"+'m'.repeat(16)+"','"+'a'.repeat(64)+"','"+'c'.repeat(64)+"','prediction_only',1,'active','2026-12-01T00:00:00.000Z','2026-12-02T00:00:00.000Z')");
+  sql(w.file,"UPDATE prediction_recovery_intent SET state='settled',closed_at='2026-12-01T20:00:00.000Z' WHERE film_id='tmdb_1' AND cohort_id='"+first+"'");
+  intent('tmdb_1',{cohort:second});
+  const pin2=await pinOf(w),multi=await L.loadControlState({db:w.db,resolve,pin:pin2});
+  assert.equal(multi.recovery.facts.filter(f=>f.key==='tmdb_1').length,2,'both rows are kept exactly');assert.equal(multi.recovery.intents.mapped.filter(m=>m.filmId==='film:1').length,2,'mapped within their own cohort, not collapsed or ambiguous');assert.equal(multi.recovery.intents.ambiguous.filter(a=>a.filmId==='film:1').length,0);
+  assert.equal(multi.recovery.inventoryComplete,true);assert.equal(multi.recovery.mappingResolved,false,'the unrelated unresolved sources stay typed and deferred');
+ }
 }
 
 // ---- 9. read-only and dormant ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------

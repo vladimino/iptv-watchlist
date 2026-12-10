@@ -24,8 +24,10 @@
 //  * Occurrence provenance is what was PROVEN. The legacy `prediction_fingerprint` row is overwritten in place; its `features_json` is the committed record (produced, fields, previous, prompt, stamp) and its
 //    immutable body omits those. Evidence kinds: `observed_current` (the committed row, verified against its own features and body), `first_immutable_record` (a retained generation record that satisfies the
 //    legacy writer's record contract; it is the FIRST creation of that (hash, schema, prompt) and can predate later same-content regenerations or restores, so it is handed over as evidence and BINDS NOTHING) and
-//    `journal_proven` (an injected hook whose evidence is verified here for owner, hash, schema, prompt, stamp and source). Only the pointer reference binds to the observed current occurrence; a lineage
-//    version whose occurrence is not journal-proven keeps `boundGeneration: null` (P4 `missing_generation`). A missing prompt version is never defaulted. No occurrence is inferred, no timestamp fabricated.
+//    `journal_proven` (an injected hook whose evidence is verified here for the version, the reference, owner, hash, schema, prompt, stamp and typed source commit). A reference binds to an occurrence only on proof:
+//    journal evidence specific to that version and reference, or the observed current row when its stored stamp is valid and not younger than the prediction. A bound occurrence that is evidence only for the importer
+//    (a restoration is not a new occurrence, ADR 0245 decision 13) keeps the exact reference but the version is NON-EXECUTABLE (`occurrence_not_executable:*`, P4 `source_unproven`): it is never chosen. A missing prompt
+//    version is never defaulted. No occurrence is inferred, no timestamp fabricated, no evidence discarded.
 //  * ADR 0035 compatibility is the INJECTED rule applied to the verified payload and bound fingerprint; absent or throwing is an absent fact (Film `unavailable`), never an assumed `true`. `ruleCompatibility`
 //    builds that provider from the real `predictionTransitionCompatibility` with pinned inputs (registry, target, profile, mode); the pinned inputs are part of the provider's `pin`.
 //  * Every reference is validated before any merge: each pointer or lineage row is checked against its verified body (rating, profile version and hash, fingerprint hash and schema, prediction prompt, display
@@ -109,10 +111,11 @@ function pinOf(pin){
 // what moved between the pin and now
 async function observe(ctx){
  const now=await readInventoryIdentity(ctx.db,ctx.work),mapping=String(await ctx.pin.readMappingDigest()),base=ctx.pin.identity;
- return {authority:canon(now.authority)!==canon(base.authority),recovery:canon(now.recovery)!==canon(base.recovery),counts:canon(now.counts)!==canon(base.counts),mapping:mapping!==ctx.pin.mappingDigest,at:now};
+ const comparison=typeof ctx.compatibility.readPin==='function'?String(await ctx.compatibility.readPin())!==ctx.pin.comparison:false;
+ return {comparison,authority:canon(now.authority)!==canon(base.authority),recovery:canon(now.recovery)!==canon(base.recovery),counts:canon(now.counts)!==canon(base.counts),mapping:mapping!==ctx.pin.mappingDigest,at:now};
 }
 // movement is classified, never waived: a changed mapping, a moved authority/recovery source (journal coverage is NOT proven by this loader), or counts that drifted under an unmoved authority generation
-const coverageProblemOf=o=>o.mapping?'mapping_moved':(o.authority||o.recovery)?'source_moved':o.counts?'count_drift':null;
+const coverageProblemOf=o=>o.mapping?'mapping_moved':o.comparison?'comparison_moved':(o.authority||o.recovery)?'source_moved':o.counts?'count_drift':null;
 
 // ---- the object reader contract -----------------------------------------------------------------------------------------------------------------------------------------------------------
 // readObject(key,{maxBytes}) -> null | {bytes:number, text:string|null}; `text` is null when `bytes>maxBytes` (checked by the reader before it allocates). Actual bytes are accounted either way.
@@ -221,6 +224,27 @@ function fencedHolderOf(ctx,key,rows,delta){
 // rows: {pointer: row|null, lineage: [row], fingerprint: row|null} of one historical key. Returns the P4 holder and its accounting. Reads at most one body per distinct reference and per retained occurrence.
 // What each generation carries for the importer (the shape of the G1 historical import writer): `importable` (an occurrence with its own committed stamp, produced `generated`/`partial`/`unknown`), `importBlock` (the typed reason it
 // is evidence only), `promptSource` (`recorded`: the prompt version is the stored column, never defaulted here), `producedFields` (the partial field list, only when partial) and `legacyRecord` (the committed record as read).
+// The ONE contract that decides `importable` (the shape the G1 historical import writer accepts for a generation, PR 1446 head b20e597 `importGenerationShape`, minus what only the repository can see): the loader derives
+// `importable` from it and G1/G4 can run the same validator on what they receive. `null` means the shape is importable.
+const iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+export function importGenerationProblem(g){
+ if(!plain(g))return 'generation_unreadable';
+ if(typeof g.eventId!=='string'||!g.eventId||g.eventId.length>300)return 'generation_identity';
+ if(!HEX64.test(g.contentHash||''))return 'generation_content_hash';
+ if(!plain(g.body))return 'generation_body_missing';
+ if(g.body.fingerprintHash!==undefined&&g.body.fingerprintHash!==g.contentHash)return 'fingerprint_identity_mismatch';
+ if(!fingerprintBodyIdentityOk(g.body,g.contentHash,'legacy_full_body'))return 'fingerprint_identity_mismatch';
+ if(!posInt(g.schema)||!posInt(g.prompt))return 'generation_versions_invalid';
+ if(!['recorded','defaulted_absent'].includes(g.promptSource)||(g.promptSource==='defaulted_absent'&&g.prompt!==1))return 'prompt_version_source';
+ if(!['generated','partial','unknown'].includes(g.produced))return 'generation_produced';
+ if(g.generatedAt!=null&&!iso(g.generatedAt))return 'generation_generated_at';
+ if(g.produced!=='unknown'&&g.generatedAt==null)return 'generation_provenance_incomplete';
+ if(g.producedFields!=null&&(g.produced!=='partial'||!Array.isArray(g.producedFields)))return 'generation_fields';
+ if(g.produced==='partial'&&!Array.isArray(g.producedFields))return 'generation_partial_needs_fields';
+ if(g.invalidatedAt!=null&&!iso(g.invalidatedAt))return 'generation_invalidated_at';
+ if(g.legacyRecord!=null&&!plain(g.legacyRecord))return 'generation_legacy_record';
+ return null;
+}
 function importFactsOf({produced,generatedAt,evidenceKind,problem,fields,legacyRecord}){
  let importBlock=null;
  if(problem)importBlock='evidence_failed';
@@ -229,6 +253,11 @@ function importFactsOf({produced,generatedAt,evidenceKind,problem,fields,legacyR
  else if(produced!=='unknown'&&!stamp(generatedAt))importBlock='generated_at_missing';
  else if(produced==='partial'&&!(Array.isArray(fields)&&fields.every(f=>typeof f==='string')))importBlock='partial_fields_missing';
  return {importable:importBlock===null,importBlock,promptSource:'recorded',producedFields:produced==='partial'&&Array.isArray(fields)?fields:null,legacyRecord:legacyRecord??null};
+}
+// the typed disposition of one occurrence for the importer: the reason it is evidence only, else the shared contract validator on the complete generation
+function finalizeImport(gen){
+ if(gen.importable&&gen.body){const bad=importGenerationProblem(gen);if(bad){gen.importable=false;gen.importBlock=bad;}}
+ return gen;
 }
 // a current occurrence is linked to a prediction version only when the stored stamps PROVE it: the row has not changed since the prediction was made. A current row whose stamp is YOUNGER than the prediction (a
 // fingerprint-only regeneration or restore with identical content) or that has no stamp does not prove it.
@@ -254,7 +283,7 @@ async function holderOf(ctx,key,rows,delta,problems){
   if(feat.value){if(feat.value.fields!==undefined)gen.fields=feat.value.fields;gen.previous=feat.value.previous??null;}
   if(got.body)gen.body=got.body;
   if(problem){gen.loaderProblem=problem;evidenceFailed=problem;addProblem(problem,fp.r2_key);}
-  generations.set(eventId,gen);current={eventId,hash:fp.fingerprint_hash,schema:fp.schema_version,prompt:fp.prompt_version,generatedAt:fp.generated_at??null,ok:!problem};
+  finalizeImport(gen);generations.set(eventId,gen);current={eventId,hash:fp.fingerprint_hash,schema:fp.schema_version,prompt:fp.prompt_version,generatedAt:fp.generated_at??null,ok:!problem};
  }
  const entries=[];
  if(rows.pointer)entries.push({kind:'pointer',row:rows.pointer});
@@ -274,25 +303,33 @@ async function holderOf(ctx,key,rows,delta,problems){
   // a repeated reference keeps its own row facts; a problem of ANY reference of the version travels with the version (P4 keeps such a version unproven, whatever the first reference said)
   if(versions.has(versionId)){const prior=versions.get(versionId);prior.refs.push(provenance);delta.repeatedRefs++;if(problem&&!prior.loaderProblem)prior.loaderProblem=problem;continue;}
   const hash=typeof payload.fingerprintHash==='string'&&payload.fingerprintHash?payload.fingerprintHash:null,schema=payload.fingerprintSchemaVersion,prompt=payload.fingerprintPromptVersion;
-  let bound=null;
+  let bound=null,sourceProblem=null;
   if(hash&&posInt(schema)&&posInt(prompt)){
-   // 1. a journal-proven occurrence specific to THIS version and reference, whatever the current row holds; 2. the current occurrence only when the stored stamps prove the link; 3. otherwise unbound
-   bound=await journalOccurrence(ctx,{key,hash,schema,prompt,versionId,ref:provenance},generations,delta,addProblem);
-   if(!bound&&current&&current.hash===hash&&current.schema===schema&&current.prompt===prompt){
-    const link=currentLinkProblem(current,payload);
-    if(!link)bound=current.eventId;else addProblem('occurrence_unproven:'+link,hash);
+   // 1. a journal-proven occurrence specific to THIS version and reference, whatever the current row holds. No evidence at all falls through; contradictory or unavailable evidence does NOT (it is typed and the version stays
+   //    unproven); 2. the current occurrence only when the stored stamps prove the link; 3. otherwise unbound
+   const j=await journalOccurrence(ctx,{key,hash,schema,prompt,versionId,ref:provenance},generations,delta,addProblem);
+   if(j.status==='bound')bound=j.id;
+   else if(j.status!=='none')sourceProblem='journal_evidence_'+j.status;
+   else{
+    if(current&&current.hash===hash&&current.schema===schema&&current.prompt===prompt){
+     const link=currentLinkProblem(current,payload);
+     if(!link)bound=current.eventId;else addProblem('occurrence_unproven:'+link,hash);
+    }
+    if(!bound&&!(current&&current.hash===hash&&current.schema===schema&&current.prompt===prompt))await retainedRecord(ctx,key,hash,schema,prompt,generations,delta,addProblem);
    }
-   if(!bound&&!(current&&current.hash===hash&&current.schema===schema&&current.prompt===prompt))await retainedRecord(ctx,key,hash,schema,prompt,generations,delta,addProblem);
   }else addProblem('occurrence_unproven:prompt_or_schema_missing',ref.objectKey);
   const boundGen=bound?generations.get(bound):null;
+  // an occurrence that is evidence only for the importer (a restoration is not a new occurrence) is kept exactly, bound by its reference, but the version is NON-EXECUTABLE: P4 never chooses it
+  let executable=null;
+  if(boundGen&&!boundGen.importable&&!boundGen.loaderProblem){executable='occurrence_not_executable:'+boundGen.importBlock;addProblem(executable,versionId);}
   let compatible;
-  if(!problem&&boundGen&&!boundGen.loaderProblem){
+  if(!problem&&!sourceProblem&&!executable&&boundGen&&!boundGen.loaderProblem){
    try{const verdict=await ctx.compatibility({key,payload,generation:boundGen});if(typeof verdict==='boolean')compatible=verdict;else addProblem('compatibility_unavailable',versionId);}
    catch{addProblem('compatibility_unavailable',versionId);}
   }else if(boundGen?.loaderProblem)addProblem('compatibility_unavailable',versionId);
   const version={versionId,outcome:{predictedRating:payload.predictedRating,probability4Plus:payload.probability4Plus,confidence:payload.confidence},payload,boundGeneration:bound,declared:declaredEvidenceOf(payload.confidenceAssessment),source,refs:[provenance]};
   if(compatible!==undefined)version.compatible=compatible;
-  if(problem)version.loaderProblem=problem;
+  if(problem||sourceProblem||executable)version.loaderProblem=problem||sourceProblem||executable;
   versions.set(versionId,version);
  }
  const holder={key,versions:[...versions.values(),...stubs],generations:[...generations.values()]};
@@ -318,20 +355,29 @@ function journalEvidenceProblem(ev,{key,hash,schema,prompt,versionId,ref}){
 // The occurrence a version reference is bound to by a JOURNAL: only a verified, version- and reference-specific journal-proven occurrence binds. It is consulted before (and independently of) the current row, so real proof for an
 // older occurrence with the same content binds too. No second journal scan: the evidence comes from the injected, trusted provider.
 async function journalOccurrence(ctx,query,generations,delta,addProblem){
- if(!ctx.retained)return null;
- let evidence=null;
- try{evidence=await ctx.retained(query);}catch{evidence=null;}
- if(evidence==null)return null;
+ if(!ctx.retained)return {status:'none'};
+ let evidence;
+ try{evidence=await ctx.retained(query);}catch{addProblem('journal_evidence_unavailable',query.hash);return {status:'unavailable'};}
+ if(evidence==null)return {status:'none'};
  const bad=journalEvidenceProblem(evidence,query);
- if(bad){addProblem('journal_evidence_invalid',query.hash);return null;}
- if(generations.has(evidence.eventId)){const g=generations.get(evidence.eventId);return g.contentHash===query.hash&&g.generatedAt===evidence.generatedAt?evidence.eventId:(addProblem('journal_evidence_invalid',query.hash),null);}
+ if(bad){addProblem('journal_evidence_invalid',query.hash);return {status:'invalid'};}
+ // a repeated event id must agree on the FULL occurrence facts, not only hash and stamp
+ const facts=g=>({contentHash:g.contentHash,schema:g.schema,prompt:g.prompt,generatedAt:g.generatedAt??null,produced:g.produced,invalidatedAt:g.invalidatedAt??null});
+ const claimed={contentHash:query.hash,schema:query.schema,prompt:query.prompt,generatedAt:evidence.generatedAt,produced:evidence.produced,invalidatedAt:evidence.invalidatedAt??null};
+ if(generations.has(evidence.eventId)){
+  const g=generations.get(evidence.eventId);
+  let same=canon(facts(g))===canon(claimed);
+  if(same&&g.evidenceKind==='journal_proven')same=canon({p:g.promptSource,f:g.producedFields,l:g.legacyRecord,d:g.source.contentHash,j:g.source.journalKey,c:g.source.commitId})===canon({p:evidence.promptSource,f:evidence.producedFields??null,l:evidence.legacyRecord??null,d:evidence.bodyDigest,j:evidence.source.journalKey,c:evidence.source.commitId});
+  if(!same){addProblem('journal_evidence_invalid',query.hash);return {status:'invalid'};}
+  return {status:'bound',id:evidence.eventId};
+ }
  const body=await readFingerprintBody(ctx,query.key,fingerprintKey(query.key,query.hash),evidence.bodyDigest,query.hash);
- if(!body.body){addProblem(body.problem,fingerprintKey(query.key,query.hash));return null;}
- generations.set(evidence.eventId,{eventId:evidence.eventId,contentHash:query.hash,schema:query.schema,prompt:query.prompt,produced:evidence.produced,basis:'unknown_legacy',evidenceKind:'journal_proven',identity:'legacy_full_body',generatedAt:evidence.generatedAt,invalidatedAt:evidence.invalidatedAt??null,body:body.body,
+ if(!body.body){addProblem(body.problem,fingerprintKey(query.key,query.hash));return {status:'unavailable'};}
+ generations.set(evidence.eventId,finalizeImport({eventId:evidence.eventId,contentHash:query.hash,schema:query.schema,prompt:query.prompt,produced:evidence.produced,basis:'unknown_legacy',evidenceKind:'journal_proven',identity:'legacy_full_body',generatedAt:evidence.generatedAt,invalidatedAt:evidence.invalidatedAt??null,body:body.body,
   fields:evidence.producedFields??undefined,source:{objectKey:fingerprintKey(query.key,query.hash),contentHash:evidence.bodyDigest,journalKey:evidence.source.journalKey,commitId:evidence.source.commitId},
-  ...importFactsOf({produced:evidence.produced,generatedAt:evidence.generatedAt,evidenceKind:'journal_proven',fields:evidence.producedFields,legacyRecord:evidence.legacyRecord}),promptSource:evidence.promptSource});
+  ...importFactsOf({produced:evidence.produced,generatedAt:evidence.generatedAt,evidenceKind:'journal_proven',fields:evidence.producedFields,legacyRecord:evidence.legacyRecord}),promptSource:evidence.promptSource}));
  delta.retainedEvidence++;delta.derivedGenerations++;
- return evidence.eventId;
+ return {status:'bound',id:evidence.eventId};
 }
 // A retained immutable generation record (the FIRST creation of that (hash, schema, prompt)) is handed over as evidence of that kind and binds nothing: it can predate later same-content regenerations or restores
 // committed under another stamp. A body without a record is content evidence only and is not handed over.
@@ -470,7 +516,7 @@ export function createInventory(options){
 
  async function* items(){
   // opening observation: the pass starts only against the pinned source
-  try{const o=await observe(ctx);state.opening={authority:o.authority,recovery:o.recovery,counts:o.counts,mapping:o.mapping};
+  try{const o=await observe(ctx);state.opening={authority:o.authority,recovery:o.recovery,counts:o.counts,mapping:o.mapping,comparison:o.comparison};
    if(coverageProblemOf(o)){stop('pin_moved',coverageProblemOf(o));return;}}
   catch{stop('read_failed','opening_read_failed');return;}
   let pages=0;
@@ -547,7 +593,7 @@ export function createInventory(options){
   stop('complete',null);
   // closing observation against the SAME pin
   try{
-   const c=await observe(ctx);state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping};
+   const c=await observe(ctx);state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison};
    const problem=coverageProblemOf(c)||(counts.attribution>0?'attribution_incomplete':null);
    const expected=ctx.pin.identity.counts,observed=counts.rows.handed;
    state.coverage={proven:problem===null,problem,journalCoverage:problem==='source_moved'?'unproven_by_loader':null};
@@ -564,15 +610,25 @@ export function createInventory(options){
 // ruleCompatibility({evaluate, registry, target, profile, mode, options, genresOf}) wraps the REAL `predictionTransitionCompatibility(prediction, fingerprint, metadata, profile, registry, target, mode, options)` of
 // src/domain/fingerprint-compatibility.js (a plain script, so the caller supplies the function it loaded) with PINNED inputs: the provider's `pin` is the digest of registry, target, profile and mode. A verdict of
 // `current` or `compatible` is `true`, `stale` is `false`, anything else is an absent fact. No second rule is implemented here.
-export function ruleCompatibility({evaluate,registry,target,profile,mode,options,genresOf=()=>[]}){
+// The pin covers EVERY input that decides the verdict: registry, target, profile, mode, the rule options (their data; a function is recorded as present), the revision of the metadata (genre) snapshot `genresOf` reads
+// and the contract version of the evaluator and of the options' functions (`optionsContract`, `evaluatorVersion`). The caller names the immutable observation those facts come from at this trusted seam; no function text is
+// hashed and no corpus-wide map is built. `metadataRevision` may be a function so the provider can be re-read (`readPin`) and compared across a pass or a resume.
+export function ruleCompatibility({evaluate,registry,target,profile,mode,options,genresOf=()=>[],optionsContract,evaluatorVersion,metadataRevision}){
  if(typeof evaluate!=='function')throw new LoaderError('injection_required','evaluate');
+ for(const [name,v] of [['optionsContract',optionsContract],['evaluatorVersion',evaluatorVersion]])if(typeof v!=='string'||!v)throw new LoaderError('injection_required',name);
+ const revisionNow=()=>typeof metadataRevision==='function'?metadataRevision():metadataRevision;
+ if(typeof revisionNow()!=='string'||!revisionNow())throw new LoaderError('injection_required','metadataRevision');
+ const optionsData=Object.fromEntries(Object.entries(options||{}).map(([k,v])=>[k,typeof v==='function'?'[function]':v]));
+ const pinNow=()=>sha256Hex(canonicalJson({registry,target,profile,mode,options:optionsData,optionsContract,evaluatorVersion,metadataRevision:revisionNow()}));
  const provider=async({key,payload,generation})=>{
   const fingerprint={...generation.body,fingerprintHash:generation.contentHash,fingerprintSchemaVersion:generation.schema,fingerprintPromptVersion:generation.prompt,invalidatedAt:generation.invalidatedAt??null};
   const prediction={tasteProfileVersion:payload.tasteProfileVersion,tasteProfileHash:payload.tasteProfileHash,fingerprintHash:payload.fingerprintHash,fingerprintSchemaVersion:payload.fingerprintSchemaVersion,predictionPromptVersion:payload.predictionPromptVersion};
   const verdict=evaluate(prediction,fingerprint,{genres:genresOf(key)??[]},profile,registry,target,mode,options);
   return verdict?.outcome==='current'||verdict?.outcome==='compatible'?true:verdict?.outcome==='stale'?false:undefined;
  };
- provider.pin=sha256Hex(canonicalJson({registry,target,profile,mode}));
+ provider.pin=pinNow();
+ // the provider re-read: a moved metadata revision between the pin and now is movement of the comparison context
+ provider.readPin=async()=>pinNow();
  return provider;
 }
 
@@ -582,12 +638,17 @@ export function ruleCompatibility({evaluate,registry,target,profile,mode,options
 const validRetry=r=>plain(r)&&Number.isInteger(r.attempts)&&r.attempts>=0&&(r.retryAt===undefined||typeof r.retryAt==='number')&&(r.kind===undefined||typeof r.kind==='string')&&(r.scope===undefined||typeof r.scope==='string');
 const queueAgg=work=>db=>many(work,db,'SELECT count(*) AS n, min(seq) AS minSeq, max(seq) AS maxSeq, min(generation) AS minGen, max(generation) AS maxGen, sum(length(CAST(chunk_text AS BLOB))) AS bytes FROM prediction_queue');
 const authorityNow=(work,db)=>many(work,db,'SELECT mode, generation, queue_generation AS queueGeneration FROM prediction_domain_authority WHERE id=1');
-export async function loadControlState({db,resolve,limits={},identity=null}){
+export async function loadControlState({db,resolve,limits={},pin=null}){
  const lim=normalizeLimits(limits),work=newWork();
- // control state is a PINNED inventory: the pinned identity is mandatory (queue generation, authority, recovery revision)
- if(!plain(identity)||!plain(identity.authority)||!plain(identity.recovery))throw new LoaderError('pin_required','the pinned inventory identity');
- const accounting={queueDecodes:0,queueChunks:0,queueBytes:0,queueGeneration:null,retryRecords:0,recoveryRevision:null,intentRows:0,intentPages:0,cohortRows:0,statements:0,sqlBytes:0,controlBytes:0,problems:[],notInventoried:[...NOT_INVENTORIED]};
+ // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory
+ // and the mapping is compared at the start and the end of the read
+ const pinned=pinOf(pin),identity=pinned.identity;
+ let mappingMoved=false;
+ const mappingNow=async()=>{try{return String(await pinned.readMappingDigest())!==pinned.mappingDigest;}catch{return true;}};
+ if(await mappingNow())mappingMoved=true;
+ const accounting={mappingDigest:pinned.mappingDigest,queueDecodes:0,queueChunks:0,queueBytes:0,queueGeneration:null,retryRecords:0,recoveryRevision:null,intentRows:0,intentPages:0,cohortRows:0,statements:0,sqlBytes:0,controlBytes:0,problems:[],notInventoried:[...NOT_INVENTORIED]};
  const out={retry:null,recovery:null,accounting};
+ if(mappingMoved){accounting.problems.push('mapping_moved');return out;}
  const problem=code=>{if(!accounting.problems.includes(code))accounting.problems.push(code);};
  const overBytes=()=>work.sqlBytes>lim.maxControlBytes;
  // ---- the queue document: an exact pinned read. The aggregate proves contiguity, one generation, the pinned generation and the size BEFORE a chunk is materialized; the chunk read carries each chunk's generation, sequence and byte
@@ -603,12 +664,15 @@ export async function loadControlState({db,resolve,limits={},identity=null}){
   else if(agg.minGen!==identity.authority.queueGeneration)problem('queue_generation_moved');
   else if(n>lim.maxQueueChunks)problem('queue_budget:chunks');
   else if(accounting.queueBytes>lim.maxQueueBytes)problem('queue_budget:bytes');
+  else if(accounting.queueBytes>lim.maxControlBytes||overBytes())problem('control_byte_budget');
   else{
    const chunks=await many(work,db,'SELECT seq, generation, length(CAST(chunk_text AS BLOB)) AS bytes, chunk_text AS chunk FROM prediction_queue ORDER BY seq LIMIT ?',[n]);
    const exact=chunks.length===n&&chunks.every((c,i)=>c.seq===i&&c.generation===identity.authority.queueGeneration&&typeof c.chunk==='string'&&bytesOf(c.chunk)===c.bytes)&&chunks.reduce((t,c)=>t+c.bytes,0)===accounting.queueBytes;
    const agg1=(await queueAgg(work)(db))[0],auth1=(await authorityNow(work,db))[0];
    const stable=canon(agg1)===canon(agg)&&canon(auth1)===canon(auth0);
    if(!exact||!stable)problem('queue_moved');
+   // the whole queue path (aggregates, authority and chunk rows) is inside the control byte allowance: past it nothing is decoded
+   else if(overBytes())problem('control_byte_budget');
    else{
     accounting.queueDecodes=1;
     const text=chunks.map(c=>c.chunk).join('');
@@ -627,7 +691,9 @@ export async function loadControlState({db,resolve,limits={},identity=null}){
       }
       accounting.retryRecords=facts.length;
       if(malformed){problem('retry_record_malformed');accounting.malformedRetries=malformed;}
-      out.retry={...mapControlRecords(entries,{resolve}),facts,complete:malformed===0};
+      const mapping=mapControlRecords(entries,{resolve});
+      // `complete`: every stored record was read and valid; `mappingResolved`: no spelling is fenced and no Film has differing records (those are deferred to G4, never certified)
+      out.retry={...mapping,facts,complete:malformed===0,mappingResolved:mapping.ambiguous.length===0&&mapping.fenced.length===0,deferred:[...mapping.fenced.map(f=>({key:f.key,reason:'fenced:'+f.fence})),...mapping.ambiguous.map(a=>({filmId:a.filmId,reason:'ambiguous_retry_records'}))]};
      }
     }
    }
@@ -671,10 +737,19 @@ export async function loadControlState({db,resolve,limits={},identity=null}){
     if(rev1[0]?.revision!==revision0)problem('recovery_revision_moved');
     const inventoryComplete=!accounting.problems.includes('recovery_revision_moved');
     // `inventoryComplete`: every cohort and intent row was read at one revision; `mappingResolved`: none contradicts its recorded canonical Film
-    out.recovery={revision:revision0,intents:mapControlRecords(entries,{resolve}),facts,conflicts,cohorts,inventoryComplete,mappingResolved:conflicts.length===0,complete:inventoryComplete&&conflicts.length===0};
+    // the same historical Film may legitimately hold intents in several cohorts: they are separate inventory facts, so a Film is mapped WITHIN a cohort; a disagreement inside one cohort, a fenced spelling or a recorded canonical
+    // Film that contradicts the resolution is an unresolved mapping, reported typed and deferred to G4, never certified
+    const byCohort=new Map();for(const e of entries){if(!byCohort.has(e.record.cohortId))byCohort.set(e.record.cohortId,[]);byCohort.get(e.record.cohortId).push(e);}
+    const intents={mapped:[],ambiguous:[],fenced:[]};
+    for(const [cohortId,list] of [...byCohort].sort((a,b)=>cmp(a[0],b[0]))){const m=mapControlRecords(list,{resolve});for(const k of ['mapped','ambiguous','fenced'])intents[k].push(...m[k].map(x=>({cohortId,...x})));}
+    const deferred=[...conflicts.map(c=>({key:c.key,cohortId:c.cohortId,reason:'canonical_film_contradiction'})),...intents.fenced.map(f=>({key:f.key,cohortId:f.cohortId,reason:'fenced:'+f.fence})),...intents.ambiguous.map(a=>({filmId:a.filmId,cohortId:a.cohortId,reason:'ambiguous_intents'}))];
+    const mappingResolved=deferred.length===0;
+    out.recovery={revision:revision0,intents,facts,conflicts,cohorts,inventoryComplete,mappingResolved,deferred,complete:inventoryComplete&&mappingResolved};
    }
   }
  }catch(error){problem(/no such table/i.test(String(error?.message))?'recovery_not_installed':'recovery_read_failed');}
+
+ if(await mappingNow()){problem('mapping_moved');}
  accounting.statements=work.statements;accounting.sqlBytes=work.sqlBytes;accounting.controlBytes=work.sqlBytes;
  return out;
 }
