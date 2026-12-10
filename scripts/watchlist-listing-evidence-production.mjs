@@ -8,14 +8,14 @@
 //   * ONE COMMAND = ONE ENVELOPE. `--seed` runs the create-only seed (several fenced batches, restartable by construction: conflict-targeted inserts keep the first witness),
 //     `--catch-up` advances the contiguous prefix in ONE fenced batch, `--seal` flips the capability in ONE fenced batch and arms the database fence. Nothing chains them.
 //   * PINS. Each write names the pointer version V it is bound to, the capability generation G, the authority generation A, the legacy inventory digest (`--legacy-digest`, the G2 seed receipt
-//     carries it), the whole-file pin of the reviewed inventory (`--inventory-sha256`: format, bundle provenance, legacy and frozen digests, counts) and, for catch-up, the prefix it
+//     carries it), the SEMANTIC pin of the reviewed inventory (`--inventory-sha256`: format, bundle provenance with the shared manifest digest, legacy and frozen digests, counts; every other field is bound or refused) and, for catch-up, the prefix it
 //     starts from. The inventory is the FROZEN acceptance set (scripts/watchlist-listing-inventory.mjs): the legacy facts and the frozen retained / ledger witnesses a later retention
 //     prune could otherwise erase; a file whose own digests or counts differ refuses before anything is read or written. The seal re-presents the digest of the seed receipt; it never
 //     freshly generates one. EVERY write batch re-asserts V, G, A (and the prefix) inside the batch: a pin is never adopted from a fresh read.
 //   * NO RETRY, NO REPAIR. A lost reply, a mismatch or an unreadable readback STOPS with `write_uncertain`; nothing is retried or hand-repaired. The seed is idempotent, so the
 //     Controller may authorize a fresh run after a read-only reconciliation (`--status`), as a NEW envelope; this operator never repeats a batch itself.
 //   * BOUNDED. Statement size (100 KiB), batch statements/bytes and the 100-bind limit are enforced by the transport; for EVERY write command the operator refuses before writing when
-//     the live counts exceed the preflight bounds exercised in the offline evidence (BOUNDS below), and the preflight must be fresh again after the bookmark and the final read.
+//     the live counts exceed the preflight bounds exercised in the offline evidence (BOUNDS below), and the final read must still be fresh at the FIRST write send (later batches keep the atomic pins and stop only on the operation budget).
 //   * STRICT VERDICT. A run is a committed PASS only with proven and reconciled counts, complete keyed parity and a coherent capability / pointer / authority readback; anything else is
 //     `partial`, `write_uncertain` or (committed, recovery bookmark missing) exit 4, never retried.
 //   * NO activateListingCapture (the capture row exists since G1), no schema change, no flag, Task or Access change, no R2 write, no Watchlist hold, no Personal write. After the seal
@@ -43,6 +43,8 @@ export const COMMANDS=['status','seed','catch-up','seal'];
 // member+change rows, 8,000 ledger rows), NOT a measured D1 execution limit: D1 timings are unverified and are the owner's to establish. A live count above a bound refuses BEFORE any
 // write (`bounds_exceeded`); raising one is a code change, hence a new operator digest and a new envelope, after a larger fixture or a live measurement justifies it.
 export const BOUNDS={legacyDistinctKeys:25000,frozenWitnesses:25000,retainedRows:50000,ledgerRows:10000};
+// The operation budget of one seed: write batches actually sent (the fixture at the bounds needs ~205). Exceeding it is a proven breach, stopped BEFORE the next send.
+export const MAX_WRITE_BATCHES=400;
 // What the approval binds is the executable artifact: the operator and the transitive closure of its relative imports (the delivered evidence tooling and the Watchlist repository
 // included), each by SHA-256, so the bytes reviewed at admission are the bytes that execute.
 const importsOf=text=>[...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n;]*?\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g)].map(match=>match[1]||match[2]);
@@ -164,6 +166,12 @@ export function trackBatches(binding,ctx){
    if(writes)ctx.batches=(ctx.batches||0)+1;
    if(writes)ctx.largest={statements:Math.max(ctx.largest?.statements||0,texts.length),bytes:Math.max(ctx.largest?.bytes||0,texts.reduce((sum,text)=>sum+Buffer.byteLength(text,'utf8'),0)),statement:Math.max(ctx.largest?.statement||0,...texts.map(text=>Buffer.byteLength(text,'utf8')))};
    const was=ctx.writeState;
+   // The gate sits at the FIRST WRITE SEND, after the module's own inventory reads (DISTINCT class scans, existing-key lookups): the observation must still be fresh THEN. Later batches
+   // keep the atomic pins inside the batch and stop only on a proven operation budget breach, never on a blanket wall-clock limit for the whole multi-batch seed.
+   if(writes&&ctx.gate){
+    try{ctx.gate(ctx.batches-1);}
+    catch(stop){ctx.stopped=stop;ctx.batches=(ctx.batches||0)-1;throw stop;}
+   }
    if(writes)ctx.track('unknown');
    let out;
    try{out=await binding.batch(statements);}
@@ -179,8 +187,38 @@ export function trackBatches(binding,ctx){
  };
 }
 
+// A coherent sealed observation: the joined capability/pointer read must agree with the separately read pointer (one scoped re-read absorbs a publication landing between the two
+// reads), the capability must be sealed with its prefix at the joined pointer and not below the pin; then the keyed parity is read and the state is observed AGAIN, so a state that
+// moved during the parity read is judged on its own. A natural advancement (a later publication carried through the seal fence) is accepted only with that proven sealed coverage;
+// an unreadable or mixed state is a typed stop. The global catalogue and unrelated producers are never required to be quiet.
+const coherentSealed=facts=>{
+ if(!facts.capability||!facts.pointer)return 'state_unreadable';
+ if(facts.capability.pointerVersion!==facts.pointer.version)return 'state_incoherent';
+ const state=capabilityState(facts).state;
+ return state==='sealed'?null:state;
+};
+export async function sealedObservation(binding,{legacyFacts,frozenWitnesses,pinnedPointerVersion,pinnedGeneration,first=null}){
+ let facts=first??await readFacts(binding);
+ let problem=coherentSealed(facts);
+ if(problem==='state_incoherent'){facts=await readFacts(binding);problem=coherentSealed(facts);}
+ if(problem)return {ok:false,reason:problem,state:facts};
+ const check=state=>{
+  const cap=state.capability;
+  if(cap.mode!=='sealed'||cap.generation!==pinnedGeneration+1)return 'capability:not_sealed';
+  if(cap.capturedThrough<pinnedPointerVersion||state.pointer.version<pinnedPointerVersion)return 'capability:prefix_below_pin';
+  return null;
+ };
+ const early=check(facts);
+ if(early)return {ok:false,reason:early,state:facts};
+ const parity=await listingParity(binding,{legacyFacts,frozenWitnesses});
+ const last=await readFacts(binding);
+ const lastProblem=coherentSealed(last)||check(last);
+ if(lastProblem)return {ok:false,reason:lastProblem,state:last,parity};
+ if(last.capability.capturedThrough<facts.capability.capturedThrough)return {ok:false,reason:'sealed_state_regressed',state:last,parity};
+ return {ok:true,state:last,parity,advanced:last.pointer.version>pinnedPointerVersion};
+}
+
 export async function execute(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
- const startedMs=clock();
  const manifest=manifestSha256(root),opDigest=operatorSha256();
  let current=await readFacts(binding);
  const frozenArgs=()=>({frozenWitnesses:params.frozenWitnesses,frozenExcluded:params.frozenExcluded??[],expectedFrozenDigest:params.frozenDigest});
@@ -200,26 +238,27 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  const pins={pointerVersion:params.pointerVersion,generation:params.generation,capturedThrough:params.capturedThrough??null,authorityGeneration:params.authorityGeneration,frozenPointerVersion:params.frozenPointerVersion};
  const verdict=decide(command,current,pins);
  if(verdict.decision==='already_sealed'){
-  // A replay is a read-only answer, but never on the generation alone: the sealed state must be coherent (captured_through at the pointer, not below the pin) and the keyed parity
-  // over the pinned legacy and frozen inventory must still read complete.
-  const state=capabilityState(current).state;
-  if(state!=='sealed'||current.capability.capturedThrough<pins.pointerVersion||current.pointer.version<pins.pointerVersion)throw new OperatorStop(state==='sealed_lagged'?'sealed_lagged':'sealed_unverified',3,{state:view(current)});
-  const parity=await listingParity(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses});
-  if(!parity.ok||parity.missing>0)throw new OperatorStop('sealed_unverified',3,{parity,state:view(current)});
-  return {operation:command,writes:false,writeState:'none',decision:'already_sealed',parity,after:view(current)};
+  // A replay is a read-only answer, but never on the generation alone: a coherent sealed observation (joined and separate reads agree, prefix at the pointer and not below the pin)
+  // with complete keyed parity over the pinned inventory, and the state observed again after the parity read.
+  const seen=await sealedObservation(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses,pinnedPointerVersion:pins.pointerVersion,pinnedGeneration:pins.generation,first:current});
+  if(!seen.ok)throw new OperatorStop(seen.reason==='sealed_lagged'?'sealed_lagged':'sealed_unverified',3,{reason:seen.reason,state:view(seen.state)});
+  if(!seen.parity.ok||seen.parity.missing>0)throw new OperatorStop('sealed_unverified',3,{parity:seen.parity,state:view(seen.state)});
+  return {operation:command,writes:false,writeState:'none',decision:'already_sealed',parity:seen.parity,advanced:seen.advanced,after:view(seen.state)};
  }
  if(verdict.decision!=='proceed')throw new OperatorStop(verdict.decision,3,{...(verdict.detail?{detail:verdict.detail}:{}),state:view(current)});
- const stale=()=>{if(clock()-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3);};
- stale();
  // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, and the freshness is checked AFTER it.
  if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before:mark};}
  const fresh=await readFacts(binding);
  const again=decide(command,fresh,pins);
  if(again.decision!=='proceed')throw new OperatorStop(again.decision,3,{state:view(fresh),beforeImage:imageOf(current)});
  if(stable(imageOf(current))!==stable(imageOf(fresh)))throw new OperatorStop('intervening_write',3,{state:view(fresh),beforeImage:imageOf(current)});
- stale();
+ const observedMs=clock();
  current=fresh;
  ctx.beforeImage=imageOf(current);
+ ctx.gate=sent=>{
+  if(sent===0&&clock()-observedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{at:'first_write'});
+  if(sent>=MAX_WRITE_BATCHES)throw new OperatorStop('budget_exceeded',3,{batches:sent,max:MAX_WRITE_BATCHES});
+ };
  const tracked=trackBatches(binding,ctx);
  const now=clock();
  let result;
@@ -232,9 +271,12 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
   // The tooling returns typed answers and does not throw; a throw is an unexpected fault after a possible write.
   throw new OperatorStop(ctx.writeState==='none'?'tool_fault':'write_uncertain',3,{step:command,message:String(error?.message||error).slice(0,200)});
  }
+ // A stop raised at a send boundary (stale first write, budget) is the typed answer, whatever the module made of the refused batch.
+ const gated=ctx.stopped?(()=>{const state=ctx.writeState;return new OperatorStop(state==='none'?ctx.stopped.reason:state==='unknown'?'write_uncertain':'partial',3,{...(ctx.stopped.details||{}),step:command,reason:ctx.stopped.reason,beforeImage:ctx.beforeImage});})():null;
  let after;
  try{after=await readFacts(binding);}
  catch{ctx.track(ctx.writeState==='none'?'none':'unknown');throw new OperatorStop(ctx.writeState==='none'?'readback_unreadable':'write_uncertain',3,{step:command,reason:'readback_unreadable'});}
+ if(gated)throw gated;
  if(!result.ok){
   // `none`: the tooling refused before any batch (digest, pins, shape, moved pointer) or a batch was proven rolled back, so nothing was written. `committed`: earlier batches of a
   // multi-batch seed landed and a later one was refused: a PARTIAL seed (create-only, so safe to continue under a new envelope after a read-only reconciliation). `unknown`: a
@@ -249,10 +291,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(!after.authority||after.authority.mode!=='d1'||stable(after.authority)!==stable(current.authority))problems.push('authority');
  if(!cap)problems.push('capability_unreadable');
  else if(command==='seal'){
-  if(cap.mode!=='sealed'||cap.generation!==pins.generation+1)problems.push('capability:not_sealed');
-  if(cap.capturedThrough<pins.pointerVersion)problems.push('capability:prefix_below_pin');
-  const state=capabilityState(after).state;
-  if(state!=='sealed')problems.push('capability:'+state);
+  // judged below by ONE coherent sealed observation (state, parity, state again)
  }else{
   if(cap.mode!=='capture'||cap.generation!==pins.generation)problems.push('capability:moved');
   if(quiet&&command==='catch-up'&&cap.capturedThrough!==pins.pointerVersion)problems.push('capability:prefix_not_at_pin');
@@ -260,9 +299,13 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  }
  if(after.evidence.total<current.evidence.total)problems.push('evidence_regressed');
  if(command==='seal'){
-  const parity=await listingParity(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses});
-  result={...result,parity};
-  if(!parity.ok)problems.push('parity_unreadable');else if(parity.missing>0)problems.push('parity:'+parity.missing);
+  let seen;
+  try{seen=await sealedObservation(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses,pinnedPointerVersion:pins.pointerVersion,pinnedGeneration:pins.generation});}
+  catch{seen={ok:false,reason:'readback_unreadable',state:after};}
+  if(seen.parity)result={...result,parity:seen.parity};
+  if(!seen.ok)problems.push(seen.reason);
+  else if(!seen.parity.ok)problems.push('parity_unreadable');else if(seen.parity.missing>0)problems.push('parity:'+seen.parity.missing);
+  if(seen.state)after=seen.state;
  }else{
   if(result.accountingProven!==true)problems.push('accounting_unproven');
   if(command==='seed'&&result.accounting?.reconciled===false)problems.push('accounting_unreconciled:'+result.accounting.inputDistinct+'!='+result.accounting.seeded+'+'+result.accounting.alreadyPresent);

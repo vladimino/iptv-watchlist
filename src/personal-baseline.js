@@ -781,7 +781,7 @@ export async function planPersonalBaseline(bundle,{legacyInventory=false}={}){
   // The frozen NON-legacy witnesses of the same freeze (the plan's own `watchlistSeed` selection, no second definition): retention may prune them between the freeze and the seed.
   const frozenWitnesses=watchlistSeed.filter(row=>row.witnessKind!=='legacy_fact');
   const frozenExcluded=seedExcludedList.filter(item=>!String(item.source).startsWith('legacy_fact'));
-  plan.legacyInventory={facts:legacyEntries,digest:identity.digest,chosen:identity.chosen.length,degradedTime:identity.degradedKeys,excluded:identity.excluded,duplicateWithinInput:identity.duplicateWithinInput,
+  plan.legacyInventory={manifestDigest:await sectionDigest(manifest),facts:legacyEntries,digest:identity.digest,chosen:identity.chosen.length,degradedTime:identity.degradedKeys,excluded:identity.excluded,duplicateWithinInput:identity.duplicateWithinInput,
    frozen:{witnesses:frozenWitnesses,excluded:frozenExcluded,pinnedPointerVersion,knownKeys:knownKeys.size,seededKeys:seededByKey.size}};
  }
  return plan;

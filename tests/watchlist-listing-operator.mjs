@@ -80,7 +80,7 @@ async function makeInventory(legacy,{witnesses=[],excluded=[],pinnedPointerVersi
  const l=await Evidence.legacyInventoryIdentity(legacy),f=await Evidence.frozenWitnessIdentity(witnesses,excluded);
  assert.equal(f.ok,true);
  const counts=InventoryFormat.inventoryCounts({input:legacy.length,...l},f);
- const document={format:Inventory.INVENTORY_FORMAT,bundle:{manifestId:'fixture',frozenAt:at(0),planDigest:PLAN_DIGEST},legacyDigest:l.digest,counts,legacyFacts:legacy,frozen:{digest:f.digest,pinnedPointerVersion,knownKeys:f.rows.length,witnesses:f.rows,excluded:f.excluded}};
+ const document={format:Inventory.INVENTORY_FORMAT,bundle:{manifestId:'fixture',frozenAt:at(0),planDigest:PLAN_DIGEST,manifestDigest:'a'.repeat(64)},legacyDigest:l.digest,counts,legacyFacts:legacy,frozen:{digest:f.digest,pinnedPointerVersion,knownKeys:f.rows.length,witnesses:f.rows,excluded:f.excluded}};
  const text=JSON.stringify(document),read=await InventoryFormat.readInventory(text);
  assert.equal(read.ok,true,read.reason);
  return {document,text,read};
@@ -530,7 +530,25 @@ const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB
  await tamper(doc=>{doc.counts.frozenWitnesses+=1;},'inventory_counts_mismatch');
  await tamper(doc=>{doc.bundle.planDigest='nope';},'inventory_shape');
  await tamper(doc=>{delete doc.frozen;},'inventory_shape');
- const resealed=JSON.parse(JSON.stringify(frozenInventory));resealed.bundle.manifestId='another-freeze';
+ await tamper(doc=>{doc.bundle.manifestDigest='nope';},'inventory_shape');
+ await tamper(doc=>{doc.extra={displayed:'not bound'};},'inventory_shape');
+ await tamper(doc=>{doc.frozen.note='not bound';},'inventory_shape');
+ await tamper(doc=>{doc.degradedTime=['letterboxd:forged'];},'inventory_shape');
+ await tamper(doc=>{doc.frozen.knownKeys+=1;},'inventory_digest_mismatch');
+ await tamper(doc=>{doc.inventorySha256='0'.repeat(64);},'inventory_digest_mismatch');
+ // shared freeze provenance: the SAME plan with different freeze receipts in the manifest has a different manifest digest, hence a different inventory pin
+ const baseBundle=await bundleFrom(made.file);
+ const receipted={...baseBundle,manifest:{...baseBundle.manifest,freezeReceipt:{operator:'a',at:at(11)}}};
+ const otherReceipt={...baseBundle,manifest:{...baseBundle.manifest,freezeReceipt:{operator:'b',at:at(12)}}};
+ const planA=await planPersonalBaseline(receipted),planB=await planPersonalBaseline(otherReceipt);
+ assert.equal(planA.digest,planB.digest,'the plan digest alone does not bind the freeze provenance');
+ const invA=await Inventory.buildInventory(receipted),invB=await Inventory.buildInventory(otherReceipt);
+ assert.notEqual(invA.bundle.manifestDigest,invB.bundle.manifestDigest);assert.notEqual(invA.inventorySha256,invB.inventorySha256,'the manifest digest is inside the pin');
+ assert.equal(invA.bundle.manifestDigest,await sectionDigest(receipted.manifest),'the shared canonical manifest digest');
+ await assert.rejects(()=>Inventory.buildInventory(otherReceipt,{expectedManifestDigest:invA.bundle.manifestDigest}),error=>error.code==='manifest_digest_pin_mismatch');
+ assert.equal((await Inventory.buildInventory(receipted,{expectedManifestDigest:invA.bundle.manifestDigest})).inventorySha256,invA.inventorySha256);
+ const readA=await InventoryFormat.readInventory(JSON.stringify(invA));assert.equal(readA.ok,true);assert.match(readA.fileSha256,/^[0-9a-f]{64}$/);
+ const resealed=JSON.parse(JSON.stringify(frozenInventory));resealed.bundle.manifestId='another-freeze';delete resealed.inventorySha256;
  const other=await InventoryFormat.readInventory(JSON.stringify(resealed));assert.equal(other.ok,true);assert.notEqual(other.inventorySha256,read.inventorySha256,'the provenance is inside the pin');
  const fresh=await g1World({history:FROZEN_HISTORY});prune(fresh.file,[1,2]);
  const before=snap(fresh);
@@ -562,13 +580,88 @@ const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB
  await stopped(run('seed',world,pins(world,paramsOf(withFrozen.read))),'bounds_exceeded');noWrites(world,worldBefore);
  Op.BOUNDS.frozenWitnesses=keep.frozenWitnesses;
  assert.deepEqual(Op.BOUNDS,keep);
- // the freshness is checked AFTER the recovery bookmark and the final read: a slow bookmark stops the send, nothing is written
+ // the freshness is checked at the FIRST WRITE SEND, after the module's own inventory reads (class scans, existing-key lookups): a clock that advances DURING those reads stops the
+ // send, nothing is written
  const slow=await g1World();
  let late=false;
- const ctxL=ctxOf();ctxL.readBookmark=async()=>{late=true;return {bookmark:'slow'};};
+ const ctxL=ctxOf();
+ const slowDb={...slow.db,prepare(sql){if(/SELECT DISTINCT/.test(sql))late=true;return slow.db.prepare(sql);}};
  const slowBefore=snap(slow);
- await stopped(Op.execute('seed',{binding:slow.db,ctx:ctxL,params:pins(slow),clock:()=>NOW+(late?6*60000:0)}),'preflight_stale');
+ const staleStop=await stopped(Op.execute('seed',{binding:slowDb,ctx:ctxL,params:pins(slow),clock:()=>NOW+(late?6*60000:0)}),'preflight_stale');
+ assert.equal(staleStop.details.reason,'preflight_stale');
  assert.equal(ctxL.batches,0);noWrites(slow,slowBefore);
+ // a slow bookmark alone no longer stops a send whose observation is fresh at the first write (the observation is the final reread)
+ const bm=await g1World();let slowMark=false;
+ const ctxB=ctxOf();ctxB.readBookmark=async()=>{slowMark=true;return {bookmark:'slow'};};
+ const ok=await Op.execute('seed',{binding:bm.db,ctx:ctxB,params:pins(bm),clock:()=>NOW+(slowMark?6*60000:0)});
+ assert.equal(ok.writes,true);
+ // later batches keep the atomic pins and are never stopped by wall-clock: the clock jumps after the first send
+ const multi=await g1World();let sent=0;
+ const ctxM=ctxOf();
+ const counting={...multi.db,async batch(statements){if(isWrite(statements))sent++;return multi.db.batch(statements);}};
+ const done=await Op.execute('seed',{binding:counting,ctx:ctxM,params:pins(multi),clock:()=>NOW+(sent>0?30*60000:0)});
+ assert.equal(done.writes,true);assert.ok(ctxM.batches>1,'a multi-batch seed is not bounded by a blanket wall clock');
+ // an operation budget breach is proven and stops BEFORE the next send
+ const budgetCtx={writeState:'none',batches:0,track(state){budgetCtx.writeState=state;}};
+ budgetCtx.gate=sentSoFar=>{if(sentSoFar>=2)throw new OperatorStop('budget_exceeded',3,{batches:sentSoFar});};
+ const sink=Op.trackBatches({prepare:sql=>({sql}),async batch(){return [];}},budgetCtx);
+ const w=[{text:"INSERT INTO t VALUES (1)"}];
+ await sink.batch(w);await sink.batch(w);
+ await assert.rejects(()=>sink.batch(w),error=>error.reason==='budget_exceeded');
+ assert.equal(budgetCtx.batches,2,'the refused batch was never sent');assert.equal(budgetCtx.writeState,'committed');
+}
+
+// ===== 16. the sealed readback is ONE coherent observation: joined and separate pointer reads agree, the state is observed again after the parity read =====
+{
+ const lie=(made,tweak)=>{
+  const wrap=(stmt,sql)=>({bind:(...a)=>{const b=stmt.bind(...a);return {text:b.text,async first(){const r=await b.first();return tweak(sql,r?[r]:[])[0]??null;},async all(){const r=await b.all();return {results:tweak(sql,r.results)};}};}});
+  return {...made.db,prepare:sql=>{const st=made.db.prepare(sql);const w=wrap(st,sql);return {bind:w.bind,first:()=>w.bind().first(),all:()=>w.bind().all()};}};
+ };
+ const sealedWorld=async()=>{
+  const made=await g1World();
+  const seed=await run('seed',made,pins(made));
+  await run('seal',made,pins(made,{expectedLegacyDigest:seed.legacyDigest}));
+  return made;
+ };
+ const JOINED=/FROM watchlist_listing_capability c JOIN watchlist_current/;
+ const POINTER=/FROM watchlist_current WHERE id = 1/;
+ const replayPins=made=>pins(made,{generation:0,pointerVersion:pointer(made.file).version});
+ // separate pointer read V, joined read V+1: a mixed state is never a PASS (replay)
+ const mixed=await sealedWorld();
+ await stopped(run('seal',mixed,replayPins(mixed),{binding:lie(mixed,(sql,rows)=>JOINED.test(sql)?rows.map(r=>({...r,pointer_version:r.pointer_version+1,captured_through:r.captured_through+1})):rows)}),'state_incoherent');
+ // the state moves between the state read and the readback after the parity read: natural advancement with sealed coverage is accepted ...
+ const advance=await sealedWorld();
+ let afterParity=false;
+ const advancing=lie(advance,(sql,rows)=>{
+  if(/COUNT\(DISTINCT/.test(sql))afterParity=true;
+  if(!afterParity)return rows;
+  if(JOINED.test(sql))return rows.map(r=>({...r,pointer_version:r.pointer_version+1,captured_through:r.captured_through+1}));
+  if(POINTER.test(sql))return rows.map(r=>({...r,version:r.version+1}));
+  return rows;
+ });
+ const accepted=await run('seal',advance,replayPins(advance),{binding:advancing});
+ assert.equal(accepted.decision,'already_sealed');assert.equal(accepted.advanced,true);
+ // ... but a mixed state after the parity read (joined V+1, separate V) is a typed stop
+ const split=await sealedWorld();
+ let phase2=false;
+ const splitting=lie(split,(sql,rows)=>{
+  if(/COUNT\(DISTINCT/.test(sql))phase2=true;
+  if(phase2&&JOINED.test(sql))return rows.map(r=>({...r,pointer_version:r.pointer_version+1,captured_through:r.captured_through+1}));
+  return rows;
+ });
+ await stopped(run('seal',split,replayPins(split),{binding:splitting}),'sealed_unverified');
+ // a sealed prefix that regressed between the reads is not coverage
+ const regress=await sealedWorld();
+ let afterP=false;
+ await stopped(run('seal',regress,replayPins(regress),{binding:lie(regress,(sql,rows)=>{if(/COUNT\(DISTINCT/.test(sql))afterP=true;return afterP&&JOINED.test(sql)?rows.map(r=>({...r,captured_through:r.captured_through-1})):rows;})}),'sealed_lagged');
+ // the fresh seal itself: a joined/separate disagreement at readback is a readback mismatch, never a committed PASS
+ const fresh=await g1World();
+ const seed=await run('seed',fresh,pins(fresh));
+ const ctxS=ctxOf();let sealedWrite=false;
+ const mismatch=lie(fresh,(sql,rows)=>sealedWrite&&JOINED.test(sql)?rows.map(r=>({...r,pointer_version:r.pointer_version+1,captured_through:r.captured_through+1})):rows);
+ const tracked={...mismatch,async batch(statements){const out=await fresh.db.batch(statements);if(isWrite(statements))sealedWrite=true;return out;}};
+ const stop=await stopped(run('seal',fresh,pins(fresh,{expectedLegacyDigest:seed.legacyDigest}),{binding:tracked,ctx:ctxS}),'write_uncertain');
+ assert.ok(stop.details.problems.includes('state_incoherent'),JSON.stringify(stop.details.problems));
 }
 
 // ===== 15. recovery evidence: a committed operation with a missing bookmark is its own outcome (never exit 0, never a rerun); the closure is the whole executable input =====
