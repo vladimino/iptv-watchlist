@@ -25,4 +25,8 @@ Scope: node P6 of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-owners
 
 Not proven here and not claimed: any production behaviour, the lease writer's issuing call, the owner facts X1 to X4 (the planner's providers), the ADR 0035 verdict behind fingerprint reuse (a seam), P8 re-key, the marker and cutover (P11) and reader integration (P17e). The sqlite stand-in proves atomicity and compare-and-set semantics, not D1 latency or contention. The canonical input reader is exercised through its recorded shape; its own proof is `tests/prediction-model-input.mjs`.
 
+## Update after the Controller review of head 2558f4a
+
+The review found four defects (run lifecycle fence/recovery, idempotency and retryHeal, P5/P3 composition, validation regression). The runner was reworked (contract 2): the manifest is written before the run and the predecessor is derived and closed under the successor lease with the outbox row; every Film commit carries an in-batch `runOpen` guard; item receipts carry the exact content digest and `generatedAt`; every failure is healed and pinned by a pointer compare-and-set; selection is re-read before the manifest (`selection_moved`); reuse is proven against the stored generation via an injected verdict; validation uses the legacy contracts. `tests/film-prediction-runner.mjs` was rewritten against the real chain, the real P5 planner and the legacy validators loaded from `src/enrichment.js`. `writeManifest` gained an opt-out of the run-row requirement (`runRow:false`) used only by this runner.
+
 Reproduce: `node tests/film-prediction-runner.mjs`.

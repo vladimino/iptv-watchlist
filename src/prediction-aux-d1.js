@@ -403,9 +403,9 @@ export function manifestStatements(record,stamp){
 export async function existingManifestDigest(db,runId){return (await one(db,'SELECT payload_digest AS digest, manifest_hash AS manifestHash FROM prediction_run_manifest WHERE run_id=?',[runId]))??null;}
 // Create-only: the same digest is a no-op (a replay), another digest is a conflict, never an overwrite. `extra` statements (the readiness edit of a deferred start) commit in the SAME batch,
 // after the manifest rows and under the same guards, so "ready" is never declared before a durable manifest.
-export async function writeManifest(db,authority,runId,answer,{guard=null,writer=null,now=Date.now,extra=[],prep=false}={}){
+export async function writeManifest(db,authority,runId,answer,{guard=null,writer=null,now=Date.now,extra=[],prep=false,runRow=true}={}){
  const record=await buildManifestRecord(runId,answer);
- const guards=()=>guardsFor(authority,guard,{fence:'run',run:true,writer,prep});
+ const guards=()=>guardsFor(authority,guard,{fence:'run',run:runRow,writer,prep});
  const events=[{family:'manifest',kind:'added',evidence:{runId,ref:'d1:prediction_run_manifest/'+runId,contentSha256:record.payloadDigest}}];
  const group=journalGroup(authority,'prediction-aux-d1:writeManifest',events,now);
  // Insert first: the primary key refuses a second manifest of the run, so the common case costs one batch; only a refusal reads the stored digest to tell a replay (same bytes: a no-op, the
