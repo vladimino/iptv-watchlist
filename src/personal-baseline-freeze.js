@@ -6,11 +6,14 @@
 // assembler. The Watchlist raw section is the same shape AIR-901 consumes (`documents.watchlist`); both cards share this one assembler so that
 // there are not two incompatible freezes.
 //
-// Consistency. The legacy documents are partitioned into parts of one `etag` and are written by compare-and-swap, so one freeze is trusted only when
-// (1) the ratings authority generation read BEFORE the reads equals the one read AFTER them (no legacy write interleaved), (2) every document's
-// parts are contiguous from 0 under one etag, and (3) the Watchlist pointer names a retained snapshot. Anything else refuses `freeze_unstable` or
-// `freeze_inconsistent`; nothing is repaired or guessed. A document that is absent is recorded as absent in the freeze provenance, and is bundled as
-// `null` only for the sections the planner allows to be known-absent.
+// Consistency and completeness. D1 offers no read snapshot across statements, so one freeze is trusted only through INDEPENDENT pins and
+// completeness receipts, read BEFORE and AFTER the data reads and required to be identical: the ratings authority row (mode, cutover, generation),
+// the Film claim authority row (`film_person_authority`), the Watchlist pointer row (version, snapshot id, revision, drained version) and an
+// inventory of what exists (document parts, keys and bytes; claim rows with their trusted and conflicting totals; Watchlist snapshot, member,
+// change and ledger counts). The assembler then proves the rows it was given equal that inventory, so a dropped page, a missing terminal part,
+// a concurrent claim or Watchlist publication or pruning, or an arbitrary subset all refuse (`freeze_unstable` when the pins moved,
+// `freeze_incomplete` when the rows do not equal the inventory or a required document is absent, `freeze_inconsistent` for malformed rows).
+// Nothing is repaired, defaulted or guessed: the links document is required and an absent optional document is recorded as absent.
 import {canonicalJson,sectionDigest} from './personal-baseline.js';
 
 export const FREEZE_VERSION=1;
@@ -30,22 +33,55 @@ export const DOCUMENT_KEYS=Object.freeze({
 });
 export const RECORD_PREFIX='letterboxd/facts/films/';
 export const READ_PAGE=500;
+const DOC_WHERE='(key IN (?,?,?,?) OR (key>=? AND key<?))';
+const DOC_PARAMS=()=>[DOCUMENT_KEYS.links,DOCUMENT_KEYS.conflicts,DOCUMENT_KEYS.filmsListScan,DOCUMENT_KEYS.diaryHistory,RECORD_PREFIX,RECORD_PREFIX.slice(0,-1)+'0'];
 
-// The READ-ONLY statements of one freeze, in order. Every one is a SELECT (the planner of the operator refuses anything else); the paged reads are
-// keyset-ordered so a page boundary can never skip or repeat a row. `authority` is read first and last.
+// The READ-ONLY statements of one freeze. Every one is a SELECT; the paged reads are keyset-ordered so a page boundary can never skip or repeat a row.
 export const FREEZE_READS=Object.freeze({
  authority:()=>['SELECT mode,cutover,generation FROM ratings_domain_authority WHERE id=1',[]],
- documentsPage:(after={key:'',part:-1})=>['SELECT key,part,body,etag FROM ratings_document WHERE (key>? OR (key=? AND part>?)) AND (key IN (?,?,?,?) OR (key>=? AND key<?)) ORDER BY key,part LIMIT ?',
-  [after.key,after.key,after.part,DOCUMENT_KEYS.links,DOCUMENT_KEYS.conflicts,DOCUMENT_KEYS.filmsListScan,DOCUMENT_KEYS.diaryHistory,RECORD_PREFIX,RECORD_PREFIX.slice(0,-1)+'0',READ_PAGE]],
- claimsPage:(after={film_id:'',scheme:'',value:''})=>["SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('letterboxd','tmdb') AND (film_id>? OR (film_id=? AND (scheme>? OR (scheme=? AND value>?)))) ORDER BY film_id,scheme,value LIMIT ?",
-  [after.film_id,after.film_id,after.scheme,after.scheme,after.value,READ_PAGE]],
- watchlistCurrent:()=>['SELECT version,snapshot_id FROM watchlist_current WHERE id=1',[]],
+ claimAuthority:()=>['SELECT mode,cutover,generation FROM film_person_authority WHERE id=1',[]],
+ watchlistCurrent:()=>['SELECT version,snapshot_id,revision,effects_drained_version FROM watchlist_current WHERE id=1',[]],
+ documentsInventory:()=>['SELECT COUNT(*) AS parts,COUNT(DISTINCT key) AS keys,COALESCE(SUM(LENGTH(CAST(body AS BLOB))),0) AS bytes FROM ratings_document WHERE '+DOC_WHERE,DOC_PARAMS()],
+ claimsInventory:()=>["SELECT COUNT(*) AS n,COALESCE(SUM(trusted),0) AS trusted,COALESCE(SUM(conflicting),0) AS conflicting FROM film_external_id WHERE scheme IN ('letterboxd','tmdb')",[]],
+ watchlistInventory:()=>['SELECT (SELECT COUNT(*) FROM watchlist_snapshot) AS snapshots,(SELECT COUNT(*) FROM watchlist_member) AS members,(SELECT COUNT(*) FROM watchlist_change) AS changes,(SELECT COUNT(*) FROM watchlist_admission_pending) AS ledger',[]],
+ documentsPage:(after={key:'',part:-1},limit=READ_PAGE)=>['SELECT key,part,body,etag FROM ratings_document WHERE (key>? OR (key=? AND part>?)) AND '+DOC_WHERE+' ORDER BY key,part LIMIT ?',
+  [after.key,after.key,after.part,...DOC_PARAMS(),limit]],
+ claimsPage:(after={film_id:'',scheme:'',value:''},limit=READ_PAGE)=>["SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('letterboxd','tmdb') AND (film_id>? OR (film_id=? AND (scheme>? OR (scheme=? AND value>?)))) ORDER BY film_id,scheme,value LIMIT ?",
+  [after.film_id,after.film_id,after.scheme,after.scheme,after.value,limit]],
  watchlistSnapshots:()=>['SELECT snapshot_id,version,observed_at FROM watchlist_snapshot ORDER BY version',[]],
- watchlistMembersPage:(after={snapshot_id:'',lid:''})=>['SELECT snapshot_id,lid FROM watchlist_member WHERE (snapshot_id>? OR (snapshot_id=? AND lid>?)) ORDER BY snapshot_id,lid LIMIT ?',[after.snapshot_id,after.snapshot_id,after.lid,READ_PAGE]],
- watchlistChangesPage:(after={snapshot_id:'',kind:'',lid:''})=>['SELECT snapshot_id,kind,lid FROM watchlist_change WHERE (snapshot_id>? OR (snapshot_id=? AND (kind>? OR (kind=? AND lid>?)))) ORDER BY snapshot_id,kind,lid LIMIT ?',[after.snapshot_id,after.snapshot_id,after.kind,after.kind,after.lid,READ_PAGE]],
+ watchlistMembersPage:(after={snapshot_id:'',lid:''},limit=READ_PAGE)=>['SELECT snapshot_id,lid FROM watchlist_member WHERE (snapshot_id>? OR (snapshot_id=? AND lid>?)) ORDER BY snapshot_id,lid LIMIT ?',[after.snapshot_id,after.snapshot_id,after.lid,limit]],
+ watchlistChangesPage:(after={snapshot_id:'',kind:'',lid:''},limit=READ_PAGE)=>['SELECT snapshot_id,kind,lid FROM watchlist_change WHERE (snapshot_id>? OR (snapshot_id=? AND (kind>? OR (kind=? AND lid>?)))) ORDER BY snapshot_id,kind,lid LIMIT ?',[after.snapshot_id,after.snapshot_id,after.kind,after.kind,after.lid,limit]],
  watchlistLedger:()=>['SELECT lid,state,first_seen_version FROM watchlist_admission_pending ORDER BY lid',[]],
 });
 export const isReadOnlyStatement=sql=>/^\s*SELECT\b/i.test(sql)&&!/\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|PRAGMA|ATTACH)\b/i.test(sql);
+
+// ---- collection (read-only; takes an explicit database handle, performs no write and is run only by an approved freeze) ----
+const one=async(db,[sql,params])=>{if(!isReadOnlyStatement(sql))throw refuse('non_read_only_statement',sql.slice(0,40));return (await db.prepare(sql).bind(...params).first())??null;};
+const all=async(db,[sql,params])=>{if(!isReadOnlyStatement(sql))throw refuse('non_read_only_statement',sql.slice(0,40));return (await db.prepare(sql).bind(...params).all()).results||[];};
+async function pages(db,build,cursorOf,pageSize){
+ const out=[];let after;
+ for(;;){
+  const rows=await all(db,after===undefined?build(undefined,pageSize):build(after,pageSize));
+  out.push(...rows);
+  if(rows.length<pageSize)return out; // the terminal page is the first short page
+  after=cursorOf(rows.at(-1));
+ }
+}
+async function readPins(db){
+ return {ratings:await one(db,FREEZE_READS.authority()),claimAuthority:await one(db,FREEZE_READS.claimAuthority()),watchlistCurrent:await one(db,FREEZE_READS.watchlistCurrent()),
+  inventory:{documents:await one(db,FREEZE_READS.documentsInventory()),claims:await one(db,FREEZE_READS.claimsInventory()),watchlist:await one(db,FREEZE_READS.watchlistInventory())}};
+}
+export async function collectFreezeRaw(db,{pageSize=READ_PAGE}={}){
+ if(!Number.isInteger(pageSize)||pageSize<1||pageSize>READ_PAGE)throw refuse('invalid_page_size');
+ const before=await readPins(db);
+ const documents=await pages(db,FREEZE_READS.documentsPage,r=>({key:r.key,part:r.part}),pageSize);
+ const claims=await pages(db,FREEZE_READS.claimsPage,r=>({film_id:r.film_id,scheme:r.scheme,value:r.value}),pageSize);
+ const watchlist={current:before.watchlistCurrent,snapshots:await all(db,FREEZE_READS.watchlistSnapshots()),
+  members:await pages(db,FREEZE_READS.watchlistMembersPage,r=>({snapshot_id:r.snapshot_id,lid:r.lid}),pageSize),
+  changes:await pages(db,FREEZE_READS.watchlistChangesPage,r=>({snapshot_id:r.snapshot_id,kind:r.kind,lid:r.lid}),pageSize),
+  ledger:await all(db,FREEZE_READS.watchlistLedger())};
+ return {pins:{before,after:await readPins(db)},documents,claims,watchlist};
+}
 
 // ---- assembly ----
 function assembleDocuments(rows){
@@ -90,16 +126,27 @@ function assembleWatchlist(raw){
   ledger:raw.ledger.map(l=>({lid:l.lid,state:l.state,firstSeenVersion:Number(l.first_seen_version)})).sort((a,b)=>text(a.lid,b.lid))};
 }
 
-// raw = {authorityBefore,authorityAfter:{mode,cutover,generation}, documents:[{key,part,body,etag}], claims:[...], watchlist:{current,snapshots,members,changes,ledger}}
+// raw = {pins:{before,after}, documents:[{key,part,body,etag}], claims:[...], watchlist:{current,snapshots,members,changes,ledger}} as `collectFreezeRaw` returns it
+// (pins = {ratings, claimAuthority, watchlistCurrent, inventory:{documents,claims,watchlist}}).
 export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
  if(typeof manifestId!=='string'||!manifestId.length||manifestId.length>200)throw refuse('invalid_manifest_id');
  if(typeof frozenAt!=='string'||!ISO.test(frozenAt))throw refuse('invalid_frozen_at');
  if(!isObject(raw))throw refuse('freeze_inconsistent','raw');
- const {authorityBefore:a,authorityAfter:b}=raw;
- if(!isObject(a)||!isObject(b))throw refuse('freeze_unstable','authority not read before and after');
- if(a.mode!=='d1'||a.cutover!=='open'||b.mode!==a.mode||b.cutover!==a.cutover)throw refuse('freeze_unstable','authority is not d1/open on both sides');
- if(Number(a.generation)!==Number(b.generation))throw refuse('freeze_unstable','generation moved '+a.generation+'->'+b.generation);
+ const pins=raw.pins;
+ if(!isObject(pins)||!isObject(pins.before)||!isObject(pins.after))throw refuse('freeze_unstable','pins not read before and after');
+ const {before:a,after:b}=pins;
+ for(const side of [a,b])if(!isObject(side.ratings)||!isObject(side.claimAuthority)||!isObject(side.inventory)||!isObject(side.inventory.documents)||!isObject(side.inventory.claims)||!isObject(side.inventory.watchlist)||!isObject(side.watchlistCurrent))throw refuse('freeze_incomplete','pin or inventory absent');
+ if(a.ratings.mode!=='d1'||a.ratings.cutover!=='open')throw refuse('freeze_unstable','ratings authority is not d1/open');
+ if(canonicalJson(a)!==canonicalJson(b))throw refuse('freeze_unstable','a pin or the inventory moved between the first and last read');
+ const inv=a.inventory,enc=new TextEncoder();
+ const need=(ok,what)=>{if(!ok)throw refuse('freeze_incomplete',what);};
+ if(!Array.isArray(raw.documents))throw refuse('freeze_inconsistent','documents');
+ // Document completeness is proven BEFORE any part is parsed, so a dropped terminal part is `freeze_incomplete`, never a parse accident.
+ need(raw.documents.length===Number(inv.documents.parts),'document parts '+raw.documents.length+' != '+inv.documents.parts);
+ need(new Set(raw.documents.map(r=>r?.key)).size===Number(inv.documents.keys),'document keys != '+inv.documents.keys);
+ need(raw.documents.reduce((n,r)=>n+(typeof r?.body==='string'?enc.encode(r.body).length:0),0)===Number(inv.documents.bytes),'document bytes');
  const docs=assembleDocuments(raw.documents);
+ if(!docs.has(DOCUMENT_KEYS.links))throw refuse('freeze_incomplete','required document absent: links');
  const get=key=>docs.get(key)?.value??null;
  const records=[];
  for(const [key,doc] of [...docs].sort(([x],[y])=>text(x,y))){
@@ -121,15 +168,22 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
   watchlist:assembleWatchlist(raw.watchlist),
   reassignments:null, // known absent: the legacy store has no converted reassignment ledger before the first relational conversion
  };
- const pins=[];
- for(const key of Object.keys(documents).sort(text))pins.push({key,sha256:await sectionDigest(documents[key]??null)});
- const provenance={version:FREEZE_VERSION,authority:{mode:a.mode,cutover:a.cutover,generation:Number(a.generation)},
+ // Completeness: the rows in hand must equal the inventory that was read before and after them.
+ need(documents.claims.length===Number(inv.claims.n),'claim rows '+documents.claims.length+' != '+inv.claims.n);
+ need(documents.claims.reduce((n,c)=>n+c.trusted,0)===Number(inv.claims.trusted)&&documents.claims.reduce((n,c)=>n+c.conflicting,0)===Number(inv.claims.conflicting),'claim totals');
+ const w=documents.watchlist;
+ need(w.snapshots.length===Number(inv.watchlist.snapshots)&&w.members.length===Number(inv.watchlist.members)&&w.changes.length===Number(inv.watchlist.changes)&&w.ledger.length===Number(inv.watchlist.ledger),'watchlist witness counts');
+ const cur=a.watchlistCurrent;
+ need(Number(cur.version)===(w.pointer?w.pointer.version:0)&&(cur.snapshot_id??null)===(w.pointer?w.pointer.snapshotId:null),'watchlist pointer pin');
+ const sectionPins=[];
+ for(const key of Object.keys(documents).sort(text))sectionPins.push({key,sha256:await sectionDigest(documents[key]??null)});
+ const provenance={version:FREEZE_VERSION,authority:{ratings:a.ratings,claims:a.claimAuthority,watchlist:a.watchlistCurrent},inventory:a.inventory,
   documents:[...docs].filter(([key])=>!key.startsWith(RECORD_PREFIX)).map(([key,d])=>({key,parts:d.parts,etag:d.etag})).sort((x,y)=>text(x.key,y.key)),
   recordDocuments:records.length,
   absent:Object.entries(DOCUMENT_KEYS).filter(([,key])=>!docs.has(key)).map(([name])=>name).sort(text),
   claims:documents.claims.length,
   watchlist:{pointer:documents.watchlist.pointer,snapshots:documents.watchlist.snapshots.length,members:documents.watchlist.members.length,changes:documents.watchlist.changes.length,ledger:documents.watchlist.ledger.length}};
- return {manifest:{id:manifestId,complete:true,frozenAt,documents:pins,freeze:provenance},documents};
+ return {manifest:{id:manifestId,complete:true,frozenAt,documents:sectionPins,freeze:provenance},documents};
 }
 // The bundle's identity for the package pins: the SHA-256 over its manifest (which pins every section) in canonical form.
 export const manifestDigest=bundle=>sectionDigest({id:bundle.manifest.id,frozenAt:bundle.manifest.frozenAt,documents:bundle.manifest.documents,freeze:bundle.manifest.freeze});

@@ -1,7 +1,8 @@
 // AIR-902 (ADR 0246 G2, Stage A): the OFFLINE freeze tool. It performs NO live read.
 //   node scripts/personal-baseline-freeze.mjs --print-reads          prints the exact read-only statements an owner-approved freeze runs
 //   node scripts/personal-baseline-freeze.mjs <raw.json> --id <manifest id> --at <ISO instant>   assembles the manifest-pinned bundle
-// <raw.json> is the saved output of those reads ({authorityBefore, authorityAfter, documents, claims, watchlist}); the bundle goes to stdout.
+// <raw.json> is the saved output of `collectFreezeRaw` ({pins:{before,after}, documents, claims, watchlist}); the assembler refuses an unstable pin set,
+// a missing required document and any rows that do not equal the inventory. The bundle goes to stdout.
 // Producing <raw.json> from production is a separate owner-gated operation (see docs/runbooks/personal-baseline-import.md).
 import fs from 'node:fs';
 import {FREEZE_READS,assembleFreezeBundle,isReadOnlyStatement} from '../src/personal-baseline-freeze.js';
