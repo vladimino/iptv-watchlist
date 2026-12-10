@@ -664,6 +664,9 @@ export const FILES={
  "events-c2-rehearsal.mjs": {
   "suite": "core"
  },
+ "events-d1-presentation.mjs": {
+  "suite": "core"
+ },
  "started-events-d1.mjs": {
   "suite": "core"
  },
