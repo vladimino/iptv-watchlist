@@ -21,12 +21,13 @@ const xmltv=time=>new Date(time).toISOString().replace(/[-:T]/g,'').slice(0,14)+
 const start=Date.now()+10*3600000;
 const xml=`<tv><channel id="c1"><display-name>Кино</display-name></channel><programme channel="c1" start="${xmltv(start)}" stop="${xmltv(start+170*60000)}"><title>Heat (1995)</title><desc>Описание</desc></programme></tv>`;
 
-async function scenario({sealed}){
+async function scenario({sealed,length=null}){
  const context=loadWorker();
  const call=code=>vm.runInContext(code,context);
+ const lines=[];context.console.log=line=>lines.push(String(line));
  context.fetch=async url=>{
   const href=String(url);
-  if(href==='https://epg.test/guide.xml')return new Response(xml);
+  if(href==='https://epg.test/guide.xml')return length===null?new Response(xml):new Response(xml,{headers:{'content-length':length}});
   if(href.startsWith('https://query.wikidata.org/'))return Response.json({results:{bindings:[]}});
   return new Response('',{status:404});
  };
@@ -68,17 +69,39 @@ async function scenario({sealed}){
  const run={runId:'new-run',stage:'epg',startedAt:'2026-11-03T15:59:24.928Z',pages:1,pending:[],watchlist:[film]};
  const env={BUCKET:bucket,LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml'};
  const result=await call('epgSync')(env,run);
- return {result,entered,weak:Object.keys(weak)};
+ const trail=lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(event=>event?.event==='epg_memory_boundary');
+ return {result,entered,weak:Object.keys(weak),trail};
 }
 
 // Sealed publication: the heavy span is entered without the mirrors, the scan result and the catalog.
 {
- const {result,entered,weak}=await scenario({sealed:true});
+ const {result,entered,weak,trail}=await scenario({sealed:true});
+ // AIR-917: the markers that bound the span between the feed fetch and the hand-over to seal_stage, in order, with integer counters only and nothing per film.
+ assert.deepEqual(trail.map(event=>event.boundary+':'+event.edge),['epg_scan_fetch:exit','epg_scan_inputs:exit','epg_scan_parse:enter','epg_scan_parse:exit','epg_programme_read:enter','epg_programme_read:exit','epg_report_build:exit','epg_pre_seal:exit']);
+ for(const event of trail)for(const [key,value] of Object.entries(event))if(!['event','runId','boundary','edge','at'].includes(key))assert.ok(Number.isSafeInteger(value)&&value>=0,key+' is a bounded counter');
+ assert.equal(trail.find(event=>event.boundary==='epg_scan_inputs').count,800,'the cached catalog size is reported as a count');
+ assert.equal('bytes' in trail.find(event=>event.boundary==='epg_scan_fetch'),false,'a feed without a content-length reports no size, not zero');
  assert.equal(result.stage,'seal');
  assert.deepEqual(weak.sort(),['catalogIn','catalogOut','people','titles'],'every probe must have been armed, or the test proves nothing');
  assert.deepEqual(entered.alive,{catalogIn:false,catalogOut:false,people:false,titles:false},'dead data must not be held through seal_stage');
  assert.equal(entered.programmeRunId,'new-run','the stage still receives the programme report');
  assert.deepEqual(entered.pendingKeys,['programme.json'],'the catalog the stage never read is not handed over');
+}
+
+// The declared feed length: a real zero is reported as zero, an absent or malformed header is unknown (no field), a number is the number.
+for(const [length,expected] of [['0',0],['1234',1234],['abc',undefined],['',undefined],['-5',undefined],['1e3',undefined]]){
+ const {trail}=await scenario({sealed:true,length});
+ const fetched=trail.find(event=>event.boundary==='epg_scan_fetch');
+ assert.equal(fetched.bytes,expected,'content-length '+JSON.stringify(length));
+ if(expected===undefined)assert.equal('bytes' in fetched,false);
+}
+// The cached catalog is counted from the one enumeration the scan inputs already need: no second key array, and the summary reuses the scalar.
+{
+ const worker=(await import('node:fs')).readFileSync('src/worker.js','utf8');
+ const at=worker.indexOf("tracedPhase(run.runId,'epg_input_scan'"),closure=worker.slice(at,worker.indexOf("const now=scanned.now",at));
+ assert.doesNotMatch(closure,/Object\.keys\(/,'no key array is built for the count');
+ assert.equal(closure.match(/Object\.values\(cache\)/g).length,1,'the catalog is enumerated once');
+ assert.match(closure,/catalog:value\.cacheCount/);
 }
 
 // The non-sealed publication still receives and publishes its catalog.
