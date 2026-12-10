@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import {spawnSync} from 'node:child_process';
 import * as L from '../src/prediction-legacy-holder-loader.js';
 import * as Rec from '../src/film-prediction-reconciler.js';
 import * as SB from '../src/prediction-shadow-backfill.js';
@@ -80,8 +81,11 @@ const domain=vm.runInNewContext(['profile-impact','prediction-compatibility','fi
 const BASE=JSON.parse(fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=','').replace(/;\s*$/,''));
 const ruleOf=(target={fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:2},profile={version:3,profileHash:'taste-a',lineage:[{version:3,profileHash:'taste-a',changeImpact:null}]})=>
  L.ruleCompatibility({evaluate:domain.predictionTransitionCompatibility,registry:[],target,profile,mode:{fingerprint:'strict',prompt:'strict',profile:'strict'},options:{vocabulary:BASE,digest:()=>null}});
-const pinOf=async(w,mapping=MAPPING,mappingNow=()=>mapping)=>({identity:await L.readInventoryIdentity(w.db),mappingDigest:mapping,readMappingDigest:async()=>mappingNow()});
-const options=async(w,extra={})=>({db:w.db,readObject:w.readObject,resolve,spellingsOf,compatibility:ruleOf(),pin:await pinOf(w),...extra});
+const CMP=ruleOf().pin;
+const pinOf=async(w,mapping=MAPPING,mappingNow=()=>mapping,comparison=CMP)=>({identity:await L.readInventoryIdentity(w.db),mappingDigest:mapping,readMappingDigest:async()=>mappingNow(),comparison});
+// a stub provider carries a pin too (the comparison context is part of the source pin)
+const stubProvider=fn=>Object.assign(fn,{pin:CMP});
+const options=async(w,extra={})=>{const compatibility=extra.compatibility??ruleOf();return {db:w.db,readObject:w.readObject,resolve,spellingsOf,compatibility,pin:await pinOf(w,MAPPING,undefined,compatibility.pin??CMP),...extra};};
 
 // the standard corpus: film:1 clean; film:2 two spellings with a repeated ref and an older lineage version whose generation record is retained; tmdb_9 fenced; film:4 current fingerprint only
 async function corpus(){
@@ -93,7 +97,7 @@ async function corpus(){
  w.writeFingerprintRow('tmdb_2',f2b,{generatedAt:'2026-11-05T09:00:00.000Z',previous:{fingerprintHash:f2a.hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1}});
  const p2old=w.predictionOf('tmdb_2',f2a,{rating:2.5,at:'2026-10-02T10:00:00.000Z',run:'run-0'}),p2=w.predictionOf('tmdb_2',f2b,{rating:4,at:'2026-11-06T10:00:00.000Z',run:'run-2'});
  w.writePointer('tmdb_2',p2,f2b);w.writeLineage('tmdb_2',p2old,f2a,{replacedAt:'2026-11-06T10:00:00.000Z'});w.writeLineage('tmdb_2',p2old,f2a,{replacedAt:'2026-11-06T10:00:01.000Z'});
- const f2c=w.fingerprintOf('lid_2','f2-lid',{supported:6}),p2lid=w.predictionOf('lid_2',f2c,{rating:3,at:'2026-09-01T10:00:00.000Z',run:'run-x'});
+ const f2c=w.fingerprintOf('lid_2','f2-lid',{supported:6}),p2lid=w.predictionOf('lid_2',f2c,{rating:3,at:'2026-11-08T10:00:00.000Z',run:'run-x'});
  w.writeFingerprintRow('lid_2',f2c);w.writePointer('lid_2',p2lid,f2c);
  const f9=w.fingerprintOf('tmdb_9','f9'),p9=w.predictionOf('tmdb_9',f9);
  w.writeFingerprintRow('tmdb_9',f9);w.writePointer('tmdb_9',p9,f9);w.writeLineage('tmdb_9',p9,f9,{replacedAt:'2026-11-07T00:00:00.000Z'});
@@ -102,7 +106,8 @@ async function corpus(){
 }
 const drain=async iterable=>{const out=[];for await(const item of iterable)out.push(item);return out;};
 const factsOf=i=>canonicalJson({film:i.film,facts:Rec.rawFactsOf(i)});
-const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prompt})=>({evidenceKind:'journal_proven',holderKey:holder??key,eventId:'journal-evt-'+fingerprintHash.slice(0,8),contentHash:fingerprintHash,schema,prompt,generatedAt:'2026-10-10T00:00:00.000Z',produced:'generated',bodyDigest:f.digest,source:{journalKey:'journal:'+fingerprintHash.slice(0,8)},...over});
+// the trusted journal provider seam: evidence specific to ONE version reference, echoing the version and the reference it was asked about, with the typed source commit
+const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,prompt,versionId,ref})=>hash!==f.hash||(only&&versionId!==only)?null:({evidenceKind:'journal_proven',holderKey:holder??key,eventId:'journal-evt-'+hash.slice(0,8),contentHash:hash,schema,prompt,versionId,ref:{kind:ref.kind,objectKey:ref.objectKey,contentHash:ref.contentHash},promptSource:'recorded',generatedAt:'2026-10-10T00:00:00.000Z',produced:'generated',producedFields:null,invalidatedAt:null,legacyRecord:null,bodyDigest:f.digest,source:{journalKey:'journal:'+hash.slice(0,8),commitId:'commit-'+hash.slice(0,8)},...over});
 
 // ---- 1. stored shapes -> P4 input -> real comparison -----------------------------------------------------------------------------------------------------------------------------------------------
 {
@@ -200,6 +205,10 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
   w.writeFingerprintRow('tmdb_1',f);w.writePointer('tmdb_1',p,f);w.writeLineage('tmdb_1',p,f,{replacedAt:'2026-11-09T00:00:00.000Z',rating:1.5});
   const item=(await drain(L.createInventory(await options(w)).items))[0],v=item.holders[0].versions[0];
   assert.equal(v.refs.length,2);assert.equal(v.refs[1].problem,'row_body_disagree');assert.equal(v.loaderProblem,'row_body_disagree');assert.equal(v.refs[1].row.predicted_rating,1.5,'the row facts of the repeat are kept');
+  // the source integrity reaches the COMPARISON: a valid pointer plus a contradicting repeated lineage reference is not chosen by the actual P4, and the dry run adopts nothing
+  assert.equal(v.compatible,true,'the compatibility fact was established on the first reference');
+  const direct=Rec.reconcileHolders({film:'film:1',holders:item.holders},{resolve,assess});assert.notEqual(direct.result.outcome,'chosen');
+  const dry=await L.dryRun(await options(w),{resolve,assess});assert.equal(dry.reconcile.adopted,0);assert.equal(dry.reconcile.outcomes.chosen??0,0,'typed refusal, nothing chosen');
  }
  // a missing prediction prompt is never defaulted
  // fingerprint evidence failures stay typed even with NO prediction at all
@@ -212,7 +221,7 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  ]){
   const w=world(),f=w.fingerprintOf('tmdb_4','f4');w.writeFingerprintRow('tmdb_4',f);mutate(w,f);
   const out=await L.dryRun(await options(w),{resolve,assess});
-  assert.equal(out.loader.problems[code],1,label);assert.equal(out.loader.syntheticStubs,1,label+': typed, not a clean empty Film');assert.equal(out.reconcile.outcomes.unavailable,1,label);
+  assert.equal(out.loader.problems[code],1,label);const only=(await drain(L.createInventory(await options(w)).items))[0];assert.equal(only.holders[0].sourceProblems?.[0]?.code,code,label+': a typed fact of the holder');assert.equal(only.holders[0].versions.length,0,label+': no fabricated prediction version');assert.equal(out.reconcile.outcomes.unavailable,1,label);
   const b=L.baselineCountsOf(out);assert.equal(b.problem,null,label+JSON.stringify(b));assert.equal(b.counts.unavailable,1);assert.equal(b.counts.unaccounted,0);
  }
  {
@@ -223,7 +232,7 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
   const out=await L.dryRun(await options(w),{resolve,assess});assert.equal(out.loader.problems.fingerprint_owner_mismatch,1);
  }
  // compatibility: absent or throwing is an absent fact, never an assumed true
- for(const bad of [async()=>undefined,async()=>{throw new Error('rule unavailable');}]){
+ for(const bad of [stubProvider(async()=>undefined),stubProvider(async()=>{throw new Error('rule unavailable');})]){
   const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f);
   w.writeFingerprintRow('tmdb_1',f);w.writePointer('tmdb_1',p,f);
   const out=await L.dryRun(await options(w,{compatibility:bad}),{resolve,assess});
@@ -258,8 +267,71 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
   w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-11-01T10:00:00.000Z',produced:'restored'});w.writePointer('tmdb_1',p,f);w.writeLineage('tmdb_1',pOld,f,{replacedAt:'2026-11-02T00:00:00.000Z'});
   const item=(await drain(L.createInventory(await options(w)).items))[0],byId=Object.fromEntries(item.holders[0].versions.map(v=>[v.versionId,v]));
   assert.notEqual(byId[p.digest].boundGeneration,null);assert.equal(byId[pOld.digest].boundGeneration,null);
-  assert.ok(item.loader.problems.some(x=>x.code==='occurrence_unproven:lineage_same_content'));
+  assert.ok(item.loader.problems.some(x=>x.code==='occurrence_unproven:current_younger_than_prediction'),'the current row (2026-11-01) is YOUNGER than the older lineage prediction: the link is not proven');
   const g=item.holders[0].generations;assert.equal(g.length,1);assert.equal(g[0].generatedAt,'2026-11-01T10:00:00.000Z','the committed row stamp, not the older record');assert.equal(g[0].produced,'restored','produced comes from the committed features_json');
+ }
+ // P1.2a counterexample: the CURRENT prediction older than the current fingerprint (a fingerprint-only regeneration or restore with identical content) is NOT bound to that occurrence on equal content alone
+ {
+  const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f,{at:'2026-09-01T10:00:00.000Z'});
+  w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-11-01T10:00:00.000Z'});w.writePointer('tmdb_1',p,f);
+  const item=(await drain(L.createInventory(await options(w)).items))[0];
+  assert.equal(item.holders[0].versions[0].boundGeneration,null);assert.ok(item.loader.problems.some(x=>x.code==='occurrence_unproven:current_younger_than_prediction'));
+  const out=await L.dryRun(await options(w),{resolve,assess});assert.equal(out.reconcile.adopted,0,'nothing is chosen on an unproven pointer-to-occurrence link');assert.equal(out.reconcile.outcomes.unavailable,1);
+  // without any stamp the link is not proven either; with the committed row older than the prediction it is
+  const w2=world(),g=w2.fingerprintOf('tmdb_1','f1'),p2=w2.predictionOf('tmdb_1',g,{omit:['generatedAt']});
+  w2.writeFingerprintRow('tmdb_1',g);w2.writePointer('tmdb_1',p2,g);
+  const it2=(await drain(L.createInventory(await options(w2)).items))[0];assert.equal(it2.holders[0].versions[0].boundGeneration,null);assert.ok(it2.loader.problems.some(x=>x.code==='occurrence_unproven:prediction_stamp_missing'));
+ }
+ // the occurrence identity carries the observed stamp: the same content committed under another stamp is another occurrence (a restore is not a new generation, but it is not the earlier occurrence either)
+ {
+  const a=L.legacyGenerationEventId('tmdb_1','h',1,1,'2026-11-01T10:00:00.000Z'),b=L.legacyGenerationEventId('tmdb_1','h',1,1,'2026-12-01T10:00:00.000Z'),c=L.legacyGenerationEventId('tmdb_1','h',1,1,null);
+  assert.equal(new Set([a,b,c]).size,3);assert.equal(a,L.legacyGenerationEventId('tmdb_1','h',1,1,'2026-11-01T10:00:00.000Z'),'deterministic');
+ }
+ // real journal proof for an OLDER occurrence with the same content as the current row binds (the hook is consulted before the current row), keeping the current occurrence separate
+ {
+  const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f),pOld=w.predictionOf('tmdb_1',f,{rating:2,at:'2026-10-01T00:00:00.000Z',run:'run-0'});
+  w.writeFingerprintRow('tmdb_1',f,{generatedAt:'2026-11-01T10:00:00.000Z',produced:'restored'});w.writePointer('tmdb_1',p,f);w.writeLineage('tmdb_1',pOld,f,{replacedAt:'2026-11-02T00:00:00.000Z'});
+  const item=(await drain(L.createInventory(await options(w,{retained:journalFor(f,{only:pOld.digest})})).items))[0],byId=Object.fromEntries(item.holders[0].versions.map(v=>[v.versionId,v]));
+  const gens=Object.fromEntries(item.holders[0].generations.map(g=>[g.eventId,g]));
+  assert.equal(gens[byId[pOld.digest].boundGeneration].evidenceKind,'journal_proven');assert.equal(gens[byId[p.digest].boundGeneration].evidenceKind,'observed_current');assert.equal(item.holders[0].generations.length,2);
+  const j=gens[byId[pOld.digest].boundGeneration];assert.equal(j.source.commitId,'commit-'+f.hash.slice(0,8));assert.equal(j.promptSource,'recorded');assert.equal(j.importable,true);assert.equal(j.importBlock,null);
+  assert.equal(gens[byId[p.digest].boundGeneration].importBlock,'produced_restored_not_importable','a restored occurrence is evidence only for the importer: typed, never silently imported');assert.equal(gens[byId[p.digest].boundGeneration].importable,false);
+ }
+ // the typed evidence-only vs importable shape of the generations the loader hands over (G1 shape: promptSource, producedFields, legacyRecord)
+ {
+  const {w}=await corpus(),items=await drain(L.createInventory(await options(w)).items);
+  const gens=items.flatMap(i=>i.holders.flatMap(h=>h.generations)).filter(g=>g.evidenceKind);
+  for(const g of gens){assert.equal(typeof g.importable,'boolean');assert.ok(g.importable===(g.importBlock===null));assert.equal(g.promptSource,'recorded');assert.ok(g.producedFields===null||Array.isArray(g.producedFields));assert.ok(g.legacyRecord===null||typeof g.legacyRecord==='object');}
+  assert.ok(gens.some(g=>g.evidenceKind==='first_immutable_record'&&g.importable===false&&g.importBlock==='evidence_only_first_record'));
+  assert.ok(gens.some(g=>g.evidenceKind==='observed_current'&&g.importable===true&&g.legacyRecord&&g.legacyRecord.fingerprintHash===g.contentHash),'the committed record travels as legacyRecord');
+ }
+ // the cross-contract fixture with G1 (the guarded historical import writer, shape of `importGenerationShape` at PR 1446 head b20e597): every generation the loader calls importable passes the writer's shape checks, every
+ // other one is evidence only with a typed reason. A mirror of that commit's checks, not an import (G1 is not merged); the owner of the shared shape is G1/G4.
+ {
+  const iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v)),HEX=/^[0-9a-f]{64}$/;
+  const g1Problem=g=>{
+   if(typeof g.eventId!=='string'||!g.eventId||g.eventId.length>300)return 'generation_identity';
+   if(!HEX.test(g.contentHash||''))return 'generation_content_hash';
+   if(!g.body||typeof g.body!=='object')return 'generation_body_missing';
+   const {fingerprintHash:own}=g.body;if(own!==undefined&&own!==g.contentHash)return 'fingerprint_identity_mismatch';
+   if(fingerprintIdentityOf(g.body).fingerprintHash!==g.contentHash)return 'fingerprint_identity_mismatch';
+   if(!Number.isInteger(g.schema)||g.schema<1||!Number.isInteger(g.prompt)||g.prompt<1)return 'generation_versions_invalid';
+   if(!['recorded','defaulted_absent'].includes(g.promptSource)||(g.promptSource==='defaulted_absent'&&g.prompt!==1))return 'prompt_version_source';
+   if(!['generated','partial','unknown'].includes(g.produced))return 'generation_produced';
+   if(g.generatedAt!=null&&!iso(g.generatedAt))return 'generation_generated_at';
+   if(g.produced!=='unknown'&&g.generatedAt==null)return 'generation_provenance_incomplete';
+   if(g.producedFields!=null&&(g.produced!=='partial'||!Array.isArray(g.producedFields)))return 'generation_fields';
+   if(g.produced==='partial'&&!Array.isArray(g.producedFields))return 'generation_partial_needs_fields';
+   if(g.invalidatedAt!=null&&!iso(g.invalidatedAt))return 'generation_invalidated_at';
+   if(g.legacyRecord!=null&&(typeof g.legacyRecord!=='object'||Array.isArray(g.legacyRecord)))return 'generation_legacy_record';
+   return null;
+  };
+  const {w,f2a}=await corpus();
+  const items=await drain(L.createInventory(await options(w,{retained:journalFor(f2a)})).items);
+  const gens=items.filter(i=>i.film).flatMap(i=>i.holders.flatMap(h=>h.generations));
+  assert.ok(gens.length>=5&&gens.some(g=>g.importable));
+  for(const g of gens){if(g.importable)assert.equal(g1Problem(g),null,'importable generation '+g.evidenceKind+': '+g1Problem(g));else assert.equal(typeof g.importBlock,'string');}
+  assert.ok(gens.some(g=>g.evidenceKind==='journal_proven'&&g.importable));
  }
  // body-only retained object: content evidence, not an occurrence; an invalid / foreign / wrong-prompt record is typed; an uncommitted sidecar (not referenced by any row) is never read
  for(const [label,build,code] of [
@@ -289,6 +361,8 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
   for(const [label,hook] of [
    ['foreign holder',journalFor(old,{holder:'tmdb_2'})],['wrong schema',journalFor(old,{over:{schema:9}})],['wrong prompt',journalFor(old,{over:{prompt:9}})],['wrong hash',journalFor(old,{over:{contentHash:'0'.repeat(64)}})],
    ['no stamp',journalFor(old,{over:{generatedAt:'soon'}})],['no source',journalFor(old,{over:{source:{}}})],['wrong kind',journalFor(old,{over:{evidenceKind:'observed_current'}})],['no produced',journalFor(old,{over:{produced:'x'}})],
+   ['other version',journalFor(old,{over:{versionId:'0'.repeat(64)}})],['other reference',journalFor(old,{over:{ref:{kind:'pointer',objectKey:'enrichment/other.json',contentHash:'1'.repeat(64)}}})],['no commit',journalFor(old,{over:{source:{journalKey:'j'}}})],['bad prompt source',journalFor(old,{over:{promptSource:'guessed'}})],
+   ['fields on generated',journalFor(old,{over:{producedFields:['x']}})],['bad invalidated',journalFor(old,{over:{invalidatedAt:'later'}})],
    ['garbage',async()=>'x'],['throws',async()=>{throw new Error('journal offline');}],
   ]){
    const {v,item}=await bindOf(hook);assert.equal(v.boundGeneration,null,label);
@@ -326,6 +400,33 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  assert.equal(bind(f.body,'legacy_full_body'),bind(f.body,'legacy_full_body'));
  // contradictory claims: a supplied evidence map that differs from the body's own inline evidence
  assert.equal(Rec.bindingProblem({film:'film:1',version:v,generation:{eventId:'g',contentHash:f.hash,schema:1,prompt:1,body:f.body,identity:'legacy_full_body',evidence:{other:1}},holder:'film:1',spelling:()=>({filmId:'film:1'})}),'evidence_mismatch');
+ // P1.3a: the provenance of the QUALITY evidence is bound to the identity scheme. The comparator output (the assessed quality vector) is what changes, so it is asserted, not only the binding label.
+ {
+  const OK=bind(f.body,'legacy_full_body'),featuresHash=Rec.fingerprintContentHashOf(f.body),noInline=(()=>{const {evidence:_e,fingerprintHash:_h,...rest}=f.body;return rest;})(),ev=f.body.evidence,evBad={...ev,mutated:{claim:'x'}};
+  const quality=g=>Rec.qualityVectorOf(Rec.qualityFingerprintOf(g),assess);
+  const bindG=g=>Rec.bindingProblem({film:'film:1',version:v,generation:{eventId:'g',schema:1,prompt:1,...g},holder:'film:1',spelling:()=>({filmId:'film:1'})});
+  const reference=quality({contentHash:f.hash,body:f.body,identity:'legacy_full_body'});
+  assert.ok(reference&&ev,'the legacy body carries inline evidence that the assessor reads');
+  // legacy_full_body: ONLY the verified inline map is quality evidence
+  assert.deepEqual(quality({contentHash:f.hash,body:f.body,identity:'legacy_full_body',evidence:evBad}),reference,'a separately supplied map is never consumed under the full-body scheme');
+  assert.equal(bindG({contentHash:f.hash,body:f.body,identity:'legacy_full_body',evidence:evBad}),'evidence_mismatch');
+  const bare=w.fingerprintOf('tmdb_1','bare',{evidence:false});assert.equal(bare.body.evidence,undefined);
+  const versionFor=hash=>{const payload={...v.payload,fingerprintHash:hash};return {...v,versionId:Rec.versionIdOfPayload(payload),payload};};
+  const bindOn=(hash,g)=>Rec.bindingProblem({film:'film:1',version:versionFor(hash),generation:{eventId:'g',schema:1,prompt:1,...g},holder:'film:1',spelling:()=>({filmId:'film:1'})});
+  const bindBare=g=>Rec.bindingProblem({film:'film:1',version:versionFor(bare.hash),generation:{eventId:'g',schema:1,prompt:1,...g},holder:'film:1',spelling:()=>({filmId:'film:1'})});
+  assert.equal(bindBare({contentHash:bare.hash,body:bare.body,identity:'legacy_full_body'}),OK,'a body without inline evidence verifies');
+  assert.equal(bindBare({contentHash:bare.hash,body:bare.body,identity:'legacy_full_body',evidence:ev}),'evidence_unverified','no inline evidence plus an injected map: refused, not consumed');
+  assert.notDeepEqual(quality({contentHash:bare.hash,body:bare.body,identity:'legacy_full_body',evidence:ev}),reference,'the injected map did not reach the assessor');
+  // separated_evidence named explicitly: the map is outside the digest, so it counts only with the verified digest of exactly that map
+  assert.equal(bindOn(featuresHash,{contentHash:featuresHash,body:noInline,identity:'separated_evidence',evidence:ev,evidenceDigest:Rec.evidenceDigestOf(ev)}),OK,'legitimate verified separate evidence');
+  assert.deepEqual(quality({contentHash:featuresHash,body:noInline,identity:'separated_evidence',evidence:ev,evidenceDigest:Rec.evidenceDigestOf(ev)}),reference,'the verified separate map yields the same assessed vector');
+  assert.equal(bindOn(featuresHash,{contentHash:featuresHash,body:noInline,identity:'separated_evidence',evidence:evBad,evidenceDigest:Rec.evidenceDigestOf(ev)}),'evidence_unverified','an evidence-only mutation under the old digest');
+  assert.equal(bindOn(featuresHash,{contentHash:featuresHash,body:noInline,identity:'separated_evidence',evidence:ev}),'evidence_unverified','unproved quality evidence is refused');
+  assert.notDeepEqual(quality({contentHash:featuresHash,body:noInline,identity:'separated_evidence',evidence:evBad}),reference,'unverified evidence never reaches the assessor');
+  assert.notDeepEqual(quality({contentHash:featuresHash,body:f.body,identity:'separated_evidence'}),reference,'the inline map is not authenticated by the features-only digest');
+  // the original comparator contract (no scheme named) is unchanged: the supplier authenticates the map
+  assert.deepEqual(quality({contentHash:featuresHash,body:noInline,evidence:ev}),reference);
+ }
 }
 
 // ---- 5. attribution and aliases ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -352,6 +453,20 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
   const films=items.filter(i=>i.film).map(i=>i.film);assert.equal(new Set(films).size,films.length,'pageKeys '+pageKeys+': no Film twice');
   assert.deepEqual(films.sort(),['film:1','film:2','film:4']);assert.equal(items.flatMap(i=>i.holders).length,5,'no holder lost or repeated');
  }
+}
+
+// P1.1a: an INCOMPLETE reverse mapping (the Film's spellings list omits an alias that resolves to it) or a failing lookup for one spelling can split a Film across items; counts alone cannot prove one decision per Film, so the pass
+// refuses to certify its coverage (`attribution_incomplete`) and the baseline is refused, while the typed fences stay.
+{
+ const {w}=await corpus();
+ const inverse=filmId=>filmId==='film:2'?['tmdb_2']:spellingsOf(filmId);              // lid_2 resolves to film:2 but film:2 does not list it
+ const out=await L.dryRun(await options(w,{spellingsOf:inverse}),{resolve,assess});
+ assert.equal(out.loader.status,'complete');assert.equal(out.loader.attributionIssues,1,'lid_2 is fenced with its own reason, never silently reduced');
+ assert.deepEqual(out.loader.coverage,{proven:false,problem:'attribution_incomplete',journalCoverage:null});
+ const b=L.baselineCountsOf(out);assert.equal(b.problem,'loader_coverage_unproven');assert.equal(b.counts,null,'an inconsistent inverse is never an acceptable baseline');
+ let calls=0;const flaky=filmId=>{if(filmId==='film:2'&&++calls===2)throw new Error('lookup failed');return spellingsOf(filmId);};
+ const out2=await L.dryRun(await options(w,{spellingsOf:flaky}),{resolve,assess});assert.equal(out2.loader.attributionIssues,1);assert.equal(out2.loader.coverage.problem,'attribution_incomplete');
+ const clean=await L.dryRun(await options(w),{resolve,assess});assert.equal(clean.loader.attributionIssues,0);assert.equal(clean.loader.coverage.proven,true);
 }
 
 // ---- 6. the pin and the handoff-boundary checkpoint (P1.1) --------------------------------------------------------------------------------------------------------------------------------------
@@ -394,6 +509,25 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  {
   let phase=0;const r=await (async()=>{const inv=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>phase?'moved':MAPPING)});let n=0;for await(const x of inv.items){void x;if(++n===1)phase=1;}return inv.report();})();
   assert.equal(r.coverage.problem,'mapping_moved');
+ }
+ // P1.1a: the comparison context is PINNED with the source. The provider must carry the pin the checkpoint binds; a resume under another registry/target/profile/mode/options is refused, and so is a provider without a pin
+ {
+  const base=await options(w,{limits:{pageKeys:2}});
+  assert.throws(()=>L.createInventory({...base,compatibility:async()=>true}),/comparison_pin_mismatch/,'a provider without a pin cannot be pinned');
+  assert.throws(()=>L.createInventory({...base,compatibility:stubProvider(async()=>true),pin:{...base.pin,comparison:'other'}}),/comparison_pin_mismatch/);
+  assert.throws(()=>L.createInventory({...base,pin:{...base.pin,comparison:undefined}}),/pin_required/);
+  const other=ruleOf({fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:2});assert.notEqual(other.pin,CMP,'every pinned input changes the provider pin');
+  assert.notEqual(ruleOf(undefined,{version:4,profileHash:'taste-b',lineage:[]}).pin,CMP);
+  const part=await L.dryRun({...base,maxPages:1},{resolve,assess});assert.equal(part.loader.status,'holdpoint');
+  // same D1 counts, same mapping digest, ANOTHER comparison provider: the checkpoint does not verify
+  await assert.rejects(L.dryRun(await options(w,{limits:{pageKeys:2},compatibility:other}),{resolve,assess,resume:part.checkpoint}),/checkpoint_pin_mismatch/);
+  // the same provider resumes
+  const rest=await L.dryRun({...await options(w,{limits:{pageKeys:2}})},{resolve,assess,resume:part.checkpoint});assert.equal(rest.loader.status,'complete');
+  assert.notEqual(L.sourcePinOf(base.pin.identity,MAPPING,CMP).inventoryDigest,L.sourcePinOf(base.pin.identity,MAPPING,other.pin).inventoryDigest,'the comparison pin is part of the snapshot token source');
+  // the loader and the P4 comparison use ONE pinned resolution
+  await assert.rejects(L.dryRun({...base,resolve:key=>resolve(key)},{resolve,assess}),/resolver_mismatch/);
+  // the checkpoint self-digest is a trusted-consumer integrity check, not authentication
+  assert.equal(L.verifyLoaderCheckpoint(part.checkpoint.loader,{pinDigest:base.pin.digest??L.inventoryDigestOf(base.pin.identity,MAPPING,CMP),limits:{...L.LOADER_LIMITS,pageKeys:2}}),null);
  }
  // an unmoved pass is proven, whole
  const unbroken=await L.dryRun(opts,{resolve,assess});assert.equal(L.baselineCountsOf(unbroken).problem,null);
@@ -453,16 +587,30 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  const {w}=await corpus();
  // the key statements: SELECT-only, each limited to a page of keys on its own primary key, and the plans use the key indexes (no temp b-tree of a suffix, no table scan)
  for(const [i,statement] of L.KEY_STATEMENTS.entries()){
-  assert.ok(/^SELECT/.test(statement)&&/LIMIT \?$/.test(statement));
+  assert.ok(/^(WITH RECURSIVE k|SELECT)/.test(statement)&&/LIMIT \?/.test(statement));
   const plan=sqliteSync([w.file],{input:'EXPLAIN QUERY PLAN '+statement.replace('film_id>?',"film_id>'a'").replace('LIMIT ?','LIMIT 2')+';',encoding:'utf8'}).stdout.replace(/\s+/g,' ');
   assert.match(plan,/SEARCH prediction_(pointer|lineage|fingerprint) USING (COVERING )?INDEX/,'statement '+i+': '+plan);assert.doesNotMatch(plan,/TEMP B-TREE|SCAN prediction_/,'statement '+i+': '+plan);
+ }
+ // MEASURED work (SQLite VM steps of the real engine, `.stats vmstep`): the distinct-key statement of the lineage costs the same however many duplicate rows one Film has; the former GROUP BY visited every duplicate
+ {
+  const wv=world();
+  const steps=(statement,n)=>{
+   sql(wv.file,'DELETE FROM prediction_lineage');
+   sql(wv.file,"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<"+n+") INSERT INTO prediction_lineage SELECT 'k'||printf('%02d',i%8),'2026-01-'||printf('%06d',i),3,3,'h','k','a','{}' FROM n");
+   const r=spawnSync('sqlite3',[wv.file],{input:'.stats vmstep\n'+statement+';\n',encoding:'utf8'});return Number((r.stdout+r.stderr).match(/VM-steps:\s*(\d+)/)?.[1]);
+  };
+  const next=L.KEY_STATEMENTS[1].replace('film_id>?',"film_id>''").replace('LIMIT ?','LIMIT 5'),former="SELECT film_id AS key FROM prediction_lineage WHERE film_id>'' GROUP BY film_id ORDER BY film_id LIMIT 5";
+  const small=steps(next,100),large=steps(next,5000);
+  assert.ok(Number.isInteger(small)&&small>0,'the VM step counter is readable');assert.equal(large,small,'the seek visits one row per distinct key: '+small+' steps for 100 rows, '+large+' for 5000');
+  assert.ok(steps(former,5000)>20*steps(former,100)/10*3,'the former GROUP BY grew with the duplicates (the measurement can see the difference)');
+  void wv;
  }
  // every statement of a pass is a SELECT and no key statement returns more than a page, however long a lineage is
  w.seen.length=0;
  const counted=[];const counting={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(L.KEY_STATEMENTS.includes(text))counted.push(r.results.length);return r;}})})};
  sql(w.file,"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400) INSERT INTO prediction_lineage SELECT 'tmdb_5','2026-01-'||printf('%05d',i),3,3,'h','k','"+'a'.repeat(64)+"','{}' FROM n");
  const longLineage=await L.dryRun({...await options(w,{limits:{pageKeys:2,maxRowsPerStatement:2000}}),db:counting},{resolve,assess});
- assert.ok(counted.length>0&&counted.every(n=>n<=2),'a key statement returns at most pageKeys rows: '+counted);assert.ok(w.seen.every(t=>/^\s*SELECT/i.test(t)));
+ assert.ok(counted.length>0&&counted.every(n=>n<=2),'a key statement returns at most pageKeys rows: '+counted);assert.ok(w.seen.every(t=>/^\s*(SELECT|WITH RECURSIVE)/i.test(t)));
  void longLineage;
  sql(w.file,"DELETE FROM prediction_lineage WHERE film_id='tmdb_5'");
  // a lineage longer than the row budget is a typed stop at the same cursor, nothing handed over
@@ -477,6 +625,13 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  // accounting: statements and returned bytes are counted, pin and control queries included
  const acc=L.createInventory(await options(w));await drain(acc.items);const wk=acc.report().work;assert.ok(wk.statements>0&&wk.sqlBytes>0&&wk.objectReads>0&&wk.objectBytes>0);
  assert.ok(wk.cacheHits>=1,'the repeated body of film:2 is served from the per-Film cache');
+ // P1.4a: the pin and closing count(*) scans are explicit full-table work accounted apart from the paging; the page SQL byte allowance is enforced and the measured peak reported (no whole-pass memory bound is claimed)
+ assert.equal(wk.pinScan.statements,6,'three count(*) statements at the opening and three at the closing observation');assert.equal(wk.pinScan.rowsScanned,2*(4+3+5),'each count(*) reads every row of its table, twice per pass');
+ assert.ok(wk.peak.pageSqlBytes>0&&wk.peak.pageSqlBytes<=wk.sqlBytes);
+ {
+  const lim=L.createInventory(await options(w,{limits:{maxPageSqlBytes:1}}));const li=await drain(lim.items);const rl=lim.report();
+  assert.equal(rl.status,'resource_limited');assert.match(rl.reason,/page_sql_budget/);assert.equal(li.length,0);assert.equal(rl.cursor,null,'nothing handed over, the failure is accounted');assert.ok(rl.work.peak.pageSqlBytes>1);
+ }
  // multibyte bodies: the budget is in actual UTF-8 bytes; an over-limit object is accounted and never materialized as a body
  {
   const m=world(),f=m.fingerprintOf('tmdb_1','f1'),p=m.predictionOf('tmdb_1',f);m.writeFingerprintRow('tmdb_1',f);m.writePointer('tmdb_1',p,f);
@@ -525,11 +680,11 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  const identity=await L.readInventoryIdentity(w.db);assert.equal(identity.authority.queueGeneration,4);assert.equal(identity.recovery.revision,7);
  w.seen.length=0;
  const control=await L.loadControlState({db:w.db,resolve,identity});
- const queueReads=w.seen.filter(t=>/FROM prediction_queue/.test(t));assert.equal(queueReads.length,2,'one aggregate that proves contiguity, generation and size, then ONE chunk read');assert.ok(queueReads.some(t=>/count\(\*\)/.test(t)));
+ const queueReads=w.seen.filter(t=>/FROM prediction_queue/.test(t));assert.equal(queueReads.length,3,'one aggregate that proves contiguity, generation and size, ONE chunk read, and the aggregate again after the decode');assert.ok(queueReads.some(t=>/count\(\*\)/.test(t)));
  const a=control.accounting;assert.equal(a.queueDecodes,1);assert.equal(a.queueChunks,chunks);assert.equal(a.queueGeneration,4);assert.equal(a.retryRecords,4);assert.equal(a.recoveryRevision,7);assert.deepEqual(a.problems,[]);assert.deepEqual(a.notInventoried,['aux_batch_stage_holds']);assert.ok(a.sqlBytes>0);
  // retry: the parity descriptor maps to the Film, the EXACT record facts travel beside it; differing records of two spellings are ambiguous with every source
  const byFilm=Object.fromEntries(control.retry.mapped.map(m=>[m.filmId,m]));
- assert.deepEqual(byFilm['film:1'].record,{state:'retry',reason:'storage_error',until:1000});
+ assert.deepEqual([byFilm['film:1'].record.state,byFilm['film:1'].record.reason,byFilm['film:1'].record.until],['retry','storage_error',1000]);assert.equal(byFilm['film:1'].record.record.lastRunId,'r','the descriptor carries the exact record');
  assert.equal(control.retry.ambiguous.length,1);assert.deepEqual(control.retry.ambiguous[0].sources.map(s=>s.record.state),['retry','held']);assert.deepEqual(control.retry.fenced.map(f=>f.key),['tmdb_9']);
  assert.equal(control.retry.complete,true);const f2=control.retry.facts.find(f=>f.key==='tmdb_2').record;assert.deepEqual([f2.attempts,f2.retryAt,f2.lastRunId,f2.failedAt],[12,5000,'r','x'],'attempts and settle facts are preserved, not reduced to the descriptor');
  assert.equal(L.retryRecordOf({attempts:L.RETRY_HOLD_ATTEMPTS}).state,'held');assert.equal(L.retryRecordOf({attempts:L.RETRY_HOLD_ATTEMPTS-1}).state,'retry');
@@ -537,35 +692,57 @@ const journalFor=(f,{holder,over={}}={})=>async({key,fingerprintHash,schema,prom
  assert.equal(control.recovery.revision,7);assert.deepEqual(control.recovery.intents.mapped.map(m=>m.filmId),['film:1','film:5']);
  assert.deepEqual(control.recovery.conflicts.map(c=>[c.key,c.canonicalFilmId,c.resolvedFilmId]),[['tmdb_4','film:x','film:4']]);assert.equal(control.recovery.complete,false);
  const settled=control.recovery.facts.find(f=>f.key==='tmdb_5');assert.deepEqual([settled.state,settled.expiresAt,settled.closedAt,settled.cohortId.length],['settled','2026-12-02T00:00:00.000Z','2026-12-01T12:00:00.000Z',27]);
- assert.ok(w.seen.every(t=>/^\s*SELECT/i.test(t)));
+ assert.ok(w.seen.every(t=>/^\s*(SELECT|WITH RECURSIVE)/i.test(t)));
+ // PINNED: the identity is mandatory; full intent and cohort facts are kept exactly (tmdb, lid, tokens, cohort rows), a conflicting source too; complete inventory is distinct from resolved mapping
+ await assert.rejects(L.loadControlState({db:w.db,resolve}),/pin_required/);await assert.rejects(L.loadControlState({db:w.db,resolve,identity:{}}),/pin_required/);
+ assert.equal(control.recovery.cohorts.length,1);assert.deepEqual([control.recovery.cohorts[0].filmCount,control.recovery.cohorts[0].requestDigest.length,control.recovery.cohorts[0].idempotencyKey.length],[3,64,16]);
+ assert.deepEqual(control.recovery.facts.find(f=>f.key==='tmdb_1').tokens,{prediction:'tok-tmdb_1',fingerprint:null});assert.ok('tmdb' in control.recovery.facts[0]&&'lid' in control.recovery.facts[0]);
+ assert.deepEqual(control.recovery.conflicts[0].tokens,{prediction:'tok-tmdb_4',fingerprint:null},'a conflicting row keeps its tokens');assert.equal(control.recovery.inventoryComplete,true);assert.equal(control.recovery.mappingResolved,false);
+ // two spellings with the same journal parity fields but different attempts or last run are NOT equal
+ queue({schemaVersion:3,retries:{tmdb_2:{kind:'storage_error',attempts:2,retryAt:1000,lastRunId:'r1'},lid_2:{kind:'storage_error',attempts:3,retryAt:1000,lastRunId:'r2'}}});
+ const diff=await L.loadControlState({db:w.db,resolve,identity});assert.equal(diff.retry.ambiguous.length,1,'exact retry facts differ: ambiguous with every source');assert.equal(diff.retry.mapped.length,0);
+ queue({schemaVersion:3,pending:['a'],retries});
  // the queue is pinned to the authority's queue generation, contiguous, one generation, present and well formed
  sql(w.file,'UPDATE prediction_queue SET generation=5'); // the queue was rewritten after the pin
  const moved=await L.loadControlState({db:w.db,resolve,identity});assert.ok(moved.accounting.problems.includes('queue_generation_moved'));assert.equal(moved.accounting.queueDecodes,0);assert.equal(moved.retry,null);
  sql(w.file,'UPDATE prediction_queue SET generation=4');
- sql(w.file,'DELETE FROM prediction_queue WHERE seq=1');assert.ok((await L.loadControlState({db:w.db,resolve})).accounting.problems.includes('queue_chunks_gapped'));
- queue({schemaVersion:3,retries},4,60);sql(w.file,'UPDATE prediction_queue SET generation=9 WHERE seq=0');assert.ok((await L.loadControlState({db:w.db,resolve})).accounting.problems.includes('queue_generation_mixed'));
- sql(w.file,'DELETE FROM prediction_queue');const none=await L.loadControlState({db:w.db,resolve});assert.ok(none.accounting.problems.includes('queue_absent'));assert.equal(none.retry,null,'an absent queue is unknown, not an empty retry set');
- queue({schemaVersion:3,retries:{tmdb_1:{attempts:'many',retryAt:1}}});const malformed=await L.loadControlState({db:w.db,resolve});assert.ok(malformed.accounting.problems.includes('retry_record_malformed'));assert.equal(malformed.retry.complete,false);assert.equal(malformed.accounting.malformedRetries,1);
- queue({schemaVersion:3,retries:[1,2]});assert.ok((await L.loadControlState({db:w.db,resolve})).accounting.problems.includes('retry_records_malformed'));
- queue('{broken');assert.ok((await L.loadControlState({db:w.db,resolve})).accounting.problems.includes('queue_unreadable'));
+ {
+  // a replacement between the aggregate and the chunk read is detected by the closing read of the same aggregate and authority
+  queue({schemaVersion:3,retries},4,60);
+  const swap={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/SELECT seq, generation, length/.test(text))sql(w.file,'UPDATE prediction_queue SET generation=5');return r;}})})};
+  const swapped=await L.loadControlState({db:swap,resolve,identity});assert.ok(swapped.accounting.problems.includes('queue_moved'),JSON.stringify(swapped.accounting.problems));assert.equal(swapped.retry,null,'unavailable, not a clean read');assert.equal(swapped.accounting.queueDecodes,0);
+  sql(w.file,'UPDATE prediction_queue SET generation=4');
+  // the authority queue generation moving between the reads is the same typed fact
+  const bump={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/SELECT seq, generation, length/.test(text))sql(w.file,'UPDATE prediction_domain_authority SET queue_generation=queue_generation+1 WHERE id=1');return r;}})})};
+  const bumped=await L.loadControlState({db:bump,resolve,identity});assert.ok(bumped.accounting.problems.includes('queue_moved'));sql(w.file,'UPDATE prediction_domain_authority SET queue_generation=4 WHERE id=1');
+ }
+ sql(w.file,'DELETE FROM prediction_queue WHERE seq=1');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_chunks_gapped'));
+ queue({schemaVersion:3,retries},4,60);sql(w.file,'UPDATE prediction_queue SET generation=9 WHERE seq=0');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_generation_mixed'));
+ sql(w.file,'DELETE FROM prediction_queue');const none=await L.loadControlState({db:w.db,resolve,identity});assert.ok(none.accounting.problems.includes('queue_absent'));assert.equal(none.retry,null,'an absent queue is unknown, not an empty retry set');
+ queue({schemaVersion:3,retries:{tmdb_1:{attempts:'many',retryAt:1}}});const malformed=await L.loadControlState({db:w.db,resolve,identity});assert.ok(malformed.accounting.problems.includes('retry_record_malformed'));assert.equal(malformed.retry.complete,false);assert.equal(malformed.accounting.malformedRetries,1);
+ queue('[]');{const bare=await L.loadControlState({db:w.db,resolve,identity});assert.ok(bare.accounting.problems.includes('queue_unreadable'));assert.equal(bare.retry,null,'a plain [] is unreadable, never a false empty retry set');}
+ queue('null');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_unreadable'));
+ queue({schemaVersion:3,retries:[1,2]});assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('retry_records_malformed'));
+ queue('{broken');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('queue_unreadable'));
  // the dict1 encoding is decoded by the production decoder
  sql(w.file,'DELETE FROM prediction_queue');
- sql(w.file,"INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (0,"+q('dict1:'+JSON.stringify({$queueEncoding:'dict1',$queueEncoded:['pending'],$queueIds:['tmdb_1','tmdb_2'],$queueTable:[],pending:[0,1],retries:{}}))+",5)");
- const c2=await L.loadControlState({db:w.db,resolve});assert.equal(c2.accounting.queueDecodes,1);assert.equal(c2.accounting.retryRecords,0);assert.equal(c2.retry.complete,true);
+ sql(w.file,"INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (0,"+q('dict1:'+JSON.stringify({$queueEncoding:'dict1',$queueEncoded:['pending'],$queueIds:['tmdb_1','tmdb_2'],$queueTable:[],pending:[0,1],retries:{}}))+",4)");
+ const c2=await L.loadControlState({db:w.db,resolve,identity});assert.equal(c2.accounting.queueDecodes,1);assert.equal(c2.accounting.retryRecords,0);assert.equal(c2.retry.complete,true);
  // budgets are in BYTES, not characters, and are checked before a chunk is materialized
  queue({schemaVersion:3,retries:{tmdb_1:{kind:'ошибка хранилища '.repeat(8),attempts:1,retryAt:1}}},4,500);
- const chars=await L.loadControlState({db:w.db,resolve,limits:{maxQueueBytes:150}});assert.ok(chars.accounting.problems.includes('queue_budget:bytes'));assert.equal(chars.accounting.queueDecodes,0);
+ const chars=await L.loadControlState({db:w.db,resolve,identity,limits:{maxQueueBytes:150}});assert.ok(chars.accounting.problems.includes('queue_budget:bytes'));assert.equal(chars.accounting.queueDecodes,0);
  assert.ok(chars.accounting.queueBytes>JSON.stringify({schemaVersion:3,retries:{tmdb_1:{kind:'ошибка хранилища '.repeat(8),attempts:1,retryAt:1}}}).length,'the multibyte queue is larger in bytes than in characters');
- queue({schemaVersion:3,retries:{}},4,2);assert.ok((await L.loadControlState({db:w.db,resolve,limits:{maxQueueChunks:3}})).accounting.problems.includes('queue_budget:chunks'));
+ queue({schemaVersion:3,retries:{}},4,2);assert.ok((await L.loadControlState({db:w.db,resolve,identity,limits:{maxQueueChunks:3}})).accounting.problems.includes('queue_budget:chunks'));
  // recovery: absent revision, an intent traversal over the total budget, a revision that moves under the traversal, and an older schema without the tables
- const budget=await L.loadControlState({db:w.db,resolve,limits:{intentPage:1,maxIntentRows:2}});assert.ok(budget.accounting.problems.includes('intent_budget'));assert.equal(budget.recovery,null);
+ const budget=await L.loadControlState({db:w.db,resolve,identity,limits:{intentPage:1,maxIntentRows:2}});assert.ok(budget.accounting.problems.includes('intent_budget'));assert.equal(budget.recovery,null);
  let moving=0;const mover={prepare:text=>({bind:(...a)=>({all:async()=>{const r=await w.db.prepare(text).bind(...a).all();if(/FROM prediction_recovery_intent/.test(text)&&!moving++)sql(w.file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');return r;}})})};
- const shifting=await L.loadControlState({db:mover,resolve});assert.ok(shifting.accounting.problems.includes('recovery_revision_moved'));assert.equal(shifting.recovery.complete,false);
+ const shifting=await L.loadControlState({db:mover,resolve,identity});assert.ok(shifting.accounting.problems.includes('recovery_revision_moved'));assert.equal(shifting.recovery.complete,false);
+ const bytesCut=await L.loadControlState({db:w.db,resolve,identity,limits:{maxControlBytes:600}});assert.ok(bytesCut.accounting.problems.includes('control_byte_budget'),JSON.stringify(bytesCut.accounting.problems));assert.equal(bytesCut.recovery,null,'control bytes are bounded as well as rows');
  const pinned=await L.loadControlState({db:w.db,resolve,identity:{...identity,recovery:{installed:true,revision:1}}});assert.ok(pinned.accounting.problems.includes('recovery_revision_moved'));
  sql(w.file,'DROP TRIGGER IF EXISTS prediction_recovery_revision_forward_only');
- try{sql(w.file,'DELETE FROM prediction_recovery_revision');assert.ok((await L.loadControlState({db:w.db,resolve})).accounting.problems.includes('recovery_revision_absent'));}catch{/* the schema forbids deleting the revision row: it cannot be absent */}
+ try{sql(w.file,'DELETE FROM prediction_recovery_revision');assert.ok((await L.loadControlState({db:w.db,resolve,identity})).accounting.problems.includes('recovery_revision_absent'));}catch{/* the schema forbids deleting the revision row: it cannot be absent */}
  const old=world({schema:23});
- const c4=await L.loadControlState({db:old.db,resolve});assert.ok(c4.accounting.problems.includes('recovery_not_installed'),JSON.stringify(c4.accounting.problems));assert.equal(c4.recovery,null);
+ const c4=await L.loadControlState({db:old.db,resolve,identity:await L.readInventoryIdentity(old.db)});assert.ok(c4.accounting.problems.includes('recovery_not_installed'),JSON.stringify(c4.accounting.problems));assert.equal(c4.recovery,null);
  assert.deepEqual((await L.readInventoryIdentity(old.db)).recovery,{installed:false,revision:null});
 }
 
