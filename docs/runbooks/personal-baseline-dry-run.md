@@ -28,4 +28,5 @@ Refusals are whole-run and typed: `manifest_incomplete` (no `complete: true`, a 
 
 - Offline fixtures only in this delivery: no production count, size or D1 limit is measured or claimed by a dry run.
 - The planner classifies an already-converted reassignment ledger read-only; the split and merge themselves stay with the I1 writer under their own gates.
+- `planPersonalBaseline(bundle, {legacyInventory: true})` additionally returns the frozen legacy Watchlist facts and their digest outside the plan digest; `scripts/watchlist-listing-inventory.mjs` prints them as the inventory file of the [listing evidence seed runbook](watchlist-listing-evidence-seed-seal.md). It reads the same frozen bundle and writes nothing.
 - A green dry run is evidence for planning G2/G3, not a GO for them. Code rollback removes the planner and its CLI only; legacy authority is untouched throughout.

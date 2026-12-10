@@ -33,7 +33,10 @@ async function batch(db,statements){
  try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
  catch(error){return CONFLICT_RE.test(String(error?.message||error))?'conflict':'unavailable';}
 }
-// Like batch, but keeps the per-statement results (for SELECT changes() accounting after each insert).
+// Like batch, but keeps the per-statement results (for SELECT changes() accounting after each insert). `proven` is true only when EVERY
+// `SELECT changes()` statement of the batch answered a count: a binding whose write batch carries no per-statement rows (for example a
+// REST transport that discards them) commits the batch but cannot prove the per-class counts, and the callers then report the
+// accounting as unproven (null counts) instead of fabricating zeros.
 async function batchResults(db,statements){
  if(typeof db.batch!=='function')return {outcome:'unavailable'};
  if(statements.some(([,params])=>params.length>100))return {outcome:'unavailable'};
@@ -44,7 +47,8 @@ async function batchResults(db,statements){
    const value=item?.results?.[0]?.changed;
    if(typeof value==='number')changed.push(value);
   }
-  return {outcome:'ok',changed};
+  const expected=statements.filter(([sql])=>sql===CHANGED[0]).length;
+  return {outcome:'ok',changed,proven:changed.length===expected};
  }catch(error){return {outcome:CONFLICT_RE.test(String(error?.message||error))?'conflict':'unavailable'};}
 }
 const capGuard=cap=>[guardOf('(SELECT COUNT(*) FROM watchlist_listing_capability WHERE id=1 AND mode=? AND generation=?)=1'),[cap.mode,cap.generation]];
@@ -281,14 +285,15 @@ export async function seedListingEvidence(source,{legacyFacts,expectedPointerVer
   [INSERT_LEDGER,[expectedPointerVersion]],CHANGED,
  ]);
  if(ledgerBatch.outcome!=='ok')return {ok:false,reason:ledgerBatch.outcome,legacyDigest:inventory.digest};
+ const accountingProven=d1Timed.proven&&d1Untimed.proven&&ledgerBatch.proven;
  const seededLegacy=phase1.seeded+phase3.seeded;
  const legacySeededKeys=new Set([...timed.map(row=>row.key),...untimedFresh.map(row=>row.key)]);
  const coveredByOtherWitness=chosenKeys.filter(key=>!presentBefore.has(key)&&!legacySeededKeys.has(key)).length;
- const classes={retainedMembers:{seeded:(timedMembers??0)+(untimedMembers??0)},retainedChanges:{seeded:(timedChanges??0)+(untimedChanges??0)},pointerMembers:{seeded:(timedPointer??0)+(untimedPointer??0)},ledger:{seeded:ledgerBatch.changed[0]??0}};
- const seededTotal=seededLegacy+classes.retainedMembers.seeded+classes.retainedChanges.seeded+classes.pointerMembers.seeded+classes.ledger.seeded;
+ const classes=accountingProven?{retainedMembers:{seeded:timedMembers+untimedMembers},retainedChanges:{seeded:timedChanges+untimedChanges},pointerMembers:{seeded:timedPointer+untimedPointer},ledger:{seeded:ledgerBatch.changed[0]}}:{retainedMembers:{seeded:null},retainedChanges:{seeded:null},pointerMembers:{seeded:null},ledger:{seeded:null}};
+ const seededTotal=accountingProven?seededLegacy+classes.retainedMembers.seeded+classes.retainedChanges.seeded+classes.pointerMembers.seeded+classes.ledger.seeded:null;
  const parity=await listingParity(db,{legacyFacts});
  return {
-  ok:true,legacyDigest:inventory.digest,
+  ok:true,accountingProven,legacyDigest:inventory.digest,
   legacy:{input:legacyFacts.length,seeded:seededLegacy,alreadyPresent:chosenKeys.filter(key=>presentBefore.has(key)).length,duplicateWithinInput:inventory.duplicateWithinInput,coveredByOtherWitness,degradedTime:inventory.degradedKeys,excluded:inventory.excluded},
   classes,
   accounting:{inputDistinct:inputUnion.size,seeded:seededTotal,alreadyPresent:presentBefore.size,excluded:inventory.excluded.length,unknownPrehistory:'unobservable_not_counted_as_input'},
@@ -329,7 +334,9 @@ export async function catchUpListingEvidence(source,{expectedCapturedThrough,exp
  ]);
  if(result.outcome!=='ok')return {ok:false,reason:result.outcome};
  const [timedMembers,timedChanges,timedPointer,untimedMembers,untimedChanges,untimedPointer,seededLedger]=result.changed;
- return {ok:true,capturedThrough:expectedPointerVersion,legacyDigest:inventory.digest,classes:{retainedMembers:{seeded:(timedMembers??0)+(untimedMembers??0)},retainedChanges:{seeded:(timedChanges??0)+(untimedChanges??0)},pointerMembers:{seeded:(timedPointer??0)+(untimedPointer??0)},ledger:{seeded:seededLedger??0}},parity:await listingParity(db,{legacyFacts})};
+ const accountingProven=result.proven;
+ const count=value=>accountingProven?value:null;
+ return {ok:true,accountingProven,capturedThrough:expectedPointerVersion,legacyDigest:inventory.digest,classes:{retainedMembers:{seeded:accountingProven?timedMembers+untimedMembers:null},retainedChanges:{seeded:accountingProven?timedChanges+untimedChanges:null},pointerMembers:{seeded:accountingProven?timedPointer+untimedPointer:null},ledger:{seeded:count(seededLedger)}},parity:await listingParity(db,{legacyFacts})};
 }
 
 // ---- seal --------------------------------------------------------------------
