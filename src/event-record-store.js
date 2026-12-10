@@ -136,7 +136,7 @@ export function archiveSortKey(id,occurredAt){
 }
 
 export const validateEvent=event=>validate(event);
-function validate(event){
+function validate(event,{staged=false}={}){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
  // first publication stays within 120 (checked where a row would be inserted), so an existing archive Event of 121 to 160 characters can still be
@@ -151,7 +151,11 @@ function validate(event){
  const details=event.details===undefined?{}:event.details;
  const detailsText=JSON.stringify(details);
  if(typeof detailsText!=='string')throw fault('event_invalid_details');
- if(refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES||bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
+ // The details travel in the parent row's one statement and are never staged: a value above the bound is refused whole. The reference and source FAN-OUT is the unbounded dimension; above the inline
+ // bound it is the exceptional sealed-generation staging of ADR 0240 decision 7 (publishEvent only, and only where the staging schema is installed), never a truncation or a product cap.
+ if(bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
+ const oversize=refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES;
+ if(oversize&&!staged)throw fault('event_inline_bound_exceeded');
  const seen=new Set();
  for(const ref of refs){
   if(!ref||typeof ref!=='object'||Object.keys(ref).some(key=>!REF_KEYS.has(key)))throw fault('event_invalid_ref');
@@ -175,7 +179,7 @@ function validate(event){
   if(seenSource.has(key))throw fault('event_invalid_source');
   seenSource.add(key);
  }
- return {id,type,occurred,phase,refs,sources,details,detailsText};
+ return {id,type,occurred,phase,refs,sources,details,detailsText,oversize};
 }
 
 // ---- SQL ------------------------------------------------------------------------------------------------------------------
@@ -243,11 +247,9 @@ export async function readEvent(env,id){
  return state?await verified(state):null;
 }
 
-function insertStatements(env,event,gen,legacyKey,archive=null){
+function childStatements(env,event,gen){
  const refs=[...event.refs].sort(refOrder),sources=[...event.sources].sort(sourceOrder);
- const statements=[archive
-  ?env.DB.prepare(ARCHIVE_INSERT).bind(event.id,event.type,event.occurred,event.occurred,archiveSortKey(event.id,event.occurred),gen,gen,event.phase,event.detailsText,refs.length,sources.length)
-  :env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length)];
+ const statements=[];
  for(const source of sources){const body=sourceOf(source);statements.push(env.DB.prepare(SOURCE_STATEMENT).bind(event.id,gen,body.kind,body.ord,body.ref));}
  // Rows are grouped by the parameter count and by the bytes of bound text, so a statement stays inside the transport budget.
  let part=[],bytes=0;
@@ -265,11 +267,22 @@ function insertStatements(env,event,gen,legacyKey,archive=null){
   part.push(ref);bytes+=size;
  }
  flush();
- if(legacyKey)statements.push(env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(legacyKey,event.id,archive?.etag??null,archive?.uploadedAt??null));
+ return statements;
+}
+function parentStatement(env,event,gen,archive=null){
+ const refs=event.refs,sources=event.sources;
+ return archive
+  ?env.DB.prepare(ARCHIVE_INSERT).bind(event.id,event.type,event.occurred,event.occurred,archiveSortKey(event.id,event.occurred),gen,gen,event.phase,event.detailsText,refs.length,sources.length)
+  :env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length);
+}
+const legacyKeyStatement=(env,event,legacyKey,archive)=>env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(legacyKey,event.id,archive?.etag??null,archive?.uploadedAt??null);
+function insertStatements(env,event,gen,legacyKey,archive=null){
+ const statements=[parentStatement(env,event,gen,archive),...childStatements(env,event,gen)];
+ if(legacyKey)statements.push(legacyKeyStatement(env,event,legacyKey,archive));
  return statements;
 }
 
-const RETRYABLE=/event_revision_moved|event_ref_orphan|event_source_orphan/;
+const RETRYABLE=/event_revision_moved|event_ref_orphan|event_source_orphan|event_stage_closed|event_stage_conflict|event_stage_incomplete/;
 function errorOf(error){
  const message=String(error?.message??error);
  if(FENCE_VIOLATION.test(message))return {error:fault('event_authority_stale')};
@@ -348,6 +361,81 @@ export async function classifyAgainstVisible(state,event){
  catch(error){if(error?.code==='event_identity_conflict')return {kind:'conflict'};throw error;}
 }
 
+// ---- Exceptional sealed-generation staging (ADR 0240 decision 7, AIR-720 review P1.4) ----------------------------------------------------
+// An Event whose reference or source fan-out is above the inline bound is published as class (b) from its frozen body: (1) an existing Event of that id with
+// ANOTHER gen is a conflict and nothing is staged; (2) a set (event_id, gen, expected) is opened; (3) the children append in bounded chunks to the OPEN set
+// only (an identical row is a read-only replay, a different row or an extra ordinal aborts the chunk, a chunk on a missing, sealed or claimed set is
+// refused); (4) ONE atomic finalization batch verifies the set is open and complete, inserts the parent (whose insertion seals the set) and acknowledges
+// the witness; the publisher then READS BACK the parent. An unsealed set is invisible and is not a published Event. No cap and no truncation: the number of
+// chunks grows with the Event. Requires the staging schema (migrations/staged/event-generation-staging.sql, numbered 0074 at admission); without it the
+// Event is refused whole with the typed `event_inline_bound_exceeded` and the producer's pending mark keeps it owed.
+// STAGE_BATCH_STATEMENTS is a PROVISIONAL chunk size (7 references per statement): D1's real batch limits are measured at delivery (docs/reference/domain/events.md).
+export const STAGE_BATCH_STATEMENTS=50;
+export const STAGING_OBJECTS=Object.freeze(['event_stage','event_stage_open_by_age','event_stage_insert_guard','event_stage_update_guard','event_stage_no_delete','event_record_stage_seal','event_ref_stage_count','event_source_stage_count']);
+const STAGING_PROBE="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+names(STAGING_OBJECTS)+")) AS objects,"
+ +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('event_record_insert_guard','event_ref_insert_guard','event_source_insert_guard','event_ref_no_delete','event_source_no_delete') AND sql LIKE '%event_stage%') AS guards";
+export async function stagingSchemaInstalled(env){
+ let row;
+ try{row=await env.DB.prepare(STAGING_PROBE).first();}catch{throw fault('event_record_unavailable');}
+ return Number(row?.objects)===STAGING_OBJECTS.length&&Number(row?.guards)===5;
+}
+const STAGE_OPEN="INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources) VALUES (?,?,?,?)";
+async function attemptStaged(env,input,gen,witness,registerLegacyKey,authority){
+ if(!await stagingSchemaInstalled(env))throw fault('event_inline_bound_exceeded');
+ if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
+ const state=await snapshot(env,input.id);
+ if(state){
+  // Already visible. The same admission (or its current revision) is a settled replay; any other body is a conflict (an oversize Event has no lifecycle mutation).
+  if(gen===state.row.gen||gen===state.row.rev_digest)return finish(env,input.id,'replayed');
+  throw fault('event_identity_conflict');
+ }
+ const fence=()=>fenceStatement(env,d1BatchCondition(authority));
+ await runBatch(env,[fence(),env.DB.prepare(STAGE_OPEN).bind(input.id,gen,input.refs.length,input.sources.length)]);
+ const children=childStatements(env,input,gen);
+ for(let at=0;at<children.length;at+=STAGE_BATCH_STATEMENTS)await runBatch(env,[fence(),...children.slice(at,at+STAGE_BATCH_STATEMENTS)]);
+ const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
+ const statements=[fence(),
+  assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?) OR EXISTS (SELECT 1 FROM event_stage WHERE event_id=? AND gen=? AND state='open' AND refs_appended=expected_refs AND sources_appended=expected_sources)",[input.id,gen,input.id,gen],'incomplete'),
+  parentStatement(env,input,gen),env.DB.prepare('SELECT changes() AS inserted').bind()];
+ if(legacyKey)statements.push(legacyKeyStatement(env,input,legacyKey,null));
+ statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?) AND "+COMPLETE,[input.id,gen,input.id],'incomplete'),...witnessStatements(env,witness));
+ let results;
+ try{results=await env.DB.batch(statements);}catch(error){throw errorOf(error).error;}
+ return finish(env,input.id,Number(results?.[3]?.results?.[0]?.inserted)===1?'published':'replayed');
+}
+
+// The reaper (a NAMED writer, not wired to a schedule by this change): claims the oldest ABANDONED open set (older than `olderThan`, or one whose id was finalized with
+// another gen), which fences a late chunk and a late finalization, deletes its children in BOUNDED RANGES (never one statement over an unbounded set), then the set row.
+// Never touches a sealed set or a visible Event. Returns {claimed, deleted, done}; call again while `done` is false.
+export const REAP_RANGE=200;
+export async function reapAbandonedStage(env,{olderThan,authority=null}={}){
+ if(!await stagingSchemaInstalled(env))throw fault('event_stage_schema_absent');
+ const route=authority??await requireD1Route(env);
+ const fence=()=>fenceStatement(env,d1BatchCondition(route));
+ let set=(await env.DB.prepare("SELECT event_id,gen FROM event_stage WHERE state='claimed' ORDER BY created_at LIMIT 1").first())??null;
+ if(!set){
+  const cutoff=String(olderThan??'');
+  if(!cutoff)return {claimed:0,deleted:0,done:true};
+  await runBatch(env,[fence(),env.DB.prepare("UPDATE event_stage SET state='claimed' WHERE state='open' AND (event_id,gen) IN (SELECT s.event_id,s.gen FROM event_stage s WHERE s.state='open' AND (s.created_at<? OR EXISTS (SELECT 1 FROM event_record e WHERE e.id=s.event_id AND e.gen<>s.gen)) ORDER BY s.created_at LIMIT 1)").bind(cutoff)]);
+  set=(await env.DB.prepare("SELECT event_id,gen FROM event_stage WHERE state='claimed' ORDER BY created_at LIMIT 1").first())??null;
+  if(!set)return {claimed:0,deleted:0,done:true};
+ }
+ const {event_id:id,gen}=set;
+ let deleted=0;
+ for(const [table,columns,keyOf] of [['event_ref','role,ord',row=>[row.role,row.ord]],['event_source','kind,ord',row=>[row.kind,row.ord]]]){
+  const group=table==='event_ref'?'role':'kind';
+  const page=(await env.DB.prepare("SELECT "+columns+" FROM "+table+" WHERE event_id=? AND gen=? ORDER BY "+columns+" LIMIT "+REAP_RANGE).bind(id,gen).all()).results??[];
+  if(!page.length)continue;
+  const ranges=[];
+  for(const row of page){const [g,o]=keyOf(row),last=ranges[ranges.length-1];if(last&&last.g===g)last.to=o;else ranges.push({g,from:o,to:o});}
+  await runBatch(env,[fence(),...ranges.map(range=>env.DB.prepare("DELETE FROM "+table+" WHERE event_id=? AND gen=? AND "+group+"=? AND ord>=? AND ord<=?").bind(id,gen,range.g,range.from,range.to))]);
+  deleted+=page.length;
+  return {claimed:1,deleted,done:false};
+ }
+ await runBatch(env,[fence(),env.DB.prepare("DELETE FROM event_stage WHERE event_id=? AND gen=? AND state='claimed'").bind(id,gen)]);
+ return {claimed:1,deleted,done:true};
+}
+
 // ---- publishEvent ---------------------------------------------------------------------------------------------------------
 // event: {id, type, occurredAt, phase?, details, refs:[{role, ord, sourceKind, sourceRef, title?, year?, tmdb?, rating?, previousRating?,
 // ratingObservedAt?, explainedBy?, filmId?}], sources:[{kind, ord?, ref}]}. `filmId` is a canonical film.id VERIFIED by the owning domain at
@@ -355,14 +443,14 @@ export async function classifyAgainstVisible(state,event){
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
 export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null}={}){
- const input=validate(event);
+ const input=validate(event,{staged:!archive});
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).
  // AIR-793: `archive` ({authority, legacyKey, etag, uploadedAt}) is the history import's entry: a LEGACY-fenced archive admission or lifecycle mutation (the marker must prove `r2`).
  const authority=archive?archive.authority:await requireD1Route(env);
  for(let attempt=1;;attempt++){
-  try{return await attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive);}
+  try{return await(input.oversize?attemptStaged(env,input,gen,witness,registerLegacyKey,authority):attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive));}
   catch(error){
    if(error?.code==='event_record_contended'&&attempt<MAX_ATTEMPTS)continue;
    throw error;

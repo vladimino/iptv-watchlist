@@ -572,6 +572,9 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-generation-staging.mjs": {
+  "suite": "core"
+ },
  "events-size-bounds.mjs": {
   "suite": "core"
  },
