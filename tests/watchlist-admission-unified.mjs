@@ -476,4 +476,14 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.equal((await goItem(c.env,itemOf(),{check:countingCheck(verifiedCheck()),now})).outcome,'present');
 }
 
+// ADR 0252 decisions 6/10: a conflict or refusal is charged (definite) only for a typed BUSINESS identity reason; operational, contended, retired-cap and unlisted reasons stay uncharged not-now and non-terminal.
+{
+ for(const reason of ['ledger_refuted','not_proved','evidence_not_in_force','canonical_identity_mismatch','code_on_other_film','split_owners'])
+  assert.deepEqual([reason,watchlistSettlementOf({outcome:'conflict',reason},{lid:'1Vuo'}).retry,watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'}).retry],[reason,'definite','definite']);
+ for(const reason of ['evidence_ledger_absent','revision_moved','target_moved','contended','release_uncertain','history_exhausted','operation_key_history_exhausted','something_new',undefined]){
+  const a=watchlistSettlementOf({outcome:'conflict',reason},{lid:'1Vuo'}),b=watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'});
+  assert.deepEqual([a.retry,a.terminal,a.state,b.retry,b.terminal,b.state],['not_now',false,'pending','not_now',false,'pending'],String(reason));
+ }
+}
+
 console.log('watchlist-admission-unified: ok');

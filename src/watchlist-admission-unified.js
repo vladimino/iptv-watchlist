@@ -80,6 +80,8 @@ const TRANSPORT_REASONS=new Set(['forbidden','challenge','rate_limited','timeout
 // every transport-class outcome, 5xx and review-shaped failures included.)
 const NOT_NOW_REASONS=new Set(['deferred','unavailable','admission_closed','admission_unavailable','in_flight','admission_skipped','admission_held','diary_cap','epoch_fenced','persist_failed','owner_requeued','entry_changed','checking','ownership_changed','wait','redirect','unknown','release_uncertain','old_writer_not_fenced']);
 const GONE_REASONS=new Set(['not_found']);
+// The typed BUSINESS conflict/refusal reasons of the unified admission (a proven identity fact about the source, not an operational state). Everything else is operational or unclassified and spends no attempt.
+const BUSINESS_ADMISSION_REASONS=new Set(['lid_only_present','claim_held_untrusted_or_conflicting','split_owners','tmdb_retired','second_trusted_value','film_has_untrusted_claim','canonical_identity_mismatch','code_on_other_film','other_code_on_film','ledger_refuted','not_proved','evidence_not_in_force','identity_collision','mint_id_occupied','redirect_survivor_missing','not_verified']);
 export const RETRY_CLASSES=Object.freeze({transport:'transport',not_now:'not_now',gone:'gone',definite:'definite'});
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -310,8 +312,12 @@ export function watchlistSettlementOf(outcome,{lid=null,tmdb=null,source=null}={
  if(outcome.reason==='old_writer_not_fenced')return pending('old_writer_not_fenced','not_now');
  // An invalid retry envelope is the caller's contract error, not a source refusal: uncharged, read again next pass.
  if(typeof outcome.reason==='string'&&outcome.reason.startsWith('pending_pair_'))return pending(outcome.reason,'not_now');
- if(outcome.outcome==='conflict')return pending(outcome.reason??'conflict','definite');
- if(outcome.outcome==='refused')return pending(outcome.reason??'refused','definite');
+ // ADR 0252 decisions 6/10: a conflict or refusal is a CHARGED definite answer only for a typed BUSINESS identity reason (the positive inventory of `film-admission-unified.js`); an operational, contended, moved or
+ // unlisted reason is an uncharged not-now answer that stays non-terminal and is read again, never an implicit definite.
+ if(outcome.outcome==='conflict'||outcome.outcome==='refused'){
+  const reason=outcome.reason??outcome.outcome;
+  return pending(reason,BUSINESS_ADMISSION_REASONS.has(reason)?'definite':'not_now');
+ }
  if(outcome.outcome==='wait')return pending('in_flight','not_now',{...(outcome.dueAt?{retryAt:outcome.dueAt}:{})});
  if(outcome.outcome==='redirect')return pending('redirect','not_now');
  if(outcome.outcome==='source_unavailable'){
