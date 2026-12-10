@@ -1054,7 +1054,15 @@ function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'eve
 async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
 function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
 function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
-async function eventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
+// AIR-720 (review of PR 1434, P1.2): "is this frozen run-record Event visible" is decided by the ONE Events authority. `d1` asks the exact-visibility proof of the run-record adapter (a typed error for a conflicting,
+// corrupt or unreadable store, never "not visible"); an unreadable marker is an explicit refusal; only the legacy route reads the R2 journal. No journal get, head or list happens after the switch.
+async function eventDelivered(env,event){
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1')return RunRecordEventVisibilityD1.runRecordEventVisible(env,event);
+ return legacyEventDelivered(env,event);
+}
+async function legacyEventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
 function mergeRemovalEvent(stored,incoming){
  if(stored?.type!=='watchlist'||stored.id!==incoming.id||!Array.isArray(incoming.removed))return incoming;
  const previous=new Map((stored.removed||[]).map(film=>[String(film.id),film]));
@@ -1300,7 +1308,13 @@ async function eventPage(env,cursor,after){
  if(after!=null&&after!==''){const error=new Error('invalid_cursor');error.code='invalid_cursor';throw error;}
  return legacyEventPage(env,cursor);
 }
-async function bootstrapEvents(env){if(await loadJSON(env,'events/bootstrap.json'))return;
+// AIR-720 (P1.2): the one-shot baseline writer of the LEGACY journal. After the switch the baseline history IS the imported archive, so there is nothing to bootstrap and the route touches no R2 object; an unreadable marker is the
+// explicit degraded answer. Only the legacy route keeps the original behaviour.
+async function bootstrapEvents(env){
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1')return 'retired';
+ if(await loadJSON(env,'events/bootstrap.json'))return;
  // Started marks come from the one authority of the request; an unreadable D1 marker or row set stops the bootstrap before any event is written.
  const authority=await startedAuthority(env);let marks=[];
  if(authority.state==='closed')throw new StartedStorageError();
@@ -1349,6 +1363,8 @@ async function setStarted(env,body){
  if(authority.state==='closed')return json({error:STARTED_UNAVAILABLE},503);
  if(authority.writes==='held')return json({error:STARTED_READ_ONLY},503);
  const d1=authority.state==='d1',key='started/'+body.id+'.json';
+ // AIR-720 (P1.2): the Events route and the Started store move together. A Started store that is not yet D1 cannot publish its Event after the Events switch (its mark is an R2 object, its Event a D1 row): refused whole, before any read or write.
+ if(!d1&&typeof StartedEventsD1!=='undefined'&&await eventsRoute(env)!=='legacy')return json({error:STARTED_UNAVAILABLE},503);
  const readPrevious=async()=>d1?StartedD1.readMark(env,body.id):{ok:true,mark:await loadJSON(env,key)};
  const first=await readPrevious();
  if(!first.ok)return json({error:STARTED_UNAVAILABLE},503);
@@ -1718,7 +1734,10 @@ async function persistEvents(env,run,report){
 // has its event under the scan time (written by code before AIR-390, in a seal that spans a deploy) keeps it and gets no second one.
 async function prepareEpgCompletion(env,run,report){
  const base=(run.events||[]).find(item=>item?.type==='epg');
- const legacyEpg=!!base&&!!await loadJSON(env,removalEventKey({at:report.updatedAt,id:base.id}));
+ // An event of this identity already stored under the scan time (written by code before AIR-390). After the switch the question is asked of the D1 record, never of the R2 journal.
+ const epgRoute=base?await eventsRoute(env):'legacy';
+ if(epgRoute==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ const legacyEpg=!!base&&(epgRoute==='d1'?(await RunRecordEventVisibilityD1.runRecordEventState(env,epgEvent(report,base.id))).state!=='missing':!!await loadJSON(env,removalEventKey({at:report.updatedAt,id:base.id})));
  if(!run.completedAt&&!legacyEpg){
   run.completedAt=new Date().toISOString();
   if(base){const rebuilt=base.at===report.updatedAt?base:epgEvent(report,base.id);run.epgEventPending={...rebuilt,at:run.completedAt,...(Number(base.pub)===2?{pub:2}:{})};}
@@ -1755,6 +1774,12 @@ async function watchlistEventOwed(env,run){
  if(run?.watchlistEventPending)return true;
  if(Array.isArray(run?.watchlistRemovalFilms)&&run.watchlistRemovalFilms.length)return true;
  if(!run?.watchlistEventFixed)return false;
+ // A marker or store that cannot answer keeps the Event OWED (the run is not completed and the next sync does not start over it): never a false "delivered".
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return true;
+ if(route==='d1'){
+  try{return await RunRecordEventVisibilityD1.watchlistEventOwedD1(env,run);}catch(error){console.error(JSON.stringify({event:'watchlist_event_owed_unreadable',code:String(error?.code||'failed').slice(0,80),runId:String(run?.runId||'').slice(0,64)}));return true;}
+ }
  return !(await watchlistEventStored(env,run));
 }
 // AIR-720: the Events route of ONE flush, read from the single marker. 'legacy' keeps today's R2 path (behind the precheck of writeEvent), 'd1' publishes through the run-record adapter, whose
@@ -2764,9 +2789,18 @@ function storedRemovalRefs(items){const list=items.filter(item=>item?.films?.len
 async function flushRemovalHandover(env,run){
  const items=[...removalRefItems(run.removalRefs),...(typeof LetterboxdRatings==='undefined'?[]:LetterboxdRatings.syncHandover(run))];
  if(!items.length)return false;
+ // AIR-720 (P1.2): "the Event this reference names exists" is the D1 reader of the reference after the switch (the alias is the deterministic one the first publication registered), never an R2 journal get. A marker or store
+ // that cannot answer keeps every reference unready, so nothing is handed over on a guess.
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return false;
+ const present=async item=>{
+  if(!item.ref?.eventKey)return false;
+  if(route!=='d1')return !!await loadJSON(env,item.ref.eventKey);
+  try{const [state]=await EventReferenceD1.resolveEventRefs(env,[item.ref.eventKey]);return state?.status==='resolved';}catch{return false;}
+ };
  const ready=[],kept=[];
  for(const item of items){
-  if(item.ref?.eventKey&&await loadJSON(env,item.ref.eventKey))ready.push(item);
+  if(await present(item))ready.push(item);
   else kept.push(item);
  }
  for(const item of ready)await enqueueRemovalRefs(env,item.films,item.ref);
@@ -3130,7 +3164,7 @@ async function routeRequest(request,env,execution){
   if(typeof LetterboxdSync!=='undefined'&&url.pathname==='/api/letterboxd/sync/mode'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await LetterboxdSync.handle(env,body,letterboxdPorts(env));return json(reply.body,reply.status);}
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
-  if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){try{await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}return json({ok:true});}
+  if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
   if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
   if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
   if(url.pathname==='/api/programme'&&request.method==='GET'){

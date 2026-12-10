@@ -667,6 +667,9 @@ export const FILES={
  "events-d1-presentation.mjs": {
   "suite": "core"
  },
+ "epg-lifecycle-d1-route.mjs": {
+  "suite": "core"
+ },
  "started-events-d1.mjs": {
   "suite": "core"
  },

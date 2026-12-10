@@ -336,6 +336,8 @@ function frozenDay(run){
   if(run?.epgEventPending||run?.watchlistEventPending)return true;
   if(Array.isArray(run?.watchlistRemovalFilms)&&run.watchlistRemovalFilms.length)return true;
   if(!run?.watchlistEventFixed)return false;
+  // AIR-720 (P1.2): the Worker decides, by the Events authority, where visibility is proven (the D1 record after the switch, never an R2 journal read); the legacy proof below stays for a context without it.
+  if(typeof watchlistEventOwed==='function')return watchlistEventOwed(fe,run);
   const event=(run.events||[]).find(item=>item?.type==='watchlist');
   const key=watchlistEventKey(event);
   if(!key)return false;
