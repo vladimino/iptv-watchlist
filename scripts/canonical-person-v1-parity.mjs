@@ -35,6 +35,7 @@ import {d1Standin} from '../tests/d1-standin.mjs';
 import {sqliteSync} from '../tests/sqlite-session.mjs';
 import {readPersonSchema,stableJson,validKey} from '../src/canonical-person-key.js';
 import {FILMOGRAPHY_MAX_LIMIT,PERSON_ALIAS_CAP,PERSON_KEY_CAP,PERSON_RECORD_CAP,PERSON_REDIRECT_CAP,readCanonicalPerson,readPersonAliases,readPersonFilmography,resolvePersonByKey} from '../src/canonical-person-reader.js';
+import {ROLES} from '../src/domain/canonical-person-read-model.js';
 import {deriveClaims,membershipDigest,RECONCILIATION_VERSION,snapshotDigest} from '../src/domain/canonical-person-reconciliation.js';
 import {compareParity,PARITY_VERSION} from '../src/domain/canonical-person-parity.js';
 
@@ -504,7 +505,119 @@ export function groundingCalls(witness,{films=0,aliases=0}={}){
  return calls;
 }
 export const GROUND_PAGE_CAP=1000;
-const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){return {error:error?.code??error?.message??'error'};}};
+// ---- grounding diagnostics (AIR-763): WHY a grounding call failed, never the raw provider text ----
+// A failure is classified from the error chain only: a safe reader code (film_person_unavailable, person_cursor_stale ...), the transport kind and HTTP status of the
+// D1 adapter error, and a closed category derived from the message by pattern. The message itself (provider text) is never copied into the shared report.
+// ALLOWLISTS: only a code the S7 reader/authority layer defines and a transport kind of the D1 adapter are ever published; anything else (a provider-controlled code, an
+// opaque token, a message) maps to a closed category. tests/canonical-person-v1-parity.mjs pins KNOWN_READER_CODES to the failed('...') codes of the reader modules.
+export const KNOWN_READER_CODES=Object.freeze(['canonical_person_schema','film_person_baseline_not_verified','film_person_bounded','film_person_fence','film_person_held','film_person_invalid','film_person_not_open','film_person_precondition','film_person_revision_conflict','film_person_transition','film_person_unavailable','person_cursor_invalid','person_cursor_stale','person_decision_consumed','person_filmography_noncanonical','person_key_claim_conflict','person_merge_id_reused','person_merge_unproven','person_native_key_fixed','person_read_invalid','person_redirect_unresolvable']);
+export const KNOWN_TRANSPORT_KINDS=Object.freeze(['statement','request','network','authorization','write_uncertain','configuration']);
+const KNOWN_CODE_SET=new Set(KNOWN_READER_CODES),KNOWN_KIND_SET=new Set(KNOWN_TRANSPORT_KINDS);
+export const FAILURE_CATEGORIES=Object.freeze(['absent_table','absent_column','statement_limit','sql_syntax','timeout','transient','rejected_statement','reader_error','other']);
+export function classifyFailure(error){
+ const chain=[];
+ for(let item=error,depth=0;item&&depth<5;item=item.cause,depth++)chain.push(item);
+ const code=chain.map(item=>item?.code).find(value=>typeof value==='string'&&KNOWN_CODE_SET.has(value))??null;
+ const status=chain.map(item=>item?.details?.status??item?.status).find(value=>Number.isInteger(value)&&value>=100&&value<=599)??null;
+ const kind=chain.map(item=>item?.kind).find(value=>typeof value==='string'&&KNOWN_KIND_SET.has(value))??null;
+ const text=chain.map(item=>String(item?.message??item)).join(' ');
+ let category;
+ if(/no such table/i.test(text))category='absent_table';
+ else if(/no such column/i.test(text))category='absent_column';
+ else if(/too many (sql )?variables|too many terms|statement too long|too large|string or blob too big/i.test(text))category='statement_limit';
+ else if(/syntax error/i.test(text))category='sql_syntax';
+ else if(/timeout|timed out|aborted/i.test(text))category='timeout';
+ else if(chain.some(item=>item?.temporary===true)||status===429||(status!==null&&status>=500)||/overload|busy|temporar/i.test(text))category='transient';
+ else if(status===400)category='rejected_statement';
+ else if(code)category='reader_error';
+ else category='other';
+ return {category,code,status,kind};
+}
+const errorInfo=new WeakMap(); // answer record -> classification; kept out of the answer so equality is unchanged
+const answerOf=async fn=>{try{return {ok:await fn()};}catch(error){const out={error:error?.code??error?.message??'error'};errorInfo.set(out,classifyFailure(error));return out;}};
+// What a shared report may say of an error: the safe reader code when there is one, else the closed category. Never provider text.
+const publicError=answer=>{const info=errorInfo.get(answer);return info?(info.code??info.category):'error';};
+// The shape of one successful answer: scalar header fields (name and short value only when boolean), list lengths. No row values, ids or cursors.
+const listKeys=answer=>Object.keys(answer??{}).filter(key=>Array.isArray(answer[key])).sort();
+const headerKeys=answer=>Object.keys(answer??{}).filter(key=>!Array.isArray(answer[key])&&key!=='nextCursor').sort();
+const shapeOf=answer=>({lists:Object.fromEntries(listKeys(answer).map(key=>[key,answer[key].length])),hasNextCursor:(answer?.nextCursor??null)!==null,header:headerKeys(answer).length});
+const BOUND=20;
+const countDiff=(left,right)=>{const l=left.map(stableJson),r=right.map(stableJson);const rs=new Set(r),ls=new Set(l);return {onlyLive:l.filter(item=>!rs.has(item)).length,onlyReplica:r.filter(item=>!ls.has(item)).length};};
+// The kind of a disagreement, decided from the two sides, in a fixed order: an error on one side beats everything (an opaque digest mismatch used to hide it).
+export function mismatchDiagnosis(live,replica){
+ const side=r=>({state:r.errored?'error':r.stalled?'cursor_stalled':r.finished?'complete':'incomplete',pages:r.answers.length,
+  errors:r.answers.map((item,page)=>item.error===undefined?null:{page,error:publicError(item),...(errorInfo.get(item)??{})}).filter(Boolean).slice(0,BOUND)});
+ const sides={live:side(live),replica:side(replica)};
+ if(live.errored&&replica.errored)return {kind:'error_both_sides',...sides};
+ if(live.errored)return {kind:'error_live_only',...sides};
+ if(replica.errored)return {kind:'error_replica_only',...sides};
+ if(!live.observed||!replica.observed)return {kind:(live.stalled||replica.stalled)?'cursor_stalled':'incomplete_traversal',...sides};
+ if(live.answers.length!==replica.answers.length)return {kind:'page_count',...sides};
+ const pages=[];
+ let kind=null;
+ live.answers.forEach((item,page)=>{
+  const a=item.ok,b=replica.answers[page].ok;
+  const entry={page};
+  const keysA=listKeys(a),keysB=listKeys(b);
+  const header=[...new Set([...headerKeys(a),...headerKeys(b)])].filter(key=>stableJson(a?.[key]??null)!==stableJson(b?.[key]??null)).sort();
+  if(header.length){entry.headerFields=header.slice(0,BOUND);}
+  if(stableJson(keysA)!==stableJson(keysB))entry.listFields={live:keysA,replica:keysB};
+  const lists={};
+  for(const key of new Set([...keysA,...keysB])){
+   const x=a?.[key]??[],y=b?.[key]??[];
+   if(stableJson(x)===stableJson(y))continue;
+   const diff=countDiff(x,y);
+   const ids=list=>list.map(row=>stableJson(row?.filmId??row?.id??row));
+   const sameMembers=x.length===y.length&&!diff.onlyLive&&!diff.onlyReplica;
+   const sameIds=stableJson([...ids(x)].sort())===stableJson([...ids(y)].sort());
+   lists[key]={live:x.length,replica:y.length,...diff,reason:sameMembers?'order':sameIds?'row_fields':x.length!==y.length?'row_count':'row_members'};
+  }
+  if(Object.keys(lists).length)entry.lists=lists;
+  if(stableJson(a?.nextCursor??null)!==stableJson(b?.nextCursor??null))entry.cursor={live:a?.nextCursor==null?'absent':'present',replica:b?.nextCursor==null?'absent':'present'};
+  if(Object.keys(entry).length>1){
+   pages.push(entry);
+   if(!kind)kind=entry.listFields?'shape':Object.keys(lists).length?Object.values(lists)[0].reason:entry.cursor&&!entry.headerFields?'cursor':'header';
+  }
+ });
+ return {kind:kind??'digest_only',...sides,pages:pages.slice(0,BOUND)};
+}
+// Statement accounting of the live reader. The binding is wrapped (not the transport), so every figure here is a LOGICAL statement outcome at the binding (one per
+// reader statement, after the adapter's own retries); physical HTTP attempts are not observable at this layer. Two separate things are kept:
+//  - EXACT aggregates that never drop anything: the total, the count per outcome, and the count per (witness class, reader call, SQL-template fingerprint, outcome);
+//  - bounded per-failure DETAIL correlated to the deterministic witness ordinal (the index in the selected witness list), the page of the traversal and the reader attempt
+//    (a re-run after an explicit overload), with the fingerprint and the classified outcome. The expected absence of the optional portrait table (outcome
+//    'error:absent_table…') is aggregated only; every other failure keeps its detail until the bound, after which only a disclosed overflow count grows.
+// A fingerprint is the SHA-256 of the whitespace-normalized SQL TEMPLATE with variable-length placeholder lists collapsed (parameters are bound, no value is in it).
+export const statementFingerprint=sql=>sha256(String(sql).replace(/\s+/g,' ').trim().replace(/(SELECT \? AS film_id)( UNION ALL SELECT \? AS film_id)+/g,'$1 [xN]').replace(/IN \((\?,)+\?\)/g,'IN (?[xN])')).slice(0,12);
+export function createStatementTracker({detailCap=200}={}){
+ const outcomes=new Map(),phases=new Map(),detail=[];
+ let at={witness:null,class:'unknown',call:'unknown',page:0,attempt:0},total=0,dropped=0;
+ const record=(sql,error)=>{
+  const info=error?classifyFailure(error):null;
+  const outcome=info?'error:'+info.category+(info.status!==null?':http'+info.status:''):'ok';
+  const fingerprint=statementFingerprint(sql);
+  total++;
+  outcomes.set(outcome,(outcomes.get(outcome)??0)+1);
+  const key=[at.class,at.call,fingerprint,outcome].join('|');
+  const entry=phases.get(key);
+  if(entry)entry.count++;
+  else phases.set(key,{class:at.class,call:at.call,fingerprint,verb:/^\s*with\b/i.test(sql)?'with':/^\s*select\b/i.test(sql)?'select':'other',outcome,count:1});
+  if(info&&info.category!=='absent_table'){
+   if(detail.length<detailCap)detail.push({witness:at.witness,class:at.class,call:at.call,page:at.page,attempt:at.attempt,fingerprint,outcome});
+   else dropped++;
+  }
+ };
+ const wrap=db=>{
+  const run=async(sql,fn)=>{try{const out=await fn();record(sql,null);return out;}catch(error){record(sql,error);throw error;}};
+  const statement=(sql,stmt)=>({...stmt,all:(...args)=>run(sql,()=>stmt.all(...args)),first:(...args)=>run(sql,()=>stmt.first(...args))});
+  return {...db,prepare:sql=>{const inner=db.prepare(sql);return {...statement(sql,inner),bind:(...params)=>statement(sql,inner.bind(...params))};}};
+ };
+ const byKey=(x,y)=>(x.class+'|'+x.call+'|'+x.fingerprint+'|'+x.outcome<y.class+'|'+y.call+'|'+y.fingerprint+'|'+y.outcome?-1:1);
+ return {wrap,setPhase:value=>{at={witness:null,page:0,attempt:0,...value};},
+  summary:()=>({scope:'logical statement outcomes at the binding; physical HTTP attempts and transport retries are not observable here',logicalStatements:total,
+   byOutcome:Object.fromEntries([...outcomes.entries()].sort(([x],[y])=>(x<y?-1:1))),statements:[...phases.values()].sort(byKey),
+   failureDetail:detail,failureDetailCap:detailCap,failureDetailDropped:dropped})};
+}
 // Runs one call (following nextCursor pages) on an env; errors are data, but a call only counts as OBSERVED when every page answered and the traversal ended
 // (no nextCursor left). A page cap reached, an error, a stalled cursor are all `observed:false`.
 export async function runCall(call,env,{sleep,retry}){
@@ -521,27 +634,35 @@ export async function runCall(call,env,{sleep,retry}){
  }
  return {answers,finished,stalled,errored:answers.some(item=>item.error),observed:finished&&!stalled&&!answers.some(item=>item.error)};
 }
+// The phase of a grounding call for the tracker: the witness ordinal, the page of the traversal (a new cursor starts a page) and the reader attempt (the same cursor again is a re-run).
+export function phasedCall(tracker,call,ordinal,witnessClass){
+ let page=-1,attempt=0,last=Symbol('start');
+ return {...call,run:(env,cursor)=>{const key=cursor??null;if(key!==last){page++;attempt=0;last=key;}else attempt++;tracker.setPhase({witness:ordinal,class:witnessClass,call:call.name,page,attempt});return call.run(env,cursor);}};
+}
 // A grounding call passes only when BOTH readers returned the same complete, successful answers. Identical errors are not agreement (they are failures with
-// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed.
-export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{}}){
+// their own reason), and a call whose traversal did not finish is `incomplete`. The evidence separates attempted from observed. Every failure carries a structured
+// `diagnosis` (side-specific state, error classification, mismatch kind and bounded counts); the exact-equality verdict is unchanged.
+export async function ground({live,replica,witnesses,counts,sleep=realSleep,progress=()=>{},tracker=createStatementTracker()}){
  const failures=[];
  const observed={attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0};
  const countedSleep=async ms=>{observed.readerRetries++;await sleep(ms);};
- for(const witness of witnesses){
+ const liveTracked=tracker.wrap(live);
+ for(const [ordinal,witness] of witnesses.entries()){
   const info=counts.get(witness.id)??{};
   for(const call of groundingCalls(witness,info)){
-   const [l,r]=[await runCall(call,{DB:live},{sleep:countedSleep,retry:true}),await runCall(call,{DB:replica},{sleep,retry:false})];
+   const l=await runCall(phasedCall(tracker,call,ordinal,witness.class),{DB:liveTracked},{sleep:countedSleep,retry:true});
+   const r=await runCall(call,{DB:replica},{sleep,retry:false});
    observed.attempted++;observed.pages+=l.answers.length;
    observed.byClass[witness.class]=(observed.byClass[witness.class]??0)+1;
-   const base={class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
-   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers))});
-   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?.error??null,replicaError:r.answers.find(item=>item.error)?.error??null});
-   else if(!l.observed||!r.observed)failures.push({...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal'});
+   const base={witness:ordinal,class:witness.class,id:witness.id,call:call.name,livePages:l.answers.length,replicaPages:r.answers.length};
+   if(stableJson(l.answers)!==stableJson(r.answers))failures.push({...base,reason:'mismatch',liveDigest:sha256(stableJson(l.answers)),replicaDigest:sha256(stableJson(r.answers)),diagnosis:mismatchDiagnosis(l,r)});
+   else if(l.errored||r.errored)failures.push({...base,reason:'error',liveError:l.answers.find(item=>item.error)?publicError(l.answers.find(item=>item.error)):null,replicaError:r.answers.find(item=>item.error)?publicError(r.answers.find(item=>item.error)):null,diagnosis:mismatchDiagnosis(l,r)});
+   else if(!l.observed||!r.observed)failures.push({...base,reason:l.stalled||r.stalled?'cursor_stalled':'incomplete_traversal',diagnosis:mismatchDiagnosis(l,r)});
    else{observed.observed++;observed.observedByClass[witness.class]=(observed.observedByClass[witness.class]??0)+1;}
   }
   progress({witness:witness.class});
  }
- return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch')};
+ return {observed,failures,mismatches:failures.filter(item=>item.reason==='mismatch'),statements:tracker.summary()};
 }
 
 // ---- the O2 state (read only; never rewritten) ----
@@ -762,7 +883,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   // 4. live grounding, then the closing fence: the live interval holds no offline CPU work (the replay comes after)
   const groundingStart=now();
   trail.intervals.groundingStartedAt=groundingStart;trail.phase='grounding';
-  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[]};
+  const grounded=witnessesPerClass>0?await ground({live:live.binding,replica:captured.binding,witnesses:plan.selected,counts:countsOf,sleep,progress}):{observed:{attempted:0,observed:0,pages:0,byClass:{},observedByClass:{},readerRetries:0},failures:[],mismatches:[],statements:{scope:'none',logicalStatements:0,byOutcome:{},statements:[],failureDetail:[],failureDetailCap:0,failureDetailDropped:0}};
   const adjudged2=await adjudicateFence({live:live.binding,replica:replica.db,before:fence1,after:await readFence(live.binding,{now}),reason:'snapshot_moved_during_grounding',now,observe:observer('AfterGrounding')});
   const fence2=adjudged2.fence;
   trail.fences.afterGrounding=fenceSummary(fence2);trail.phase='replay';
@@ -807,7 +928,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    witnesses:{perClass:witnessesPerClass,coverage:plan.coverage,missingShapes:plan.missingShapes},
    revisions:{contract:'sparse: a missing row is revision 0 (writers REVISION COALESCE, BUMP inserts 1); raw fence compares presence exactly',loadedIntoReplica:revisionRowsLoaded,personRows:fence0.personRows,filmRows:fence0.filmRows,personsWithoutRow,holdersWithoutRow:Object.keys(holderRevisions).filter(id=>!Object.hasOwn(fence0.revisions.person,id)).length,holdersCompared:Object.keys(holderRevisions).length,baselinePositive,baselineRetiredHolders:retiredBaselineHolders,
     baselineManifest:{movedPersons:moved?moved.length:null,unchangedHolders:moved?Object.keys(holderRevisions).filter(id=>!moved.includes(id)).length:null,movedPersonsDigest:moved?sha256(stableJson(moved)):null}},
-   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries},
+   grounding:{attempted:grounded.observed.attempted,observed:grounded.observed.observed,failures:grounded.failures.length,readerRetries:grounded.observed.readerRetries,failureKinds:grounded.failures.reduce((acc,item)=>{const kind=item.diagnosis?.kind??item.reason;acc[kind]=(acc[kind]??0)+1;return acc;},{}),liveStatements:grounded.statements},
    typedLegacy,
    eligibility:{v1Passed:passedFinal,ok:okFinal,parityPassed:report.passed,readerUnserved:unserved.length,groundingComplete,witnessesPerClass,keyProbes},
    filmProof:filmProof?proofSummary(filmProof):null,
@@ -844,7 +965,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
  }
 }
 
-export async function execute(command,{binding,params={},now=()=>new Date().toISOString(),sleep=realSleep,progress,gitProbe=defaultGitProbe,migrationsDir}={}){
+export async function execute(command,{binding,params={},now=()=>new Date().toISOString(),sleep=realSleep,progress,gitProbe=defaultGitProbe,migrationsDir,physical=null,limits,maxLogical}={}){
  if(command==='status')return {operation:'status',writes:false,writeState:'none',...await readStatus(binding)};
  if(command==='estimate')return {operation:'estimate',writes:false,writeState:'none',operatorSha256:operatorSha256(),...await estimate(binding)};
  if(command==='verify'){
@@ -855,13 +976,284 @@ export async function execute(command,{binding,params={},now=()=>new Date().toIS
   const o2=loadO2State(params.stateDir);
   return verify(binding,{o2,workDir:params.workDir,keyProbes:params.keyProbes,witnessesPerClass:params.witnessesPerClass,keepReplica:params.keepReplica,pins:{tree:probe.tree,commit:probe.commit},now,sleep,progress,migrationsDir});
  }
+ if(command==='diagnose'){
+  if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
+  const probe=gitProbe();
+  if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
+  if(!probe.clean)throw stop('worktree_not_clean');
+  return diagnoseFilmography(binding,{personId:params.personId,workDir:params.workDir,capsuleFile:params.capsuleFile??null,pins:{tree:probe.tree,commit:probe.commit},now,sleep,migrationsDir,physical,...(limits?{limits}:{}),...(maxLogical!==undefined?{maxLogical}:{})});
+ }
  throw stop('unknown_command');
 }
 
+// ---- the narrowly scoped filmography diagnostic (AIR-763): ONE reader call, ONE Person, decided against an independent projection ----
+// Purpose: after a grounding failure of readPersonFilmography whose cause the report could not show, decide what a re-observation of that single call would show. It reads
+// ONLY the consumed scope of one Person: the redirect chain (the reader's own rule, no cycle, no truncation), the member records, every credit row of the target
+// (film_person_credit_record, the only table the reader's Film statements read) and the film_redirect rows of the credited Films. A private local replica holds exactly those rows.
+// The IDENTICAL grounding call (same reader, limit and cursor traversal as the failing witness) runs on the live binding and on the replica, and both are compared with a
+// projection computed straight from the captured rows. The consumed projection is READ TWICE (before and after the live call) and compared table by table, and a scoped
+// revision/marker/count fence is read before, after the first projection and after the live call: a covered change, even one without a revision bump, is a STOP, never a
+// misdiagnosed reader disagreement. It is read-only on production (the same strict transport as --verify), writes nothing and decides nothing about history: a call that no
+// longer reproduces is 'non_reproduction', never a historical cause.
+export const DIAGNOSTIC_ID='v1-filmography-diagnostic-2';
+export const DIAGNOSTIC_VERDICTS=Object.freeze(['non_reproduction','live_transport_error','live_reader_error','replica_error','reader_error_both_sides','errors_differ','expected_error_reproduced','expected_error_not_reproduced','inconclusive_traversal','projection_disagreement','capture_or_replica_discrepancy','live_reader_mismatch','three_way_disagreement']);
+const SCOPE_CHUNK=500;
+export const SCOPE_LIMITS=Object.freeze({creditRecords:20000,films:10000});
+const chunksOf=count=>Math.ceil(count/SCOPE_CHUNK);
+const SCHEMA_READS=2,AUTHORITY_READS=3,GATE_READS=SCHEMA_READS+AUTHORITY_READS,MARKER_READS=Object.keys(MARKER_SQL).length;
+const MAX_HOPS=9; // resolvePersonId reads at most maxDepth(8)+1 redirect rows
+// The exact LOGICAL statement count of each phase as a function of the scope shape, and the bounds derived from it. These are ENFORCED before a request is sent (see
+// budgetedBinding and physicalGuard), not only reported. tests/canonical-person-v1-parity.mjs measures a real run equal to the formula.
+export function diagnosticEnvelope({hops,records,creditRecords,films,fencePersons,pageFilms}){
+ const projection=(hops+1)+pagesOf(records)+pagesOf(creditRecords)+chunksOf(films);
+ const fence=SCHEMA_READS+MARKER_READS+chunksOf(fencePersons)+chunksOf(films)+2;
+ const phases={
+  discovery:1,
+  fenceBefore:SCHEMA_READS+MARKER_READS+1,
+  projectionFirst:projection+2+SINGLETON_TABLES.length,
+  fenceAfterProjection:fence,
+  live:pageFilms.reduce((sum,count)=>sum+GATE_READS+(hops+1)+1+ROLES.length+(count>0?2:0),0),
+  projectionSecond:projection,
+  fenceAfterLive:fence,
+ };
+ const logical=Object.values(phases).reduce((a,b)=>a+b,0);
+ const retries=READ_RETRY_DELAYS.length;
+ const fixed=logical-phases.live;
+ return {phases,logicalStatements:logical,
+  // transport retries happen below the binding (up to 'retries' per request); the live reader is re-run on an explicit overload (up to 'retries'), whose requests may in turn be retried
+  logicalWorstCase:fixed+phases.live*(1+retries),
+  physicalWorstCase:fixed*(1+retries)+phases.live*(1+retries)*(1+retries),
+  pacingFloorMs:logical*PACING_MIN_INTERVAL_MS};
+}
+const upperPageFilms=(films,limit)=>Array.from({length:Math.floor(films/limit)+1},()=>limit);
+// The statement guard: a LOGICAL statement over the bound is refused BEFORE it is sent (never "after the fact"). Counting is at issue, like counted().
+export function budgetedBinding(binding,state){
+ const admit=()=>{if(state.count+1>state.bound)throw stop('diagnostic_budget_exceeded',{statements:state.count,bound:state.bound});state.count++;};
+ return {...binding,prepare:sql=>{const inner=binding.prepare(sql);const wrap=stmt=>({...stmt,all:(...a)=>{admit();return stmt.all(...a);},first:(...a)=>{admit();return stmt.first(...a);}});return {...wrap(inner),bind:(...p)=>wrap(inner.bind(...p))};}};
+}
+// The PHYSICAL guard sits under the pacing/retry layer, so every network attempt (including the describe GET, the schema/scope discovery and every transport retry) is counted
+// and one over the reserved bound is refused before it is sent. Retries are reported separately from logical statements.
+export function createPhysicalGuard({limit=Infinity}={}){
+ const state={requests:0,limit,baseline:null};
+ return {state,
+  reserve(extra){if(state.baseline===null)state.baseline=state.requests;state.limit=state.baseline+extra;},
+  wrap:fetchImpl=>async(url,init)=>{if(state.requests+1>state.limit)throw stop('diagnostic_physical_budget_exceeded',{requests:state.requests,limit:state.limit});state.requests++;return fetchImpl(url,init);}};
+}
+async function scopedPages(binding,table,pk,where,params,{maxPages,onPage}){
+ const tuple='('+pk.join(',')+')',marks='('+pk.map(()=>'?').join(',')+')';
+ let cursor=null,pages=0;const rows=[];
+ for(;;){
+  if(pages>=maxPages)throw stop('snapshot_moved_during_diagnostic',{phase:'projection',table,reason:'more_pages_than_counted'});
+  const page=await rowsOf(binding,'SELECT * FROM '+table+' WHERE '+where+(cursor?' AND '+tuple+'>'+marks:'')+' ORDER BY '+pk.join(',')+' LIMIT '+PAGE_SIZE,[...params,...(cursor??[])]);
+  pages++;
+  for(const row of page)rows.push(row);
+  if(onPage&&page.length)await onPage(page);
+  if(page.length<PAGE_SIZE)break;
+  const last=page[page.length-1];
+  const next=pk.map(column=>last[column]);
+  if(next.some(value=>value==null)||(cursor&&stableJson(next)===stableJson(cursor)))throw stop('unknown_state');
+  cursor=next;
+ }
+ return rows;
+}
+const digestOfRows=rows=>sha256(stableJson(rows));
+// The consumed projection of one Person, read in the reader's own terms. 'counts' (first pass only) bound the paging BEFORE any page is read.
+async function readProjection(binding,personId,{first,limits,onRows,state,beforePages}){
+ const chain=[],seen=new Set();
+ let current=personId,resolved=false;
+ for(let depth=0;depth<MAX_HOPS;depth++){
+  if(seen.has(current))throw stop('person_redirect_unresolvable',{reason:'cycle'});
+  seen.add(current);
+  const rows=await rowsOf(binding,'SELECT * FROM person_redirect WHERE from_id=?',[current]);
+  if(!rows.length){resolved=true;break;}
+  chain.push(rows[0]);current=rows[0].to_person_id;
+ }
+ if(!resolved)throw stop('person_redirect_unresolvable',{reason:'truncated'});
+ const target=current;
+ let counts=null;
+ if(first){
+  const count=async sql=>{const rows=await rowsOf(binding,sql,[target]);const n=rows[0]?.n;if(rows.length!==1||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');return n;};
+  counts={records:await count('SELECT COUNT(*) AS n FROM person_record WHERE person_id=?'),creditRecords:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?')};
+  if(counts.creditRecords>limits.creditRecords)throw stop('diagnostic_scope_too_large',{creditRecords:counts.creditRecords,limit:limits.creditRecords});
+  beforePages({hops:chain.length,counts});
+ }
+ const pagesFor=n=>pagesOf(n)+1; // one page of slack: a grown table is refused rather than read without bound
+ const members=await scopedPages(binding,'person_record',['record_id'],'person_id=?',[target],{maxPages:first?pagesFor(counts.records):Infinity,onPage:rows=>onRows?.('person_record',rows)});
+ const creditRecords=await scopedPages(binding,'film_person_credit_record',['film_id','record_id','role','source','source_ordinal'],'person_id=?',[target],{maxPages:first?pagesFor(counts.creditRecords):Infinity,onPage:rows=>onRows?.('film_person_credit_record',rows)});
+ const filmIds=[...new Set(creditRecords.map(row=>row.film_id))].sort();
+ if(filmIds.length>limits.films)throw stop('diagnostic_scope_too_large',{films:filmIds.length,limit:limits.films});
+ const filmRedirects=[];
+ for(let at=0;at<filmIds.length;at+=SCOPE_CHUNK){
+  const part=filmIds.slice(at,at+SCOPE_CHUNK);
+  for(const row of await rowsOf(binding,'SELECT * FROM film_redirect WHERE from_id IN ('+part.map(()=>'?').join(',')+') ORDER BY from_id',part))filmRedirects.push(row);
+ }
+ if(onRows){if(chain.length)onRows('person_redirect',chain);if(filmRedirects.length)onRows('film_redirect',filmRedirects);}
+ const persons=[...new Set([personId,...chain.map(row=>row.to_person_id),target,...members.map(row=>row.record_id)])].sort();
+ return {chain,target,members,creditRecords,filmIds,filmRedirects,persons,counts,digests:{chain:digestOfRows(chain),members:digestOfRows(members),creditRecords:digestOfRows(creditRecords),filmRedirects:digestOfRows(filmRedirects)}};
+}
+async function readScopedFence(binding,{persons,films,target,now}){
+ const schema=await readPersonSchema({DB:binding});
+ if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
+ const markers={};
+ for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ const revisions={person:{},film:{}};
+ const read=async(kind,ids)=>{
+  for(let at=0;at<ids.length;at+=SCOPE_CHUNK){
+   const part=ids.slice(at,at+SCOPE_CHUNK);
+   for(const row of await rowsOf(binding,'SELECT kind,id,revision FROM canonical_revision WHERE kind=? AND id IN ('+part.map(()=>'?').join(',')+') ORDER BY id',[kind,...part]))revisions[kind][row.id]=row.revision;
+  }
+ };
+ await read('person',persons);
+ await read('film',films);
+ let counts=null;
+ if(target!==null){
+  const count=async sql=>{const rows=await rowsOf(binding,sql,[target]);const n=rows[0]?.n;if(rows.length!==1||!Number.isSafeInteger(n)||n<0)throw stop('unknown_state');return n;};
+  counts={records:await count('SELECT COUNT(*) AS n FROM person_record WHERE person_id=?'),creditRecords:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?')};
+ }
+ const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
+ return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,revisions,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film),personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length};
+}
+const scopedSummary=fence=>({at:fence.at,markersDigest:fence.markersDigest,personRows:fence.personRows,personDigest:fence.personDigest,filmRows:fence.filmRows,filmDigest:fence.filmDigest,counts:fence.counts});
+// what each side says about the Films, flattened over every page (null when the traversal did not complete without error)
+const filmsOf=run=>run.errored?null:run.answers.flatMap(item=>(item.ok?.films??[]).map(film=>({filmId:film.filmId,roles:film.roles})));
+// The independent projection: straight from the captured credit rows (film_person_credit_record of the target Person), never through the reader. Films ascending, every role in
+// ROLES order; a credited Film that is retired (has a film_redirect row) makes the reader's documented fail-closed error the expectation.
+export function expectedFilmography({creditRecords,redirectedFilms}){
+ const roles=new Map();
+ for(const row of creditRecords){if(!roles.has(row.film_id))roles.set(row.film_id,new Set());roles.get(row.film_id).add(row.role);}
+ const films=[...roles.keys()].sort((a,b)=>(a<b?-1:a>b?1:0)).map(filmId=>({filmId,roles:ROLES.filter(role=>roles.get(filmId).has(role))}));
+ return {films,expectError:films.some(film=>redirectedFilms.has(film.filmId))?'person_filmography_noncanonical':null};
+}
+const diffFilms=(left,right)=>{
+ const l=new Map(left.map(film=>[film.filmId,stableJson(film.roles)])),r=new Map(right.map(film=>[film.filmId,stableJson(film.roles)]));
+ return {live:left.length,other:right.length,onlyFirst:[...l.keys()].filter(id=>!r.has(id)).length,onlySecond:[...r.keys()].filter(id=>!l.has(id)).length,rolesDiffer:[...l.keys()].filter(id=>r.has(id)&&l.get(id)!==r.get(id)).length,orderDiffers:stableJson(left.map(f=>f.filmId))!==stableJson(right.map(f=>f.filmId))&&!left.some(f=>!r.has(f.filmId))&&left.length===right.length};
+};
+const transportCause=info=>info!==null&&(info.kind!==null||info.status!==null||['timeout','transient','statement_limit','rejected_statement'].includes(info.category));
+// The verdict, from the two runs and the independent expectation. Exact equality; nothing here turns a difference into agreement, an incomplete traversal into a comparison,
+// or a wrapped transport failure into a reader error. The side diagnostics are kept in the result.
+export function diagnoseVerdict({live,replica,expected}){
+ const errOf=run=>{const answer=run.answers.find(item=>item.error!==undefined);return answer?{public:publicError(answer),info:errorInfo.get(answer)??null}:null;};
+ const le=errOf(live),re=errOf(replica);
+ const stateOf=run=>run.errored?'error':run.stalled?'cursor_stalled':run.finished?'complete':'incomplete';
+ const sides={live:{state:stateOf(live),pages:live.answers.length,error:le?{error:le.public,...(le.info??{})}:null},replica:{state:stateOf(replica),pages:replica.answers.length,error:re?{error:re.public,...(re.info??{})}:null}};
+ const done=verdict=>({verdict,expectedError:expected.expectError,sides});
+ if(le&&re){
+  if(expected.expectError&&le.info?.code===expected.expectError&&re.info?.code===expected.expectError)return done('expected_error_reproduced');
+  return done(le.public===re.public?'reader_error_both_sides':'errors_differ');
+ }
+ if(le)return done(((le.info?.code??null)===null||transportCause(le.info))?'live_transport_error':'live_reader_error');
+ if(re)return done('replica_error');
+ if(!live.observed||!replica.observed)return done('inconclusive_traversal');
+ const lf=filmsOf(live),rf=filmsOf(replica);
+ const sameLR=stableJson(live.answers)===stableJson(replica.answers);
+ if(expected.expectError&&sameLR)return done('expected_error_not_reproduced');
+ const liveIsExpected=stableJson(lf)===stableJson(expected.films),replicaIsExpected=stableJson(rf)===stableJson(expected.films);
+ if(sameLR)return done(liveIsExpected?'non_reproduction':'projection_disagreement');
+ if(!replicaIsExpected)return done(liveIsExpected?'capture_or_replica_discrepancy':'three_way_disagreement');
+ return done('live_reader_mismatch');
+}
+export async function diagnoseFilmography(prod,{personId,workDir,capsuleFile=null,witnessClass='former_id',pins={},now=()=>new Date().toISOString(),sleep=realSleep,migrationsDir,physical=null,limits=SCOPE_LIMITS,maxLogical=Infinity}={}){
+ if(typeof personId!=='string'||!/^person:[a-z_]+\/[^\s]{1,250}$/.test(personId))throw stop('scope_invalid');
+ const live=counted(prod);
+ const budget={count:0,bound:0};
+ const binding=budgetedBinding(live.binding,budget);
+ const startedAt=now();
+ fs.mkdirSync(workDir,{recursive:true,mode:0o700});
+ if(fs.readdirSync(workDir).length)throw stop('work_dir_not_empty');
+ const trail={phase:'schema',startedAt,statementsByPhase:{},fences:{}};
+ let last=0;
+ const mark=name=>{trail.statementsByPhase[name]=budget.count-last;last=budget.count;trail.phase=name;};
+ // before anything is read: the bound of the discovery (schema, the redirect chain, the first fence, the counts); tightened as soon as the counted scope is known
+ const retries=READ_RETRY_DELAYS.length;
+ const discoveryBound=1+SCHEMA_READS+MARKER_READS+1+MAX_HOPS+2;
+ const setBound=(logical,physicalWorst)=>{budget.bound=Math.min(maxLogical,logical);if(physical)physical.reserve(physicalWorst);};
+ setBound(discoveryBound,discoveryBound*(1+retries));
+ try{
+  const replica=await createReplica(workDir,{migrationsDir});
+  const schemaComparison=compareSchema(await rowsOf(binding,schemaObjectsSql),await rowsOf(replica.db,schemaObjectsSql));
+  if(schemaComparison.differing.length)throw stop('schema_definition_mismatch',{differing:schemaComparison.differing.slice(0,50),objects:schemaComparison.objects});
+  mark('discovery');
+  const fenceBefore=await readScopedFence(binding,{persons:[personId],films:[],target:null,now});
+  mark('fenceBefore');trail.fences.before=scopedSummary(fenceBefore);
+  const sink=replicaSink(replica);
+  sink.prepare();
+  let shape=null;
+  const tighten=({hops,counts})=>{
+   // the counted scope bounds everything that follows: films cannot exceed the credit rows, pages follow the existing limit and the runner's bounded retries
+   const upper=diagnosticEnvelope({hops,records:counts.records,creditRecords:counts.creditRecords,films:Math.min(limits.films,counts.creditRecords),fencePersons:hops+1+counts.records,pageFilms:upperPageFilms(Math.min(limits.films,counts.creditRecords),FILMOGRAPHY_MAX_LIMIT)});
+   setBound(upper.logicalWorstCase,upper.physicalWorstCase);
+  };
+  const first=await readProjection(binding,personId,{first:true,limits,state:budget,onRows:(table,rows)=>sink.rows(table,rows),beforePages:tighten});
+  const singletons={};
+  for(const name of SINGLETON_TABLES){const rows=await rowsOf(binding,'SELECT * FROM '+name);singletons[name]=rows.length;if(rows.length)sink.rows(name,rows);}
+  mark('projectionFirst');
+  const fenceA=await readScopedFence(binding,{persons:first.persons,films:first.filmIds,target:first.target,now});
+  mark('fenceAfterProjection');trail.fences.afterProjection=scopedSummary(fenceA);
+  const same=(a,b,keys)=>keys.every(key=>stableJson(a[key])===stableJson(b[key]));
+  if(!same(fenceBefore,fenceA,['markers'])||fenceBefore.revisions.person[personId]!==fenceA.revisions.person[personId])throw stop('snapshot_moved_during_diagnostic',{phase:'projection'});
+  sink.revisions({at:fenceA.at,revisions:fenceA.revisions});
+  sink.finish();
+  shape={hops:first.chain.length,records:first.members.length,creditRecords:first.creditRecords.length,films:first.filmIds.length,fencePersons:first.persons.length};
+  // the exact scope is known: from here on the bound is the exact envelope's worst case
+  const exactPages=Math.floor(shape.films/FILMOGRAPHY_MAX_LIMIT)+1;
+  const exact=diagnosticEnvelope({...shape,pageFilms:Array.from({length:exactPages},()=>FILMOGRAPHY_MAX_LIMIT)});
+  setBound(exact.logicalWorstCase,exact.physicalWorstCase);
+  // THE identical grounding call on both sides (same reader, limit and cursor traversal as the failing witness), with the same phase tracking as the full grounding
+  const call=groundingCalls({class:witnessClass,id:personId},{}).find(item=>item.name==='readPersonFilmography');
+  const tracker=createStatementTracker();
+  const liveTracked=tracker.wrap(binding);
+  const liveRun=await runCall(phasedCall(tracker,call,0,witnessClass),{DB:liveTracked},{sleep,retry:true});
+  mark('live');
+  const replicaRun=await runCall(call,{DB:replica.db},{sleep,retry:false});
+  const second=await readProjection(binding,personId,{first:false,limits,state:budget});
+  mark('projectionSecond');
+  const fenceB=await readScopedFence(binding,{persons:first.persons,films:first.filmIds,target:first.target,now});
+  mark('fenceAfterLive');trail.fences.afterLive=scopedSummary(fenceB);
+  const movedTables=Object.keys(first.digests).filter(name=>first.digests[name]!==second.digests[name]);
+  if(movedTables.length||second.target!==first.target)throw stop('snapshot_moved_during_diagnostic',{phase:'live',tables:movedTables,target:second.target===first.target});
+  if(!same(fenceA,fenceB,['markers','counts','revisions']))throw stop('snapshot_moved_during_diagnostic',{phase:'live',fence:true});
+  const expected=expectedFilmography({creditRecords:first.creditRecords,redirectedFilms:new Set(first.filmRedirects.map(row=>row.from_id))});
+  const decided=diagnoseVerdict({live:liveRun,replica:replicaRun,expected});
+  const pageFilms=liveRun.answers.map(item=>item.ok?.films?.length??0);
+  const envelope=diagnosticEnvelope({...shape,pageFilms});
+  const lf=filmsOf(liveRun),rf=filmsOf(replicaRun);
+  const comparison={
+   liveVsReplica:lf&&rf?diffFilms(lf,rf):null,
+   liveVsExpected:lf?diffFilms(lf,expected.films):null,
+   replicaVsExpected:rf?diffFilms(rf,expected.films):null,
+   answersEqual:stableJson(liveRun.answers)===stableJson(replicaRun.answers),
+   mismatch:stableJson(liveRun.answers)===stableJson(replicaRun.answers)?null:mismatchDiagnosis(liveRun,replicaRun),
+  };
+  const sideOf=(run,films)=>({state:run.errored?'error':run.stalled?'cursor_stalled':run.finished?'complete':'incomplete',pages:run.answers.length,films:films?films.length:null,answerDigest:sha256(stableJson(run.answers))});
+  const capsule={diagnostic:DIAGNOSTIC_ID,personId,live:lf,replica:rf,expected:expected.films,liveAnswerDigest:sha256(stableJson(liveRun.answers)),replicaAnswerDigest:sha256(stableJson(replicaRun.answers))};
+  let capsuleWritten=false;
+  if(capsuleFile){fs.mkdirSync(path.dirname(capsuleFile),{recursive:true});fs.writeFileSync(capsuleFile,JSON.stringify(capsule),{flag:'wx',mode:0o600});capsuleWritten=true;}
+  const evidence={
+   diagnostic:DIAGNOSTIC_ID,pins,personId,call:{name:call.name,class:witnessClass,limit:FILMOGRAPHY_MAX_LIMIT,paged:true},
+   shape,singletons,schema:{objects:schemaComparison.objects,matching:schemaComparison.matching},
+   verdict:decided.verdict,expectedError:decided.expectedError,diagnostics:decided.sides,
+   sides:{live:sideOf(liveRun,lf),replica:sideOf(replicaRun,rf),expected:{films:expected.films.length}},comparison,
+   consumedProjection:{first:first.digests,second:second.digests,contract:'the redirect chain, the member records, every credit row of the target and the film_redirect rows of the credited Films, read before and after the live call and compared table by table'},
+   fences:{before:scopedSummary(fenceBefore),afterProjection:scopedSummary(fenceA),afterLive:scopedSummary(fenceB),contract:'equal markers and requested-Person revision before and after the first projection; equal markers, scoped counts and Person (requested, chain, member records) and credited-Film revisions after the first projection and after the live call'},
+   accounting:{logicalStatements:budget.count,byPhase:trail.statementsByPhase,rowsReturned:live.counts.rows,writes:0,envelope,bound:budget.bound,
+    physicalRequests:physical?{requests:physical.state.requests,limit:physical.state.limit,transportRetriesObserved:Math.max(0,physical.state.requests-1-budget.count),note:'includes the describe GET; retries are the requests above the logical statements'}:'not_observed',
+    liveStatements:tracker.summary()},
+   capsule:{written:capsuleWritten},
+   limits:['the verdict describes the CURRENT state only; a call that no longer reproduces says nothing about the historical failure','the independent projection reads the same captured rows, so it cannot detect a wrong capture of a row it never read','the projection and fence equalities are compared at three points, not held continuously (an ABA change between reads is not detectable)'],
+  };
+  return {operation:'diagnose_filmography',writes:false,writeState:'none',operatorSha256:operatorSha256(),...evidence,evidenceSha256:evidenceSha256(evidence),replica:{deleted:true}};
+ }catch(error){
+  if(error&&typeof error==='object'&&error.name==='OperatorStop'&&!error.stopEvidence)error.stopEvidence={phase:trail.phase,statementsByPhase:trail.statementsByPhase,fences:trail.fences,logicalStatements:budget.count,bound:budget.bound,replicaRemoved:true};
+  throw error;
+ }finally{
+  fs.rmSync(workDir,{recursive:true,force:true});
+ }
+}
+
 // ---- arguments ----
-const OPTIONS={'--target':'target','--operator-sha256':'operatorSha256','--tree':'tree','--state-dir':'stateDir','--work-dir':'workDir','--key-probes':'keyProbes','--witnesses-per-class':'witnessesPerClass','--report-file':'reportFile'};
+const OPTIONS={'--target':'target','--operator-sha256':'operatorSha256','--tree':'tree','--state-dir':'stateDir','--work-dir':'workDir','--key-probes':'keyProbes','--witnesses-per-class':'witnessesPerClass','--report-file':'reportFile','--person-id':'personId','--capsule-file':'capsuleFile'};
 const FLAGS={'--keep-replica':'keepReplica'};
-const COMMANDS=['--status','--estimate','--verify'];
+const COMMANDS=['--status','--estimate','--verify','--diagnose-filmography'];
 export function parseArgs(argv){
  const usage=()=>{throw new OperatorStop('usage',2);};
  const args=argv.slice(2);
@@ -883,9 +1275,26 @@ export function parseArgs(argv){
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const verify=command==='verify';
- const verifyOnly=['operatorSha256','tree','stateDir','workDir','keyProbes','witnessesPerClass','reportFile','keepReplica'];
- if(!verify&&verifyOnly.some(name=>parsed[name]!==undefined))usage();
+ const verify=command==='verify',diagnose=command==='diagnose-filmography';
+ const verifyOnly=['operatorSha256','tree','stateDir','workDir','keyProbes','witnessesPerClass','reportFile','keepReplica','personId','capsuleFile'];
+ if(!verify&&!diagnose&&verifyOnly.some(name=>parsed[name]!==undefined))usage();
+ if(diagnose){
+  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||'')||!/^[0-9a-f]{40}$/.test(parsed.tree||'')||!parsed.workDir)usage();
+  if(!/^person:[a-z_]+\/[^\s]{1,250}$/.test(parsed.personId||''))usage();
+  if(['stateDir','keyProbes','witnessesPerClass','keepReplica'].some(name=>parsed[name]!==undefined))usage();
+  const work=path.resolve(parsed.workDir),repo=ROOT,inside=(child,parent)=>child===parent||child.startsWith(parent+path.sep);
+  if(inside(work,repo)||inside(repo,work))throw new OperatorStop('work_dir_invalid',2);
+  const out={};
+  for(const [name,reason] of [['reportFile','report_file'],['capsuleFile','capsule_file']]){
+   if(parsed[name]===undefined)continue;
+   const file=path.resolve(parsed[name]);
+   if(inside(file,repo))throw new OperatorStop(reason+'_in_repository',2);
+   if(inside(file,work))throw new OperatorStop(reason+'_in_work_dir',2);
+   out[name]=file;
+  }
+  if(out.reportFile&&out.reportFile===out.capsuleFile)usage();
+  return {command:'diagnose',params:{operatorSha256:parsed.operatorSha256,tree:parsed.tree,workDir:work,personId:parsed.personId,...out}};
+ }
  const params={};
  if(verify){
   if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))usage();
@@ -913,19 +1322,20 @@ export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.
   const parsed=parseArgs(argv);
   parsedFile=parsed.params?.reportFile??null;
   if(parsed.report)return {exit:0,result:parsed.report};
-  let binding;
+  let binding,physical=deps?.physical??null;
   if(deps)({binding}=deps);
   else{
    const target=productionTarget(env);
    if(target.accountId!==PRODUCTION_ACCOUNT_ID)throw stop('account_mismatch');
    // chain (outer to inner): read-only guard -> zero-written-rows accounting for SELECT -> pacing + bounded read retry -> network
-   const guarded=readOnlyFetch(accountedFetch(pacedFetch(fetchImpl)));
+   if(parsed.command==='diagnose')physical=createPhysicalGuard();
+   const guarded=readOnlyFetch(accountedFetch(pacedFetch(physical?physical.wrap(fetchImpl):fetchImpl)));
    const adapter=createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:guarded,retries:0});
    const described=await adapter.describe();
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
   }
-  const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir});
+  const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir,physical,limits:deps?.limits,maxLogical:deps?.maxLogical});
   if(parsed.params?.reportFile){
    fs.mkdirSync(path.dirname(parsed.params.reportFile),{recursive:true});
    fs.writeFileSync(parsed.params.reportFile,JSON.stringify(result),{flag:'wx',mode:0o600});

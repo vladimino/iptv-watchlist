@@ -555,14 +555,24 @@ export async function recordEffectAttempt(source,{snapshotId,effect,progress},ct
 // already pruned, first seen at least `ageVersions` versions ago): they are returned as `aged` so the age bound cannot be postponed by a retry time in the future.
 // `firstSeenAt` is the commit time of the snapshot that first listed the id; it is null when that snapshot was already pruned (then `currentVersion` still bounds its age by versions).
 // -> {ok:true,rows:[{lid,firstSeenSnapshotId,firstSeenVersion,firstSeenAt,attempts,lastReason}],aged:[...same shape],pending,currentVersion} | {ok:false,reason}
-export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null}={}){
+export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null,exclude=[]}={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
+ if(!Array.isArray(exclude)||exclude.some(lid=>typeof lid!=='string'))return {ok:false,reason:'shape'};
  const cap=Math.min(Math.max(Number.isInteger(limit)?limit:3,1),20);
- const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,updatedAt:row.updated_at});
- const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, s.committed_at AS first_seen_at';
+ const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,resolvedBy:row.resolved_by??null,updatedAt:row.updated_at});
+ const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, a.resolved_by AS resolved_by, s.committed_at AS first_seen_at';
  try{
-  const rows=await many(db,"SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),cap]);
+  // ADR 0252 decision 10 (fairness is a property of the selection): rows that already carry more than the former attempt cap (a reopened legacy backlog) share the oldest-first queue and the per-step limit with the
+  // healthy due rows: they may take at most half of the slots while healthy due rows exist, and every slot a healthy row does not need.
+  const dueSql="SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) AND a.lid NOT IN (SELECT value FROM json_each(?)) AND a.attempts";
+  // `exclude`: the ids the same step already offered and that did not move (one JSON bind: constant parameters however many were offered), so a later pass of the step reaches the next due rows.
+  const excluded=JSON.stringify(exclude);
+  const healthy=await many(db,dueSql+"<? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
+  const worn=await many(db,dueSql+">=? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
+  const reserved=Math.min(worn.length,Math.floor(cap/2));
+  const picked=healthy.slice(0,cap-reserved);
+  const rows=[...picked,...worn.slice(0,cap-picked.length)];
   const total=Number((await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'"))?.n);
   const version=Number((await one(db,'SELECT version FROM watchlist_current WHERE id=1'))?.version);
   let aged=[];
@@ -623,10 +633,98 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=?, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
+  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=CASE ? WHEN 'resolved' THEN ? WHEN 'keep' THEN resolved_by ELSE "+RELEASE_MARK+" END, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?'resolved':(state==='pending'&&legacyUnknownMarked(resolvedBy)?'keep':'release'),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
   ...(expect?[[FENCE,[]]]:[])]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
+}
+// ADR 0252 decision 10: a legacy `terminal` row of the Watchlist ledger is classified POSITIVELY, mutually exclusively, in this order (the first match wins), from its stored last reason:
+//   1 not reopened   the id is no longer on the CURRENT Watchlist (membership is preserved, never recreated); the row is also not `terminal` any more (resolved, superseded, requeued).
+//   2 owner          `owner_dismissed` (the only business terminal this writer records: settlement writes `terminal` for an owner dismissal and, before ADR 0252, for the attempt cap). Stays, whatever its attempts.
+//   3 age-only       `age_exceeded`, whatever the attempts, while the id is still on the list.
+//   4 exhaustion     a reason in LEGACY_EXHAUSTION_REASONS: the cap wrote `terminal` for a transport stop, a not-now answer, `not_found` (gone) or a charged `definite` check reason, or `history_exhausted`.
+//   5 unknown        everything else, including a NULL reason. NOT reopened in bulk: one reconciliation check per call, only for a row whose last write is older than the last backoff tier (UNKNOWN_RECHECK_MS), so
+//                    the cadence is the last tier's; the check's typed outcome then classifies it (settlement runs unchanged on the reopened row and records the outcome).
+// Classes 3 and 4 are reopened lazily, at most `limit` per call, oldest first, by ONE fenced write that moves `terminal` -> `pending` only while the observed state, attempts, reason and `updated_at` still match, the
+// Sync epoch fence of `ctx` holds, and the id is STILL on the current Watchlist (the on-list predicate is part of the UPDATE itself, so a membership change in between matches nothing). Attempts, reason, retry time
+// and resolved_by are preserved (nothing is cleared or reset); only the state and `updated_at` move. A concurrent owner dismissal, requeue or supersession changes the row token: the write matches nothing and the
+// owner's decision stands. -> {ok:true,reopened,seen,classes:{age,exhaustion,unknown,owner}} | {ok:false,reason}
+// The attempt count above which a row is a legacy/worn row for the selection's fairness only (the former cap of 6; it ends nothing).
+const LEGACY_ATTEMPTS=6;
+export const LEGACY_OWNER_TERMINAL_REASONS=Object.freeze(['owner_dismissed']);
+export const LEGACY_AGE_REASONS=Object.freeze(['age_exceeded']);
+// The known reasons the attempt cap wrote (inventory of the reason vocabulary of the shared check, `letterboxd-diary-identity.js`, the admission writers and the legacy report).
+export const LEGACY_EXHAUSTION_REASONS=Object.freeze([
+ // transport (and the legacy ambiguous pair)
+ 'forbidden','challenge','rate_limited','timeout','network_error','upstream_5xx','tmdb_unavailable','upstream_cooldown','fetch_failed','oversized','tmdb_fetch_failed',
+ // not now (restated on a capped row)
+ 'deferred','unavailable','admission_closed','admission_unavailable','in_flight','admission_skipped','admission_held','diary_cap','epoch_fenced','persist_failed','owner_requeued','entry_changed','checking','ownership_changed','contended',
+ // gone
+ 'not_found',
+ // charged definite reasons
+ 'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','title_missing','slug_missing','page_missing',
+ 'invalid_lid','lid_unverified','film_missing','evidence_unrecorded','link_interrupted',
+ 'settled_unexpected','attach_not_recorded','attach_root_invalid','admission_missing','lid_only_present','lid_only_page','lid_only_ownership_incomplete','lid_only_intent','ratings_tmdb_link','linking','check_failed','intent_moved',
+ 'unresolved','acquire_failed','cooldown_invalid','page_tools_missing',
+ // the receipt-history exhaustion of ADR 0219/0207 (the refusal this record removes)
+ 'history_exhausted','operation_key_history_exhausted','operation_key_history_oversized',
+]);
+export const UNKNOWN_RECHECK_MS=48*3600000;
+// The durable obligation of a reopened UNKNOWN legacy row (ADR 0252 decision 10, class 5), carried in the row's existing `resolved_by` column (null for every non-resolved row otherwise, and reset by an owner requeue): the row owes ONE
+// reconciliation check at the last tier's cadence. The class is not re-guessed from strings later; an answered check (a settlement, a charged outcome) clears it, an unanswered one keeps it and waits the next tier.
+export const LEGACY_UNKNOWN_MARK='legacy_unknown_recheck';
+// Retained proof (ADR 0252: no evidence is destroyed): a row that already holds a `resolved_by` value keeps it behind the mark (`legacy_unknown_recheck|<value>`, bounded to the column's 200 characters); a row without one carries the bare mark.
+// Releasing the mark (an answered check) restores the retained value, or NULL when there was none. No new column, no new schema.
+export const legacyUnknownMarked=value=>typeof value==='string'&&(value===LEGACY_UNKNOWN_MARK||value.startsWith(LEGACY_UNKNOWN_MARK+'|'));
+const MARK_PREFIX=LEGACY_UNKNOWN_MARK+'|';
+// A proof the row already holds is retained VERBATIM behind the marker; one that cannot be encoded inside the column's 200 characters is never truncated (`MAX_RETAINED_PROOF`): the row is isolated instead (see `reopenLegacyTerminal`).
+const MAX_RETAINED_PROOF=200-MARK_PREFIX.length;
+const RELEASE_MARK="CASE WHEN substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN substr(resolved_by,"+(MARK_PREFIX.length+1)+") WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' THEN NULL ELSE resolved_by END";
+// `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
+export function classifyLegacyTerminal(reason,attempts=Infinity){
+ const r=reason==null?null:String(reason);
+ if(r!==null&&LEGACY_OWNER_TERMINAL_REASONS.includes(r))return 'owner';
+ if(r!==null&&LEGACY_AGE_REASONS.includes(r))return 'age';
+ if(r!==null&&LEGACY_EXHAUSTION_REASONS.includes(r)&&Number(attempts)>=LEGACY_ATTEMPTS)return 'exhaustion';
+ return 'unknown';
+}
+export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ const size=Math.min(Math.max(Number.isInteger(limit)?limit:1,1),5);
+ const extra=callerGuards(ctx);
+ if(!extra)return {ok:false,reason:'shape'};
+ let gate;
+ try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
+ if(gate.state!=='d1')return {ok:false,reason:'closed'};
+ if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
+ const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=lid_ref)";
+ const onListOf=ref=>onList.replace('lid_ref',ref);
+ const quoted=list=>list.map(reason=>"'"+reason+"'").join(',');
+ let rows;
+ // known classes first (3, 4), then unknown (5) ONLY when its last write is older than the last tier (the eligibility is part of the query, so ineligible rows never mask an eligible one); never the owner class; the id must be on the current list
+ const knownSql="(a.last_reason IN ("+quoted(LEGACY_AGE_REASONS)+") OR (a.attempts>="+LEGACY_ATTEMPTS+" AND a.last_reason IN ("+quoted(LEGACY_EXHAUSTION_REASONS)+")))";
+ const recheckBefore=iso(now-UNKNOWN_RECHECK_MS);
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" AND ("+knownSql+" OR (a.updated_at<=? AND (a.resolved_by IS NULL OR length(a.resolved_by)<="+MAX_RETAINED_PROOF+"))) ORDER BY CASE WHEN "+knownSql+" THEN 0 ELSE 1 END, a.updated_at, a.first_seen_version, a.lid LIMIT ?",[recheckBefore,size]);}
+ catch{return {ok:false,reason:'unavailable'};}
+ const classes={age:0,exhaustion:0,unknown:0,owner:0,isolated:0};
+ // Visible isolation (never truncation, never repair): an eligible UNKNOWN row whose existing `resolved_by` proof cannot be retained behind the marker inside the column's 200 characters stays `terminal` and untouched;
+ // it is counted here every call and is still reported as an unknown terminal row by the owner report.
+ try{const iso=await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND NOT ("+knownSql+") AND a.updated_at<=? AND length(a.resolved_by)>"+MAX_RETAINED_PROOF+" AND "+onListOf('a.lid'),[recheckBefore]);classes.isolated=Number(iso?.n)||0;}catch{/* visibility only */}
+ let reopened=0;
+ for(const row of rows){
+  const kind=classifyLegacyTerminal(row.last_reason,row.attempts);
+  if(kind==='owner')continue;
+  if(reopened>=size)break;
+  // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
+  if(kind==='unknown'&&reopened>0)continue;
+  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by=CASE WHEN resolved_by IS NULL THEN '"+LEGACY_UNKNOWN_MARK+"' WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' OR substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN resolved_by ELSE '"+MARK_PREFIX+"'||resolved_by END":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   [FENCE,[]]]);
+  if(outcome==='ok'){reopened++;classes[kind]++;}
+  else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,reopened,seen:rows.length,classes};
 }
 // AIR-599: the film URLs the CURRENT Watchlist snapshot lists for some ids (read only): the authoritative same-lid evidence of the film slug when the first-seen snapshot is pruned. A pending id that left the list
 // is not returned (it is superseded by the removal effect). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}
