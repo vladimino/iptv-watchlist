@@ -172,7 +172,8 @@ async function* lines(file){
  for await(const line of reader)if(line)yield line;
 }
 // ---- measure: copy the baseline, run the real seal stage once in a heap-capped fresh process ------------------------------------------------------------------------------------
-function measure({dir,departures,returns,heapMb,keep}){
+function measure({dir,departures,returns,heapMb,keep,repeat=1}){
+ if(repeat>1)return measureRepeated({dir,departures,returns,heapMb,repeat});
  const work=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-path-a-'));
  fs.cpSync(dir,work,{recursive:true});
  const started=Date.now();
@@ -185,6 +186,29 @@ function measure({dir,departures,returns,heapMb,keep}){
  const verified=report?verifySeal(work,report):null;
  console.log(JSON.stringify({command:'measure',verified,heapMb,departures,returns,exit:result.status,signal:result.signal,oom,failedAfterPhase:report?null:lastPhase,phases,wallMs:Date.now()-started,report,stderrTail:oom?(result.stderr||'').split('\n').slice(0,3).join(' | ').slice(0,300):(result.stderr||'').slice(-300)}));
  if(!keep&&path.basename(work).startsWith('iptv-path-a-')&&path.dirname(work)===os.tmpdir())fs.rmSync(work,{recursive:true,force:true});
+}
+// AIR-917: the same measurement N times in fresh processes (the peak is noisy by about 10 MiB, more than the effect of a few percent of data), reported as min / median / max per
+// metric and per seal span, so a before/after comparison is not decided by one run. Each run still verifies the semantic result of the seal.
+function measureRepeated({dir,departures,returns,heapMb,repeat}){
+ const runs=[];
+ for(let n=0;n<repeat;n++){
+  const work=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-path-a-'));fs.cpSync(dir,work,{recursive:true});
+  const result=spawnSync(process.execPath,['--expose-gc',`--max-old-space-size=${heapMb}`,SELF,'child','--dir',work,'--departures',String(departures),'--returns',String(returns)],{encoding:'utf8',maxBuffer:1<<26});
+  const out=(result.stdout||'').trim().split('\n').filter(Boolean).map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(Boolean);
+  const report=out.find(entry=>entry.sealed)||null;
+  runs.push({report,verified:report?verifySeal(work,report):null,oom:/heap out of memory|JavaScript heap|Allocation failed/i.test(result.stderr||'')});
+  fs.rmSync(work,{recursive:true,force:true});
+ }
+ const stat=values=>{const sorted=[...values].sort((a,b)=>a-b);return {min:sorted[0],median:sorted[Math.floor(sorted.length/2)],max:sorted[sorted.length-1]};};
+ const ok=runs.filter(run=>run.report&&run.verified?.exact);
+ const phaseNames=[...new Set(ok.flatMap(run=>Object.keys(run.report.memoryMiB.phasePeakMiB||{})))];
+ const metric=pick=>stat(ok.map(run=>pick(run.report)));
+ console.log(JSON.stringify({command:'measure',repeat,heapMb,departures,returns,exactRuns:ok.length,failedRuns:runs.length-ok.length,oomRuns:runs.filter(run=>run.oom).length,
+  stageMs:metric(r=>r.stageMs),
+  sealPeakTotalMiB:metric(r=>r.memoryMiB.sealPeak.total),sealPeakHeapMiB:metric(r=>r.memoryMiB.sealPeak.heapUsed),sealPeakExternalMiB:metric(r=>r.memoryMiB.sealPeak.external),sealPeakArrayBuffersMiB:metric(r=>r.memoryMiB.sealPeak.arrayBuffers),
+  retainedScanHeapMiB:metric(r=>r.memoryMiB.retainedScan.heapUsed),
+  r2:{puts:metric(r=>r.r2.puts),gets:metric(r=>r.r2.gets),bytesWritten:metric(r=>r.r2.bytesWritten),bytesRead:metric(r=>r.r2.bytesRead)},
+  phasePeakTotalMiB:Object.fromEntries(phaseNames.map(name=>[name,stat(ok.filter(run=>run.report.memoryMiB.phasePeakMiB[name]).map(run=>run.report.memoryMiB.phasePeakMiB[name].total))]))}));
 }
 function verifySeal(work,report){
  const r2=path.join(work,'r2'),read=key=>JSON.parse(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8'));
@@ -205,7 +229,15 @@ async function child({dir,departures,returns}){
  const phase=(name,extra={})=>{console.log(JSON.stringify({phase:name,memoryMiB:mibOf(process.memoryUsage()),...extra}));};
  phase('before_read');
  const peak={heapUsed:0,external:0,arrayBuffers:0,rss:0};
- const sample=()=>{const m=process.memoryUsage();for(const name of Object.keys(peak))peak[name]=Math.max(peak[name],m[name]);};
+ // AIR-917: the peak is also attributed to the segment of the seal that was running, from the Worker's own `epg_phase` / `epg_memory_boundary` markers (the vm context console is
+ // replaced here, in the harness; `src/` is untouched). A label is the last marker seen, so a peak belongs to the span that FOLLOWS that marker. Sampling is every 10 ms, so a
+ // synchronous JSON.parse / stringify peak shorter than that can be missed: the numbers are a lower bound of the proxy, not Cloudflare isolate accounting.
+ let label='before_stage';const phasePeaks={};
+ let peakTotal=0,samples=0;// AIR-917: the largest SIMULTANEOUS heapUsed+external of one sample (a sum of separately sampled maxima would overstate it)
+ const sample=()=>{const m=process.memoryUsage();samples++;peakTotal=Math.max(peakTotal,m.heapUsed+m.external);for(const name of Object.keys(peak))peak[name]=Math.max(peak[name],m[name]);
+  const entry=phasePeaks[label]||(phasePeaks[label]={heapUsed:0,external:0,arrayBuffers:0,total:0});entry.heapUsed=Math.max(entry.heapUsed,m.heapUsed);entry.external=Math.max(entry.external,m.external);entry.arrayBuffers=Math.max(entry.arrayBuffers,m.arrayBuffers);entry.total=Math.max(entry.total,m.heapUsed+m.external);};
+ const live={};// AIR917_LIVE=1: a forced GC at each marker, then the LIVE heap+external there (what is retained, not garbage); this changes timing, so it is a profile, never the peak measurement
+ context.console={log:line=>{try{const event=JSON.parse(line);const name=event.phase||event.boundary;if(name&&event.edge){sample();if(process.env.AIR917_LIVE==='1'&&global.gc){global.gc();const m=process.memoryUsage();live[name+':'+event.edge]={heapUsed:Math.round(m.heapUsed/MIB*10)/10,external:Math.round(m.external/MIB*10)/10,total:Math.round((m.heapUsed+m.external)/MIB*10)/10};}label=name+':'+event.edge;}}catch{}}};
  const timer=setInterval(sample,10);
  // The scan, materialized as the plain array the planner expects: the active ledger without the departures, plus the returned payloads.
  const everyN=Math.max(1,Math.floor(base.activeItems/Math.max(1,departures)));
@@ -223,15 +255,16 @@ async function child({dir,departures,returns}){
  await state.bucket.put('sync.json',JSON.stringify({runId:id,stage:'epg',startedAt:at,updatedAt:at}));
  const runDoc={runId:id,stage:'epg',startedAt:at,watchlist:[],events:[]};
  sqliteSync(['-bail',state.file],{input:'UPDATE discovery_lease SET expires_at=1 WHERE id=1;',encoding:'utf8'});
- const env=envOf(state),scanSize=scan.length,started=Date.now();phase('seal_start');const loadPeak={...peak};for(const name of Object.keys(peak))peak[name]=0;
- await stage(env,runDoc,{holder:{discovery:scan},meta:{programmeRunId:id,updatedAt:at},pending:{'programme.json':{runId:id,updatedAt:at},'discovered-films.json':{}},nextWatchlist:{updatedAt:at,films:[]},uncertain:[],publication:{programmeRunId:base.programmeRunId,phase:'published',fence:base.fence}});
+ const env=envOf(state),scanSize=scan.length,started=Date.now();phase('seal_start');label='stage_start';const loadPeak={...peak};for(const name of Object.keys(peak))peak[name]=0;peakTotal=0;samples=0;
+ const holder={discovery:scan};if(process.env.AIR917_KEEP_SCAN!=='1')scan=null;// the planner nulls `holder.discovery`; a local `scan` would keep the 38 MiB array alive for the whole seal, which the Worker's own epgSync does not
+ await stage(env,runDoc,{holder,meta:{programmeRunId:id,updatedAt:at},pending:{'programme.json':{runId:id,updatedAt:at},'discovered-films.json':{}},nextWatchlist:{updatedAt:at,films:[]},uncertain:[],publication:{programmeRunId:base.programmeRunId,phase:'published',fence:base.fence}});
  const stageMs=Date.now()-started;phase('seal_done');
  clearInterval(timer);sample();
  scan=null;
  const mib=n=>Math.round(n/MIB*10)/10;
  console.log(JSON.stringify({sealed:true,scanItems:scanSize,departures:departed,returns:returned,activeBefore:base.activeItems,stageMs,r2:{puts:state.bucket.puts.length,gets:state.bucket.gets.length,bytesWritten:state.bucket.bytesWritten,bytesRead:state.bucket.bytesRead},
   memoryMiB:{idle:{heapUsed:mib(idle.heapUsed),rss:mib(idle.rss)},retainedScan:{heapUsed:mib(scanLoaded.heapUsed),external:mib(scanLoaded.external),rss:mib(scanLoaded.rss)},
-   loadPeak:{heapUsed:mib(loadPeak.heapUsed),rss:mib(loadPeak.rss)},sealPeak:{heapUsed:mib(peak.heapUsed),external:mib(peak.external),arrayBuffers:mib(peak.arrayBuffers),rss:mib(peak.rss)},heapSizeLimit:mib(v8.getHeapStatistics().heap_size_limit)},keyOf:typeof keyOf}));
+   loadPeak:{heapUsed:mib(loadPeak.heapUsed),rss:mib(loadPeak.rss)},sealPeak:{heapUsed:mib(peak.heapUsed),external:mib(peak.external),arrayBuffers:mib(peak.arrayBuffers),total:mib(peakTotal),sumOfMaxima:mib(peak.heapUsed+peak.external),samples,rss:mib(peak.rss)},liveMiB:live,phasePeakMiB:Object.fromEntries(Object.entries(phasePeaks).filter(([name])=>name!=='before_stage').map(([name,e])=>[name,{heapUsed:mib(e.heapUsed),external:mib(e.external),arrayBuffers:mib(e.arrayBuffers),total:mib(e.total)}])),heapSizeLimit:mib(v8.getHeapStatistics().heap_size_limit)},keyOf:typeof keyOf}));
 }
 const active0=(rest,flag)=>Number(flag('--active',42156));
 // The published active ledger (the scan a dataset would hold) as NDJSON, and a pool of archive-only payloads for returns, written by the unconstrained builder so the measured process
@@ -280,7 +313,7 @@ export async function main(argv){
   console.log(JSON.stringify({command,universe:result.universe,activeScan:activeScan.length,seal:sealed,archive:archiveSummary(result.state),ms:Date.now()-started,r2Objects:fs.readdirSync(path.join(dir,'r2')).length}));
   return;
  }
- if(command==='measure')return measure({dir,departures:Number(flag('--departures',2000)),returns:Number(flag('--returns',200)),heapMb:Number(flag('--heap-mb',128)),keep:rest.includes('--keep')});
+ if(command==='measure')return measure({dir,departures:Number(flag('--departures',2000)),returns:Number(flag('--returns',200)),heapMb:Number(flag('--heap-mb',128)),keep:rest.includes('--keep'),repeat:Number(flag('--repeat',1))});
  if(command==='child')return child({dir,departures:Number(flag('--departures',2000)),returns:Number(flag('--returns',200))});
  throw new Error('unknown command');
 }

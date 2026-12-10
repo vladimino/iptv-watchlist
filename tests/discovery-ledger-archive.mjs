@@ -15,7 +15,7 @@ function makeStore(){
   async put(key,value,options={}){
    if(store.onPut)await store.onPut(key,value,options);
    const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;
-   records.set(key,JSON.parse(value));etags.set(key,String(++revision));puts.push(key);return {etag:etags.get(key)};
+   records.set(key,JSON.parse(typeof value==='string'?value:new TextDecoder().decode(value)));etags.set(key,String(++revision));puts.push(key);return {etag:etags.get(key)};
   },
   async list({prefix=''}={}){return {objects:[...records.keys()].filter(k=>k.startsWith(prefix)).sort().map(key=>({key})),truncated:false};},
   set(key,value){records.set(key,structuredClone(value));etags.set(key,String(++revision));}

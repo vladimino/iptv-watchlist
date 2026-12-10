@@ -1,6 +1,6 @@
 // AIR-841 (ADR 0246 node I5b). The relational Stage C control and import state of Personal: the Diary-identity check reservation and backlog, the rated-candidate archive state, the baseline chunk
 // intent / per-item application / terminal receipt, the documents-manifest, and the sync run lease with the executor mode and orchestration control record. OFFLINE and INERT: nothing in the Worker
-// imports this module (build.mjs never names it), the schema it needs lives in migrations/staged/personal-control-relational.sql on top of the I1 staged schema (both unnumbered, applied by nothing),
+// imports this module (build.mjs never names it), the schema it needs lives in the I5b section of migrations/0073_personal_facts_g1_candidate.sql on top of the I1 section (admitted in one numbered file, applied by nothing),
 // and the authority that serves Personal today (`ratings_document` / `ratings_view` and the control documents inside it) is not read or written here. A schema without the staged objects is the PROVEN
 // inert state: every writer refuses with the typed `stage_not_open` (`schema_absent`) and `controlRoute` answers the legacy `doc` route.
 //
