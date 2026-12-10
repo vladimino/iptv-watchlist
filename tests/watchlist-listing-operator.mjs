@@ -12,6 +12,7 @@ import * as Evidence from '../src/watchlist-listing-evidence.js';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import * as Op from '../scripts/watchlist-listing-evidence-production.mjs';
 import * as Inventory from '../scripts/watchlist-listing-inventory.mjs';
+import * as InventoryFormat from '../scripts/watchlist-listing-inventory-format.mjs';
 import {G1_TEXT,predecessorSql,postG1CaptureSql} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-listing-operator-'));
@@ -52,14 +53,14 @@ function oldPublish(file,lids,scanId,observedAt){
  return {...rawRun(file,statements.join(';\n')+';'),snapshotId:sid,version};
 }
 // The production state: a populated pre-G1 history, then the numbered G1 file and its capture row at the pointer version (the G1 operation), authority d1/open generation 1.
-async function g1World({history=[[['lbA','lbB'],'h1',1],[['lbA','lbB','lbC'],'h2',2],[['lbA','lbC','lbU'],'h3',3]],ledger=[]}={}){
+async function g1World({history=[[['lbA','lbB'],'h1',1],[['lbA','lbB','lbC'],'h2',2],[['lbA','lbC','lbU'],'h3',3]],ledger=[],captureAt=null}={}){
  const file=path.join(root,'db-'+(copies++)+'.sqlite');fs.copyFileSync(base,file);
  sqlite(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;");
  const db=d1Standin(file);
  for(const [lids,id,minute] of history){await publishOn(db,lids,id,minute);await drain(db);}
  sqlite(file,G1_TEXT);
  const v=pointer(file).version;
- sqlite(file,postG1CaptureSql(v));
+ sqlite(file,postG1CaptureSql(captureAt??v));
  for(const lid of ledger){const first=rows(file,'SELECT snapshot_id FROM watchlist_snapshot WHERE version=1')[0].snapshot_id;sqlite(file,"INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,next_retry_at,last_reason,resolved_by,updated_at) VALUES ('"+lid+"','"+first+"',1,'superseded',0,NULL,NULL,NULL,'"+at(0)+"');");}
  return {file,db};
 }
@@ -73,11 +74,25 @@ const LEGACY=[
 ];
 const IDENTITY=await Evidence.legacyInventoryIdentity(LEGACY);
 const DIGEST=IDENTITY.digest;
+// A complete v2 inventory document (legacy facts, the frozen non-legacy witnesses, bundle provenance, counts), read back through the operator's own reader.
+const PLAN_DIGEST='d'.repeat(64);
+async function makeInventory(legacy,{witnesses=[],excluded=[],pinnedPointerVersion=0}={}){
+ const l=await Evidence.legacyInventoryIdentity(legacy),f=await Evidence.frozenWitnessIdentity(witnesses,excluded);
+ assert.equal(f.ok,true);
+ const counts=InventoryFormat.inventoryCounts({input:legacy.length,...l},f);
+ const document={format:Inventory.INVENTORY_FORMAT,bundle:{manifestId:'fixture',frozenAt:at(0),planDigest:PLAN_DIGEST},legacyDigest:l.digest,counts,legacyFacts:legacy,frozen:{digest:f.digest,pinnedPointerVersion,knownKeys:f.rows.length,witnesses:f.rows,excluded:f.excluded}};
+ const text=JSON.stringify(document),read=await InventoryFormat.readInventory(text);
+ assert.equal(read.ok,true,read.reason);
+ return {document,text,read};
+}
+const paramsOf=read=>({legacyFacts:read.legacyFacts,legacyDigest:read.legacyDigest,expectedLegacyDigest:read.legacyDigest,frozenWitnesses:read.frozenWitnesses,frozenExcluded:read.frozenExcluded,frozenDigest:read.frozenDigest,inventorySha256:read.inventorySha256,expectedInventorySha256:read.inventorySha256,frozenPointerVersion:read.pinnedPointerVersion,bundle:read.bundle,counts:read.counts});
+const INV=await makeInventory(LEGACY);
 const MANIFEST=Op.manifestSha256(),OPDIGEST=Op.operatorSha256();
 const clockAt=ms=>()=>ms;
 const ctxOf=()=>{const ctx={writeState:'none',bookmarks:{},batches:0,track(state){ctx.writeState=state;},readBookmark:async()=>({bookmark:'m'})};return ctx;};
 const asStatement=binding=>({...binding,async batch(statements){try{return await binding.batch(statements);}catch(error){throw new D1Error('statement',String(error.message||error));}}});
-const pins=(made,over={})=>({pointerVersion:pointer(made.file).version,generation:capability(made.file).generation,manifestSha256:MANIFEST,operatorSha256:OPDIGEST,legacyFacts:LEGACY,legacyDigest:DIGEST,expectedLegacyDigest:DIGEST,...over});
+const authorityOf=file=>rows(file,'SELECT mode,generation,writes FROM watchlist_authority WHERE id=1')[0];
+const pins=(made,over={})=>({pointerVersion:pointer(made.file).version,generation:capability(made.file).generation,authorityGeneration:authorityOf(made.file).generation,manifestSha256:MANIFEST,operatorSha256:OPDIGEST,...paramsOf(INV.read),...over});
 const run=(command,made,p,{binding=made.db,ctx=ctxOf(),clock=clockAt(NOW)}={})=>Op.execute(command,{binding,ctx,params:p,clock});
 const stopped=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason)+' '+JSON.stringify(error.details||{}).slice(0,500));return error;}assert.fail('expected '+reason);};
 const noWrites=(made,before)=>{assert.equal(evidenceCount(made.file),before.evidence);assert.deepEqual(capability(made.file),before.capability);assert.equal(pointer(made.file).version,before.pointer);};
@@ -95,8 +110,9 @@ const snap=made=>({evidence:evidenceCount(made.file),capability:capability(made.
  assert.equal(noConfig.exit,2);assert.equal(noConfig.result.reason,'configuration');assert.equal(noConfig.result.writes,false);
  for(const bad of [['--seed'],['--target','other','--status'],['--target','iptv','--seed'],['--target','iptv','--seed','--confirm','seal'],['--target','iptv','--seed','--confirm','seed','--pointer-version','1'],['--target','iptv','--seal','--status']])assert.throws(()=>Op.parseArgs(['node','op',...bad]),error=>error instanceof OperatorStop&&error.exit===2,bad.join(' '));
  const hex='a'.repeat(64);
- const full=(command,extra=[])=>['node','op','--target','iptv','--'+command,'--confirm',command,'--inventory','i.json','--legacy-digest',hex,'--manifest-sha256',hex,'--operator-sha256',hex,'--pointer-version','5','--generation','0',...extra];
- assert.equal(Op.parseArgs(full('seed')).params.pointerVersion,5);
+ const full=(command,extra=[])=>['node','op','--target','iptv','--'+command,'--confirm',command,'--inventory','i.json','--legacy-digest',hex,'--inventory-sha256',hex,'--manifest-sha256',hex,'--operator-sha256',hex,'--pointer-version','5','--generation','0','--authority-generation','1',...extra];
+ assert.equal(Op.parseArgs(full('seed')).params.pointerVersion,5);assert.equal(Op.parseArgs(full('seed')).params.authorityGeneration,1);
+ for(const missing of ['--inventory-sha256','--authority-generation']){const argv=full('seed');const at0=argv.indexOf(missing);argv.splice(at0,2);assert.throws(()=>Op.parseArgs(argv),error=>error.reason==='usage',missing+' is part of the envelope');}
  assert.throws(()=>Op.parseArgs(full('seed',['--captured-through','1'])),error=>error.reason==='usage','seed takes no captured-through');
  assert.throws(()=>Op.parseArgs(full('catch-up')),error=>error.reason==='usage','catch-up needs its starting prefix');
  assert.equal(Op.parseArgs(full('catch-up',['--captured-through','3'])).params.capturedThrough,3);
@@ -276,10 +292,11 @@ let seededWorld=null;
  assert.throws(()=>binding.prepare('SELECT ?').bind('x'.repeat(200*1024)),error=>error.reason==='batch_too_large');
  assert.throws(()=>binding.prepare('SELECT 1').bind(...Array(101).fill(1)),error=>error.reason==='batch_too_large');
  await assert.rejects(binding.batch(Array(2001).fill({text:'SELECT 1'})),error=>error.reason==='batch_too_large');
- const inventoryText=JSON.stringify({format:Inventory.INVENTORY_FORMAT,legacyFacts:LEGACY,legacyDigest:DIGEST});
+ const inventoryText=INV.text;
  const common=['node','op','--target','iptv'];
  const gen=capability(made.file).generation,v=pointer(made.file).version;
- const pinArgs=['--inventory','inv.json','--legacy-digest',DIGEST,'--manifest-sha256',MANIFEST,'--operator-sha256',OPDIGEST,'--pointer-version',String(v),'--generation',String(gen)];
+ const pinArgsOf=(version,generation)=>['--inventory','inv.json','--legacy-digest',DIGEST,'--inventory-sha256',INV.read.inventorySha256,'--manifest-sha256',MANIFEST,'--operator-sha256',OPDIGEST,'--pointer-version',String(version),'--generation',String(generation),'--authority-generation',String(authorityOf(made.file).generation)];
+ const pinArgs=pinArgsOf(v,gen);
  let marks=0;
  const deps={binding,bookmark:async()=>({bookmark:'bk'+(marks++)})};
  const statusRun=await Op.runListingEvidenceOperation({argv:[...common,'--status','--inventory','inv.json'],deps,clock:clockAt(NOW),readFile:()=>inventoryText});
@@ -288,9 +305,9 @@ let seededWorld=null;
  assert.equal(seedRun.exit,0,JSON.stringify(seedRun.result).slice(0,600));
  assert.equal(seedRun.result.writeState,'committed');assert.equal(seedRun.result.result.accountingProven,true,'the production binding returns the changes() rows');
  assert.ok(seedRun.result.bookmarkBefore&&seedRun.result.bookmarkAfter,'a recovery bookmark brackets the write');
- const badInventory=await Op.runListingEvidenceOperation({argv:[...common,'--seed','--confirm','seed',...pinArgs],deps,clock:clockAt(NOW),readFile:()=>JSON.stringify({format:Inventory.INVENTORY_FORMAT,legacyFacts:LEGACY.slice(0,2),legacyDigest:DIGEST})});
+ const badInventory=await Op.runListingEvidenceOperation({argv:[...common,'--seed','--confirm','seed',...pinArgs],deps,clock:clockAt(NOW),readFile:()=>JSON.stringify({...INV.document,legacyFacts:LEGACY.slice(0,2)})});
  assert.equal(badInventory.exit,3);assert.equal(badInventory.result.reason,'inventory_digest_mismatch');assert.equal(badInventory.result.writeState,'none');
- const wrongPin=await Op.runListingEvidenceOperation({argv:[...common,'--seed','--confirm','seed',...pinArgs.slice(0,-4),'--pointer-version','99','--generation','0'],deps,clock:clockAt(NOW),readFile:()=>inventoryText});
+ const wrongPin=await Op.runListingEvidenceOperation({argv:[...common,'--seed','--confirm','seed',...pinArgsOf(99,0)],deps,clock:clockAt(NOW),readFile:()=>inventoryText});
  assert.equal(wrongPin.result.reason,'pointer_moved');assert.equal(wrongPin.result.writeState,'none');
 }
 
@@ -314,12 +331,13 @@ let seededWorld=null;
  const file=path.join(root,'bundle.json');fs.writeFileSync(file,JSON.stringify(bundle));
  const cli=spawnSync(process.execPath,['scripts/watchlist-listing-inventory.mjs',file],{encoding:'utf8'});
  assert.equal(cli.status,0,cli.stderr);assert.equal(JSON.parse(cli.stdout).legacyDigest,inventory.legacyDigest);
+ assert.ok(JSON.parse(cli.stdout).frozen&&JSON.parse(cli.stdout).inventorySha256===read.inventorySha256,'the CLI prints the whole acceptance set and the pin the operator recomputes');
  assert.equal(spawnSync(process.execPath,['scripts/watchlist-listing-inventory.mjs'],{encoding:'utf8'}).status,2);
 }
 
 // ===== 10. bounded execution at scale (offline fixture; production counts are NOT measured here) =====
 {
- const SNAPSHOTS=40,MEMBERS=1000,LEDGER=3000,LEGACY_KEYS=20000;
+ const SNAPSHOTS=40,MEMBERS=1000,LEDGER=8000,LEGACY_KEYS=20000,FROZEN_KEYS=20000,CAPTURED_AT=35;
  const file=path.join(root,'scale.sqlite');fs.copyFileSync(base,file);
  sqlite(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;");
  const lines=['BEGIN'];
@@ -338,29 +356,248 @@ let seededWorld=null;
  lines.push("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<"+(LEDGER-1)+") INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) SELECT 'led'||i, 'scale-1', 1, CASE i%4 WHEN 0 THEN 'pending' WHEN 1 THEN 'resolved' WHEN 2 THEN 'superseded' ELSE 'terminal' END, 0, NULL, NULL, NULL, "+esc(at(0))+" FROM n");
  lines.push('COMMIT');
  sqlite(file,lines.join(';\n')+';');
- sqlite(file,G1_TEXT);sqlite(file,postG1CaptureSql(SNAPSHOTS));
+ sqlite(file,G1_TEXT);sqlite(file,postG1CaptureSql(CAPTURED_AT));
  const db=d1Standin(file);
  const legacy=Array.from({length:LEGACY_KEYS},(_,i)=>({sourceKey:i%2?'lb-sc'+i:'tmdb-'+(100000+i),witnessedAt:i%7===0?null:at(-i%500),sourceRef:'ratings_view:'+i}));
- const identity=await Evidence.legacyInventoryIdentity(legacy);
+ const frozenRows=Array.from({length:FROZEN_KEYS},(_,i)=>i%3===0?{key:'letterboxd:fz'+i,witnessKind:'ledger',witnessedAt:null,sourceRef:'watchlist_admission_pending'}:{key:'letterboxd:fz'+i,witnessKind:'retained_member',witnessedAt:i%3===1?at(-i%500):null,sourceRef:'frozen-'+(i%40)});
+ const scale=await makeInventory(legacy,{witnesses:frozenRows,pinnedPointerVersion:SNAPSHOTS});
  const made={file,db},ctx=ctxOf();
  const started=Date.now();
  const sizes={statements:0,bytes:0};
  const metered={...db,async batch(statements){sizes.statements=Math.max(sizes.statements,statements.length);sizes.bytes=Math.max(sizes.bytes,statements.reduce((sum,item)=>sum+Buffer.byteLength(item.text,'utf8'),0));return db.batch(statements);}};
- const p=pins(made,{legacyFacts:legacy,legacyDigest:identity.digest,expectedLegacyDigest:identity.digest});
+ const p=pins(made,paramsOf(scale.read));
+ const retainedRows=rows(file,'SELECT (SELECT COUNT(*) FROM watchlist_member)+(SELECT COUNT(*) FROM watchlist_change) AS n')[0].n;
+ assert.ok(retainedRows<=Op.BOUNDS.retainedRows&&LEDGER<=Op.BOUNDS.ledgerRows&&LEGACY_KEYS<=Op.BOUNDS.legacyDistinctKeys&&FROZEN_KEYS<=Op.BOUNDS.frozenWitnesses,'the fixture exercises sizes inside every bound');
  const receipt=await run('seed',made,p,{binding:metered,ctx});
  const seedMs=Date.now()-started;
- assert.equal(receipt.result.parity.missing,0,'zero missing keys at scale');
- assert.equal(receipt.result.accounting.inputDistinct,receipt.result.accounting.seeded+receipt.result.accounting.alreadyPresent);
+ assert.equal(receipt.result.parity.missing,0,'zero missing keys at scale');assert.equal(receipt.result.parity.counts.frozen,0);
+ assert.equal(receipt.result.accounting.reconciled,true);assert.equal(receipt.result.accounting.inputDistinct,receipt.result.accounting.seeded+receipt.result.accounting.alreadyPresent);
  assert.equal(receipt.after.evidence.total,receipt.result.accounting.seeded);
+ assert.equal(receipt.result.classes.frozen.seeded,FROZEN_KEYS);
  assert.ok(ctx.largest.statement<100*1024,'every statement is far below the 100 KiB D1 limit');
  assert.ok(sizes.statements<=1000&&sizes.bytes<1024*1024,'every batch stays under the transport defaults (1000 statements, 1 MiB): '+JSON.stringify(sizes));
- assert.ok(ctx.batches>=LEGACY_KEYS/200,'legacy rows go in bounded batches of at most 200 rows');
- // Every pin-bound statement of the retained classes is ONE set-based statement per class and phase (not a per-row loop).
- const catchStarted=Date.now();
- const sealPins=pins(made,{legacyFacts:legacy,legacyDigest:identity.digest,expectedLegacyDigest:identity.digest});
- const sealed=await run('seal',made,sealPins,{ctx:ctxOf()});
- const sealMs=Date.now()-catchStarted;
- assert.equal(sealed.after.capabilityState,'sealed');
- console.log('watchlist-listing-operator scale: '+SNAPSHOTS+' snapshots x '+MEMBERS+' members, '+rows(file,'SELECT COUNT(*) AS n FROM watchlist_change')[0].n+' changes, '+LEDGER+' ledger rows, '+LEGACY_KEYS+' legacy facts -> '+receipt.after.evidence.total+' evidence rows; seed '+seedMs+' ms in '+ctx.batches+' write batches (largest '+ctx.largest.statements+' statements, '+ctx.largest.bytes+' bytes, statement '+ctx.largest.statement+' bytes); seal '+sealMs+' ms (parity + one batch)');
+ assert.ok(ctx.batches>=(LEGACY_KEYS+FROZEN_KEYS)/200,'witness rows go in bounded batches of at most 200 rows');
+ // The catch-up from the lagging prefix and the seal run the same set-based statements over the same tables (one fenced batch each).
+ const catchCtx=ctxOf(),catchStarted=Date.now();
+ const caught=await run('catch-up',made,{...p,capturedThrough:CAPTURED_AT},{ctx:catchCtx});
+ const catchMs=Date.now()-catchStarted;
+ assert.equal(caught.after.capability.capturedThrough,SNAPSHOTS);assert.equal(catchCtx.batches,1,'the catch-up is one batch');assert.equal(caught.result.parity.missing,0);
+ const sealStarted=Date.now(),sealCtx=ctxOf();
+ const sealed=await run('seal',made,p,{ctx:sealCtx});
+ const sealMs=Date.now()-sealStarted;
+ assert.equal(sealed.after.capabilityState,'sealed');assert.equal(sealCtx.batches,1,'the seal is one batch');
+ console.log('watchlist-listing-operator scale: '+SNAPSHOTS+' snapshots x '+MEMBERS+' members, '+rows(file,'SELECT COUNT(*) AS n FROM watchlist_change')[0].n+' changes, '+LEDGER+' ledger rows, '+LEGACY_KEYS+' legacy facts, '+FROZEN_KEYS+' frozen witnesses -> '+receipt.after.evidence.total+' evidence rows; seed '+seedMs+' ms in '+ctx.batches+' write batches (largest '+ctx.largest.statements+' statements, '+ctx.largest.bytes+' bytes, statement '+ctx.largest.statement+' bytes); catch-up '+catchMs+' ms (1 batch); seal '+sealMs+' ms (parity + 1 batch)');
 }
+// ===== 11. the approved envelope is asserted by EVERY write batch (authority, pointer, capability), never freshly adopted =====
+const isWrite=statements=>statements.some(item=>!/^\s*select\b/i.test(item.text));
+// A binding that runs `before(k)` / `after(k)` around the k-th WRITE batch (1-based); a rejected batch is a statement-class rejection, as the transport proves it.
+const hook=(made,{before=()=>{},after=()=>{}}={})=>{let n=0;return asStatement({...made.db,async batch(statements){const write=isWrite(statements);const k=write?++n:0;if(write)before(k,statements);const out=await made.db.batch(statements);if(write)after(k,statements);return out;}});};
+{
+ // the authority generation moves after the final preflight: the FIRST (legacy witness) batch must not commit
+ const a=await g1World({ledger:['lbL']});
+ const ctxA=ctxOf();
+ await stopped(run('seed',a,pins(a),{binding:hook(a,{before:k=>{if(k===1)sqlite(a.file,'UPDATE watchlist_authority SET generation=generation+1 WHERE id=1;');}}),ctx:ctxA}),'refused');
+ assert.equal(evidenceCount(a.file),0,'no witness committed outside the approved authority generation');assert.equal(ctxA.writeState,'none');
+ // the pointer moves (an old-code publication) after the final preflight: the legacy witnesses of the first batch must not commit either
+ const b=await g1World({ledger:['lbL']});
+ await stopped(run('seed',b,pins(b),{binding:hook(b,{before:k=>{if(k===1){const gap=oldPublish(b.file,['lbA','lbC','lbU','lbG'],'gap0',at(4));assert.equal(gap.status,0,gap.stderr);}}})}),'refused');
+ assert.equal(evidenceCount(b.file),0,'a moved pointer aborts the legacy batch: no witness lands out of envelope');
+ // writes held between batches: the next batch aborts, the earlier one is what it was
+ const c=await g1World({ledger:['lbL']});
+ let afterFirst=null;
+ const heldRun=await stopped(run('seed',c,pins(c),{binding:hook(c,{after:k=>{if(k===1){afterFirst=evidenceCount(c.file);sqlite(c.file,"UPDATE watchlist_authority SET writes='held' WHERE id=1;");}}})}),'partial');
+ assert.ok(heldRun);assert.equal(evidenceCount(c.file),afterFirst,'nothing landed after the authority was held');
+ // a seal landing mid-seed (capability generation and mode move): the next batch aborts
+ const d=await g1World({ledger:['lbL']});
+ let afterThird=null;
+ await stopped(run('seed',d,pins(d),{binding:hook(d,{after:k=>{if(k===3){afterThird=evidenceCount(d.file);sqlite(d.file,"UPDATE watchlist_listing_capability SET mode='sealed',generation=generation+1 WHERE id=1;");}}})}),'partial');
+ assert.equal(evidenceCount(d.file),afterThird);
+ // every write batch of a seed carries the three guards (a structural check of the sent SQL)
+ const e=await g1World({ledger:['lbL']});
+ const sent=[];
+ await run('seed',e,pins(e),{binding:hook(e,{before:(k,statements)=>sent.push(statements.map(item=>item.text))})});
+ assert.ok(sent.length>=4);
+ for(const batch of sent){
+  const text=batch.join('\n');
+  assert.match(text,/watchlist_listing_capability WHERE id=1 AND mode='capture' AND generation=0 AND captured_through=3/);
+  assert.match(text,/FROM watchlist_current WHERE id=1 AND version=3/);
+  assert.match(text,/FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=1/);
+ }
+ // the preflight itself refuses a held or moved authority and an incoherent pin
+ const f=await g1World();
+ sqlite(f.file,"UPDATE watchlist_authority SET writes='held' WHERE id=1;");
+ await stopped(run('seed',f,pins(f)),'authority_held');
+ sqlite(f.file,"UPDATE watchlist_authority SET writes='open' WHERE id=1;");
+ await stopped(run('seed',f,pins(f,{authorityGeneration:7})),'authority_moved');
+}
+
+// ===== 12. no false positive accounting or parity acceptance =====
+{
+ // positional, in-range counts only: every malformed shape reads as UNPROVEN, never as zero and never as a scan of arbitrary rows
+ const shapes={
+  shortAnswer:(item,index,total)=>index===0?null:item,
+  misplaced:(item,index,total,text)=>text===CHANGED_SQL?{results:[]}:{results:[{changed:7}]},
+  fractional:(item,index,total,text)=>text===CHANGED_SQL?{results:[{changed:1.5}]}:item,
+  negative:(item,index,total,text)=>text===CHANGED_SQL?{results:[{changed:-1}]}:item,
+  moreThanAttempted:(item,index,total,text)=>/INSERT INTO watchlist_listing_evidence .* VALUES/.test(text)?item:text===CHANGED_SQL?{results:[{changed:999}]}:item,
+ };
+ var CHANGED_SQL='SELECT changes() AS changed';
+ for(const [name,shape] of Object.entries(shapes)){
+  const made=await g1World();
+  const warped={...made.db,async batch(statements){const out=await made.db.batch(statements);if(!isWrite(statements))return out;const list=name==='shortAnswer'?out.slice(1):out.map((item,index)=>shape(item,index,out.length,statements[index].text));return list;}};
+  const direct=await Evidence.seedListingEvidence(warped,{legacyFacts:LEGACY,expectedPointerVersion:pointer(made.file).version,expectedLegacyDigest:DIGEST,expectedGeneration:0,now:NOW});
+  assert.equal(direct.ok,true,name);assert.equal(direct.accountingProven,false,name+' must read as unproven');assert.equal(direct.accounting.seeded,null,name);assert.equal(direct.classes.retainedMembers.seeded,null,name);
+ }
+ // the count of a conflicting insert is what the database reports, never the number of rows attempted
+ const dup=await g1World({ledger:['lbL']});
+ const ctxD=ctxOf();
+ const seen=hook(dup,{before:k=>{if(k===1)sqlite(dup.file,"INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) VALUES ('letterboxd:lbA','ledger',NULL,'concurrent');");}});
+ const duplicate=await stopped(run('seed',dup,pins(dup),{binding:seen,ctx:ctxD}),'write_uncertain');
+ assert.ok(duplicate.details.problems.some(item=>item.startsWith('accounting_unreconciled')),JSON.stringify(duplicate.details.problems));
+ assert.equal(ctxD.writeState,'unknown','a run that did not reconcile is never a committed PASS');
+ const dupDirect=await g1World();
+ const concurrent=await Evidence.seedListingEvidence(hook(dupDirect,{before:k=>{if(k===1)sqlite(dupDirect.file,"INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) VALUES ('letterboxd:lbA','ledger',NULL,'concurrent');");}}),{legacyFacts:LEGACY,expectedPointerVersion:pointer(dupDirect.file).version,expectedLegacyDigest:DIGEST,expectedGeneration:0,now:NOW});
+ assert.equal(concurrent.accountingProven,true);
+ assert.equal(concurrent.legacy.seeded,rows(dupDirect.file,"SELECT COUNT(*) AS n FROM watchlist_listing_evidence WHERE witness_kind='legacy_fact'")[0].n,'legacy.seeded is the database-reported count');
+ assert.equal(concurrent.accounting.reconciled,false);
+ // a parity read that fails is never an acceptance
+ const blindParity=await g1World();
+ const noParity={...blindParity.db,prepare(sql){if(/COUNT\(DISTINCT/.test(sql))throw new Error('parity read failed');return blindParity.db.prepare(sql);}};
+ const unreadable=await stopped(run('seed',blindParity,pins(blindParity),{binding:noParity}),'write_uncertain');
+ assert.ok(unreadable.details.problems.includes('parity_unreadable'),JSON.stringify(unreadable.details.problems));
+ // a replayed seal is never accepted on the generation alone: a lagged sealed capability, a missing parity and an unpinned inventory each stop
+ const lagged=await g1World({captureAt:2});
+ sqlite(lagged.file,"UPDATE watchlist_listing_capability SET mode='sealed',generation=1 WHERE id=1;");
+ await stopped(run('seal',lagged,pins(lagged,{generation:0})),'sealed_lagged');
+ const emptySealed=await g1World();
+ sqlite(emptySealed.file,"UPDATE watchlist_listing_capability SET mode='sealed',generation=1 WHERE id=1;");
+ await stopped(run('seal',emptySealed,pins(emptySealed,{generation:0})),'sealed_unverified');
+ // the pointer moves after the last batch, before the readback: complete for the pin, stale for the live version, never a PASS
+ const late=await g1World({ledger:['lbL']});
+ const moved=await stopped(run('seed',late,pins(late),{binding:hook(late,{after:(k,statements)=>{if(statements.some(item=>/'ledger',NULL,'watchlist_admission_pending'.*first_seen_version<=/.test(item.text))){const gap=oldPublish(late.file,['lbA','lbC','lbU','lbG'],'late',at(5));assert.equal(gap.status,0,gap.stderr);}}})}),'partial');
+ assert.equal(moved.details.reason,'pointer_moved_after_commit');
+ // the same after a catch-up
+ const behind=await g1World({captureAt:2});
+ const seeded=await run('seed',behind,pins(behind));assert.equal(seeded.result.parity.missing,0);
+ const caught=await stopped(run('catch-up',behind,pins(behind,{capturedThrough:2}),{binding:hook(behind,{after:k=>{if(k===1){const gap=oldPublish(behind.file,['lbA','lbC','lbU','lbG'],'late2',at(6));assert.equal(gap.status,0,gap.stderr);}}})}),'partial');
+ assert.equal(caught.details.reason,'pointer_moved_after_commit');
+}
+
+// ===== 13. frozen witness completeness: freeze -> prune -> seed / seal, with the whole acceptance set bound to the executable input =====
+const bundleFrom=async file=>{
+ const documents={links:{},records:[],claims:[],filmsListScan:null,diaryHistory:null,conflicts:null,reassignments:null,
+  watchlist:{pointer:{snapshotId:pointer(file).snapshot_id,version:pointer(file).version},
+   snapshots:rows(file,'SELECT snapshot_id AS snapshotId, version, observed_at AS observedAt FROM watchlist_snapshot ORDER BY version'),
+   members:rows(file,'SELECT snapshot_id AS snapshotId, lid FROM watchlist_member ORDER BY snapshot_id, lid'),
+   changes:rows(file,'SELECT snapshot_id AS snapshotId, kind, lid FROM watchlist_change ORDER BY snapshot_id, kind, lid'),
+   ledger:rows(file,'SELECT lid, state, first_seen_version AS firstSeenVersion FROM watchlist_admission_pending ORDER BY lid')}};
+ const sections=[];for(const [key,value] of Object.entries(documents))sections.push({key,sha256:await sectionDigest(value??null)});
+ return {manifest:{id:'air-901-freeze',complete:true,frozenAt:at(10),documents:sections},documents};
+};
+// Retention of the retained tables (members, changes, effects) plus the cleanup of the ledger row of a key that no retained table names any more.
+const prune=(file,versions)=>{sqlite(file,"DELETE FROM watchlist_admission_pending WHERE lid='lbX';");for(const v of versions){const sid=rows(file,'SELECT snapshot_id FROM watchlist_snapshot WHERE version='+v)[0].snapshot_id;sqlite(file,"DELETE FROM watchlist_effect WHERE snapshot_id='"+sid+"'; DELETE FROM watchlist_change WHERE snapshot_id='"+sid+"'; DELETE FROM watchlist_member WHERE snapshot_id='"+sid+"';");}};
+const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB','lbC'],'f3',3]];
+{
+ // the freeze from the live state, then retention prunes the two oldest snapshots, then the seed
+ const made=await g1World({history:FROZEN_HISTORY,ledger:[]});
+ const frozenInventory=await Inventory.buildInventory(await bundleFrom(made.file));
+ assert.ok(frozenInventory.frozen.witnesses.some(row=>row.key==='letterboxd:lbX'),'the freeze knows the key that retention is about to prune');
+ prune(made.file,[1,2]);
+ assert.equal(rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_member WHERE lid='lbX'")[0].n+rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_change WHERE lid='lbX'")[0].n,0,'lbX is gone from every live retained table');
+ const read=await InventoryFormat.readInventory(JSON.stringify(frozenInventory));assert.equal(read.ok,true,read.reason);
+ const frozenPins=over=>pins(made,{...paramsOf(read),...over});
+ // without the frozen witnesses the live parity could never discover it (the gap this contract closes)
+ const bare=await g1World({history:FROZEN_HISTORY});prune(bare.file,[1,2]);
+ const bareSeed=await run('seed',bare,pins(bare));
+ assert.equal(evidenceOf(bare.file,'letterboxd:lbX'),null,'a live-only seed cannot cover a pruned witness');
+ assert.equal(bareSeed.result.parity.missing,0,'and its live parity reads complete: exactly why the frozen inventory is part of the acceptance set');
+ // with them: covered, with the FROZEN time (never invented)
+ const receipt=await run('seed',made,frozenPins());
+ assert.equal(receipt.result.accountingProven,true);assert.equal(receipt.result.accounting.reconciled,true);assert.equal(receipt.result.parity.counts.frozen,0);assert.equal(receipt.result.parity.missing,0);
+ assert.deepEqual(evidenceOf(made.file,'letterboxd:lbX'),{source_key:'letterboxd:lbX',witness_kind:'retained_member',witnessed_at:at(1),source_ref:rows(made.file,'SELECT snapshot_id FROM watchlist_snapshot WHERE version=1')[0].snapshot_id});
+ assert.ok(!JSON.stringify(receipt).includes('lbX'),'receipts print counts, never keys');
+ assert.equal(receipt.result.frozen.witnesses,frozenInventory.counts.frozenWitnesses);
+ // freeze -> prune -> seal: the seal re-asserts the frozen parity; a frozen key that is not covered refuses, nothing is written
+ const gap=await g1World({history:FROZEN_HISTORY});prune(gap.file,[1,2]);
+ await run('seed',gap,pins(gap));
+ const refusedSeal=await stopped(run('seal',gap,{...pins(gap),...paramsOf(read)}),'refused');
+ assert.ok(refusedSeal.details.counts.frozen>0,'the sealed capability cannot certify a frozen witness that was never covered');assert.equal(capability(gap.file).mode,'capture');
+ const sealed=await run('seal',made,frozenPins({expectedLegacyDigest:receipt.legacyDigest}));
+ assert.equal(sealed.after.capabilityState,'sealed');assert.equal(sealed.result.parity.counts.frozen,0);assert.equal(sealed.inventorySha256,read.inventorySha256);
+ // the reviewed file is bound whole: any change to its content, counts or provenance refuses before a read or a write
+ const tamper=async(mutate,reason)=>{const doc=JSON.parse(JSON.stringify(frozenInventory));mutate(doc);assert.equal((await InventoryFormat.readInventory(JSON.stringify(doc))).reason,reason);};
+ await tamper(doc=>{doc.frozen.witnesses=doc.frozen.witnesses.filter(row=>row.key!=='letterboxd:lbX');},'inventory_digest_mismatch');
+ await tamper(doc=>{doc.counts.frozenWitnesses+=1;},'inventory_counts_mismatch');
+ await tamper(doc=>{doc.bundle.planDigest='nope';},'inventory_shape');
+ await tamper(doc=>{delete doc.frozen;},'inventory_shape');
+ const resealed=JSON.parse(JSON.stringify(frozenInventory));resealed.bundle.manifestId='another-freeze';
+ const other=await InventoryFormat.readInventory(JSON.stringify(resealed));assert.equal(other.ok,true);assert.notEqual(other.inventorySha256,read.inventorySha256,'the provenance is inside the pin');
+ const fresh=await g1World({history:FROZEN_HISTORY});prune(fresh.file,[1,2]);
+ const before=snap(fresh);
+ await stopped(run('seed',fresh,{...pins(fresh),...paramsOf(read),expectedInventorySha256:other.inventorySha256}),'inventory_sha256_mismatch');noWrites(fresh,before);
+ await stopped(run('seed',fresh,{...pins(fresh),...paramsOf(read),frozenPointerVersion:99}),'inventory_ahead_of_live');noWrites(fresh,before);
+ // a frozen inventory with untimed frozen witnesses keeps their time NULL
+ const untimed=await makeInventory(LEGACY,{witnesses:[{key:'letterboxd:lbU2',witnessKind:'retained_member',witnessedAt:null,sourceRef:'frozen-untimed'},{key:'letterboxd:lbT2',witnessKind:'ledger',witnessedAt:null,sourceRef:'watchlist_admission_pending'},{key:'letterboxd:lbT3',witnessKind:'retained_member',witnessedAt:at(2),sourceRef:'frozen-timed'}],pinnedPointerVersion:3});
+ const world=await g1World();
+ const out=await run('seed',world,pins(world,paramsOf(untimed.read)));
+ assert.equal(evidenceOf(world.file,'letterboxd:lbU2').witnessed_at,null);assert.equal(evidenceOf(world.file,'letterboxd:lbT2').witness_kind,'ledger');assert.equal(evidenceOf(world.file,'letterboxd:lbT3').witnessed_at,at(2));assert.equal(out.result.classes.frozen.seeded,3);
+}
+
+// ===== 14. bounds hold for every write command, and the pre-send freshness holds after the bookmark and the final read =====
+{
+ const keep={...Op.BOUNDS};
+ const seeded=await g1World({ledger:['lbL']});await run('seed',seeded,pins(seeded));
+ Op.BOUNDS.retainedRows=1;
+ const before=snap(seeded);
+ const ctxS=ctxOf();await stopped(run('seal',seeded,pins(seeded),{ctx:ctxS}),'bounds_exceeded');assert.equal(ctxS.batches,0);noWrites(seeded,before);
+ Op.BOUNDS.retainedRows=keep.retainedRows;
+ const behind=await g1World({captureAt:2});await run('seed',behind,pins(behind));
+ Op.BOUNDS.ledgerRows=0;
+ const behindBefore=snap(behind);
+ await stopped(run('catch-up',behind,pins(behind,{capturedThrough:2})),'bounds_exceeded');noWrites(behind,behindBefore);
+ Op.BOUNDS.ledgerRows=keep.ledgerRows;
+ const withFrozen=await makeInventory(LEGACY,{witnesses:[{key:'letterboxd:zz1',witnessKind:'ledger',witnessedAt:null,sourceRef:'watchlist_admission_pending'}]});
+ Op.BOUNDS.frozenWitnesses=0;
+ const world=await g1World();const worldBefore=snap(world);
+ await stopped(run('seed',world,pins(world,paramsOf(withFrozen.read))),'bounds_exceeded');noWrites(world,worldBefore);
+ Op.BOUNDS.frozenWitnesses=keep.frozenWitnesses;
+ assert.deepEqual(Op.BOUNDS,keep);
+ // the freshness is checked AFTER the recovery bookmark and the final read: a slow bookmark stops the send, nothing is written
+ const slow=await g1World();
+ let late=false;
+ const ctxL=ctxOf();ctxL.readBookmark=async()=>{late=true;return {bookmark:'slow'};};
+ const slowBefore=snap(slow);
+ await stopped(Op.execute('seed',{binding:slow.db,ctx:ctxL,params:pins(slow),clock:()=>NOW+(late?6*60000:0)}),'preflight_stale');
+ assert.equal(ctxL.batches,0);noWrites(slow,slowBefore);
+}
+
+// ===== 15. recovery evidence: a committed operation with a missing bookmark is its own outcome (never exit 0, never a rerun); the closure is the whole executable input =====
+{
+ const made=await g1World({ledger:['lbL']});
+ const adapter={
+  async allStrict(sql,params){return (await made.db.prepare(sql).bind(...params).all()).results;},
+  async readBatch(texts){return texts.map(text=>rows(made.file,text.replace(/;\s*$/,'')));},
+  async executeRenderedResults(texts){const out=await made.db.batch(texts.map(text=>({text})));return out.map(item=>({success:true,results:item.results||[]}));},
+ };
+ let marks=0;
+ const deps={binding:Op.strictProductionBinding(adapter),bookmark:async()=>{marks++;if(marks>=3)throw new Error('bookmark endpoint unavailable');return {bookmark:'bk'+marks};}};
+ const argv=['node','op','--target','iptv','--seed','--confirm','seed','--inventory','inv.json','--legacy-digest',DIGEST,'--inventory-sha256',INV.read.inventorySha256,'--manifest-sha256',MANIFEST,'--operator-sha256',OPDIGEST,'--pointer-version',String(pointer(made.file).version),'--generation','0','--authority-generation','1'];
+ const reads=new Set();
+ const realRead=fs.readFileSync;
+ fs.readFileSync=(file,...rest)=>{reads.add(String(file));return realRead(file,...rest);};
+ let out;
+ try{out=await Op.runListingEvidenceOperation({argv,deps,clock:clockAt(NOW),readFile:()=>INV.text});}finally{fs.readFileSync=realRead;}
+ assert.equal(out.exit,4,'committed but recovery evidence incomplete');assert.equal(out.result.reason,'recovery_evidence_incomplete');assert.equal(out.result.writeState,'committed');assert.equal(out.result.writes,true);
+ assert.deepEqual(out.result.recoveryEvidence,{before:true,after:false});assert.equal(out.result.retry,false);assert.ok(out.result.bookmarkBefore&&!out.result.bookmarkAfter);
+ assert.ok(evidenceCount(made.file)>0,'the operation committed');
+ // every file the operator read from the repository while running is in the pinned closure (no unpinned runtime read)
+ const closure=new Set(Op.executionClosure().map(line=>path.resolve(line.split(' ')[0])));
+ for(const file of reads){const resolved=path.resolve(file);if(resolved.startsWith(path.resolve('.')+path.sep)&&!resolved.includes('node_modules'))assert.ok(closure.has(resolved),'unpinned runtime read: '+file);}
+ // and the closure has no dynamic import or require the static scan cannot see
+ for(const line of Op.executionClosure()){
+  const text=fs.readFileSync(line.split(' ')[0],'utf8').replace(/\/\/.*$/gm,'').replace(/\/\*[\s\S]*?\*\//g,'');
+  assert.ok(!/\bimport\s*\(|\brequire\s*\(|createRequire/.test(text),'dynamic loading in the pinned closure: '+line.split(' ')[0]);
+ }
+}
+
 console.log('watchlist-listing-operator: all assertions passed');

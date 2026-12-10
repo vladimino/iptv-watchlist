@@ -7,27 +7,35 @@
 //
 //   node scripts/watchlist-listing-inventory.mjs <bundle.json> > legacy-inventory.json
 //
-// The printed `legacyDigest` is the pin of the GO envelope: the operator recomputes it from `legacyFacts` and refuses a file whose own digest differs, so a hand-edited inventory
+// The printed `inventorySha256` (the whole reviewed document: bundle provenance, both digests, the counts) and `legacyDigest` are pins of the GO envelope: the operator recomputes it from `legacyFacts` and refuses a file whose own digest differs, so a hand-edited inventory
 // can never pass. Refusals print one typed JSON line to stderr and exit 1; usage errors exit 2.
 import fs from 'node:fs';
 import {planPersonalBaseline} from '../src/personal-baseline.js';
-import {legacyInventoryIdentity} from '../src/watchlist-listing-evidence.js';
-import {INVENTORY_FORMAT,readInventory} from './watchlist-listing-inventory-format.mjs';
+import {legacyInventoryIdentity,frozenWitnessIdentity} from '../src/watchlist-listing-evidence.js';
+import {INVENTORY_FORMAT,readInventory,inventoryCounts} from './watchlist-listing-inventory-format.mjs';
 
 // The inventory document for one frozen bundle. Pure; the CLI below only reads the file and prints it.
 export async function buildInventory(bundle){
  const plan=await planPersonalBaseline(bundle,{legacyInventory:true});
  const identity=await legacyInventoryIdentity(plan.legacyInventory.facts);
  if(identity.digest!==plan.legacyInventory.digest)throw Object.assign(new Error('inventory digest disagrees with its facts'),{code:'inventory_digest_mismatch'});
- return {
+ const frozenIdentity=await frozenWitnessIdentity(plan.legacyInventory.frozen.witnesses,plan.legacyInventory.frozen.excluded);
+ if(!frozenIdentity.ok)throw Object.assign(new Error('frozen witnesses are malformed'),{code:'inventory_shape'});
+ const counts=inventoryCounts({input:plan.legacyInventory.facts.length,...identity},frozenIdentity);
+ const document={
   format:INVENTORY_FORMAT,
   bundle:{manifestId:plan.manifestId,frozenAt:plan.frozenAt,planDigest:plan.digest},
   legacyDigest:identity.digest,
-  counts:{input:plan.legacyInventory.facts.length,distinctKeys:identity.chosen.length,duplicateWithinInput:identity.duplicateWithinInput,degradedTime:identity.degradedKeys.length,excluded:identity.excluded.length},
+  counts,
   degradedTime:identity.degradedKeys,
   excluded:identity.excluded,
   legacyFacts:plan.legacyInventory.facts,
+  frozen:{digest:frozenIdentity.digest,pinnedPointerVersion:plan.legacyInventory.frozen.pinnedPointerVersion,knownKeys:plan.legacyInventory.frozen.knownKeys,witnesses:frozenIdentity.rows,excluded:frozenIdentity.excluded},
  };
+ // The document must read back through the operator's own reader before it is printed, so the file the owner reviews is the file the operator accepts.
+ const read=await readInventory(JSON.stringify(document));
+ if(!read.ok)throw Object.assign(new Error('inventory does not read back: '+read.reason),{code:read.reason});
+ return {...document,inventorySha256:read.inventorySha256};
 }
 
 export {INVENTORY_FORMAT,readInventory};

@@ -7,13 +7,17 @@
 // listingParity, readListingEvidenceState): this file adds only the production transport, the pins, the preflight, the bounds, the write tracking and the readback verdicts.
 //   * ONE COMMAND = ONE ENVELOPE. `--seed` runs the create-only seed (several fenced batches, restartable by construction: conflict-targeted inserts keep the first witness),
 //     `--catch-up` advances the contiguous prefix in ONE fenced batch, `--seal` flips the capability in ONE fenced batch and arms the database fence. Nothing chains them.
-//   * PINS. Each write names the pointer version V it is bound to, the capability generation G, the legacy inventory digest (`--legacy-digest`, the G2 seed receipt carries it)
-//     and, for catch-up, the prefix it starts from. The digest is the pin of the FROZEN inventory file (scripts/watchlist-listing-inventory.mjs); a file whose own digest, or the
-//     digest of its facts, differs refuses before anything is read or written. The seal re-presents the digest of the seed receipt; it never freshly generates one.
+//   * PINS. Each write names the pointer version V it is bound to, the capability generation G, the authority generation A, the legacy inventory digest (`--legacy-digest`, the G2 seed receipt
+//     carries it), the whole-file pin of the reviewed inventory (`--inventory-sha256`: format, bundle provenance, legacy and frozen digests, counts) and, for catch-up, the prefix it
+//     starts from. The inventory is the FROZEN acceptance set (scripts/watchlist-listing-inventory.mjs): the legacy facts and the frozen retained / ledger witnesses a later retention
+//     prune could otherwise erase; a file whose own digests or counts differ refuses before anything is read or written. The seal re-presents the digest of the seed receipt; it never
+//     freshly generates one. EVERY write batch re-asserts V, G, A (and the prefix) inside the batch: a pin is never adopted from a fresh read.
 //   * NO RETRY, NO REPAIR. A lost reply, a mismatch or an unreadable readback STOPS with `write_uncertain`; nothing is retried or hand-repaired. The seed is idempotent, so the
 //     Controller may authorize a fresh run after a read-only reconciliation (`--status`), as a NEW envelope; this operator never repeats a batch itself.
-//   * BOUNDED. Statement size (100 KiB), batch statements/bytes and the 100-bind limit are enforced by the transport; the operator refuses before writing when the live counts
-//     exceed the preflight bounds measured in the offline evidence (BOUNDS below).
+//   * BOUNDED. Statement size (100 KiB), batch statements/bytes and the 100-bind limit are enforced by the transport; for EVERY write command the operator refuses before writing when
+//     the live counts exceed the preflight bounds exercised in the offline evidence (BOUNDS below), and the preflight must be fresh again after the bookmark and the final read.
+//   * STRICT VERDICT. A run is a committed PASS only with proven and reconciled counts, complete keyed parity and a coherent capability / pointer / authority readback; anything else is
+//     `partial`, `write_uncertain` or (committed, recovery bookmark missing) exit 4, never retried.
 //   * NO activateListingCapture (the capture row exists since G1), no schema change, no flag, Task or Access change, no R2 write, no Watchlist hold, no Personal write. After the seal
 //     the path is roll-forward only; before it, legacy authority is intact.
 import {createHash} from 'node:crypto';
@@ -34,9 +38,11 @@ const stable=value=>JSON.stringify(value,(key,item)=>item&&typeof item==='object
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 export const operatorSha256=()=>sha256(fs.readFileSync(OPERATOR_PATH));
 export const COMMANDS=['status','seed','catch-up','seal'];
-// Preflight bounds. They are an operator safety valve measured on the offline scale fixture (docs/evidence/d1-migration/air-901-listing-evidence-offline-2026-12-10.md), not a
-// product constraint: a live count above one of them refuses BEFORE any write (`bounds_exceeded`) and the owner decides whether to raise it in a new envelope.
-export const BOUNDS={legacyDistinctKeys:100000,retainedRows:1000000,ledgerRows:1000000};
+// Preflight bounds, one set for EVERY write command (the seed, the catch-up and the seal's parity and guards scan the same tables). A bound is the largest size the offline scale
+// fixture actually EXERCISED with headroom (docs/evidence/d1-migration/air-901-listing-evidence-offline-2026-12-10.md: 20,000 legacy keys, 20,000 frozen witnesses, 41,975 retained
+// member+change rows, 8,000 ledger rows), NOT a measured D1 execution limit: D1 timings are unverified and are the owner's to establish. A live count above a bound refuses BEFORE any
+// write (`bounds_exceeded`); raising one is a code change, hence a new operator digest and a new envelope, after a larger fixture or a live measurement justifies it.
+export const BOUNDS={legacyDistinctKeys:25000,frozenWitnesses:25000,retainedRows:50000,ledgerRows:10000};
 // What the approval binds is the executable artifact: the operator and the transitive closure of its relative imports (the delivered evidence tooling and the Watchlist repository
 // included), each by SHA-256, so the bytes reviewed at admission are the bytes that execute.
 const importsOf=text=>[...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n;]*?\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g)].map(match=>match[1]||match[2]);
@@ -109,16 +115,22 @@ export function capabilityState(facts){
  return {state:cap.capturedThrough===cap.pointerVersion?'capture_at_pointer':'capture_lagging'};
 }
 
-// The decision for one command against the live facts and the pins. Pure; the reasons are the typed stops of the runbook.
-export function decide(command,facts,{pointerVersion=null,generation=null,capturedThrough=null}={}){
+// The decision for one command against the live facts and the pins. Pure; the reasons are the typed stops of the runbook. Every pin is compared, never adopted: the capability
+// generation, the pointer version, the authority generation (d1, writes open) and, for the catch-up, the prefix. One coherent preflight: the joined capability/pointer read and the
+// separately read pointer must agree, or a publication landed between the reads.
+export function decide(command,facts,{pointerVersion=null,generation=null,capturedThrough=null,authorityGeneration=null,frozenPointerVersion=null}={}){
  if(facts.schemaVersion===null||facts.schemaVersion<73)return {decision:'schema_unexpected'};
  const state=capabilityState(facts);
  if(['schema_absent','capability_absent','capability_invalid'].includes(state.state))return {decision:state.state,...(state.detail?{detail:state.detail}:{})};
  if(!facts.authority||facts.authority.mode!=='d1')return {decision:'authority_not_d1'};
  if(!facts.pointer)return {decision:'state_unreadable'};
  const cap=facts.capability;
+ if(cap.pointerVersion!==facts.pointer.version)return {decision:'state_incoherent'};
+ if(Number.isInteger(frozenPointerVersion)&&frozenPointerVersion>facts.pointer.version)return {decision:'inventory_ahead_of_live'};
  if(command==='seal'&&cap.mode==='sealed'&&Number.isInteger(generation)&&cap.generation===generation+1)return {decision:'already_sealed'};
  if(cap.mode!=='capture')return {decision:'sealed'};
+ if(facts.authority.writes!=='open')return {decision:'authority_held'};
+ if(facts.authority.generation!==authorityGeneration)return {decision:'authority_moved'};
  if(cap.generation!==generation)return {decision:'generation_moved'};
  if(facts.pointer.version!==pointerVersion)return {decision:'pointer_moved'};
  if(command==='catch-up'){
@@ -126,18 +138,20 @@ export function decide(command,facts,{pointerVersion=null,generation=null,captur
   if(capturedThrough>=pointerVersion)return {decision:'nothing_to_catch_up'};
  }
  if(command==='seal'&&cap.capturedThrough!==pointerVersion)return {decision:'lagged',detail:'captured_through:'+cap.capturedThrough};
- if(command==='seed'){
-  const retainedRows=(facts.retained?.members??0)+(facts.retained?.changes??0);
-  if(retainedRows>BOUNDS.retainedRows||(facts.retained?.ledger??0)>BOUNDS.ledgerRows)return {decision:'bounds_exceeded',detail:'retained_rows'};
- }
+ const retainedRows=(facts.retained?.members??0)+(facts.retained?.changes??0);
+ if(retainedRows>BOUNDS.retainedRows)return {decision:'bounds_exceeded',detail:'retained_rows'};
+ if((facts.retained?.ledger??0)>BOUNDS.ledgerRows)return {decision:'bounds_exceeded',detail:'ledger_rows'};
  return {decision:'proceed'};
 }
 
 const view=facts=>facts?{schemaVersion:facts.schemaVersion,authority:facts.authority,pointer:facts.pointer,capability:facts.capability,capabilityState:capabilityState(facts).state,evidence:facts.evidence,retained:facts.retained}:null;
 const requireInventory=(params,{digestRequired})=>{
- if(!Array.isArray(params.legacyFacts)||typeof params.legacyDigest!=='string')throw new OperatorStop('legacy_inventory_required',2);
- if(digestRequired&&typeof params.expectedLegacyDigest!=='string')throw new OperatorStop('legacy_digest_required',2);
+ if(!Array.isArray(params.legacyFacts)||typeof params.legacyDigest!=='string'||!Array.isArray(params.frozenWitnesses)||typeof params.frozenDigest!=='string'||typeof params.inventorySha256!=='string')throw new OperatorStop('legacy_inventory_required',2);
+ if(digestRequired&&(typeof params.expectedLegacyDigest!=='string'||typeof params.expectedInventorySha256!=='string'))throw new OperatorStop('legacy_digest_required',2);
  if(typeof params.expectedLegacyDigest==='string'&&params.expectedLegacyDigest!==params.legacyDigest)throw new OperatorStop('legacy_inventory_mismatch',3);
+ if(typeof params.expectedInventorySha256==='string'&&params.expectedInventorySha256!==params.inventorySha256)throw new OperatorStop('inventory_sha256_mismatch',3);
+ if(params.legacyFacts.length>BOUNDS.legacyDistinctKeys*4||new Set(params.legacyFacts.map(entry=>entry?.sourceKey)).size>BOUNDS.legacyDistinctKeys)throw new OperatorStop('bounds_exceeded',3,{reason:'legacy_keys'});
+ if(params.frozenWitnesses.length>BOUNDS.frozenWitnesses)throw new OperatorStop('bounds_exceeded',3,{reason:'frozen_witnesses'});
 };
 
 // The write tracker: a batch that was SENT and has not provably returned leaves the write state `unknown`; a returned batch is `committed`.
@@ -169,34 +183,41 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  const startedMs=clock();
  const manifest=manifestSha256(root),opDigest=operatorSha256();
  let current=await readFacts(binding);
+ const frozenArgs=()=>({frozenWitnesses:params.frozenWitnesses,frozenExcluded:params.frozenExcluded??[],expectedFrozenDigest:params.frozenDigest});
  if(command==='status'){
   const out={operation:'status',writes:false,writeState:'none',manifestSha256:manifest,operatorSha256:opDigest,dependencies:executionClosure(root),bounds:BOUNDS,at:new Date(clock()).toISOString(),...view(current),
    unobservable:['Workflow instances and the Letterboxd Sync mode document','deployed Worker version, traffic routing and old-code instances','Scheduled Tasks','D1 account and UUID (checked by the transport)']};
   if(Array.isArray(params.legacyFacts)){
-   const parity=await listingParity(binding,{legacyFacts:params.legacyFacts});
+   const parity=await listingParity(binding,{legacyFacts:params.legacyFacts,...(Array.isArray(params.frozenWitnesses)?{frozenWitnesses:params.frozenWitnesses}:{})});
    out.legacyDigest=params.legacyDigest;out.parity=parity;
+   if(typeof params.inventorySha256==='string')out.inventory={sha256:params.inventorySha256,frozenDigest:params.frozenDigest,bundle:params.bundle,counts:params.counts,pinnedPointerVersion:params.frozenPointerVersion};
   }
   return out;
  }
  if(params.manifestSha256!==manifest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
  requireInventory(params,{digestRequired:true});
- const pins={pointerVersion:params.pointerVersion,generation:params.generation,capturedThrough:params.capturedThrough??null};
- if(command==='seed'){
-  const retained=(current.retained?.members??0)+(current.retained?.changes??0);
-  const keys=new Set(params.legacyFacts.map(entry=>entry?.sourceKey)).size;
-  if(keys>BOUNDS.legacyDistinctKeys)throw new OperatorStop('bounds_exceeded',3,{reason:'legacy_keys',keys,retained});
- }
+ const pins={pointerVersion:params.pointerVersion,generation:params.generation,capturedThrough:params.capturedThrough??null,authorityGeneration:params.authorityGeneration,frozenPointerVersion:params.frozenPointerVersion};
  const verdict=decide(command,current,pins);
- if(verdict.decision==='already_sealed')return {operation:command,writes:false,writeState:'none',decision:'already_sealed',after:view(current)};
+ if(verdict.decision==='already_sealed'){
+  // A replay is a read-only answer, but never on the generation alone: the sealed state must be coherent (captured_through at the pointer, not below the pin) and the keyed parity
+  // over the pinned legacy and frozen inventory must still read complete.
+  const state=capabilityState(current).state;
+  if(state!=='sealed'||current.capability.capturedThrough<pins.pointerVersion||current.pointer.version<pins.pointerVersion)throw new OperatorStop(state==='sealed_lagged'?'sealed_lagged':'sealed_unverified',3,{state:view(current)});
+  const parity=await listingParity(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses});
+  if(!parity.ok||parity.missing>0)throw new OperatorStop('sealed_unverified',3,{parity,state:view(current)});
+  return {operation:command,writes:false,writeState:'none',decision:'already_sealed',parity,after:view(current)};
+ }
  if(verdict.decision!=='proceed')throw new OperatorStop(verdict.decision,3,{...(verdict.detail?{detail:verdict.detail}:{}),state:view(current)});
- if(clock()-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3);
- // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread.
+ const stale=()=>{if(clock()-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3);};
+ stale();
+ // A recovery bookmark first, then the final reread: the observation that justifies the send is the reread, and the freshness is checked AFTER it.
  if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before:mark};}
  const fresh=await readFacts(binding);
  const again=decide(command,fresh,pins);
  if(again.decision!=='proceed')throw new OperatorStop(again.decision,3,{state:view(fresh),beforeImage:imageOf(current)});
  if(stable(imageOf(current))!==stable(imageOf(fresh)))throw new OperatorStop('intervening_write',3,{state:view(fresh),beforeImage:imageOf(current)});
+ stale();
  current=fresh;
  ctx.beforeImage=imageOf(current);
  const tracked=trackBatches(binding,ctx);
@@ -204,9 +225,9 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  let result;
  ctx.submitted={command};
  try{
-  if(command==='seed')result=await seedListingEvidence(tracked,{legacyFacts:params.legacyFacts,expectedPointerVersion:params.pointerVersion,expectedLegacyDigest:params.expectedLegacyDigest,now});
-  else if(command==='catch-up')result=await catchUpListingEvidence(tracked,{expectedCapturedThrough:params.capturedThrough,expectedPointerVersion:params.pointerVersion,expectedGeneration:params.generation,legacyFacts:params.legacyFacts,expectedLegacyDigest:params.expectedLegacyDigest,now});
-  else result=await sealListingEvidence(tracked,{expectedGeneration:params.generation,expectedPointerVersion:params.pointerVersion,legacyFacts:params.legacyFacts,expectedLegacyDigest:params.expectedLegacyDigest,now});
+  if(command==='seed')result=await seedListingEvidence(tracked,{legacyFacts:params.legacyFacts,expectedPointerVersion:params.pointerVersion,expectedLegacyDigest:params.expectedLegacyDigest,expectedGeneration:params.generation,expectedCapturedThrough:current.capability.capturedThrough,expectedAuthorityGeneration:params.authorityGeneration,...frozenArgs(),now});
+  else if(command==='catch-up')result=await catchUpListingEvidence(tracked,{expectedCapturedThrough:params.capturedThrough,expectedPointerVersion:params.pointerVersion,expectedGeneration:params.generation,expectedAuthorityGeneration:params.authorityGeneration,legacyFacts:params.legacyFacts,expectedLegacyDigest:params.expectedLegacyDigest,...frozenArgs(),now});
+  else result=await sealListingEvidence(tracked,{expectedGeneration:params.generation,expectedPointerVersion:params.pointerVersion,expectedAuthorityGeneration:params.authorityGeneration,legacyFacts:params.legacyFacts,expectedLegacyDigest:params.expectedLegacyDigest,...frozenArgs(),now});
  }catch(error){
   // The tooling returns typed answers and does not throw; a throw is an unexpected fault after a possible write.
   throw new OperatorStop(ctx.writeState==='none'?'tool_fault':'write_uncertain',3,{step:command,message:String(error?.message||error).slice(0,200)});
@@ -219,29 +240,46 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
   // multi-batch seed landed and a later one was refused: a PARTIAL seed (create-only, so safe to continue under a new envelope after a read-only reconciliation). `unknown`: a
   // batch was sent and its outcome is not proven: reconciled read-only, never retried here.
   const state=ctx.writeState;
-  throw new OperatorStop(state==='none'?'refused':state==='unknown'?'write_uncertain':'partial',3,{step:command,reason:result.reason,...(result.counts?{counts:result.counts}:{}),...(state==='none'?{}:{evidenceBefore:current.evidence?.total,evidenceAfter:after.evidence?.total}),state:view(after),beforeImage:ctx.beforeImage});
+  throw new OperatorStop(state==='none'?'refused':state==='unknown'?'write_uncertain':'partial',3,{step:command,reason:result.reason,...(result.step?{failedPhase:result.step}:{}),...(result.counts?{counts:result.counts}:{}),...(state==='none'?{}:{evidenceBefore:current.evidence?.total,evidenceAfter:after.evidence?.total}),state:view(after),beforeImage:ctx.beforeImage});
  }
+ // ---- the verdict: committed PASS only with proven counts, complete parity and a coherent capability/pointer/authority readback ----
  const problems=[];
  const cap=after.capability;
- const quiet=Boolean(cap)&&cap.pointerVersion===pins.pointerVersion;
+ const quiet=Boolean(cap)&&Boolean(after.pointer)&&after.pointer.version===pins.pointerVersion&&cap.pointerVersion===pins.pointerVersion;
  if(!after.authority||after.authority.mode!=='d1'||stable(after.authority)!==stable(current.authority))problems.push('authority');
  if(!cap)problems.push('capability_unreadable');
  else if(command==='seal'){
   if(cap.mode!=='sealed'||cap.generation!==pins.generation+1)problems.push('capability:not_sealed');
   if(cap.capturedThrough<pins.pointerVersion)problems.push('capability:prefix_below_pin');
+  const state=capabilityState(after).state;
+  if(state!=='sealed')problems.push('capability:'+state);
  }else{
   if(cap.mode!=='capture'||cap.generation!==pins.generation)problems.push('capability:moved');
-  if(command==='catch-up'&&cap.capturedThrough<pins.pointerVersion)problems.push('capability:prefix_below_pin');
-  if(command==='seed'&&cap.capturedThrough<(current.capability?.capturedThrough??0))problems.push('capability:prefix_regressed');
+  if(quiet&&command==='catch-up'&&cap.capturedThrough!==pins.pointerVersion)problems.push('capability:prefix_not_at_pin');
+  if(quiet&&command==='seed'&&cap.capturedThrough!==current.capability.capturedThrough)problems.push('capability:prefix_moved');
  }
- if(command!=='seal'&&result.accountingProven===false)problems.push('accounting_unproven');
- if(command==='seed'&&result.accountingProven&&quiet&&after.evidence.total!==current.evidence.total+result.accounting.seeded)problems.push('evidence_count:'+current.evidence.total+'+'+result.accounting.seeded+'!='+after.evidence.total);
- if(command!=='seal'&&result.parity&&result.parity.ok&&result.parity.missing>0&&quiet)problems.push('parity:'+result.parity.missing);
  if(after.evidence.total<current.evidence.total)problems.push('evidence_regressed');
+ if(command==='seal'){
+  const parity=await listingParity(binding,{legacyFacts:params.legacyFacts,frozenWitnesses:params.frozenWitnesses});
+  result={...result,parity};
+  if(!parity.ok)problems.push('parity_unreadable');else if(parity.missing>0)problems.push('parity:'+parity.missing);
+ }else{
+  if(result.accountingProven!==true)problems.push('accounting_unproven');
+  if(command==='seed'&&result.accounting?.reconciled===false)problems.push('accounting_unreconciled:'+result.accounting.inputDistinct+'!='+result.accounting.seeded+'+'+result.accounting.alreadyPresent);
+  if(!result.parity||result.parity.ok!==true)problems.push('parity_unreadable');
+  else if(result.parity.missing>0&&quiet)problems.push('parity:'+result.parity.missing);
+  if(result.accountingProven===true&&quiet){
+   const seeded=command==='seed'?result.accounting.seeded:Object.values(result.classes).reduce((sum,item)=>sum+item.seeded,0);
+   if(after.evidence.total!==current.evidence.total+seeded)problems.push('evidence_count:'+current.evidence.total+'+'+seeded+'!='+after.evidence.total);
+  }
+ }
  if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{step:command,reason:'readback_mismatch',problems,result:summary(result),state:view(after),beforeImage:ctx.beforeImage});}
+ // Every write of this run landed inside the approved envelope, but the pointer moved before the readback: a complete run for the pinned version, a stale one for the live version. Not a
+ // PASS: the next envelope starts from a fresh status. (A sealed capability legitimately follows the pointer through the fence.)
+ if(!quiet&&command!=='seal'){ctx.track('committed');throw new OperatorStop('partial',3,{step:command,reason:'pointer_moved_after_commit',result:summary(result),state:view(after),beforeImage:ctx.beforeImage});}
  ctx.track('committed');
  ctx.submitted=null;
- return {operation:command,writes:true,writeState:'committed',manifestSha256:manifest,operatorSha256:opDigest,pins,legacyDigest:params.legacyDigest,result:summary(result),before:view(current),after:view(after),batches:ctx.batches||0,largest:ctx.largest||null,
+ return {operation:command,writes:true,writeState:'committed',manifestSha256:manifest,operatorSha256:opDigest,pins,legacyDigest:params.legacyDigest,inventorySha256:params.inventorySha256,result:summary(result),before:view(current),after:view(after),batches:ctx.batches||0,largest:ctx.largest||null,
   nextStep:command==='seed'?'Controller independent readback; then catch-up and seal under their own envelopes (the seal needs the digest of THIS receipt)':command==='catch-up'?'Controller independent readback; the seal is a separate envelope':'Controller independent readback of the sealed capability, the fence trigger and the keyed parity; roll-forward only'};
 }
 // The receipt keeps counts, digests and codes: never the legacy facts, keys or lids.
@@ -253,7 +291,7 @@ const summary=result=>{
 };
 const PREFLIGHT_MAX_MS=5*60*1000;
 
-const OPTIONS={'--target':'target','--confirm':'confirm','--inventory':'inventory','--legacy-digest':'expectedLegacyDigest','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--pointer-version':'pointerVersion','--generation':'generation','--captured-through':'capturedThrough'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--inventory':'inventory','--legacy-digest':'expectedLegacyDigest','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--pointer-version':'pointerVersion','--generation':'generation','--authority-generation':'authorityGeneration','--inventory-sha256':'inventorySha256','--captured-through':'capturedThrough'};
 export function parseArgs(argv){
  const args=argv.slice(2);
  const commands=args.filter(arg=>['--status','--seed','--catch-up','--seal'].includes(arg));
@@ -280,11 +318,11 @@ export function parseArgs(argv){
   return {command,params:{},inventory:parsed.inventory};
  }
  if(parsed.confirm!==command)throw new OperatorStop('confirm',2);
- const allowed=['target','confirm','inventory','expectedLegacyDigest','manifestSha256','operatorSha256','pointerVersion','generation',...(command==='catch-up'?['capturedThrough']:[])];
+ const allowed=['target','confirm','inventory','expectedLegacyDigest','inventorySha256','manifestSha256','operatorSha256','pointerVersion','generation','authorityGeneration',...(command==='catch-up'?['capturedThrough']:[])];
  if(Object.keys(parsed).some(key=>!allowed.includes(key)))throw new OperatorStop('usage',2);
- if(!digits(parsed.pointerVersion)||!digits(parsed.generation)||(command==='catch-up'&&!digits(parsed.capturedThrough)))throw new OperatorStop('usage',2);
- if(!hex(parsed.manifestSha256)||!hex(parsed.operatorSha256)||!hex(parsed.expectedLegacyDigest)||!parsed.inventory)throw new OperatorStop('usage',2);
- return {command,inventory:parsed.inventory,params:{pointerVersion:Number(parsed.pointerVersion),generation:Number(parsed.generation),...(command==='catch-up'?{capturedThrough:Number(parsed.capturedThrough)}:{}),manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,expectedLegacyDigest:parsed.expectedLegacyDigest}};
+ if(!digits(parsed.pointerVersion)||!digits(parsed.generation)||!digits(parsed.authorityGeneration)||(command==='catch-up'&&!digits(parsed.capturedThrough)))throw new OperatorStop('usage',2);
+ if(!hex(parsed.manifestSha256)||!hex(parsed.operatorSha256)||!hex(parsed.expectedLegacyDigest)||!hex(parsed.inventorySha256)||!parsed.inventory)throw new OperatorStop('usage',2);
+ return {command,inventory:parsed.inventory,params:{pointerVersion:Number(parsed.pointerVersion),generation:Number(parsed.generation),authorityGeneration:Number(parsed.authorityGeneration),expectedInventorySha256:parsed.inventorySha256,...(command==='catch-up'?{capturedThrough:Number(parsed.capturedThrough)}:{}),manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,expectedLegacyDigest:parsed.expectedLegacyDigest}};
 }
 
 // The production binding: strict reads (a response without a result array is an error, never an empty table) and write batches that RETURN their per-statement rows, so the
@@ -340,7 +378,8 @@ export async function runListingEvidenceOperation({argv=process.argv,env=process
    let text;try{text=readFile(parsed.inventory);}catch{throw new OperatorStop('inventory_unreadable',2);}
    const inventory=await readInventory(text);
    if(!inventory.ok)throw new OperatorStop(inventory.reason,3);
-   params.legacyFacts=inventory.legacyFacts;params.legacyDigest=inventory.legacyDigest;
+   params.legacyFacts=inventory.legacyFacts;params.legacyDigest=inventory.legacyDigest;params.frozenWitnesses=inventory.frozenWitnesses;params.frozenExcluded=inventory.frozenExcluded;params.frozenDigest=inventory.frozenDigest;
+   params.inventorySha256=inventory.inventorySha256;params.frozenPointerVersion=inventory.pinnedPointerVersion;params.bundle=inventory.bundle;params.counts=inventory.counts;
   }
   if(deps){
    ({binding}=deps);
@@ -357,8 +396,13 @@ export async function runListingEvidenceOperation({argv=process.argv,env=process
   if(ctx.readBookmark&&parsed.command!=='status'){ctx.bookmark=await ctx.readBookmark();}
   const result=await execute(parsed.command,{binding,ctx,params,clock,root});
   let after=null;
-  if(parsed.command!=='status'&&result.writes&&ctx.readBookmark)try{after=await ctx.readBookmark();}catch{after=null;}
-  return {exit:0,result:{...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})}};
+  const recovers=parsed.command!=='status'&&result.writes&&ctx.readBookmark;
+  if(recovers)try{after=await ctx.readBookmark();}catch{after=null;}
+  const receipt={...result,...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(after?{bookmarkAfter:after}:{})};
+  // The operation COMMITTED, but a recovery bookmark is missing: the runbook requires both. Distinct typed outcome (exit 4), never exit 0 and never a rerun: the Controller records the
+  // recovery gap and reconciles read-only.
+  if(recovers&&(!ctx.bookmark||!after))return {exit:4,result:{...receipt,reason:'recovery_evidence_incomplete',retry:false,recoveryEvidence:{before:Boolean(ctx.bookmark),after:Boolean(after)}}};
+  return {exit:0,result:receipt};
  }catch(error){
   const stop=normalize(error);
   const writeState=stop.reason==='write_uncertain'?'unknown':ctx.writeState;
