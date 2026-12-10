@@ -2,7 +2,7 @@
 
 Status: **offline preparation, dormant.** [`src/prediction-shadow-backfill.js`](../../../src/prediction-shadow-backfill.js) is imported by nothing in the Worker, the runner, a route, a script or an MCP tool (the test proves it by import closure). It performs no production read or write and never enables, fences, retries or restores anything: the database handle, the apply writer and the ack ledger are injected by a caller that holds an owner GO. Nothing here authorizes a production operation; ENABLE is an L2 operation and the shadow write is an L3 operation, each under its own owner GO ([ADR 0245 decision 16](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [migration-control contract](prediction-migration-control-contract.md), [cutover closure runbook](../../runbooks/prediction-cutover-closure.md)).
 
-Offline proof: `tests/prediction-shadow-backfill.mjs` on the real schema of migrations 0064 and 0068. This is offline evidence, not production conformance.
+Offline proof: `tests/prediction-shadow-backfill.mjs` on the real schema of migrations 0064 and 0068 (and, for the carrier, a populated predecessor with the staged file loaded). This is offline evidence, not production conformance.
 
 ## What this delivery contains and what it does not
 
@@ -13,7 +13,7 @@ Offline proof: `tests/prediction-shadow-backfill.mjs` on the real schema of migr
 | **Journal consumption** with group validation and a persisted acknowledgement | yes (protocol, on an injected apply and ledger) | `groupsOfRows`, `headProblem`, `ackStatements`, `consumeJournal` |
 | Legacy-holder **loader** (keyset inventory of pointers, lineage, fingerprints and referenced bodies, mapped to the P4 holder input) | **no** | gap G3 below |
 | The **shadow writer** (a lease-free import of versions, generations, pointer, lineage, reconciliation, retry, recovery mapping) | **no** | gap G1 below |
-| The persistent **ack ledger table** | **no** (proposed shape only) | gap G2 below |
+| The persistent **ack ledger carrier** | **staged candidate, unnumbered, not applied** ([`migrations/staged/prediction-shadow-ack.sql`](../../../migrations/staged/prediction-shadow-ack.sql), AIR-924) | G2 below |
 | Dry-run **manifest and counts** over the real corpus | **no** (the P4 corpus dry run exists; it has no real loader to run on) | depends on G3 |
 
 The three gaps are findings of this preparation, not deferrals of convenience: each needs a decision or a separate delivery before the L3 operation can be requested.
@@ -36,7 +36,7 @@ The three gaps are findings of this preparation, not deferrals of convenience: e
 | Binding on the ack | the ack row stores the binding digest and the initial snapshot receipt; another snapshot, source inventory or manifest cannot resume it (`binding_mismatch`) | 4d |
 | Complete groups only | the **complete prefix groups** of a page are consumed at once and only an incomplete tail is re-read from the exact group cursor, so many small groups never accumulate across pages; a legal group larger than a page is read across pages and applied and acknowledged as one batch, never split | 4h |
 | Group validation **before** apply and ack | each row is checked against the P18 producer contract (typed identity fields, exact evidence shape, event key recomputed from family, kind and evidence, content digest, marker digest and name); each group against its commit head (event count of the original ordinary events before piece reassembly, group digest, stream) and against **stream continuity** (the generation must be covered by `verifyCoverage`, which proves contiguous complete groups from the baseline) and against the **applied order** (below). The first refused group stops the pass: the valid groups before it are applied and acknowledged, nothing of it or after it | 3, 4f |
-| Applied-stream order | coverage is independent journal evidence, **not applied progress**: it can run ahead of the applied prefix. A group is accepted only when its generation is exactly the applied generation of its stream plus one. The applied vector is derived from acknowledged journal facts (the commit markers at or before the acknowledged sequence, the baselines when none), so nothing new is persisted; commit groups of a stream are strictly consecutive (UNIQUE stream+generation and the counter CAS), which is the producer invariant this relies on. A complete later group with its predecessor omitted from the consumed prefix is refused (`generation_out_of_order`) and never certified as applied | 4k |
+| Applied-stream order | coverage is independent journal evidence, **not applied progress**: it can run ahead of the applied prefix. A group is accepted only when its generation is exactly the applied generation of its stream plus one. The applied vector is **persisted in the acknowledgement row** (`applied_main`, `applied_aux`, `applied_recovery`, initially the baselines) and moves atomically with the position under the same compare-and-swap, so a resume reads it in O(1); `appliedVectorAudit` keeps the journal-derived aggregate as a read-only cross-check, never in the ordinary path. Commit groups of a stream are strictly consecutive (UNIQUE stream+generation and the counter CAS), which is the producer invariant this relies on. A complete later group with its predecessor omitted from the consumed prefix is refused (`generation_out_of_order`) and never certified as applied | 4k |
 | Chunk pieces | the piece indices of one logical event must be exactly `0..n-1` in journal order and agree on `n` and every other column, otherwise the group is refused | 3 |
 | Ack atomic with the apply, guarded by the exact control row | the apply statements and the ack travel in one D1 batch whose first statement checks the exact control row of the token (activation, baselines, fence epoch, both modes, no new-authority commit); a fence and reopen between read and batch moves the epoch and refuses the batch with the apply rows | 4b, 4e |
 | Compare-and-swap on the **full** previous state | pass, sequence, commit id, binding, **baseline receipt and canonical coverage stamp** must equal what this pass read (the table carries `coverage_stamp` for this); a first ack requires that no row exists; a stale writer, a stale same-sequence coverage update, a replayed first ack and another binding change nothing | 4c, 4k |
@@ -56,7 +56,9 @@ The three gaps are findings of this preparation, not deferrals of convenience: e
 
 Proposal: one small card extending the P2 repository with `importHistorical` — the migration-control guard only (`state='open'`, pinned activation bit), the owner and pointer guards unchanged, rows inserted once (exact replay reused, collision refused), no basis written, nothing deleted or renamed. It is offline, needs no owner production GO, and is a prerequisite of the L3 write.
 
-### G2. The ack needs a persistent home, and the existing schema has none
+### G2. The ack needs a persistent home, and the existing schema has none (carrier staged by AIR-924)
+
+**Status after AIR-924 (10 Dec 2026, offline):** the decision below is taken and the carrier exists as the unnumbered candidate [`migrations/staged/prediction-shadow-ack.sql`](../../../migrations/staged/prediction-shadow-ack.sql): one `prediction_shadow_ack` row per activation, the single operation binding, the typed baseline receipt, the stamped coverage checkpoint and, new, the **applied generation of each stream in the same row** (no second table). Four triggers make the row honest against a writer that bypasses the module (no delete, no replace, fixed identity, monotone position and counters). It is **not a numbered migration**: no number is reserved, nothing is applied, and the numbered delivery (predecessor guard, version bump, owner-assigned number, scoped L2 GO, guarded apply and readback) is a separate step under the [global schema delivery gate](../../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). The header below keeps the original proposal and the option comparison.
 
 The [contract](prediction-migration-control-contract.md) requires the ledger acknowledgement to be persisted atomically with the ledger rows. No existing table can hold it: the reconciliation, retry and version rows carry no pass identity or journal sequence, and a fake row inside an unrelated table would be a hidden second mechanism. The minimum is one tiny table (`PROPOSED_ACK_DDL`: `pass_id` primary key, `applied_seq`, `last_commit_id` (null at the activation point), `binding_digest`, `baseline_receipt`, `coverage_json`, `coverage_stamp`, `updated_at`; one row per activation, a single binding, an initial receipt, updated only by an exact compare-and-swap on the whole previous state). The final DDL depends on the independent review of this round and on the global schema delivery gate.
 
@@ -64,7 +66,7 @@ Alternative considered (compute first): **no ack table; replay the journal from 
 
 Recommendation after independent review: a **durable small migration-owned checkpoint**, not replay from activation on every resume. It implements the already accepted P18 `LedgerAck` contract; it is not a second operational authority and it carries no domain fact.
 
-Minimum schema proposal to decide between (no number, no apply):
+Minimum schema proposal that was decided between (original comparison, kept for the record; no number, no apply):
 
 | Aspect | Extend the migration-control row (`prediction_migration_control`) | Separate checkpoint row (`prediction_shadow_ack`, proposed) |
 | --- | --- | --- |
@@ -78,15 +80,15 @@ Minimum schema proposal to decide between (no number, no apply):
 
 The separate row keeps the safety-critical control row untouched and its migration (retired later) independent; the extension saves one table at the price of widening a frozen, trigger-protected row. The proposal is the separate row. This is a Coordinator/owner decision: if the table is chosen it is delivered as its **own schema card** under the global schema delivery gate (the owner assigns the next number; none is reserved here, none is applied). The test creates the table itself from `PROPOSED_ACK_DDL` to prove the protocol; that is not a migration.
 
-### Cost obligation for the G2 delivery (not a block on this dormant protocol)
+### Cost of the applied vector (measured by AIR-924, decision taken)
 
-`appliedVectorOf` aggregates the whole acknowledged commit-marker prefix on each resume. Before integrated P8 acceptance this must be **measured on a growing journal**; if it is not cheap, prefer a keyed per-stream lookup or persisting the three applied counters atomically in the already planned checkpoint row (no extra table, no repeated baseline replay).
+The earlier `appliedVectorOf` aggregated the whole acknowledged commit-marker prefix on each resume. Measured on the real 0068 schema (`tests/prediction-shadow-backfill.mjs`, section 6c, SQLite VM steps, three streams, one commit marker and one event per commit): derived **10,470 / 41,071 / 167,071** steps at 300 / 1,200 / 4,800 acknowledged commits (a range scan over `prediction_change_journal` by rowid, every journal row at or below the acknowledged sequence, ~35 steps per acknowledged commit, linear) against **15 / 15 / 15** for one keyed read of the acknowledgement row. Compared options: (1) the aggregate (linear; kept only as the read-only `appliedVectorAudit`); (2) a keyed per-stream lookup through `UNIQUE(stream, generation)` (it must walk down from the newest generation past the not yet acknowledged suffix, so its cost depends on the unacknowledged window and it needs a journal join per candidate; rejected as the more complex and still variable option); (3) **three counters in the same row, written atomically with the position and compared in the full-state compare-and-swap (chosen)**: constant work, no extra table, no repeated baseline replay, and coverage stays independent journal evidence, not applied progress. The ack batch keeps its structural size of 3 statements (guard, compare-and-swap, write), so `ACK_BATCH_STATEMENTS` and the tests 1 and 2 rejected, 3 valid are unchanged; only the columns and the compared state grew.
 
 ### Proposed atomic prerequisite cards (for the Coordinator; none registered here)
 
 1. **G1** (offline, no schema): guarded `importHistorical` in the P2 repository, reusing the canonical validation, replay, owner and pointer guards, exact generation binding and comparator lineage; never a fabricated lease or `generated_with` basis; composable with the acknowledgement statements and the control-state mapping in one batch.
 2. **G3** (offline, no production corpus read): the bounded legacy-holder loader over all authoritative source shapes with proven attribution, immutable body integrity, the existing P4 comparator and explicit unknowns.
-3. **G2 schema** (after the decision above): migration, its own schema apply card, the owner assigning the number.
+3. **G2 schema** (decision taken; carrier staged by AIR-924): numbered migration, its own schema apply, the owner assigning the number.
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
 
@@ -110,4 +112,4 @@ Stop on any reason in the envelope (`pass_identity_changed`, `stale_coverage`, a
 
 ## Documentation impact
 
-This page, the P8 section of the [cutover closure runbook](../../runbooks/prediction-cutover-closure.md), the [reference index](../README.md), and the dated [evidence](../../evidence/prediction/air-888-p8-offline-preparation-2026-12-09.md). Architecture diagrams are unchanged: no runtime topology, data flow, trust boundary or deployment changes in this delivery.
+This page, the P8 section of the [cutover closure runbook](../../runbooks/prediction-cutover-closure.md), the [reference index](../README.md), the [D1 schema contract](d1-schema.md), the [migration registry](../../../migrations/README.md), and the dated evidence ([AIR-888](../../evidence/prediction/air-888-p8-offline-preparation-2026-12-09.md), [AIR-924](../../evidence/prediction/air-924-g2-shadow-ack-carrier-2026-12-10.md)). Architecture diagrams are unchanged: no runtime topology, data flow, trust boundary or deployment changes in this delivery.

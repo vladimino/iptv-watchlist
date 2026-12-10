@@ -13,7 +13,7 @@ The operator protocol, the pinned snapshot token, the two separate owner envelop
 
 1. After ENABLE record `activated_seq` and the baselines; `startPass` derives the pass identity from them.
 2. Backfill the shadow rows and the ledger by `film.id`; run `boundedParityPage` for initial parity (separate, resumable).
-3. Consume the journal with `readJournalPage` (complete commit groups from a group boundary). P8 applies the page and durably persists `LedgerAck {passId, appliedSeq, lastCommitId}` with its ledger rows; only then `advance` with that acknowledgement. Verify coverage with `verifyCoverage`, keeping the module-stamped checkpoint. These passes are informational while the old authority is open.
+3. (Carrier, AIR-924: the persistent acknowledgement row is the staged unnumbered candidate `migrations/staged/prediction-shadow-ack.sql`; the numbered apply is a separate owner-gated L2 operation and must be read back before any shadow write.) Consume the journal with `readJournalPage` (complete commit groups from a group boundary). P8 applies the page and durably persists `LedgerAck {passId, appliedSeq, lastCommitId}` with its ledger rows; only then `advance` with that acknowledgement. Verify coverage with `verifyCoverage`, keeping the module-stamped checkpoint. These passes are informational while the old authority is open.
 
 ## P11: closure, in the order of ADR 0245 decision 16
 
