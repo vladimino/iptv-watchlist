@@ -238,7 +238,7 @@ export function headProblem(group,head,verified,applied){
 }
 
 // ---- 4. the ack ledger interface and the proposed minimum shape ------------------------------------------------------------------------------------------------------------------------
-// `ledger.read()` -> the last durably persisted row {passId,appliedSeq,lastCommitId,bindingDigest,baselineReceipt,coverage} or null. `ledger.commit(statements,ack,previous)` persists the apply statements AND
+// `ledger.read(passId)` -> the durably persisted row OF THAT ACTIVATION {passId,appliedSeq,lastCommitId,applied:{main,aux,recovery},bindingDigest,baselineReceipt,coverage} or null (a keyed read; other activations are never returned). `ledger.commit(statements,ack,previous)` persists the apply statements AND
 // the ack in ONE atomic batch. One row per activation (`pass_id` is derived from the activation), one binding, one baseline receipt, an exact compare-and-swap on the whole previous state. The shape below is the PROPOSED
 // minimum, proven on the real schema in the test by loading the staged candidate file; no migration number is reserved and nothing is applied. It is retired with the journal.
 // The carrier DDL is the unnumbered migration candidate migrations/staged/prediction-shadow-ack.sql (AIR-924): one row per activation, applied counters in the SAME row, no second table. It is not applied here.

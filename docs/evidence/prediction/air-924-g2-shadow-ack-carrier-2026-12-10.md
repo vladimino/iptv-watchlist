@@ -38,6 +38,10 @@ Payload of the changed compare-and-swap (UTF-8 bytes of the real statements plus
 
 What the carrier proves is consistency of the stored position and vector with real journal facts and live counters. It does not prove the content of shadow rows: that is the trusted apply and validation contract of the module.
 
+## Numbered-package preparation (after the owner assignment of 0075, 10 Dec 2026)
+
+Reviewed offline HEAD: 4e5f2cd (independent re-review PASS). The owner assigned 0075 (0074 is Events, PR 1434, whose file is not on `main`); this is not an apply GO. Prepared branch-only: `scripts/prediction-shadow-ack-candidate.mjs` generates the numbered text from the staged carrier verbatim (guard v74, six predecessor objects present, six carrier objects absent, monotonic bump 74 to 75; carrier git blob pinned: the staged file differs from the reviewed head only in its header comment, which now states that the carrier reads the control row and that it enforces one row per supplied `pass_id` and marker existence, not the SHA-256 `passIdOf` or complete group validation); `tests/prediction-shadow-ack-candidate.mjs` proves determinism, pins and the guard and bump mechanics on the **real v73** chain with a parameterized number (a mechanics fixture, **not** the final-chain test); the [apply package runbook](../../runbooks/prediction-shadow-ack-0075-apply.md) records preconditions, readback and stop. Nothing was fabricated: there is no v74 predecessor, no v74 operator-window fingerprint file and no final file hash yet.
+
 ## Not shown, and not claimed
 
 No numbered file, no number, no apply, no readback; the live predecessor chain and the other pending apply cards were **not** verified (no production access in this scope; the 0073 applied state in the registry is a documented history, not a live read). No P8 acceptance, no G1 or G3 progress, no backfill.

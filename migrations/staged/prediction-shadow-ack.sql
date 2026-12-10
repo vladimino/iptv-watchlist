@@ -13,7 +13,9 @@
 --     names a real commit marker at or before the new position). Anything else is refused.
 --     What the carrier proves: the stored position and vector are consistent with real journal facts and the live counters. What it does NOT prove: that the shadow rows of the accompanying apply statements are right or complete;
 --     that is the trusted apply/validation contract of the module (group validation before apply, idempotent apply, applied order), never a property of arbitrary SQL.
---  The batch guard (exact control row of the token) and the full-state compare-and-swap live in the statements of src/prediction-shadow-backfill.js; the table does not know the control row.
+--  The carrier READS the control row (initial state), the three authority singletons and the journal and commit tables (transition) and never writes them. The batch guard (exact control row of the token) and the full-state
+--  compare-and-swap live in the statements of src/prediction-shadow-backfill.js. Boundary: the carrier enforces ONE row per supplied `pass_id`; it does not recompute the SHA-256 `passIdOf(control)`, and a commit-marker row proves
+--  that the marker exists, not that its whole group was validated. The actual pass identity and the complete group validation are enforced by the trusted builder, resume and consumer, never by arbitrary SQL.
 -- It does NOT change the P18 control singleton, the markers, the journal, any writer or any flag, and it enables nothing. The version bump (schema_contract) and the precondition on the actual predecessor chain belong to the numbered delivery.
 -- Retirement: dropped together with the journal (RETIRE, P12/P13). Rollback of code does not drop it; there is no destructive rollback (forward reconciliation only, owner-approved).
 
