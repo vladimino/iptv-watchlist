@@ -28,11 +28,14 @@ const refused=(result,code,detail)=>{assert.equal(result.ok,false,JSON.stringify
 function world({films=4,options={}}={}){
  const file=migrated();
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:films},(_,i)=>`('film:${i+1}',1,'Film ${i+1}','${T}')`).join(','));
+ sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1),aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1),recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1`);
  const db=d1Standin(file,options);
  const repo=R.createFilmPredictionRepository(db,{now:clock});
- const fence=(extra={})=>({control:{journalActive:false},...extra});
+ // the shadow operation as the P8 token pins it, read from the live control row and both markers (the activation is on, as an authorized shadow phase is)
+ const pin=()=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];return {activatedSeq:c.a,fenceEpoch:c.e,baselines:{main:c.m,aux:c.x,recovery:c.r},modes:{main:sql(file,'SELECT mode m FROM prediction_domain_authority WHERE id=1')[0].m,aux:sql(file,'SELECT mode m FROM prediction_aux_authority WHERE id=1')[0].m}};};
+ const fence=(extra={})=>({control:{journalActive:true,operation:pin()},...extra});
  const current=async film=>R.expectedFromOutcome((await repo.readCurrent([film]))[film]);
- return {file,db,repo,fence,current};
+ return {file,db,repo,fence,pin,current};
 }
 
 // ---- real-schema holder fixtures (the typed input of the loader G3) ---------------------------------------------------------------------------------------------------------------------------------------
@@ -43,11 +46,13 @@ const assess=fingerprint=>{const e=fingerprint?.evidence;if(!e)return {status:'l
 const featuresOf=(content,schema=1)=>({content,kind:'fixture',fingerprintSchemaVersion:schema});
 // `label` makes distinct holders; `content` the fingerprint content; `supported` the evidence strength; `rating` the outcome
 function holder(key,{label=key,content='c-'+label,supported=1,rating=3.5,prob=0.45,confidence='medium',spelling='tmdb_6950',schema=1,prompt=1,eventId='ev-'+label,generatedAt=T,invalidatedAt=null,produced='generated',promptSource='recorded',assessment=undefined,profileHash=H('profile'),legacy=true}={}){
- const features=featuresOf(content,schema),identity=R.fingerprintIdentityOf(features);
+ const features=featuresOf(content,schema);
  const evidence=Object.fromEntries(Array.from({length:Math.max(supported,0)},(_,i)=>['dim'+i,true]));
+ // the body exactly as the legacy writeFingerprint stores it: features, the inline evidence and filmId, hashed whole (the same contract as the repository identity)
+ const stored={...features,filmId:spelling,evidence},identity=R.fingerprintIdentityOf(stored);
  const payload={predictedRating:rating,probability4Plus:prob,confidence,tasteProfileVersion:1,tasteProfileHash:profileHash,fingerprintPromptVersion:prompt,predictionPromptVersion:1,runId:'old-run-'+label,generatedAt:T,filmId:spelling,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:schema};
  const versionId=R.versionIdOf(payload);
- const generation={eventId,contentHash:identity.fingerprintHash,schema,prompt,promptSource,produced,basis:'generated_with',generatedAt:produced==='unknown'?null:generatedAt,invalidatedAt,body:{...features,evidence},evidence,
+ const generation={eventId,contentHash:identity.fingerprintHash,schema,prompt,promptSource,produced,basis:'generated_with',generatedAt:produced==='unknown'?null:generatedAt,invalidatedAt,body:{...stored,fingerprintHash:identity.fingerprintHash},evidence,
   source:{objectKey:'enrichment/generations/'+key+'.json',contentHash:H('gsource:'+key)},...(legacy?{legacyRecord:{filmId:spelling,fingerprintHash:identity.fingerprintHash,generatedAt:generatedAt,previous:null}}:{})};
  const version={versionId,payload,outcome:{predictedRating:rating,probability4Plus:prob,confidence},boundGeneration:eventId,compatible:true,predictionPromptVersion:1,tasteProfileHash:profileHash,source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:H('source:'+key)},...(assessment!==undefined?{assessment}:{})};
  return {key,versions:[version],generations:[generation]};
@@ -229,7 +234,9 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const forge=(mutate,refusalDetail)=>{
   const holders=[clone(base)];mutate(holders[0]);
   const forged=clone(out);
-  for(const r of forged.records){const entry=r.kind==='prediction'?holders[0].versions[0]:holders[0].generations[0];r.factDigest=sha256Hex(canonicalJson(entry));}
+  for(const r of forged.records){const entry=r.kind==='prediction'?holders[0].versions[0]:holders[0].generations[0];r.factDigest=sha256Hex(canonicalJson(entry));
+   // a forger who re-derives the digest still has to make the record's claims agree with the entry; the tamper cases below keep them in step so each refusal is the one it names
+   if(r.kind==='prediction'){if(r.outcome!==undefined)r.outcome=entry.outcome;r.boundGeneration=entry.boundGeneration;}else for(const f of ['contentHash','schema','prompt','produced','generatedAt','invalidatedAt'])r[f]=entry[f];}
   return [holders,forged,refusalDetail];
  };
  for(const [name,mutate,detail] of [
@@ -362,28 +369,45 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const out=reconcile([h]);
  const empty=snapshot(w.file);
  const go=fence=>w.repo.importHistorical({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,fence});
+ const op=()=>w.pin();
  refused(await go(undefined),'fence_required');
  refused(await go({}),'fence_required','control');
  refused(await go({control:{}}),'fence_required','journalActive');
- refused(await go({control:{journalActive:false},lease:{runId:'run1',epoch:1,token:'tok'}}),'invalid_input','fence_lease_forbidden');
- refused(await go({control:{journalActive:'no'}}),'invalid_input');
- refused(await go({control:{journalActive:false},authority:{generation:'x'}}),'invalid_input','fence_authority');
- // the activation bit pinned at plan time: the journal is not active, so a plan built for an active one is lost
- refused(await go({control:{journalActive:true}}),'fence_lost');
+ refused(await go({control:{journalActive:false,operation:op()}}),'fence_required','journalActive');
+ refused(await go({control:{journalActive:true}}),'fence_required','operation');
+ refused(await go({control:{journalActive:true,operation:{...op(),fenceEpoch:'x'}}}),'fence_required','operation_counters');
+ refused(await go({control:{journalActive:true,operation:{...op(),baselines:{main:0}}}}),'fence_required','operation_baselines');
+ refused(await go({control:{journalActive:true,operation:{...op(),modes:{main:'d1'}}}}),'fence_required','operation_modes');
+ refused(await go({...w.fence(),lease:{runId:'run1',epoch:1,token:'tok'}}),'invalid_input','fence_lease_forbidden');
+ refused(await go({control:{journalActive:'no',operation:op()}}),'invalid_input');
+ refused(await go({...w.fence(),authority:{generation:'x'}}),'invalid_input','fence_authority');
+ // every component of the exact operation pin is checked by the batch itself: another activation, baseline, epoch or mode is a lost fence
+ for(const bad of [{activatedSeq:op().activatedSeq+1},{fenceEpoch:op().fenceEpoch+1},{baselines:{...op().baselines,main:op().baselines.main+1}},{baselines:{...op().baselines,aux:op().baselines.aux+1}},
+  {baselines:{...op().baselines,recovery:op().baselines.recovery+1}},{modes:{...op().modes,main:'fenced'}},{modes:{...op().modes,aux:'fenced'}}])
+  refused(await go({control:{journalActive:true,operation:{...op(),...bad}}}),'fence_lost');
+ // a new-authority commit already exists: no shadow import may land
+ {const wn=world();sql(wn.file,'DROP TRIGGER prediction_migration_control_commit_fenced');sql(wn.file,'UPDATE prediction_migration_control SET new_commits=1 WHERE id=1');
+  refused(await wn.repo.importHistorical({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,fence:wn.fence()}),'fence_lost');}
+ // the activation bit is off in the row: a plan pinned to an active one is lost
+ {const wj=world();sql(wj.file,'DROP TRIGGER prediction_migration_control_activation_fixed');sql(wj.file,'UPDATE prediction_migration_control SET journal_active=0 WHERE id=1');
+  refused(await wj.repo.importHistorical({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,fence:wj.fence()}),'fence_lost');}
  // an authority generation that is not the observed one
  const gen=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g;
- refused(await go({control:{journalActive:false},authority:{generation:gen+7}}),'fence_lost');
- // the migration-control row is not open (fenced): every import is refused in its own batch
+ refused(await go({...w.fence(),authority:{generation:gen+7}}),'fence_lost');
+ // the migration-control row is fenced: every import is refused in its own batch, and a plan taken BEFORE the fence and reopen is stale for the moved epoch
+ const stale=w.fence();
  const control=await MC.readControl(w.db);
  await w.db.batch(MC.fenceStatements(control.fenceEpoch).map(([text,params])=>w.db.prepare(text).bind(...params)));
- refused(await go({control:{journalActive:false}}),'fence_lost');
+ refused(await go(stale),'fence_lost');
  assert.equal(snapshot(w.file),empty,'no refused import left a row');
  const reopened=await MC.readControl(w.db);
  await w.db.batch(MC.reopenStatements(reopened.fenceEpoch).map(([text,params])=>w.db.prepare(text).bind(...params)));
- assert.equal((await go({control:{journalActive:false}})).ok,true,'the same import lands once the control row is open again');
+ refused(await go(stale),'fence_lost');
+ assert.equal(snapshot(w.file),empty,'the stale plan after a fence and reopen wrote nothing');
+ assert.equal((await go(w.fence())).ok,true,'the same import lands with the re-pinned operation');
  // the plan itself writes nothing, whatever the fence
  const w2=world();
- const plan=await w2.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,fence:{control:{journalActive:false}}});
+ const plan=await w2.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,fence:w2.fence()});
  assert.equal(plan.ok,true);assert.equal(plan.outcome,'planned');assert.equal(plan.wrote,false);assert.equal(snapshot(w2.file),empty,'planning writes nothing');
  assert.ok(plan.statements.length>0);
  assert.ok(plan.statements.every(([text])=>!/prediction_lease/.test(text)),'no runner lease statement exists in an import');
@@ -402,7 +426,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.deepEqual(plan.accounting.rows,{fingerprint:2,generation:2,invalidation:0,version:2,assessment:1,lineage:1,pointer:1,retry:0,reconciliation:4});
  assert.deepEqual(plan.accounting.reused,{fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0});
  // the shape is a fixed list of statements per row, not a function of the catalog: fence + owner + pointer guard + rows
- assert.equal(plan.statements.length,3+2+2+2+1+1+1+4,'three guards (control fence, owner, pointer), two fingerprints, two generations, two versions, one assessment, the pointer, one lineage row and four reconciliation rows');
+ assert.equal(plan.statements.length,4+2+2+2+1+1+1+4,'four guards (control fence, exact operation pin, owner, pointer), two fingerprints, two generations, two versions, one assessment, the pointer, one lineage row and four reconciliation rows');
  const small=world({films:3}),big=world({films:400});
  const a=await small.repo.planHistoricalImport(await input(small,holders,{out})),b=await big.repo.planHistoricalImport(await input(big,holders,{out}));
  assert.equal(a.statements.length,b.statements.length,'the plan does not grow with the catalog');assert.equal(small.db.calls.statements,big.db.calls.statements,'neither do the reads');
@@ -444,7 +468,6 @@ const basisRows=file=>count(file,'film_prediction_basis');
  sql(w.file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
  sql(w.file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
- sql(w.file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);
  sql(w.file,SB.PROPOSED_ACK_DDL);
  const SRC={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
  const token=SB.snapshotToken(await MC.readControl(w.db),{source:SRC});
@@ -455,12 +478,12 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const plans=[];
  for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]]){
   const out=reconcile(hs,film);
-  plans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:out,fence:{control:{journalActive:true}}}));
+  plans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:out,fence:w.fence()}));
   assert.equal(plans[plans.length-1].ok,true,JSON.stringify(plans[plans.length-1]));
  }
  const composed=R.composeImportPlans(plans);
  assert.deepEqual(composed.films,['film:1','film:2']);
- assert.equal(composed.statements.length,1+plans[0].body.length+plans[1].body.length,'the shared fence appears once');
+ assert.equal(composed.statements.length,plans[0].fence.length+plans[0].body.length+plans[1].body.length,'the shared fence appears once');
  assert.equal(composed.accounting.statements,composed.statements.length);
  // a stale acknowledgement (the previous state does not match) refuses the whole batch: the Films roll back WITH it
  const ack0={passId:operation.token.passId,appliedSeq:operation.token.activatedSeq,lastCommitId:null};
@@ -475,17 +498,39 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(composed.statements.length+first.length,composed.accounting.statements+3,'the acknowledgement adds the structural three statements');
  // replaying the composition: plans are now empty and compose to nothing; the acknowledgement alone advances
  const replans=[];
- for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])replans.push(await w.repo.planHistoricalImport({filmId:film,expected:await w.current(film),holders:hs,reconciled:reconcile(hs,film),fence:{control:{journalActive:true}}}));
- assert.ok(replans.every(p=>p.outcome==='replay'));assert.deepEqual(R.composeImportPlans(replans).statements,[]);
+ for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])replans.push(await w.repo.planHistoricalImport({filmId:film,expected:await w.current(film),holders:hs,reconciled:reconcile(hs,film),fence:w.fence()}));
+ assert.ok(replans.every(p=>p.outcome==='replay'));
+ // a replay is not silently dropped: it composes to its guards (owner, pointer, retry state) behind the one shared fence, so a pointer, owner or retry change before the ack refuses the whole batch
+ const replayed=R.composeImportPlans(replans);
+ assert.equal(replayed.statements.length,replans[0].fence.length+3+3,'one shared fence, three guards per replayed Film');
  // plans with different fences cannot be composed; a refused plan cannot be composed
- const odd=await w.repo.planHistoricalImport({filmId:'film:2',expected:await w.current('film:2'),holders:[f2],reconciled:reconcile([f2],'film:2'),fence:{control:{journalActive:true},authority:{generation:g}}});
+ const odd=await w.repo.planHistoricalImport({filmId:'film:2',expected:await w.current('film:2'),holders:[f2],reconciled:reconcile([f2],'film:2'),fence:w.fence({authority:{generation:g}})});
  assert.equal(odd.outcome,'replay');
  const w2=world();
- const p1=await w2.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[f1],reconciled:reconcile([f1]),fence:{control:{journalActive:false}}});
- const p2=await w2.repo.planHistoricalImport({filmId:'film:2',expected:{state:'absent'},holders:[f2],reconciled:reconcile([f2],'film:2'),fence:{control:{journalActive:false},authority:{generation:g}}});
+ const p1=await w2.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[f1],reconciled:reconcile([f1]),fence:w2.fence()});
+ const p2=await w2.repo.planHistoricalImport({filmId:'film:2',expected:{state:'absent'},holders:[f2],reconciled:reconcile([f2],'film:2'),fence:w2.fence({authority:{generation:g}})});
  assert.throws(()=>R.composeImportPlans([p1,p2]),/fence_mismatch/);
  assert.throws(()=>R.composeImportPlans([p1,{ok:false}]),/invalid_input/);
  assert.throws(()=>R.composeImportPlans([p1,p1]),/duplicate_film/);
+ // replay-only composition: the guards fail the batch when the owner, the pointer or the retry state moved between the pre-read and the batch (a replay is not evidence for an ack then), and hold when nothing moved
+ const batchOf=statements=>w.db.batch(statements.map(([text,params])=>w.db.prepare(text).bind(...params)));
+ const guardedReplay=R.composeImportPlans(replans);
+ await batchOf(guardedReplay.statements);
+ sql(w.file,"INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES ('film:1',1,NULL,'"+T+"','submit_failure',NULL,NULL,'"+T+"')");
+ await assert.rejects(()=>batchOf(guardedReplay.statements),/ok = 1|CHECK/,'a retry row that appeared after the replay was planned refuses the batch');
+ sql(w.file,"DELETE FROM film_prediction_retry WHERE film_id='film:1'");
+ const frozen=snapshot(w.file);
+ sql(w.file,"UPDATE film_prediction_pointer SET current_fingerprint_generation_id=NULL WHERE film_id='film:2'");
+ const moved=snapshot(w.file);
+ await assert.rejects(()=>batchOf(guardedReplay.statements),/ok = 1|CHECK/,'a moved pointer refuses a replay-only batch');
+ assert.equal(snapshot(w.file),moved,'the refused batch changed nothing');
+ assert.notEqual(frozen,moved);
+ // the oversized statement is refused on the exposed plan and composition path, not only inside commit()
+ const big=holder('tmdb_6950',{label:'big2',supported:2});big.versions[0].payload.padding='x'.repeat(R.STATEMENT_BYTES);big.versions[0].versionId=R.versionIdOf(big.versions[0].payload);
+ const w3=world();
+ const bigPlan=await w3.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[big],reconciled:reconcile([big]),fence:w3.fence()});
+ assert.equal(bigPlan.ok,false);assert.equal(bigPlan.refusal,'payload_too_large');
+ assert.throws(()=>R.composeImportPlans([{...p1,body:[...p1.body,['SELECT ?',['x'.repeat(R.STATEMENT_BYTES)]]]}]),/payload_too_large/);
 }
 
 // ---- 10. dormant: the writer has no caller, no lease, no model and no clock of its own -------------------------------------------------------------------------------------------------------------------------

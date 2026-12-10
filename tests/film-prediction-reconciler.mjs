@@ -30,9 +30,9 @@ const withFacts=(list,filmId=null)=>list.map(h=>{
  const versions=h.versions.map(v=>{
   const g=gens.find(x=>x.eventId===v.boundGeneration);
   if(g&&v.fingerprint&&!g.body){
-   const {fingerprintHash:_h,...base}=v.fingerprint,features={...base,fixtureLabel:g.contentHash},real=Rec.fingerprintContentHashOf(features);
-   labelOf.set(real,g.contentHash);realOf.set(g.contentHash,{real,body:{...features,fingerprintHash:real,fingerprintSchemaVersion:g.schema}});
-   g.body={...features,fingerprintHash:real,fingerprintSchemaVersion:g.schema};g.contentHash=real;
+   const {fingerprintHash:_h,...base}=v.fingerprint,features={...base,fixtureLabel:g.contentHash,fingerprintSchemaVersion:g.schema},real=Rec.fingerprintContentHashOf(features);
+   labelOf.set(real,g.contentHash);realOf.set(g.contentHash,{real,body:{...features,fingerprintHash:real}});
+   g.body={...features,fingerprintHash:real};g.contentHash=real;
   }
   const {fingerprint:_f,lineage:_l,...rest}=v;
   const hash=g?.contentHash;
@@ -320,7 +320,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
   const payload=JSON.parse(v.payload_json);
   return {key,versions:[{versionId:f.versionId,payload,outcome:{predictedRating:v.r,probability4Plus:v.p,confidence:v.c},boundGeneration:v.g,compatible:true,predictionPromptVersion:payload.predictionPromptVersion,tasteProfileHash:payload.tasteProfileHash,
    source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:H('source:'+key)},...extra}],
-   generations:[{eventId:g.e,contentHash:g.h,schema:g.s,prompt:g.pr,produced:g.produced,basis:'generated_with',generatedAt:g.generated_at,invalidatedAt:g.invalidated_at,source:{objectKey:'enrichment/generations/'+key+'.json',contentHash:H('gsource:'+key)},body:{...JSON.parse(g.features_json),evidence:g.evidence_json?JSON.parse(g.evidence_json):undefined}}]};
+   generations:[{eventId:g.e,contentHash:g.h,schema:g.s,prompt:g.pr,produced:g.produced,basis:'generated_with',generatedAt:g.generated_at,invalidatedAt:g.invalidated_at,source:{objectKey:'enrichment/generations/'+key+'.json',contentHash:H('gsource:'+key)},body:JSON.parse(g.features_json),...(g.evidence_json?{evidence:JSON.parse(g.evidence_json)}:{})}]};
  };
  assert.equal(Rec.versionIdOfPayload({a:1,b:[2]}),R.versionIdOf({a:1,b:[2]}),'the identity formula is the repository formula');
  const high={predictedRating:4,probability4Plus:.7,confidence:'high'},low={predictedRating:2,probability4Plus:.2,confidence:'low'};

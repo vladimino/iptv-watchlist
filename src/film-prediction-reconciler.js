@@ -58,11 +58,11 @@ export function declaredEvidenceOf(assessment){
 // The canonical identity of a prediction body: the same formula as `versionIdOf` of the repository (asserted equal by the test).
 export const versionIdOfPayload=payload=>sha256Hex(canonicalJson(payload));
 
-// The fingerprint identity of a stored body, the same contract as `fingerprintIdentityOf` of the repository: SHA-256 of the canonical features (the body without its own `fingerprintHash` and without the
-// occurrence's separately stored `evidence` map). The evidence map is not part of the content identity; it belongs to the occurrence and is bound separately.
+// The fingerprint identity of a stored legacy body, the SAME contract as `fingerprintIdentityOf` of the repository and as the real writer (src/enrichment.js writeFingerprint hashes `{...content, filmId}`): SHA-256 of the
+// canonical WHOLE body without its own `fingerprintHash`, the inline `evidence` and `filmId` included. One identity, no second formula and no fallback: a body that does not hash to its recorded identity is unproven.
 export function fingerprintContentHashOf(body){
- const {fingerprintHash:_own,evidence:_evidence,...features}=body;
- return sha256Hex(canonicalJson(features));
+ const {fingerprintHash:_own,...whole}=body;
+ return sha256Hex(canonicalJson(whole));
 }
 // The fingerprint the assessor reads: the bound occurrence's verified features plus ITS OWN evidence map (`generation.evidence`, else `body.evidence`), never anything carried next to the version.
 export function qualityFingerprintOf(generation){
