@@ -4,31 +4,39 @@ Captured 10 Dec 2026 (UTC). Level L0: local files and a migrated sqlite D1 stand
 
 ## What was delivered
 
-- `migrations/staged/prediction-shadow-ack.sql`: unnumbered candidate. One STRICT `prediction_shadow_ack` row per activation (position, applied generation of each stream, single binding, typed baseline receipt, stamped coverage checkpoint) and four triggers (no delete, no replace, fixed identity, monotone). No second table, no change to the P18 control singleton, the markers, the journal, a writer or a flag.
-- `src/prediction-shadow-backfill.js` (still dormant): the acknowledgement carries the applied vector; the compare-and-swap compares it as part of the full previous state; resume reads it from the row (`applied_vector_invalid` when missing or below the baselines). The journal-derived aggregate remains only as the read-only `appliedVectorAudit`.
+- `migrations/staged/prediction-shadow-ack.sql`: unnumbered candidate. One STRICT `prediction_shadow_ack` row per activation (position, applied generation of each stream, single binding, typed baseline receipt, stamped coverage checkpoint) and five triggers: no delete, no replace, initial state (the live activation point and the control-row baselines), fixed identity, and a transition trigger (coverage-only, or an advance to the real commit marker with the stream counter equal to the commit generation and no counter above the live stream counter). No second table; the P18 control singleton, markers, journal, writers and flags are untouched.
+- `src/prediction-shadow-backfill.js` (still dormant): the acknowledgement carries the applied vector; `ackStatements` enforces the same transition invariants and the exact pass identity (`ack_transition_invalid`); `consumeJournal` reads the row by pass id (`ledger.read(passId)`), proves the stored vector with bounded keyed checks on resume (`applied_vector_invalid`) and refuses to certify when the vector differs from the fresh closing counters (`applied_vector_mismatch`); `stateOf` includes the pass identity. The journal-derived aggregate remains only as the explicit diagnostic `appliedVectorAudit`.
 
-## Measurement: `appliedVectorOf` over a growing journal (`tests/prediction-shadow-backfill.mjs`, 6c)
+Revised after the independent Controller review of head 8a7175e (P1.1 transition integrity, P1.2 vector verification, evidence and documentation follow-up).
 
-Real 0068 schema, three streams, one event and one commit marker per commit, acknowledged to the high-water; SQLite VM steps of the single statement.
+## Measurement (`tests/prediction-shadow-backfill.mjs`, 6c)
 
-| Acknowledged commits | Derived aggregate (previous design) | One keyed read of the acknowledgement row |
-| --- | --- | --- |
-| 300 | 10,470 | 15 |
-| 1,200 | 41,071 | 15 |
-| 4,800 | 167,071 | 15 |
+Real 0068 schema, three streams, one event and one commit marker per commit; SQLite VM steps of the single statement. Three activation rows and a 453-byte stamped coverage checkpoint are present in the ledger.
 
-Query plan of the derivation: `SEARCH prediction_change_journal USING INTEGER PRIMARY KEY (rowid<?)` plus a temp B-tree for the group, i.e. every journal row at or below the acknowledged sequence is read on every resume (linear, ~35 steps per commit here; real events add rows). Options compared: aggregate (linear), keyed per-stream lookup through `UNIQUE(stream, generation)` (cost depends on the unacknowledged window, needs a journal join per candidate), three counters in the same row (constant; chosen). The persisted vector equals the audit's answer at the acknowledged sequence after every interrupted pass. This is a measurement, not a threshold; no ceiling was introduced.
+| Variant | 300 commits | 1,200 | 4,800 | Plan |
+| --- | --- | --- | --- | --- |
+| Prefix aggregate (previous design), acknowledged to the high-water | 10,470 | 41,071 | 167,071 | `SEARCH prediction_change_journal USING INTEGER PRIMARY KEY (rowid<?)` over every row at or below the acknowledged sequence, plus a temp B-tree |
+| Keyed per-stream lookup (three queries), acknowledgement fixed at commit 300 while the unacknowledged suffix grows | 108 | 12,708 | 63,108 | `SEARCH c USING INDEX sqlite_autoindex_prediction_change_commit_2 (stream=?)` with a correlated `SEARCH j USING INDEX prediction_change_journal_commit (commit_id=? AND rowid<?)`; walks down past the unacknowledged suffix |
+| Full keyed ledger projection by `pass_id`, coverage included (chosen) | 20 | 20 | 20 | `SEARCH prediction_shadow_ack USING INDEX sqlite_autoindex_prediction_shadow_ack_1 (pass_id=?)` |
+
+The resume additionally runs at most one keyed commit read (`resumeProof`). A measurement, not a threshold; no ceiling was introduced.
+
+Payload of the changed compare-and-swap (UTF-8 bytes of the real statements plus parameters, same synthetic operation, a 453-byte coverage checkpoint in the update, measured before on commit 533c1c9 and after): initial acknowledgement 904 to 1,060 bytes (+156), update 1,790 to 2,064 bytes (+274). Statement count stays 3 for both batches, so `ACK_BATCH_STATEMENTS = 3` and the 1 and 2 rejected, 3 valid fixtures are unchanged; no guard changed the count.
 
 ## What was shown
 
 | Obligation | Result |
 | --- | --- |
-| Carrier on a populated predecessor (6a) | Exactly one table, its autoindex and four triggers are added; every existing object definition and every existing row is byte-identical; no row inserted; `schema_contract` unchanged; integrity and foreign key checks clean; an instrumented commit and the dormant consumer still run |
-| Bypass resistance (6b) | Delete, replace, identity change, lowering the position or any counter, a forward move without a commit id, a stamp without coverage, invalid coverage JSON and a mistyped counter are all refused by the table |
-| Resume across three streams (6d) | Ten interleaved commits resumed under a tiny page budget: after every pass the persisted vector equals the journal-derived vector at the acknowledged sequence, counters are monotone, every group is applied exactly once, the final vector equals the stream counters, a further pass performs no applied-vector read |
-| Full-state compare-and-swap with the vector (6e) | A stale previous vector is refused; incomplete previous or next vectors raise; a lower counter is refused by the carrier; a stored vector below the baselines or missing is refused on resume; a batch whose receipt was lost is recognized from the full persisted state including the vector |
-| Statement budget | `ACK_BATCH_STATEMENTS` stays 3 (guard, compare-and-swap, write) for the initial and the update batch; the existing 1 and 2 rejected, 3 valid fixtures pass unchanged |
+| Carrier on a populated predecessor (6a) | Exactly one table, its autoindex and five triggers are added; every existing object definition and every existing row is byte-identical; no row inserted; `schema_contract` unchanged; integrity and foreign key checks clean; an instrumented commit and the dormant consumer still run |
+| Initial acknowledgement (4c2, 6b) | A first row at another position, naming a commit, with a non-baseline counter, with coverage, or while the journal is inactive is refused by the builder and, when it is bypassed, by the carrier; the apply statements of the batch roll back with the refused first acknowledgement; a valid first acknowledgement lands atomically with its apply statements |
+| Transition integrity (4c) | Builder: wrong pass identity, non-baseline or marker-bearing first ack, same-position counter or marker change, advance with unchanged counters, advance without a marker, a decreasing counter are all `ack_transition_invalid`. Carrier (real SQL, builder bypassed): same-position counter increase, cleared or changed marker, advance with unchanged counters, advance to a non-marker row, advance naming another commit, counter above the live stream counter, a stream counter that moved without a commit, position moved with no marker are all refused and the batch's apply statements are rolled back; a valid advance bound to the real marker and generation lands |
+| Verification against independent evidence (6e) | With the transition trigger dropped to simulate a corrupt or bypassing writer: a counter above the live counter is refused on resume with no new group (`applied_vector_invalid`); a wrong in-range counter of the last commit's stream is refused by the keyed proof; a wrong in-range counter of another stream passes the proof but the closing status is `applied_vector_mismatch`, never `acknowledged_to_watermark`; a marker at the activation point is refused |
+| Lost receipt and pass identity (6e) | A landed batch is recognized from the full persisted state including the vector and the pass; a row of a foreign pass with otherwise equal fields is not the landed batch (`ack_unknown`) |
+| Keyed ledger read (4d) | The keyed read ignores a foreign activation row and lands its own (two rows coexist, the foreign one untouched); a ledger that ignores the pass id is caught (`foreign_ack`). The interface is specified and exercised here; G4 integration is not moved into this card |
+| Resume across three streams (6d) | Ten interleaved commits resumed under a tiny page budget: after every pass the persisted vector equals the journal-derived vector at the acknowledged sequence, counters are monotone, every group is applied exactly once, the final vector equals the stream counters, and a further pass performs no journal-derived vector read |
 | Dormant | Still imported by nothing but its test |
+
+What the carrier proves is consistency of the stored position and vector with real journal facts and live counters. It does not prove the content of shadow rows: that is the trusted apply and validation contract of the module.
 
 ## Not shown, and not claimed
 

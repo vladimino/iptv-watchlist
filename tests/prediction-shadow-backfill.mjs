@@ -35,7 +35,7 @@ async function commit(w,{stream='main',commitId,events,step=true,extra=[]}){
 }
 // the persisted-ack ledger over the real D1 stand-in: the apply statements and the ack travel in ONE batch
 const sqlLedger=w=>({
- async read(){const r=sql(w.file,'SELECT pass_id p,applied_seq s,last_commit_id c,applied_main am,applied_aux aa,applied_recovery ar,binding_digest b,baseline_receipt r,coverage_json j FROM prediction_shadow_ack');return r.length?{passId:r[0].p,appliedSeq:r[0].s,lastCommitId:r[0].c,applied:{main:r[0].am,aux:r[0].aa,recovery:r[0].ar},bindingDigest:r[0].b,baselineReceipt:r[0].r,coverage:r[0].j?JSON.parse(r[0].j):undefined}:null;},
+ async read(passId){/* the module always passes the pass id (keyed read); a bare read is the test's own inspection */const r=sql(w.file,"SELECT pass_id p,applied_seq s,last_commit_id c,applied_main am,applied_aux aa,applied_recovery ar,binding_digest b,baseline_receipt r,coverage_json j FROM prediction_shadow_ack"+(passId===undefined?'':" WHERE pass_id='"+String(passId).replace(/'/g,"''")+"'"));return r.length?{passId:r[0].p,appliedSeq:r[0].s,lastCommitId:r[0].c,applied:{main:r[0].am,aux:r[0].aa,recovery:r[0].ar},bindingDigest:r[0].b,baselineReceipt:r[0].r,coverage:r[0].j?JSON.parse(r[0].j):undefined}:null;},
  async commit(statements){await w.db.batch(statements.map(([s,p])=>w.db.prepare(s).bind(...p)));},
 });
 // the injected idempotent apply: one scratch row per group (INSERT OR IGNORE is the "replay is a no-op" contract the real writer must satisfy)
@@ -219,31 +219,78 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  const seen=[];const next=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(seen),operation:op2});
  assert.deepEqual(seen.flatMap(c=>c.commits),['late'],'only what the journal holds beyond the stored ack is applied');assert.equal(next.status,'acknowledged_to_watermark');
 }
-{ // 4c. the previous ack is compared IN FULL; a stale writer and a replayed first ack change nothing; the guard is the exact control row
+{ // 4c. the previous ack is compared IN FULL; a stale writer and a replayed first ack change nothing; the guard is the exact control row; every transition is validated by the builder AND by the carrier
  const w=await world();await seed(w,2);
  const ledger=sqlLedger(w),op=await opOf(w);
- const passId=op.token.passId;
- const A=op.token.baselines,V=n=>({...A,main:A.main+n});
- const a1={passId,appliedSeq:2,lastCommitId:'a1',applied:V(0)},a2={passId,appliedSeq:4,lastCommitId:'a2',applied:V(1)};
+ const passId=op.token.passId,A=op.token.baselines,V=n=>({...A,main:A.main+n});
+ const mark=id=>sql(w.file,"SELECT seq FROM prediction_change_journal WHERE commit_id='"+id+"' AND kind='commit'")[0].seq;
+ const a0={passId,appliedSeq:op.token.activatedSeq,lastCommitId:null,applied:V(0)},a1={passId,appliedSeq:mark('a1'),lastCommitId:'a1',applied:V(1)},a2={passId,appliedSeq:mark('a2'),lastCommitId:'a2',applied:V(2)};
  const st=(previous,next,extra=[],over={})=>[...extra,...SB.ackStatements({previous:previous&&{baselineReceipt:H,coverage:null,...previous,...over},next,operation:op,baselineReceipt:H,coverage:null,at:'2026-12-09T10:00:00.000Z'})];
- await ledger.commit(st(null,a1));
- await ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['winner',1]]]));
- await assert.rejects(()=>ledger.commit(st(a1,a2,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['loser',1]]])),/constraint/i,'a stale previous ack is refused');
+ await ledger.commit(st(null,a0));
+ await ledger.commit(st(a0,a1,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['winner',1]]]));
+ await assert.rejects(()=>ledger.commit(st(a0,a1,[['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['loser',1]]])),/constraint/i,'a stale previous ack is refused');
  assert.deepEqual(scratch(w).map(r=>r.c),['winner']);
- await assert.rejects(()=>ledger.commit(st({...a2,lastCommitId:'zz'},{...a2,appliedSeq:6,lastCommitId:'a3',applied:V(2)})),/constraint/i,'a previous ack that differs only by its commit id is refused');
- await assert.rejects(()=>ledger.commit(st(null,a1)),/constraint/i,'a replayed first ack is refused');
+ await assert.rejects(()=>ledger.commit(st({...a1,lastCommitId:'zz'},a2)),/constraint/i,'a previous ack that differs only by its commit id is refused');
+ await assert.rejects(()=>ledger.commit(st(null,a0)),/constraint/i,'a replayed first ack is refused');
  const otherBinding={...op,digest:'9'.repeat(64)};
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:{passId,appliedSeq:6,lastCommitId:'a3',applied:V(2)},operation:otherBinding,baselineReceipt:H,coverage:null,at:'x'})),/constraint/i,'another binding cannot move the ack');
- assert.equal((await ledger.read()).appliedSeq,4);
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a1,baselineReceipt:H,coverage:undefined},next:a2,operation:otherBinding,baselineReceipt:H,coverage:null,at:'x'})),/constraint/i,'another binding cannot move the ack');
+ assert.equal((await ledger.read(passId)).appliedSeq,a1.appliedSeq);
  // the previous baseline receipt and the previous canonical coverage are part of the compare-and-swap: a stale update at the SAME sequence cannot overwrite progress
  const cov1={passId,verified:{main:1,aux:0,recovery:0},stamp:'s1'},cov2={passId,verified:{main:2,aux:0,recovery:0},stamp:'s2'};
- await ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:a2,operation:op,baselineReceipt:H,coverage:cov1,at:'x'}));
- assert.deepEqual((await ledger.read()).coverage,cov1);
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:undefined},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a coverage-only update from a stale (older) coverage is refused');
- await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:'8'.repeat(64),coverage:cov1},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a different previous baseline receipt is refused');
- await ledger.commit(SB.ackStatements({previous:{...a2,baselineReceipt:H,coverage:cov1},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'}));
- assert.deepEqual((await ledger.read()).coverage,cov2);
- assert.throws(()=>SB.ackStatements({previous:{...a2},next:a2,operation:op,baselineReceipt:H,coverage:null,at:'x'}),/previous_ack_incomplete/);
+ await ledger.commit(SB.ackStatements({previous:{...a1,baselineReceipt:H,coverage:undefined},next:a1,operation:op,baselineReceipt:H,coverage:cov1,at:'x'}));
+ assert.deepEqual((await ledger.read(passId)).coverage,cov1);
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a1,baselineReceipt:H,coverage:undefined},next:a1,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a coverage-only update from a stale (older) coverage is refused');
+ await assert.rejects(()=>ledger.commit(SB.ackStatements({previous:{...a1,baselineReceipt:'8'.repeat(64),coverage:cov1},next:a1,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})),/constraint/i,'a different previous baseline receipt is refused');
+ await ledger.commit(SB.ackStatements({previous:{...a1,baselineReceipt:H,coverage:cov1},next:a1,operation:op,baselineReceipt:H,coverage:cov2,at:'x'}));
+ assert.deepEqual((await ledger.read(passId)).coverage,cov2);
+ assert.throws(()=>SB.ackStatements({previous:{...a1},next:a1,operation:op,baselineReceipt:H,coverage:null,at:'x'}),/previous_ack_incomplete/);
+ // the builder refuses an invalid transition instead of normalizing it
+ const mk=(previous,next,o=op)=>()=>SB.ackStatements({previous:previous&&{baselineReceipt:H,coverage:null,...previous},next,operation:o,baselineReceipt:H,coverage:null,at:'x'});
+ const T=/ack_transition_invalid/;
+ assert.throws(mk(null,a1),T,'the first acknowledgement must be the activation point (not a later position)');
+ assert.throws(mk(null,{...a0,applied:V(1)}),T,'the first acknowledgement carries exactly the baselines');
+ assert.throws(mk(null,{...a0,lastCommitId:'a1'}),T,'the first acknowledgement names no commit');
+ assert.throws(()=>SB.ackStatements({previous:null,next:a0,operation:op,baselineReceipt:H,coverage:cov1,at:'x'}),T,'the first acknowledgement carries no coverage');
+ assert.throws(mk(null,{...a0,passId:'other'}),T,'the exact pass identity of the operation is required');
+ assert.throws(mk(a1,{...a1,applied:{...a1.applied,main:a1.applied.main+1}}),T,'a same-position update must preserve every counter');
+ assert.throws(mk(a1,{...a1,lastCommitId:null}),T,'a same-position update must preserve the marker');
+ assert.throws(mk(a1,{...a2,applied:{...a1.applied}}),T,'advancing the position must advance applied progress');
+ assert.throws(mk(a1,{...a2,lastCommitId:null}),T,'advancing the position must bind a commit marker');
+ assert.throws(mk(a1,{...a2,applied:{...a1.applied,main:a1.applied.main-1}}),T,'a counter never goes down');
+ assert.throws(mk({...a1,passId:'other'},a2),T);
+ // the carrier refuses the same invalid transitions when the builder is bypassed (real SQL, with the apply statements of the batch rolled back WITH the refused ack)
+ const raw=(q,extra=[])=>ledger.commit([...extra,[q,[]]]);
+ const ins=['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['rolled_back',1]];
+ for(const [name,q] of [
+  ['same-position counter increase','UPDATE prediction_shadow_ack SET applied_main=applied_main+1'],
+  ['same-position marker cleared','UPDATE prediction_shadow_ack SET last_commit_id=NULL'],
+  ['same-position marker changed','UPDATE prediction_shadow_ack SET last_commit_id=\'a2\''],
+  ['position advance with unchanged counters','UPDATE prediction_shadow_ack SET applied_seq='+a2.appliedSeq+',last_commit_id=\'a2\''],
+  ['position advance to a non-marker row','UPDATE prediction_shadow_ack SET applied_seq='+(a2.appliedSeq-1)+',last_commit_id=\'a2\',applied_main='+a2.applied.main],
+  ['position advance naming another commit','UPDATE prediction_shadow_ack SET applied_seq='+a2.appliedSeq+',last_commit_id=\'a1\',applied_main='+a2.applied.main],
+  ['counter ahead of the live stream counter','UPDATE prediction_shadow_ack SET applied_seq='+a2.appliedSeq+',last_commit_id=\'a2\',applied_main='+(a2.applied.main+5)],
+  ['counter of a stream that moved without a commit','UPDATE prediction_shadow_ack SET applied_seq='+a2.appliedSeq+',last_commit_id=\'a2\',applied_main='+a2.applied.main+',applied_aux=applied_aux+1'],
+  ['position moved with no marker','UPDATE prediction_shadow_ack SET applied_seq='+a2.appliedSeq+',last_commit_id=NULL,applied_main='+a2.applied.main],
+ ])await assert.rejects(()=>raw(q,[ins]),/prediction_shadow_ack_transition|constraint/i,name+' is refused by the carrier'),assert.deepEqual(scratch(w).map(r=>r.c),['winner'],name+' rolled the apply statements of the batch back');
+ await ledger.commit([['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['a2',1]],...SB.ackStatements({previous:{...a1,baselineReceipt:H,coverage:cov2},next:a2,operation:op,baselineReceipt:H,coverage:cov2,at:'x'})]);
+ assert.equal((await ledger.read(passId)).appliedSeq,a2.appliedSeq,'a valid advance bound to the real marker and the real generation lands');
+}
+{ // 4c2. the first acknowledgement: atomic with its apply statements, refused when it is not the live activation point
+ const w=await world();await seed(w,1);
+ const ledger=sqlLedger(w),op=await opOf(w),A=op.token.baselines;
+ const ins=['INSERT INTO shadow_scratch(commit_id,events) VALUES (?,?)',['first',1]];
+ const first=(next,cov=null)=>SB.ackStatements({previous:null,next,operation:op,baselineReceipt:H,coverage:cov,at:'x'});
+ const ok={passId:op.token.passId,appliedSeq:op.token.activatedSeq,lastCommitId:null,applied:{...A}};
+ // a carrier-level bypass of the builder: another position, a marker, other counters, coverage; the real control row is the reference
+ for(const [name,col,val] of [['a later position','applied_seq',op.token.activatedSeq+1],['a commit marker','last_commit_id',"'a1'"],['non-baseline counter','applied_main',A.main+1],['coverage','coverage_json',"'{}'"]]){
+  const st=first(ok);const q=st[2][0].replace('INSERT INTO prediction_shadow_ack(','INSERT INTO prediction_shadow_ack(');
+  const cols=q.slice(q.indexOf('(')+1,q.indexOf(')')).split(',');const vals=[...st[2][1]];vals[cols.indexOf(col)]=typeof val==='string'&&val.startsWith("'")?val.slice(1,-1):val;
+  if(col==='coverage_json'){vals[cols.indexOf('coverage_stamp')]='s';}
+  await assert.rejects(()=>ledger.commit([ins,st[0],st[1],[q,vals]]),/initial_state|constraint/i,name+' is refused as a first row');
+  assert.equal(scratch(w).length,0,name+': the apply statements rolled back with the refused first ack');
+ }
+ await ledger.commit([ins,...first(ok)]);
+ assert.deepEqual(scratch(w).map(r=>r.c),['first'],'a valid first acknowledgement lands atomically with its apply statements');
 }
 { // 4d. token, binding and baseline: no unpinned pass, no resume of another snapshot or manifest, no first ack without the initial snapshot receipt
  const w=await world();await seed(w,2);
@@ -266,11 +313,16 @@ const unlock=(w,...names)=>{for(const n of names)sql(w.file,'DROP TRIGGER '+n);}
  const manifest=await opOf(w,{manifestDigest:'e'.repeat(64)});
  await assert.rejects(()=>run(w,manifest),/binding_mismatch/,'the same token with another manifest is another operation');
  await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger:null,apply:scratchApply(),operation:op}),/interfaces_required/);
- // a foreign ack row of another pass is never resumed from
+ // a foreign ack row of another pass is never resumed from: the keyed read does not return it, and a ledger that ignores the pass id is caught by the pass identity check
  const w2=await world();await seed(w2,1);
- const op2=await opOf(w2),l2=sqlLedger(w2);
- sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('foreign',0,NULL,0,0,0,'"+op2.digest+"','"+H+"','','x')");
- await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2}),/foreign_ack/);
+ const op2=await opOf(w2),l2=sqlLedger(w2),B=op2.token.baselines;
+ sql(w2.file,"INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('foreign',"+op2.token.activatedSeq+",NULL,"+B.main+","+B.aux+","+B.recovery+",'"+op2.digest+"','"+H+"','','x')");
+ const bare={read:()=>l2.read(),commit:(...a)=>l2.commit(...a)}; // a misbehaving ledger: ignores the pass id and returns the foreign row
+ await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:bare,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)}),/foreign_ack/);
+ const keyed=await SB.consumeJournal({db:w2.db,ledger:l2,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)});
+ assert.equal(keyed.status,'acknowledged_to_watermark','the keyed read ignores the foreign activation row and the pass lands its own');
+ assert.equal(sql(w2.file,'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n,2,'two activation rows coexist, one per pass');
+ assert.equal((await l2.read('foreign')).bindingDigest,op2.digest,'the foreign row is untouched');
  const w3=await world({active:0});
  await assert.rejects(()=>SB.consumeJournal({db:w3.db,ledger:sqlLedger(w3),apply:scratchApply(),operation:op,baselineReceipt:rc(op)}),/not_ready/,'a journal that is not enabled is refused');
 }
@@ -546,7 +598,7 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  const rows={};for(const o of objs.filter(o=>o.type==='table'&&!o.name.startsWith('sqlite_')))rows[o.name]=JSON.stringify(sql(file,'SELECT * FROM "'+o.name+'"'));
  return {objs,rows};
 };
-{ // 6a. populated predecessor: the file adds exactly the carrier (one table, its autoindex and four triggers), touches no existing object or row, inserts no row, and every writer and the control row keep working
+{ // 6a. populated predecessor: the file adds exactly the carrier (one table, its autoindex and five triggers), touches no existing object or row, inserts no row, and every writer and the control row keep working
  const w=await flowWorld({films:4});
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
  sql(w.file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);
@@ -556,7 +608,7 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  const after=dump(w.file);
  const beforeKeys=new Set(before.objs.map(o=>o.type+':'+o.name));
  const added=after.objs.filter(o=>!beforeKeys.has(o.type+':'+o.name)).map(o=>o.type+':'+o.name).sort();
- assert.deepEqual(added,['index:sqlite_autoindex_prediction_shadow_ack_1','table:prediction_shadow_ack','trigger:prediction_shadow_ack_identity_fixed','trigger:prediction_shadow_ack_monotone','trigger:prediction_shadow_ack_no_delete','trigger:prediction_shadow_ack_no_replace'],'the carrier adds exactly its table and four triggers');
+ assert.deepEqual(added,['index:sqlite_autoindex_prediction_shadow_ack_1','table:prediction_shadow_ack','trigger:prediction_shadow_ack_identity_fixed','trigger:prediction_shadow_ack_initial_state','trigger:prediction_shadow_ack_no_delete','trigger:prediction_shadow_ack_no_replace','trigger:prediction_shadow_ack_transition'],'the carrier adds exactly its table and five triggers');
  for(const o of before.objs)assert.deepEqual(after.objs.find(x=>x.type===o.type&&x.name===o.name),o,'existing object untouched: '+o.name);
  for(const [t,rows] of Object.entries(before.rows))assert.equal(after.rows[t],rows,'existing rows untouched: '+t);
  assert.equal(after.rows.prediction_shadow_ack,'[]','the carrier inserts no row');
@@ -567,48 +619,68 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  sql(w.file,'CREATE TABLE shadow_scratch (commit_id TEXT PRIMARY KEY, events INTEGER NOT NULL) STRICT'); // the injected apply's own scratch target, created after the comparison
  const op=await opOf(w);const out=await run(w,op);assert.equal(out.status,'acknowledged_to_watermark','the dormant consumer runs on a database that carries the staged file');
  assert.equal(SB.ACK_BATCH_STATEMENTS,3,'the shape change added columns, not statements: the structural minimum of the ack batch stays 3');
- for(const prev of [null,{...out.ack,baselineReceipt:rc(op).digest,coverage:undefined}])assert.equal(SB.ackStatements({previous:prev&&{...prev,coverage:null},next:{...out.ack,applied:{...out.ack.applied}},operation:op,baselineReceipt:rc(op).digest,coverage:null,at:'x'}).length,3);
 }
-{ // 6b. the carrier refuses a writer that bypasses the module: identity fixed, monotone, no delete, no replace, typed columns
+{ // 6b. the carrier refuses a writer that bypasses the module: initial state, identity, delete, replace, typed columns, coverage shape
  const w=await world();
- const ins="INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('p',5,'c5',2,1,0,'b','r','','t')";
- sql(w.file,ins);
+ const c=await MC.readControl(w.db),B=c.baselines??{main:c.main_gen0,aux:c.aux_gen0,recovery:c.recovery_rev0};
+ const ctl=sql(w.file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r FROM prediction_migration_control')[0];
+ const ins=(seq,m,x,r,over='')=>`INSERT ${over} INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('p',${seq},NULL,${m},${x},${r},'b','r','','t')`;
  const bad=(q,re,why)=>assert.throws(()=>sql(w.file,q),re,why);
+ bad(ins(ctl.a+1,ctl.m,ctl.x,ctl.r),/initial_state/,'the first row must be the activation point of the live control row');
+ bad(ins(ctl.a,ctl.m+1,ctl.x,ctl.r),/initial_state/,'the first row carries exactly the baselines');
+ bad(ins(ctl.a,ctl.m,ctl.x,ctl.r).replace("'p',"+ctl.a+",NULL","'p',"+ctl.a+",'c1'"),/initial_state/,'the first row names no commit');
+ sql(w.file,ins(ctl.a,ctl.m,ctl.x,ctl.r));
  bad('DELETE FROM prediction_shadow_ack',/retired_with_the_journal/,'no delete: the row is retired with the journal by a DROP');
- bad(ins.replace('INSERT','INSERT OR REPLACE'),/one_row_per_activation/,'REPLACE cannot bypass the delete trigger');
+ bad(ins(ctl.a,ctl.m,ctl.x,ctl.r,'OR REPLACE'),/one_row_per_activation/,'REPLACE cannot bypass the delete trigger');
  bad("UPDATE prediction_shadow_ack SET binding_digest='x'",/identity_fixed/);bad("UPDATE prediction_shadow_ack SET baseline_receipt='x'",/identity_fixed/);bad("UPDATE prediction_shadow_ack SET pass_id='q'",/identity_fixed/);
- bad('UPDATE prediction_shadow_ack SET applied_seq=4',/monotone/,'position cannot go back');
- for(const c of ['applied_main','applied_aux','applied_recovery'])bad(`UPDATE prediction_shadow_ack SET ${c}=${c}-1`,/monotone/,c+' cannot go back');
- bad('UPDATE prediction_shadow_ack SET applied_seq=6,last_commit_id=NULL',/monotone/,'moving forward needs a commit id');
+ bad('UPDATE prediction_shadow_ack SET applied_seq=applied_seq-1',/transition/,'position cannot go back');
+ for(const k of ['applied_main','applied_aux','applied_recovery'])bad(`UPDATE prediction_shadow_ack SET ${k}=${k}+1`,/transition/,k+' cannot move on its own');
  bad("UPDATE prediction_shadow_ack SET coverage_stamp='s'",/constraint/i,'a stamp without coverage json is refused');
  bad("UPDATE prediction_shadow_ack SET coverage_json='not json',coverage_stamp='s'",/constraint/i,'coverage must be valid JSON');
  bad("UPDATE prediction_shadow_ack SET applied_main='x'",/constraint|datatype|cannot store/i,'STRICT typing');
- sql(w.file,"UPDATE prediction_shadow_ack SET applied_seq=6,last_commit_id='c6',applied_main=3,updated_at='t2'");
- assert.deepEqual(sql(w.file,'SELECT applied_seq s,applied_main m FROM prediction_shadow_ack'),[{s:6,m:3}]);
+ sql(w.file,"UPDATE prediction_shadow_ack SET coverage_json='{}',coverage_stamp='s1',updated_at='t2'"); // a coverage-only update is the one legal same-position change
+ assert.deepEqual(sql(w.file,'SELECT applied_seq s,applied_main m,coverage_stamp c FROM prediction_shadow_ack'),[{s:ctl.a,m:ctl.m,c:'s1'}]);
+ const w0=await world({active:0});
+ assert.throws(()=>sql(w0.file,ins(0,0,0,0)),/initial_state/,'no acknowledgement while the journal is not active');
 }
-{ // 6c. cost of the applied vector, measured on the real schema over a growing journal: the persisted counters are read in constant work, the earlier derivation scans the acknowledged prefix (linear)
+{ // 6c. cost of the applied vector, measured on the real schema: the persisted counters are one keyed row read; the earlier prefix aggregate is linear in the acknowledged prefix; the keyed per-stream alternative grows with the UNACKNOWLEDGED suffix
  const steps=(file,q)=>{const r=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+q+';\n',encoding:'utf8'});const m=/VM-steps: (\d+)/.exec(r.stdout+r.stderr);assert.ok(m,'sqlite reports VM steps: '+r.stderr);return Number(m[1]);};
- const sizes=[300,1200,4800],audit=[],persisted=[],plans=[];
+ const plan=(file,q)=>sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+q+';\n',encoding:'utf8'}).stdout.replace(/\s+/g,' ');
+ const KEYED=stream=>"SELECT c.generation FROM prediction_change_commit c WHERE c.stream='"+stream+"' AND EXISTS (SELECT 1 FROM prediction_change_journal j WHERE j.commit_id=c.commit_id AND j.kind='commit' AND j.seq<=?) ORDER BY c.generation DESC LIMIT 1";
+ const PROJECTION="SELECT pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_json,coverage_stamp FROM prediction_shadow_ack WHERE pass_id=?";
+ const sizes=[300,1200,4800],audit=[],persisted=[],keyed=[],plans={};
+ const cov=JSON.stringify({passId:'p',verified:{main:1600,aux:1600,recovery:1600},stamp:'s'.repeat(64),filler:'x'.repeat(300)}); // a realistically sized stamped coverage checkpoint
  for(const N of sizes){
   const w=await world({active:0});
-  const g={main:0,aux:0,recovery:0},st=['main','aux','recovery'];let s='BEGIN;';
+  unlock(w,'prediction_shadow_ack_transition','prediction_shadow_ack_initial_state'); // the measurement row is inserted directly, as a state the module would have reached
+  const g={main:0,aux:0,recovery:0},st=['main','aux','recovery'];let q='BEGIN;';
   for(let i=1;i<=N;i++){const k=st[i%3];g[k]++;
-   s+=`INSERT INTO prediction_change_commit VALUES('m${i}','${k}',${g[k]},'d',2,'w','2026-12-09T00:00:00.000Z');INSERT INTO prediction_change_journal(commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES('m${i}','pointer','e${i}','changed','d','{}'),('m${i}','commit','commit','commit','d','{}');`;}
-  sql(w.file,s+'COMMIT;');
-  const hi=sql(w.file,'SELECT MAX(seq) m FROM prediction_change_journal')[0].m;
-  sql(w.file,`INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_stamp,updated_at) VALUES ('p',${hi},'m${N}',${g.main},${g.aux},${g.recovery},'b','r','','t')`);
-  const a=steps(w.file,SB.APPLIED_SQL.replace('?',hi)),p=steps(w.file,"SELECT applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery FROM prediction_shadow_ack WHERE pass_id='p'");
-  audit.push(a);persisted.push(p);
-  {const r=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+SB.APPLIED_SQL.replace('?',hi)+';\n',encoding:'utf8'});plans.push(r.stdout.replace(/\s+/g,' '));}
-  // both give the same applied vector: the persisted counters are the audit's answer
-  const tok={baselines:{main:0,aux:0,recovery:0}};
-  assert.deepEqual(await SB.appliedVectorAudit(w.db,tok,hi),g);
+   q+=`INSERT INTO prediction_change_commit VALUES('m${i}','${k}',${g[k]},'d',2,'w','2026-12-09T00:00:00.000Z');INSERT INTO prediction_change_journal(commit_id,family,event_key,kind,evidence_digest,evidence_json) VALUES('m${i}','pointer','e${i}','changed','d','{}'),('m${i}','commit','commit','commit','d','{}');`;}
+  sql(w.file,q+'COMMIT;');
+  const hi=sql(w.file,'SELECT MAX(seq) m FROM prediction_change_journal')[0].m,fixed=2*300; // the ack stays at the 300th commit while the journal (the unacknowledged suffix) grows
+  for(const id of ['p','q1','q2'])sql(w.file,`INSERT INTO prediction_shadow_ack(pass_id,applied_seq,last_commit_id,applied_main,applied_aux,applied_recovery,binding_digest,baseline_receipt,coverage_json,coverage_stamp,updated_at) VALUES ('${id}',${fixed},'m300',100,100,100,'b','r','${cov}','${'s'.repeat(64)}','t')`);
+  audit.push(steps(w.file,SB.APPLIED_SQL.replace('?',hi)));
+  persisted.push(steps(w.file,PROJECTION.replace('?',"'p'")));
+  keyed.push(['main','aux','recovery'].reduce((n,k)=>n+steps(w.file,KEYED(k).replace('?',fixed)),0));
+  if(N===sizes[0]){plans.audit=plan(w.file,SB.APPLIED_SQL.replace('?',hi));plans.keyed=plan(w.file,KEYED('main').replace('?',fixed));plans.projection=plan(w.file,PROJECTION.replace('?',"'p'"));}
+  assert.deepEqual(await SB.appliedVectorAudit(w.db,{baselines:{main:0,aux:0,recovery:0}},hi),g);
  }
- assert.ok(/SEARCH prediction_change_journal USING INTEGER PRIMARY KEY \(rowid<\?\)/.test(plans[0]),'the derivation range-scans every journal row at or below the acknowledged sequence: '+plans[0]);
- assert.ok(audit[1]>audit[0]*3&&audit[2]>audit[1]*3,'the derived applied vector grows linearly with the acknowledged prefix: '+audit.join(','));
- assert.ok(persisted.every(n=>n===persisted[0]),'the persisted counters cost the same at every size: '+persisted.join(','));
- assert.ok(audit[2]>persisted[2]*50,'at the largest size the derivation costs far more than one keyed row read: '+audit[2]+' vs '+persisted[2]);
- console.log('applied vector VM steps (commits '+sizes.join('/')+'): derived '+audit.join('/')+', persisted '+persisted.join('/'));
+ assert.ok(/SEARCH prediction_change_journal USING INTEGER PRIMARY KEY \(rowid<\?\)/.test(plans.audit),'the derivation range-scans every journal row at or below the acknowledged sequence: '+plans.audit);
+ assert.ok(/SEARCH prediction_shadow_ack USING (INDEX sqlite_autoindex_prediction_shadow_ack_1|PRIMARY KEY)/.test(plans.projection)||/pass_id=\?/.test(plans.projection),'the ledger projection is a keyed lookup by pass_id: '+plans.projection);
+ assert.ok(audit[1]>audit[0]*3&&audit[2]>audit[1]*3,'the derived aggregate (acknowledged at the journal high-water here) grows linearly: '+audit.join(','));
+ assert.ok(persisted.every(n=>n===persisted[0]),'the full keyed ledger projection (coverage included, three activation rows present) costs the same at every size: '+persisted.join(','));
+ assert.ok(keyed[1]>keyed[0]&&keyed[2]>keyed[1],'the keyed per-stream alternative grows with the unacknowledged suffix even at a fixed acknowledged position: '+keyed.join(','));
+ assert.ok(keyed[2]>persisted[2]*10&&audit[2]>persisted[2]*50,'at the largest size both alternatives cost far more than the keyed row read');
+ // the changed compare-and-swap: statement count and UTF-8 payload of the real batches (the carrier adds columns to the compared state, not statements)
+ const w=await world();await seed(w,2);const op=await opOf(w),A=op.token.baselines,passId=op.token.passId;
+ const mark=sql(w.file,"SELECT seq FROM prediction_change_journal WHERE commit_id='a1' AND kind='commit'")[0].seq;
+ const a0={passId,appliedSeq:op.token.activatedSeq,lastCommitId:null,applied:{...A}},a1={passId,appliedSeq:mark,lastCommitId:'a1',applied:{...A,main:A.main+1}};
+ const bytes=st=>new TextEncoder().encode(JSON.stringify(st)).length;
+ const initial=SB.ackStatements({previous:null,next:a0,operation:op,baselineReceipt:rc(op).digest,coverage:null,at:'2026-12-09T10:00:00.000Z'});
+ const update=SB.ackStatements({previous:{...a0,baselineReceipt:rc(op).digest,coverage:undefined},next:a1,operation:op,baselineReceipt:rc(op).digest,coverage:JSON.parse(cov),at:'2026-12-09T10:00:00.000Z'});
+ assert.equal(initial.length,3);assert.equal(update.length,3);
+ console.log('applied vector VM steps (commits '+sizes.join('/')+'): derived at high-water '+audit.join('/')+', keyed per-stream (ack fixed at commit 300) '+keyed.join('/')+', persisted keyed projection with coverage '+persisted.join('/'));
+ console.log('ack batch payload UTF-8 bytes (statements+params): initial '+bytes(initial)+', update with a '+new TextEncoder().encode(cov).length+'-byte coverage checkpoint '+bytes(update)+'; plans: '+JSON.stringify(plans));
 }
 { // 6d. resume correctness across the three streams: after every interrupted pass the persisted vector equals the vector derived from the journal at the acknowledged sequence, coverage is independent, and the pass finishes with the stream counters
  const w=await world();
@@ -618,7 +690,7 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  const rcpt=rc(op),ledger=sqlLedger(w);let passes=0,last=null;
  for(;passes<40;passes++){
   const out=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:rcpt,now:()=>'2026-12-09T10:00:00.000Z'});
-  const ack=await ledger.read();
+  const ack=await ledger.read(op.token.passId);
   assert.deepEqual(ack.applied,await SB.appliedVectorAudit(w.db,op.token,ack.appliedSeq),'persisted vector equals the journal-derived vector at the acknowledged sequence (pass '+passes+')');
   assert.deepEqual(out.ack.applied,ack.applied);
   if(last)for(const k of ['main','aux','recovery'])assert.ok(ack.applied[k]>=last.applied[k],'monotone '+k);
@@ -630,32 +702,44 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  assert.deepEqual(last.applied,{main:c.main,aux:c.aux,recovery:c.recovery},'the vector reaches the stream counters');
  assert.ok(passes>=2,'the budget forced several resumes: '+passes);
  assert.deepEqual(scratch(w).map(r=>r.c).sort(),order.map((_,i)=>'t'+i).sort(),'every group applied exactly once across the resumes');
- const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:rcpt});assert.equal(again.report.groups,0);assert.equal(again.report.readsByCategory.appliedVector,undefined);
+ const again=await SB.consumeJournal({db:w.db,ledger,apply:scratchApply(),operation:op,baselineReceipt:rcpt});assert.equal(again.report.groups,0);assert.equal(again.report.readsByCategory.appliedVector,undefined,'no journal-derived applied-vector read in the ordinary path');
+ assert.ok((again.report.readsByCategory.resumeProof??0)<=1,'resume proof is one keyed commit read at most: '+JSON.stringify(again.report.readsByCategory));
 }
-{ // 6e. the vector is part of the full-state compare-and-swap, and a stored row without a usable vector is never resumed
- const w=await world();await seed(w,3);
- const op=await opOf(w),ledger=sqlLedger(w);
- await run(w,op);
- const ack=await ledger.read(),A=op.token.baselines;
- const mk=(prev,next)=>SB.ackStatements({previous:{...ack,...prev},next:{...ack,appliedSeq:ack.appliedSeq,lastCommitId:ack.lastCommitId,...next},operation:op,baselineReceipt:rc(op).digest,coverage:ack.coverage??null,at:'x'});
- // a stale writer that read an older vector but the same position and coverage cannot change the row
- await assert.rejects(()=>ledger.commit(mk({applied:{...ack.applied,main:ack.applied.main-1}},{applied:{...ack.applied}})),/constraint/i,'a previous vector that differs from the stored one is refused');
- assert.throws(()=>mk({applied:undefined},{applied:{...ack.applied}}),/previous_ack_incomplete/);
- assert.throws(()=>mk({},{applied:{main:1}}),/applied_vector_invalid/);
- // the module itself never lowers a counter
- await assert.rejects(()=>ledger.commit(mk({},{applied:{...ack.applied,aux:ack.applied.aux-1}})),/monotone|constraint/i,'a lower counter is refused by the carrier');
- assert.deepEqual((await ledger.read()).applied,ack.applied);
- // a stored row with a vector below the baselines (or no vector) is refused on resume
- for(const [name,vec] of [['below the baselines',{main:A.main-1,aux:A.aux,recovery:A.recovery}],['missing',undefined]]){
-  const bad={async read(){const r=await ledger.read();return {...r,applied:vec};},commit:ledger.commit};
-  await assert.rejects(()=>SB.consumeJournal({db:w.db,ledger:bad,apply:scratchApply(),operation:op,baselineReceipt:rc(op)}),/applied_vector_invalid/,'a stored vector '+name+' is refused');
+{ // 6e. the persisted vector is verified against independent evidence on resume and at the closing certification; tampering is simulated by dropping the carrier's transition trigger (a corrupt or bypassing writer), never by the module
+ const drained=async()=>{const w=await world();for(const [i,st] of ['main','aux','main','recovery','aux'].entries())await commit(w,{stream:st,commitId:'v'+i,events:[ptr('film:m'+(1+i%3),i+1)]});
+  const op=await opOf(w),out=await run(w,op);assert.equal(out.status,'acknowledged_to_watermark');return {w,op,out};};
+ const tamper=(w,set)=>{unlock(w,'prediction_shadow_ack_transition');sql(w.file,'UPDATE prediction_shadow_ack SET '+set);};
+ const again=(w,op)=>SB.consumeJournal({db:w.db,ledger:sqlLedger(w),apply:scratchApply(),operation:op,baselineReceipt:rc(op),now:()=>'2026-12-09T10:00:00.000Z'});
+ { // a counter above the live stream counter, with no new group to validate: refused on resume
+  const {w,op}=await drained();tamper(w,'applied_main=applied_main+1');
+  await assert.rejects(()=>again(w,op),/applied_vector_invalid.*ahead of the live/,'a vector ahead of the observed counters is refused');
  }
- // a lost receipt is read back with the vector inside the full state: the batch that landed is recognized, the one that did not is not claimed
- const w2=await world();await seed(w2,3);
- const op2=await opOf(w2),inner=sqlLedger(w2);
- const lostAfterLanding={read:()=>inner.read(),async commit(s,a,p){await inner.commit(s,a,p);throw new Error('receipt lost');}};
- const landed=await SB.consumeJournal({db:w2.db,ledger:lostAfterLanding,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)});
- assert.equal(landed.report.refusal,null);assert.deepEqual(landed.ack.applied,(await inner.read()).applied,'a landed batch is recognized from the full persisted state including the vector');
+ { // wrong IN-RANGE vector for the last named commit: refused by the keyed proof
+  const {w,op}=await drained();tamper(w,'applied_aux=applied_aux-1');
+  await assert.rejects(()=>again(w,op),/applied_vector_invalid.*last commit/,'a vector that does not match the generation of the named last commit is refused');
+ }
+ { // a wrong in-range counter of ANOTHER stream passes the last-commit proof, but the closing certification requires equality with all three fresh counters
+  const {w,op}=await drained();tamper(w,'applied_main=applied_main-1');
+  const out=await again(w,op);
+  assert.equal(out.status,'applied_vector_mismatch','coverage is complete and the position matches, yet the vector differs from the closing counters');assert.equal(out.acknowledgedToWatermark,false);
+ }
+ { // corrupted initial state: the activation point must carry no commit and exactly the baselines
+  const w=await world();await seed(w,2);const op=await opOf(w),ledger=sqlLedger(w);
+  const ctl=sql(w.file,'SELECT activated_seq a FROM prediction_migration_control')[0].a;
+  await ledger.commit(SB.ackStatements({previous:null,next:{passId:op.token.passId,appliedSeq:ctl,lastCommitId:null,applied:{...op.token.baselines}},operation:op,baselineReceipt:rc(op).digest,coverage:null,at:'x'}));
+  tamper(w,"last_commit_id='a1'");
+  await assert.rejects(()=>again(w,op),/applied_vector_invalid.*activation point/,'a marker at the activation point is refused');
+  sql(w.file,'UPDATE prediction_shadow_ack SET last_commit_id=NULL,applied_aux=applied_aux+0');
+ }
+ { // receipt loss and coverage-only updates: the pass identity is part of the compared state; a foreign pass with otherwise equal fields is not recognized as the landed batch
+  const w=await world();await seed(w,2);const op=await opOf(w),inner=sqlLedger(w);
+  const lost={read:p=>inner.read(p),async commit(s,a,pv){await inner.commit(s,a,pv);throw new Error('receipt lost');}};
+  const landed=await SB.consumeJournal({db:w.db,ledger:lost,apply:scratchApply(),operation:op,baselineReceipt:rc(op)});
+  assert.equal(landed.report.refusal,null);assert.deepEqual(landed.ack.applied,(await inner.read(op.token.passId)).applied,'a landed batch is recognized from the full persisted state including the vector and the pass');
+  const w2=await world();await seed(w2,2);const op2=await opOf(w2),i2=sqlLedger(w2);
+  const foreign={read:async()=>{const r=await i2.read(op2.token.passId);return r&&{...r,passId:'foreign'};},async commit(s,a,pv){await i2.commit(s,a,pv);throw new Error('receipt lost');}};
+  await assert.rejects(()=>SB.consumeJournal({db:w2.db,ledger:foreign,apply:scratchApply(),operation:op2,baselineReceipt:rc(op2)}),/ack_unknown/,'a foreign pass with otherwise equal fields is not the landed batch');
+ }
 }
 
 // ---- 5. dormant: nothing imports the module --------------------------------------------------------------------------------------------------------------------------------------------

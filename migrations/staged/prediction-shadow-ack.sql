@@ -6,8 +6,13 @@
 --     position (`applied_seq`, `last_commit_id`, null at the activation point), the applied generation of each stream (`applied_main`, `applied_aux`, `applied_recovery`; persisted atomically with the position under the same
 --     compare-and-swap so a resume reads them in O(1); the measured alternative, an aggregate over the whole acknowledged journal prefix, grows linearly), the single operation binding (`binding_digest`), the typed initial
 --     baseline receipt digest (`baseline_receipt`) and the stamped coverage checkpoint (`coverage_json` with `coverage_stamp` for the exact compare-and-swap). Coverage is independent journal evidence and is NOT the applied vector.
---  2. Triggers keep the row honest even against a writer that bypasses the module: no delete (the row is retired with the journal by a DROP in the authorized retirement migration, P12/P13); the identity columns
---     (`pass_id`, `binding_digest`, `baseline_receipt`) never change; the position and the three counters are monotone; `last_commit_id` is null only at the first acknowledgement position of the row.
+--  2. Triggers enforce the TRANSITION invariants of the row with bounded keyed checks, even against a writer that bypasses the module: no delete (the row is retired with the journal by a DROP in the authorized retirement
+--     migration, P12/P13); no replace; the identity columns (`pass_id`, `binding_digest`, `baseline_receipt`) never change; the first row is the initial acknowledgement of the live activation (position = `activated_seq`, null
+--     `last_commit_id`, null coverage, the three counters = the control row baselines); a later update is EITHER coverage-only (same position, same `last_commit_id`, ALL three counters unchanged) OR an advance (a larger position that
+--     is the real commit marker of `last_commit_id`; the counter of that commit's stream equals the commit's generation and is above the old one; no counter decreases or exceeds the live stream counter; every counter that moved
+--     names a real commit marker at or before the new position). Anything else is refused.
+--     What the carrier proves: the stored position and vector are consistent with real journal facts and the live counters. What it does NOT prove: that the shadow rows of the accompanying apply statements are right or complete;
+--     that is the trusted apply/validation contract of the module (group validation before apply, idempotent apply, applied order), never a property of arbitrary SQL.
 --  The batch guard (exact control row of the token) and the full-state compare-and-swap live in the statements of src/prediction-shadow-backfill.js; the table does not know the control row.
 -- It does NOT change the P18 control singleton, the markers, the journal, any writer or any flag, and it enables nothing. The version bump (schema_contract) and the precondition on the actual predecessor chain belong to the numbered delivery.
 -- Retirement: dropped together with the journal (RETIRE, P12/P13). Rollback of code does not drop it; there is no destructive rollback (forward reconciliation only, owner-approved).
@@ -43,6 +48,18 @@ BEGIN
  SELECT RAISE(ABORT, 'prediction_shadow_ack_one_row_per_activation');
 END;
 
+-- The first row is the initial acknowledgement of the LIVE activation: the activation point, no commit marker, no coverage, exactly the baselines of the control row.
+CREATE TRIGGER prediction_shadow_ack_initial_state
+BEFORE INSERT ON prediction_shadow_ack
+FOR EACH ROW
+WHEN NOT EXISTS (
+  SELECT 1 FROM prediction_migration_control
+  WHERE id = 1 AND journal_active = 1 AND activated_seq = NEW.applied_seq AND main_gen0 = NEW.applied_main AND aux_gen0 = NEW.applied_aux AND recovery_rev0 = NEW.applied_recovery)
+ OR NEW.last_commit_id IS NOT NULL OR NEW.coverage_json IS NOT NULL
+BEGIN
+ SELECT RAISE(ABORT, 'prediction_shadow_ack_initial_state');
+END;
+
 CREATE TRIGGER prediction_shadow_ack_identity_fixed
 BEFORE UPDATE ON prediction_shadow_ack
 FOR EACH ROW
@@ -51,11 +68,32 @@ BEGIN
  SELECT RAISE(ABORT, 'prediction_shadow_ack_identity_fixed');
 END;
 
-CREATE TRIGGER prediction_shadow_ack_monotone
+-- Every update is a coverage-only update (position, marker and ALL counters unchanged) or an advance bound to real journal facts. The checks are keyed: the journal marker by its rowid, the commit by its primary key, the counters by the singleton rows.
+CREATE TRIGGER prediction_shadow_ack_transition
 BEFORE UPDATE ON prediction_shadow_ack
 FOR EACH ROW
-WHEN NEW.applied_seq < OLD.applied_seq OR NEW.applied_main < OLD.applied_main OR NEW.applied_aux < OLD.applied_aux OR NEW.applied_recovery < OLD.applied_recovery
- OR (NEW.applied_seq > OLD.applied_seq AND NEW.last_commit_id IS NULL)
+WHEN NOT (
+  (NEW.applied_seq = OLD.applied_seq AND NEW.last_commit_id IS OLD.last_commit_id
+   AND NEW.applied_main = OLD.applied_main AND NEW.applied_aux = OLD.applied_aux AND NEW.applied_recovery = OLD.applied_recovery)
+  OR (NEW.applied_seq > OLD.applied_seq AND NEW.last_commit_id IS NOT NULL
+   AND NEW.applied_main >= OLD.applied_main AND NEW.applied_aux >= OLD.applied_aux AND NEW.applied_recovery >= OLD.applied_recovery
+   AND NEW.applied_main <= (SELECT generation FROM prediction_domain_authority WHERE id = 1)
+   AND NEW.applied_aux <= (SELECT generation FROM prediction_aux_authority WHERE id = 1)
+   AND NEW.applied_recovery <= (SELECT revision FROM prediction_recovery_revision WHERE id = 1)
+   AND EXISTS (
+     SELECT 1 FROM prediction_change_journal j JOIN prediction_change_commit c ON c.commit_id = j.commit_id
+     WHERE j.seq = NEW.applied_seq AND j.kind = 'commit' AND j.commit_id = NEW.last_commit_id
+      AND c.generation = CASE c.stream WHEN 'main' THEN NEW.applied_main WHEN 'aux' THEN NEW.applied_aux ELSE NEW.applied_recovery END
+      AND c.generation > CASE c.stream WHEN 'main' THEN OLD.applied_main WHEN 'aux' THEN OLD.applied_aux ELSE OLD.applied_recovery END)
+   AND (NEW.applied_main = OLD.applied_main OR EXISTS (
+     SELECT 1 FROM prediction_change_commit c JOIN prediction_change_journal j ON j.commit_id = c.commit_id AND j.kind = 'commit'
+     WHERE c.stream = 'main' AND c.generation = NEW.applied_main AND j.seq <= NEW.applied_seq))
+   AND (NEW.applied_aux = OLD.applied_aux OR EXISTS (
+     SELECT 1 FROM prediction_change_commit c JOIN prediction_change_journal j ON j.commit_id = c.commit_id AND j.kind = 'commit'
+     WHERE c.stream = 'aux' AND c.generation = NEW.applied_aux AND j.seq <= NEW.applied_seq))
+   AND (NEW.applied_recovery = OLD.applied_recovery OR EXISTS (
+     SELECT 1 FROM prediction_change_commit c JOIN prediction_change_journal j ON j.commit_id = c.commit_id AND j.kind = 'commit'
+     WHERE c.stream = 'recovery' AND c.generation = NEW.applied_recovery AND j.seq <= NEW.applied_seq))))
 BEGIN
- SELECT RAISE(ABORT, 'prediction_shadow_ack_monotone');
+ SELECT RAISE(ABORT, 'prediction_shadow_ack_transition');
 END;

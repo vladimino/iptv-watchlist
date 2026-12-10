@@ -245,7 +245,8 @@ export function headProblem(group,head,verified,applied){
 export const coverageStampOf=coverage=>coverage?digestOf(coverage):'';
 // The full persisted state of an acknowledgement as one comparable value: position, binding, baseline receipt and the canonical coverage stamp.
 const vectorOf=a=>({main:a?.main,aux:a?.aux,recovery:a?.recovery});
-const stateOf=r=>r?{appliedSeq:r.appliedSeq,lastCommitId:r.lastCommitId??null,applied:vectorOf(r.applied),bindingDigest:r.bindingDigest,baselineReceipt:r.baselineReceipt,coverage:coverageStampOf(r.coverage)}:null;
+const stateOf=r=>r?{passId:r.passId,appliedSeq:r.appliedSeq,lastCommitId:r.lastCommitId??null,applied:vectorOf(r.applied),bindingDigest:r.bindingDigest,baselineReceipt:r.baselineReceipt,coverage:coverageStampOf(r.coverage)}:null;
+const KEYS=['main','aux','recovery'];
 const vectorProblem=a=>['main','aux','recovery'].some(k=>!Number.isSafeInteger(a?.[k])||a[k]<0)?'applied_vector_invalid':null;
 // The batch guard is the EXACT control row of the token (activation, baselines, epoch, both modes, no new-authority commit), not merely open and active: a fence and reopen between the read and the batch
 // moves the epoch, so the batch refuses. The previous state is compared in FULL (pass, sequence, commit id, binding, baseline receipt, coverage stamp), so a stale update at the same sequence cannot overwrite
@@ -255,7 +256,16 @@ export function ackStatements({previous,next,operation,baselineReceipt,coverage,
  const guard=['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\' AND journal_active=1 AND activated_seq=? AND main_gen0=? AND aux_gen0=? AND recovery_rev0=? AND fence_epoch=? AND new_commits=0 AND (SELECT mode FROM prediction_domain_authority WHERE id=1)=? AND (SELECT mode FROM prediction_aux_authority WHERE id=1)=?) WHERE id=1',
   [t.activatedSeq,t.baselines.main,t.baselines.aux,t.baselines.recovery,t.fenceEpoch,t.modes.main,t.modes.aux]];
  if(vectorProblem(next.applied))throw failed('applied_vector_invalid','the acknowledgement must carry the applied generation of every stream');
- const na=next.applied,coverageJson=coverage?JSON.stringify(coverage):null,stamp=coverageStampOf(coverage);
+ if(next.passId!==t.passId||(previous&&previous.passId!==t.passId))throw failed('ack_transition_invalid','the acknowledgement must carry the exact pass identity of the operation');
+ const na=next.applied;
+ if(!previous){ // the initial acknowledgement is exactly the activation point of the bound pass: no commit marker, the baselines, no coverage
+  if(next.appliedSeq!==t.activatedSeq||next.lastCommitId!=null||coverage||KEYS.some(k=>na[k]!==t.baselines[k]))throw failed('ack_transition_invalid','the initial acknowledgement must be the activation point with a null commit marker, the exact baselines and no coverage');
+ }else{
+  const pa0=previous.applied,same0=previous.appliedSeq===next.appliedSeq&&(previous.lastCommitId??null)===(next.lastCommitId??null)&&KEYS.every(k=>pa0[k]===na[k]);
+  const adv0=next.appliedSeq>previous.appliedSeq&&next.lastCommitId!=null&&KEYS.every(k=>na[k]>=pa0[k])&&KEYS.some(k=>na[k]>pa0[k]);
+  if(!same0&&!adv0)throw failed('ack_transition_invalid','an update must be coverage-only (same position, marker and every counter) or an advance (larger position with a commit marker and applied progress)');
+ }
+ const coverageJson=coverage?JSON.stringify(coverage):null,stamp=coverageStampOf(coverage);
  if(previous){
   if(typeof previous.baselineReceipt!=='string')throw failed('previous_ack_incomplete','the previous acknowledgement must carry its baseline receipt and coverage');
   if(vectorProblem(previous.applied))throw failed('previous_ack_incomplete','the previous acknowledgement must carry its applied vector');
@@ -287,6 +297,20 @@ export async function appliedVectorAudit(db,token,appliedSeq){
  const out={...token.baselines};
  for(const r of rows)if(r.stream in out&&Number(r.g)>out[r.stream])out[r.stream]=Number(r.g);
  return out;
+}
+// Bounded keyed proof of the PERSISTED vector against independent evidence (no scan, no audit): no counter ahead of the live stream counters; at the activation point the vector is exactly the baselines and no commit is named;
+// otherwise the named last commit must exist and its stream's counter must equal its generation. A corrupted or foreign vector is refused on resume, never trusted.
+async function vectorProof(db,stored,control,token,acct){
+ for(const k of KEYS)if(stored.applied[k]>control.counters[k])throw failed('applied_vector_invalid','the stored applied '+k+' counter is ahead of the live stream counter');
+ if(stored.appliedSeq===token.activatedSeq){
+  if(stored.lastCommitId!=null||KEYS.some(k=>stored.applied[k]!==token.baselines[k]))throw failed('applied_vector_invalid','the stored acknowledgement at the activation point must name no commit and carry exactly the baselines');
+  return;
+ }
+ if(stored.lastCommitId==null)throw failed('applied_vector_invalid','the stored acknowledgement past the activation point names no commit');
+ acct.cat='resumeProof';
+ const [rows]=(await db.batch([db.prepare(HEADS_SQL).bind(JSON.stringify([stored.lastCommitId]))])).map(r=>r.results);
+ const h=rows[0];
+ if(!h||stored.applied[h.stream]!==Number(h.generation))throw failed('applied_vector_invalid','the stored vector does not match the generation of the named last commit');
 }
 // A page is read from the exact group cursor. Rows are retained only up to the open group: the work held at a time is the complete prefix plus the group being read. The limits are enforced WHILE reading (a page
 // is a physical read, so a page's rows are always counted, but an oversized group is not retained beyond the limit and is refused, never split). The suffix after the last marker is discarded and re-read from the
@@ -327,7 +351,7 @@ export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineRe
  let control=await readControl(db);
  const ready=snapshotReadiness(control),drift=tokenProblems(token,control);
  if(!ready.ready||drift.length)throw failed('not_ready',[...ready.reasons,...drift].join(','));
- const stored=await ledger.read();report.ledgerReads++;
+ const stored=await ledger.read(token.passId);report.ledgerReads++;
  const receipt=expectedReceiptDigest(operation);
  let cp=startPass(control),previous=null;
  if(stored){
@@ -337,6 +361,7 @@ export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineRe
   if(baselineReceipt)verifyBaselineReceipt(baselineReceipt,operation);
   const bad=vectorProblem(stored.applied)||(['main','aux','recovery'].some(k=>stored.applied[k]<token.baselines[k])?'applied_vector_invalid':null);
   if(bad)throw failed(bad,'the stored applied vector is missing, malformed or below the baselines');
+  await vectorProof(db,stored,control,token,acct);
   previous=stored;
  }else{
   verifyBaselineReceipt(baselineReceipt,operation);
@@ -392,7 +417,7 @@ export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineRe
  // closing: a FRESH read compared with the token, the control state and the stored acknowledgement, never the read a page started from. The acknowledged prefix is kept whatever it finds.
  acct.cat='control';
  const closing=await readControl(db);
- const latest=await ledger.read();report.ledgerReads++;
+ const latest=await ledger.read(token.passId);report.ledgerReads++;
  const problems=[...snapshotReadiness(closing).reasons,...tokenProblems(token,closing)];
  if(!same(stateOf(latest)??null,stateOf(previous)))problems.push('ack_changed');
  let cov=null,unpersisted=false;
@@ -416,6 +441,7 @@ export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineRe
    else if(closing.journalHigh>acked)status='journal_moved';
    else if(!cov.ok)status='coverage_problem';
    else if(!cov.complete)status='coverage_incomplete';
+   else if(KEYS.some(k=>previous.applied[k]!==closing.counters[k]))status='applied_vector_mismatch'; // coverage is independent evidence and never a substitute for the applied vector
    else status='acknowledged_to_watermark';
   }
  }
@@ -431,7 +457,7 @@ async function commitAck(ledger,statements,{ack,previous,bindingDigest,receipt,c
  try{await ledger.commit(statements,ack,previous);return {landed:true};}
  catch(error){
   let row;
-  try{row=await ledger.read();report.ledgerReads++;}catch{throw failed('ack_unknown','the commit failed and the stored acknowledgement is unreadable: '+String(error?.message||error).slice(0,120));}
+  try{row=await ledger.read(ack.passId);report.ledgerReads++;}catch{throw failed('ack_unknown','the commit failed and the stored acknowledgement is unreadable: '+String(error?.message||error).slice(0,120));}
   const was=stateOf(row)??null,want=stateOf({...ack,bindingDigest,baselineReceipt:receipt,coverage});
   if(same(was,want))return {landed:true,recovered:true}; // the batch landed before the error: the acknowledgement is durable
   if(same(was,stateOf(previous)??null))return {landed:false,error};
