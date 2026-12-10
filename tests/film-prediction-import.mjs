@@ -59,7 +59,7 @@ function holder(key,{label=key,content='c-'+label,supported=1,rating=3.5,prob=0.
 }
 const reconcile=(holders,film='film:1')=>Rec.reconcileHolders({film,holders},{resolve,assess});
 const targetOfSet=set=>record=>set.recordKeys.has(record.kind+'\u0000'+record.holder+'\u0000'+record.ref)?(record.kind==='prediction'?{versionId:record.ref}:{generationEventId:record.ref}):null;
-const input=async(w,holders,{film='film:1',expected,out=null,control,fence=w.fence()}={})=>{out??=reconcile(holders,film);return {filmId:film,expected:expected??await w.current(film),holders,reconciled:out,controlRecords:control,fence};};
+const input=async(w,holders,{film='film:1',expected,out=null,control,identity,fence=w.fence()}={})=>{out??=reconcile(holders,film);return {filmId:film,expected:expected??await w.current(film),holders,reconciled:out,controlRecords:control,identity,fence};};
 const run=async(w,holders,opts={})=>w.repo.importHistorical(await input(w,holders,opts));
 const basisRows=file=>count(file,'film_prediction_basis');
 
@@ -256,6 +256,17 @@ const basisRows=file=>count(file,'film_prediction_basis');
   forged.result={...forged.result,pointer:{...forged.result.pointer,predictionVersion:holders[0].versions[0].versionId}};
   refused(await tryImport(holders,{out:forged}),'chosen_not_importable',d);
  }
+ // the decision must describe THESE facts: a record whose claimed source, binding or outcome is not the stored entry's is refused even though its digest is a real one
+ for(const [name,mutate,detail] of [
+  ['a record claiming another source',r=>{r.source={objectKey:'enrichment/predictions/elsewhere.json',contentHash:H('x')};},'record_source'],
+  ['a generation record claiming another prompt',r=>{if(r.kind==='generation')r.prompt=2;},'record_prompt'],
+  ['a version record claiming another bound generation',r=>{if(r.kind==='prediction')r.boundGeneration='ev-other';},'record_boundGeneration'],
+ ]){
+  const forged=clone(out);for(const r of forged.records)mutate(r);
+  refused(await tryImport([base],{out:forged}),'import_facts_changed',detail);
+ }
+ // the legacy body names its Film: a body of another Film (not a spelling the pinned identity resolved to this one) is refused, never imported
+ refused(await tryImport([base],{out,identity:{spellings:['some_other_key']}}),'chosen_not_importable','generation_foreign_film');
  // a decision that does not name the rows it came with
  refused(await tryImport([base],{out:{...clone(out),result:{...out.result,pointer:{...out.result.pointer,predictionVersion:H('other')}}}}),'import_decision_mismatch');
  refused(await tryImport([base],{out:{...clone(out),result:{...out.result,outcome:'unproven',pointer:null}}}),'import_decision_mismatch');
@@ -334,9 +345,9 @@ const basisRows=file=>count(file,'film_prediction_basis');
  // the comparator maps records keyed by a historical key to the Film; equal records of several spellings collapse and keep every source key
  const mapped=Rec.mapControlRecords([{key:'tmdb_6950',record:retryRecord},{key:'21io',record:retryRecord}],{resolve});
  assert.equal(mapped.mapped.length,1);assert.deepEqual(mapped.mapped[0].sourceKeys,['21io','tmdb_6950']);
- const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:{intent:'x'}}],ambiguous:[]}};
+ const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:{intent:'x',cohortId:'c1',token:'t'}}],revision:7,ambiguous:[]}};
  const res=await w.repo.importHistorical(await input(w,[h],{control}));
- assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{mapped:1,sourceKeys:['tmdb_6950']},'the recovery mapping is validated and reported; 0064 has no recovery table, nothing is written for it');
+ assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:{intent:'x',cohortId:'c1',token:'t'}}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
  const row=sql(w.file,'SELECT * FROM film_prediction_retry')[0];
  assert.equal(row.attempts,3);assert.equal(row.retry_at,'2026-12-11T00:00:00.000Z');assert.equal(row.kind,'submit_failure');assert.equal(row.last_run_id,'old-run');assert.deepEqual(JSON.parse(row.validation_summary_json),{reason:'schema'});
  // replay, then a changed record under a compare-and-swap, then a removal
@@ -359,6 +370,38 @@ const basisRows=file=>count(file,'film_prediction_basis');
  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:{filmId:'film:2',record:retryRecord}}})),'mixed_identity');
  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:2',sourceKeys:['x'],record:{}}],ambiguous:[]}}})),'mixed_identity');
  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:{filmId:'film:1',record:{...retryRecord,attempts:0}}}})),'invalid_input','retry_record');
+ // recovery needs a revision; a record needs its facts; a journal descriptor is not a retry row
+ refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['x'],record:{a:1}}],ambiguous:[]}}})),'invalid_input','recovery_revision_missing');
+ refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:[],record:{a:1}}],revision:1,ambiguous:[]}}})),'invalid_input','recovery_record');
+ refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:{filmId:'film:1',record:{state:'hold',reason:'x',until:1}}}})),'invalid_input','retry_descriptor_not_a_row');
+ // the legacy retryAt is numeric epoch milliseconds: it becomes the ISO column, never a guess
+ const w3=world();
+ assert.equal((await w3.repo.importHistorical(await input(w3,[h],{control:{retry:{filmId:'film:1',record:{...retryRecord,retryAt:Date.parse('2026-12-11T00:00:00.000Z')}}}}))).ok,true);
+ assert.equal(sql(w3.file,'SELECT retry_at r FROM film_prediction_retry')[0].r,'2026-12-11T00:00:00.000Z');
+ // an authoritative source that no longer proves the current pointer is a typed HOLD, not a silent success; the pointer is untouched
+ const wh=world();
+ assert.equal((await run(wh,[h])).ok,true);
+ const gone2=holder('tmdb_6950',{label:'gone',supported:2});gone2.versions[0].payload={...gone2.versions[0].payload,predictedRating:1};gone2.versions[0].outcome={...gone2.versions[0].outcome,predictedRating:1};
+ const unprovenNow=await run(wh,[gone2]);
+ assert.equal(unprovenNow.ok,true,JSON.stringify(unprovenNow));
+ assert.deepEqual(unprovenNow.holds.map(x=>x.code),['pointer_no_longer_proven'],'the held pointer is reported, never certified');
+ assert.equal((await wh.repo.readCurrent(['film:1']))['film:1'].versionId,sql(wh.file,'SELECT version_id v FROM film_prediction_pointer')[0].v);
+ // a stored invalidation is relied on, never undone: a later import of the same pointer version with the occurrence now invalidated is NOT given as the current generation, and a concurrent invalidation fails the batch
+ const inv=holder('tmdb_6950',{label:'inv',supported:2});
+ const wi=world();
+ const plan2=await wi.repo.planHistoricalImport(await input(wi,[inv]));
+ assert.equal(plan2.ok,true,JSON.stringify(plan2));
+ const holdBack=snapshot(wi.file);
+ // a concurrent writer invalidates the relied-on occurrence inside the same batch window: the plan's guard on that row (the usable-generation compare-and-swap) fails the batch
+ const wrap=[...plan2.statements];
+ const genInsert=wrap.findIndex(([text])=>/INSERT INTO film_prediction_fingerprint_generation/.test(text));
+ wrap.splice(genInsert+1,0,["UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-12-09T00:00:00.000Z' WHERE film_id='film:1'",[]]);
+ await assert.rejects(()=>wi.db.batch(wrap.map(([text,params])=>wi.db.prepare(text).bind(...params))),/ok = 1|CHECK/,'a concurrent invalidation of the relied-on occurrence fails the pointer batch');
+ assert.equal(snapshot(wi.file),holdBack,'nothing landed');
+ // a stored invalidation is relied on and never undone: importing the same version again with a live source row does not make the pointer name the invalidated occurrence
+ const wk=world();
+ assert.equal((await run(wk,[holder('tmdb_6950',{label:'late',supported:2,invalidatedAt:'2026-12-05T00:00:00.000Z'})])).ok,true);
+ assert.equal(sql(wk.file,'SELECT current_fingerprint_generation_id g FROM film_prediction_pointer')[0].g,null,'an invalidated bound occurrence is never the current generation');
  assert.equal(snapshot(w2.file),empty,'every refusal left no row');
 }
 
@@ -426,7 +469,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.deepEqual(plan.accounting.rows,{fingerprint:2,generation:2,invalidation:0,version:2,assessment:1,lineage:1,pointer:1,retry:0,reconciliation:4});
  assert.deepEqual(plan.accounting.reused,{fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0});
  // the shape is a fixed list of statements per row, not a function of the catalog: fence + owner + pointer guard + rows
- assert.equal(plan.statements.length,4+2+2+2+1+1+1+4,'four guards (control fence, exact operation pin, owner, pointer), two fingerprints, two generations, two versions, one assessment, the pointer, one lineage row and four reconciliation rows');
+ assert.equal(plan.statements.length,4+1+2+2+2+1+1+1+4,'four guards (control fence, exact operation pin, owner, pointer), the relied-on generation guard, two fingerprints, two generations, two versions, one assessment, the pointer, one lineage row and four reconciliation rows');
  const small=world({films:3}),big=world({films:400});
  const a=await small.repo.planHistoricalImport(await input(small,holders,{out})),b=await big.repo.planHistoricalImport(await input(big,holders,{out}));
  assert.equal(a.statements.length,b.statements.length,'the plan does not grow with the catalog');assert.equal(small.db.calls.statements,big.db.calls.statements,'neither do the reads');

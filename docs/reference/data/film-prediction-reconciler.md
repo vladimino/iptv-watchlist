@@ -44,4 +44,6 @@ Proof: [AIR-884 evidence](../../evidence/prediction/air-884-p4-comparator-dry-ru
 
 ## Interface to the historical import writer (G1, AIR-922)
 
+The fingerprint identity is one contract shared with the writer and the legacy `writeFingerprint`: `fingerprintContentHashOf(body)` is the SHA-256 of the canonical whole body without its own `fingerprintHash` (inline `evidence` and `filmId` included); there is no features-only fallback. A holder body of the D1 readback kind carries its evidence in `generation.evidence`.
+
 The writer in [the repository](film-prediction-repository.md) consumes `reconcileHolders` output as typed data (it does not import this module). It requires each record's `factDigest` (the digest of the raw holder entry) to match the entry it re-reads, takes `result.pointer` only as a claim to re-verify, and derives one reconciliation row per non-fenced record that equals `reconciliationRowsOf`. Outcomes `unproven`, `unavailable` and `unresolvable` never move the pointer to a version (`unresolvable` records a conflict pointer with reason `reconciler_unresolvable`). `mapControlRecords` output feeds the retry row; recovery mappings are validated and reported only.

@@ -92,11 +92,15 @@ The separate row keeps the safety-critical control row untouched and its migrati
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
 
-### G4. Recovery intent and revision records have no relational home (found by AIR-922)
+### G4. Recovery intent, cohort and revision records are not applied by the import (found by AIR-922)
 
-The G1 writer validates and reports mapped recovery intents and revisions (`recovery:{mapped,sourceKeys}`) but writes nothing: 0064 has no recovery table and ADR 0245 keeps the existing recovery family. Their migration is a separate decision and card; no schema number is reserved here.
+The G1 writer validates the mapped recovery records and returns them with every fact as `recovery.status='deferred_not_applied'` (blocker `recovery_family_not_in_0064`) but writes nothing: ADR 0245 decisions 2 and 8 keep the existing recovery family with `film.id` ownership, so absence of a table in 0064 is not a decision to create another family. The exact ownership and revision constraints of the existing family (0024) and the application of the mapped records are an integration blocker for the cutover closure, not delivered here. No schema number is reserved.
 
-**Integration contract with the P8 protocol.** The statements of `planHistoricalImport` and `composeImportPlans` are the body of the P8 `apply(groups)` and travel in ONE batch with `ackStatements(...)`, with no dependency on an installed ack table (the table exists only in tests). The G3 loader must supply `promptSource` per generation and a profile version per version.
+### G5. Reconciliation rows are immutable observations (found by AIR-922)
+
+`film_prediction_reconciliation` has no decision dimension in its key and no update path, so a later different decision for an already recorded source (a formerly chosen record that is lineage now, or a stub whose target stays NULL after a late proof) is not durably re-stated; the writer reports it (`decisionChanged`) and the current disposition is the pointer plus lineage. A version that was lineage and becomes the winner is refused (`lineage_conflict`): lineage is immutable and documented as a version that is no longer current. A durable, replayable interpretation of incremental re-evaluation needs a decision on these two points before an acknowledgement certifies parity.
+
+**Integration contract with the P8 protocol.** The statements of `planHistoricalImport` and `composeImportPlans` are the body of the P8 `apply(groups)` and travel in ONE batch with `ackStatements(...)`, with no dependency on an installed ack table (the table exists only in tests). The G3 loader must supply `promptSource` per generation, a profile version per version, the whole stored body whose hash is the recorded `contentHash` (no stripped or re-keyed body), the pinned operation (`fence.control.operation` of the P8 token) and the pinned spelling set of the Film. A replay composes to guards, not to nothing.
 
 ### G3. The legacy-holder loader does not exist yet
 
