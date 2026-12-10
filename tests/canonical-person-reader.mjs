@@ -491,6 +491,105 @@ const walk = async (env, input) => {
   assert.deepEqual(plain(await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '999'})), {state: 'unknown', personId: null, native: false, key: {scheme: 'tmdb_person', value: '999'}});
 }
 
+// ---- 2.5 D1 refuses a compound SELECT with many terms (AIR-763): the reader must not build one ----
+// sqlite accepts a UNION ALL of any length, D1 does not (`too many terms in compound SELECT`, observed for 12 terms; the exact cutoff is not claimed). The guard below is the test binding's model of that refusal at >= 12 terms.
+{
+  const terms = text => (text.match(/\bUNION(\s+ALL)?\b/gi) || []).length + 1;
+  const guarded = (file, seen = []) => envOf(file, {onQuery: text => { seen.push(text); if (terms(text) >= 12) throw Object.assign(new Error('D1_ERROR: too many terms in compound SELECT at offset 0: SQLITE_ERROR'), {kind: 'request', details: {status: 400}}); }});
+  const oldRoles = count => "SELECT p.film_id,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director' AND film_id=p.film_id) AS director,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor' AND film_id=p.film_id) AS actor FROM (" + Array(count).fill('SELECT ? AS film_id').join(' UNION ALL ') + ') p';
+  const oldKeys = count => Array(count).fill('SELECT ? AS scheme,? AS value').join(' UNION ALL ');
+  // the guard refuses exactly the two shapes the reader used to build and accepts the fixed ones
+  assert.ok(terms(oldRoles(20)) >= 12 && terms(oldRoles(90)) >= 12 && terms(oldKeys(45)) >= 12, 'the old shapes are over the guard');
+  assert.ok(terms(oldRoles(1)) < 12 && terms(oldKeys(1)) < 12, 'and a small old shape is not');
+  const probe = guarded(world());
+  for (const text of [oldRoles(20), oldKeys(45)]) await assert.rejects(probe.DB.prepare(text).bind(...Array(text.split('?').length - 1).fill('x')).all(), /too many terms in compound SELECT/);
+  // the former_id case of the live failure: 20 distinct Films, 22 credit rows, both roles; read through the RETIRED id; every page size, with and without the role filter
+  const file = world();
+  await seed(file, [TA, TD]);
+  await mergeOf(file, [TA, TD], 'm');
+  films(file, 20, 'film:g/');
+  const rows = [];
+  for (let i = 0; i < 20; i++) rows.push(credit(TA, TA, 'film:g/' + String(i).padStart(4, '0'), 'actor', 0));
+  rows.push(credit(TA, TD, 'film:g/0003', 'director', 0), credit(TA, TD, 'film:g/0011', 'director', 0));
+  exec(file, rows.join('\n'));
+  assert.equal(sql(file, 'SELECT COUNT(*) n FROM film_person_credit_record')[0].n, 22);
+  const expected = Array.from({length: 20}, (_, i) => ({filmId: 'film:g/' + String(i).padStart(4, '0'), roles: i === 3 || i === 11 ? ['director', 'actor'] : ['actor']}));
+  for (const limit of [1, 12, 20, 90]) {
+    const seen = [];
+    const walked = await walk(guarded(file, seen), {personId: TD, limit});
+    assert.deepEqual(plain(walked.seen), expected, 'former id, limit ' + limit);
+    assert.equal(walked.pages, Math.ceil(20 / limit));
+    assert.ok(seen.every(text => terms(text) < 12), 'no statement of the reader is a wide compound SELECT');
+  }
+  assert.deepEqual(plain((await walk(guarded(file), {personId: TD, role: 'director', limit: 12})).seen), expected.filter(item => item.roles.includes('director')));
+  // more than one page of 90, duplicate credits (two characters, two sources), a redirected credited Film and a stale cursor, all under the guard and equal to the unguarded read
+  const big = world();
+  await seed(big, [TA, TD]);
+  await mergeOf(big, [TA, TD], 'm');
+  films(big, 130, 'film:h/');
+  const lines = [];
+  for (let i = 0; i < 130; i++) {
+    const film = 'film:h/' + String(i).padStart(4, '0');
+    lines.push(credit(TA, TA, film, 'actor', 5, 'A'));
+    if (i % 3 === 0) lines.push(credit(TA, TA, film, 'actor', 6, 'B'));
+    if (i % 7 === 0) lines.push(credit(TA, TD, film, 'director', 0));
+  }
+  exec(big, lines.join('\n'));
+  const reference = await walk(envOf(big), {personId: TD, limit: 90});
+  const underGuard = await walk(guarded(big), {personId: TD, limit: 90});
+  assert.equal(reference.pages, 2); assert.deepEqual(plain(underGuard), plain(reference));
+  assert.equal(new Set(underGuard.seen.map(item => item.filmId)).size, 130, 'duplicate credits are one Film');
+  const first = await Reader.readPersonFilmography(guarded(big), {personId: TD, limit: 90});
+  assert.equal(await code(Reader.readPersonFilmography(guarded(big), {personId: LA, cursor: first.nextCursor})), 'person_cursor_stale');
+  exec(big, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:h/0100','film:h/0000','" + AT + "');");
+  assert.equal(await code(walk(guarded(big), {personId: TD, limit: 90})), 'person_filmography_noncanonical', 'a retired credited Film still fails closed under the guard');
+  // the work is unchanged and the shape is fixed: per non-empty page one roles statement with three parameters (the person twice and ONE JSON array), whatever the page size
+  for (const count of [1, 12, 90]) {
+    const seen = [];
+    const env = {DB: d1Standin(big, {onQuery: text => { seen.push(text); }})};
+    exec(big, "DELETE FROM film_redirect WHERE from_id='film:h/0100';");
+    const page = await Reader.readPersonFilmography(env, {personId: TD, limit: count});
+    assert.equal(page.films.length, count);
+    assert.equal(seen.filter(text => /json_each\(/.test(text) && /EXISTS \(SELECT 1 FROM film_person_credit_record/.test(text)).length, 1, 'one roles statement per page, ' + count + ' Films');
+    assert.equal(seen.filter(text => /^SELECT from_id,to_film_id FROM film_redirect/.test(text)).length, 1);
+  }
+  const plan = sqliteSync([file], {input: "EXPLAIN QUERY PLAN SELECT p.value AS film_id,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id='x' AND role='director' AND film_id=p.value) AS d FROM json_each('[\"a\"]') p;", encoding: 'utf8'}).stdout;
+  assert.ok(/USING (COVERING )?INDEX/.test(plan) && !/SCAN film_person_credit_record/.test(plan), 'both EXISTS seeks stay index seeks: ' + plan);
+
+  // the key projection: 12 and more than 45 keys of one Person (native, bridge, conflicting, ambiguous) read under the guard, equal to the reference computed with the old UNION ALL shape on unguarded sqlite
+  for (const count of [12, 50]) {
+    const kfile = world();
+    await seed(kfile, [TA, TD, 'person:tmdb_actor/192']);
+    await mergeOf(kfile, [TA, TD], 'm');
+    const ids = Array.from({length: count}, (_, i) => 'nm' + String(1000 + i).padStart(7, '0'));
+    for (let at = 0; at < ids.length; at += 12) await Store.writeRecordEvidence(writeEnv(kfile), {at: AT, personId: TA, expectedRevision: rev(kfile, TA), records: [{recordId: TA, source: 'tmdb', externalIds: ids.slice(at, at + 12).map(value => ({scheme: 'imdb_nm', value, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}))}]});
+    await Store.writeRecordEvidence(writeEnv(kfile), {at: AT, personId: 'person:tmdb_actor/192', expectedRevision: rev(kfile, 'person:tmdb_actor/192'), records: [{recordId: 'person:tmdb_actor/192', source: 'tmdb', externalIds: [{scheme: 'imdb_nm', value: ids[1], trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}, {scheme: 'imdb_nm', value: ids[2], trusted: false, source: 'tmdb', obtained: 'external_ids', observedAt: AT}]}]});
+    exec(kfile, "UPDATE person_record_external_id SET conflicting=1,trusted=0 WHERE record_id='" + TA + "' AND value='" + ids[3] + "';");
+    const underKeyGuard = await Reader.readCanonicalPerson(guarded(kfile), TA);
+    const unguarded = await Reader.readCanonicalPerson(envOf(kfile), TA);
+    assert.deepEqual(plain(underKeyGuard.externalIds), plain(unguarded.externalIds), 'the guard changes nothing');
+    assert.ok(underKeyGuard.externalIds.length >= count, 'no key is omitted: ' + underKeyGuard.externalIds.length);
+    // reference: the OLD statement shape (a UNION ALL of the keys) run on unguarded sqlite, folded with the reader's own rule
+    const {holderSql, nativeIdsSql} = await import('../src/canonical-person-key.js');
+    const list = underKeyGuard.externalIds;
+    const reference = {};
+    for (let at = 0; at < list.length; at += 45) {
+      const chunk = list.slice(at, at + 45);
+      const text = 'SELECT k.scheme AS scheme,k.value AS value,' + holderSql('k') + ' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN ' + nativeIdsSql('k') + ') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM (' + oldKeys(chunk.length) + ') k';
+      for (const row of (await envOf(kfile).DB.prepare(text).bind(...chunk.flatMap(item => [item.scheme, item.value])).all()).results) reference[row.scheme + '/' + row.value] = row.holder ? (row.holder === TA ? 'self' : 'other') : (Number(row.native_held) === 1 || Number(row.trusted_holders) > 1 ? 'ambiguous' : 'none');
+    }
+    assert.deepEqual(Object.fromEntries(list.map(item => [item.scheme + '/' + item.value, item.holder])), reference, 'holder semantics equal the original shape for ' + count + ' keys');
+    assert.ok(Object.values(reference).includes('self') && Object.values(reference).includes('ambiguous'), 'effective and ambiguous keys are both present in the reference: ' + [...new Set(Object.values(reference))]);
+  }
+  // one statement per 45 keys is kept
+  const kseen = [];
+  const k50 = world();
+  await seed(k50, [TA]);
+  for (let at = 0; at < 100; at += 12) await Store.writeRecordEvidence(writeEnv(k50), {at: AT, personId: TA, expectedRevision: rev(k50, TA), records: [{recordId: TA, source: 'tmdb', externalIds: Array.from({length: Math.min(12, 100 - at)}, (_, i) => ({scheme: 'imdb_nm', value: 'nm' + String(2000 + at + i).padStart(7, '0'), trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}))}]});
+  await Reader.readCanonicalPerson({DB: d1Standin(k50, {onQuery: text => { kseen.push(text); }})}, TA);
+  assert.equal(kseen.filter(text => /FROM json_each\(\?\) j|json_each\('\[\[/.test(text) || /json_extract\(j\.value/.test(text)).length, 3, '101 keys are three chunks of 45: the statement count is unchanged');
+}
+
 // ---- 3. dormant: nothing in the Worker imports the reader and it is not bundled ----
 {
   const importers = [];

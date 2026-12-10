@@ -1041,6 +1041,20 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
   const detail = multi.accounting.liveStatements.failureDetail;
   assert.deepEqual(detail.map(item => [item.page, item.attempt]), [[1, 0], [1, 0], [1, 1]], 'continuation page and retry attempt are attributed: ' + JSON.stringify(detail));
   assert.equal(multi.accounting.logicalStatements <= multi.accounting.bound, true);
+  // 7b. the D1 compound-SELECT refusal (AIR-763: the live failure of a 20-Film page) injected into the live binding: the fixed reader answers every page, the diagnostic and the grounding stay equal to the replica
+  {
+    const terms = text => (text.match(/\bUNION(\s+ALL)?\b/gi) || []).length + 1;
+    const d1Guard = text => { if (terms(text) >= 12) throw Object.assign(new Error('D1_ERROR: too many terms in compound SELECT at offset 0: SQLITE_ERROR'), {kind: 'request', details: {status: 400}}); };
+    const guardedLive = d1Standin(copy7, {onQuery: d1Guard});
+    const clean = await diagnose(guardedLive, membership[TA(190)]);
+    assert.equal(clean.verdict, 'non_reproduction', clean.verdict); assert.ok(clean.sides.live.pages > 1 && clean.sides.live.films === clean.sides.replica.films);
+    assert.equal(clean.accounting.liveStatements.byOutcome.ok, clean.accounting.liveStatements.logicalStatements, 'no live statement is refused');
+    // and a roles statement wide enough to be a compound SELECT of one term per Film (the old shape) surfaces as the observed live transport error, classified as a statement limit
+    const oldShape = d1Standin(copy7, {onQuery: d1Guard, rewrite: text => (/FROM json_each\(\?\) p$/.test(text) ? text + ' UNION ALL SELECT NULL,0,0'.repeat(19) : text)});
+    const refused = await diagnose(oldShape, membership[TA(190)]).catch(error => error);
+    assert.ok(refused.verdict === 'live_transport_error' || refused.reason, 'the refusal is reported, never hidden: ' + JSON.stringify(refused).slice(0, 160));
+    if (refused.verdict) { assert.equal(refused.diagnostics.live.error.category, 'statement_limit'); assert.equal(refused.diagnostics.live.error.status, 400); }
+  }
   // 8. arguments: strict, no state dir, private capsule outside the repository and the work dir, no other command mixed in
   const A = (...extra) => ['node', 'v1', '--target', 'iptv', '--diagnose-filmography', '--operator-sha256', sha, '--tree', TREE, '--work-dir', '/tmp/diag-w', '--person-id', 'person:director/x', ...extra];
   assert.equal(V1.parseArgs(A()).command, 'diagnose');
