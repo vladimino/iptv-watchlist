@@ -728,10 +728,10 @@ for(const mode of ['r2','closed']){
   return {out,error,lines,parsed:lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(Boolean)};
  };
  // history rows go through the same triggers as production: a receipt is inserted `pending` under the live marker generation, then moved by an allowed transition
- const seedHistory=(file,key,{abandoned,unknown=0})=>{
+ const seedHistory=(file,key,{abandoned,unknown=0,from=0})=>{
   const list=[];
-  for(let i=0;i<abandoned+unknown;i++){
-   const last=i>=abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
+  for(let i=from;i<from+abandoned+unknown;i++){
+   const last=i>=from+abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
    list.push("INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('"+id+"','film_admission','"+UNIFIED_ADMISSION_ORIGIN+"','film','film:tmdb:603','"+sha('d')+"',0,(SELECT generation FROM film_person_authority WHERE id=1),'pending',1,'"+at+"','"+at+"','"+at+"','"+key+"')");
    list.push(last
     ?"UPDATE canonical_write_receipt SET state='unknown',error_class='film_person_unavailable',next_attempt_at='2026-12-09T10:41:32.766Z',updated_at='"+at+"' WHERE request_id='"+id+"'"
@@ -741,55 +741,64 @@ for(const mode of ['r2','closed']){
  };
  const [lidKey,tmdbKey]=admissionKeysOf({lid:'Ab1',tmdb:'603'});
  const closed=/^[a-z0-9_]{1,40}$/;
- // 1. the production-shaped history on the FIRST key (lid): exhausted, nothing written, the envelope retained, the role and scheme named, no key value
+ // ADR 0252: a key has NO lifetime cap. The production-shaped histories that used to end in `history_exhausted` (nothing written, the envelope retained) now admit the Film, and the stale `unknown` receipt
+ // is reconciled (superseded, append-only) on the way.
+ // 1. the production-shaped history on the FIRST key (lid): 99 abandoned + 1 unknown
  {
   const f=fresh();
   seedHistory(f.file,lidKey,{abandoned:99,unknown:1});
   const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
   assert.equal(run.error,null,String(run.error?.stack));
-  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
-  assert.ok(run.out.pendingPair&&run.out.pendingEvidence,'the exact retained envelope is handed back');
-  // the only movement is the real reconciliation of the stale `unknown` receipt (superseded, append-only); no new receipt, no Film, no claim
-  assert.deepEqual([films(f.file),claims(f.file),receipts(f.file).length],[[],[],100],'no new receipt, no Film, no claim');
-  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
-  assert.deepEqual([line.outcome,line.stage,line.role,line.scheme,line.envelopeKept],['history_exhausted','reserve_first','first','lid',true],run.lines.join('\n'));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'the Film is minted');
+  assert.ok(receipts(f.file).length>100,'the key grew above its former cap');
+  assert.equal(receipts(f.file).filter(item=>item.state==='unknown').length,0,'the stale unknown receipt was superseded');
   assert.ok(!run.lines.join('\n').match(/Ab1|603|admission:/),'no key, id or bound value in any line');
  }
- // 2. exhausted on the SECOND key (tmdb) only: the outer reservation was taken and released; the second key is named
+ // 2. the SECOND key (tmdb) only
  {
   const f=fresh();
   seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
   const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
-  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
-  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
-  assert.deepEqual([line.stage,line.role,line.scheme],['reserve_second','second','tmdb'],run.lines.join('\n'));
-  assert.deepEqual(films(f.file),[],'nothing minted');
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'minted');
  }
- // 2b. the REPORTED shape in ONE fixture: lid 100 abandoned, tmdb 98 abandoned + 1 unknown; the first key is exhausted, nothing written, the exact envelope retained
+ // 2b. the REPORTED shape in ONE fixture: lid 100 abandoned, tmdb 98 abandoned + 1 unknown (the stuck pair of AIR-826)
  {
   const f=fresh();
   seedHistory(f.file,lidKey,{abandoned:100});
   seedHistory(f.file,tmdbKey,{abandoned:98,unknown:1});
   const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
   assert.equal(run.error,null,String(run.error?.stack));
-  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
-  assert.ok(run.out.pendingPair&&run.out.pendingEvidence,'the exact retained envelope is handed back');
-  assert.deepEqual([films(f.file),claims(f.file)],[[],[]],'no Film, no claim');
-  assert.equal(receipts(f.file).filter(item=>item.state==='pending').length,0,'no new pending receipt');
-  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
-  assert.deepEqual([line.outcome,line.stage,line.role,line.scheme,line.envelopeKept],['history_exhausted','reserve_first','first','lid',true],run.lines.join('\n'));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'the Film is minted');
+  assert.deepEqual(claims(f.file).length>0,true,'claims are written');
+  assert.equal(receipts(f.file).filter(item=>item.state==='pending'||item.state==='unknown').length,0,'nothing is left unresolved');
+  const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(again.out.outcome,'present','the next run settles from the applied receipt above the former cap');
  }
- // 2c. HELD-FIRST (the Watchlist LID-first path): a first-key cap is attributed to reserve_first/first with no upstream fetch; an acquire fault is attributed to `acquire`; a stale role from an earlier round never leaks
+ // 2b'. caller level (review round 7, P1.4): the admission evidence is found by AUTHORITY, not by position. After the admission, 150 further abandoned receipts of other attempts land on BOTH keys; the replay still
+ // settles from the applied receipts (`present`), reads the history through bounded witnesses, writes nothing and mints nothing.
+ {
+  const f=fresh();
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  seedHistory(f.file,lidKey,{abandoned:150,from:500});seedHistory(f.file,tmdbKey,{abandoned:150,from:500});
+  const before=snapshot(f.file);
+  const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(again.error,null,String(again.error?.stack));
+  assert.equal(again.out.outcome,'present','the replay settles from the applied receipts behind 150 newer abandoned ones: '+JSON.stringify(again.out));
+  assert.equal(films(f.file).length,1,'nothing is minted again');
+  assert.equal(JSON.stringify(snapshot(f.file)),JSON.stringify(before),'a settled replay writes nothing');
+ }
+ // 2c. HELD-FIRST (the Watchlist LID-first path): the first key above its former cap no longer blocks the upstream acquisition; an acquire fault is attributed to `acquire`; a stale role from an earlier round never leaks
  {
   const f=fresh();
   seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
   let fetched=0;
-  const run=await capture(()=>go(f.env,{tmdb:'603',now,acquire:async()=>{fetched++;return {ok:false,reason:'must_not_run'};}}));
-  assert.equal(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
-  assert.equal(fetched,0,'no upstream acquisition');
-  const line=run.parsed.find(item=>item.event==='film_admission_outcome');
-  assert.deepEqual([line.stage,line.role,line.scheme],['reserve_first','first','tmdb'],run.lines.join('\n'));
-  assert.deepEqual(films(f.file),[],'nothing minted');
+  const run=await capture(()=>go(f.env,{tmdb:'603',now,acquire:async()=>{fetched++;return {ok:false,reason:'must_not_run_for_exhaustion'};}}));
+  assert.notEqual(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  assert.equal(fetched,1,'the acquisition runs: the history no longer blocks it');
   const g=fresh();
   const bad=await capture(()=>go(g.env,{tmdb:'603',now,acquire:async()=>{throw Object.assign(new Error('boom'),{code:'film_person_unavailable',temporary:true});}}));
   const fl=bad.parsed.find(item=>item.event==='film_admission_stage_failed')||bad.parsed.find(item=>item.event==='film_admission_outcome');
