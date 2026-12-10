@@ -190,6 +190,9 @@ export const FILES={
  "discovery-title-source.mjs": {
   "suite": "core"
  },
+ "discovery-title-source-events.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."

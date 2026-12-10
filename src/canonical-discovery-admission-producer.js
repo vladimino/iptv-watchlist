@@ -16,7 +16,8 @@ import {mutateFilm} from './canonical-mutations.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
-import {applyLocalizationSource,localizationSourceOperation} from './canonical-metadata-sync-producer.js';
+import {applyFilmLocalizationProjection,filmLocalizationProjectionOperation} from './canonical-metadata-sync-producer.js';
+import {readProjectionInputs} from './film-localization-projection.js';
 
 export const DISCOVERY_ADMISSION_OPERATION='film_mutation';
 export const DISCOVERY_ORIGIN='discovery';
@@ -141,8 +142,10 @@ const titleOf=payload=>{try{const value=JSON.parse(payload)?.title;return typeof
 export function admissionInput(key,entry,at){
  const match=/^tmdb_([1-9]\d{0,11})$/.exec(String(key??''));
  if(!match||!plain(entry)||String(entry.tmdbId??'')!==match[1]||entry.canonicalIdentity!=='tmdb:'+match[1]||entry.mediaType==='tv'||entry.kind==='tv')return null;
- const title=typeof entry.title==='string'?entry.title:null,titleSource=titleSourceOf(entry,title);
- return {tmdbId:match[1],title,at,...(titleSource?{titleSource}:{})};
+ const localized=typeof entry.title==='string'?entry.title:null,titleSource=titleSourceOf(entry,localized);
+ // AIR-721: with an explicit Russian proof the entry title IS the localized candidate, never the original: the Film's original title comes only from the entry's own `original` evidence (or stays absent).
+ const original=typeof entry.original==='string'&&entry.original.trim()?entry.original.trim():null;
+ return {tmdbId:match[1],title:titleSource?original:localized,at,...(titleSource?{titleSource}:{})};
 }
 // AIR-721. The explicit language of the admitted title, as the acquisition recorded it from the TMDB response (src/discovery.js movieTitleSource): a `ru` translation of that very value, never inferred. Anything else is no claim: the title is
 // then NOT offered as a localization source (the stored Film keeps what it has). The value must be this entry's own title and Russian text; an old snapshot without the record never gets one invented.
@@ -153,24 +156,37 @@ export function titleSourceOf(entry,title){
  if(typeof record.observedAt!=='string'||Number.isNaN(Date.parse(record.observedAt)))return null;
  return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:value,observedAt:new Date(record.observedAt).toISOString()};
 }
-// The canonical localization source row of one admitted Film: source `discovery` (an automatic tier of fixed_order/v1), the explicit-language provenance and the observation time of the TMDB read. Its own operation, so the digest of the
-// film_mutation receipt is unchanged. The stable identity of the write is the Film, the value and the observation time.
+// AIR-721. The localization of one admitted Film is the projection-aware unit (ADR 0218 decision 3, ADR 0243 decision 2): the `discovery` source row, the effective dimension projection and the owner-review token are ONE fenced batch
+// under the receipted operation `film_localization_projection` (origin `discovery`). Its evidence is the COMMITTED current admission row (generation, payload), read at the write, never the in-memory entry of the call site.
 export const DISCOVERY_LOCALIZATION_SOURCE_VERSION='tmdb_translations_ru/v1';
-export function discoveryLocalizationInput(filmId,input){
- const source=input?.titleSource;
- if(!source||typeof filmId!=='string')return null;
- return {kind:'film',id:filmId,at:input.at,sources:[{source:'discovery',value:source.languageValue,sourceVersion:DISCOVERY_LOCALIZATION_SOURCE_VERSION,provenance:{upstream:source.source,language:source.language,languageBasis:source.languageBasis,languageValue:source.languageValue},observedAt:source.observedAt}]};
+const LOCALIZATION_EVENT='discovery:localization:';
+const tmdbOfTarget=async(db,id)=>/^film:tmdb:([1-9]\d{0,11})$/.exec(id)?.[1]||(await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[id]))?.value||null;
+// The unit input of a committed admission row {tmdb_id, payload_json, generation}: null without an explicit proof (nothing is claimed), {absent:true} when the Film is not there. Identity refusals throw (identity_collision, film_person_redirect).
+export async function discoveryLocalizationUnit(env,row,at){
+ let entry=null;
+ try{entry=JSON.parse(row.payload_json);}catch{return null;}
+ const admitted=admissionInput('tmdb_'+row.tmdb_id,entry,at);
+ const proof=admitted?.titleSource;
+ if(!proof)return null;
+ const plan=await planAdmissionFilm(env,{tmdbId:row.tmdb_id,title:null});
+ if(!plan.exists)return {absent:true};
+ const source={source:'discovery',value:proof.languageValue,sourceVersion:DISCOVERY_LOCALIZATION_SOURCE_VERSION,provenance:{upstream:proof.source,language:proof.language,languageBasis:proof.languageBasis,languageValue:proof.languageValue},observedAt:proof.observedAt};
+ const inputs=await readProjectionInputs(env,plan.id,[source]);
+ return {id:plan.id,input:{id:plan.id,at,sources:[source],inputs}};
 }
-// AIR-721: the localization source of ONE admitted Film, after (and independent of) its film_mutation unit. A Film that is not there (absent) or a title without an explicit Russian proof writes nothing and opens no receipt. The unit is its own
-// receipted operation (`localization_source`, origin `discovery`); the film admission above is neither widened nor re-digested. It works for a Film that already holds its original title: the stored original is never replaced by it.
-export async function applyDiscoveryLocalization(env,{event,input,now,replan,policy=RETRY_POLICY}={}){
- const plan=await planAdmissionFilm(env,input);
- const localization=discoveryLocalizationInput(plan.id,input);
- if(!localization)return {state:'none',receipt:false};
- return applyLocalizationSource(env,{origin:DISCOVERY_ORIGIN,event,input:localization,replan,now:typeof now==='function'?now:()=>now||new Date().toISOString(),policy});
+// ONE committed admission row -> its localization. The row is read again here (state `current`), so a superseded or re-admitted entry is never written from memory. No proof: {state:'none'}; no Film: {state:'absent'}.
+// The event identity is the committed generation (the admission has an observation key only when Discovery recorded one: it is not invented); the digest binds the value, the source evidence and the resolver inputs.
+export async function applyDiscoveryLocalization(env,{tmdbId,now,replan,policy=RETRY_POLICY}={}){
+ const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
+ const row=await currentAdmission(database(env),tmdbId);
+ if(!row)return {state:'none',receipt:false};
+ const unit=await discoveryLocalizationUnit(env,row,clock());
+ if(!unit)return {state:'none',receipt:false};
+ if(unit.absent)return {state:'absent',receipt:false};
+ return applyFilmLocalizationProjection(env,{origin:DISCOVERY_ORIGIN,event:LOCALIZATION_EVENT+Number(row.generation),input:unit.input,replan,now:clock,policy});
 }
 // The CURRENT admission row of a movie id: the producer's own source for every re-plan.
-const currentAdmission=(db,tmdbId)=>one(db,"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
+const currentAdmission=(db,tmdbId)=>one(db,"SELECT tmdb_id,payload_json,generation,observation_key FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
 // The environment-bound registry for the origin's own reconcile: the receipt stores no payload, so the re-plan reads the producer's own source, the CURRENT admission row of the Film's tmdb id.
 export function discoveryAdmissionRegistry(env,now){
  const replan=async receipt=>{
@@ -182,17 +198,17 @@ export function discoveryAdmissionRegistry(env,now){
   if(!row)return null;
   return {tmdbId:String(tmdbId),title:titleOf(row.payload_json),at:clockOf(now)()};
  };
- // AIR-721: the localization source of the same current admission row (its recorded explicit-language title, or none), re-planned the same way.
+ // AIR-721: the projection-aware localization unit of the same current admission row, planned afresh (its digest then proves or abandons the receipt).
  const localizationReplan=async receipt=>{
   const db=database(env);
-  const tmdbId=/^film:tmdb:([1-9]\d{0,11})$/.exec(receipt.target.id)?.[1]||(await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[receipt.target.id]))?.value||null;
+  const tmdbId=await tmdbOfTarget(db,receipt.target.id);
   if(!tmdbId)return null;
   const row=await currentAdmission(db,tmdbId);
   if(!row)return null;
-  let entry=null;try{entry=JSON.parse(row.payload_json);}catch{return null;}
-  return discoveryLocalizationInput(receipt.target.id,admissionInput('tmdb_'+tmdbId,entry,clockOf(now)()));
+  const unit=await discoveryLocalizationUnit(env,row,clockOf(now)());
+  return unit&&!unit.absent&&unit.input.id===receipt.target.id?unit.input:null;
  };
- return operationRegistry([discoveryAdmissionOperation({replan,now:clockOf(now)}),localizationSourceOperation({replan:localizationReplan,now:clockOf(now)})]);
+ return operationRegistry([discoveryAdmissionOperation({replan,now:clockOf(now)}),filmLocalizationProjectionOperation({replan:localizationReplan,now:clockOf(now)})]);
 }
 // After one committed admission batch: `films` is the {key: entry} map handed to the writer and `written` its written keys. ONE marker read; below `open` it returns `skipped` and nothing else (the projector stays the only writer).
 // At `open` it admits at most ADMIT_PER_CALL of the written films (the rest, and any admission missed because the deadline passed or a write failed, is picked up by the sweep below on this or a later call), settles the origin's own
@@ -202,7 +218,9 @@ export function discoveryAdmissionRegistry(env,now){
 // every canonical write re-reads and fences the marker inside its own batch (`mutateFilm` asserts the generation), and the sweep admits what was missed once the marker is `open`. `routeSkipMs: 0` reads every time.
 export const ROUTE_SKIP_MS=60000;
 const skipUntil=new WeakMap();
-export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null,now,sweepLimit=SWEEP_PER_CALL,admitLimit=ADMIT_PER_CALL,routeSkipMs=ROUTE_SKIP_MS}={}){
+export const LOCALIZATION_PER_CALL=5;
+export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND a.tmdb_id IN (SELECT x.value FROM film_external_id x WHERE x.scheme='tmdb' AND x.trusted=1 AND x.conflicting=0) AND a.tmdb_id NOT IN (SELECT x.value FROM film_external_id x JOIN film_localization_source s ON s.film_id=x.film_id AND s.source='discovery' WHERE x.scheme='tmdb' AND x.trusted=1 AND x.conflicting=0 AND s.value=json_extract(a.payload_json,'$.titleSource.languageValue')) ORDER BY random() LIMIT ?";
+export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null,now,sweepLimit=SWEEP_PER_CALL,localizationLimit=LOCALIZATION_PER_CALL,admitLimit=ADMIT_PER_CALL,routeSkipMs=ROUTE_SKIP_MS}={}){
  const out={state:'done',applied:0,noop:0,refused:0,failed:0,deferred:0,swept:0,reconciled:0};
  const binding=env?.DB&&typeof env.DB==='object'?env.DB:null;
  if(binding&&routeSkipMs>0&&(skipUntil.get(binding)||0)>Date.now())return {state:'skipped',reason:'film_person_route_not_open',cached:true};
@@ -216,22 +234,29 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  if(binding)skipUntil.delete(binding);
  const clock=clockOf(now);
  const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;
- const unit=async(input,event)=>{
+ // The counters of the localization unit are terminal evidence: `localized` only for an applied write, `localizationSettled` for an already settled one, `localizationSuperseded` for a stale or superseded no-op; every other outcome keeps its obligation (`localizationPending`) for the catch-up below.
+ const localize=async tmdbId=>{
   try{
-   const result=await applyRouted(env,{event,input,now:clock});
+   const done=await applyDiscoveryLocalization(env,{tmdbId,now:clock});
+   if(done.state==='applied')out.localized=(out.localized||0)+1;
+   else if(done.state==='noop')out.localizationSettled=(out.localizationSettled||0)+1;
+   else if(done.state==='superseded')out.localizationSuperseded=(out.localizationSuperseded||0)+1;
+   else if(done.state!=='none'&&done.state!=='absent')out.localizationPending=(out.localizationPending||0)+1;
+  }catch(error){
+   out[DISCOVERY_ADMISSION_REFUSALS.has(error?.code)?'refused':'failed']++;
+  }
+ };
+ const unit=async(input,event)=>{
+  let result;
+  try{
+   result=await applyRouted(env,{event,input,now:clock});
    if(result.state==='noop')out.noop++;else out.applied++;
   }catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;
    return;
   }
-  // AIR-721: only an entry that carries an explicit Russian title proof; the film unit above never depends on it and a failure here is counted, never thrown.
-  if(!input.titleSource)return;
-  try{
-   const done=await applyDiscoveryLocalization(env,{event,input,now:clock});
-   if(done.state!=='noop'&&done.state!=='none'&&done.state!=='absent')out.localized=(out.localized||0)+1;
-  }catch(error){
-   out[DISCOVERY_ADMISSION_REFUSALS.has(error?.code)?'refused':'failed']++;
-  }
+  // AIR-721: only an entry that carries an explicit Russian title proof, and only after the film unit reached a terminal result; the film unit never depends on it and a failure here is counted, never thrown.
+  if(input.titleSource&&(result.state==='applied'||result.state==='noop'))await localize(input.tmdbId);
  };
  const keys=[...new Set(written)];
  for(const key of keys){
@@ -252,6 +277,18 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
     try{entry=JSON.parse(row.payload_json);}catch{entry=null;}
     const input=admissionInput('tmdb_'+row.tmdb_id,entry,clock());
     if(input)await unit(input,SWEEP_EVENT);
+   }
+  }
+ }catch{out.failed++;}
+ // AIR-721 catch-up: current movie admissions that carry an explicit Russian proof whose Film (found by its trusted tmdb id) holds no `discovery` source row of that value. The historical admissions have no proof, so they never match
+ // (no census, no backfill); a settled one never matches again. Bounded by LOCALIZATION_PER_CALL and the deadline; the obligation is derived from the data, so an interrupted, deferred, held or refused unit is picked up by a later call.
+ try{
+  if(!late()&&localizationLimit>0){
+   const rows=await many(database(env),PENDING_LOCALIZATION_SQL,[localizationLimit]);
+   for(const row of rows){
+    if(late())break;
+    out.localizationSwept=(out.localizationSwept||0)+1;
+    await localize(row.tmdb_id);
    }
   }
  }catch{out.failed++;}

@@ -19,11 +19,17 @@ const MUTANTS=[
  ["a proof for another value is accepted","canonical-discovery-admission-producer.js","record.languageValue!==value||",""],
  ["a Latin text declared Russian is accepted","canonical-discovery-admission-producer.js","||!RUSSIAN_TEXT.test(value))return null;",")return null;"],
  ["a proof without an observation time is accepted","canonical-discovery-admission-producer.js","if(typeof record.observedAt!=='string'||Number.isNaN(Date.parse(record.observedAt)))return null;",""],
- ["the localization unit is never run","canonical-discovery-admission-producer.js","const done=await applyDiscoveryLocalization(env,{event,input,now:clock});","const done={state:'none'};"],
- ["the reconcile registry has no localization unit","canonical-discovery-admission-producer.js",",localizationSourceOperation({replan:localizationReplan,now:clockOf(now)})",""],
- ["the source is recorded under another name","canonical-discovery-admission-producer.js","source:'discovery',value:source.languageValue","source:'epg',value:source.languageValue"],
- ["the observation time is the write clock","canonical-discovery-admission-producer.js","observedAt:source.observedAt}]};","observedAt:input.at}]};"],
- ["the explicit language is dropped from the provenance","canonical-discovery-admission-producer.js","language:source.language,languageBasis:source.languageBasis,languageValue:source.languageValue}","language:source.language}"]
+ ["the localization unit is never run","canonical-discovery-admission-producer.js","if(input.titleSource&&(result.state==='applied'||result.state==='noop'))await localize(input.tmdbId);","if(false)await localize(input.tmdbId);"],
+ ["the reconcile registry has no localization unit","canonical-discovery-admission-producer.js",",filmLocalizationProjectionOperation({replan:localizationReplan,now:clockOf(now)})",""],
+ ["the evidence is not the committed current row","canonical-discovery-admission-producer.js","const row=await currentAdmission(database(env),tmdbId);\n if(!row)return {state:'none',receipt:false};","const row={tmdb_id:tmdbId,payload_json:'{}',generation:0};"],
+ ["the write is source-only","canonical-discovery-admission-producer.js","return applyFilmLocalizationProjection(env,{origin","return applySourceOnly(env,{origin"],
+ ["the source is recorded under another name","canonical-discovery-admission-producer.js","source:'discovery',value:proof.languageValue","source:'epg',value:proof.languageValue"],
+ ["the observation time is the write clock","canonical-discovery-admission-producer.js","observedAt:proof.observedAt};","observedAt:at};"],
+ ["the explicit language is dropped from the provenance","canonical-discovery-admission-producer.js","language:proof.language,languageBasis:proof.languageBasis,languageValue:proof.languageValue}","language:proof.language}"],
+ ["the localized title is written as the original","canonical-discovery-admission-producer.js","title:titleSource?original:localized","title:localized"],
+ ["the catch-up takes unproven historical admissions","canonical-discovery-admission-producer.js","json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND","1=1 AND"],
+ ["the catch-up reselects a settled obligation","canonical-discovery-admission-producer.js","a.tmdb_id NOT IN (SELECT x.value","a.tmdb_id IN (SELECT x.value"],
+ ["the catch-up ignores its bound","canonical-discovery-admission-producer.js","await many(database(env),PENDING_LOCALIZATION_SQL,[localizationLimit])","await many(database(env),PENDING_LOCALIZATION_SQL,[99])"]
 ];
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));
