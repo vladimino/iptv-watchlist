@@ -693,7 +693,7 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
  }else{
   const body=currentBody(state);
   // At most MUTATION_FILLS_PER_REVISION fills per revision: a larger legal mutation is a SEQUENCE of complete, digest-consistent revisions (fills are monotonic and fill-once, so every prefix is itself a legal body); only the last acknowledges.
-  const slice=plan.fills.slice(0,MUTATION_FILLS_PER_REVISION);partial=plan.fills.length>slice.length;
+  const slice=plan.fills;partial=false; // AIR-720 (fourth review, P1.4c.3b): ONE atomic, witness-carrying revision. A mutation is never split into visible partial revisions.
   const index=new Map(slice.map(item=>[item.ref.role+'\u0000'+item.ref.ord,item]));
   const merged=body.refs.map(ref=>{const fill=index.get(ref.role+'\u0000'+ref.ord);return fill?{...ref,...fill.patch}:ref;});
   next=await digestOf({...body,refs:merged});

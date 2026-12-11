@@ -529,30 +529,31 @@ const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:
  exec(f,"CREATE TABLE owner (id TEXT PRIMARY KEY, state TEXT NOT NULL); INSERT INTO owner VALUES ('m','pending');");
  const mark=()=>({statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id='m' AND state='pending'").bind(),changes:1,settled:{sql:"SELECT state='done' FROM owner WHERE id='m'"}});
  assert.equal((await Store.publishEvent(w.env,body(0))).outcome,'published');
- // composed, step by step: each plan is one bounded batch (at most 200 fills = 400 statements + the fixed ones)
- const revisions=[];
- for(let pass=0;pass<5;pass++){
-  const set=await Store.stageEvent(w.env,body(REMOVED));
-  const plan=await Store.planStagedFinalization(w.env,body(REMOVED),{witness:[mark()],head:set.head,attempt:set.attempt});
-  assert.ok(plan.statements.length<=2*Store.MUTATION_FILLS_PER_REVISION+12,`plan of ${plan.statements.length} statements`);
-  await w.env.DB.batch(plan.statements);
-  revisions.push({more:plan.more,rev:Number(sql(f,"SELECT rev FROM event_record WHERE id='slot-seq'")[0].rev),witness:sql(f,"SELECT state FROM owner")[0].state});
-  const stored=await Store.readEvent(w.env,'slot-seq');assert.ok(stored,'every intermediate revision is a complete, digest-consistent Event');
-  if(!plan.more)break;
- }
- assert.deepEqual(revisions,[{more:true,rev:1,witness:'pending'},{more:true,rev:2,witness:'pending'},{more:false,rev:3,witness:'done'}]);
+ // AIR-720 (fourth review, P1.4c.3b): a mutation is ONE atomic revision carrying the witness, never a sequence of visible partial revisions
+ const set=await Store.stageEvent(w.env,body(REMOVED));
+ const plan=await Store.planStagedFinalization(w.env,body(REMOVED),{witness:[mark()],head:set.head,attempt:set.attempt});
+ assert.equal(plan.more,false,'no partial plan is ever exposed');
+ // a wrong witness aborts the WHOLE batch: no ratings change, no revision moves, the pending mark stays
+ const wrong={statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id='nope'").bind(),changes:1};
+ const planBad=await Store.planStagedFinalization(w.env,body(REMOVED),{witness:[wrong],head:set.head,attempt:set.attempt});
+ await assert.rejects(()=>w.env.DB.batch(planBad.statements),/event_witness_unmatched/);
+ assert.equal(count(f,'event_ref',"event_id='slot-seq' AND role='removed' AND rating IS NOT NULL"),0);
+ assert.equal(Number(sql(f,"SELECT rev FROM event_record WHERE id='slot-seq'")[0].rev),0);
+ assert.equal(sql(f,"SELECT state FROM owner")[0].state,'pending');
+ await w.env.DB.batch(plan.statements);
+ assert.equal(Number(sql(f,"SELECT rev FROM event_record WHERE id='slot-seq'")[0].rev),1,'one revision');
+ assert.equal(sql(f,"SELECT state FROM owner")[0].state,'done');
  assert.equal(count(f,'event_ref',"event_id='slot-seq' AND role='removed' AND rating IS NOT NULL"),REMOVED);
- assert.equal(count(f,'event_stage'),1,'no stage row beyond the first publication');
- // the publisher does the same loop by itself, through its own shared budget; an inline Event as well (ordinary behavior up to 200 fills is unchanged: one revision)
- const w2=world();
+ // inline and archive parity: 300 fills are ONE revision through the publisher and through planEventPublication
  const inline=fills=>({id:'slot-inline-seq',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:[...refs(300,'i'),...Array.from({length:300},(_,i)=>({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:`g-${i}`,title:`У ${i}`,year:1990,...(i<fills?FILL(i):{})}))],sources:[]});
+ const w2=world();
  assert.equal((await Store.publishEvent(w2.env,inline(0))).outcome,'published');
- assert.equal((await Store.publishEvent(w2.env,inline(150))).rev,1);
  const big=await Store.publishEvent(w2.env,inline(300));
- assert.equal(big.outcome,'mutated');assert.equal(big.rev,2,'150 fills of 150 remaining: one more revision');
+ assert.equal(big.outcome,'mutated');assert.equal(big.rev,1,'300 inline fills are ONE atomic revision');
  const w3=world();
- assert.equal((await Store.publishEvent(w3.env,inline(0))).outcome,'published');
- assert.equal((await Store.publishEvent(w3.env,inline(300))).rev,2,'300 fills = two complete revisions');
+ await Store.publishEvent(w3.env,inline(0));
+ const direct=await Store.planEventPublication(w3.env,inline(300));
+ assert.equal(direct.more,false,'planEventPublication never exposes a partial plan');
 }
 
 console.log('event-generation-staging: ok');

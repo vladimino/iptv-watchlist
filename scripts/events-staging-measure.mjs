@@ -82,7 +82,7 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   for(const fills of fillCounts){
    const mid=`run-${n}-fill-${fills}-watchlist`;
    await Store.publishEvent(env,producerEvent({added,removed,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
-   await run(`${n} refs: ${fills} removed films rated in one mutation (a sequence of complete revisions of at most ${Store.MUTATION_FILLS_PER_REVISION} fills)`,async()=>{
+   await run(`${n} refs: ${fills} removed films rated in one atomic mutation (one revision)`,async()=>{
     const result=await Store.publishEvent(env,producerEvent({added,removed,fills,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
     return {outcome:result.outcome,rev:result.rev};
    });
