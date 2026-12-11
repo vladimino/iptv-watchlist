@@ -210,12 +210,14 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  const reads=()=>statements.length;
 
  // film:8, an import whose payload names no Film, no hash and no schema: owned by the row, served exactly, produced stays unknown and the legacy record keeps its `previous`.
- const a=seed('film:8',{payload:{...base},produced:'unknown',legacy:{filmId:'tmdb_80',produced:'restored',previous:{fingerprintHash:'9'.repeat(64),generatedAt:T}},body:{evidence:{inline:true}}});
+ const a=seed('film:8',{payload:{...base},produced:'unknown',legacy:{filmId:'tmdb_80',produced:'restored',previous:{fingerprintHash:'9'.repeat(64),generatedAt:T}},body:{evidence:{inline:true},generatedAt:'2020-01-01T00:00:00.000Z',invalidatedAt:'2020-02-02T00:00:00.000Z'}});
  const s8=await reader.state('film:8');
  assert.equal(s8.state,'present',JSON.stringify(s8));
  assert.deepEqual(s8.prediction.payload,a.payload,'the original payload, not rewritten');assert.equal(s8.prediction.versionId,a.versionId);assert.equal(sha256Hex(canonicalJson(s8.prediction.payload)),a.versionId,'the version id is still the digest of the original payload');
  assert.equal(s8.bound.origin,'legacy_import');assert.equal(s8.fingerprint.produced,'unknown');assert.equal(s8.fingerprint.previous.generatedAt,T);assert.equal(s8.fingerprint.legacyRecord.produced,'restored');
  const shape8=S.legacyShapeOf(s8).fingerprint;
+ assert.deepEqual([s8.fingerprint.generatedAt,s8.fingerprint.invalidatedAt],[null,null],'absent row timestamps stay absent: a body date is not occurrence provenance');assert.equal(s8.fingerprint.body.generatedAt,undefined);assert.equal(s8.fingerprint.body.invalidatedAt,undefined);
+ assert.equal(Object.hasOwn(shape8,'generatedAt'),false);assert.equal(Object.hasOwn(shape8,'invalidatedAt'),false,'nothing leaks at the legacy boundary');
  assert.equal(shape8.produced,'unknown','the authoritative produced overlays the body, a body key never stands for it');assert.deepEqual(shape8.evidence,{inline:true},'verified inline evidence of the imported body');assert.equal(shape8.previous.generatedAt,T);
 
  // film:9, a historical spelling in the payload: proved by the trusted bridge (resolved twice) under canonical and historical addressing; film:2 owns a foreign spelling; a conflicting, absent or moved identity is unproved.
@@ -235,6 +237,31 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
  Object.defineProperty(bridge,'tmdb_94',{configurable:true,writable:true,value:saved});
  seed('film:13',{payload:{filmId:'tmdb_15',...base}});
  assert.equal((await reader.state('film:13')).detail,'identity_unreadable');
+ // the closing route fence covers the historical proof: a route or token that moves during the first or the second proof read is unknown route_moved (typed, non-throwing), never the earlier state and never the legacy sentinel
+ {
+  const savedBridge=bridge.tmdb_91;let calls=0,moveAt=0,moveTo=null;
+  Object.defineProperty(bridge,'tmdb_91',{configurable:true,get(){calls++;if(calls===moveAt)route=moveTo;return savedBridge;}});
+  const attempt=async(at,to)=>{calls=0;moveAt=at;moveTo=to;route={route:'film_id',token:'m1'};const out=await reader.state('film:9');route={route:'film_id',token:'m1'};return out;};
+  for(const at of [1,2]){
+   for(const to of [{route:'film_id',token:'m2'},{route:'legacy',token:'m1'}]){
+    const out=await attempt(at,to);
+    assert.deepEqual([out.state,out.reason],['unknown','route_moved'],'route moved during proof read '+at+' to '+JSON.stringify(to)+': '+JSON.stringify(out));
+    assert.notEqual(out.handled,false);assert.equal(out.prediction,undefined);
+   }
+  }
+  const stable=await attempt(0,null);assert.equal(stable.state,'present');
+  // the actual historical spelling addressed through stateByStorageId and serve (the outer pin), and a move during their proof
+  calls=0;moveAt=0;
+  const viaSpelling=await reader.stateByStorageId('tmdb_91');
+  assert.equal(viaSpelling.state,'present');assert.equal(viaSpelling.filmId,'film:9');assert.equal(viaSpelling.prediction.payload.filmId,'tmdb_91');
+  const served=await reader.serve('tmdb_91',async()=>{throw new Error('legacy read must not run under film_id');});
+  assert.deepEqual(served.predictions.current,b.payload);
+  calls=0;moveAt=3;moveTo={route:'film_id',token:'m2'};
+  assert.equal((await reader.stateByStorageId('tmdb_91')).reason,'route_moved');route={route:'film_id',token:'m1'};
+  calls=0;moveAt=3;moveTo={route:'film_id',token:'m2'};
+  await assert.rejects(reader.serve('tmdb_91',async()=>{throw new Error('no legacy fallback');}),error=>error instanceof S.FilmStateError&&error.code==='route_moved');route={route:'film_id',token:'m1'};
+  Object.defineProperty(bridge,'tmdb_91',{configurable:true,writable:true,value:savedBridge});
+ }
  const noResolver=S.createFilmStateReader({facade});
  const bare=await noResolver.state('film:9');assert.deepEqual([bare.state,bare.reason,bare.detail],['unknown','payload_film_unproved','identity_resolver_unavailable']);
  // a payload naming ANOTHER canonical Film is never an alias, imported or not; a native payload stays strict
@@ -248,12 +275,13 @@ const reader=S.createFilmStateReader({facade,resolveFilmId:async id=>{resolved.p
 
  // (b) a real partial occurrence of a native submit: authoritative produced/producedFields and the SEPARATE evidence overlay a body that names provenance keys itself
  const evidence={execution:{pace:[{basis:'metadata',refs:['synopsis'],confidence:'high'}]}};
- const p17=seed('film:17',{origin:'submit',produced:'partial',producedFields:['execution','plotMechanics'],evidence,payload:{filmId:'film:17',...base,fingerprintHash:'@',fingerprintSchemaVersion:1},body:{produced:'generated',fields:['everything'],previous:{lie:true},evidence:{inline:'body'}}});
+ const p17=seed('film:17',{origin:'submit',produced:'partial',producedFields:['execution','plotMechanics'],evidence,payload:{filmId:'film:17',...base,fingerprintHash:'@',fingerprintSchemaVersion:1},body:{produced:'generated',fields:['everything'],previous:{lie:true},evidence:{inline:'body'},generatedAt:'2019-01-01T00:00:00.000Z',invalidatedAt:'2019-02-02T00:00:00.000Z'}});
  const s17=await reader.state('film:17');
  assert.equal(s17.state,'present',JSON.stringify(s17));
  assert.deepEqual([s17.fingerprint.produced,s17.fingerprint.producedFields,s17.fingerprint.promptVersionSource],['partial',['execution','plotMechanics'],'recorded']);
  const shape17=S.legacyShapeOf(s17).fingerprint;
  assert.equal(shape17.produced,'partial');assert.deepEqual(shape17.fields,['execution','plotMechanics']);assert.deepEqual(shape17.evidence,evidence,'the separately stored evidence of the occurrence, not the body key');
+ assert.equal(shape17.generatedAt,T,'the row date, not the contradicting body date');assert.equal(Object.hasOwn(shape17,'invalidatedAt'),false,'a row without invalidation reports none');
  assert.equal(shape17.previous,undefined,'a body key never stands for occurrence provenance');
  assert.equal(s17.fingerprint.body.produced,undefined);assert.equal(s17.fingerprint.body.fields,undefined);
  assert.equal(shape17.fingerprintHash,p17.fp.fingerprintHash,'the content identity is exact');assert.deepEqual(s17.prediction.payload,p17.payload);

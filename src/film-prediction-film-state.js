@@ -54,7 +54,8 @@ function currentFingerprintOf(current,generation){
  const occurrence=occurrenceOf(generation.row);
  if(occurrence.problem)return problem(occurrence.problem);
  // The body is content; what produced THIS occurrence is the generation row's own provenance. Body keys that name provenance never stand for it.
- const {produced:_p,fields:_f,previous:_v,evidence:inline,...content}=body;
+ // generatedAt / invalidatedAt are occurrence facts of the generation row too: a body date (verified content identity, not occurrence provenance) never stands for an absent row value.
+ const {produced:_p,fields:_f,previous:_v,generatedAt:_g,invalidatedAt:_i,evidence:inline,...content}=body;
  const evidence=occurrence.evidence!==undefined?occurrence.evidence:inline;
  return {currentGenerationId:current.currentGenerationId,fingerprint:{...generationFacts(generation.row),...occurrence.facts,body:{...content,...(evidence!==undefined?{evidence}:{})}}};
 }
@@ -210,7 +211,12 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   if(result.route===null)return unknown(result.state?.reason||'route_unreadable',{filmId,route:null});
   if(result.route!==ROUTE_FILM_ID)return unknown(result.state?.reason||'route_branch_unavailable',{filmId,route:result.route});
   const typed={...typedFrom(filmId,result.state),route:result.route,token:result.token};
-  return typed.payloadFilmSpelling?proveSpelling(typed,filmId):typed;
+  if(!typed.payloadFilmSpelling)return typed;
+  // The historical spelling proof reads the identity bridge AFTER the facade's own closing route check: the route and token are read once more after the proof, and a moved route is unknown, never the earlier state.
+  const proved=await proveSpelling(typed,filmId);
+  const closing=await facade.route();
+  if(closing.problem||closing.route!==ROUTE_FILM_ID||closing.token!==typed.token)return unknown('route_moved',{filmId,route:closing.problem?null:closing.route});
+  return proved;
  }
 
  // The typed answer for any storage spelling, one pinned operation.
