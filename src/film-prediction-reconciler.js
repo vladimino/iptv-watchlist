@@ -64,11 +64,36 @@ export function fingerprintContentHashOf(body){
  const {fingerprintHash:_own,evidence:_evidence,...features}=body;
  return sha256Hex(canonicalJson(features));
 }
+// AIR-923: the identity scheme of a stored fingerprint body is BOUND BY ITS VERIFIED SOURCE FORMAT, never guessed from the bytes.
+//  * `separated_evidence` (the default, the contract of this comparator since round 1): SHA-256 of the canonical features, i.e. the body without its own `fingerprintHash` and without the occurrence's separately
+//    stored `evidence` map; the evidence map is authenticated by whoever supplies it (`generation.evidence`), not by this digest.
+//  * `legacy_full_body`: the LEGACY writer's identity, the SAME formula as `fingerprintIdentityOf` of the dormant relational Predictions repository (SHA-256 of the canonical body without its own `fingerprintHash`, the inline
+//    `evidence` map INCLUDED; src/enrichment.js writeFingerprint hashes `{...content, filmId}`). A changed inline evidence map changes this digest.
+// The scheme is a field of the generation (`identity`) set by the loader that read the source; exactly ONE formula is evaluated for it, with no fallback to the other after a failed check, and an unknown scheme verifies nothing.
+export const FINGERPRINT_IDENTITY_SCHEMES=Object.freeze(['separated_evidence','legacy_full_body']);
+export function fingerprintBodyIdentityOk(body,hash,scheme='separated_evidence'){
+ if(!plain(body)||typeof hash!=='string'||!hash)return false;
+ if(scheme==='separated_evidence')return fingerprintContentHashOf(body)===hash;
+ if(scheme==='legacy_full_body'){const {fingerprintHash:_own,...whole}=body;return sha256Hex(canonicalJson(whole))===hash;}
+ return false;
+}
 // The fingerprint the assessor reads: the bound occurrence's verified features plus ITS OWN evidence map (`generation.evidence`, else `body.evidence`), never anything carried next to the version.
+// AIR-923 evidence provenance, bound to the identity scheme the loader names (`generation.identity`):
+//  * `legacy_full_body`: the inline evidence map is part of the verified digest, so ONLY that inline map is quality evidence; a separately supplied map is never consumed (`evidence_unverified` in `bindingProblem`).
+//  * `separated_evidence` named explicitly: the map is outside the digest, so it is consumed only when the generation carries the verified digest of exactly that map (`evidenceDigest`); anything else is refused,
+//    that is the quality evidence is treated as absent (a `legacy` vector with empty coverage), never guessed.
+//  * no scheme named (the original comparator contract and its fixtures): unchanged, the supplier authenticates the map.
+export const evidenceDigestOf=evidence=>sha256Hex(canonicalJson(evidence));
+export function qualityEvidenceOf(generation){
+ const own=plain(generation?.body)?generation.body.evidence:undefined;
+ if(generation?.identity==='legacy_full_body')return own;
+ if(generation?.identity==='separated_evidence'){const e=generation.evidence;return e!==undefined&&typeof generation.evidenceDigest==='string'&&generation.evidenceDigest===evidenceDigestOf(e)?e:undefined;}
+ return generation?.evidence!==undefined?generation.evidence:own;
+}
 export function qualityFingerprintOf(generation){
  if(!plain(generation?.body))return null;
- const {fingerprintHash:_own,evidence:own,...features}=generation.body;
- const evidence=generation.evidence!==undefined?generation.evidence:own;
+ const {fingerprintHash:_own,evidence:_inline,...features}=generation.body;
+ const evidence=qualityEvidenceOf(generation);
  return {...features,fingerprintHash:generation.contentHash,...(evidence!==undefined?{evidence}:{})};
 }
 const canon=value=>{try{return canonicalJson(value);}catch{return '\u0000unserializable';}};
@@ -118,10 +143,12 @@ export function bindingProblem({film,version,generation,holder=null,spelling=nul
  if(!plain(generation))return 'missing_generation';
  if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
  if(plain(generation.body)){
-  if(fingerprintContentHashOf(generation.body)!==generation.contentHash)return 'fingerprint_mismatch';
+  if(!fingerprintBodyIdentityOk(generation.body,generation.contentHash,generation.identity))return 'fingerprint_mismatch';
   if(generation.body.fingerprintHash!==undefined&&generation.body.fingerprintHash!==generation.contentHash)return 'fingerprint_mismatch';
   if(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)return 'fingerprint_mismatch';
   if(generation.evidence!==undefined&&generation.body.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
+  if(generation.identity==='legacy_full_body'&&generation.evidence!==undefined)return 'evidence_unverified';
+  if(generation.identity==='separated_evidence'&&generation.evidence!==undefined&&generation.evidenceDigest!==evidenceDigestOf(generation.evidence))return 'evidence_unverified';
  }
  if(payload&&(payload.predictedRating!==version.outcome.predictedRating||payload.probability4Plus!==version.outcome.probability4Plus||payload.confidence!==version.outcome.confidence))return 'outcome_mismatch';
  // the duplicated class facts agree with the verified source
@@ -278,6 +305,7 @@ export function rawFactsOf(item){
   const key=String(h.key);
   for(const v of Array.isArray(h.versions)?h.versions:[])out.push(['version',key,String(v?.versionId),sha256Hex(safeJson(v))]);
   for(const g of Array.isArray(h.generations)?h.generations:[])out.push(['generation',key,String(g?.eventId),sha256Hex(safeJson(g))]);
+  if(Array.isArray(h.sourceProblems)&&h.sourceProblems.length)out.push(['source',key,'problems',sha256Hex(safeJson(h.sourceProblems))]);
  }
  return out.sort((a,b)=>cmp(a.join('|'),b.join('|')));
 }
@@ -303,6 +331,8 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
   info.set(h.key,{fence,gens});
   for(const g of h.generations||[])contentHashes.add(g.contentHash);
   if(fence)continue;
+  // a typed fact of the holder's own source (e.g. its current fingerprint failed verification) keeps the Film unavailable; it is not a prediction version and nothing is fabricated for it
+  if(Array.isArray(h.sourceProblems)&&h.sourceProblems.length&&!missing)missing='source_problem:'+String(h.sourceProblems[0]?.code);
   h.versions.forEach((v,at)=>{
    const g=gens.get(v.boundGeneration)??null;
    const src=plain(v.payload)?v.payload:(plain(v.proof)?v.proof:{});
@@ -313,6 +343,8 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
    // a declared class that contradicts the stored facts is unproven, never "the same class"
    if(integrity===INTEGRITY_OK&&v.klass!==undefined&&(!plain(v.klass)||Object.keys(derived).some(key=>v.klass[key]!==derived[key])))integrity='class_mismatch';
    if(integrity===INTEGRITY_OK&&!validClass(derived))missing='missing_comparability_fact';
+   // a source or reference problem the loader recorded for this version (a repeated reference that contradicts its body, ...) is never chosen on the strength of its first reference
+   if(integrity===INTEGRITY_OK&&typeof v.loaderProblem==='string'&&v.loaderProblem)integrity='source_unproven';
    live.push({id:h.key+'#'+at,holderKey:h.key,versionId:v.versionId,generationId:v.boundGeneration,outcome:v.outcome,klass:derived,compatible:v.compatible===true,integrity,
     fingerprint:qualityFingerprintOf(g),declared:v.declared??{bestAccess:'none',distinctSources:0,assessment:'missing'}});
   });
@@ -395,10 +427,15 @@ export function mapControlRecords(entries,{resolve}){
 // `recorded` what received a record, and `unaccounted` their difference plus every key recorded more than once, so a collapsed duplicate, a conflicting entry or a Film that failed with known rows can
 // not read as zero. A Film whose inventory cannot even be read is counted in `unknownCompleteness`. The manifest digest chains per-Film digests in input order; each binds the canonical evidence of every
 // version and generation (hash, schema, prompt, binding, class, integrity, source identity, disposition), sorted within the Film.
-export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
- const report={comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
-  predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null};
- let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':3');
+export async function reconcileCorpus(films,{resolve,assess,onFilm=null,resume=null,progress=null}){
+ const fresh=()=>({comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
+  predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null});
+ // `resume` is the P4 report of a previous partial pass taken at a handoff boundary (its counters and its manifest chain); the pass continues them, so a resumed pass ends with the counts and the manifest of an unbroken one
+ if(resume!==null&&(!plain(resume)||resume.comparatorVersion!==COMPARATOR_VERSION||typeof resume.manifestDigest!=='string'))throw new ReconcilerError('resume_invalid');
+ const report=resume?JSON.parse(JSON.stringify(resume)):fresh();
+ let chain=resume?resume.manifestDigest:sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':3');
+ if(!resume)report.manifestDigest=chain;
+ if(progress)progress.snapshot=()=>JSON.parse(JSON.stringify({...report,manifestDigest:chain}));
  const inc=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
  for await(const item of films){
   report.films++;
