@@ -106,6 +106,19 @@ export async function readViewEntries({env,facade,keys,moodFacet=null,budget=nul
   route=page.route;token=page.token;
   Object.assign(films,page.films);
  }
+ // A historical payload spelling of an imported version is proved through the SAME shared identity contract (one batch for all such spellings): it must resolve to exactly the Film that owns the version. A spelling that
+ // resolves elsewhere, is retired, conflicting, absent or unreadable leaves the version unproved (typed `unknown`, never guessed). Its read-set is closed with the others.
+ const spellings=[...new Set(Object.values(films).map(f=>f.payloadFilmSpelling).filter(Boolean))];
+ if(spellings.length){
+  const proved=await resolveStorageKeys(env,spellings,{budget});
+  for(const capture of proved.captures)if(!captures.some(c=>c.digest===capture.digest))captures.push(capture);
+  for(const [filmId,facts] of Object.entries(films)){
+   const spelling=facts.payloadFilmSpelling;
+   if(!spelling)continue;
+   const answer=proved.byKey[spelling];
+   if(answer?.state!=='resolved'||answer.filmId!==filmId){films[filmId]={...facts,state:'unknown',reason:'payload_film',prediction:null};}
+  }
+ }
  const byKey=Object.create(null);
  for(const key of new Set(keys)){
   const mapping=resolved[key];

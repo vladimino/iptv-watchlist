@@ -17,12 +17,13 @@ sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUE
 sql(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:moved_from','film:moved_to','${T}')`);
 
 const hex=label=>sha256Hex('view:'+label);
-function fingerprint(film,label,{generatedAt=T,event=null,invalidatedAt=null,tamper=false}={}){
+function fingerprint(film,label,{generatedAt=T,event=null,invalidatedAt=null,tamper=false,origin='legacy_import'}={}){
  const identity=R.fingerprintIdentityOf({fingerprintSchemaVersion:2,plotMechanics:['heist'],moodLabels:['calm',label],execution:{pace:'slow'}});
  const hash=identity.fingerprintHash,json=identity.featuresJson,features=JSON.parse(json);
  sql(file,`INSERT OR IGNORE INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q('film:'+film)},${q(hash)},${q(json)},${q(tamper?hex('wrong'):identity.contentSha256)},${q(T)})`);
  const eventId=event||film+':'+label;
- sql(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q('film:'+film)},${q(eventId)},${q(hash)},2,3,'legacy_import','generated',${q(generatedAt)},${q(invalidatedAt)},${q(T)})`);
+ const submit=origin==='submit';
+ sql(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at${submit?',run_id,input_digest,prompt_version_source':''}) VALUES (${q('film:'+film)},${q(eventId)},${q(hash)},2,3,${q(origin)},'generated',${q(generatedAt)},${q(invalidatedAt)},${q(T)}${submit?",'run1',"+q(hex('in:'+eventId))+",'recorded'":''})`);
  return {hash,eventId,features};
 }
 function version(film,label,gen,{tamper=false,pad=0}={}){
@@ -111,32 +112,34 @@ for(const [name,statement] of Object.entries(R.VIEW_STATEMENTS)){
  for(const detail of details)assert.ok(!/^SCAN film_prediction_(pointer|version|fingerprint|fingerprint_generation)\b(?! USING)/.test(detail),name+' scans a prediction table: '+detail);
 }
 
-// AIR-919 second review P1.2a: a self-consistent payload is not proof of ownership or binding. The version ROW must agree: native owner or an imported spelling PROVEN by a reconciliation row of that exact version,
-// the duplicated outcome columns, the bound generation's hash and schema.
+// AIR-919 second review P1.2a: a self-consistent payload is not proof of ownership or binding. Same contract as P17b `readState`: native payloads name this Film, hash and schema exactly; an IMPORTED version
+// (bound generation origin `legacy_import`) keeps its original body, is owned by the row, and a historical spelling is returned for the identity bridge to prove (`payloadFilmSpelling`), never guessed here.
 {
- const names=['own_native','own_imported','imp_unproven','imp_other_film','foreign','bad_fp','bad_schema','bad_outcome'];
+ const names=['own_native','imp_spelling','imp_no_film','imp_film_id','native_spelling','foreign','bad_fp','bad_schema','bad_outcome','imp_bad_fp'];
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+names.map(name=>`('film:${name}',1,'${name}','${T}')`).join(','));
- const make=(film,payloadFilmId,{fingerprintHash=null,schema=2,rating=3.5,reconcile=null}={})=>{
-  const gen=fingerprint(film,'a');
-  const payload={filmId:payloadFilmId,runId:null,fingerprintHash:fingerprintHash||gen.hash,fingerprintSchemaVersion:schema,predictedRating:rating,probability4Plus:0.4,confidence:'medium',mainRisk:'r',matchSignals:['a']};
+ const make=(film,payloadFilmId,{origin='submit',fingerprintHash=null,schema=2,rating=3.5}={})=>{
+  const gen=fingerprint(film,'a',{origin});
+  const payload={...(payloadFilmId===undefined?{}:{filmId:payloadFilmId}),runId:null,fingerprintHash:fingerprintHash||gen.hash,fingerprintSchemaVersion:schema,predictedRating:rating,probability4Plus:0.4,confidence:'medium',mainRisk:'r',matchSignals:['a']};
   const json=canonicalJson(payload),id=sha256Hex(json);
   sql(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q('film:'+film)},${q(id)},3.5,0.4,'medium',1,${q(hex('profile'))},1,${q(gen.eventId)},${q(gen.hash)},2,${q(json)},${q(sha256Hex(json))},${q(T)})`);
-  if(reconcile)sql(file,`INSERT INTO film_prediction_reconciliation (film_id,historical_key,version_ref,kind,classification,reason,version_id,comparator_version,explanation_json,recorded_at) VALUES (${q('film:'+film)},${q(reconcile)},'v','prediction','chosen_current','imported',${q(id)},1,'{}',${q(T)})`);
   pointer(film,id,gen.eventId);return payload;
  };
  make('own_native','film:own_native');
- make('own_imported','tmdb_123',{reconcile:'tmdb_123'});
- make('imp_unproven','tmdb_124');
- make('imp_other_film','tmdb_125',{reconcile:'tmdb_999'});
+ make('imp_spelling','tmdb_123',{origin:'legacy_import'});
+ make('imp_no_film',undefined,{origin:'legacy_import'});
+ make('imp_film_id','film:somebody_else',{origin:'legacy_import'});
+ make('native_spelling','tmdb_124');
  make('foreign','film:somebody_else');
  make('bad_fp','film:bad_fp',{fingerprintHash:hex('other')});
  make('bad_schema','film:bad_schema',{schema:3});
  make('bad_outcome','film:bad_outcome',{rating:4});
+ make('imp_bad_fp','tmdb_125',{origin:'legacy_import',fingerprintHash:hex('other2')});
  const checked=await repo.readViewFacts(names.map(name=>'film:'+name));
- assert.equal(checked['film:own_native'].state,'present');assert.equal(checked['film:own_native'].attribution,'native');
- assert.equal(checked['film:own_imported'].state,'present','an imported historical spelling proven by the reconciliation row of that version');assert.equal(checked['film:own_imported'].attribution,'imported');
- assert.equal(checked['film:own_imported'].versionId.length,64);assert.equal(typeof checked['film:own_imported'].boundGenerationId,'string');
- for(const [name,reason] of [['imp_unproven','payload_film'],['imp_other_film','payload_film'],['foreign','payload_film'],['bad_fp','payload_fingerprint'],['bad_schema','payload_fingerprint_schema'],['bad_outcome','payload_outcome_mismatch']]){
+ assert.equal(checked['film:own_native'].state,'present');assert.equal(checked['film:own_native'].attribution,'native');assert.equal(checked['film:own_native'].payloadFilmSpelling,undefined);
+ assert.equal(checked['film:imp_spelling'].state,'present');assert.equal(checked['film:imp_spelling'].attribution,'imported');assert.equal(checked['film:imp_spelling'].payloadFilmSpelling,'tmdb_123','a historical spelling is handed to the identity bridge, not proved here');
+ assert.equal(checked['film:imp_no_film'].state,'present','an imported body that names no Film is owned by its row');assert.equal(checked['film:imp_no_film'].payloadFilmSpelling,undefined);
+ assert.equal(checked['film:own_native'].versionId.length,64);assert.equal(typeof checked['film:own_native'].boundGenerationId,'string');
+ for(const [name,reason] of [['imp_film_id','payload_film'],['native_spelling','payload_film'],['foreign','payload_film'],['bad_fp','payload_fingerprint'],['bad_schema','payload_fingerprint_schema'],['bad_outcome','payload_outcome_mismatch'],['imp_bad_fp','payload_fingerprint']]){
   assert.equal(checked['film:'+name].state,'unknown',name);assert.equal(checked['film:'+name].reason,reason,name);assert.equal(checked['film:'+name].prediction,null,name);
  }
 }

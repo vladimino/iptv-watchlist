@@ -70,7 +70,7 @@ const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l
 export const VIEW_PAYLOAD_MAX_BYTES=65536;
 export const VIEW_FEATURES_MAX_BYTES=48000;
 export const VIEW_STATEMENTS=Object.freeze({
- prediction:'SELECT p.film_id,p.state,p.reason,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,EXISTS(SELECT 1 FROM film_prediction_reconciliation r WHERE r.film_id=p.film_id AND r.kind=\'prediction\' AND r.version_id=p.version_id AND r.historical_key=json_extract(v.payload_json,\'$.filmId\')) AS imported_spelling,LENGTH(CAST(v.payload_json AS BLOB)) AS payload_bytes,CASE WHEN LENGTH(CAST(v.payload_json AS BLOB))<=? THEN v.payload_json END AS payload_json,v.payload_sha256 FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id IN (SELECT value FROM json_each(?))',
+ prediction:'SELECT p.film_id,p.state,p.reason,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,(SELECT g.origin FROM film_prediction_fingerprint_generation g WHERE g.film_id=p.film_id AND g.generation_event_id=v.bound_fingerprint_generation_id) AS bound_origin,LENGTH(CAST(v.payload_json AS BLOB)) AS payload_bytes,CASE WHEN LENGTH(CAST(v.payload_json AS BLOB))<=? THEN v.payload_json END AS payload_json,v.payload_sha256 FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id IN (SELECT value FROM json_each(?))',
  fingerprint:'SELECT w.value AS film_id,p.film_id AS pointer_film,p.current_fingerprint_generation_id AS current_event_id,g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.invalidated_at,LENGTH(CAST(f.features_json AS BLOB)) AS features_bytes,CASE WHEN LENGTH(CAST(f.features_json AS BLOB))<=? THEN f.features_json END AS features_json,f.content_sha256,EXISTS(SELECT 1 FROM film_prediction_fingerprint_generation h WHERE h.film_id=w.value) AS has_generations FROM json_each(?) w LEFT JOIN film_prediction_pointer p ON p.film_id=w.value LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=w.value AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash',
 });
 const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
@@ -208,26 +208,34 @@ function payloadBindingProblem(payload,filmId,bound){
  if(payload.fingerprintSchemaVersion!==bound.schema)return 'payload_fingerprint_schema';
  return null;
 }
-function versionIdentityProblem(version,payload){
+function versionIdentityProblem(version,payload,lenient=false){
  if(versionIdOf(payload)!==version.versionId)return 'version_identity_mismatch';
  for(const [key,field,required] of PAYLOAD_COLUMNS){
-  if(!(key in payload)){if(required)return 'payload_outcome_mismatch';continue;}
+  if(!(key in payload)){if(required&&!lenient)return 'payload_outcome_mismatch';continue;}
   if(payload[key]!==(version[field]??null))return 'payload_outcome_mismatch';
  }
  return null;
 }
 
-// AIR-919 (P1.2a): the view read serves a verified payload only when the version ROW proves it belongs to this Film and this binding: the payload hashes to the version id, agrees with the duplicated outcome columns, and names
-// the bound generation's hash and schema; its own `filmId` is either this canonical Film (a native submit) or a historical spelling PROVEN for this exact version by a reconciliation row of the importer (G1/G3). A
-// foreign or self-consistent payload that merely hashes to its own id is refused. The legacy storage id is never guessed.
+// AIR-919 (P1.2a): the view read serves a verified payload only when the version ROW proves it belongs to this Film and this binding. It follows the contract P17b delivered for `readState` (one contract, not a
+// second): the payload hashes to the version id and agrees with the duplicated outcome columns; a NATIVE payload names this canonical Film and the bound generation's hash and schema exactly; a payload of an IMPORTED
+// version (the bound generation's origin is `legacy_import`) keeps its original hashed body: the Film is owned by the row (the version and its bound generation are rows of this Film by the foreign key), a payload fact is
+// compared only where the payload carries it, and a historical spelling of the Film in `payload.filmId` is NOT proved here: it is returned as `payloadFilmSpelling` for the identity bridge of the caller to prove (the reader
+// resolves it through the shared identity contract and refuses a spelling that does not resolve to this Film). A foreign `film:` id, or any other Film spelling on a native payload, is refused. Nothing is guessed.
 function viewVersionProblem(row,payload,filmId){
  const version={versionId:row.version_id,predictedRating:row.predicted_rating,probability4Plus:row.probability_4plus,confidence:row.confidence,profileVersion:row.profile_version,profileHash:row.profile_hash,predictionPromptVersion:row.prediction_prompt_version,runId:row.run_id,generatedAt:row.generated_at};
- const identity=versionIdentityProblem(version,payload);
- if(identity)return identity;
- if(payload.filmId!==filmId&&!Number(row.imported_spelling))return 'payload_film';
- if(payload.fingerprintHash!==row.bound_fingerprint_hash)return 'payload_fingerprint';
- if(payload.fingerprintSchemaVersion!==row.bound_fingerprint_schema_version)return 'payload_fingerprint_schema';
- return null;
+ const identity=versionIdentityProblem(version,payload,row.bound_origin==='legacy_import');
+ if(identity)return {problem:identity};
+ const imported=row.bound_origin==='legacy_import';
+ let spelling=null;
+ if(payload.filmId!==filmId){
+  if(!imported||(payload.filmId!==undefined&&(typeof payload.filmId!=='string'||!payload.filmId||payload.filmId.startsWith('film:'))))return {problem:'payload_film'};
+  if(payload.filmId!==undefined)spelling=payload.filmId;
+ }
+ const lacks=value=>imported&&value===undefined;
+ if(!lacks(payload.fingerprintHash)&&payload.fingerprintHash!==row.bound_fingerprint_hash)return {problem:'payload_fingerprint'};
+ if(!lacks(payload.fingerprintSchemaVersion)&&payload.fingerprintSchemaVersion!==row.bound_fingerprint_schema_version)return {problem:'payload_fingerprint_schema'};
+ return {problem:null,imported,spelling};
 }
 export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[runId,filmId,inputDigest,String(discriminator)].join('|');
 
@@ -299,9 +307,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
       else{
        try{
         const payload=JSON.parse(row.payload_json);
-        const problem=viewVersionProblem(row,payload,id);
-        if(problem)fail(problem);
-        else{entry.prediction=payload;entry.state='present';entry.versionId=row.version_id;entry.boundGenerationId=row.bound_fingerprint_generation_id;entry.attribution=payload.filmId===id?'native':'imported';}
+        const checked=viewVersionProblem(row,payload,id);
+        if(checked.problem)fail(checked.problem);
+        else{entry.prediction=payload;entry.state='present';entry.versionId=row.version_id;entry.boundGenerationId=row.bound_fingerprint_generation_id;entry.attribution=checked.imported?'imported':'native';if(checked.spelling)entry.payloadFilmSpelling=checked.spelling;}
        }catch{fail('payload_unreadable');}
       }
      }

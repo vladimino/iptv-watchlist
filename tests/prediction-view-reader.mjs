@@ -27,6 +27,9 @@ const cases=[
  {key:'lidLegacy',film:'film:legacy',ext:['letterboxd','lidLegacy'],prediction:true,fingerprint:true,legacyBody:true},
  {key:'lidBare',film:'film:bare',ext:['letterboxd','lidBare'],prediction:false,fingerprint:false},
  {key:'lidConflict',film:'film:c1',ext:['letterboxd','lidConflict'],prediction:true,fingerprint:true,second:'film:c2'},
+ {key:'lidSpellOk',film:'film:so',ext:['letterboxd','lidSpellOk'],prediction:true,fingerprint:true,payloadFilm:'lidSpellOk'},
+ {key:'lidSpellForeign',film:'film:sf',ext:['letterboxd','lidSpellForeign'],prediction:true,fingerprint:true,payloadFilm:'lidA'},
+ {key:'lidSpellAbsent',film:'film:sa',ext:['letterboxd','lidSpellAbsent'],prediction:true,fingerprint:true,payloadFilm:'lidNobody'},
  {key:'lidUntrusted',film:'film:u',ext:['letterboxd','lidUntrusted'],prediction:true,fingerprint:true,trusted:0},
 ];
 const others=Array.from({length:30},(_,i)=>({key:'lidX'+i,film:'film:x'+i,ext:['letterboxd','lidX'+i],prediction:true,fingerprint:true}));
@@ -44,7 +47,7 @@ function seed(c){
  const legacyIdentity=c.legacyBody?legacyBodyIdentity(JSON.parse(identity.featuresJson)):null;
  if(legacyIdentity)identity={...legacyIdentity};
  const body=JSON.parse(identity.featuresJson),promptVersion=3,invalidatedAt=c.invalidatedAt??null;
- const payload={filmId:c.film,runId:null,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b'],moodLabels:['tense']};
+ const payload={filmId:c.payloadFilm??c.film,runId:null,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b'],moodLabels:['tense']};
  const payloadJson=canonicalJson(payload),versionId=sha256Hex(payloadJson),eventId=c.film+':'+label;
  // legacy rows, keyed by the storage id
  if(c.prediction)sql(file,`INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(c.key)},1,'h','${identity.fingerprintHash}',2,1,3.5,'r2',${q(versionId)},'${T}',${q(payloadJson)})`);
@@ -137,6 +140,13 @@ route.token='t1';route.route='legacy';
 const legacy=await readViewEntries({env,facade,keys:['lidA']});
 assert.equal(legacy.byKey.lidA.state,'unknown');assert.equal(legacy.byKey.lidA.entry,null,'no fallback to the legacy authority');
 route.route='film_id';
+
+// AIR-919 P1.2a (the delivered P17b contract): the historical payload spelling of an imported version is proved through the shared identity contract; one that resolves to another Film, or to none, is unproved
+{
+ const proofs=await readViewEntries({env,facade,keys:['lidSpellOk','lidSpellForeign','lidSpellAbsent']});
+ assert.equal(proofs.byKey.lidSpellOk.state,'present','the spelling resolves to the owning Film');
+ for(const key of ['lidSpellForeign','lidSpellAbsent']){assert.equal(proofs.byKey[key].state,'unknown',key);assert.equal(proofs.byKey[key].reason,'payload_film',key);assert.equal(proofs.byKey[key].entry,null,key);}
+}
 
 // the seam: legacy route selects nothing; film_id pins the token; the closing observation re-reads the route AND the identity read-sets
 {
