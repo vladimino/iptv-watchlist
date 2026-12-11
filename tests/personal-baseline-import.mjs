@@ -1025,6 +1025,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
     const w=store();const r=await prod(w,{failWrite:n=>n===1?fault:null});
     assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown',fault);assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.retry,false);
     assert.equal(r.result.committedChunks,0);assert.equal(r.log.writes,1,'never retried');assert.equal(countOfTable(w,'personal_fact'),0);
+    assert.ok(r.result.bookmarkAfter&&r.log.bookmarks===2,'recovery evidence is read after a possible write');assert.ok(!r.result.recovery_evidence_incomplete);
     assert.equal(receiptsOf(r.file).at(-1).outcome,'chunk_outcome_unknown');
    }
    // after a committed prefix: the prefix keeps its receipts and the current chunk stays unknown, never a rollback
@@ -1032,7 +1033,14 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
    assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.committedChunks,2);assert.equal(r.result.retry,false);
    assert.deepEqual(receiptsOf(r.file).map(x=>x.outcome),['applied','applied','chunk_outcome_unknown']);
    // a proven statement rejection is still a proven rollback
-   const rej=await prod(store(),{failWrite:n=>n===1?'refuse':null});assert.equal(rej.result.reason,'chunk_failed');assert.equal(rej.result.writes,false);
+   const rej=await prod(store(),{failWrite:n=>n===1?'refuse':null});assert.equal(rej.result.reason,'chunk_failed');assert.equal(rej.result.writes,false);assert.equal(rej.result.retry,false,'a write was attempted');
+   // a possible write whose after-bookmark cannot be read: the unknown state stays unknown and the missing evidence is typed, never retried
+   const nb=await prod(store(),{failWrite:n=>n===1?'unapplied502':null,bookmarkFail:n=>n>=2});
+   assert.equal(nb.result.reason,'chunk_outcome_unknown');assert.equal(nb.result.writeState,'unknown');assert.equal(nb.result.writes,null);assert.equal(nb.result.recovery_evidence_incomplete,true);assert.equal(nb.result.retry,false);
+   // a refusal before any write attempt carries neither retry nor an after-bookmark
+   const pre=store();sql(pre.file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')");
+   const preFake=fakeD1(pre);const preRun=await op.runPersonalBaselineProduction({argv:argv('--import-apply',...base,'--confirm','apply','--receipts',rc()),env,fetchImpl:preFake.fetchImpl});
+   assert.equal(preRun.result.reason,'stage_not_closed');assert.ok(!('retry' in preRun.result));assert.equal(preFake.log.bookmarks,1,'only the before-bookmark');assert.ok(!preRun.result.bookmarkAfter);
   }
   { // a missing after-bookmark: the writes are reported, with the missing evidence typed separately; nothing is retried
    const w=store();const r=await prod(w,{bookmarkFail:n=>n>=2});

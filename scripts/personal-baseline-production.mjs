@@ -348,8 +348,9 @@ export async function runPersonalBaselineProduction({argv=process.argv,env=proce
   // a refusal raised before the write by the per-write authority check surfaces as the runner's proven-not-applied chunk failure: report the typed cause
   const stop=ctx.hookStop&&error?.code==='chunk_failed'?ctx.hookStop:(error?.code&&typeof error.code==='string'&&!(error instanceof OperatorStop)?new OperatorStop(error.code,3,{message:String(error.message).slice(0,300)}):normalize(error));
   const report=parsed?.command==='import-apply'?writeReport(ctx.receipts,!ctx.runDone):{writeState:'none',writes:false};
-  const result={reason:stop.reason,...report,...(parsed?.command==='import-apply'&&report.writes!==false?{retry:false}:{}),...(ctx.receipts.length?{receipts:ctx.receipts}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{})};
-  if(parsed?.command==='import-apply'&&target&&report.writes){
+  const result={reason:stop.reason,...report,...(parsed?.command==='import-apply'&&ctx.receipts.length?{retry:false}:{}),...(ctx.receipts.length?{receipts:ctx.receipts}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{})};
+  // a write MAY have happened whenever it is not proven absent (`writes` true or null): recovery evidence is read then, never retried
+  if(parsed?.command==='import-apply'&&target&&report.writes!==false){
    try{result.bookmarkAfter=await readBookmark(target,fetchImpl);}catch{result.recovery_evidence_incomplete=true;}
   }
   if(Object.keys(stop.details||{}).length)result.details=stop.details;
