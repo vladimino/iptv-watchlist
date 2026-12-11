@@ -2070,6 +2070,16 @@ async function titleProofStatus(db,row){
  if(payload?.titleSource!=null)return {status:sameProof(payload.titleSource,row.titleSource)&&payload.title===row.title?'present':'changed',generation:Number(stored.generation)};
  return {status:Number(stored.generation)===row.expectedGeneration&&payload?.title===row.title?'open':'changed',generation:Number(stored.generation)};
 }
+// AIR-721 (P1.5b): the shared pre-flight of the title-proof writer. The same gate and lease the writer's commit-time fence binds (`assertOpen` plus a live, unexpired holder), read BEFORE a caller spends a provider request.
+// It is advisory (the fence of `applyTitleProof` stays the commit-time truth) and writes nothing.
+export async function assertTitleProofLease(env,lease){
+ if(!lease||typeof lease.id!=='string'||!lease.id)throw failed('discovery_lease');
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const live=await readLeaseValue(env,gate);
+ if(!live||live.id!==lease.id||!(live.expiresAt>nowMs()))throw failed('discovery_lease');
+ return {generation:gate.generation,programmeRunId:gate.programmeRunId??null};
+}
 export async function applyTitleProof(env,row,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');

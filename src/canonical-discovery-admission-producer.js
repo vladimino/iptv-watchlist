@@ -180,10 +180,15 @@ export async function discoveryLocalizationUnit(env,row,at){
 }
 // ONE committed admission row -> its localization. The row is read again here (state `current`), so a superseded or re-admitted entry is never written from memory. No proof: {state:'none'}; no Film: {state:'absent'}.
 // The event identity is the committed generation (the admission has an observation key only when Discovery recorded one: it is not invented); the digest binds the value, the source evidence and the resolver inputs.
-export async function applyDiscoveryLocalization(env,{tmdbId,now,replan,policy=RETRY_POLICY}={}){
+export async function applyDiscoveryLocalization(env,{tmdbId,now,replan,policy=RETRY_POLICY,expect=null}={}){
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const row=await currentAdmission(database(env),tmdbId);
  if(!row)return {state:'none',receipt:false};
+ // AIR-721 (P1.5b): a caller that was authorized for ONE observation binds the unit to it; any other generation or proof is `moved` and nothing is planned or written.
+ if(expect){
+  let proof=null;try{proof=JSON.parse(row.payload_json)?.titleSource??null;}catch{proof=null;}
+  if(Number(row.generation)!==expect.generation||!proof||proof.observedAt!==expect.observedAt||proof.languageValue!==expect.languageValue)return {state:'moved',receipt:false};
+ }
  const unit=await discoveryLocalizationUnit(env,row,clock());
  if(!unit)return {state:'none',receipt:false};
  if(unit.absent)return {state:'absent',receipt:false};
@@ -227,33 +232,57 @@ export const ROUTE_SKIP_MS=60000;
 const skipUntil=new WeakMap();
 export const LOCALIZATION_PER_CALL=5;
 // AIR-721 catch-up of unsettled proven observations, with BOUNDED work per call (measured on a 12 000-row scratch table: the unwindowed predicate cost 733 ms, a window of the unique index (media_kind, tmdb_id) costs the rows of the window only).
-// A call examines at most LOCALIZATION_WINDOW admission rows after a random start in index order, so a dense window cannot pin it. Candidates are the rows the unit would actually accept: explicit tmdb `ru` proof with Cyrillic text and an ISO observation time.
-// SETTLED follows the projection writer's own rule (projectionSources): a stored `discovery` source row is replaced only by a STRICTLY newer observation, so an observation that is not newer than the stored row is stale for good and is settled whatever its value or
-// version; anything newer than the stored row (or with no row) is an open obligation. A refused, held or superseded attempt leaves it open and a later call retries it.
+// BOUNDED CONTINUATION in the ACTUAL index order. `discovery_admission.tmdb_id` is TEXT: every comparison below is the lexical order of the unique index `(media_kind, tmdb_id)`, so keys of mixed width ('1000000', '9') are ordered exactly as the index orders them.
+// A call reads a window of at most LOCALIZATION_WINDOW admission keys after the stored position, tests only that range, attempts at most `limit` candidates in key order and advances the position by what it EXAMINED: past the last attempted candidate when the
+// limit stopped it (refused, held and invalid candidates included, so they cannot pin the catch-up), past the window when every candidate of the window was attempted, back to the start when the end of the index is reached. The position is durable in
+// `discovery_localization_position` when that staged table exists (one row, compare-and-set on `revision`: survives isolate turnover, deadline stops and interrupted calls; see migrations/staged/discovery-localization-position.sql), otherwise it is isolate-local
+// (degraded: a fresh isolate restarts at the beginning until the table is applied). A lost compare-and-set only means another call advanced it first.
+// Candidates are what the unit would accept: current movie admission of the canonical identity `tmdb:<id>`, explicit tmdb `ru` proof whose value equals the stored title and is Cyrillic text, a real ISO-8601 millisecond observation time (round-trips through strftime), and a trusted
+// tmdb claim. SETTLED follows the projection writer's own rule (projectionSources): a stored `discovery` source row is replaced only by a STRICTLY newer observation, so a stored row whose `observed_at` is not older than the observation is settled for good (value and version
+// do not matter); anything newer than the stored row, or with no row, is an open obligation.
 export const LOCALIZATION_WINDOW=2000;
 export const LOCALIZATION_RESERVE_MS=1000;
+export const LOCALIZATION_POSITION_TABLE='discovery_localization_position';
 export const LOCALIZATION_WINDOW_SQL="SELECT tmdb_id FROM discovery_admission WHERE media_kind='movie' AND tmdb_id>? ORDER BY tmdb_id LIMIT ?";
-export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND json_extract(a.payload_json,'$.titleSource.source')='tmdb' AND json_extract(a.payload_json,'$.titleSource.language')='ru' AND json_extract(a.payload_json,'$.titleSource.languageValue') GLOB '*[а-яёА-ЯЁ]*' AND length(json_extract(a.payload_json,'$.titleSource.observedAt'))=24 AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND s.observed_at>=json_extract(a.payload_json,'$.titleSource.observedAt'))) ORDER BY a.tmdb_id LIMIT ?";
-// The start of a call is a RANDOM point of the admission identity range (no isolate-local cursor: a series of fresh Workers, an interrupted call or a held/refused prefix cannot pin the catch-up to the same rows). Every unsettled
-// obligation is inside the window of some start with positive probability, so progress is eventual without any stored position, scheduler or backfill. `start` is injectable for tests.
-export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,window=LOCALIZATION_WINDOW,start=null,random=Math.random}={}){
+export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND a.canonical_identity='tmdb:'||a.tmdb_id AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND json_extract(a.payload_json,'$.titleSource.source')='tmdb' AND json_extract(a.payload_json,'$.titleSource.language')='ru' AND json_extract(a.payload_json,'$.titleSource.languageValue') GLOB '*[а-яёА-ЯЁ]*' AND trim(json_extract(a.payload_json,'$.title'))=json_extract(a.payload_json,'$.titleSource.languageValue') AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(a.payload_json,'$.titleSource.observedAt'))=json_extract(a.payload_json,'$.titleSource.observedAt') AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND s.observed_at>=json_extract(a.payload_json,'$.titleSource.observedAt'))) ORDER BY a.tmdb_id LIMIT ?";
+const isolatePosition=new WeakMap();
+const positionBinding=env=>env?.DB&&typeof env.DB==='object'?env.DB:null;
+async function readPosition(env){
  const db=database(env);
- let after=start;
- if(after===null){
-  const bounds=await one(db,"SELECT min(tmdb_id) AS lo, max(tmdb_id) AS hi FROM discovery_admission WHERE media_kind='movie'");
-  const lo=Number(bounds?.lo),hi=Number(bounds?.hi);
-  if(!Number.isFinite(lo)||!Number.isFinite(hi))return [];
-  after=Math.floor(lo-1+random()*(hi-lo+1));
+ try{
+  const row=await one(db,'SELECT after_tmdb_id AS after, revision FROM '+LOCALIZATION_POSITION_TABLE+' WHERE id=1');
+  if(row&&typeof row.after==='string')return {after:row.after,revision:Number(row.revision),durable:true};
+ }catch{/* the staged table is not applied: the isolate-local position below */}
+ const binding=positionBinding(env);
+ return {after:(binding&&isolatePosition.get(binding))||'',revision:null,durable:false};
+}
+async function writePosition(env,position,after,at){
+ if(position.after===after)return;
+ if(position.durable){
+  try{await database(env).prepare('UPDATE '+LOCALIZATION_POSITION_TABLE+' SET after_tmdb_id=?, revision=revision+1, updated_at=? WHERE id=1 AND revision=?').bind(after,at,position.revision).run();}catch{/* a lost compare-and-set or a read-only handle: the next call re-reads */}
+  return;
  }
- const run=async from=>{
-  const ids=(await many(db,LOCALIZATION_WINDOW_SQL,[from,window])).map(row=>row.tmdb_id);
-  if(!ids.length)return [];
-  return many(db,PENDING_LOCALIZATION_SQL,[from,ids[ids.length-1],limit]);
- };
- const found=await run(after);
- // a random start behind the last obligation finds nothing: one wrap to the beginning of the range (two window reads at most per call)
- if(found.length||start!==null)return found;
- return run(-1);
+ const binding=positionBinding(env);
+ if(binding)isolatePosition.set(binding,after);
+}
+// One bounded read: the candidates after `after` and where the window ended. `position` carries what is needed to advance.
+export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,window=LOCALIZATION_WINDOW,after=null}={}){
+ const db=database(env);
+ const position=after===null?await readPosition(env):{after,revision:null,durable:false,explicit:true};
+ let from=position.after;
+ let ids=(await many(db,LOCALIZATION_WINDOW_SQL,[from,window])).map(row=>row.tmdb_id);
+ let wrapped=false;
+ if(!ids.length&&from!==''){from='';wrapped=true;ids=(await many(db,LOCALIZATION_WINDOW_SQL,[from,window])).map(row=>row.tmdb_id);}
+ if(!ids.length)return {rows:[],position,from,end:'',exhausted:true,wrapped};
+ const end=ids[ids.length-1];
+ const rows=await many(db,PENDING_LOCALIZATION_SQL,[from,end,limit]);
+ return {rows,position,from,end,exhausted:ids.length<window,wrapped,full:rows.length>=limit};
+}
+// The position after a call: past what was examined. `attempted` is the last candidate key dispatched (null when none), `completed` whether every candidate of the read was dispatched.
+export function nextLocalizationPosition(read,{attempted,completed}){
+ if(!read.rows.length)return read.exhausted?'':read.end;
+ if(!completed||read.full)return attempted??read.from;
+ return read.exhausted?'':read.end;
 }
 export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null,now,sweepLimit=SWEEP_PER_CALL,localizationLimit=LOCALIZATION_PER_CALL,admitLimit=ADMIT_PER_CALL,routeSkipMs=ROUTE_SKIP_MS}={}){
  const out={state:'done',applied:0,noop:0,refused:0,failed:0,deferred:0,swept:0,reconciled:0};
@@ -283,7 +312,9 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
    out[DISCOVERY_ADMISSION_REFUSALS.has(error?.code)?'refused':'failed']++;
   }
  };
+ let attempts=0;
  const unit=async(input,event)=>{
+  attempts++;
   let result;
   try{
    result=await applyRouted(env,{event,input,now:clock});
@@ -297,7 +328,7 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  };
  const keys=[...new Set(written)];
  for(const key of keys){
-  if(late()||out.applied+out.noop+out.refused+out.failed>=admitLimit){out.deferred++;continue;}
+  if(late()||attempts>=admitLimit){out.deferred++;continue;}
   const input=admissionInput(key,films[key],clock());
   if(input)await unit(input,ADMISSION_EVENT);
  }
@@ -321,12 +352,16 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  // (no census, no backfill); a settled one never matches again. Bounded by LOCALIZATION_PER_CALL and the deadline; the obligation is derived from the data, so an interrupted, deferred, held or refused unit is picked up by a later call.
  try{
   if(!tight()&&localizationLimit>0){
-   const rows=await pendingLocalizations(env,{limit:localizationLimit});
-   for(const row of rows){
-    if(tight()){out.localizationDeferred=(out.localizationDeferred||0)+1;break;}
+   const read=await pendingLocalizations(env,{limit:localizationLimit});
+   let attempted=null,completed=true;
+   for(const row of read.rows){
+    if(tight()){out.localizationDeferred=(out.localizationDeferred||0)+1;completed=false;break;}
     out.localizationSwept=(out.localizationSwept||0)+1;
+    attempted=row.tmdb_id;
     await localize(row.tmdb_id);
    }
+   // advance by what was EXAMINED, whatever the outcomes were (refused, held, superseded and unproven candidates are passed over); a deadline stop keeps the position at the last attempted candidate
+   await writePosition(env,read.position,nextLocalizationPosition(read,{attempted,completed}),clock());
   }
  }catch{out.failed++;}
  return out;
