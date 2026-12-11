@@ -178,6 +178,7 @@ const MARKER_SQL={
  owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
  schemaContract:'SELECT id,version FROM schema_contract',
 };
+export const revisionMapDigest=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
 export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
  const schema=await readPersonSchema({DB:binding});
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
@@ -196,7 +197,7 @@ export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
   const last=page[page.length-1];
   cursor=[last.kind,last.id];
  }
- const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
+ const digestOf=revisionMapDigest;
  return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,countsDigest:sha256(stableJson(counts)),revisions,
   personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film)};
 }
@@ -566,7 +567,7 @@ export function insertSql(table,rows){
 }
 const normalizeSql=text=>String(text??'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').replace(/\s*([(),])\s*/g,'$1').trim().toLowerCase();
 const SCHEMA_TABLES=[...EXTRACT_TABLES.map(spec=>spec.name),...SINGLETON_TABLES,'canonical_revision'];
-const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
+export const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
 // The live definitions of every relevant table, index and trigger against the replica's (built from the repository migrations): a different definition means the
 // repository checkout is not the deployed schema, and the replica would not be a faithful reader of the live data.
 export function compareSchema(live,replica){
@@ -1185,7 +1186,7 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   // PASS-only retention: staged only when every existing eligibility check passed; `retention` inside the evidence binds the manifest BODY digest (the envelope is written after the report is persisted)
   let retention=retentionDir?{requested:true,status:'not_published',reason:'not_passed'}:null;
   if(retentionDir&&passedFinal&&okFinal){
-   retentionStage=await stageRetention({dir:retentionDir,replica,fence:fence2,pins,o2,groundedRecordsSha256:sha256(stableJson(grounded.records)),schemaDigest:schemaObjectsDigest(await rowsOf(replica.db,schemaObjectsSql))});
+   retentionStage=await stageRetention({dir:retentionDir,replica,fence:fence2,pins,o2,groundedRecordsSha256:sha256(stableJson(grounded.records)),schemaDigest:schemaObjectsDigest(await rowsOf(replica.db,schemaObjectsSql)),migrations:await migrationsIdentity(migrationsDir)});
    retention={requested:true,status:'staged',contract:RETAINED_CONTRACT,manifestBodySha256:retentionStage.bodySha256,fileSha256:retentionStage.body.file.sha256,bytes:retentionStage.body.file.bytes};
   }
   const evidence={
@@ -1249,6 +1250,7 @@ export async function execute(command,{binding,params={},now=()=>new Date().toIS
   const probe=gitProbe();
   if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
   if(!probe.clean)throw stop('worktree_not_clean');
+  if(params.retentionDir)enforceRetentionBoundary({retentionDir:params.retentionDir,workDir:params.workDir,stateDir:params.stateDir,reportFile:params.reportFile});
   const o2=loadO2State(params.stateDir);
   return verify(binding,{o2,workDir:params.workDir,keyProbes:params.keyProbes,witnessesPerClass:params.witnessesPerClass,keepReplica:params.keepReplica,retentionDir:params.retentionDir??null,pins:{tree:probe.tree,commit:probe.commit},now,sleep,progress,migrationsDir,reconcileBudget:params.reconcileBudget??null});
  }
@@ -1550,13 +1552,44 @@ export function validateRetentionDir(dir){
  if(!parentInfo.isDirectory())throw retentionStop('retention_parent_missing');
  return abs;
 }
+// Real-path helpers shared by the producer entry point and the consumer. A path is "private and plain" when no existing component is a symlink; overlap is judged on real paths
+// (the deepest existing ancestor resolved, the rest appended), so a symlink alias of another input cannot bypass the boundary.
+export function assertNoSymlinkComponents(abs,reason){
+ let probe=path.parse(abs).root;
+ for(const part of abs.slice(probe.length).split(path.sep).filter(Boolean)){
+  probe=path.join(probe,part);
+  let info=null;
+  try{info=fs.lstatSync(probe);}catch(error){if(error?.code==='ENOENT')return;throw stop(reason,{step:'unreadable'});}
+  if(info.isSymbolicLink())throw stop(reason,{step:'symlink'});
+ }
+}
+export function realish(target){
+ let current=path.resolve(target);const rest=[];
+ for(;;){
+  try{return path.join(fs.realpathSync(current),...rest.reverse());}
+  catch(error){
+   if(error?.code!=='ENOENT')throw stop('retention_dir_invalid',{step:'unreadable'});
+   const parent=path.dirname(current);
+   if(parent===current)return path.resolve(target);
+   rest.push(path.basename(current));current=parent;
+  }
+ }
+}
+export const pathsOverlap=(a,b)=>{const x=realish(a),y=realish(b);return x===y||x.startsWith(y+path.sep)||y.startsWith(x+path.sep);};
+export const insideRepository=target=>{const real=realish(target),root=realish(ROOT);return real===root||real.startsWith(root+path.sep);};
+// The retention entry point (not only the lexical argument check): the directory must be fresh and plain, outside the repository and must not overlap, by real path, the work directory, the O2 state or the report file.
+export function enforceRetentionBoundary({retentionDir,workDir,stateDir,reportFile}){
+ validateRetentionDir(retentionDir);
+ if(insideRepository(retentionDir))throw stop('retention_dir_in_repository');
+ for(const other of [workDir,stateDir,reportFile])if(other&&pathsOverlap(retentionDir,other))throw stop('retention_dir_invalid',{step:'overlap'});
+}
 export const schemaObjectsDigest=rows=>sha256(stableJson(rows.map(row=>({type:row.type,name:row.name,sql:row.sql??null}))));
 export function discardRetention(stage){
  if(stage?.dir&&stage.created)fs.rmSync(stage.dir,{recursive:true,force:true});
  if(stage)stage.discarded=true;
 }
 // Stages the artifact inside a directory this run creates (exclusive, 0700); any failure removes that directory, so no partial artifact survives.
-export async function stageRetention({dir,replica,fence,pins,o2,groundedRecordsSha256,schemaDigest}){
+export async function stageRetention({dir,replica,fence,pins,o2,groundedRecordsSha256,schemaDigest,migrations}){
  const stage={dir,created:false,published:false};
  try{
   fs.mkdirSync(dir,{mode:0o700});stage.created=true;
@@ -1571,7 +1604,7 @@ export async function stageRetention({dir,replica,fence,pins,o2,groundedRecordsS
   fs.chmodSync(staged,0o400);
   const bytes=fs.readFileSync(staged);
   const body={format:RETAINED_CONTRACT,file:{name:RETAINED_NAMES.replica,sha256:sha256(bytes),bytes:bytes.length},fence,
-   schema:{objectsSha256:schemaDigest,migrationsApplied:replica.applied.files,version:replica.applied.version},
+   schema:{objectsSha256:schemaDigest,migrationsApplied:replica.applied.files,version:replica.applied.version,migrationsIdentity:migrations},
    pins:{operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null},
    o2:{baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256,baselineWatermark:o2.baselineWatermark},
    groundedWitnessRecordsSha256:groundedRecordsSha256,

@@ -121,7 +121,20 @@ const publish = async tag => {
   assert.equal(V1.parseArgs(argvFor({report})).params.retentionDir, undefined, 'default: no retention, default cleanup unchanged');
 }
 
+// the producer enforces the boundary at its real entry point (execute), not only in parseArgs: aliases and overlaps with other inputs are refused before anything is read
+{
+  const base = tmp('entry'), report = path.join(base, 'r.json'), alias = base + '-alias';
+  fs.symlinkSync(base, alias);
+  const attempt = retentionDir => V1.execute('verify', {binding: d1Standin(copyWorld('ret-entry')), params: verifyArgs({retentionDir, reportFile: report}), now, gitProbe});
+  for (const dir of [path.join(alias, 'a'), path.join(base, 'a', 'b'), path.join(path.resolve('scratch-entry'))]) await assert.rejects(attempt(dir), error => /^retention_/.test(error.reason ?? ''), dir);
+  const w = tmp('entry-work'); const workDir = path.join(w, 'replica');
+  await assert.rejects(V1.execute('verify', {binding: d1Standin(copyWorld('ret-entry2')), params: verifyArgs({retentionDir: path.join(w, 'replica', 'inside'), workDir, reportFile: report}), now, gitProbe}), error => /^retention_/.test(error.reason ?? ''));
+  assert.equal(fs.existsSync(path.join(base, 'a')), false);
+}
+
 // PASS: the artifact is exactly {replica, manifest}, immutable, sealed, anchored to the persisted report; the report never carries the path or rows
+const EXPECTED = {approved: {operatorSha256: sha, tree: TREE}, consumer: await Retained.currentCompatibility()};
+const withExpected = (over = {}) => ({expected: {approved: {...EXPECTED.approved, ...(over.approved ?? {})}, consumer: {...EXPECTED.consumer, ...(over.consumer ?? {})}}});
 const good = await publish('pass');
 {
   assert.deepEqual(fs.readdirSync(good.retain).sort(), ['manifest.json', 'replica.sqlite'], 'no sidecar, no staging, no partial member');
@@ -135,7 +148,7 @@ const good = await publish('pass');
   assert.equal(V1.evidenceSha256(report.evidence), good.accepted);
   assert.ok(!fs.readFileSync(good.report, 'utf8').includes(good.retain), 'no path in the shared report');
   assert.ok(!('retentionStage' in report), 'the staging handle is never part of the report bytes');
-  const verified = Retained.verifyRetained({dir: good.retain, acceptedEvidenceSha256: good.accepted, reportFile: good.report});
+  const verified = Retained.verifyRetained({dir: good.retain, acceptedEvidenceSha256: good.accepted, reportFile: good.report, ...withExpected()});
   assert.equal(verified.manifestBodySha256, report.evidence.retention.manifestBodySha256);
   // acyclic: the body holds no evidence digest, the envelope holds both
   const envelope = JSON.parse(fs.readFileSync(path.join(good.retain, 'manifest.json'), 'utf8'));
@@ -182,7 +195,7 @@ const good = await publish('pass');
   assert.equal(result.passed, true);
   const stage = result.retentionStage;
   assert.ok(fs.existsSync(path.join(retain, '.staging')), 'staged, not yet consumable');
-  assert.throws(() => Retained.verifyRetained({dir: retain, acceptedEvidenceSha256: result.evidenceSha256, reportFile: report}), error => error.reason === 'retained_incomplete');
+  assert.throws(() => Retained.verifyRetained({dir: retain, acceptedEvidenceSha256: result.evidenceSha256, reportFile: report, ...withExpected()}), error => error.reason === 'retained_incomplete');
   assert.throws(() => V1.publishRetention(stage, {...result, evidenceSha256: 'f'.repeat(64)}), error => error.reason === 'retention_not_eligible');
   assert.equal(fs.existsSync(retain), false, 'a failed publication removes everything it staged');
   assert.throws(() => V1.publishRetention(stage, result), error => error.reason === 'retention_not_eligible', 'a discarded stage is not published later');
@@ -197,7 +210,7 @@ const good = await publish('pass');
   const run1 = async (tag, mutate, reason, {accepted, args} = {}) => {
     const art = await fresh(tag);
     await mutate(art);
-    assert.throws(() => Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: accepted ?? art.accepted, reportFile: art.report, ...(args ?? {})}), error => error.name === 'RetainedRefusal' && error.reason === reason, tag);
+    assert.throws(() => Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: accepted ?? art.accepted, reportFile: art.report, ...withExpected(), ...(args ?? {})}), error => error.name === 'RetainedRefusal' && error.reason === reason, tag);
     cases.push(tag);
   };
   await run1('file-bytes', art => { const f = path.join(art.retain, 'replica.sqlite'); unlock(f); fs.appendFileSync(f, 'x'); fs.chmodSync(f, 0o400); }, 'retained_file_digest_mismatch');
@@ -206,13 +219,26 @@ const good = await publish('pass');
   await run1('manifest-missing', art => fs.rmSync(path.join(art.retain, 'manifest.json')), 'retained_incomplete');
   await run1('replica-missing', art => fs.rmSync(path.join(art.retain, 'replica.sqlite')), 'retained_unexpected_member');
   await run1('sidecar', art => fs.writeFileSync(path.join(art.retain, 'replica.sqlite-wal'), ''), 'retained_unexpected_member');
-  await run1('mutable', art => fs.chmodSync(path.join(art.retain, 'replica.sqlite'), 0o600), 'retained_not_immutable');
+  await run1('mutable', art => fs.chmodSync(path.join(art.retain, 'replica.sqlite'), 0o600), 'retained_not_private');
+  await run1('mode-0444', art => fs.chmodSync(path.join(art.retain, 'replica.sqlite'), 0o444), 'retained_not_private');
+  await run1('mode-0440', art => fs.chmodSync(path.join(art.retain, 'manifest.json'), 0o440), 'retained_not_private');
+  await run1('dir-mode', art => fs.chmodSync(art.retain, 0o755), 'retained_not_private');
+  await run1('expected-omitted', () => {}, 'retained_expected_invalid', {args: {expected: undefined}});
+  await run1('expected-partial', () => {}, 'retained_expected_invalid', {args: {expected: {approved: EXPECTED.approved, consumer: {contract: EXPECTED.consumer.contract}}}});
+  await run1('expected-extra-key', () => {}, 'retained_expected_invalid', {args: {expected: {...EXPECTED, extra: 1}}});
+  await run1('migrations-identity', () => {}, 'retained_schema_incompatible', {args: withExpected({consumer: {migrationsIdentity: 'x'}})});
+  await run1('schema-version', () => {}, 'retained_schema_incompatible', {args: withExpected({consumer: {schemaVersion: EXPECTED.consumer.schemaVersion + 1}})});
+  await run1('harness-version', () => {}, 'retained_contract_incompatible', {args: withExpected({consumer: {harnessVersion: 999}})});
+  await run1('scope-tables', () => {}, 'retained_contract_incompatible', {args: withExpected({consumer: {tables: ['x']}})});
+  await run1('approved-tree', () => {}, 'retained_pins_incompatible', {args: withExpected({approved: {tree: 'd'.repeat(40)}})});
+  await run1('ancestor-symlink', art => { const real = path.dirname(art.retain) + '-real'; fs.renameSync(path.dirname(art.retain), real); fs.symlinkSync(real, path.dirname(art.retain)); }, 'retained_path_symlink');
+  await run1('report-eligibility', art => { const r = JSON.parse(fs.readFileSync(art.report, 'utf8')); r.evidence.eligibility.groundingComplete = false; fs.writeFileSync(art.report, JSON.stringify(r)); }, 'retained_report_mismatch');
   await run1('wrong-anchor', () => {}, 'retained_evidence_mismatch', {accepted: 'a'.repeat(64)});
-  await run1('schema-pin', () => {}, 'retained_schema_incompatible', {args: {expected: {schemaObjectsSha256: 'b'.repeat(64)}}});
-  await run1('operator-pin', () => {}, 'retained_pins_incompatible', {args: {expected: {operatorSha256: 'b'.repeat(64)}}});
+  await run1('schema-pin', () => {}, 'retained_schema_incompatible', {args: withExpected({consumer: {schemaObjectsSha256: 'b'.repeat(64)}})});
+  await run1('operator-pin', () => {}, 'retained_pins_incompatible', {args: withExpected({approved: {operatorSha256: 'b'.repeat(64)}})});
   await run1('contract', art => { const f = path.join(art.retain, 'manifest.json'); const e = JSON.parse(fs.readFileSync(f, 'utf8')); e.format = 'canonical-person-v1-retained-replica/2'; unlock(f); fs.writeFileSync(f, JSON.stringify(e)); fs.chmodSync(f, 0o400); }, 'retained_contract_incompatible');
   await run1('report-tampered', art => { const r = JSON.parse(fs.readFileSync(art.report, 'utf8')); r.evidence.retention.fileSha256 = '0'.repeat(64); fs.writeFileSync(art.report, JSON.stringify(r)); }, 'retained_report_mismatch');
-  await run1('symlink-dir', art => { const real = art.retain + '-real'; fs.renameSync(art.retain, real); fs.symlinkSync(real, art.retain); }, 'retained_not_a_directory');
+  await run1('symlink-dir', art => { const real = art.retain + '-real'; fs.renameSync(art.retain, real); fs.symlinkSync(real, art.retain); }, 'retained_path_symlink');
   // a self-consistent replacement of file + manifest (digests recomputed, accepted evidence digest copied) is not the accepted run: the report names the ORIGINAL manifest body
   await run1('self-consistent-replacement', art => {
     const f = path.join(art.retain, 'replica.sqlite'), m = path.join(art.retain, 'manifest.json');
@@ -223,7 +249,7 @@ const good = await publish('pass');
     unlock(f); fs.writeFileSync(f, bytes); fs.chmodSync(f, 0o400);
     unlock(m); fs.writeFileSync(m, JSON.stringify(e)); fs.chmodSync(m, 0o400);
   }, 'retained_report_mismatch');
-  assert.ok(cases.length >= 14);
+  assert.ok(cases.length >= 25);
   assert.ok(accept);
 }
 
@@ -240,9 +266,13 @@ const good = await publish('pass');
     INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${TA(600)}',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`);
   const liveBinding = d1Standin(copy);
   const fresh = await V1.readFence(liveBinding, {now});
-  const working = await Retained.openWorkingCopy({dir: art.retain, workDir: path.join(tmp('wc'), 'wc'), acceptedEvidenceSha256: art.accepted, reportFile: art.report});
+  const open = (workDir, over = {}) => Retained.openWorkingCopy({dir: art.retain, workDir, acceptedEvidenceSha256: art.accepted, reportFile: art.report, ...withExpected(), ...over});
+  const fresh_ = tag => path.join(tmp(tag), 'wc');
+  const working = await open(fresh_('wc'));
   assert.notEqual(working.file, path.join(art.retain, 'replica.sqlite'), 'a separate working copy');
-  const delta = Retained.causalDelta(working.body.fence, fresh);
+  assert.equal(modeOf(working.workDir), 0o700);
+  assert.equal(modeOf(working.file), 0o600);
+  const delta = Retained.causalDelta(working.reflected, fresh);
   assert.deepEqual(delta.appeared.films, ['film:tmdb:901']);
   assert.ok(delta.increased.persons.includes(TA(600)) || delta.appeared.persons.includes(TA(600)));
   assert.deepEqual(delta.refusals, []);
@@ -251,18 +281,42 @@ const good = await publish('pass');
   for (const spec of V1.EXTRACT_TABLES) assert.deepEqual(await V1.extractTable(working.db, spec, () => {}), await V1.extractTable(liveBinding, spec, () => {}), 'the refreshed working copy equals the independent live projection of ' + spec.name);
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(art.retain, 'replica.sqlite'))).digest('hex'), originalDigest, 'the retained original is preserved');
   assert.equal(modeOf(path.join(art.retain, 'replica.sqlite')), 0o400);
-  // the original still verifies after the working copy was refreshed
-  Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: art.accepted, reportFile: art.report});
-  // refusals: a previously present revision row that vanished or regressed, and an authority marker movement
-  const vanished = structuredClone(fresh); delete vanished.revisions.person[Object.keys(vanished.revisions.person)[0]];
-  assert.equal(Retained.causalDelta(working.body.fence, vanished).refusals[0].reason, 'revision_vanished');
-  const regressed = structuredClone(fresh); const id = Object.keys(regressed.revisions.person)[0]; regressed.revisions.person[id] = -1;
-  assert.equal(Retained.causalDelta(working.body.fence, regressed).refusals[0].reason, 'revision_regressed');
-  const second = await Retained.openWorkingCopy({dir: art.retain, workDir: path.join(tmp('wc2'), 'wc'), acceptedEvidenceSha256: art.accepted, reportFile: art.report});
-  await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working: second, freshFence: regressed, now}), error => error.reason === 'revision_regressed');
+  Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: art.accepted, reportFile: art.report, ...withExpected()});
+  // REFLECTED-fence tracking: the copy now reflects `fresh`; a later regression back to the ORIGINAL retained revisions (unchanged row counts) must refuse, and the immutable manifest fence is untouched
+  assert.deepEqual(working.reflected.revisions, fresh.revisions);
+  assert.notDeepEqual(working.body.fence.revisions, working.reflected.revisions);
+  const back = structuredClone(fresh); back.revisions.person[TA(600)] = (working.body.fence.revisions.person[TA(600)] ?? 0);
+  assert.ok(Retained.causalDelta(working.reflected, back).refusals.some(r => r.reason === 'revision_regressed'), 'regression below the reflected fence refuses even though it is not below the retained one');
+  // a valid advancing second refresh
+  exec(copy, `UPDATE canonical_revision SET revision=revision+1,updated_at='${AT}' WHERE kind='film' AND id='film:tmdb:901';`);
+  const fresh2 = await V1.readFence(liveBinding, {now});
+  const advanced = await Retained.refreshWorkingCopy({live: liveBinding, working, freshFence: fresh2, now});
+  assert.deepEqual(working.reflected.revisions, fresh2.revisions);
+  assert.ok(advanced.delta.increased.films.includes('film:tmdb:901'));
+  // a newly appeared then missing row refuses on the next refresh and the failed copy is discarded and cannot be reused
+  const missing = structuredClone(fresh2); delete missing.revisions.film['film:tmdb:901'];
+  await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working, freshFence: missing, now}), error => error.reason === 'revision_vanished');
+  assert.equal(working.invalid, true);
+  assert.equal(fs.existsSync(working.workDir), false, 'a failed refresh removes its copy');
+  await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working, freshFence: fresh2, now}), error => error.reason === 'working_copy_invalid');
+  // authority movement refuses and discards
+  const second = await open(fresh_('wc2'));
   const moved = structuredClone(fresh); moved.markersDigest = 'd'.repeat(64);
   await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working: second, freshFence: moved, now}), error => error.reason === 'retained_authority_moved');
-  // a working directory that is not empty is refused
-  await assert.rejects(Retained.openWorkingCopy({dir: art.retain, workDir: path.dirname(second.file), acceptedEvidenceSha256: art.accepted, reportFile: art.report}), error => error.reason === 'working_copy_dir_not_empty');
+  assert.equal(second.invalid, true);
+  // working directory safety: existing, in repository, overlapping, symlinked parent, missing parent, alias of the retained directory
+  const keep = await open(fresh_('wc3'));
+  await assert.rejects(open(path.dirname(keep.file)), error => error.reason === 'working_copy_dir_exists');
+  await assert.rejects(open(path.join(os.tmpdir())), error => error.reason === 'working_copy_dir_exists');
+  await assert.rejects(open(path.join(path.resolve('scratch-wc'))), error => error.reason === 'working_copy_in_repository');
+  await assert.rejects(open(path.join(art.retain, 'wc')), error => error.reason === 'working_copy_dir_overlap');
+  await assert.rejects(open(path.join(tmp('nope'), 'missing', 'wc')), error => error.reason === 'working_copy_parent_missing');
+  const aliasParent = tmp('alias'), aliasLink = aliasParent + '-link'; fs.symlinkSync(aliasParent, aliasLink);
+  await assert.rejects(open(path.join(aliasLink, 'wc')), error => error.reason === 'working_copy_path_symlink');
+  // a copy failure leaves nothing this invocation created
+  const failDir = fresh_('wc4');
+  await assert.rejects(open(failDir, {onCopied: () => { throw new Error('injected'); }}), error => error.message === 'injected');
+  assert.equal(fs.existsSync(failDir), false);
+  assert.equal(fs.existsSync(art.retain), true);
 }
 console.log('canonical-person-v1-retention: ok');
