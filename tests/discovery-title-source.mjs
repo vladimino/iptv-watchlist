@@ -301,8 +301,11 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  const file=database('window');world(file);commit(file,wolfEntry(),4);
  seedFilm(file,'film:tmdb:603',{title:'The Matrix',identity:'tmdb:603',ids:[['tmdb','603']]});
  commit(file,{...wolfEntry({title:'Матрица',original:'The Matrix',titleSource:{...wolfEntry().titleSource,languageValue:'Матрица'}}),id:'tmdb_603',tmdbId:603,canonicalIdentity:'tmdb:603'},2,'current','tmdb_603');
- const env=envOf(file),seen=new Set();
- for(let call=0;call<4;call++)for(const row of await M.pendingLocalizations(env,{limit:5,window:1}))seen.add(String(row.tmdb_id));
- assert.deepEqual([...seen].sort(),['603','710295'],'a window of one admission still reaches every obligation across calls');
+ const env=envOf(file);
+ // two obligations, a limit of ONE row per call: the start of a call is a random point of the identity range, so neither obligation is pinned behind the other (no isolate-local cursor, no end-of-window skip)
+ const first=await M.pendingLocalizations(env,{limit:1,random:()=>0});
+ const last=await M.pendingLocalizations(env,{limit:1,random:()=>0.999999});
+ assert.deepEqual([first.map(r=>String(r.tmdb_id)),last.map(r=>String(r.tmdb_id))],[['603'],['710295']],'an early start reaches the first obligation, a late start the last');
+ assert.deepEqual((await M.pendingLocalizations(env,{limit:5,window:1,start:602})).map(r=>String(r.tmdb_id)),['603'],'a window of one admission examines exactly that admission');
 }
 console.log('discovery-title-source: ok');

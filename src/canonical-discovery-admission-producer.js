@@ -233,14 +233,26 @@ export const LOCALIZATION_PER_CALL=5;
 export const LOCALIZATION_WINDOW=2000;
 export const LOCALIZATION_WINDOW_SQL="SELECT tmdb_id FROM discovery_admission WHERE media_kind='movie' AND tmdb_id>? ORDER BY tmdb_id LIMIT ?";
 export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND (s.observed_at>json_extract(a.payload_json,'$.titleSource.observedAt') OR (s.observed_at=json_extract(a.payload_json,'$.titleSource.observedAt') AND s.value=json_extract(a.payload_json,'$.titleSource.languageValue') AND s.source_version=?)))) ORDER BY a.tmdb_id LIMIT ?";
-const catchUpCursor=new WeakMap();
-export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,window=LOCALIZATION_WINDOW}={}){
- const db=database(env),binding=env?.DB&&typeof env.DB==='object'?env.DB:null;
- const after=(binding&&catchUpCursor.get(binding))||'';
- const ids=(await many(db,LOCALIZATION_WINDOW_SQL,[after,window])).map(row=>row.tmdb_id);
- if(binding)catchUpCursor.set(binding,ids.length<window?'':ids[ids.length-1]);
- if(!ids.length)return [];
- return many(db,PENDING_LOCALIZATION_SQL,[after,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]);
+// The start of a call is a RANDOM point of the admission identity range (no isolate-local cursor: a series of fresh Workers, an interrupted call or a held/refused prefix cannot pin the catch-up to the same rows). Every unsettled
+// obligation is inside the window of some start with positive probability, so progress is eventual without any stored position, scheduler or backfill. `start` is injectable for tests.
+export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,window=LOCALIZATION_WINDOW,start=null,random=Math.random}={}){
+ const db=database(env);
+ let after=start;
+ if(after===null){
+  const bounds=await one(db,"SELECT min(tmdb_id) AS lo, max(tmdb_id) AS hi FROM discovery_admission WHERE media_kind='movie'");
+  const lo=Number(bounds?.lo),hi=Number(bounds?.hi);
+  if(!Number.isFinite(lo)||!Number.isFinite(hi))return [];
+  after=Math.floor(lo-1+random()*(hi-lo+1));
+ }
+ const run=async from=>{
+  const ids=(await many(db,LOCALIZATION_WINDOW_SQL,[from,window])).map(row=>row.tmdb_id);
+  if(!ids.length)return [];
+  return many(db,PENDING_LOCALIZATION_SQL,[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]);
+ };
+ const found=await run(after);
+ // a random start behind the last obligation finds nothing: one wrap to the beginning of the range (two window reads at most per call)
+ if(found.length||start!==null)return found;
+ return run(-1);
 }
 export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null,now,sweepLimit=SWEEP_PER_CALL,localizationLimit=LOCALIZATION_PER_CALL,admitLimit=ADMIT_PER_CALL,routeSkipMs=ROUTE_SKIP_MS}={}){
  const out={state:'done',applied:0,noop:0,refused:0,failed:0,deferred:0,swept:0,reconciled:0};
