@@ -2332,6 +2332,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; counts are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-legacy-holder-loader.mjs": {
+  "suite": "core",
+  "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
+ },
  "prediction-p18-s2-journal-writers.mjs": {
   "suite": "core",
   "note": "AIR-864 (ADR 0245 P18 S2): the inert journal producer in every real legacy writer (main/aux/recovery) on the real 0068 schema — inactive inertness, atomic guard/head/events, replay classification, rollback and fence refusal, exact coverage, source audit. No wall-clock or ceiling."
