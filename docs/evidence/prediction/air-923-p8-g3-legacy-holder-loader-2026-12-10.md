@@ -36,6 +36,14 @@ With the review's strict provenance rule, a Film that has a lineage version with
 | P1.2b binding | Restored current occurrence: evidence kept, version non-executable, dry run adopts 0. Contradictory or throwing journal: no fall-through (`journal_evidence_invalid` / `_unavailable`). Repeated eventId with different facts is invalid. `importGenerationProblem` is differentially tested from a real importable generation. |
 | P1.4b control state | `pin` mandatory; mapping digest checked at both ends; queue bytes bounded before and after materialisation; typed `deferred`, `mappingResolved` separate from `inventoryComplete`; intents of one Film in several cohorts mapped separately. |
 
+## Fourth review round (P1.1c, P1.4c on head 9b77b4a5)
+
+| Item | Result (asserted in `tests/prediction-legacy-holder-loader.mjs`) |
+| --- | --- |
+| P1.1c comparison data | The evaluator receives a frozen snapshot of the options; replacing the caller's vocabulary or digest after construction changes neither verdict nor pin. The assessor contract is pinned (`assessorContract`), `dryRun` refuses a missing or different `assess.contract` (`assessor_contract_mismatch`). |
+| P1.4c closing observation | A late mapping move or a closing read past the byte allowance (the final revision read included) withdraws `mapped`, sets `mappingResolved` and `complete` false and records `withdrawn`; raw facts are kept; an unmoved read still certifies. |
+| Shared contract | `importGenerationProblem` is documented as a shape mirror, not G1 admission proof; the real writer fixture is AIR-922. |
+
 ## Delivery evidence (corrected head)
 
 - Tested tree: the working tree of the commit that carries this file (docs-only differences from the tested tree are covered by the pre-push record).

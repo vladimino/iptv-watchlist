@@ -18,7 +18,9 @@ import {sha256Hex} from '../src/sha256-sync.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
-import {assess,fingerprintFixture} from './prediction-p0/assessor.mjs';
+import {assess as assessRaw,fingerprintFixture} from './prediction-p0/assessor.mjs';
+const ASSESSOR='assessor-v1';
+const assess=Object.assign((...a)=>assessRaw(...a),{contract:ASSESSOR});
 
 const H=value=>sha256Hex(canonicalJson(value));
 const q=text=>"'"+String(text).replace(/'/g,"''")+"'";
@@ -80,11 +82,11 @@ const MAPPING='mapping-digest-1';
 const domain=vm.runInNewContext(['profile-impact','prediction-compatibility','fingerprint-compatibility'].map(f=>fs.readFileSync('src/domain/'+f+'.js','utf8')).join('\n')+'\n;({predictionTransitionCompatibility})',{});
 const BASE=JSON.parse(fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=','').replace(/;\s*$/,''));
 const ruleOf=(target={fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:2},profile={version:3,profileHash:'taste-a',lineage:[{version:3,profileHash:'taste-a',changeImpact:null}]},extra={})=>
- L.ruleCompatibility({evaluate:domain.predictionTransitionCompatibility,registry:[],target,profile,mode:{fingerprint:'strict',prompt:'strict',profile:'strict'},options:{vocabulary:BASE,digest:()=>null},optionsContract:'fingerprint-options-v1',evaluatorVersion:'adr0035-v1',metadataRevision:'genres-r1',...extra});
+ L.ruleCompatibility({evaluate:domain.predictionTransitionCompatibility,registry:[],target,profile,mode:{fingerprint:'strict',prompt:'strict',profile:'strict'},options:{vocabulary:BASE,digest:()=>null},optionsContract:'fingerprint-options-v1',evaluatorVersion:'adr0035-v1',metadataRevision:'genres-r1',assessorContract:ASSESSOR,...extra});
 const CMP=ruleOf().pin;
 const pinOf=async(w,mapping=MAPPING,mappingNow=()=>mapping,comparison=CMP)=>({identity:await L.readInventoryIdentity(w.db),mappingDigest:mapping,readMappingDigest:async()=>mappingNow(),comparison});
 // a stub provider carries a pin too (the comparison context is part of the source pin)
-const stubProvider=fn=>Object.assign(fn,{pin:CMP});
+const stubProvider=fn=>Object.assign(fn,{pin:CMP,assessorContract:ASSESSOR});
 const options=async(w,extra={})=>{const compatibility=extra.compatibility??ruleOf();return {db:w.db,readObject:w.readObject,resolve,spellingsOf,compatibility,pin:await pinOf(w,MAPPING,undefined,compatibility.pin??CMP),...extra};};
 
 // the standard corpus: film:1 clean; film:2 two spellings with a repeated ref and an older lineage version whose generation record is retained; tmdb_9 fenced; film:4 current fingerprint only
@@ -247,7 +249,7 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   assert.equal(v.compatible,true,'current fingerprint and prediction under the target');
   assert.equal(await neg({key:'tmdb_1',payload:v.payload,generation:g}),false,'a target schema the fingerprint is not current for is stale: a REAL negative verdict');
   const out=await L.dryRun(await options(w,{compatibility:neg}),{resolve,assess});assert.equal(out.reconcile.adopted,1,'an incompatible (false) fact is still a fact: the Film is reconciled, the version is not current');
-  assert.equal(await L.ruleCompatibility({evaluate:()=>({outcome:'unknown'}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e',metadataRevision:'m'})({key:'tmdb_1',payload:v.payload,generation:g}),undefined,'a verdict that is neither fresh nor stale is an absent fact');
+  assert.equal(await L.ruleCompatibility({evaluate:()=>({outcome:'unknown'}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e',metadataRevision:'m',assessorContract:'a'})({key:'tmdb_1',payload:v.payload,generation:g}),undefined,'a verdict that is neither fresh nor stale is an absent fact');
  }
 }
 
@@ -559,8 +561,8 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
    assert.notEqual(v.pin,CMP,name+' changes the provider pin although the four hashed inputs of the first version are identical');
    await assert.rejects(L.dryRun(await options(w,{limits:{pageKeys:2},compatibility:v}),{resolve,assess,resume:part.checkpoint}),/checkpoint_pin_mismatch/,name);
   }
-  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},evaluatorVersion:'e',metadataRevision:'m'}),/optionsContract/);
-  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e'}),/metadataRevision/);
+  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},evaluatorVersion:'e',metadataRevision:'m',assessorContract:'a'}),/optionsContract/);
+  assert.throws(()=>L.ruleCompatibility({evaluate:()=>({}),registry:[],target:{},profile:{},mode:'strict',options:{},optionsContract:'o',evaluatorVersion:'e',assessorContract:'a'}),/metadataRevision/);
   // the real rule really depends on those inputs (a changed vocabulary changes the verdict facts it reads), which is why they are pinned
   assert.deepEqual(variants.vocabulary.pin===CMP,false);
   // movement of the provider across a pass: the metadata revision is re-read at the closing observation and at the opening one
@@ -568,6 +570,19 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   const inv=L.createInventory({...await options(w,{compatibility:live})});let n=0;for await(const x of inv.items){void x;if(++n===1)revision='genres-r2';}
   assert.equal(inv.report().coverage.problem,'comparison_moved');assert.equal(L.baselineCountsOf({reconcile:{films:1},loader:inv.report()}).problem,'loader_coverage_unproven');
   const opening=L.createInventory({...await options(w,{compatibility:live})});await drain(opening.items);assert.equal(opening.report().status,'pin_moved');assert.equal(opening.report().reason,'comparison_moved');
+ }
+
+ // P1.1c: the evaluator sees an immutable SNAPSHOT of the options: replacing the caller's vocabulary after construction changes neither the verdict nor leaves the pin stale
+ {
+  const seen=[],opts={vocabulary:{a:1},digest:()=>null};
+  const prov=L.ruleCompatibility({evaluate:(...a)=>{seen.push(a[7]);return {outcome:'current'};},registry:[],target:{},profile:{},mode:'strict',options:opts,optionsContract:'o',evaluatorVersion:'e',metadataRevision:'m',assessorContract:'a'});
+  const pin0=prov.pin;opts.vocabulary={b:2};opts.digest=()=>'x';
+  await prov({key:'k',payload:{},generation:{body:{},contentHash:'0'.repeat(64),schema:1,prompt:1}});
+  assert.deepEqual(seen[0].vocabulary,{a:1},'the evaluator saw the pinned snapshot, not the replaced vocabulary');assert.ok(Object.isFrozen(seen[0]));assert.equal(await prov.readPin(),pin0,'and the pin stays consistent with what was evaluated');
+  assert.notEqual(ruleOf(undefined,undefined,{assessorContract:'assessor-v2'}).pin,CMP,'the assessor contract is part of the comparison pin');
+  const w=world();
+  await assert.rejects(L.dryRun(await options(w),{resolve,assess:Object.assign((...a)=>assessRaw(...a),{contract:'assessor-v2'})}),/assessor_contract_mismatch/);
+  await assert.rejects(L.dryRun(await options(w),{resolve,assess:(...a)=>assessRaw(...a)}),/assessor_contract_mismatch/);
  }
  // the loader and the P4 comparison use ONE pinned resolution
   await assert.rejects(L.dryRun({...base,resolve:key=>resolve(key)},{resolve,assess}),/resolver_mismatch/);
@@ -750,6 +765,13 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  {
   const moved=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>'other-mapping')});assert.deepEqual(moved.accounting.problems,['mapping_moved']);assert.equal(moved.retry,null);assert.equal(moved.recovery,null);
   let calls=0;const late=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>++calls>1?'moved-late':MAPPING)});assert.ok(late.accounting.problems.includes('mapping_moved'),'re-read at the end');
+  // P1.4c: a failed CLOSING observation withdraws every certified mapping (raw facts stay for diagnosis); the inventory and the mapping validity are distinct
+  const clean=await L.loadControlState({db:w.db,resolve,pin});assert.ok(clean.retry.mapped.length>0&&clean.recovery.intents.mapped.length>0,'the unmoved read certifies mappings');
+  assert.equal(late.retry.mapped.length,0);assert.equal(late.retry.mappingResolved,false);assert.equal(late.retry.complete,false);assert.equal(late.retry.withdrawn,'mapping_moved');assert.ok(late.retry.facts.length>0,'raw facts stay');assert.ok(late.retry.withdrawnMapped.length>0);
+  assert.equal(late.recovery.intents.mapped.length,0);assert.equal(late.recovery.mappingResolved,false);assert.equal(late.recovery.complete,false);assert.ok(late.recovery.facts.length>0);
+  // the final recovery revision read is inside the byte allowance: one byte short of the whole control read withdraws the certification
+  const full=await L.loadControlState({db:w.db,resolve,pin}),tight=await L.loadControlState({db:w.db,resolve,pin,limits:{maxControlBytes:full.accounting.sqlBytes-1}});
+  assert.ok(tight.accounting.problems.includes('control_byte_budget'));assert.equal(tight.recovery.complete,false);assert.equal(tight.recovery.intents.mapped.length,0);assert.equal(tight.retry.complete,false);
   await assert.rejects(L.loadControlState({db:w.db,resolve,pin:{...pin,mappingDigest:undefined}}),/pin_required/);
  }
  // the queue path is inside the control byte allowance: a queue-only breach returns no retry inventory, whatever the queue budgets say

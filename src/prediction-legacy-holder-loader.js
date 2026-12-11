@@ -613,19 +613,24 @@ export function createInventory(options){
 // The pin covers EVERY input that decides the verdict: registry, target, profile, mode, the rule options (their data; a function is recorded as present), the revision of the metadata (genre) snapshot `genresOf` reads
 // and the contract version of the evaluator and of the options' functions (`optionsContract`, `evaluatorVersion`). The caller names the immutable observation those facts come from at this trusted seam; no function text is
 // hashed and no corpus-wide map is built. `metadataRevision` may be a function so the provider can be re-read (`readPin`) and compared across a pass or a resume.
-export function ruleCompatibility({evaluate,registry,target,profile,mode,options,genresOf=()=>[],optionsContract,evaluatorVersion,metadataRevision}){
+// The options the evaluator sees are an immutable SNAPSHOT taken here (plain data deep-copied and frozen, functions kept by reference and recorded as `[function]` in the pin): replacing or editing the caller's options
+// object during a pass can neither change the verdict nor leave the pin stale. `assessorContract` is the trusted version of the P4 quality assessor `dryRun` is given (`assess.contract` must equal it).
+const snapshotOf=v=>{if(Array.isArray(v))return Object.freeze(v.map(snapshotOf));if(v&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype)return Object.freeze(Object.fromEntries(Object.entries(v).map(([k,x])=>[k,snapshotOf(x)])));return v;};
+const pinDataOf=v=>{if(typeof v==='function')return '[function]';if(Array.isArray(v))return v.map(pinDataOf);if(v&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype)return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,pinDataOf(x)]));return v;};
+export function ruleCompatibility({evaluate,registry,target,profile,mode,options,genresOf=()=>[],optionsContract,evaluatorVersion,metadataRevision,assessorContract}){
  if(typeof evaluate!=='function')throw new LoaderError('injection_required','evaluate');
- for(const [name,v] of [['optionsContract',optionsContract],['evaluatorVersion',evaluatorVersion]])if(typeof v!=='string'||!v)throw new LoaderError('injection_required',name);
+ for(const [name,v] of [['optionsContract',optionsContract],['evaluatorVersion',evaluatorVersion],['assessorContract',assessorContract]])if(typeof v!=='string'||!v)throw new LoaderError('injection_required',name);
  const revisionNow=()=>typeof metadataRevision==='function'?metadataRevision():metadataRevision;
  if(typeof revisionNow()!=='string'||!revisionNow())throw new LoaderError('injection_required','metadataRevision');
- const optionsData=Object.fromEntries(Object.entries(options||{}).map(([k,v])=>[k,typeof v==='function'?'[function]':v]));
- const pinNow=()=>sha256Hex(canonicalJson({registry,target,profile,mode,options:optionsData,optionsContract,evaluatorVersion,metadataRevision:revisionNow()}));
+ const optionsSnapshot=snapshotOf(options||{}),optionsData=pinDataOf(optionsSnapshot);
+ const pinNow=()=>sha256Hex(canonicalJson({registry,target,profile,mode,options:optionsData,optionsContract,evaluatorVersion,assessorContract,metadataRevision:revisionNow()}));
  const provider=async({key,payload,generation})=>{
   const fingerprint={...generation.body,fingerprintHash:generation.contentHash,fingerprintSchemaVersion:generation.schema,fingerprintPromptVersion:generation.prompt,invalidatedAt:generation.invalidatedAt??null};
   const prediction={tasteProfileVersion:payload.tasteProfileVersion,tasteProfileHash:payload.tasteProfileHash,fingerprintHash:payload.fingerprintHash,fingerprintSchemaVersion:payload.fingerprintSchemaVersion,predictionPromptVersion:payload.predictionPromptVersion};
-  const verdict=evaluate(prediction,fingerprint,{genres:genresOf(key)??[]},profile,registry,target,mode,options);
+  const verdict=evaluate(prediction,fingerprint,{genres:genresOf(key)??[]},profile,registry,target,mode,optionsSnapshot);
   return verdict?.outcome==='current'||verdict?.outcome==='compatible'?true:verdict?.outcome==='stale'?false:undefined;
  };
+ provider.assessorContract=assessorContract;
  provider.pin=pinNow();
  // the provider re-read: a moved metadata revision between the pin and now is movement of the comparison context
  provider.readPin=async()=>pinNow();
@@ -735,7 +740,9 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
    if(!over){
     const rev1=await many(work,db,'SELECT revision FROM prediction_recovery_revision WHERE id=1');
     if(rev1[0]?.revision!==revision0)problem('recovery_revision_moved');
-    const inventoryComplete=!accounting.problems.includes('recovery_revision_moved');
+    // the closing revision read is inside the control byte allowance too
+    if(overBytes())problem('control_byte_budget');
+    const inventoryComplete=!accounting.problems.includes('recovery_revision_moved')&&!overBytes();
     // `inventoryComplete`: every cohort and intent row was read at one revision; `mappingResolved`: none contradicts its recorded canonical Film
     // the same historical Film may legitimately hold intents in several cohorts: they are separate inventory facts, so a Film is mapped WITHIN a cohort; a disagreement inside one cohort, a fenced spelling or a recorded canonical
     // Film that contradicts the resolution is an unresolved mapping, reported typed and deferred to G4, never certified
@@ -749,7 +756,15 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
   }
  }catch(error){problem(/no such table/i.test(String(error?.message))?'recovery_not_installed':'recovery_read_failed');}
 
- if(await mappingNow()){problem('mapping_moved');}
+ // a failed closing observation (the mapping moved, or the closing reads left the byte allowance) withdraws every certified mapping: the raw facts stay for diagnosis, but no result can certify coverage or attribution
+ const closingMoved=await mappingNow();
+ if(closingMoved)problem('mapping_moved');
+ if(closingMoved||overBytes()){
+  if(overBytes())problem('control_byte_budget');
+  const why=closingMoved?'mapping_moved':'control_byte_budget';
+  if(out.retry)out.retry={...out.retry,withdrawnMapped:out.retry.mapped,mapped:[],mappingResolved:false,complete:false,withdrawn:why};
+  if(out.recovery)out.recovery={...out.recovery,intents:{...out.recovery.intents,withdrawnMapped:out.recovery.intents.mapped,mapped:[]},inventoryComplete:closingMoved?out.recovery.inventoryComplete:false,mappingResolved:false,complete:false,withdrawn:why};
+ }
  accounting.statements=work.statements;accounting.sqlBytes=work.sqlBytes;accounting.controlBytes=work.sqlBytes;
  return out;
 }
@@ -760,6 +775,8 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
 export async function dryRun(options,{resolve,assess,onFilm=null,resume=null}){
  if(options.resolve!==undefined&&options.resolve!==resolve)throw new LoaderError('resolver_mismatch','the loader and the P4 comparison must use the same pinned resolution');
  const probe=pinOf(options.pin),limits=normalizeLimits(options.limits);
+ // the assessor decides the P4 quality vector: its trusted contract version is part of the pinned comparison context
+ if(typeof options.compatibility?.assessorContract!=='string'||!options.compatibility.assessorContract||assess?.contract!==options.compatibility.assessorContract)throw new LoaderError('assessor_contract_mismatch','assess.contract must equal the compatibility provider assessorContract');
  if(resume!==null){const bad=verifyDryRunCheckpoint(resume,{pinDigest:probe.digest,limits});if(bad)throw new LoaderError(bad);}
  const progress={};
  let acked=resume?resume.p4:null,ackedLoader=resume?resume.loader:null;
