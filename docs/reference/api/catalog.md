@@ -261,6 +261,15 @@ Before `open` the page is built from the receipt's stored title, year, runtime, 
 
 **Consumer.** The film page (`public/app.js`, `resolveFilm`) asks only for a TMDB route that no loaded source holds, caches the answer per session and refreshes it once per loaded generation; see [UI and read models](../../architecture/ui-and-read-models.md#one-permanent-film-url-air-387).
 
+## Prediction facts at the `film_id` route (AIR-919, dormant)
+
+The default read of `GET /api/catalog/available` and `GET /api/catalog/film/<tmdbId>` is unchanged: the whole derived view index. Behind an injected `PredictionViewRead` seam that the Worker bundle does not define yet (the real wiring is AIR-921, and the route stays `legacy` until the P11 cutover), both routes can read at the `film_id` prediction route instead:
+
+- the index is the **ratings-only** view (the Prediction domain is not opened for it), so a Ratings fault stays independent of Predictions;
+- `catalogAvailable` runs once as a dry run that stops at the first gate needing a prediction (verified identity, not excluded, not watched or rated, airing in the window; `collectCandidates`), the prediction facts of exactly those keys are read, and the real gates run once on the merged index. The response body is identical to the whole-index route (`tests/catalog-available-scoped.mjs`), and a key that was not a candidate is never read;
+- the film page reads its own two spellings only (`tests/catalog-film.mjs`, section 5);
+- a key whose facts cannot be proven (`unknown`), an unreadable route or a route that moved while the answer was composed is `503 storage_unavailable` with reason `prediction_view_unavailable`, `prediction_view_route_unreadable` or `prediction_view_route_moved` (the film page answers `{status:'unavailable',reason}`). There is no fallback to the legacy index and no mixed answer.
+
 ## Errors
 
 | Status | Body | When |
