@@ -405,9 +405,9 @@ const basisRows=file=>count(file,'film_prediction_basis');
  // a typed recovery mapping of the existing 0024 family: cohort and intent facts, canonical Film, mode, tokens, lifecycle, expiry, plus the revision and a complete coverage flag
  const recoveryRecord={cohort:{cohortId:'pr_'+'a'.repeat(24),idempotencyKey:'idem-key-0123456789',scopeHash:'1'.repeat(64),requestDigest:'2'.repeat(64),mode:'prediction_only',filmCount:1,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',cancelledAt:null},
   intent:{cohortId:'pr_'+'a'.repeat(24),filmId:'tmdb_6950',canonicalFilmId:'film:1',tmdb:'6950',lid:null,mode:'prediction_only',predictionToken:'tok-abc',fingerprintToken:null,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',closedAt:null}};
- const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:recoveryRecord}],revision:7,complete:true,sourceScope:'3'.repeat(64),ambiguous:[]}};
+ const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:recoveryRecord}],revision:7,complete:true,sourceScope:'b'.repeat(64),ambiguous:[]}};
  const res=await w.repo.importHistorical(await input(w,[h],{control}));
- assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',receipt:false,sourceScope:'3'.repeat(64),mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
+ assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',receipt:false,sourceScope:'b'.repeat(64),mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
  const row=sql(w.file,'SELECT * FROM film_prediction_retry')[0];
  assert.equal(row.attempts,3);assert.equal(row.retry_at,'2026-12-11T00:00:00.000Z');assert.equal(row.kind,'submit_failure');assert.equal(row.last_run_id,'old-run');assert.deepEqual(JSON.parse(row.validation_summary_json),{reason:'schema'});
  // replay, then a changed record under a compare-and-swap, then a removal
@@ -441,11 +441,11 @@ const basisRows=file=>count(file,'film_prediction_basis');
   [{...recoveryRecord,cohort:{...recoveryRecord.cohort,createdAt:'2026-12-10'}},'recovery_cohort'],[{...recoveryRecord,intent:{...recoveryRecord.intent,filmId:'bad film'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,tmdb:'12x'}},'recovery_intent'],
   [{...recoveryRecord,intent:{...recoveryRecord.intent,lid:'x'.repeat(41)}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,mode:'fingerprint_and_prediction'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,fingerprintToken:'ft'}},'recovery_intent'],
   [{...recoveryRecord,intent:{...recoveryRecord.intent,state:'settled'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,closedAt:T}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,expiresAt:'2026-12-21T00:00:00.000Z'}},'recovery_intent']])
-  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['x'],record:bad}],revision:1,complete:true,sourceScope:'3'.repeat(64)}}})),'invalid_input',detail);
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['x'],record:bad}],revision:1,complete:true,sourceScope:'b'.repeat(64)}}})),'invalid_input',detail);
  // absence is never "none": an unsupplied source and an incomplete one carry their own blocker, only a supplied, complete, revisioned, empty mapping is none_proven
  const noRecovery=await w2.repo.planHistoricalImport(await input(w2,[h],{}));
  assert.deepEqual([noRecovery.recovery.status,noRecovery.recovery.blocker],['not_supplied','recovery_source_absent']);
- const SCOPE='3'.repeat(64);
+ const SCOPE='b'.repeat(64);
  const incomplete=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:false,sourceScope:SCOPE}}}));
  assert.deepEqual([incomplete.recovery.status,incomplete.recovery.blocker],['incomplete','recovery_coverage_incomplete']);
  const unscoped=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:true,absenceProven:true}}}));
@@ -654,6 +654,95 @@ const basisRows=file=>count(file,'film_prediction_basis');
   const plan=sqliteSync([wm.file],{input:'EXPLAIN QUERY PLAN '+R.READ_STATEMENTS[name].replace(/\?/g,"'[\"film:1\"]'")+';',encoding:'utf8'}).stdout.split('\n').filter(Boolean).join(' | ');
   assert.ok(!/SCAN (film_prediction_[a-z_]+)(?! USING)/.test(plan.replace(/SCAN json_each/g,'')),name+' does not scan: '+plan);
   assert.match(plan,/SEARCH|PRIMARY KEY|USING (COVERING )?INDEX/,name+': '+plan);
+ }
+}
+
+// ---- 8c. the independent current is a VERIFIED source fact; conflict pointers do not keep an invalidated current; recovery scope belongs to this operation ------------------------------------------------------------
+{
+ // a holder whose chosen version is bound to a journal-proven OLDER occurrence while its live (observed) current row is another, newer occurrence: the loader's real shape
+ const twoGenerations=(key,label)=>{
+  const h=holder(key,{label});
+  h.generations[0].evidenceKind='journal_proven';
+  const cur=holder(key,{label:label+'-cur',content:'c-'+label+'-cur',eventId:'ev-'+label+'-cur'}).generations[0];   // the live row of the same holder: observed_current
+  h.generations.push(cur);
+  return h;
+ };
+ {
+  const w=world(),h=twoGenerations('tmdb_6950','j');
+  const out=reconcile([h]);
+  assert.equal(out.result.outcome,'chosen');
+  // the caller confirms nothing: the VERIFIED observed current (not the bound occurrence) becomes the pointer's current, and the version keeps its immutable bound occurrence
+  const res=await w.repo.importHistorical(await input(w,[h],{out}));
+  assert.equal(res.ok,true,JSON.stringify(res));
+  const read=await w.repo.readFilm('film:1');
+  assert.equal(read.current.boundGenerationId,'ev-j','the version stays bound to its journal-proven occurrence');
+  assert.equal(read.current.currentGenerationId,'ev-j-cur','the independently proven observed current');
+  // the explicit confirmation of exactly that fact replays; any other nomination is refused
+  const again=await w.repo.importHistorical(await input(w,[h],{out,expected:await w.current('film:1')}));
+  assert.equal(again.ok,true,JSON.stringify(again));assert.equal(again.wrote,false,'replay');
+ }
+ {
+  const w=world(),h=twoGenerations('tmdb_6950','k'),out=reconcile([h]);
+  // a historical-only occurrence nominated as current is refused: it is not the observed current
+  refused(await w.repo.planHistoricalImport({...(await input(w,[h],{out})),currentOccurrence:'ev-k'}),'invalid_input','current_occurrence_unproven');
+  // proven absence is refused while the source proves a current; unknown ids stay unknown
+  refused(await w.repo.planHistoricalImport({...(await input(w,[h],{out})),currentOccurrence:null}),'invalid_input','current_occurrence_unproven');
+  refused(await w.repo.planHistoricalImport({...(await input(w,[h],{out})),currentOccurrence:'ev-nope'}),'invalid_input','current_occurrence_unknown');
+  assert.equal((await w.repo.planHistoricalImport({...(await input(w,[h],{out})),currentOccurrence:'ev-k-cur'})).ok,true,'the verified observed current may be confirmed explicitly');
+ }
+ {
+  // only journal-proven history: no observed current exists, so unspecified is NOT the bound event and an explicit nomination of it is refused; proven absence is accepted
+  const w=world(),h=holder('tmdb_6950',{label:'jp'});h.generations[0].evidenceKind='journal_proven';
+  const out=reconcile([h]);
+  refused(await w.repo.planHistoricalImport({...(await input(w,[h],{out})),currentOccurrence:'ev-jp'}),'invalid_input','current_occurrence_unproven');
+  const res=await w.repo.importHistorical({...(await input(w,[h],{out})),currentOccurrence:null});
+  assert.equal(res.ok,true,JSON.stringify(res));
+  const read=await w.repo.readFilm('film:1');
+  assert.equal(read.current.boundGenerationId,'ev-jp');assert.equal(read.current.currentGenerationId,null,'no verified current: the bound event is not adopted');
+ }
+ {
+  // two holders of the chosen version that each carry an observed current is ambiguous, never a silent pick
+  const w=world(),a=holder('tmdb_6950',{label:'amb',supported:2}),b=holder('21io',{label:'amb',supported:2,eventId:'ev-amb-2',content:'c-amb'});
+  b.generations[0].evidenceKind='observed_current';
+  const out=reconcile([a,b]);
+  const res=await w.repo.planHistoricalImport({...(await input(w,[a,b],{out}))});
+  assert.ok(res.ok===true||/ambiguous|conflict/.test(JSON.stringify(res)),JSON.stringify(res));
+ }
+ // a conflict pointer that retains a current, then THAT occurrence is invalidated: the same guarded batch clears it (both decisions), and the replay is a no-op
+ for(const mode of ['unresolvable','unproven']){
+  const w=world();
+  const mk=(inv)=>{const a=holder('tmdb_6950',{label:'a',supported:0,rating:2,prob:0.2,confidence:'low',invalidatedAt:inv}),b=holder('21io',{label:'b',supported:0,rating:5,prob:0.9,confidence:'high'});return [a,b];};
+  const first=mk(null),out1=reconcile(first);
+  assert.equal(out1.result.outcome,'unresolvable');
+  assert.equal((await w.repo.importHistorical(await input(w,first,{out:out1}))).ok,true);
+  // stage the pointer as a conflict that RETAINS the occurrence 'ev-a' as its current
+  sql(w.file,"UPDATE film_prediction_pointer SET current_fingerprint_generation_id='ev-a' WHERE film_id='film:1' AND state='conflict'");
+  assert.equal(sql(w.file,"SELECT current_fingerprint_generation_id c FROM film_prediction_pointer WHERE film_id='film:1'")[0].c,'ev-a');
+  let holders=mk('2026-12-02T00:00:00.000Z'),out=reconcile(holders);
+  if(mode==='unproven'){
+   // another writer's pointer (no reconciliation observations) and a later decision that proves nothing, while the occurrence is invalidated in the same batch
+   otherWriter(w);
+   holders=mk('2026-12-02T00:00:00.000Z');holders[0].versions[0].payload={...holders[0].versions[0].payload,predictedRating:5};holders[0].versions[0].outcome={...holders[0].versions[0].outcome,predictedRating:5};holders[1].versions[0].payload={...holders[1].versions[0].payload,predictedRating:1};holders[1].versions[0].outcome={...holders[1].versions[0].outcome,predictedRating:1};
+   out=reconcile(holders);assert.equal(out.result.outcome,'unproven',out.result.outcome);
+  }
+  const res=await w.repo.importHistorical(await input(w,holders,{out}));
+  assert.equal(res.ok,true,mode+' '+JSON.stringify(res));
+  const row=sql(w.file,"SELECT state,current_fingerprint_generation_id c FROM film_prediction_pointer WHERE film_id='film:1'")[0];
+  assert.equal(row.state,'conflict');assert.equal(row.c,null,'no successful state names an invalidated occurrence ('+mode+')');
+  assert.ok(sql(w.file,"SELECT invalidated_at i FROM film_prediction_fingerprint_generation WHERE generation_event_id='ev-a'")[0].i!==null,'the invalidation is in the same batch');
+  const replay=await w.repo.importHistorical(await input(w,holders,{out}));
+  assert.equal(replay.ok,true,JSON.stringify(replay));assert.equal(replay.wrote,false,'replay is a no-op ('+mode+')');
+ }
+ // the recovery source scope must be THIS operation's pinned inventory observation: a different valid digest, or a mapping withdrawn by a failed closing observation, is typed unavailable and carries no mapping
+ {
+  const w=world(),h=holder('tmdb_6950',{label:'rs'});
+  const plan=async recovery=>w.repo.planHistoricalImport(await input(w,[h],{control:{recovery}}));
+  const good=await plan({mapped:[],revision:3,complete:true,absenceProven:true,sourceScope:'b'.repeat(64)});
+  assert.equal(good.recovery.status,'none_proven');assert.equal(good.recovery.sourceScope,'b'.repeat(64));
+  const other=await plan({mapped:[],revision:3,complete:true,absenceProven:true,sourceScope:'c'.repeat(64)});
+  assert.equal(other.ok,true,JSON.stringify(other));assert.equal(other.recovery.status,'unavailable');assert.equal(other.recovery.blocker,'recovery_scope_mismatch');assert.equal(other.recovery.sourceScope,null);assert.equal(other.recovery.mapped,0);
+  const withdrawn=await plan({mapped:[],revision:3,complete:false,withdrawn:'mapping_moved',sourceScope:'b'.repeat(64)});
+  assert.equal(withdrawn.recovery.status,'unavailable');assert.equal(withdrawn.recovery.blocker,'recovery_withdrawn');assert.equal(withdrawn.recovery.receipt,false);
  }
 }
 

@@ -110,6 +110,7 @@ async function corpus(){
 }
 const drain=async iterable=>{const out=[];for await(const item of iterable)out.push(item);return out;};
 const opOf=(token,seed)=>SB.operationBinding({token,manifestDigest:sha256Hex('p8g1:manifest:'+seed),counts:{films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0},limits:{pageLimit:50,maxPages:100}});
+let SOURCE_PIN=null;   // the pin of the REAL loader run (its loaderVersion and inventory digest), assigned before the operation is built
 function relWorld({films=4,options={},repoOptions={}}={}){
  const file=migrated();
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:films},(_,i)=>`('film:${i+1}',1,'Film ${i+1}','${T}')`).join(','));
@@ -119,7 +120,7 @@ function relWorld({films=4,options={},repoOptions={}}={}){
  const repo=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
  // the shadow operation as the P8 token pins it, read from the live control row and both markers (the activation is on, as an authorized shadow phase is)
  const pin=(seed='op',tok={})=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];
-  const body={version:SB.SHADOW_BACKFILL_VERSION,passId:'pass-'+seed,activatedSeq:c.a,baselines:{main:c.m,aux:c.x,recovery:c.r},counters:{main:0,aux:0,recovery:0},journalHigh:0,fenceEpoch:c.e,modes:{main:'d1',aux:'d1'},identityDigest:'a'.repeat(64),source:{loaderVersion:1,inventoryDigest:'b'.repeat(64)},...tok};
+  const body={version:SB.SHADOW_BACKFILL_VERSION,passId:'pass-'+seed,activatedSeq:c.a,baselines:{main:c.m,aux:c.x,recovery:c.r},counters:{main:0,aux:0,recovery:0},journalHigh:0,fenceEpoch:c.e,modes:{main:'d1',aux:'d1'},identityDigest:'a'.repeat(64),source:SOURCE_PIN,...tok};
   return opOf({...body,digest:MC.digestOf(body)},seed);};
  const fence=(extra={},operation=pin())=>({control:{journalActive:true,operation:typeof operation==='string'?pin(operation):operation},...extra});
  const current=async film=>R.expectedFromOutcome((await repo.readCurrent([film]))[film]);
@@ -129,6 +130,7 @@ function relWorld({films=4,options={},repoOptions={}}={}){
 
 // ---- loader output -> P4 -> real import writer -----------------------------------------------------------------------------------------------------------------------------------------------------
 const {w:legacy,f1,p1}=await corpus();
+{const o=await options(legacy);SOURCE_PIN=L.sourcePinOf(o.pin.identity,o.pin.mappingDigest,o.pin.comparison);assert.match(SOURCE_PIN.inventoryDigest,/^[0-9a-f]{64}$/);}
 const items=await drain(L.createInventory(await options(legacy)).items);
 const reconcileOf=item=>Rec.reconcileHolders({film:item.film,holders:item.holders},{resolve,assess});
 const rel=relWorld({films:6});
@@ -167,5 +169,17 @@ assert.equal(results['film:4'].outcome,'unproven');assert.equal(count(rel.file,'
  assert.equal(res.ok,true,JSON.stringify(res));
  assert.equal(count(relB.file,'film_prediction_fingerprint_generation','film:1'),1,'the evidence-only occurrence is not stored');
  assert.ok(res.evidenceOnly.some(e=>e.ref===evOnly.eventId&&/generation_not_importable/.test(e.reason)),'it is reported as evidence only');
+}
+// the recovery source scope must be the inventory observation THIS operation pinned (the loader's own pin digest): the same digest is accepted, any other observation or a withdrawn mapping is typed unavailable
+{
+ const relC=relWorld({films:6}),item=items.find(i=>i.film==='film:1'),out=reconcileOf(item);
+ const plan=async recovery=>relC.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:item.holders,reconciled:out,identity:{spellings:spellingsOf('film:1')},provider:{recompute:async()=>out},controlRecords:{recovery},fence:relC.fence()});
+ const proven=await plan({mapped:[],revision:1,complete:true,absenceProven:true,sourceScope:SOURCE_PIN.inventoryDigest});
+ assert.equal(proven.ok,true,JSON.stringify(proven));assert.equal(proven.recovery.status,'none_proven');assert.equal(proven.recovery.sourceScope,SOURCE_PIN.inventoryDigest);
+ const moved=await plan({mapped:[],revision:1,complete:true,absenceProven:true,sourceScope:sha256Hex('another observation')});
+ assert.equal(moved.recovery.status,'unavailable');assert.equal(moved.recovery.blocker,'recovery_scope_mismatch');assert.equal(moved.recovery.receipt,false);
+ // a closing observation that failed (the loader's own `withdrawn`) is never a proof
+ const withdrawn=await plan({mapped:[],revision:1,complete:false,withdrawn:'mapping_moved',sourceScope:SOURCE_PIN.inventoryDigest});
+ assert.equal(withdrawn.recovery.status,'unavailable');assert.equal(withdrawn.recovery.blocker,'recovery_withdrawn');
 }
 console.log('film-prediction-import-loader: ok');
