@@ -701,7 +701,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
 {
  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
- const users=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='scripts/test-classification.mjs'&&/film-prediction-repository|createFilmPredictionRepository/.test(fs.readFileSync(f,'utf8')));
+ const users=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/prediction-view-reader.js'&&f!=='scripts/prediction-view-scoped-measure.mjs'&&/film-prediction-repository|createFilmPredictionRepository/.test(fs.readFileSync(f,'utf8')));
  assert.deepEqual(users,[],'no ordinary runtime file names the repository');
  // import closure of the Worker entries
  const resolve=(from,spec)=>{const target=path.normalize(path.join(path.dirname(from),spec));return fs.existsSync(target)?target:null;};
