@@ -46,3 +46,7 @@ The film_id cutover marker is P11's and does not exist yet. Every entry re-reads
 ## Seams and what is not delivered
 
 Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the owner facts behind the planner (P8 re-key), reader integration (P17e), retirement of the legacy runner and queue (P12) and any live activation. Nothing here authorizes a production operation.
+
+## Observation seam and invocation (review round 4)
+
+`createFilmPredictionRunner({..., observation})` requires `observation.read({context,profile}) -> {recoveryRevision,providerRevision}` (opaque printable strings, 1 to 128 characters) naming the state of the recovery and provider relations the selection depends on. `start` pins them (opening and closing read, `selection_moved` if they differ, `observation_unavailable` if missing or malformed) and so do the manifest and its hash; `hold` and `submit` refuse with `observation_moved` (detail `recovery` or `provider`, no write) when they have moved; adoption and replay report `manifest_conflict` (`observation`). `start` requires the typed `invocation` `{task,argumentHash,parts:{index,total},readiness:'ready'}` (task `[A-Za-z0-9_.:-]{1,64}`, 64-hex argument hash, `1<=index<=total<=100`, at most 2048 bytes), pinned the same way. The separate `evidence_json` of the exact reused occurrence is authoritative over inline evidence when the pinned confidence assessment is computed.

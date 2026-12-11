@@ -115,13 +115,17 @@ function buildCommit(item,{runId,trigger,generatedAt=item.generatedAt}){
 }
 
 // ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,now=()=>Date.now()}){
+export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,observation,now=()=>Date.now()}){
  if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw new RunnerError('d1_binding_required');
  for(const method of ['commitVersion','saveRetry','readCurrent','readRetry','readVersion','readGeneration','readVersionPairs','versionPairsCountGuard'])if(!repository||typeof repository[method]!=='function')throw new RunnerError('repository_required');
  if(!planner||typeof planner.select!=='function'||typeof planner.inspect!=='function')throw new RunnerError('planner_required');
  if(typeof readInputs!=='function')throw new RunnerError('input_reader_required');
  if(!contracts||CONTRACT_FUNCTIONS.some(name=>typeof contracts[name]!=='function'))throw new RunnerError('contracts_required');
  if(typeof compat!=='function')throw new RunnerError('compatibility_required');
+// The typed observation seam of the decision facts the planner and the verdicts depend on but the runner cannot read itself (ADR 0245 decision 3, ADR 0035): `observation.read({context,profile})` answers
+ // {recoveryRevision,providerRevision}, two opaque non-empty strings naming the state of the recovery-intent and provider (admission, hot, membership, watched, need) relations the selection was computed over. The
+ // runner pins them at start (opening and closing the consistency fence) and compares them again at hold and submit; a missing, malformed or moved observation is a typed refusal, never a nullable placeholder.
+ if(!observation||typeof observation.read!=='function')throw new RunnerError('observation_required');
  if(!cutover||typeof cutover.read!=='function'||typeof cutover.guard!=='function')throw new RunnerError('cutover_required');
  const env={DB:db,PREDICTION_DB_REQUIRED:'on'};
  const one=async(sql,params=[])=>(await db.prepare(sql).bind(...params).first())??null;
@@ -303,11 +307,31 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  }
 
  // ------------------------------------------------------------------------------------------------------------------------------ start
+const REVISION=/^[\x21-\x7e]{1,128}$/;
+ async function readObservation(context,profile){
+  let seen=null;try{seen=await observation.read({context,profile});}catch{return null;}
+  return seen&&REVISION.test(seen.recoveryRevision||'')&&REVISION.test(seen.providerRevision||'')?{recoveryRevision:seen.recoveryRevision,providerRevision:seen.providerRevision}:null;
+ }
+// the decision facts of the manifest are compared with the live observation before any hold or submit: a moved recovery or provider state means the selection and the verdicts the manifest pinned are no longer the ones in force
+ async function observationMoved(manifest){
+  const seen=await readObservation({...manifest.contract,profileHash:manifest.profile?.hash,profileVersion:manifest.profile?.version},manifest.profile);
+  if(!seen)return 'unavailable';
+  return seen.recoveryRevision!==manifest.recoveryRevision?'recovery':seen.providerRevision!==manifest.providerRevision?'provider':null;
+ }
+ const TASK=/^[A-Za-z0-9_.:-]{1,64}$/;
+ // the invocation is the typed identity of the Scheduled Task call that starts the run: its task label, the hash of its arguments, its part (index of total) and the declared readiness; at most 2048 bytes
+ function invocationProblem(invocation){
+  if(!invocation||typeof invocation!=='object'||Array.isArray(invocation)||bytesOf(canonicalJson(invocation))>2048)return 'invocation';
+  const {task,argumentHash,parts,readiness,...rest}=invocation;
+  if(Object.keys(rest).length||!TASK.test(task||'')||!/^[0-9a-f]{64}$/.test(argumentHash||'')||!parts||typeof parts!=='object'||!integer(parts.index,1)||!integer(parts.total,1)||parts.total>100||parts.index>parts.total||Object.keys(parts).length!==2)return 'invocation';
+  if(readiness!=='ready'&&readiness!=='not_ready')return 'invocation';
+  return readiness==='ready'?null:'invocation_not_ready';
+ }
  async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null}){
   if(!RUN_ID.test(runId||'')||!integer(size,1)||!context||typeof context!=='object')return refuse('invalid_input','start');
   if(!dryRun&&!(profile&&/^[0-9a-f]{64}$/.test(profile.hash||'')&&integer(profile.version,1)))return refuse('invalid_input','profile');
   if(profile&&(profile.hash!==context.profileHash||profile.version!==context.profileVersion))return refuse('invalid_input','profile_context_mismatch');
-  if(invocation!==null&&(typeof invocation!=='object'||Array.isArray(invocation)||bytesOf(canonicalJson(invocation))>2048))return refuse('invalid_input','invocation');
+  {const bad=invocationProblem(invocation);if(bad)return refuse('invalid_input',bad);}
   const held=leaseOf(lease),tally={wrote:false};
   if(!dryRun&&(!held||held.runId!==runId))return refuse('invalid_input','lease');
   const startedAtMs=now();
@@ -315,8 +339,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const {authority,control,cut,gate}=await opened();
   const pins={profile:profile?{hash:profile.hash,version:profile.version}:{hash:context.profileHash??null,version:context.profileVersion??null},
    context:{fingerprintSchemaVersion:context.fingerprintSchemaVersion,fingerprintPromptVersion:context.fingerprintPromptVersion,predictionPromptVersion:context.predictionPromptVersion}};
+  const obs0=await readObservation(context,pins.profile);
+  if(!obs0)return refuse('observation_unavailable','opening',{status:'blocked',wrote:tally.wrote});
   // an adopted or replayed manifest is accepted only for the SAME invocation: profile, contract, lease epoch and cutover generation must equal what this call pins, never blindly re-created under current arguments
-  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':manifest.size!==size?'size':(manifest.trigger??'manual')!==trigger?'trigger':canonicalJson(manifest.invocation??null)!==canonicalJson(invocation??null)?'invocation':null;
+  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':manifest.size!==size?'size':(manifest.trigger??'manual')!==trigger?'trigger':canonicalJson(manifest.invocation??null)!==canonicalJson(invocation)?'invocation':manifest.recoveryRevision!==obs0.recoveryRevision||manifest.providerRevision!==obs0.providerRevision?'observation':null;
   let adopted=null;
   if(!dryRun){
    const existing=await readRun(runId);
@@ -352,7 +378,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     // the nominated occurrence must be the film's AUTHORIZED one (the generation the current version is bound to or the pointer's current generation), not any stored occurrence
     const authorized=generation?.state==='present'&&(verdict.eventId===pointer.boundGenerationId||verdict.eventId===pointer.currentGenerationId);
     if(!(authorized&&expected.state==='present'&&generation.invalidated===false&&generation.row.fingerprint_hash===verdict.hash&&generation.row.schema_version===verdict.schema&&verdict.schema===context.fingerprintSchemaVersion&&/^[0-9a-f]{64}$/.test(verdict.hash||''))){skipped.push({filmId,reason:'reuse_invalid',state:'reuse'});continue;}
-    let features=null;try{features=JSON.parse(generation.content.features_json);if(features&&features.evidence===undefined&&generation.row.evidence_json)features={...features,evidence:JSON.parse(generation.row.evidence_json)};}catch{features=null;}   // the separate evidence of the exact occurrence is part of the assessed fingerprint
+    let features=null;try{features=JSON.parse(generation.content.features_json);if(features&&generation.row.evidence_json)features={...features,evidence:JSON.parse(generation.row.evidence_json)};}catch{features=null;}   // the separate evidence of the exact occurrence is AUTHORITATIVE over any inline evidence of the content (the accepted P17b contract)
     if(!features){skipped.push({filmId,reason:'reuse_invalid',state:'content'});continue;}
     reuse={eventId:verdict.eventId,hash:verdict.hash,schema:verdict.schema,promptVersion:generation.row.prompt_version,confidenceAssessment:contracts.assessPredictionConfidence({...features,fingerprintHash:verdict.hash})};
    }else if(verdict?.verdict!=='generate'){skipped.push({filmId,reason:'compat_unknown',state:String(verdict?.reason??verdict?.verdict??'no_answer').slice(0,60)});continue;}
@@ -367,8 +393,9 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     if(pinProblem({inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},record,pointer)||!view||view.eligible!==true||view.modelInputReady!==true)return refuse('selection_moved',f.filmId,{status:'blocked',wrote:tally.wrote});
    }
   }
-  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation:invocation??null,recoveryRevision:selection.recoveryRevision??null,providerRevision:selection.providerRevision??null,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
-  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation:invocation??null,recoveryRevision:selection.recoveryRevision??null,providerRevision:selection.providerRevision??null,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
+  {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
+  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
+  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
    drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:films.map(f=>f.filmId),skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
@@ -422,6 +449,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   if(bad)return refuse(bad==='item_count'?'invalid_input':'payload_too_large',bad);
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
+  {const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
   const results=[],stageItems=[],seenIds=new Set();
   for(const submitted of items){
    try{
@@ -469,6 +497,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
   const terminal=TERMINAL.has(run.status);
+  if(!terminal){const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
   const results={},work=[],failures={},pendingFailures=[];
   if(useHeld){
    if(terminal)return refuse('run_finished',run.status);
