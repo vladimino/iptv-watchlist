@@ -265,7 +265,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const results={...(run.results||{})},ids=Object.keys(intents);
   const valid=ids.filter(id=>{const entry=manifest?.films?.find(f=>f.filmId===id),intent=intents[id];return entry&&intent&&entry.inputDigest===intent.inputDigest&&text(intent.versionId)&&text(intent.itemDigest);});
   const found=await repository.readVersionPairs(valid.map(id=>[id,intents[id].versionId]));
-  const present=new Set(found.map(row=>row.film_id+'\0'+row.version_id));
+  const present=new Set(found.filter(row=>row.run_id===run.runId).map(row=>row.film_id+'\0'+row.version_id));
   const unresolved=ids.filter(id=>!(valid.includes(id)&&present.has(id+'\0'+intents[id].versionId)));
   for(const id of valid){
    const intent=intents[id];
@@ -580,11 +580,22 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     const settled=fresh.results?.[id],failed=fresh.failures?.[id],inflight=fresh.pending?.[id];
     if(settled)return settled.itemDigest===digest&&!asFailure?{status:'already_current',versionId:settled.versionId,inputDigest:settled.inputDigest,replay:true,settledAs:settled.kind}:{status:'refused',refusal:'idempotency_collision',detail:'settled_concurrently'};
     if(failed)return failed.itemDigest===digest&&asFailure?{status:'validation_failure',validation:failed.validation,replay:true}:{status:'refused',refusal:'idempotency_collision',detail:'failed_concurrently'};
-    if(inflight&&(asFailure||inflight.itemDigest!==digest))return {status:'refused',refusal:'settlement_in_flight',detail:'pending_intent'};
+    if(inflight)return {status:'refused',refusal:'settlement_in_flight',detail:'pending_intent'};
     return null;
    };
    const intents={},failures={};
+   const promoted={};
    for(const entry of [...prepared]){
+    // the SAME item already has a durable intent: it is never overwritten (its version id and issue time stay). If its version exists (a lost response) the intent is promoted to its exact receipt; otherwise it is in flight.
+    const prior=fresh.pending?.[entry.id];
+    if(prior&&prior.itemDigest===entry.item.itemDigest&&!fresh.results?.[entry.id]&&!fresh.failures?.[entry.id]){
+     const rows=text(prior.versionId)?await repository.readVersionPairs([[entry.id,prior.versionId]]):[];
+     if(rows.some(row=>row.run_id===runId)){
+      promoted[entry.id]={kind:prior.kind,status:'created',versionId:prior.versionId,inputDigest:prior.inputDigest,itemDigest:prior.itemDigest,generatedAt:prior.generatedAt};
+      results[entry.id]={status:'already_current',settledAs:prior.kind,versionId:prior.versionId,inputDigest:prior.inputDigest,replay:true};
+      prepared.splice(prepared.indexOf(entry),1);continue;
+     }
+    }
     const blocked=conflict(entry.id,entry.item.itemDigest,false);
     if(blocked){results[entry.id]=blocked;prepared.splice(prepared.indexOf(entry),1);continue;}
     intents[entry.id]={itemDigest:entry.item.itemDigest,inputDigest:entry.item.inputDigest,versionId:entry.replayOf?entry.replayOf.versionId:entry.built.version.versionId,kind:entry.kind,generatedAt:entry.built.version.generatedAt,replay:Boolean(entry.replayOf)};
@@ -594,8 +605,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     if(blocked){results[id]=blocked;delete candidateFailures[id];continue;}
     failures[id]=failure;results[id]={status:'validation_failure',validation:failure.validation};
    }
-   if(!Object.keys(intents).length&&!Object.keys(failures).length){return {ok:true,wrote:tally.wrote,results};}
-   const merged={...fresh,pending:{...(fresh.pending||{}),...intents},failures:{...(fresh.failures||{}),...failures}};
+   if(!Object.keys(intents).length&&!Object.keys(failures).length&&!Object.keys(promoted).length){return {ok:true,wrote:tally.wrote,results};}
+   const pendingNow={...(fresh.pending||{}),...intents};for(const id of Object.keys(promoted))delete pendingNow[id];
+   const merged={...fresh,pending:pendingNow,results:{...(fresh.results||{}),...promoted},failures:{...(fresh.failures||{}),...failures}};
+   if(!Object.keys(merged.pending).length)delete merged.pending;
    if(Object.values(merged.failures).some(f=>f.healed!==true))merged.retryHeal='pending';
    try{latest=await persistRun(merged,{lease:held,gate,expectRevision:fresh.revision??null});tally.wrote=true;break;}
    catch(error){
@@ -610,7 +623,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   }
   if(!latest)return {ok:false,refusal:'run_changed',detail:'settlement_raced',results,wrote:tally.wrote};
   // ---- B: the Film commits (each in its own guarded batch, with the run-open and marker guards)
-  const fence={control,lease:held,authority:{generation:authority.generation},runOpen:{runId},gate:gateOf};
+  const baseFence={control,lease:held,authority:{generation:authority.generation},gate:gateOf};
   const receipts={},aborted=new Set();
   let fenceLost=null;
   for(const entry of prepared){
@@ -622,6 +635,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     continue;
    }
    try{
+    const fence={...baseFence,runOpen:{runId,intent:{filmId:id,versionId:built.version.versionId}}};
     const stageRef=staged?{authority:{generation:authority.generation},itemDigest:item.itemDigest,heldByRunId:item.origin?.runId??null}:null;
     const out=await repository.commitVersion({filmId:id,expected:item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
      basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence,stage:stageRef});
@@ -636,12 +650,13 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
      fenceLost=late?late.refusal:(closed&&closed.status!=='running'?'run_finished':'lease_lost');
      results[id]={status:'refused',refusal:fenceLost,detail:late?late.detail:out.detail};aborted.add(id);
     }else{
-     results[id]={status:'refused',refusal:out.refusal,detail:out.detail,inputDigest:item.inputDigest};aborted.add(id);
+     results[id]={status:'refused',refusal:out.refusal,detail:out.detail,inputDigest:item.inputDigest};
+     if(out.refusal==='unavailable')results[id].outcome='unknown';else aborted.add(id);   // an unknown batch outcome keeps its durable intent: reconcile verifies the version row
      if(staged&&['pointer_moved','stale_owner'].includes(out.refusal)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
     }
    }catch(error){
     if(error instanceof Refusal)throw error;
-    results[id]={status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest};aborted.add(id);   // per-film exception isolation
+    results[id]={status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest,outcome:'unknown'};   // per-film exception isolation; the commit may have landed, so the intent stays
    }
   }
   // ---- C: the receipts replace the intents (a refused or aborted commit just drops its intent). A failed receipt write is not an error of the settlement: the intents stay and reconcile promotes them.

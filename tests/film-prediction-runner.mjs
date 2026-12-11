@@ -604,4 +604,56 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  assert.equal(/film_prediction_/.test(source),false);
  assert.equal(/\bfetch\(|\bR2\b|BUCKET/.test(source),false);
 }
+
+// ---- 16. review round 4: an issued intent is never overwritten; an unknown commit outcome keeps its intent ------------------------------------------------------------------------------------------------------
+{
+ // identical submissions at distinct clock times, interleaved at the intent/commit boundary
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ let inner=null;
+ const pausing=w.build({repository:{...w.repository,commitVersion:async args=>{
+  w.time=NOW+9000;
+  inner=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+  return w.repository.commitVersion(args);}}});
+ const outer=await pausing.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(inner.results['film:1'].refusal,'settlement_in_flight',JSON.stringify(inner));
+ assert.equal(outer.results['film:1'].status,'created',JSON.stringify(outer));
+ assert.equal(count(w.file,'film_prediction_version'),1);
+ assert.equal((await runOf(w)).results['film:1'].versionId,outer.results['film:1'].versionId);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ assert.equal(JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).added,1);
+}
+{
+ // a commit whose response is lost after it landed: the intent stays, complete reconciles it, the exact replay is read-only
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const lossy=w.build({repository:{...w.repository,commitVersion:async args=>{await w.repository.commitVersion(args);throw new Error('response lost');}}});
+ const lost=await lossy.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(lost.results['film:1'].outcome,'unknown',JSON.stringify(lost));
+ assert.equal(count(w.file,'film_prediction_version'),1);
+ const before=await runOf(w);
+ assert.ok(before.pending?.['film:1'],'the intent is retained on an unknown outcome');
+ assert.equal(before.failures?.['film:1'],undefined,'no failure and no retry is recorded');
+ assert.equal(count(w.file,'film_prediction_retry'),0);
+ // the exact retry finds the committed version and settles it from the ORIGINAL intent
+ w.time=NOW+7000;
+ const replay=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(replay.results['film:1'].status,'already_current',JSON.stringify(replay));
+ assert.equal(replay.results['film:1'].versionId,before.pending['film:1'].versionId);
+ assert.equal(count(w.file,'film_prediction_version'),1);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ assert.equal(JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).added,1);
+}
+{
+ // an intent that is dropped (or never existed) cannot be committed late: the commit batch fences the exact intent
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const racing=w.build({repository:{...w.repository,commitVersion:async args=>{
+  const run=await runOf(w);const next={...run};delete next.pending;
+  sql(w.file,"UPDATE prediction_run SET document_json=json_remove(document_json,'$.pending') WHERE run_id='run1'");void next;
+  return w.repository.commitVersion(args);}}});
+ const out=await racing.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.notEqual(out.results['film:1'].status,'created',JSON.stringify(out));
+ assert.equal(count(w.file,'film_prediction_version'),0,'a Film write without its authorized intent is refused in its own batch');
+}
 console.log('film-prediction-runner: ok');

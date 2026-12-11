@@ -113,6 +113,7 @@ function budgetProblem(statements){
 }
 const cas=(condition,params=[])=>[CAS_PREFIX+'('+condition+') WHERE id=1',params];
 const ownerCas=filmId=>cas('SELECT COUNT(*) FROM film f WHERE f.id=? AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)',[filmId]);
+const intentGuard=(runId,filmId,versionId)=>cas("SELECT COUNT(*) FROM prediction_run r, json_each(r.document_json,'$.pending') p WHERE r.run_id=? AND json_extract(r.document_json,'$.status')='running' AND json_extract(r.document_json,'$.recoveredByRunId') IS NULL AND p.key=? AND json_extract(p.value,'$.versionId')=?",[runId,filmId,versionId]);
 const runOpenGuard=runId=>cas("SELECT COUNT(*) FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.status')='running' AND json_extract(document_json,'$.recoveredByRunId') IS NULL",[runId]);
 function pointerCas(filmId,expected){
  if(expected.state==='absent')return cas('SELECT COUNT(*) FROM (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM film_prediction_pointer WHERE film_id=?)',[filmId]);
@@ -133,9 +134,9 @@ function fenceOf(fence,{run}){
  if(run&&!lease)return {problem:'fence_required',detail:'lease'};
  if(lease!==null&&(typeof lease!=='object'||!text(lease.runId)||!Number.isInteger(lease.epoch)||!text(lease.token)))return {problem:'invalid_input',detail:'fence_lease'};
  if(authority!==null&&(typeof authority!=='object'||!Number.isInteger(authority.generation)))return {problem:'invalid_input',detail:'fence_authority'};
- if(runOpen!==null&&(typeof runOpen!=='object'||!text(runOpen.runId)||(lease&&runOpen.runId!==lease.runId)))return {problem:'invalid_input',detail:'fence_run_open'};
+ if(runOpen!==null&&(typeof runOpen!=='object'||!text(runOpen.runId)||(lease&&runOpen.runId!==lease.runId)||(runOpen.intent!==undefined&&(!text(runOpen.intent?.filmId)||!text(runOpen.intent?.versionId)))))return {problem:'invalid_input',detail:'fence_run_open'};
  if(gate!==null&&(typeof gate!=='object'||typeof gate.condition!=='string'||!/^SELECT /.test(gate.condition)||gate.condition.includes(';')||!Array.isArray(gate.binds)||gate.binds.some(b=>!['string','number'].includes(typeof b))))return {problem:'invalid_input',detail:'fence_gate'};
- return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[]),...(runOpen?[runOpenGuard(runOpen.runId)]:[]),...(gate?[cas(gate.condition,gate.binds)]:[])]};
+ return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[]),...(runOpen?[runOpenGuard(runOpen.runId),...(runOpen.intent?[intentGuard(runOpen.runId,runOpen.intent.filmId,runOpen.intent.versionId)]:[])]:[]),...(gate?[cas(gate.condition,gate.binds)]:[])]};
 }
 // The staged row a commit settles, as structured input: {authority:{generation}, itemDigest, heldByRunId}. The Film is the commit's own Film.
 function stageOf(filmId,stage,at){
@@ -717,7 +718,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // Bounded, key-addressed evidence of a run's own commits: the (film, version) pairs the run's durable settlement intents name, read through the primary key, and the in-batch guard that exactly `count` of them exist.
  async function readVersionPairs(pairs){
   if(!Array.isArray(pairs)||!pairs.length)return [];
-  return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256 FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
+  return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
  return {readVersionPairs,versionPairsCountGuard,readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,

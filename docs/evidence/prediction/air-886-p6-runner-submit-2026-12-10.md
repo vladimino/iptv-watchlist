@@ -45,3 +45,8 @@ Reproduce: `node tests/film-prediction-runner.mjs`.
 - `start` pins size, trigger, invocation, recovery revision and provider revision.
 - Tests: `tests/film-prediction-runner.mjs` covers the two real interleavings (complete between intent and commit; complete after commit before receipt), exact terminal replay, and no receipt from a bare run id.
 - Not covered: a growing-history row-count measurement, a per-Film statement/UTF-8 cost table, and a real P3 + ADR 0035 composition test remain open and are stated as such.
+
+### Fourth review round (HOLD on 7e97643)
+
+- P1.1c/P1.2c: an existing intent is never overwritten (identical retry at a later time is promoted from the original intent or refused in flight); each Film commit fences its exact intent in the same batch (`runOpen.intent`); an unknown commit outcome retains the intent; reconcile requires the version row to carry the run id. Tests: identical submissions at distinct times interleaved at the commit boundary; a commit that landed and lost its response (replay, complete, one Event, no failure/retry row); a commit without its intent refused.
+- Still open: P1.3c (typed observation seam with real P5/P3 and ADR 0035 pins), P1.4c (cost table/evidence), successor-recovery variant of the lost-response test, post-manifest marker-close and competing-start tests.
