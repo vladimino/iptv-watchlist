@@ -285,6 +285,9 @@ export async function createImportRun(pkg,plan,{packageDigest}={}){
   try{after=await classifyChunk(db,chunk);}
   catch(error){receipt('chunk_outcome_unknown');throw refuse('chunk_outcome_unknown',JSON.stringify({chunk:no,write:failure?'errored':'returned',readback:error.code??String(error?.message??error)}));}
   if(after.state==='applied'){const outcome=failure?'applied_after_error':'applied';receipt(outcome);return done(no,outcome);}
+  // An errored write followed by absent rows proves "not applied" only when the failure itself was a REJECTION (a statement refusal, a refusal before the request was sent). A transport failure whose request may
+  // still be in flight (the caller marks it `outcomeUncertain`) followed by an absent readback proves nothing: the outcome stays unknown until an independent reconciliation, never implied as a rollback.
+  if(failure&&after.state==='absent'&&failure.outcomeUncertain===true){receipt('chunk_outcome_unknown');throw refuse('chunk_outcome_unknown',JSON.stringify({chunk:no,write:'errored',readback:'absent_after_uncertain_transport'}));}
   if(failure&&after.state==='absent'){receipt('chunk_failed');throw refuse('chunk_failed',String(failure?.cause?.message??failure?.message??failure));}
   receipt('chunk_'+after.state);
   throw refusal(chunk,after);

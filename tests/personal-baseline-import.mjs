@@ -906,7 +906,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   {
    const w=store();sql(w.file,"INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-extra','film:a','x','2026-12-10T00:00:00.000Z')");
    const r=await apply({binding:w.db});
-   assert.equal(r.exit,3);assert.equal(r.result.reason,'acceptance_failed');assert.equal(r.result.writeState,'committed');assert.equal(r.result.committedChunks,pkg.chunks.length);
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'acceptance_failed');assert.equal(r.result.writeState,'committed');assert.equal(r.result.writes,true);assert.equal(r.result.retry,false);assert.equal(r.result.committedChunks,pkg.chunks.length);
    assert.equal(r.result.details.acceptance.extraRows.personal_lineage,1);assert.equal(receiptsOf(r.file).length,pkg.chunks.length);
   }
   // ---- authority and stage movement ----
@@ -931,6 +931,20 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
    const moving={prepare:q=>gen.db.prepare(q),batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text))){bumped++;sql(gen.file,'UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1');}return gen.db.batch(l);}};
    const rm=await apply({binding:moving});assert.equal(rm.exit,0,JSON.stringify(rm.result));assert.equal(rm.result.verdict,'applied');assert.ok(bumped>=pkg.chunks.length);assert.ok(rm.result.ratingsAuthority.after.generation>rm.result.ratingsAuthority.before.generation);
   }
+  { // authority or stage movement DURING the final acceptance is never reported as success (apply and the applied check)
+   const during=(w,mutation)=>{let seen=0;return {prepare:q=>{/* the first count is the precondition's; the second belongs to the whole-package acceptance */if(/^SELECT COUNT\(\*\) AS n FROM personal_lineage$/.test(q)&&++seen===2)sql(w.file,mutation);return w.db.prepare(q);},batch:l=>w.db.batch(l)};};
+   const held="UPDATE ratings_domain_authority SET cutover='held' WHERE id=1";
+   const stageRow="INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')";
+   for(const [mutation,reason] of [[held,'ratings_authority_changed'],[stageRow,'stage_row_changed']]){
+    const a=store();const r=await apply({binding:during(a,mutation)});
+    assert.equal(r.exit,3,reason);assert.equal(r.result.reason,reason);assert.equal(r.result.writeState,'committed');assert.equal(r.result.committedChunks,pkg.chunks.length);assert.equal(r.result.retry,false);
+    const b=store();assert.equal((await apply({binding:b.db})).exit,0);
+    const c=await check({binding:during(b,mutation)});
+    assert.equal(c.exit,3,'check '+reason);assert.equal(c.result.reason,reason==='stage_row_changed'?'stage_not_closed':reason);
+   }
+   // the generation alone moving during acceptance is not a refusal
+   const g=store();const gr=await apply({binding:during(g,'UPDATE ratings_domain_authority SET generation=generation+5 WHERE id=1')});assert.equal(gr.exit,0,JSON.stringify(gr.result));assert.equal(gr.result.verdict,'applied');
+  }
   // ---- the REAL shared adapter over a fake HTTP endpoint: atomic {batch} writes, no retry, receipts, bookmarks ----
   const env={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'tok-secret'};
   const fakeD1=(w,{identity={uuid:PRODUCTION_DATABASE_ID,name:'iptv'},failWrite=null,bookmarkFail=null,readFail=null}={})=>{
@@ -948,6 +962,8 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
      log.writes++;log.bodies.push(items);
      const fault=failWrite&&failWrite(log.writes,items);
      if(fault==='refuse')return reply({success:false,errors:[{message:'D1_ERROR: statement refused'}]},400);
+     if(fault==='drop')throw new Error('request timed out');
+     if(fault==='unapplied502')return reply({},502);
      try{await w.db.batch(items.map(text=>({text})));}catch(error){return reply({success:false,errors:[{message:'D1_ERROR: '+String(error.message).slice(0,80)}]},400);}
      if(fault==='lost')return reply({},502);
      return reply({success:true,result:items.map(()=>({success:true}))});
@@ -995,7 +1011,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   }
   { // an unreadable post-write readback: the chunk outcome is UNKNOWN, never retried
    const w=store();const r=await prod(w,{readFail:log=>log.writes>=1});
-   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.retry,false);assert.equal(r.log.writes,1);
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.retry,false);assert.equal(r.log.writes,1);
    assert.equal(receiptsOf(r.file).at(-1).outcome,'chunk_outcome_unknown');
   }
   { // a later failure after a committed prefix: the prefix keeps its own receipts
@@ -1003,6 +1019,20 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
    assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_failed');assert.equal(r.result.writeState,'partial');assert.equal(r.result.committedChunks,2);
    assert.deepEqual(receiptsOf(r.file).map(x=>x.outcome),['applied','applied','chunk_failed']);assert.equal(r.log.writes,3);
    assert.ok(r.result.bookmarkAfter,'recovery evidence is read after a failure that follows committed writes');
+  }
+  { // a transport failure (timeout, 502) with NO rows visible is NOT a proven rollback: the request may still be in flight
+   for(const fault of ['drop','unapplied502']){
+    const w=store();const r=await prod(w,{failWrite:n=>n===1?fault:null});
+    assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown',fault);assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.retry,false);
+    assert.equal(r.result.committedChunks,0);assert.equal(r.log.writes,1,'never retried');assert.equal(countOfTable(w,'personal_fact'),0);
+    assert.equal(receiptsOf(r.file).at(-1).outcome,'chunk_outcome_unknown');
+   }
+   // after a committed prefix: the prefix keeps its receipts and the current chunk stays unknown, never a rollback
+   const w=store();const r=await prod(w,{failWrite:n=>n===3?'unapplied502':null});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.committedChunks,2);assert.equal(r.result.retry,false);
+   assert.deepEqual(receiptsOf(r.file).map(x=>x.outcome),['applied','applied','chunk_outcome_unknown']);
+   // a proven statement rejection is still a proven rollback
+   const rej=await prod(store(),{failWrite:n=>n===1?'refuse':null});assert.equal(rej.result.reason,'chunk_failed');assert.equal(rej.result.writes,false);
   }
   { // a missing after-bookmark: the writes are reported, with the missing evidence typed separately; nothing is retried
    const w=store();const r=await prod(w,{bookmarkFail:n=>n>=2});

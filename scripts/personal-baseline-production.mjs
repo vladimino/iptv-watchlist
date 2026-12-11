@@ -20,7 +20,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter,renderSql} from './d1-adapter.mjs';
+import {createD1Adapter,D1Error,renderSql} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,STATEMENT_BYTES} from './published-epg-production.mjs';
 import {planPersonalBaseline} from '../src/personal-baseline.js';
 import {assembleFreezeBundle,collectFreezeRaw,FREEZE_READS,isReadOnlyStatement,manifestDigest} from '../src/personal-baseline-freeze.js';
@@ -100,6 +100,10 @@ export function parseArgs(argv){
 }
 
 // ---- bindings ----
+export function uncertainTransport(error){
+ for(let current=error,depth=0;current&&depth<6;depth++,current=current.cause)if(current instanceof D1Error&&current.kind==='write_uncertain')return true;
+ return false;
+}
 // The binding every read goes through. Reads are strict (an answer without a result array is an error, never an empty table). When `writable` is false the binding
 // refuses every non-SELECT statement and every batch that is not made of SELECTs, so a read-only command cannot write by construction. `beforeWrite` (apply only) runs
 // before EVERY write batch is sent and may refuse it.
@@ -124,7 +128,13 @@ export function guardedBinding(inner,{writable,beforeWrite=null}){
    if(!writable&&!reads)throw new OperatorStop('not_read_only',3);
    // a batch of SELECTs is a read (the chunk classification), never a write
    if(!reads&&beforeWrite)await beforeWrite(statements);
-   return inner.batch(statements);
+   try{return await inner.batch(statements);}
+   catch(error){
+    // a failure whose request may still be in flight (the adapter's `write_uncertain`: a lost reply, a timeout, a transient status, a response that does not prove every statement) is marked
+    // so the runner never reads an absent readback after it as a proven rollback
+    if(!reads&&uncertainTransport(error))error.outcomeUncertain=true;
+    throw error;
+   }
   },
  };
 }
@@ -215,7 +225,8 @@ export function writeReport(receipts,failure){
  if(unknown)writeState='unknown';
  else if(inconsistent)writeState='inconsistent';
  else if(applied.length)writeState=failure?'partial':'committed';
- return {writeState,writes:writeState==='none'?false:true,
+ // `writes` is true only when committed writes are PROVEN; an unproven outcome is null (never false, never true); the committed count is reported separately
+ return {writeState,writes:writeState==='none'?false:(writeState==='committed'||writeState==='partial')?true:null,
   committedChunks:applied.length,appliedAfterError:applied.filter(item=>item.outcome==='applied_after_error').length,
   lastChunk:receipts.length?receipts.at(-1):null,
   ...(writeState==='none'||writeState==='committed'?{}:{retry:false,note:'reconcile with --import-check before any further run'})};
@@ -244,7 +255,16 @@ async function execute(command,{db,reader,ctx,params,inputs}){
   for(const chunk of pkg.chunks)states.push((await classifyChunk(db,chunk)).state);
   const shape=packageVerdict(states);
   let acceptance=null,verdict=shape.verdict,reason=shape.reason;
-  if(verdict==='applied'){acceptance=await verifyImported(db,pkg);if(!acceptance.complete){verdict='refused';reason='acceptance_failed';}}
+  if(verdict==='applied'){
+   acceptance=await verifyImported(db,pkg);
+   if(!acceptance.complete){verdict='refused';reason='acceptance_failed';}
+   else{
+    // the applied verdict is judged against the authority and stage read AFTER the acceptance reads
+    const ratings=await ratingsAuthority(db),stage=stageProblem(await stageRows(db));
+    if(!ratings.open)throw new OperatorStop('ratings_authority_changed',3,{mode:ratings.mode??null,cutover:ratings.cutover??null});
+    if(stage)throw new OperatorStop(stage,3);
+   }
+  }
   if(verdict==='refused')throw new OperatorStop(reason,3,{verdict,chunk:shape.chunk??null,acceptance:acceptanceView(acceptance),chunks:pkg.chunks.length});
   return {command,verdict,chunks:pkg.chunks.length,applied:states.filter(state=>state==='applied').length,absent:states.filter(state=>state==='absent').length,acceptance:acceptanceView(acceptance),readOnly:true};
  }
@@ -259,14 +279,19 @@ async function execute(command,{db,reader,ctx,params,inputs}){
  };
  const results=await run.resume(db,{...(params.stopAfter===undefined?{}:{stopAfter:params.stopAfter}),onReceipt});
  ctx.runDone=true;
- // final readback of the relevant authority and stage state
- const afterRatings=await ratingsAuthority(reader),afterStage=await stageRows(reader);
- if(!afterRatings.open)throw new OperatorStop('ratings_authority_changed',3,{mode:afterRatings.mode??null,cutover:afterRatings.cutover??null});
- if(sha256(stable(afterStage))!==before.stageDigest)throw new OperatorStop('stage_row_changed',3);
+ // The final authority and stage check runs AFTER the last read of the operation (the acceptance included): a hold or stage change at any earlier moment, acceptance reads
+ // included, is never reported as success. The ratings generation is not compared.
+ const finalCheck=async()=>{
+  const afterRatings=await ratingsAuthority(reader),afterStage=await stageRows(reader);
+  if(!afterRatings.open)throw new OperatorStop('ratings_authority_changed',3,{mode:afterRatings.mode??null,cutover:afterRatings.cutover??null});
+  if(sha256(stable(afterStage))!==before.stageDigest)throw new OperatorStop('stage_row_changed',3);
+  return afterRatings;
+ };
  const complete=results.length===pkg.chunks.length;
  const bound={chunks:pkg.chunks.length,stopAfter:params.stopAfter??null};
- if(!complete)return {command,verdict:'bounded_partial',complete:false,bound,results,ratingsAuthority:{before:before.ratings,after:afterRatings},stageUnchanged:true};
+ if(!complete)return {command,verdict:'bounded_partial',complete:false,bound,results,ratingsAuthority:{before:before.ratings,after:await finalCheck()},stageUnchanged:true};
  const acceptance=await verifyImported(db,pkg);
+ const afterRatings=await finalCheck();
  if(!acceptance.complete)throw new OperatorStop('acceptance_failed',3,{acceptance:acceptanceView(acceptance)});
  return {command,verdict:'applied',complete:true,bound,results,acceptance:acceptanceView(acceptance),beforeCounts:before.counts,ratingsAuthority:{before:before.ratings,after:afterRatings},stageUnchanged:true};
 }
@@ -323,7 +348,7 @@ export async function runPersonalBaselineProduction({argv=process.argv,env=proce
   // a refusal raised before the write by the per-write authority check surfaces as the runner's proven-not-applied chunk failure: report the typed cause
   const stop=ctx.hookStop&&error?.code==='chunk_failed'?ctx.hookStop:(error?.code&&typeof error.code==='string'&&!(error instanceof OperatorStop)?new OperatorStop(error.code,3,{message:String(error.message).slice(0,300)}):normalize(error));
   const report=parsed?.command==='import-apply'?writeReport(ctx.receipts,!ctx.runDone):{writeState:'none',writes:false};
-  const result={reason:stop.reason,...report,...(ctx.receipts.length?{receipts:ctx.receipts}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{})};
+  const result={reason:stop.reason,...report,...(parsed?.command==='import-apply'&&report.writes!==false?{retry:false}:{}),...(ctx.receipts.length?{receipts:ctx.receipts}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{})};
   if(parsed?.command==='import-apply'&&target&&report.writes){
    try{result.bookmarkAfter=await readBookmark(target,fetchImpl);}catch{result.recovery_evidence_incomplete=true;}
   }
