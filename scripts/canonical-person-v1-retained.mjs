@@ -6,11 +6,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {stableJson} from '../src/canonical-person-key.js';
 import {PARITY_VERSION} from '../src/domain/canonical-person-parity.js';
 import {applyMigrations,migrationsIdentity} from './local-d1.mjs';
-import {EXTRACT_TABLES,REPORT_VERSION,RETAINED_CONTRACT,RETAINED_NAMES,assertNoSymlinkComponents,evidenceSha256,fenceDiff,insideRepository,pathsOverlap,reconcileReplica,revisionMapDigest,schemaObjectsDigest,schemaObjectsSql} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,REPORT_VERSION,RETAINED_CONTRACT,RETAINED_NAMES,assertNoSymlinkComponents,evidenceSha256,fenceDiff,insideRepository,pathsOverlap,readMarkers,reconcileReplica,revisionMapDigest,schemaObjectsDigest,schemaObjectsSql} from './canonical-person-v1-parity.mjs';
 
 const sha256=value=>crypto.createHash('sha256').update(value).digest('hex');
 export class RetainedRefusal extends Error{
@@ -93,7 +94,7 @@ export function verifyRetained({dir,acceptedEvidenceSha256,reportFile,expected})
  if(!sameJson(body.schema?.migrationsIdentity,c.migrationsIdentity))throw refuse('retained_schema_incompatible',{pin:'migrations_identity'});
  if(body.schema?.version!==c.schemaVersion)throw refuse('retained_schema_incompatible',{pin:'version'});
  if(body.scope?.harnessVersion!==c.harnessVersion||body.scope?.reportVersion!==c.reportVersion)throw refuse('retained_contract_incompatible',{pin:'harness_report_version'});
- if(!sameJson(body.scope?.tables,c.tables)||body.scope?.target==null)throw refuse('retained_contract_incompatible',{pin:'scope_tables'});
+ if(!sameJson(body.scope?.tables,c.tables)||body.scope?.target!==PRODUCTION_DATABASE_NAME)throw refuse('retained_contract_incompatible',{pin:'scope_tables'});
  validateTerminalFence(body.fence,c.tables);
  // the anchored private report, in both directions, over HASHED fields (not the outer booleans alone)
  let report;try{report=JSON.parse(fs.readFileSync(reportFile,'utf8'));}catch{throw refuse('retained_report_unreadable');}
@@ -105,6 +106,7 @@ export function verifyRetained({dir,acceptedEvidenceSha256,reportFile,expected})
  if(ev.retention?.status!=='staged'||ev.retention?.contract!==RETAINED_CONTRACT||ev.retention?.manifestBodySha256!==bodySha||ev.retention?.fileSha256!==body.file.sha256||ev.retention?.bytes!==body.file.bytes)throw m('retained_report_mismatch','retention');
  if(ev.pins?.operatorSha256!==body.pins.operatorSha256||ev.pins?.tree!==body.pins.tree||ev.pins?.commit!==body.pins.commit||!sameJson(ev.pins?.migrationsIdentity,body.schema.migrationsIdentity)||ev.pins?.schemaVersion!==body.schema.version)throw m('retained_report_mismatch','pins');
  if(ev.harnessVersion!==body.scope.harnessVersion||ev.reportVersion!==body.scope.reportVersion)throw m('retained_report_mismatch','versions');
+ if(!HEX64.test(body.groundedWitnessRecordsSha256??'')||ev.grounding?.records?.sha256!==body.groundedWitnessRecordsSha256)throw m('retained_report_mismatch','grounded_records');
  if(ev.o2?.baselineFileSha256!==body.o2?.baselineFileSha256||ev.o2?.factsFileSha256!==body.o2?.factsFileSha256)throw m('retained_report_mismatch','o2');
  if(!sameJson(ev.fences?.afterGrounding,summaryOf(body.fence)))throw m('retained_report_mismatch','terminal_fence');
  return {body,manifestBodySha256:bodySha,evidenceSha256:envelope.evidenceSha256,fileSha256:body.file.sha256,directory:abs};
@@ -114,6 +116,8 @@ const queryRows=async(db,text,params=[])=>(await db.prepare(text).bind(...params
 // The finalized SQLite must actually be the state the manifest names: schema objects, every per-table row count and both terminal revision maps.
 export async function checkReplicaAgainstManifest(db,body){
  if(schemaObjectsDigest(await queryRows(db,schemaObjectsSql))!==body.schema.objectsSha256)throw refuse('retained_terminal_mismatch',{what:'schema'});
+ // the singleton authority/owner markers are outside EXTRACT_TABLES: the replica's actual rows must equal the terminal marker digest too (same-count generation changes)
+ if((await readMarkers(db)).markersDigest!==body.fence.markersDigest)throw refuse('retained_terminal_mismatch',{what:'markers'});
  for(const spec of EXTRACT_TABLES){
   const [{n}]=await queryRows(db,'SELECT COUNT(*) AS n FROM '+spec.name+(spec.where?' WHERE '+spec.where:''));
   if(n!==body.fence.counts[spec.name])throw refuse('retained_terminal_mismatch',{what:'count',table:spec.name});

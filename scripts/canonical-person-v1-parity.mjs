@@ -178,6 +178,11 @@ const MARKER_SQL={
  owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
  schemaContract:'SELECT id,version FROM schema_contract',
 };
+export async function readMarkers(binding){
+ const markers={};
+ for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ return {markers,markersDigest:sha256(stableJson(markers))};
+}
 export const revisionMapDigest=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
 export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
  const schema=await readPersonSchema({DB:binding});
@@ -1581,6 +1586,10 @@ export const insideRepository=target=>{const real=realish(target),root=realish(R
 export function enforceRetentionBoundary({retentionDir,workDir,stateDir,reportFile}){
  validateRetentionDir(retentionDir);
  if(insideRepository(retentionDir))throw stop('retention_dir_in_repository');
+ // the other private outputs (capture work directory, report file) are resolved by REAL path too: a symlink alias into the repository, the O2 state or each other is refused before any capture or write
+ for(const [step,other] of [['work',workDir],['report',reportFile]])if(other&&insideRepository(other))throw stop('retention_dir_invalid',{step:step+'_in_repository'});
+ if(workDir&&reportFile&&pathsOverlap(workDir,reportFile))throw stop('retention_dir_invalid',{step:'work_report_overlap'});
+ for(const [step,other] of [['work',workDir],['report',reportFile]])if(other&&stateDir&&pathsOverlap(stateDir,other))throw stop('retention_dir_invalid',{step:step+'_state_overlap'});
  for(const other of [workDir,stateDir,reportFile])if(other&&pathsOverlap(retentionDir,other))throw stop('retention_dir_invalid',{step:'overlap'});
 }
 export const schemaObjectsDigest=rows=>sha256(stableJson(rows.map(row=>({type:row.type,name:row.name,sql:row.sql??null}))));

@@ -319,4 +319,55 @@ const good = await publish('pass');
   assert.equal(fs.existsSync(failDir), false);
   assert.equal(fs.existsSync(art.retain), true);
 }
+// TERMINAL BINDING: the finalized SQLite must be the manifest's state (schema, counts, revision maps AND the singleton authority markers), and the manifest/report must agree on the fence and grounded records
+{
+  const art = await publish('binding');
+  const verified = Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: art.accepted, reportFile: art.report, ...withExpected()});
+  const makeCopy = tag => { const target = path.join(tmp(tag), 'c.sqlite'); fs.copyFileSync(path.join(art.retain, 'replica.sqlite'), target); fs.chmodSync(target, 0o600); return target; };
+  const refusesWith = async (target, what, tag) => assert.rejects(Retained.checkReplicaAgainstManifest(d1Standin(target), verified.body), error => error.reason === 'retained_terminal_mismatch' && error.details.what === what, tag);
+  await Retained.checkReplicaAgainstManifest(d1Standin(makeCopy('b-ok')), verified.body);
+  const gen = makeCopy('b-gen');
+  bypass(gen, ['canonical_person_authority'], `UPDATE canonical_person_authority SET generation=generation+7;`);
+  await refusesWith(gen, 'markers', 'same-count authority generation change');
+  const own = makeCopy('b-owner');
+  bypass(own, ['owner_review_authority'], `UPDATE owner_review_authority SET generation=generation+7;`);
+  await refusesWith(own, 'markers', 'owner-review marker change');
+  const rev = makeCopy('b-rev');
+  exec(rev, `UPDATE canonical_revision SET revision=revision+5 WHERE kind='person' AND id=(SELECT id FROM canonical_revision WHERE kind='person' LIMIT 1);`);
+  await refusesWith(rev, 'revisions', 'revision mismatch with unchanged counts');
+  const cnt = makeCopy('b-count');
+  bypass(cnt, ['person_key_claim'], `DELETE FROM person_key_claim WHERE rowid=(SELECT rowid FROM person_key_claim LIMIT 1);`);
+  await refusesWith(cnt, 'count', 'count mismatch');
+  const sch = makeCopy('b-schema');
+  exec(sch, `CREATE INDEX air763_extra ON person_key_claim(person_id,scheme);`);
+  await refusesWith(sch, 'schema', 'schema mismatch');
+  // report/manifest disagreement that survives the outer digest: a freshly re-sealed report (new accepted digest, envelope updated) whose evidence names another terminal fence or grounded-record digest
+  const reseal = async (tag, mutate) => {
+    const a = await publish('rs-' + tag);
+    const r = JSON.parse(fs.readFileSync(a.report, 'utf8')); mutate(r.evidence);
+    r.evidenceSha256 = V1.evidenceSha256(r.evidence); fs.writeFileSync(a.report, JSON.stringify(r));
+    const m = path.join(a.retain, 'manifest.json'), e = JSON.parse(fs.readFileSync(m, 'utf8')); e.evidenceSha256 = r.evidenceSha256;
+    fs.chmodSync(m, 0o600); fs.writeFileSync(m, JSON.stringify(e)); fs.chmodSync(m, 0o400);
+    return () => Retained.verifyRetained({dir: a.retain, acceptedEvidenceSha256: r.evidenceSha256, reportFile: a.report, ...withExpected()});
+  };
+  assert.throws(await reseal('fence', ev => { ev.fences.afterGrounding.personDigest = 'e'.repeat(64); }), error => error.reason === 'retained_report_mismatch' && error.details.field === 'terminal_fence');
+  assert.throws(await reseal('grounded', ev => { ev.grounding.records.sha256 = 'e'.repeat(64); }), error => error.reason === 'retained_report_mismatch' && error.details.field === 'grounded_records');
+}
+
+// the other private outputs are bounded by real path too: a symlink alias of the repository or of the state directory as the report parent or work directory is refused before anything is written
+{
+  const base = tmp('alias2'), repoAlias = path.join(base, 'repo-link'), stateAlias = path.join(base, 'state-link');
+  fs.symlinkSync(path.resolve('.'), repoAlias); fs.symlinkSync(stateDir, stateAlias);
+  const retain = path.join(base, 'artifact');
+  const attempt = extra => V1.execute('verify', {binding: d1Standin(copyWorld('ret-alias2')), params: verifyArgs({retentionDir: retain, reportFile: path.join(base, 'r.json'), ...extra}), now, gitProbe});
+  const before = fs.readdirSync(path.resolve('.')).sort().join();
+  await assert.rejects(attempt({reportFile: path.join(repoAlias, 'air763-private-report.json')}), error => error.reason === 'retention_dir_invalid' && error.details.step === 'report_in_repository');
+  await assert.rejects(attempt({workDir: path.join(repoAlias, 'air763-work')}), error => error.reason === 'retention_dir_invalid' && error.details.step === 'work_in_repository');
+  await assert.rejects(attempt({workDir: path.join(stateAlias, 'work')}), error => error.reason === 'retention_dir_invalid' && error.details.step === 'work_state_overlap');
+  await assert.rejects(attempt({reportFile: path.join(stateAlias, 'r.json')}), error => error.reason === 'retention_dir_invalid' && error.details.step === 'report_state_overlap');
+  await assert.rejects(attempt({workDir: path.join(base, 'w'), reportFile: path.join(base, 'w', 'r.json')}), error => error.reason === 'retention_dir_invalid' && error.details.step === 'work_report_overlap');
+  assert.equal(fs.readdirSync(path.resolve('.')).sort().join(), before, 'nothing created in the repository');
+  assert.equal(fs.existsSync(retain), false);
+  assert.equal(fs.existsSync(path.join(base, 'w')), false);
+}
 console.log('canonical-person-v1-retention: ok');
