@@ -213,7 +213,9 @@ const COMPLETE="EXISTS (SELECT 1 FROM event_record e WHERE e.id=? AND (SELECT co
 async function snapshot(env,id){
  let results;
  try{results=await env.DB.batch([env.DB.prepare(PROBE_SQL).bind(),env.DB.prepare(READ_RECORD).bind(id),env.DB.prepare(READ_REFS).bind(id,id),env.DB.prepare(READ_SOURCES).bind(id,id)]);}
- catch{
+ catch(error){
+  // A typed budget refusal or uncertain write is preserved directly and NO further request is made.
+  const typed=typedTransport(error);if(typed)throw typed;
   // The batch reads the Event tables, so it fails where they are missing: say which kind of absence it is (fail-closed either way).
   let verdict;
   try{verdict=eventRecordSchemaVerdict(await env.DB.prepare(PROBE_SQL).first());}catch(error){throw typedTransport(error)??fault('event_record_unavailable');}

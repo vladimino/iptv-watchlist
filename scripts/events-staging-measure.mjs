@@ -26,6 +26,7 @@ const AT='2026-12-05T10:00:00.000Z';
 const pad=(text,length)=>(text+'х'.repeat(length)).slice(0,length);
 // Producer-shaped: the legacy `watchlist` object the EPG producer freezes (`added` and `removed` films: id, title, year, tmdb, and for a removed film a confirmed rating) mapped by the SAME mapper the history import and
 // the run-record visibility module use. The real run-record/outbox carrier belongs to the integration PR; the witness below is a checkpoint-shaped compare-and-set stand-in until it is linked.
+class MeasurementStopped extends Error{constructor(at){super('measurement stopped at: '+at);this.name='MeasurementStopped';}}
 export function producerEvent({added,removed,fills=0,id='run-measure-watchlist',titleLength=28}){
  const film=(prefix,i)=>({id:`${prefix}${i}`,title:pad(`Фильм ${prefix}${i}`,titleLength),year:1950+(i%75),tmdb:String(100000+i)});
  const addedFilms=Array.from({length:added},(_,i)=>film('a',i));
@@ -56,13 +57,28 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
  const report=[];
  const snap=()=>({...stats});
  const diff=(a,b)=>({requests:b.requests-a.requests,statements:b.statements-a.statements,boundValues:b.boundValues-a.boundValues,requestBytes:b.requestBytes-a.requestBytes,providerRowsRead:b.providerRowsRead-a.providerRowsRead,providerRowsWritten:b.providerRowsWritten-a.providerRowsWritten});
- const run=async(label,work)=>{
+ // `expectOwed`: the case INTENTIONALLY interrupts (a small budget); an owed result is then the expected outcome, anything else owed is an uncompleted measurement. A hard budget exhaustion or an uncertain write stops the
+ // whole sequence (dependent cases never run on an unknown state) and the partial accounting is kept.
+ let stoppedAt=null;
+ const run=async(label,work,{expectOwed=false}={})=>{
+  if(stoppedAt)throw new MeasurementStopped(stoppedAt);
   const before=snap(),start=process.hrtime.bigint();
-  let value,stopped=null;
-  try{value=await work();}catch(error){if(error instanceof BudgetExceeded)stopped={budget:error.what,limit:error.limit};else if(error?.code==='event_stage_in_progress')value={owed:true,progress:error.progress,calls:error.calls};else throw error;}
-  const entry={case:label,complete:!stopped,seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),value};
-  report.push(entry);return entry;
+  let value,stopped=null,uncertain=false,owed=false;
+  try{value=await work();}
+  catch(error){
+   if(error instanceof BudgetExceeded)stopped={budget:error.what,limit:error.limit};
+   else if(error?.code==='write_uncertain')uncertain=true;
+   else if(error?.code==='event_stage_in_progress'){owed=true;value={owed:true,progress:error.progress,calls:error.calls};}
+   else throw error;
+  }
+  const complete=!stopped&&!uncertain&&(!owed||expectOwed);
+  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true}:{}),value};
+  report.push(entry);
+  if(!complete){stoppedAt=label;throw new MeasurementStopped(label);}
+  return entry;
  };
+ const result=()=>({mode,status:stoppedAt?'incomplete':'complete',...(stoppedAt?{stoppedAt}:{}),accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)',stats:{...stats},report});
+ try{
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS measure_checkpoint (id TEXT PRIMARY KEY, state TEXT NOT NULL)").run();
  for(const n of sizes){
   const removed=Math.max(...fillCounts,2),added=Math.max(n-removed,0);
@@ -70,7 +86,7 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   const id=`run-${n}-watchlist`;
   await env.DB.prepare("INSERT OR REPLACE INTO measure_checkpoint (id,state) VALUES (?,'pending')").bind(id).run();
   const pick=item=>({outcome:item.outcome,seq:item.seq,committed:item.committed??false});
-  await run(`${n} refs: interrupted by a small budget, then resumed (durable progress, no prefix replay)`,()=>Store.publishEvent(env,base(id),{stageBudget:8,witness:[witness(env,id)]}));
+  await run(`${n} refs: interrupted by a small budget, then resumed (durable progress, no prefix replay)`,()=>Store.publishEvent(env,base(id),{stageBudget:8,witness:[witness(env,id)]}),{expectOwed:true});
   await run(`${n} refs: resumed and finalized with the checked checkpoint witness`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
   await run(`${n} refs: visible replay (counter-based, no stored child read)`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
   const feed=await run(`${n} refs: reader, first page`,async()=>{const page=await Reader.readEventFeed(env,{});const event=page.events.find(item=>item.id===id);return {refs:event.refs.length,more:Boolean(event.refsMore),rev:event.rev};});
@@ -90,7 +106,12 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   void feed;
  }
  if(hooks.reaper){await hooks.reaper(run);}
- return {mode,accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)',stats:{...stats},report};
+ }catch(error){
+  if(error instanceof MeasurementStopped)return result();
+  // anything else outside a case is a harness failure: the accumulated report is kept and the status says so
+  stoppedAt=stoppedAt??'harness';report.push({case:'harness failure',complete:false,error:String(error?.code??error?.message??error)});return {...result(),status:'failed'};
+ }
+ return result();
 }
 
 export async function reaperCase(env,run){
@@ -138,6 +159,6 @@ export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=
  return runCases({env:world.env,stats:world.stats,sizes,fillCounts,mode:'offline',hooks:{reaper:async run=>{await reaperCase(world.env,run);}}});
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- main(process.argv.slice(2)).then(result=>console.log(JSON.stringify(result,null,1)),error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
+ main(process.argv.slice(2)).then(result=>{console.log(JSON.stringify(result,null,1));if(result.status==='incomplete')process.exit(2);if(result.status==='failed')process.exit(1);},error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
 }
 void fs;void fileURLToPath;

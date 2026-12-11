@@ -99,4 +99,19 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  await e3.DB.prepare('SELECT 1').first();f3.log.failWrites=1;
  assert.equal(await code(Store.publishEvent(e3,{id:'slot-u',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'u'),sources:[]},{stageBudget:60})),'write_uncertain');
 }
+
+// the measurement harness: a hard budget exhausted mid-case stops the sequence, keeps the partial accounting and reports incomplete; an uncertain write is not "complete"
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const out=await main(['--refs','1001','--fills','5','--max-requests','12','--max-statements','5000'],{}, {});
+ assert.equal(out.status,'incomplete');assert.ok(out.stoppedAt);
+ const last=out.report[out.report.length-1];
+ assert.equal(last.complete,false);assert.ok(last.stoppedByBudget,'the exhausted case names its budget');
+ assert.ok(out.report.filter(item=>item.complete).length<out.report.length);
+ assert.ok(!out.report.some(item=>item.case!==last.case&&/replay|reader|mutation/.test(item.case)&&out.report.indexOf(item)>out.report.indexOf(last)),'no dependent case ran after the stop');
+ const full=await main(['--refs','1001','--fills','5'],{},{});
+ assert.equal(full.status,'complete');
+ assert.ok(full.report.every(item=>item.complete));
+ assert.ok(full.report.some(item=>item.intentionalInterruption),'the interruption case is intentional, not an uncompleted measurement');
+}
 console.log('events-d1-http-env: ok');
