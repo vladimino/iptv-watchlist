@@ -48,8 +48,8 @@ const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 const CHUNK_KINDS=['facts','history','source_observations','lineage'];
 
 // Fail closed on a missing singleton: an UPDATE of an absent row changes nothing and the inserts would still run, so the guard is an upsert whose
-// value is 0 (a CHECK failure that aborts the batch) when the singleton row is absent, or Stage A has any recorded flip. It never creates the row as 1.
-export const GUARD_SQL="INSERT INTO personal_guard (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM personal_guard WHERE id=1) AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND (state<>'closed' OR flip_generation IS NOT NULL)) THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
+// value is 0 (a CHECK failure that aborts the batch) when the singleton row is absent, Stage A has any recorded flip, or the legacy ratings authority is not d1/open (the generation is NOT pinned: ordinary legacy updates keep moving it). It never creates the row as 1.
+export const GUARD_SQL="INSERT INTO personal_guard (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM personal_guard WHERE id=1) AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND (state<>'closed' OR flip_generation IS NOT NULL)) AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open') THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
 const col=(kind,value)=>kind==='watched'?(value?1:0):value;
 
 // ---- one planned row -> one create-only statement and the row it must read back as ----
@@ -272,33 +272,37 @@ export async function createImportRun(pkg,plan,{packageDigest}={}){
  }
  // Writes ONE chunk whose own state (and whose prefix) the caller has already proven. A readback that cannot be trusted after the write is an
  // UNKNOWN outcome (`chunk_outcome_unknown`): neither proven applied nor proven absent, never retried here.
- async function write(db,no){
+ async function write(db,no,onReceipt=null){
   const chunk=verified.chunks[no];
   const missing=await missingFilms(db,chunk);
   if(missing.length)throw refuse('film_missing',missing.slice(0,5).join(','));
   let failure=null;
   try{await db.batch(chunk.statements.map(([sql,params])=>db.prepare(sql).bind(...params)));}catch(error){failure=error;}
+  // Every write attempt ends in exactly one receipt, reported the moment it is known (`onReceipt`): applied, applied_after_error (an errored or lost reply that the
+  // readback proved applied), or a refusal (chunk_failed = proven not applied; chunk_outcome_unknown; partial; conflict). A receipt carries no row payload.
+  const receipt=outcome=>{if(onReceipt)onReceipt({chunk:no,digest:chunk.digest,outcome,rows:chunk.items.length});};
   let after;
   try{after=await classifyChunk(db,chunk);}
-  catch(error){throw refuse('chunk_outcome_unknown',JSON.stringify({chunk:no,write:failure?'errored':'returned',readback:error.code??String(error?.message??error)}));}
-  if(after.state==='applied')return done(no,failure?'applied_after_error':'applied');
-  if(failure&&after.state==='absent')throw refuse('chunk_failed',String(failure?.cause?.message??failure?.message??failure));
+  catch(error){receipt('chunk_outcome_unknown');throw refuse('chunk_outcome_unknown',JSON.stringify({chunk:no,write:failure?'errored':'returned',readback:error.code??String(error?.message??error)}));}
+  if(after.state==='applied'){const outcome=failure?'applied_after_error':'applied';receipt(outcome);return done(no,outcome);}
+  if(failure&&after.state==='absent'){receipt('chunk_failed');throw refuse('chunk_failed',String(failure?.cause?.message??failure?.message??failure));}
+  receipt('chunk_'+after.state);
   throw refusal(chunk,after);
  }
  // One chunk by number. The WHOLE prefix must read applied and the whole suffix absent, classified before the write.
- async function runChunk(db,no){
+ async function runChunk(db,no,{onReceipt=null}={}){
   if(!Number.isInteger(no)||no<0||no>=count)throw refuse('chunk_out_of_range',String(no));
   const {states}=await preflight(db);
   for(let i=0;i<no;i++)if(states[i]!=='applied')throw refuse('out_of_order',JSON.stringify({chunk:no,prefix:i,state:states[i]}));
   if(states[no]==='applied')return done(no,'already_applied');
-  return write(db,no);
+  return write(db,no,onReceipt);
  }
  // Resume: preflight the entire package first; then write from the first absent chunk, in order.
- async function resume(db,{stopAfter=Infinity}={}){
+ async function resume(db,{stopAfter=Infinity,onReceipt=null}={}){
   const {states,firstAbsent}=await preflight(db);
   const results=states.slice(0,firstAbsent).map((_,no)=>done(no,'already_applied'));
   let written=0;
-  for(let no=firstAbsent;no<count&&written<stopAfter;no++){results.push(await write(db,no));written++;}
+  for(let no=firstAbsent;no<count&&written<stopAfter;no++){results.push(await write(db,no,onReceipt));written++;}
   return results;
  }
  return {packageDigest,chunks:count,runChunk,resume,runAll:db=>resume(db)};
