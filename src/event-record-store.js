@@ -226,6 +226,38 @@ async function snapshot(env,id){
  const row=rows(1)[0]??null;
  return row?{row,refs:rows(2),sources:rows(3)}:null;
 }
+export const SNAPSHOT_PAGE=2000;
+export const snapshotCalls=childCount=>1+Math.max(Math.ceil(Number(childCount)/SNAPSHOT_PAGE),1);
+const READ_REFS_PAGE="SELECT role,ord,source_kind,source_ref,title,year,tmdb,rating,previous_rating,rating_observed_at,explained_by,film_id FROM event_ref WHERE event_id=? AND gen=? AND (role>? OR (role=? AND ord>?)) ORDER BY role,ord LIMIT ?";
+async function snapshotPaged(env,id,budget,head){
+ const required=snapshotCalls(head.child_count);
+ if(budget.used+required>budget.limit){
+  const error=fault('event_stage_in_progress');error.owed=true;error.progress={...(budget.progress??{}),required,pageRows:SNAPSHOT_PAGE};error.calls=budget.used;throw error;
+ }
+ budget.spend();
+ let results;
+ try{results=await env.DB.batch([env.DB.prepare(PROBE_SQL).bind(),env.DB.prepare(READ_RECORD).bind(id),env.DB.prepare(READ_SOURCES).bind(id,id)]);}
+ catch{throw fault('event_record_unavailable');}
+ const verdict=eventRecordSchemaVerdict(results?.[0]?.results?.[0]);
+ if(verdict==='invalid')throw fault('event_record_schema_invalid');
+ if(verdict==='absent')throw fault('event_record_schema_absent');
+ const row=results?.[1]?.results?.[0]??null;
+ if(!row)return null;
+ const sources=results[2].results??[];
+ const refs=[];
+ let role='',ord=-1;
+ while(refs.length<Number(row.child_count)){
+  budget.spend();
+  const [page,fence]=await env.DB.batch([env.DB.prepare(READ_REFS_PAGE).bind(id,row.gen,role,role,ord,SNAPSHOT_PAGE),env.DB.prepare("SELECT rev,rev_digest FROM event_record WHERE id=?").bind(id)]);
+  const parent=fence.results?.[0];
+  if(!parent||Number(parent.rev)!==Number(row.rev)||parent.rev_digest!==row.rev_digest)throw fault('event_record_contended');
+  const rows=page.results??[];
+  if(!rows.length)break;
+  refs.push(...rows);
+  role=rows[rows.length-1].role;ord=Number(rows[rows.length-1].ord);
+ }
+ return {row,refs,sources};
+}
 const storedRef=row=>({
  role:row.role,ord:Number(row.ord),sourceKind:row.source_kind,sourceRef:row.source_ref,title:row.title??null,year:row.year==null?null:row.year,tmdb:row.tmdb??null,
  rating:row.rating==null?null:Number(row.rating),previousRating:row.previous_rating==null?null:Number(row.previous_rating),
@@ -469,7 +501,7 @@ export async function stageEvent(env,event,{budget=null,authority=null}={}){
 // -> {id, gen, outcome ('published'|'replayed' is decided by `outcomeOf(results)`; 'settled'|'mutated' are fixed), statements, insertedIndex, outcomeOf}. A typed defer (`event_stage_in_progress`) leaves the witness owed.
 // Bound parameters per D1 statement are limited (the harness sees at most 98 in use); 5 per fill plus 2 shared keeps a grouped fill UPDATE within it.
 export const FILLS_PER_STATEMENT=18;
-const ROWS_PER_UNIT=STAGE_BATCH_STATEMENTS*REFS_PER_STATEMENT;
+export const CHECKS_PER_STATEMENT=30;
 export async function planStagedFinalization(env,event,{registerLegacyKey=true,authority=null,witness=[],budget=null,head=undefined,attempt=null}={}){
  const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
  if(!input.oversize)throw fault('event_stage_not_required');
@@ -500,9 +532,8 @@ export async function planStagedFinalization(env,event,{registerLegacyKey=true,a
   const premise=gen===head.gen?assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND gen=?)",[input.id,gen],'moved'):assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev_digest=?)",[input.id,gen],'moved');
   return {...common,statements:[fence,premise,assertStatement(env,SEALED_COMPLETE,[input.id,head.gen],'incomplete'),...acknowledge],insertedIndex:null,outcomeOf:()=>'replayed'};
  }
- // Another body of a visible Event: the verified lifecycle plan. It reads the Event whole, so its cost is charged by the rows it reads (one unit per STAGE_BATCH_STATEMENTS x REFS_PER_STATEMENT rows), not as one call.
- budget.spend(1+Math.floor(Number(head.child_count??0)/ROWS_PER_UNIT));
- const state=await snapshot(env,input.id);
+ // Another body of a visible Event: the verified lifecycle plan. It needs the whole stored Event, read in budgeted pages (exact cost `snapshotCalls(child_count)`, announced before the first read).
+ const state=await snapshotPaged(env,input.id,budget,head);
  if(!state)throw fault('event_record_contended');
  const plan=await existingPlan(env,state,input,gen,fence,acknowledge);
  return {...common,statements:plan.statements,insertedIndex:null,outcomeOf:()=>plan.outcome};
@@ -680,7 +711,16 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
   // one; watchlist: every value the incoming body carries is already stored).
   const statements=[fence,guard];
   if(input.type==='discovery')statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND occurred_at=? AND phase IN ("+plan.atLeast.map(()=>'?').join(',')+"))",[input.id,input.occurred,...plan.atLeast],'moved'));
-  for(const check of plan.checks??[])statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_ref WHERE event_id=? AND gen=? AND role=? AND ord=? AND "+COLUMN[check.key]+"=?)",[input.id,row.gen,check.ref.role,check.ref.ord,check.value],'moved'));
+  // Settled subset: grouped by column (at most CHECKS_PER_STATEMENT per statement, three bound values per check plus three shared), each group asserting the EXACT number of matching stored values under the
+  // same revision premise (`guard`). A stored value that differs, or a row that is absent, makes the count short and aborts the whole batch.
+  for(const key of Object.keys(COLUMN)){
+   const mine=(plan.checks??[]).filter(check=>check.key===key);
+   for(let at=0;at<mine.length;at+=CHECKS_PER_STATEMENT){
+    const group=mine.slice(at,at+CHECKS_PER_STATEMENT);
+    const binds=[];for(const check of group)binds.push(check.ref.role,check.ref.ord,check.value);
+    statements.push(assertStatement(env,"(SELECT count(*) FROM event_ref r, ("+group.map((_,i)=>i===0?"SELECT ? AS role, ? AS ord, ? AS value":"SELECT ?,?,?").join(' UNION ALL ')+") v WHERE r.event_id=? AND r.gen=? AND r.role=v.role AND r.ord=v.ord AND r."+COLUMN[key]+"=v.value)=?",[...binds,input.id,row.gen,group.length],'moved'));
+   }
+  }
   return {outcome:'settled',statements:[...statements,complete,...acknowledge]};
  }
  let next,statements=[fence,guard];

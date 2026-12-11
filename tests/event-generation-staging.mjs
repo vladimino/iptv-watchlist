@@ -557,4 +557,33 @@ const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:
  assert.equal(direct.more,undefined);assert.equal(direct.outcome,'mutated');
 }
 
+// ---- 18. (review 5/6) a mutation of a 21000-reference Event makes PROGRESS with the DEFAULT budget (no MAX_SAFE_INTEGER, no cap); a smaller grant is a typed budget statement that names the calls it needs -------------------
+{
+ const w=world();const f=w.file;
+ const WIDE=21000,REMOVED=300;
+ const FILL=i=>({rating:3+(i%3)*0.5,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']});
+ const body=fills=>({id:'slot-21k',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:[...refs(WIDE-REMOVED,'w'),...Array.from({length:REMOVED},(_,i)=>({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:`gone-${i}`,title:`Ушёл ${i}`,year:1990,...(i<fills?FILL(i):{})}))],sources:[]});
+ const first=await Store.publishEvent(w.env,body(0),{stageBudget:Number.MAX_SAFE_INTEGER});
+ assert.equal(first.outcome,'published');
+ assert.equal(Store.snapshotCalls(WIDE),12);
+ // too small a grant: the typed, owed statement carries the exact requirement, nothing was written
+ const small=await code(Store.publishEvent(w.env,body(100),{stageBudget:8}));
+ assert.equal(small,'event_stage_in_progress');
+ let owed=null;try{await Store.publishEvent(w.env,body(100),{stageBudget:8});}catch(error){owed=error;}
+ assert.equal(owed.progress.required,Store.snapshotCalls(WIDE));
+ assert.equal(Number(sql(f,"SELECT rev FROM event_record WHERE id='slot-21k'")[0].rev),0);
+ // the DEFAULT budget (no stageBudget) completes the real wide mutation: one atomic revision, every fill written
+ const done=await Store.publishEvent(w.env,body(100));
+ assert.equal(done.outcome,'mutated');assert.equal(done.rev,1);
+ assert.equal(count(f,'event_ref',"event_id='slot-21k' AND role='removed' AND rating IS NOT NULL"),100);
+ // a stale body carrying a SUBSET of the stored fills is settled with grouped exact-count assertions (150 checks = 5 statements per column, not 150)
+ const settled=await Store.publishEvent(w.env,body(50));
+ assert.equal(settled.outcome,'settled');assert.equal(settled.rev,1);
+ const vis=await Store.stageEvent(w.env,body(50));
+ const planS=await Store.planStagedFinalization(w.env,body(50),{head:vis.head,budget:Store.makeStageBudget(60)});
+ assert.equal(planS.outcomeOf(),'settled');assert.ok(planS.statements.length<=2+3*Math.ceil(50/Store.CHECKS_PER_STATEMENT)+4,`settled plan of ${planS.statements.length} statements`);
+ // an identical retry is a replay of the current revision (no snapshot read)
+ assert.equal((await Store.publishEvent(w.env,body(100))).outcome,'replayed');
+}
+
 console.log('event-generation-staging: ok');
