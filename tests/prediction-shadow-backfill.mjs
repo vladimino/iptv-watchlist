@@ -548,6 +548,6 @@ const hookDb=(w,{onJournalQuery=null,onEmptyJournal=null,filterJournal=null}={})
   if(/\.(m?js|ts)$/.test(e.name)&&!p.endsWith('src/prediction-shadow-backfill.js')&&!p.endsWith('tests/prediction-shadow-backfill.mjs')&&fs.readFileSync(p,'utf8').includes('prediction-shadow-backfill'))importers.push(path.relative(root,p));
  }};
  walk(root);
- assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')),[],'no Worker, runner, route, script or tool imports the dormant P8 module');
+ assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/prediction-legacy-holder-loader.mjs'),[],'no Worker, runner, route, script or tool imports the dormant P8 module (the AIR-923 loader test only checks the source-pin contract against it)');
 }
 console.log('prediction-shadow-backfill: ok');

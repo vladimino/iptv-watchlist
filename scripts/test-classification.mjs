@@ -573,6 +573,15 @@ export const FILES={
  "canonical-person-v1-parity.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-reconcile.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-proof.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-diagnostics.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -760,6 +769,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-baseline.mjs": {
+  "suite": "core"
+ },
+ "personal-baseline-import.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -1315,6 +1327,9 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-listing-evidence.mjs": {
+  "suite": "core"
+ },
+ "watchlist-listing-operator.mjs": {
   "suite": "core"
  },
  "watchlist-discovery-ack.mjs": {
@@ -2345,6 +2360,10 @@ export const FILES={
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; counts are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-legacy-holder-loader.mjs": {
+  "suite": "core",
+  "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-p18-s2-journal-writers.mjs": {
   "suite": "core",
