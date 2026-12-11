@@ -5,6 +5,7 @@
 //  C scratch D1: apply, floor parity zero, replay, stale pins, conflicting rows, partial state, lost reply, atomic abort, stage guard, dormant reader
 //  D delta: concurrent legacy updates, regressions, removals, settlement
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -729,6 +730,128 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
  assert.deepEqual(importers,[]);
  assert.ok(!/personal-baseline-(import|freeze)/.test(fs.readFileSync('build.mjs','utf8')));
+}
+
+// ================= F operator seam (scratch D1, injected binding; no network) =================
+{
+ const op=await import('../scripts/personal-baseline-production.mjs');
+ const PIN=op.manifestSha256();
+ const argv=(...a)=>['node','op',...a];
+ const exec=(deps,...a)=>op.runPersonalBaselineProduction({argv:argv(...a),deps,env:{}});
+ // offline pins: the operator's own bytes and the closure of its imports, including the shared adapter and the two Personal modules
+ const pins=await exec(null);
+ assert.equal(pins.exit,0);assert.equal(pins.result.offline,true);assert.equal(pins.result.manifestSha256,PIN);
+ for(const dep of ['scripts/personal-baseline-production.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','src/personal-baseline-import.js','src/personal-baseline-freeze.js','src/personal-baseline.js'])assert.ok(pins.result.dependencies.some(l=>l.startsWith(dep+' ')),'pinned '+dep);
+ // arguments: exact shapes only
+ const stops=['--status','--status --target other','--freeze --target iptv --out x --manifest-sha256 '+PIN,'--freeze --target iptv --out x --confirm apply --manifest-sha256 '+PIN,
+  '--freeze --target iptv --out x --confirm freeze','--freeze --target iptv --out x --confirm freeze --manifest-sha256 abc','--import-apply --target iptv --bundle b --package p --package-digest '+hex('1')+' --manifest-sha256 '+PIN,
+  '--import-check --target iptv --bundle b --package p --manifest-sha256 '+PIN,'--import-check --target iptv --bundle b --package p --package-digest '+hex('1')+' --manifest-sha256 '+PIN+' --confirm apply',
+  '--import-apply --target iptv --bundle b --package p --package-digest '+hex('1')+' --manifest-sha256 '+PIN+' --confirm apply --stop-after 0','--status --freeze','--bogus 1'];
+ for(const line of stops){const r=await exec(null,...line.split(' '));assert.ok(r.exit===2,'refused: '+line+' -> '+r.result.reason);assert.equal(r.result.writes,false);}
+ // a production run without credentials refuses before any request
+ assert.equal((await exec(null,'--status','--target','iptv')).result.reason,'configuration');
+
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'personal-op-'));
+ try{
+  const legacy=await rawLegacy();
+  const at73=x=>{sql(x.file,'UPDATE schema_contract SET version=73 WHERE id=1');return x;};
+  const w=at73(scratch());loadLegacy(w.file,legacy);
+  const inner=w.db;
+  // status is read-only and reports the Personal state
+  const status=await exec({binding:inner},'--status','--target','iptv');
+  assert.equal(status.exit,0);assert.ok(status.result.facts.schemaVersion>=73);assert.equal(status.result.facts.counts.personal_fact,0);assert.equal(status.result.writeState,'none');
+  // the read-only binding refuses writes and batches by construction
+  const ro=op.guardedBinding(inner,{writable:false});
+  assert.throws(()=>ro.prepare("INSERT INTO personal_guard (id,ok) VALUES (1,1)"),e=>e.reason==='not_read_only');
+  await assert.rejects(ro.batch([]),e=>e.reason==='not_read_only');
+  await assert.rejects(ro.batch([{text:"INSERT INTO personal_guard (id,ok) VALUES (1,1)"}]),e=>e.reason==='not_read_only');
+  assert.throws(()=>ro.prepare('SELECT 1; DROP TABLE personal_fact'),e=>e.reason==='not_read_only');
+  // a malformed read answer is an error, never an empty table
+  await assert.rejects(op.guardedBinding({prepare:()=>({bind:()=>({all:async()=>({}),first:async()=>null})}),batch:async()=>{}},{writable:false}).prepare('SELECT 1').bind().all(),e=>e.reason==='unknown_state');
+  // freeze: needs the exact pin and a fresh output path; a batch is never sent
+  const out=path.join(dir,'raw.json');
+  let batches=0;const counting={prepare:q=>inner.prepare(q),batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text)))batches++;return inner.batch(l);}};
+  assert.equal((await exec({binding:counting},'--freeze','--target','iptv','--out',out,'--confirm','freeze','--manifest-sha256',hex('0'))).result.reason,'pin_mismatch');
+  assert.ok(!fs.existsSync(out));
+  const frozen=await exec({binding:counting},'--freeze','--target','iptv','--out',out,'--confirm','freeze','--manifest-sha256',PIN);
+  assert.equal(frozen.exit,0,JSON.stringify(frozen.result));assert.equal(frozen.result.readOnly,true);assert.equal(batches,0);
+  assert.equal(frozen.result.rawSha256,createHash('sha256').update(fs.readFileSync(out)).digest('hex'));
+  assert.equal((await exec({binding:counting},'--freeze','--target','iptv','--out',out,'--confirm','freeze','--manifest-sha256',PIN)).result.reason,'out_exists');
+  // raw -> bundle -> package, as the offline tools do, then the package runs against the plan regenerated from the bundle
+  const bundle=await assembleFreezeBundle(JSON.parse(fs.readFileSync(out,'utf8')),{manifestId:'freeze-902',frozenAt:T(7)});
+  const plan=await planPersonalBaseline(bundle);
+  const pkg=await buildImportPackage(plan,{at:AT,chunkStatements:12,manifestDigest:await manifestDigest(bundle)});
+  assert.ok(pkg.chunks.length>=3,'several chunks');
+  const bundleFile=path.join(dir,'bundle.json'),pkgFile=path.join(dir,'package.json');
+  fs.writeFileSync(bundleFile,JSON.stringify(bundle));fs.writeFileSync(pkgFile,JSON.stringify(pkg));
+  const base=['--target','iptv','--bundle',bundleFile,'--package',pkgFile,'--package-digest',pkg.packageDigest,'--manifest-sha256',PIN];
+  // check: everything absent, nothing written
+  const check0=await exec({binding:counting},'--import-check',...base);
+  assert.equal(check0.exit,0,JSON.stringify(check0.result));assert.equal(check0.result.absent,pkg.chunks.length);assert.equal(check0.result.acceptance,null);assert.equal(batches,0);
+  // refusals before any write
+  assert.equal((await exec({binding:counting},'--import-apply',...base.slice(0,-2),'--manifest-sha256',hex('0'),'--confirm','apply')).result.reason,'pin_mismatch');
+  const wrongDigest=[...base];wrongDigest[wrongDigest.indexOf('--package-digest')+1]=hex('0');
+  assert.equal((await exec({binding:counting},'--import-apply',...wrongDigest,'--confirm','apply')).result.reason,'package_digest_mismatch');
+  const otherBundle=path.join(dir,'other-bundle.json');{const b=JSON.parse(JSON.stringify(bundle));b.manifest.id='other';fs.writeFileSync(otherBundle,JSON.stringify(b));}
+  const wrongBundle=[...base];wrongBundle[wrongBundle.indexOf('--bundle')+1]=otherBundle;
+  assert.equal((await exec({binding:counting},'--import-apply',...wrongBundle,'--confirm','apply')).result.reason,'manifest_digest_mismatch');
+  assert.equal(batches,0);
+  // a stage row that is not closed refuses before any write
+  const guarded=at73(scratch());loadLegacy(guarded.file,legacy);
+  sql(guarded.file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')");
+  const notClosed=await exec({binding:guarded.db},'--import-apply',...base,'--confirm','apply');
+  assert.equal(notClosed.result.reason,'stage_not_closed');assert.equal(notClosed.result.writeState,'none');assert.equal(countOf(guarded.file,'personal_fact'),0);
+  // bounded, resumable apply: one chunk, then the rest; each chunk is read back and the stage rows never change
+  const first=await exec({binding:counting},'--import-apply',...base,'--confirm','apply','--stop-after','1');
+  assert.equal(first.exit,0,JSON.stringify(first.result));assert.equal(first.result.complete,false);assert.equal(first.result.results.length,1);assert.equal(first.result.writeState,'committed');assert.equal(batches,1);
+  const midCheck=await exec({binding:counting},'--import-check',...base);
+  assert.equal(midCheck.result.applied,1);assert.equal(midCheck.result.absent,pkg.chunks.length-1);
+  const rest=await exec({binding:counting},'--import-apply',...base,'--confirm','apply');
+  assert.equal(rest.exit,0,JSON.stringify(rest.result));assert.equal(rest.result.complete,true);assert.equal(rest.result.stageDigestUnchanged,true);
+  assert.equal(rest.result.results.filter(r=>r.outcome==='already_applied').length,1);assert.equal(rest.result.acceptance.complete,true);assert.deepEqual(rest.result.acceptance.extraRows,{});
+  assert.equal(rest.result.acceptance.parity.checked,plan.plannedFloors.length);
+  assert.equal(countOf(w.file,'personal_stage'),0);assert.equal(rows(w.file,'SELECT generation FROM ratings_domain_authority')[0].generation,0);
+  // replay and independent acceptance
+  const replay=await exec({binding:counting},'--import-apply',...base,'--confirm','apply');
+  assert.equal(replay.exit,0);assert.ok(replay.result.results.every(r=>r.outcome==='already_applied'));
+  const done=await exec({binding:counting},'--import-check',...base);
+  assert.equal(done.result.applied,pkg.chunks.length);assert.equal(done.result.acceptance.complete,true);
+  // a lost reply / failed write: the first absent chunk is attempted once, the run stops, the state is reported unknown and nothing is retried
+  const fresh=at73(scratch());loadLegacy(fresh.file,legacy);
+  let attempts=0;
+  const failing={prepare:q=>fresh.db.prepare(q),batch:async l=>{if(l.some(x=>/^INSERT INTO personal_(fact|floor)/.test(x.text))){attempts++;throw new Error('connection lost');}return fresh.db.batch(l);}};
+  const lost=await exec({binding:failing},'--import-apply',...base,'--confirm','apply');
+  assert.equal(lost.exit,3);assert.equal(lost.result.writeState,'unknown');assert.equal(lost.result.retry,false);assert.equal(attempts,1);assert.equal(countOf(fresh.file,'personal_fact'),0);
+  assert.equal(lost.result.reason,'chunk_failed');
+  // credentials never appear in any result
+  {const old=scratch();loadLegacy(old.file,legacy);const r=await exec({binding:old.db},'--import-check',...base);assert.equal(r.result.reason,'schema_not_ready');}
+  assert.ok(!JSON.stringify([status,frozen,rest,lost]).includes('Bearer'));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ { // the production path: the shared adapter over a fake HTTP endpoint backed by a scratch D1; identity is checked first and reads are strict
+  const {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID}=await import('../scripts/published-epg-production.mjs');
+  const w2=scratch();sql(w2.file,'UPDATE schema_contract SET version=73 WHERE id=1');
+  const seen=[];
+  const fakeFetch=identity=>async(url,init)=>{
+   seen.push((init.method||'GET')+' '+new URL(url).pathname.replace(PRODUCTION_DATABASE_ID,'<db>'));
+   const reply=body=>({ok:true,status:200,json:async()=>body});
+   if(init.method==='GET')return reply({success:true,result:identity});
+   const body=JSON.parse(init.body);assert.ok(typeof body.sql==='string'&&/^\s*SELECT/i.test(body.sql),'only SELECTs reach the endpoint');
+   return reply({success:true,result:[{success:true,results:w2.db.sql(body.sql.replace(/;\s*$/,'')),meta:{rows_written:0}}]});
+  };
+  const env={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'tok-secret'};
+  const ok=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env,fetchImpl:fakeFetch({uuid:PRODUCTION_DATABASE_ID,name:'iptv'})});
+  assert.equal(ok.exit,0,JSON.stringify(ok.result));assert.ok(ok.result.facts.schemaVersion>=73);assert.ok(!JSON.stringify(ok).includes('tok-secret'));
+  assert.ok(seen.every(line=>line.startsWith('GET ')||line.startsWith('POST ')));
+  const before=seen.length;
+  const wrong=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env,fetchImpl:fakeFetch({uuid:PRODUCTION_DATABASE_ID,name:'scratch'})});
+  assert.equal(wrong.result.reason,'target_identity_mismatch');assert.equal(seen.length,before+1,'only the identity read ran');
+  const badAccount=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env:{...env,D1_BACKFILL_ACCOUNT_ID:'0'.repeat(32)},fetchImpl:fakeFetch({})});
+  assert.equal(badAccount.result.reason,'account_mismatch');
+ }
+
+ // dormancy: only the CLI scripts reference the operator; no Worker source, build or other operator imports it
+ const refs=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-production/.test(fs.readFileSync('src/'+f,'utf8')));
+ assert.deepEqual(refs,[]);assert.ok(!/personal-baseline-production/.test(fs.readFileSync('build.mjs','utf8')));
 }
 
 console.log('personal-baseline-import: ok');
