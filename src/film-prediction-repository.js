@@ -666,7 +666,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // an optional pointer observation: a retry that is healed late must not outlive a success that moved the pointer meanwhile (the commit deletes the retry row in its own batch)
   let expected=null;
   if(observed!==null){const bad=expectedProblem(observed);if(bad)return refuse('invalid_input',bad);expected=normalizeExpected(observed);}
-  const retryCas=observedRetry===null?[]:[observedRetry.state==='absent'?cas('SELECT NOT EXISTS (SELECT 1 FROM film_prediction_retry WHERE film_id=?)',[filmId]):cas('SELECT COUNT(*) FROM film_prediction_retry WHERE film_id=? AND attempts=? AND last_run_id IS ? AND updated_at=?',[filmId,observedRetry.attempts,observedRetry.lastRunId??null,observedRetry.updatedAt])];
+  const retryCas=observedRetry===null?[]:[observedRetry.state==='absent'?cas('SELECT NOT EXISTS (SELECT 1 FROM film_prediction_retry WHERE film_id=?)',[filmId]):cas('SELECT COUNT(*) FROM film_prediction_retry WHERE film_id=? AND attempts=? AND last_run_id IS ? AND updated_at=? AND retry_at IS ? AND kind=? AND failed_at=? AND validation_summary_json IS ?',[filmId,observedRetry.attempts,observedRetry.lastRunId??null,observedRetry.updatedAt,observedRetry.retryAt??null,observedRetry.kind,observedRetry.failedAt,observedRetry.validationSummary??null])];
   const refusal=await commit([...built.statements,ownerCas(filmId),...(expected?[pointerCas(filmId,expected)]:[]),...retryCas,['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,failed_at=excluded.failed_at,kind=excluded.kind,last_run_id=excluded.last_run_id,validation_summary_json=excluded.validation_summary_json,updated_at=excluded.updated_at',[filmId,attempts,retryAt,failedAt,kind,lastRunId,summary,at]]],{filmId,expected});
   return refusal??{ok:true,outcome:'committed',wrote:true,filmId};
  }
@@ -714,10 +714,13 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- // The versions a run issued (the durable evidence a terminal reconcile counts) and the in-batch count guard of the same fact.
- async function readVersionsOfRun(runId){return many('SELECT film_id,version_id FROM film_prediction_version WHERE run_id=?',[runId]);}
- const runVersionCountGuard=(runId,count)=>cas('SELECT count(*)=? FROM film_prediction_version WHERE run_id=?',[count,runId]);
- return {readVersionsOfRun,runVersionCountGuard,readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ // Bounded, key-addressed evidence of a run's own commits: the (film, version) pairs the run's durable settlement intents name, read through the primary key, and the in-batch guard that exactly `count` of them exist.
+ async function readVersionPairs(pairs){
+  if(!Array.isArray(pairs)||!pairs.length)return [];
+  return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256 FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
+ }
+ const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 

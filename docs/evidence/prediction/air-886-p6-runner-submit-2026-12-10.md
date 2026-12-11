@@ -36,3 +36,12 @@ Addressed: receipts reconciled from durable versions before every terminal Event
 Not covered here and stated plainly: the composition test with the real P3 reader and the real ADR 0035 compatibility rule (the reader and the verdict are injected and the fixtures synthesize ready records), the P11 marker SQL, and a measured per-Film statement/row/byte cost table beyond the fixed round-trip bound asserted earlier.
 
 Reproduce: `node tests/film-prediction-runner.mjs`.
+
+### Third review round (HOLD on 16e68a8)
+
+- Run election is create-only (manifest-hash pin plus observed predecessor, `electPre` opt-in in `saveRun`; the `saveMutable` `handled` result is checked).
+- Settlement is intent → commit → receipt under a run-revision CAS, so a success and a failure of one Film are mutually exclusive; reconcile verifies intents by primary-key reads (`readVersionPairs`, no `run_id` scan) and recovers the exact submitted identity from the intent.
+- Retry CAS covers the full relied-on row; an unreadable pointer stays pending.
+- `start` pins size, trigger, invocation, recovery revision and provider revision.
+- Tests: `tests/film-prediction-runner.mjs` covers the two real interleavings (complete between intent and commit; complete after commit before receipt), exact terminal replay, and no receipt from a bare run id.
+- Not covered: a growing-history row-count measurement, a per-Film statement/UTF-8 cost table, and a real P3 + ADR 0035 composition test remain open and are stated as such.

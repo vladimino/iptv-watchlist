@@ -117,7 +117,7 @@ function buildCommit(item,{runId,trigger,generatedAt=item.generatedAt}){
 // ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,now=()=>Date.now()}){
  if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw new RunnerError('d1_binding_required');
- for(const method of ['commitVersion','saveRetry','readCurrent','readRetry','readVersion','readGeneration','readVersionsOfRun','runVersionCountGuard'])if(!repository||typeof repository[method]!=='function')throw new RunnerError('repository_required');
+ for(const method of ['commitVersion','saveRetry','readCurrent','readRetry','readVersion','readGeneration','readVersionPairs','versionPairsCountGuard'])if(!repository||typeof repository[method]!=='function')throw new RunnerError('repository_required');
  if(!planner||typeof planner.select!=='function'||typeof planner.inspect!=='function')throw new RunnerError('planner_required');
  if(typeof readInputs!=='function')throw new RunnerError('input_reader_required');
  if(!contracts||CONTRACT_FUNCTIONS.some(name=>typeof contracts[name]!=='function'))throw new RunnerError('contracts_required');
@@ -161,9 +161,12 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  async function persistRun(run,{lease,gate,expectRevision=null,elect=false,extra=null}){
   const next={...run,revision:(run.revision||0)+1,updatedAt:iso(now())};
   const guarded={...env,[COMMIT_GUARD]:{runId:lease.runId,epoch:lease.epoch,token:lease.token}};
-  const pre=[...(!elect&&expectRevision!==null?[['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_run WHERE run_id=? AND json_extract(document_json,\'$.revision\') IS ?) WHERE id=1',[run.runId,expectRevision]]]:[]),...(gate&&!elect?[gate.domain]:[]),...(extra?.pre||[])];
-  if(pre.length||extra)guarded[COMMIT_EXTRA]={runId:run.runId,pre,statements:extra?.statements||[],journal:extra?.journal||[],...(typeof extra?.journalActive==='boolean'?{journalActive:extra.journalActive}:{})};
-  try{await saveMutable(guarded,elect?LATEST_KEY:runKey(run.runId),next);}
+  const pre=[...(!elect&&expectRevision!==null?[['UPDATE prediction_domain_cas SET ok=(SELECT count(*) FROM prediction_run WHERE run_id=? AND json_extract(document_json,\'$.revision\') IS ?) WHERE id=1',[run.runId,expectRevision]]]:[]),...(gate?[gate.domain]:[]),...(extra?.pre||[])];
+  if(pre.length||extra)guarded[COMMIT_EXTRA]={runId:run.runId,...(elect?{electPre:true}:{}),pre,statements:extra?.statements||[],journal:extra?.journal||[],...(typeof extra?.journalActive==='boolean'?{journalActive:extra.journalActive}:{})};
+  try{
+   const written=await saveMutable(guarded,elect?LATEST_KEY:runKey(run.runId),next);
+   if(!written||written.handled!==true)throw new Refusal('authority_moved','run_family_not_d1');   // the old authority moved: the run was not written
+  }
   catch(error){
    if(error?.code==='prediction_domain_cas'||error?.code==='prediction_aux_cas'){
     const late=await leaseProblem(lease);if(late)throw new Refusal(late.refusal,late.detail);
@@ -187,14 +190,14 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
    if(!RETRYABLE_KINDS.includes(failure.kind)){next[filmId]={...failure,healed:true};continue;}            // a systemic failure does not grow the per-film budget
    if(stored.state==='present'&&stored.row.last_run_id===run.runId){next[filmId]={...failure,healed:true};continue;}   // already written once for this run (unknown outcome of an earlier attempt)
    const previous=stored.state==='present'?stored.row:null,attempts=(previous?.attempts||0)+1,failedMs=Date.parse(failure.failedAt)||now();
-   const observedRetry=previous?{state:'present',attempts:previous.attempts,lastRunId:previous.last_run_id??null,updatedAt:previous.updated_at}:{state:'absent'};
+   const observedRetry=previous?{state:'present',attempts:previous.attempts,lastRunId:previous.last_run_id??null,updatedAt:previous.updated_at,retryAt:previous.retry_at??null,kind:previous.kind,failedAt:previous.failed_at,validationSummary:previous.validation_summary_json??null}:{state:'absent'};
    const out=await repository.saveRetry({filmId,attempts,retryAt:iso(retryAtOf({failedAtMs:failedMs,attempts,previousRetryAtMs:previous?.retry_at?Date.parse(previous.retry_at):0})),failedAt:iso(failedMs),kind:failure.kind,lastRunId:run.runId,validationSummary:failure.validation??null,expected:failure.expected,observedRetry,fence});
    if(out.ok){wrote=true;next[filmId]={...failure,healed:true,attempts,retryAt:iso(retryAtOf({failedAtMs:failedMs,attempts,previousRetryAtMs:previous?.retry_at?Date.parse(previous.retry_at):0}))};}
    else if(out.refusal==='stale_owner')next[filmId]={...failure,healed:true,obsolete:out.refusal};   // a retired owner: nothing to retry any more
    else if(out.refusal==='pointer_moved'){
     // the pointer moved (a success: nothing to retry) or only the retry row moved under a concurrent writer (re-observe on the next heal, never overwrite a newer transition)
     const again=(await repository.readCurrent([filmId]))[filmId];
-    if(again&&canonicalJson(expectedFromOutcome(again))!==canonicalJson(failure.expected))next[filmId]={...failure,healed:true,obsolete:'pointer_moved'};else complete=false;
+    if(again&&again.state!=='unknown'&&canonicalJson(expectedFromOutcome(again))!==canonicalJson(failure.expected))next[filmId]={...failure,healed:true,obsolete:'pointer_moved'};else complete=false;
    }
    else complete=false;
   }
@@ -242,28 +245,35 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
    current=cleared;
    if(TERMINAL.has(run.status)){await persistRun(cleared,{lease,gate,expectRevision:run.revision??null});tally.wrote=true;return row.id;}
   }
-  const rec=await reconcile(current,await readManifest(db,run.runId));
+  const recManifest=await readManifest(db,run.runId);
+  if(Object.keys(current.pending||{}).length&&!recManifest)throw new Refusal('run_not_found','manifest',{status:'blocked',wrote:tally.wrote});
+  const rec=await reconcile(current,recManifest);
   const closed={...current,results:rec.results,status:'partial',stopReason:'lease_lost_recovered',recoveredByRunId:lease.runId,completedAt:iso(now())};
-  delete closed.retryHeal;
+  delete closed.retryHeal;delete closed.pending;
   const terminal=await terminalExtra(closed,{status:'partial',stopReason:'lease_lost_recovered',authority,guardRecovered:true,pre:rec.guard?[rec.guard]:[]});
   await persistRun(closed,{lease,gate,expectRevision:run.revision??null,extra:terminal.extra});
   tally.wrote=true;
   return row.id;
  }
 
- // A Film commit is its own batch and its receipt a later run write; a crash between them leaves a durable version with no receipt. Before ANY terminal transition the receipts are rebuilt from the durable evidence
- // (the version row issued by this run, the settlement kind from the manifest's pinned expected state), and the terminal batch carries a count guard: a commit that lands after this read makes the close fail and re-read.
+ // A Film commit is its own batch and its receipt a later run write. The settlement is therefore a recoverable protocol: (A) the run durably records a settlement INTENT per Film (exact item digest, input digest,
+ // version id, original issue time, settlement kind) under the revision compare-and-set, (B) the Film commits, (C) the receipt replaces the intent. A crash after B leaves an intent whose version exists; before any
+ // terminal transition each intent is verified against the manifest and the version row it names (a primary-key read bounded by the intents, never a scan), promoted to its exact receipt, and the terminal batch carries a
+ // count guard over the same pairs: a commit that lands after this read fails the close, which re-reads. A version is never accepted by run id alone, and an intent without a version is dropped.
  async function reconcile(run,manifest){
-  if(!manifest)return {results:run.results||{},guard:null,wrote:false};
-  const rows=await repository.readVersionsOfRun(run.runId);
-  const results={...(run.results||{})};let changed=false;
-  for(const row of rows){
-   const entry=manifest.films.find(f=>f.filmId===row.film_id);
-   if(!entry||results[row.film_id])continue;
-   results[row.film_id]={kind:entry.expected.state==='present'?'recalculated':'created',status:'created',versionId:row.version_id,inputDigest:entry.inputDigest,itemDigest:null,reconciled:true};changed=true;
+  const intents=run.pending&&typeof run.pending==='object'?run.pending:{};
+  const results={...(run.results||{})},ids=Object.keys(intents);
+  const valid=ids.filter(id=>{const entry=manifest?.films?.find(f=>f.filmId===id),intent=intents[id];return entry&&intent&&entry.inputDigest===intent.inputDigest&&text(intent.versionId)&&text(intent.itemDigest);});
+  const found=await repository.readVersionPairs(valid.map(id=>[id,intents[id].versionId]));
+  const present=new Set(found.map(row=>row.film_id+'\0'+row.version_id));
+  const unresolved=ids.filter(id=>!(valid.includes(id)&&present.has(id+'\0'+intents[id].versionId)));
+  for(const id of valid){
+   const intent=intents[id];
+   if(present.has(id+'\0'+intent.versionId)&&!results[id])results[id]={kind:intent.kind,status:'created',versionId:intent.versionId,inputDigest:intent.inputDigest,itemDigest:intent.itemDigest,generatedAt:intent.generatedAt,reconciled:true};
   }
-  const versions=Object.values(results).filter(r=>r.kind==='created'||r.kind==='recalculated').length;
-  return {results,changed,guard:repository.runVersionCountGuard(run.runId,versions)};
+  const issued=Object.entries(results).filter(([,r])=>r.kind==='created'||r.kind==='recalculated');
+  const pairs=[...issued.map(([id,r])=>[id,r.versionId]),...unresolved.map(id=>[id,intents[id]?.versionId]).filter(pair=>text(pair[1]))];
+  return {results,dropped:unresolved,changed:valid.some(id=>present.has(id+'\0'+intents[id].versionId)),guard:pairs.length?repository.versionPairsCountGuard(pairs,issued.length):null};
  }
 
  // The commit-time pin of one item: the canonical input is re-read and compared with the pinned digest AND basis (decision 7), the owner and pointer must still be what the pin saw, and the profile and contract
@@ -293,10 +303,11 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  }
 
  // ------------------------------------------------------------------------------------------------------------------------------ start
- async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual'}){
+ async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null}){
   if(!RUN_ID.test(runId||'')||!integer(size,1)||!context||typeof context!=='object')return refuse('invalid_input','start');
   if(!dryRun&&!(profile&&/^[0-9a-f]{64}$/.test(profile.hash||'')&&integer(profile.version,1)))return refuse('invalid_input','profile');
   if(profile&&(profile.hash!==context.profileHash||profile.version!==context.profileVersion))return refuse('invalid_input','profile_context_mismatch');
+  if(invocation!==null&&(typeof invocation!=='object'||Array.isArray(invocation)||bytesOf(canonicalJson(invocation))>2048))return refuse('invalid_input','invocation');
   const held=leaseOf(lease),tally={wrote:false};
   if(!dryRun&&(!held||held.runId!==runId))return refuse('invalid_input','lease');
   const startedAtMs=now();
@@ -305,7 +316,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const pins={profile:profile?{hash:profile.hash,version:profile.version}:{hash:context.profileHash??null,version:context.profileVersion??null},
    context:{fingerprintSchemaVersion:context.fingerprintSchemaVersion,fingerprintPromptVersion:context.fingerprintPromptVersion,predictionPromptVersion:context.predictionPromptVersion}};
   // an adopted or replayed manifest is accepted only for the SAME invocation: profile, contract, lease epoch and cutover generation must equal what this call pins, never blindly re-created under current arguments
-  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':null;
+  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':manifest.size!==size?'size':(manifest.trigger??'manual')!==trigger?'trigger':canonicalJson(manifest.invocation??null)!==canonicalJson(invocation??null)?'invocation':null;
   let adopted=null;
   if(!dryRun){
    const existing=await readRun(runId);
@@ -341,7 +352,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     // the nominated occurrence must be the film's AUTHORIZED one (the generation the current version is bound to or the pointer's current generation), not any stored occurrence
     const authorized=generation?.state==='present'&&(verdict.eventId===pointer.boundGenerationId||verdict.eventId===pointer.currentGenerationId);
     if(!(authorized&&expected.state==='present'&&generation.invalidated===false&&generation.row.fingerprint_hash===verdict.hash&&generation.row.schema_version===verdict.schema&&verdict.schema===context.fingerprintSchemaVersion&&/^[0-9a-f]{64}$/.test(verdict.hash||''))){skipped.push({filmId,reason:'reuse_invalid',state:'reuse'});continue;}
-    let features=null;try{features=JSON.parse(generation.content.features_json);}catch{features=null;}
+    let features=null;try{features=JSON.parse(generation.content.features_json);if(features&&features.evidence===undefined&&generation.row.evidence_json)features={...features,evidence:JSON.parse(generation.row.evidence_json)};}catch{features=null;}   // the separate evidence of the exact occurrence is part of the assessed fingerprint
     if(!features){skipped.push({filmId,reason:'reuse_invalid',state:'content'});continue;}
     reuse={eventId:verdict.eventId,hash:verdict.hash,schema:verdict.schema,promptVersion:generation.row.prompt_version,confidenceAssessment:contracts.assessPredictionConfidence({...features,fingerprintHash:verdict.hash})};
    }else if(verdict?.verdict!=='generate'){skipped.push({filmId,reason:'compat_unknown',state:String(verdict?.reason??verdict?.verdict??'no_answer').slice(0,60)});continue;}
@@ -356,8 +367,8 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     if(pinProblem({inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},record,pointer)||!view||view.eligible!==true||view.modelInputReady!==true)return refuse('selection_moved',f.filmId,{status:'blocked',wrote:tally.wrote});
    }
   }
-  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
-  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
+  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation:invocation??null,recoveryRevision:selection.recoveryRevision??null,providerRevision:selection.providerRevision??null,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
+  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation:invocation??null,recoveryRevision:selection.recoveryRevision??null,providerRevision:selection.providerRevision??null,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
    drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:films.map(f=>f.filmId),skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
@@ -374,7 +385,14 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  async function createRun({runId,manifest,held,trigger,cut,tally,replay,gate}){
   if(await readRun(runId))throw new Refusal('manifest_conflict','run_exists',{wrote:tally.wrote});   // a conflicting start never overwrites a running or settled row
   const run={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,status:'running',trigger,createdAt:manifest.startedAt,manifestHash:manifest.manifestHash,selectedIds:manifest.selectedIds,results:{},failures:{},epoch:held.epoch,cutoverGeneration:cut.generation};
-  await persistRun(run,{lease:held,gate,elect:true});
+  const stored=await readManifest(db,runId);
+  if(!stored||stored.manifestHash!==manifest.manifestHash)throw new Refusal('manifest_conflict','manifest_moved',{wrote:tally.wrote});
+  const predecessor=await one('SELECT run_id AS id FROM prediction_run WHERE latest=1');
+  const electPre=[['UPDATE prediction_domain_cas SET ok=(SELECT count(*)=0 FROM prediction_run WHERE run_id=?) WHERE id=1',[runId]],
+   ['UPDATE prediction_domain_cas SET ok=(SELECT count(*)=1 FROM prediction_run_manifest WHERE run_id=? AND manifest_hash=?) WHERE id=1',[runId,manifest.manifestHash]],
+   predecessor?['UPDATE prediction_domain_cas SET ok=(SELECT count(*)=1 FROM prediction_run WHERE latest=1 AND run_id=?) WHERE id=1',[predecessor.id]]:['UPDATE prediction_domain_cas SET ok=(SELECT count(*)=0 FROM prediction_run WHERE latest=1) WHERE id=1',[]]];
+  try{await persistRun(run,{lease:held,gate,elect:true,extra:{pre:electPre}});}
+  catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')throw new Refusal('manifest_conflict','run_exists_or_predecessor_moved',{wrote:tally.wrote});throw error;}
   tally.wrote=true;
   return {ok:true,status:'started',replay,manifest,wrote:true};
  }
@@ -409,7 +427,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
    try{
     const entry=manifest.films.find(f=>f.filmId===submitted?.filmId);
     if(!entry){results.push({filmId:submitted?.filmId??null,status:'refused',refusal:'not_in_manifest'});continue;}
-    if(seenIds.has(entry.filmId)||run.results?.[entry.filmId]||run.failures?.[entry.filmId]){results.push({filmId:entry.filmId,status:'refused',refusal:'idempotency_collision',detail:'already_settled_or_repeated'});continue;}
+    if(seenIds.has(entry.filmId)||run.results?.[entry.filmId]||run.failures?.[entry.filmId]||run.pending?.[entry.filmId]){results.push({filmId:entry.filmId,status:'refused',refusal:'idempotency_collision',detail:'already_settled_or_repeated'});continue;}
     seenIds.add(entry.filmId);
     const prepared=prepareItem(submitted,entry,{profile:manifest.profile,context:manifest.contract,generatedAt:iso(now()),contracts,metadata:entry.modelMetadata});
     if(prepared.ok===false&&prepared.refusal){results.push({filmId:entry.filmId,status:'refused',refusal:prepared.refusal});continue;}
@@ -497,20 +515,19 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const filmIds=[...work.map(w=>w.item.filmId),...pendingFailures.map(f=>f.entry.filmId)],inputs=filmIds.length?await readInputs(filmIds):new Map(),pointers=filmIds.length?await repository.readCurrent(filmIds):{};
   const contextNow={now:now(),profileHash:manifest.profile.hash,profileVersion:manifest.profile.version,fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion};
   const inspected=filmIds.length?new Map((await planner.inspect(filmIds,contextNow)).map(r=>[r.filmId,r])):new Map();
+  const gateOf={condition:gate.condition,binds:gate.binds};
   // a validation failure consumes a retry attempt only when the film is still the film it was prepared for: a stale, retired, moved or ineligible film is reported and records nothing
+  const candidateFailures={};
   for(const {entry,failure} of pendingFailures){
    const id=entry.filmId,problem=pinProblem({inputDigest:entry.inputDigest,basis:entry.basis,expected:entry.expected},inputs.get(id),pointers[id]),view=inspected.get(id);
    if(problem){results[id]={status:problem==='unavailable'||problem==='input_unavailable'?'input_unavailable':problem,inputDigest:entry.inputDigest};continue;}
    if(!view||view.eligible!==true||view.modelInputReady!==true){results[id]={status:'refused',refusal:'not_eligible',inputDigest:entry.inputDigest};continue;}
-   failures[id]={kind:failure.kind,itemDigest:failure.itemDigest,inputDigest:entry.inputDigest,expected:entry.expected,failedAt:iso(now()),validation:failure.validation,healed:false};
-   results[id]={status:'validation_failure',validation:failure.validation};
+   candidateFailures[id]={kind:failure.kind,itemDigest:failure.itemDigest,inputDigest:entry.inputDigest,expected:entry.expected,failedAt:iso(now()),validation:failure.validation,healed:false};
   }
-  const fence={control,lease:held,authority:{generation:authority.generation},runOpen:{runId},gate:{condition:gate.condition,binds:gate.binds}};
-  const receipts={};
-  let fenceLost=null;
+  // ---- prepare: every item is re-pinned against the live input, owner, pointer, eligibility, authorized reuse and the current compatibility verdict BEFORE anything is recorded
+  const prepared=[];
   for(const {item,staged} of work){
    const id=item.filmId;
-   if(fenceLost){results[id]={status:'not_attempted',reason:fenceLost};continue;}
    try{
     const pointer=pointers[id];
     // a replay after a lost response: the pointer names a version THIS run committed for exactly this content (payload.runId, the same version id rebuilt from the stored generatedAt)
@@ -525,8 +542,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
      }
     }
     if(!replayOf&&item.reuse){
+     // the exact reuse is re-proven now: the authorized stored occurrence AND the current ADR 0035 verdict for this film and context
      const generation=await repository.readGeneration(id,item.reuse.eventId);
-     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)){results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:'reuse_moved'};continue;}
+     let verdict=null;try{verdict=await compat({filmId:id,pointer,record:inputs.get(id),context:contextNow,profile:manifest.profile});}catch{verdict=null;}
+     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:'reuse_moved'};continue;}
     }
     const pinned=replayOf?null:pinProblem(item,inputs.get(id),pointer);
     if(pinned){
@@ -537,51 +556,113 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     const view=inspected.get(id);
     if(!replayOf&&(!view||view.eligible!==true||view.modelInputReady!==true)){results[id]={status:'refused',refusal:'not_eligible',inputDigest:item.inputDigest};continue;}
     const built=buildCommit(item,{runId,trigger:run.trigger||'manual',generatedAt});
-    const stageRef=staged&&!replayOf?{authority:{generation:authority.generation},itemDigest:item.itemDigest,heldByRunId:item.origin?.runId??null}:null;
-    const out=await repository.commitVersion({filmId:id,expected:replayOf?expectedFromOutcome(replayOf):item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
-     basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence,stage:stageRef});
-    if(out.ok){
-     tally.wrote=tally.wrote||out.wrote===true;
-     const kind=(out.wrote||replayOf)?(item.expected.state==='present'?'recalculated':'created'):'already_current';   // the settlement kind of a replayed commit is the durable pinned one, never an understated already_current
-     receipts[id]={kind,status:kind==='already_current'?'already_current':'created',versionId:out.versionId,inputDigest:item.inputDigest,itemDigest:item.itemDigest,generatedAt:built.version.generatedAt};
-     results[id]={status:kind==='already_current'||!out.wrote?'already_current':'created',settledAs:kind,versionId:out.versionId,inputDigest:item.inputDigest,...(!out.wrote?{replay:true}:{})};
-     if(staged&&!out.wrote){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
-    }else if(out.refusal==='fence_lost'||out.refusal==='fence_required'){
-     const late=await leaseProblem(held),closed=late?null:await readRun(runId);
-     fenceLost=late?late.refusal:(closed&&closed.status!=='running'?'run_finished':'lease_lost');
-     results[id]={status:'refused',refusal:fenceLost,detail:late?late.detail:out.detail};
-    }else{
-     results[id]={status:'refused',refusal:out.refusal,detail:out.detail,inputDigest:item.inputDigest};
-     if(staged&&['pointer_moved','stale_owner'].includes(out.refusal)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
-    }
+    prepared.push({item,staged,id,replayOf,built,kind:item.expected.state==='present'?'recalculated':'created'});
    }catch(error){
     if(error instanceof Refusal)throw error;
     results[id]={status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest};   // per-film exception isolation
    }
   }
-  const settledNow=Object.keys(receipts).length>0||Object.keys(failures).length>0;
-  if(!settledNow){
-   if(fenceLost)return {ok:false,refusal:fenceLost,detail:'lost_during_submit',results,wrote:tally.wrote};
-   return {ok:true,wrote:tally.wrote,results};
+  if(!prepared.length&&!Object.keys(candidateFailures).length){
+   if(Object.keys(results).length||!terminal)return {ok:true,wrote:tally.wrote,results};
   }
-  // the run record: receipts and failures (durable, retryHeal pending) first, then the retries for EVERY unconfirmed failure, then the confirmation
-  const merged={...run,results:{...run.results,...receipts},failures:{...run.failures,...failures}};
-  if(Object.values(merged.failures).some(f=>f.healed!==true))merged.retryHeal='pending';
-  let latest;
-  try{latest=await persistRun(merged,{lease:held,gate,expectRevision:run.revision??null});tally.wrote=true;}
-  catch(error){
-   if(error instanceof Refusal)return {ok:false,refusal:error.refusal,detail:error.detail,results,wrote:tally.wrote};
-   throw error;
+  // ---- A: the durable settlement intents and failures, in ONE run write under the revision compare-and-set. A success and a failure of the same Film are mutually exclusive here (whichever write lands first moves the
+  // revision; the other re-reads, sees it and refuses), so no Film is ever settled twice, and the original attempt outcome is preserved.
+  let latest=null;
+  for(let attempt=0;attempt<4;attempt++){
+   const fresh=await readRun(runId);
+   if(!fresh||fresh.recoveredByRunId||fresh.status!=='running'){
+    const why=!fresh?'run_not_found':fresh.recoveredByRunId?'run_recovered':'run_finished';
+    for(const entry of prepared)if(!results[entry.id])results[entry.id]={status:'refused',refusal:why,inputDigest:entry.item.inputDigest};
+    for(const id of Object.keys(candidateFailures))results[id]={status:'refused',refusal:why};
+    return {ok:false,refusal:why,detail:'lost_during_submit',results,wrote:tally.wrote};
+   }
+   const conflict=(id,digest,asFailure)=>{
+    const settled=fresh.results?.[id],failed=fresh.failures?.[id],inflight=fresh.pending?.[id];
+    if(settled)return settled.itemDigest===digest&&!asFailure?{status:'already_current',versionId:settled.versionId,inputDigest:settled.inputDigest,replay:true,settledAs:settled.kind}:{status:'refused',refusal:'idempotency_collision',detail:'settled_concurrently'};
+    if(failed)return failed.itemDigest===digest&&asFailure?{status:'validation_failure',validation:failed.validation,replay:true}:{status:'refused',refusal:'idempotency_collision',detail:'failed_concurrently'};
+    if(inflight&&(asFailure||inflight.itemDigest!==digest))return {status:'refused',refusal:'settlement_in_flight',detail:'pending_intent'};
+    return null;
+   };
+   const intents={},failures={};
+   for(const entry of [...prepared]){
+    const blocked=conflict(entry.id,entry.item.itemDigest,false);
+    if(blocked){results[entry.id]=blocked;prepared.splice(prepared.indexOf(entry),1);continue;}
+    intents[entry.id]={itemDigest:entry.item.itemDigest,inputDigest:entry.item.inputDigest,versionId:entry.replayOf?entry.replayOf.versionId:entry.built.version.versionId,kind:entry.kind,generatedAt:entry.built.version.generatedAt,replay:Boolean(entry.replayOf)};
+   }
+   for(const [id,failure] of Object.entries(candidateFailures)){
+    const blocked=conflict(id,failure.itemDigest,true);
+    if(blocked){results[id]=blocked;delete candidateFailures[id];continue;}
+    failures[id]=failure;results[id]={status:'validation_failure',validation:failure.validation};
+   }
+   if(!Object.keys(intents).length&&!Object.keys(failures).length){return {ok:true,wrote:tally.wrote,results};}
+   const merged={...fresh,pending:{...(fresh.pending||{}),...intents},failures:{...(fresh.failures||{}),...failures}};
+   if(Object.values(merged.failures).some(f=>f.healed!==true))merged.retryHeal='pending';
+   try{latest=await persistRun(merged,{lease:held,gate,expectRevision:fresh.revision??null});tally.wrote=true;break;}
+   catch(error){
+    if(error instanceof Refusal&&error.refusal==='run_changed'&&attempt<3)continue;
+    if(error instanceof Refusal){
+     for(const entry of prepared)if(!results[entry.id])results[entry.id]={status:'refused',refusal:error.refusal,inputDigest:entry.item.inputDigest};
+     for(const id of Object.keys(failures))results[id]={status:'refused',refusal:error.refusal};
+     return {ok:false,refusal:error.refusal,detail:error.detail,results,wrote:tally.wrote};
+    }
+    throw error;
+   }
   }
+  if(!latest)return {ok:false,refusal:'run_changed',detail:'settlement_raced',results,wrote:tally.wrote};
+  // ---- B: the Film commits (each in its own guarded batch, with the run-open and marker guards)
+  const fence={control,lease:held,authority:{generation:authority.generation},runOpen:{runId},gate:gateOf};
+  const receipts={},aborted=new Set();
+  let fenceLost=null;
+  for(const entry of prepared){
+   const {item,staged,id,replayOf,built,kind}=entry;
+   if(fenceLost){results[id]={status:'not_attempted',reason:fenceLost};aborted.add(id);continue;}
+   if(replayOf){
+    receipts[id]={kind,status:'created',versionId:replayOf.versionId,inputDigest:item.inputDigest,itemDigest:item.itemDigest,generatedAt:built.version.generatedAt};
+    results[id]={status:'already_current',settledAs:kind,versionId:replayOf.versionId,inputDigest:item.inputDigest,replay:true};
+    continue;
+   }
+   try{
+    const stageRef=staged?{authority:{generation:authority.generation},itemDigest:item.itemDigest,heldByRunId:item.origin?.runId??null}:null;
+    const out=await repository.commitVersion({filmId:id,expected:item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
+     basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence,stage:stageRef});
+    if(out.ok){
+     tally.wrote=tally.wrote||out.wrote===true;
+     const settled=out.wrote?kind:'already_current';
+     receipts[id]={kind:out.wrote?kind:kind,status:'created',versionId:out.versionId,inputDigest:item.inputDigest,itemDigest:item.itemDigest,generatedAt:built.version.generatedAt};
+     results[id]={status:out.wrote?'created':'already_current',settledAs:settled,versionId:out.versionId,inputDigest:item.inputDigest,...(!out.wrote?{replay:true}:{})};
+     if(staged&&!out.wrote){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
+    }else if(out.refusal==='fence_lost'||out.refusal==='fence_required'){
+     const late=await leaseProblem(held),closed=late?null:await readRun(runId);
+     fenceLost=late?late.refusal:(closed&&closed.status!=='running'?'run_finished':'lease_lost');
+     results[id]={status:'refused',refusal:fenceLost,detail:late?late.detail:out.detail};aborted.add(id);
+    }else{
+     results[id]={status:'refused',refusal:out.refusal,detail:out.detail,inputDigest:item.inputDigest};aborted.add(id);
+     if(staged&&['pointer_moved','stale_owner'].includes(out.refusal)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
+    }
+   }catch(error){
+    if(error instanceof Refusal)throw error;
+    results[id]={status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest};aborted.add(id);   // per-film exception isolation
+   }
+  }
+  // ---- C: the receipts replace the intents (a refused or aborted commit just drops its intent). A failed receipt write is not an error of the settlement: the intents stay and reconcile promotes them.
+  const settledIds=new Set(Object.keys(receipts)),dropIds=new Set([...aborted]);
   let retryHeal;
+  if(settledIds.size||dropIds.size||latest.retryHeal==='pending'){
+   const pendingNext={...(latest.pending||{})};for(const id of [...settledIds,...dropIds])delete pendingNext[id];
+   const next={...latest,results:{...(latest.results||{}),...receipts},pending:pendingNext};
+   if(!Object.keys(next.pending).length)delete next.pending;
+   try{latest=await persistRun(next,{lease:held,gate,expectRevision:latest.revision});tally.wrote=true;}
+   catch(error){if(!(error instanceof Refusal))throw error;return {ok:!fenceLost,...(fenceLost?{refusal:fenceLost,detail:'lost_during_submit'}:{}),wrote:tally.wrote,results,receiptsDeferred:true,...(latest.retryHeal==='pending'?{retryHeal:'pending'}:{})};}
+  }
   if(latest.retryHeal==='pending'){
-   const healed=await healRetries(latest,{fence:{control,lease:held,authority:{generation:authority.generation},gate:{condition:gate.condition,binds:gate.binds}}});
+   const healed=await healRetries(latest,{fence:{control,lease:held,authority:{generation:authority.generation},gate:gateOf}});
    if(healed.wrote)tally.wrote=true;
    const cleared={...latest,failures:healed.failures};
    if(healed.complete)delete cleared.retryHeal;
    try{await persistRun(cleared,{lease:held,gate,expectRevision:latest.revision});tally.wrote=true;retryHeal=healed.complete?undefined:'pending';}
    catch(error){if(!(error instanceof Refusal))throw error;retryHeal='pending';}
   }
+  if(fenceLost&&!Object.values(results).some(r=>r.status==='created'||r.status==='already_current'))return {ok:false,refusal:fenceLost,detail:'lost_during_submit',results,wrote:tally.wrote};
   return {ok:!fenceLost,...(fenceLost?{refusal:fenceLost,detail:'lost_during_submit'}:{}),wrote:tally.wrote,results,...(retryHeal?{retryHeal}:{})};
  }
 
@@ -614,8 +695,9 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
     try{current=await persistRun(cleared,{lease:held,gate,expectRevision:run.revision??null});tally.wrote=true;}
     catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')continue;throw error;}
    }
+   if(Object.keys(current.pending||{}).length&&!manifest)return refuse('run_not_found','manifest',{wrote:tally.wrote});   // no terminal reconciliation without the manifest
    const rec=await reconcile(current,manifest);               // a committed Film whose receipt was lost is counted before the terminal Event, and a commit that lands after this read fails the count guard below
-   current={...current,results:rec.results};
+   current={...current,results:rec.results};delete current.pending;
    const pending=current.selectedIds.filter(id=>!current.results[id]&&!current.failures[id]);
    const status=reason||pending.length?'partial':'complete',stopReason=reason||(pending.length?'selected_not_settled':'batch_complete');
    const closed={...current,status,stopReason,completedAt:iso(now())};

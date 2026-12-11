@@ -83,6 +83,13 @@ async function started(w,{ids=['film:1','film:2'],runId='run1',size=10,lease=LEA
 }
 const refused=(out,why)=>{assert.equal(out.ok,false,JSON.stringify(out));assert.equal(out.refusal,why,JSON.stringify(out));};
 const runOf=async(w,id='run1')=>w.runner.readRun(id);
+// the crash window of the settlement protocol: the Film commit is durable, the receipt had not yet replaced the intent
+const loseReceipt=async(w,id='film:1')=>{
+ const run=await runOf(w),r=run.results[id];
+ run.pending={...(run.pending||{}),[id]:{itemDigest:r.itemDigest,inputDigest:r.inputDigest,versionId:r.versionId,kind:r.kind,generatedAt:r.generatedAt,replay:false}};
+ delete run.results[id];
+ sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(run).replace(/'/g,"''")+"' WHERE run_id='run1'");
+};
 
 // ---- 1. constants are the existing contracts -------------------------------------------------------------------------------------------------------------------------------------------------------------
 assert.equal(Run.RETRY_BUDGET,Sel.RETRY_BUDGET);
@@ -168,15 +175,13 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const w=world();
  const {manifest}=await started(w);
  const first=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
- const run=await runOf(w);delete run.results['film:1'];
- sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(run).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ await loseReceipt(w);
  w.time=NOW+5000;
  const replay=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
  assert.equal(replay.results['film:1'].status,'already_current',JSON.stringify(replay));
  assert.equal(replay.results['film:1'].versionId,first.results['film:1'].versionId);
  assert.equal(count(w.file,'film_prediction_version'),1);
- const lost=await runOf(w);delete lost.results['film:1'];
- sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(lost).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ await loseReceipt(w);
  const other=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1',{rating:2})]});
  assert.equal(other.results['film:1'].refusal,'idempotency_collision');
  assert.equal(count(w.file,'film_prediction_version'),1);
@@ -384,8 +389,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const w=world();
  const {manifest}=await started(w,{ids:['film:1','film:2']});
  await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
- const lost=await runOf(w);delete lost.results['film:1'];
- sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(lost).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ await loseReceipt(w);
  const done=await w.runner.complete({runId:'run1',lease:LEASE});
  assert.equal(done.ok,true,JSON.stringify(done));
  const run=await runOf(w);
@@ -396,29 +400,51 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const w2=world();
  const {manifest:m2}=await started(w2,{ids:['film:1']});
  await w2.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m2,'film:1')]});
- const l2=await runOf(w2);delete l2.results['film:1'];
- sql(w2.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(l2).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ await loseReceipt(w2);
  await w2.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m2,'film:1')]});
  assert.equal((await runOf(w2)).results['film:1'].kind,'created');
- // a commit that lands AFTER the complete's reconcile read but before its close makes the close fail its count guard; complete re-reads, reconciles it and settles once
+ // real interleaving 1: a complete lands between the durable intent and the Film commit: the intent has no version and is dropped, the close succeeds, the late commit is refused by the run-open guard
  const w3=world();
  const {manifest:m3}=await started(w3,{ids:['film:1','film:2']});
  await w3.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m3,'film:1')]});
- let injected=false;
- const racing=w3.build({repository:{...w3.repository,readVersionsOfRun:async id=>{
-  const rows=await w3.repository.readVersionsOfRun(id);
-  if(!injected){injected=true;
-   const fp=Repo.fingerprintIdentityOf({kind:'fixture',content:'late',fingerprintSchemaVersion:1});
-   const payload={filmId:'film:2',predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:iso(NOW+3)};
-   const late=await w3.repository.commitVersion({filmId:'film:2',expected:{state:'absent'},version:{versionId:Repo.versionIdOf(payload),payloadJson:JSON.stringify(payload),predictedRating:3,probability4Plus:0.3,confidence:'low',profileVersion:3,profileHash:PROFILE.hash,predictionPromptVersion:1,runId:'run1',generatedAt:iso(NOW+3)},
-    generation:{runId:'run1',inputDigest:'late',discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:iso(NOW+3)},basis:basisOf('late'),generationBasis:basisOf('late'),fence:{control:{},lease:LEASE}});
-   assert.equal(late.ok,true,JSON.stringify(late));
-  }
-  return rows;}}});
- const closed=await racing.complete({runId:'run1',lease:LEASE});
- assert.equal(closed.ok,true,JSON.stringify(closed));assert.equal(injected,true);
+ let closedMid=null;
+ const pausing=w3.build({repository:{...w3.repository,commitVersion:async args=>{closedMid=await w3.build().complete({runId:'run1',lease:LEASE});return w3.repository.commitVersion(args);}}});
+ const late=await pausing.submit({runId:'run1',lease:LEASE,items:[submitOf(m3,'film:2')]});
+ assert.equal(closedMid.ok,true,JSON.stringify(closedMid));
+ assert.equal(count(w3.file,'film_prediction_version',"film_id='film:2'"),0,'a commit after the close is refused in its own batch');
+ assert.equal(late.results['film:2'].refusal,'run_finished');
  const ev3=JSON.parse(sql(w3.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
- assert.equal(ev3.added,2,'the late commit is in the one terminal Event');assert.equal(count(w3.file,'prediction_event_outbox',"run_id='run1'"),1);
+ assert.equal(ev3.added,1);assert.equal(count(w3.file,'prediction_event_outbox',"run_id='run1'"),1);
+ // real interleaving 2: the Film commit is durable and a complete lands BEFORE the receipt: the intent is verified against the manifest and the version row, promoted to its exact receipt and counted once
+ const w4=world();
+ const {manifest:m4}=await started(w4,{ids:['film:1','film:2']});
+ await w4.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m4,'film:1')]});
+ let closedAfter=null;
+ const crashy=w4.build({repository:{...w4.repository,commitVersion:async args=>{const out=await w4.repository.commitVersion(args);closedAfter=await w4.build().complete({runId:'run1',lease:LEASE});return out;}}});
+ const raced=await crashy.submit({runId:'run1',lease:LEASE,items:[submitOf(m4,'film:2')]});
+ assert.equal(closedAfter.ok,true,JSON.stringify(closedAfter));
+ assert.equal(raced.results['film:2'].status,'created');
+ const ev4=JSON.parse(sql(w4.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(ev4.added,2,'both committed Films are in the single terminal Event');
+ const stored4=(await runOf(w4)).results['film:2'];
+ assert.equal(stored4.reconciled,true);assert.ok(/^[0-9a-f]{64}$/.test(stored4.itemDigest),'the exact submitted identity is recovered from the durable intent');
+ // an exact terminal replay of the submitted item is accepted read-only; changed content is refused
+ const snap4=snapshot(w4.file);
+ const replay4=await w4.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m4,'film:2')]});
+ assert.equal(replay4.ok,true,JSON.stringify(replay4));assert.equal(replay4.results['film:2'].status,'already_current');assert.equal(replay4.wrote,false);assert.equal(snapshot(w4.file),snap4);
+ const changed4=await w4.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m4,'film:2',{rating:2})]});
+ assert.equal(changed4.results['film:2'].refusal,'idempotency_collision');
+ // a version that merely carries the run id, with no recorded intent, is never accepted by reconcile
+ const w5=world();
+ const {manifest:m5}=await started(w5,{ids:['film:1']});
+ const fp=Repo.fingerprintIdentityOf({kind:'fixture',content:'synthetic',fingerprintSchemaVersion:1});
+ const payload={filmId:'film:1',predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:iso(NOW+3)};
+ const synthetic=await w5.repository.commitVersion({filmId:'film:1',expected:{state:'absent'},version:{versionId:Repo.versionIdOf(payload),payloadJson:JSON.stringify(payload),predictedRating:3,probability4Plus:0.3,confidence:'low',profileVersion:3,profileHash:PROFILE.hash,predictionPromptVersion:1,runId:'run1',generatedAt:iso(NOW+3)},
+  generation:{runId:'run1',inputDigest:'late',discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:iso(NOW+3)},basis:basisOf('late'),generationBasis:basisOf('late'),fence:{control:{},lease:LEASE}});
+ assert.equal(synthetic.ok,true,JSON.stringify(synthetic));
+ const doneSynthetic=await w5.runner.complete({runId:'run1',lease:LEASE});
+ assert.equal(doneSynthetic.ok,true,JSON.stringify(doneSynthetic));
+ assert.equal((await runOf(w5)).results['film:1'],undefined,'no receipt is invented from the run id alone');
 }
 {
  // a complete that races a hold leaves no new stage work on the terminal run (the stage batch carries the run-open guard)
@@ -459,11 +485,11 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  sql(w.file,"DELETE FROM prediction_run WHERE run_id='run1'");
  w.selected=['film:1'];
  const changed={...CONTEXT,profileHash:H('profile2'),profileVersion:4};
- refused(await w.runner.start({runId:'run1',size:3,context:changed,profile:{hash:H('profile2'),version:4},lease:LEASE}),'manifest_conflict');
+ refused(await w.runner.start({runId:'run1',size:10,context:changed,profile:{hash:H('profile2'),version:4},lease:LEASE}),'manifest_conflict');
  assert.equal(count(w.file,'prediction_run'),0,'a different invocation never creates a run from the adopted manifest');
- refused(await w.runner.start({runId:'run1',size:3,context:{...CONTEXT,predictionPromptVersion:2},profile:PROFILE,lease:LEASE}),'manifest_conflict');
- refused(await w.runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:{...LEASE,epoch:2}}),'lease_lost');
- const ok=await w.runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE});
+ refused(await w.runner.start({runId:'run1',size:10,context:{...CONTEXT,predictionPromptVersion:2},profile:PROFILE,lease:LEASE}),'manifest_conflict');
+ refused(await w.runner.start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:{...LEASE,epoch:2}}),'lease_lost');
+ const ok=await w.runner.start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:LEASE});
  assert.equal(ok.ok,true,JSON.stringify(ok));assert.equal(ok.replay,true);
 }
 
