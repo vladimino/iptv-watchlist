@@ -1,11 +1,11 @@
 # ADR 0253: A passing Canonical Person V1 may retain one immutable private terminal replica as the proof input of O3
 
-**Status:** Proposed  
-**Original decision date:** unknown (concept direction recorded 2026-12-11; no ADR disposition yet)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-11  
 **Recorded at:** 2026-12-11  
-**Approval source:** not documented (the ADR-specific Product Owner decision is still required by the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate)). Concept direction only: [Product Owner «согласен», variant C, on the AIR-763 card, 11 Dec 2026](https://trello.com/c/ETPLQq6T#comment-6b1b43c6a944eac3907dd262), which is neither the final disposition of this record nor a production GO.  
+**Approval source:** [Product Owner final disposition, recorded by the Delivery Controller, 2026-12-11](https://github.com/vladimino/iptv-watchlist/pull/1451#issuecomment-7605750198): «принимаю», option C, after [independent design PASS](https://github.com/vladimino/iptv-watchlist/pull/1451#pullrequestreview-6290873824). Earlier [concept direction](https://trello.com/c/ETPLQq6T#comment-6b1b43c6a944eac3907dd262). No production GO.  
 **Related work:** [AIR-763](https://trello.com/c/ETPLQq6T); [PR #1448](https://github.com/vladimino/iptv-watchlist/pull/1448) (baseline + causal delta runner, merged); [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decisions 11 and 12  
-**Supersedes:** None. Complements decision 11 steps 5 and 6 of ADR 0236 once Accepted; it changes no technical decision of that record.  
+**Supersedes:** None. Complements decision 11 steps 5 and 6 of ADR 0236; it changes no technical decision of that record.  
 **Superseded by:** None
 
 ## Context
@@ -48,11 +48,11 @@ Reversible: delete the artifact; the production data, markers, schema, flags and
 
 ## Evidence
 
-- **Original decision:** concept direction on [AIR-763](https://trello.com/c/ETPLQq6T#comment-6b1b43c6a944eac3907dd262); final ADR disposition pending.
+- **Original decision:** concept direction on [AIR-763](https://trello.com/c/ETPLQq6T#comment-6b1b43c6a944eac3907dd262); [Final ADR acceptance, option C](https://github.com/vladimino/iptv-watchlist/pull/1451#issuecomment-7605750198), 2026-12-11.
 - **Implementation:** none yet; the baseline runner is [PR #1448](https://github.com/vladimino/iptv-watchlist/pull/1448).
 - **Dated verification:** not recorded.
 - **Uncertainty:** whether an artifact of the real catalog size (about 56 thousand Person holders) is practical to copy and verify within one O3 window; to be measured offline on synthetic size, not on real data, before the exact GO.
 
 ## Follow-ups
 
-AIR-763 (retention implementation after Acceptance); AIR-764 (O3, blocked, not started by this record).
+AIR-763 (retention implementation authorized by this Accepted ADR); AIR-764 (O3, blocked, not started by this record).
