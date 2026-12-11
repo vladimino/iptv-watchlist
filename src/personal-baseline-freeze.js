@@ -19,7 +19,7 @@
 // inventory, or a required document is absent), `freeze_inconsistent` (malformed rows or documents, a required document with malformed content,
 // a read result of the wrong shape). Nothing is repaired, defaulted or guessed: the links document is required and must be a JSON object; an
 // absent optional document is recorded as absent.
-import {canonicalJson,sectionDigest} from './personal-baseline.js';
+import {canonicalJson,sectionDigest,manifestDigest as manifestDigestOf} from './personal-baseline.js';
 
 export const FREEZE_VERSION=1;
 export class PersonalFreezeError extends Error{
@@ -223,5 +223,5 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
 // The bundle's identity for the package pins: the SHA-256 over its WHOLE manifest (id, completeness flag, freeze instant, every section pin and the
 // freeze provenance) in canonical form. This is the one shared definition: it is the manifest digest that `legacyInventory.manifestDigest` of the
 // AIR-901 planner carries (`sectionDigest(manifest)`), so the same generated bundle yields one digest for both cards.
-export const manifestDigest=bundle=>sectionDigest(bundle.manifest);
+export const manifestDigest=bundle=>manifestDigestOf(bundle.manifest);
 export {canonicalJson};
