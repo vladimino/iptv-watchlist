@@ -30,8 +30,14 @@ async function viewIndexD1Version(env){
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
 // A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
-const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved'];
-const viewPredictionSelect=env=>typeof PredictionViewRead==='undefined'?null:PredictionViewRead.select(env);
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_recovery_moved'];
+// A legacy selection returns the closing route observation too: the consumer keeps its unchanged path and still refuses when the route moved during the request. `holder.legacy` carries it to the end of the response.
+const viewPredictionSelect=async(env,holder=null)=>{
+ if(typeof PredictionViewRead==='undefined')return null;
+ const selected=await PredictionViewRead.select(env);
+ if(selected?.legacy){if(holder)holder.legacy=selected;return null;}
+ return selected||null;
+};
 const viewPredictionRefusal=error=>VIEW_PREDICTION_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
 function viewPredictionRefuse(code){const error=new Error(code);error.code=code;return error;}
 // The keys listed are read. A key either has a PROVED answer or the whole answer refuses (typed, never a silent empty entry): `present` and `absent` (a proven absence of a prediction, also a proven absence of
@@ -49,7 +55,10 @@ async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
  }
  for(const [a,b] of sameFilm){
   const left=answer.byKey[a],right=answer.byKey[b];
-  if(left?.filmId&&right?.filmId&&left.filmId!==right.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');
+  // A declared pair denotes ONE Film: both spellings must resolve to the same canonical Film. A one-sided mapping (one resolved, the other absent) or two absent keys are not proof of equivalence; the
+  // pair is unproved unless it resolves identically, so the response never assumes a verified Film for a spelling no claim proves.
+  if(left?.filmId&&right?.filmId){if(left.filmId!==right.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');}
+  else if(!!left?.filmId!==!!right?.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');
  }
  return merged;
 }
@@ -735,8 +744,8 @@ async function catalogFilmRoute(env,tmdbId){
  const publication=await optional('publication',()=>epgPublicationReadOnly(env));
  const pinnedRunId=publication?.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
  // AIR-919: at the `film_id` prediction route the page reads the ratings-only index and exactly its own two keys through the scoped reader; the default (legacy, or no seam) is the unchanged whole-index read.
- let predictionScope=null;
- try{predictionScope=await viewPredictionSelect(env);}
+ let predictionScope=null;const routeObservation={legacy:null};
+ try{predictionScope=await viewPredictionSelect(env,routeObservation);}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  const [programme,watchlist,index,profile]=await Promise.all([
   pinnedRunId?optional('programme',()=>catalogGenerationCopy(env,publication,pinnedRunId,'programme.json')):null,
@@ -809,7 +818,10 @@ async function catalogFilmRoute(env,tmdbId){
   throw error;
  }
  let responseRunId=runId;
- let page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ let page;
+ // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
+ try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
+ catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  if(aggregateActive){
   page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
   if(page.showsFromAggregate){
@@ -826,6 +838,9 @@ async function catalogFilmRoute(env,tmdbId){
  // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
  if(predictionScope){
   try{await predictionScope.still();}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }else if(routeObservation.legacy){
+  try{await routeObservation.legacy.still();}
   catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  }
  return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
@@ -927,11 +942,11 @@ async function catalogAvailableRoute(env){
  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
  const watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null;
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null;const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   const programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  predictionScope=await viewPredictionSelect(env);
+  predictionScope=await viewPredictionSelect(env,routeObservation);
   const others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
@@ -973,11 +988,16 @@ async function catalogAvailableRoute(env){
   }catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
   // The closing observations come last, after the scoped reads and the metadata and Watchlist closing checks: the selected route and the identity read-sets must still hold for the WHOLE composed answer.
   const refused=await finishComposition();if(refused)return refused;
-  const answer=catalogAvailable({...inputs,index:seeded,freshness});
+  let answer;
+  // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
+  try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   return json(answer);
  }
- return json(catalogAvailable({...inputs,index:seeded,freshness}));
+ const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
+ // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
+ if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ return json(legacyAnswer);
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. Every other film is only looked at by the identity bridge

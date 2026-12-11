@@ -46,11 +46,13 @@ export async function resolveStorageKeys(env,keys,{budget=null}={}){
   typed.forEach((key,index)=>{
    const answer=results[index];
    if(!answer){result[key]={state:'unknown',reason:'identity_unproved'};return;}
+   // The read-set of an ABSENT answer is captured too: a key that acquires a claim during the request must refuse at the closing fence, never be served as "no prediction".
+   const capture=()=>{if(answer.capture&&!captures.has(answer.capture.digest))captures.set(answer.capture.digest,{keys:answer.capture.keys,digest:answer.capture.digest,generation:answer.capture.generation});};
    if(answer.verdict==='found'||answer.verdict==='redirected'){
     result[key]={state:'resolved',filmId:answer.filmId,...(answer.redirectedFrom?.length?{redirectedFrom:answer.redirectedFrom}:{})};
-    if(answer.capture&&!captures.has(answer.capture.digest))captures.set(answer.capture.digest,{keys:answer.capture.keys,digest:answer.capture.digest,generation:answer.capture.generation});
+    capture();
    }
-   else if(answer.verdict==='absent')result[key]={state:'unresolved',reason:'no_claim'};
+   else if(answer.verdict==='absent'){result[key]={state:'unresolved',reason:'no_claim'};capture();}
    else if(answer.verdict==='unavailable'||answer.verdict==='invalid')result[key]={state:'unknown',reason:'identity_'+(answer.reason||answer.verdict)};
    else result[key]={state:'identity_conflict',reason:answer.verdict+(answer.reason?':'+answer.reason:'')};
   });
@@ -109,16 +111,52 @@ export async function readViewEntries({env,facade,keys,moodFacet=null,budget=nul
   const mapping=resolved[key];
   if(mapping.state!=='resolved'){byKey[key]={state:mapping.state,reason:mapping.reason,entry:null};continue;}
   const facts=films[mapping.filmId]??{state:'unknown',reason:'missing_answer'};
-  byKey[key]={state:facts.state,filmId:mapping.filmId,...(mapping.redirectedFrom?{redirectedFrom:mapping.redirectedFrom}:{}),...(facts.reason?{reason:facts.reason}:{}),...(facts.to?{to:facts.to}:{}),fingerprintState:facts.fingerprintState??null,...(facts.fingerprintReason?{fingerprintReason:facts.fingerprintReason}:{}),entry:facts.state==='present'||facts.state==='absent'?viewEntryOf(facts,moodFacet):null};
+  byKey[key]={state:facts.state,filmId:mapping.filmId,...(facts.versionId?{versionId:facts.versionId,boundGenerationId:facts.boundGenerationId}:{}),...(facts.fingerprint?{currentGenerationId:facts.fingerprint.generationEventId,fingerprintHash:facts.fingerprint.fingerprintHash}:{}),...(mapping.redirectedFrom?{redirectedFrom:mapping.redirectedFrom}:{}),...(facts.reason?{reason:facts.reason}:{}),...(facts.to?{to:facts.to}:{}),fingerprintState:facts.fingerprintState??null,...(facts.fingerprintReason?{fingerprintReason:facts.fingerprintReason}:{}),entry:facts.state==='present'||facts.state==='absent'?viewEntryOf(facts,moodFacet):null};
  }
  return {route,token,byKey,captures};
 }
 
-// The Worker-facing seam (`PredictionViewRead` in the Worker scope, wired by P17e). `facadeFor(env)` yields the P17a facade of the request; `recoveryFor(env)` (optional) yields the CANONICAL recovery facts the
-// freshness rule needs (the provider boundary shared with AIR-918): without it the scope answers `prediction_view_recovery_unproven`, never a legacy overlay and never "no recovery".
-// `select(env)` reads the route ONCE and pins its token: `legacy` (the default) answers null so the consumer takes its unchanged path; an unreadable route refuses; at `film_id` it answers the scope below.
-// `read` refuses a token that moved during the read and remembers the identity read-sets; `still` re-reads the route AND the identity read-sets after the consumer composed its WHOLE answer (the Ratings,
-// metadata and membership operations included), so a response never mixes two authorities.
+// The canonical recovery observation (AIR-919 second review P1.1a). The freshness rule needs recovery facts keyed by the CANONICAL Film and the exact version/generation, plus the verdict of the material-input
+// currency (ADR 0245 decision 7). The provider boundary is explicit and is not implemented here (P17e supplies it); until a provider proves ALL of the following the scope answers `prediction_view_recovery_unproven`:
+//   coverage === 'canonical', ready === true, a non-empty string `revision`, and the functions
+//   `deniesPrediction({filmId,versionId,generationId})`, `deniesFingerprint({filmId,generationId,fingerprintHash})`, `materiallyStale({filmId,versionId,generationId})` (a boolean: the recorded input basis no longer
+//   matches the Film's current material input; anything else is unproved) and `observe()` (the same {coverage,ready,revision} again, for the closing fence).
+// The consumers keep their public ids: `ownersOf` maps each key read to the PROVED canonical owner and exact version/generation of its facts (never to the payload's historical `filmId`); the adapter below presents
+// the legacy-shaped overlay interface of the freshness rule over those canonical facts, and refuses a key it has no proved owner for.
+const observationProblem=provider=>{
+ if(!provider||typeof provider!=='object')return 'no_provider';
+ if(provider.coverage!=='canonical')return 'coverage';
+ if(provider.ready!==true)return 'not_ready';
+ if(!text(provider.revision))return 'no_revision';
+ return null;
+};
+const recoveryProblem=provider=>{
+ const observed=observationProblem(provider);
+ if(observed)return observed;
+ for(const name of ['deniesPrediction','deniesFingerprint','materiallyStale','observe'])if(typeof provider[name]!=='function')return 'missing_'+name;
+ return null;
+};
+function canonicalRecoveryAdapter(provider,ownersOf,refuse){
+ const owner=key=>{
+  const fact=ownersOf.get(String(key));
+  if(!fact||!text(fact.filmId))throw refuse('prediction_view_recovery_unproven','no proved owner for '+String(key));
+  return fact;
+ };
+ const verdict=value=>{if(typeof value!=='boolean')throw refuse('prediction_view_recovery_unproven','verdict not boolean');return value;};
+ return {
+  ready:true,revision:provider.revision,size:provider.size??null,coverage:'canonical',
+  deniesPrediction(key){const fact=owner(key);if(!text(fact.versionId))throw refuse('prediction_view_recovery_unproven','no version fact');return verdict(provider.deniesPrediction({filmId:fact.filmId,versionId:fact.versionId,generationId:fact.boundGenerationId??null}));},
+  deniesFingerprint(key){const fact=owner(key);return verdict(provider.deniesFingerprint({filmId:fact.filmId,generationId:fact.currentGenerationId??null,fingerprintHash:fact.fingerprintHash??null}));},
+  materiallyStale(key){const fact=owner(key);if(!text(fact.versionId))throw refuse('prediction_view_recovery_unproven','no version fact');return verdict(provider.materiallyStale({filmId:fact.filmId,versionId:fact.versionId,generationId:fact.boundGenerationId??null}));},
+ };
+}
+
+// The Worker-facing seam (`PredictionViewRead` in the Worker scope, wired by P17e). `facadeFor(env)` yields the P17a facade of the request; `recoveryFor(env)` (optional) yields the CANONICAL recovery provider described above:
+// without a provider that proves its coverage, readiness and revision the scope answers `prediction_view_recovery_unproven`, never a legacy overlay and never "no recovery".
+// `select(env)` reads the route ONCE and pins its token. At `film_id` it answers the scope below. At `legacy` (the default) it answers `{legacy:true,token,still}`: the consumer takes its unchanged path but STILL closes the
+// original route observation at the end of its response (a route that moved during the request refuses instead of mixing two authorities). An unreadable route refuses.
+// `read` refuses a token that moved during the read and remembers the identity read-sets and the canonical owner of every key; `still` closes the whole answer after the consumer composed it (the Ratings, metadata and
+// membership operations included): identity read-sets (negative ones too) first, then the pinned recovery observation, and LAST the original route, so movement during any earlier read refuses.
 export function createPredictionViewRead({facadeFor,recoveryFor=null}){
  if(typeof facadeFor!=='function')throw new PredictionViewError('facade_factory_required');
  const refuse=(code,detail)=>new PredictionViewError(code,detail);
@@ -127,27 +165,42 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
    const facade=facadeFor(env);
    const pinned=await facade.route();
    if(pinned.problem)throw refuse('prediction_view_route_unreadable');
-   if(pinned.route!=='film_id')return null;
-   const captures=new Map();
+   const closeRoute=async()=>{
+    const now=await facade.route();
+    if(now.problem||now.route!==pinned.route||now.token!==pinned.token)throw refuse('prediction_view_route_moved');
+    return true;
+   };
+   if(pinned.route!=='film_id')return {legacy:true,token:pinned.token,still:closeRoute};
+   const captures=new Map(),owners=new Map();
+   let provider=null,pinnedRevision=null;
    return {
     token:pinned.token,
     async read(keys,moodFacet=null){
      const answer=await readViewEntries({env,facade,keys,moodFacet});
      if(answer.route!==null&&(answer.route!==pinned.route||answer.token!==pinned.token))throw refuse('prediction_view_route_moved');
      for(const capture of answer.captures)captures.set(capture.digest,capture);
+     for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,{filmId:state.filmId,versionId:state.versionId??null,boundGenerationId:state.boundGenerationId??null,currentGenerationId:state.currentGenerationId??null,fingerprintHash:state.fingerprintHash??null});
      return answer;
     },
     async recovery(){
-     if(typeof recoveryFor!=='function')throw refuse('prediction_view_recovery_unproven');
-     const overlay=await recoveryFor(env);
-     if(!overlay||typeof overlay.deniesPrediction!=='function'||typeof overlay.deniesFingerprint!=='function')throw refuse('prediction_view_recovery_unproven');
-     return overlay;
+     if(typeof recoveryFor!=='function')throw refuse('prediction_view_recovery_unproven','no_provider');
+     const candidate=await recoveryFor(env);
+     const problem=recoveryProblem(candidate);
+     if(problem)throw refuse('prediction_view_recovery_unproven',problem);
+     if(provider&&candidate.revision!==pinnedRevision)throw refuse('prediction_view_recovery_moved');
+     provider=candidate;pinnedRevision=candidate.revision;
+     return canonicalRecoveryAdapter(candidate,owners,refuse);
     },
     async still(){
-     const now=await facade.route();
-     if(now.problem||now.route!==pinned.route||now.token!==pinned.token)throw refuse('prediction_view_route_moved');
      await closeIdentity(env,[...captures.values()]);
-     return true;
+     if(provider){
+      let seen;
+      try{seen=await provider.observe();}catch{throw refuse('prediction_view_recovery_unproven','observe_failed');}
+      const problem=observationProblem(seen);
+      if(problem)throw refuse('prediction_view_recovery_unproven',problem);
+      if(seen.revision!==pinnedRevision)throw refuse('prediction_view_recovery_moved');
+     }
+     return closeRoute();
     },
    };
   },

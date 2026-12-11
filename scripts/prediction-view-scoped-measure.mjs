@@ -21,7 +21,7 @@ function seed(films){
   for(let n=from;n<Math.min(films,from+chunk);n++){
    const film='film:m'+n,key='lid'+String(n).padStart(7,'0');
    const identity=R.fingerprintIdentityOf({fingerprintSchemaVersion:2,plotMechanics:['heist','n'+n],moodLabels:['calm'],execution:{pace:'slow',tone:pad('v',60)}});
-   const payload={filmId:film,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:pad('risk '+n+' ',200),matchSignals:['a','b','c'],moodLabels:['tense']};
+   const payload={filmId:film,runId:null,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:pad('risk '+n+' ',200),matchSignals:['a','b','c'],moodLabels:['tense']};
    const json=canonicalJson(payload),versionId=sha256Hex(json),event=film+':g';
    rows.film.push(`(${q(film)},1,'t','${T}')`);
    rows.ext.push(`(${q(film)},'letterboxd',${q(key)},1,0)`);

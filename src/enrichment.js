@@ -898,14 +898,14 @@ async function predictionVerdictRule(profile){
 }
 async function predictionFreshness(env,profile){return predictionFreshnessWith(await predictionRecoveryOverlay(env),profile);}
 // AIR-919: the same rule over a recovery overlay the caller supplies. The `film_id` route of the view consumers passes the CANONICAL recovery facts of its scope (never the legacy overlay); the legacy
-// path above passes the legacy overlay. The rule itself (`predictionVerdictRule`) is the one pure composition, there is no second algorithm.
+// path above passes the legacy overlay. A canonical overlay also answers `materiallyStale(key,prediction)` (the input-basis currency of ADR 0245 decision 7); the legacy overlay has none, so the legacy rule is unchanged. The rule itself (`predictionVerdictRule`) is the one pure composition, there is no second algorithm.
 async function predictionFreshnessWith(recovery,profile){
  const {mode,fingerprintMode,registry,transitionOptions,modes,verdict}=await predictionVerdictRule(profile);
  const fingerprintVerdict=(fingerprint,genres)=>fingerprintCompatibility(fingerprint,{genres},FINGERPRINT_TRANSITIONS,fingerprintTarget(),fingerprintMode,transitionOptions);
  // `filmId` (optional) lets the recovery overlay deny that film's exact stored version; without it the ordinary rule alone answers.
  return {mode,fingerprintMode,needsGenres:true,registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
-  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
-  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
+  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&!recovery.materiallyStale?.(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
+  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&!recovery.materiallyStale?.(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
   // The evaluator's own verdict for an indexed item ({outcome:'current'|'compatible'|'stale',reason}); the film page shows its reason, it never re-derives one from a version number.
   verdictOf:(item,film)=>profile&&item?.prediction?verdict(item.prediction,indexedFingerprintRecord(item),film?.genres):null,
   // The stored fingerprint may be reused for a prediction when it is exact or compatible under the transition rule.

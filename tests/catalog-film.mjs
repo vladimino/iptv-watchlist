@@ -19,6 +19,7 @@ import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import {sha256Hex as sha256HexOf} from '../src/sha256-sync.js';
 import {canonicalJson as canonicalJsonOf} from '../src/catalog-enrichment-plan.js';
 import {migrated as migratedFull,sql as sqlFull} from './prediction-d1-flow-lib.mjs';
+const PH=sha256HexOf('profile-p1'),OLDH=sha256HexOf('profile-old');
 
 // ---- 1. readFilmAdmission against a real schema (sqlite stand-in) ----
 // ADR 0162: a ratings marker that is not d1/open is refused, so the full-chain fixtures serve the (empty) ratings domain from D1.
@@ -95,9 +96,9 @@ const worker=ctx.worker,constant=name=>vm.runInContext(name,ctx);
 const envW={BUCKET:bucket,FILM_PERSON_DB_OPTIONAL:'standin'};
 const get=async id=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/'+id),envW,{waitUntil(){}});return {status:r.status,body:await r.json()};};
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222',G0='11111111-1111-4111-8111-111111111111';
-const profile={version:1,profileHash:'p1'};
+const profile={version:1,profileHash:PH};
 const FP=PR.fingerprintIdentityOf({fingerprintSchemaVersion:1,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}}),FPH=FP.fingerprintHash;
-const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:FPH,fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
+const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:PH,fingerprintHash:FPH,fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
 const fingerprint={fingerprintHash:FPH,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
 const stored=(extra={})=>({prediction:prediction(extra),fingerprintHash:FPH,impactFeatures:{fingerprintHash:FPH,fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 const show=(start,extra={})=>({channelId:'c1',channel:'One',start,end:start+2*hour,...extra});
@@ -108,7 +109,7 @@ function seed(catalog){
  for(const key of ['programme.json','epg/generations/'+G1+'/programme.json'])records.set(key,{runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}});
  records.set('watchlist.json',{updatedAt:new Date(now).toISOString(),films:[]});
  records.set(constant('profileKey'),profile);
- records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:'old'}),tmdb_13:stored()});
+ records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:OLDH}),tmdb_13:stored()});
  for(const key of ['epg/discovered-films.json','epg/generations/'+G1+'/discovered-films.json'])records.set(key,structuredClone(catalog));
 }
 const base={
@@ -562,7 +563,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  const indexKey=constant('ENRICHMENT_KEY')+'view-index.json';
  // The R2 view index as production has it: the TMDB spellings hold only watchlist facts, the lids hold the forecasts, the ratings and the watched marks.
  records.set(indexKey,{tmdb_1423191:{watchlist:true},tmdb_22004:{watchlist:true},tmdb_1272837:{watchlist:true},
-  SEXE:{...stored(),actualRating:4.5,watched:true},'1BbQ':{...stored({tasteProfileHash:'old'}),actualRating:3.5,watched:true},MwlA:{...stored(),watched:true},LID10750:{...stored(),actualRating:2,watched:true}});
+  SEXE:{...stored(),actualRating:4.5,watched:true},'1BbQ':{...stored({tasteProfileHash:OLDH}),actualRating:3.5,watched:true},MwlA:{...stored(),watched:true},LID10750:{...stored(),actualRating:2,watched:true}});
  // ADR 0162: ratings are D1 (d1/open), so the watched marks, ratings and watchlist facts of the view come from ratings_view, as in
  // production; the R2 view index keeps only the forecasts. These rows mirror the facts above.
  const view=(alias,fact,{watched=null,rating,watchlist=null}={})=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('${alias}','${fact}',${watched===null?'NULL':watched?1:0},${rating===undefined?'NULL':rating},${watchlist===null?'NULL':watchlist?1:0},${rating===undefined?0:1},'${T}');`;
@@ -602,10 +603,10 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  const lid=(id,value)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:${id}','letterboxd','${value}',1,0);`;
  // The D1 forecast of a lid: pointer (display facts), fingerprint features and the immutable version body in R2.
  const forecast=(lidId,rating,hash='f')=>{
-  const display={predictedRating:rating,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-10T10:00:00.000Z',filmId:lidId,runId:'run-'+lidId,trigger:'scheduled'};
+  const display={predictedRating:rating,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:PH,fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-10T10:00:00.000Z',filmId:lidId,runId:'run-'+lidId,trigger:'scheduled'};
   const text=ctx.predictionVersionText(display),digest=sha(text),key=ctx.predictionVersionKey(lidId,digest);records.set(key,JSON.parse(text));
   const features={fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
-  return `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lidId)},1,'p1',${q(hash)},1,1,${rating},'${key}','${digest}','${T}',${q(JSON.stringify(display))});INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(lidId)},${q(hash)},1,1,'${T}',NULL,'fp/${lidId}','${'a'.repeat(64)}',${q(JSON.stringify(features))});`;
+  return `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lidId)},1,'${PH}',${q(hash)},1,1,${rating},'${key}','${digest}','${T}',${q(JSON.stringify(display))});INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(lidId)},${q(hash)},1,1,'${T}',NULL,'fp/${lidId}','${'a'.repeat(64)}',${q(JSON.stringify(features))});`;
  };
  const view=(alias,watched,rating,known)=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},'tmdb-x',${watched},${rating},NULL,${known},'${T}');`;
  const docs=(lidId,tmdb)=>{const put=(key,value)=>{const body=JSON.stringify(value);return `INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('${key}',0,${q(body)},'${sha(body)}','${T}');`;};
@@ -614,8 +615,8 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
   +film(10750,'Игрушечные солдатики','Toy Soldiers')+lid(10750,'LID10750')+`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:rival',1,NULL,'Rival','${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','letterboxd','LID10750',0,0);`;
  seed({tmdb_10750:catalogFilm('tmdb_10750',10750,{title:'Игрушечные солдатики'})}); // clears the in-memory R2: every body below is written after it
  // The taste profile is a prediction-domain document too: with the domain d1 the active profile is the D1 row (its immutable body in R2), never the R2 current.json.
- const profileText=JSON.stringify({profileHash:'p1',version:1}),profileKey='enrichment/profile/versions/1.json';records.set(profileKey,JSON.parse(profileText));
- const PROFILE=`INSERT INTO prediction_profile (version,profile_hash,created_at,r2_key,content_sha256,lineage_json,active) VALUES (1,'p1','${T}','${profileKey}','${sha(profileText)}',NULL,1);`;
+ const profileText=JSON.stringify({profileHash:PH,version:1}),profileKey='enrichment/profile/versions/1.json';records.set(profileKey,JSON.parse(profileText));
+ const PROFILE=`INSERT INTO prediction_profile (version,profile_hash,created_at,r2_key,content_sha256,lineage_json,active) VALUES (1,'${PH}','${T}','${profileKey}','${sha(profileText)}',NULL,1);`;
  const D1=PROFILE+forecast('SEXE',4.5)+view('SEXE',1,4.5,1)+docs('SEXE',1423191)+forecast('1BbQ',3.5)+forecast('MwlA',4)+view('MwlA',1,'NULL',0)+forecast('LID10750',5)+view('LID10750',1,5,1);
  const file=path.join(root,'domains-'+Math.random().toString(36).slice(2)+'.sqlite');fs.copyFileSync(base,file);sql(file,SEED+D1+OPEN+DOMAINS);
  const statements=[],db=d1Standin(file,{onQuery:async text=>{statements.push(text);}});
@@ -669,12 +670,13 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
   sqlFull(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:t${n}','tmdb','${n}',1,0)`);
  }
  const index0=structuredClone(records.get(constant('ENRICHMENT_KEY')+'view-index.json'))||{};
- const world={tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:'old'}),tmdb_13:stored()};
+ const world={tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:OLDH}),tmdb_13:stored()};
  for(const [key,item] of Object.entries(world)){
-  const f='film:t'+key.slice(5),eventId='g:'+key,payload=item.prediction,json=canonicalJsonOf(payload),versionId=sha256HexOf(json);
+  const f='film:t'+key.slice(5),eventId='g:'+key,payload={...item.prediction,filmId:key,runId:null},json=canonicalJsonOf(payload),versionId=sha256HexOf(json);
   sqlFull(file,`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q2(f)},${q2(FPH)},${q2(FP.featuresJson)},${q2(FP.contentSha256)},'${T2}')`);
   sqlFull(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q2(f)},${q2(eventId)},${q2(FPH)},1,1,'legacy_import','generated','${T2}',NULL,'${T2}')`);
-  sqlFull(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q2(f)},${q2(versionId)},${payload.predictedRating},${payload.probability4Plus},${q2(payload.confidence)},1,${q2(sha256HexOf('profile'))},1,${q2(eventId)},${q2(FPH)},1,${q2(json)},${q2(sha256HexOf(json))},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q2(f)},${q2(versionId)},${payload.predictedRating},${payload.probability4Plus},${q2(payload.confidence)},${payload.tasteProfileVersion},${q2(payload.tasteProfileHash)},${payload.predictionPromptVersion},${q2(eventId)},${q2(FPH)},1,${q2(json)},${q2(sha256HexOf(json))},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_reconciliation (film_id,historical_key,version_ref,kind,classification,reason,version_id,comparator_version,explanation_json,recorded_at) VALUES (${q2(f)},${q2(key)},'v','prediction','chosen_current','imported',${q2(versionId)},1,'{}','${T2}')`);
   sqlFull(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q2(f)},'present',${q2(versionId)},${q2(eventId)},'${T2}')`);
  }
  void index0;
@@ -682,7 +684,8 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  let mode='legacy',asked=[],routeCalls=0,moveRouteAt=Infinity,recoveryFor=null,legacyOverlayCalls=0,afterRead=null;
  const repoSpy={readViewFacts:async ids=>{asked.push(...ids);const answer=await PR.createFilmPredictionRepository(sdb).readViewFacts(ids);if(afterRead){const hook=afterRead;afterRead=null;hook();}return answer;}};
  const facade=createPredictionReadFacade({repository:repoSpy,readRoute:async()=>({route:'film_id',token:++routeCalls>=moveRouteAt?'moved':'t1'})});
- const noRecovery=async()=>({ready:true,revision:'canonical:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null});
+ const recoveryState={revision:'canonical:1',denied:[],stale:[],staleVerdict:undefined};
+ const noRecovery=async()=>({coverage:'canonical',ready:true,revision:recoveryState.revision,size:0,deniesPrediction:f=>recoveryState.denied.includes(f.filmId),deniesFingerprint:()=>false,materiallyStale:f=>recoveryState.staleVerdict!==undefined?recoveryState.staleVerdict:recoveryState.stale.includes(f.filmId),observe:async()=>({coverage:'canonical',ready:true,revision:recoveryState.revision})});
  recoveryFor=noRecovery;
  ctx.PredictionViewRead={select:async()=>mode==='legacy'?null:createPredictionViewRead({facadeFor:()=>facade,recoveryFor}).select({DB:sdb})};
  ctx.PredictionRecoveryIntent={readOverlay:async()=>{legacyOverlayCalls++;return {ready:true,revision:'legacy:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null};}};
@@ -699,6 +702,14 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  // without canonical recovery facts the currency answer is unavailable, typed (never the old overlay, never "no recovery")
  seedWorld();mode='scoped';recoveryFor=null;
  let refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_recovery_unproven');recoveryFor=noRecovery;
+ // AIR-919 second review P1.1a: the provider is keyed by the canonical Film; an unproved material verdict and a moved revision are typed refusals
+ seedWorld();recoveryState.denied=['film:t7'];
+ const deniedPage=await get('7');assert.equal(deniedPage.status,200);
+ const plainPage=(recoveryState.denied=[],await get('7'));
+ assert.notDeepEqual(deniedPage.body.film.prediction??null,plainPage.body.film.prediction??null,'a canonical denial of film:t7 changes the prediction of its page');
+ recoveryState.staleVerdict='maybe';refused=await get('7');recoveryState.staleVerdict=undefined;
+ assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_recovery_unproven');
+ assert.equal((await get('7')).status,200);
  // a contested identity (a second owner of tmdb 7) is neither absence nor a prediction conflict
  sqlFull(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:rival',1,'rival','"+T2+"')");
  sqlFull(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','tmdb','7',0,0)");

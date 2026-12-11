@@ -44,7 +44,7 @@ function seed(c){
  const legacyIdentity=c.legacyBody?legacyBodyIdentity(JSON.parse(identity.featuresJson)):null;
  if(legacyIdentity)identity={...legacyIdentity};
  const body=JSON.parse(identity.featuresJson),promptVersion=3,invalidatedAt=c.invalidatedAt??null;
- const payload={filmId:c.film,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b'],moodLabels:['tense']};
+ const payload={filmId:c.film,runId:null,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b'],moodLabels:['tense']};
  const payloadJson=canonicalJson(payload),versionId=sha256Hex(payloadJson),eventId=c.film+':'+label;
  // legacy rows, keyed by the storage id
  if(c.prediction)sql(file,`INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(c.key)},1,'h','${identity.fingerprintHash}',2,1,3.5,'r2',${q(versionId)},'${T}',${q(payloadJson)})`);
@@ -142,7 +142,12 @@ route.route='film_id';
 {
  let seamRoute={route:'legacy',token:'t'};
  const seam=createPredictionViewRead({facadeFor:()=>({route:async()=>seamRoute,viewFacts:ids=>facade.viewFacts(ids)}),recoveryFor:null});
- assert.equal(await seam.select(env),null,'the default route selects the unchanged path');
+ const legacyScope=await seam.select(env);
+ assert.equal(legacyScope.legacy,true,'the default route selects the unchanged path');assert.equal(typeof legacyScope.read,'undefined','a legacy selection reads no relational fact');
+ assert.equal(await legacyScope.still(),true);
+ seamRoute={route:'legacy',token:'moved'};
+ await assert.rejects(()=>legacyScope.still(),/prediction_view_route_moved/,'the legacy answer closes its original route observation too');
+ seamRoute={route:'legacy',token:'t'};
  seamRoute={route:'film_id',token:'t1'};
  const scope=await seam.select(env);
  await assert.rejects(()=>scope.recovery(),/prediction_view_recovery_unproven/,'without canonical recovery facts the currency answer is unavailable, never "no recovery"');
@@ -157,8 +162,29 @@ route.route='film_id';
  seamRoute={route:'film_id',token:'t9'};
  await assert.rejects(()=>again.still(),/prediction_view_route_moved/);
  seamRoute={route:'film_id',token:'t1'};
- const withRecovery=createPredictionViewRead({facadeFor:()=>({route:async()=>seamRoute,viewFacts:ids=>facade.viewFacts(ids)}),recoveryFor:async()=>({ready:true,deniesPrediction:()=>false,deniesFingerprint:()=>false})});
- assert.equal(typeof (await (await withRecovery.select(env)).recovery()).deniesPrediction,'function');
+ // the provider boundary is explicit: coverage, readiness, a revision, the four functions; anything less is unproven. The adapter refuses a key it has no PROVED canonical owner for.
+ const provider=(over={})=>({coverage:'canonical',ready:true,revision:'r1',deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'}),...over});
+ const seamWith=over=>createPredictionViewRead({facadeFor:()=>({route:async()=>seamRoute,viewFacts:ids=>facade.viewFacts(ids)}),recoveryFor:async()=>provider(over)});
+ for(const over of [{coverage:'legacy'},{coverage:undefined},{ready:false},{revision:''},{revision:undefined},{deniesPrediction:undefined},{materiallyStale:undefined},{observe:undefined}])
+  await assert.rejects(async()=>(await seamWith(over).select(env)).recovery(),/prediction_view_recovery_unproven/,JSON.stringify(Object.keys(over)));
+ const proved=await seamWith({}).select(env);
+ const adapter=await proved.recovery();
+ assert.throws(()=>adapter.deniesPrediction('lidA'),/prediction_view_recovery_unproven/,'no key was read yet: no proved owner');
+ await proved.read(['lidA'],mood);
+ assert.equal(adapter.deniesPrediction('lidA'),false);assert.equal(adapter.materiallyStale('lidA'),false);
+ assert.equal(await proved.still(),true);
+ // a moved observation refuses the closing fence
+ let revision='r1';
+ const moving=createPredictionViewRead({facadeFor:()=>({route:async()=>seamRoute,viewFacts:ids=>facade.viewFacts(ids)}),recoveryFor:async()=>provider({observe:async()=>({coverage:'canonical',ready:true,revision})})});
+ const movingScope=await moving.select(env);await movingScope.recovery();await movingScope.read(['lidA'],mood);
+ revision='r2';await assert.rejects(()=>movingScope.still(),/prediction_view_recovery_moved/);
+ // a NEGATIVE identity fact (a key with no claim) is fenced too: a claim that appears after the read refuses
+ seamRoute={route:'film_id',token:'t1'};
+ const negative=await seam.select(env);const nAnswer=await negative.read(['lidNoClaim'],mood);
+ assert.equal(nAnswer.byKey.lidNoClaim.state,'unresolved');
+ sql(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:late',1,'late','"+T+"')");
+ sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:late','letterboxd','lidNoClaim',1,0)");
+ await assert.rejects(()=>negative.still(),/prediction_view_identity_moved/);
 }
 // the pure layout: no facts, no entry; an undesignated fingerprint contributes nothing
 assert.equal(viewEntryOf(null),null);assert.equal(viewEntryOf({prediction:null,fingerprint:null}),null);
