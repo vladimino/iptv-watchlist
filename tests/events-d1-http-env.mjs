@@ -72,4 +72,31 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  const out=await run(['--reap','--older-than','2030-01-01T00:00:00Z','--max-steps','3','--confirm-database','scratch-events']);
  assert.equal(out.mode,'reap');assert.ok(out.steps<=3);assert.ok(fake.log.requests>before);
 }
+
+// provider preflight and typed errors through the real publisher
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const file=world();
+ const fake=fakeEndpoint(file);
+ const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
+ const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+ const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
+ assert.equal(out.mode,'provider');assert.ok(out.report.every(item=>typeof item.complete==='boolean'));assert.ok(out.report.some(item=>/reaper/.test(item.case)),'provider mode runs the reaper case');
+ // a second run against the same database is refused: the namespace is not fresh
+ assert.match(String(await code(main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>Promise.reject(error)))),/./);
+ const again=await main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>error);
+ assert.match(String(again.message),/not empty/);
+ // production identity is refused before any request
+ const before=fake.log.requests;
+ const prod=await main(flags,{...scratch,EVENTS_STAGING_SCRATCH_DATABASE_ID:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb'},{fetchImpl:fake.fetchImpl}).catch(error=>error);
+ assert.match(String(prod.message),/production/);assert.equal(fake.log.requests,before);
+ // typed uncertain-write and budget errors survive the publisher unchanged
+ const w2=world();const f2=fakeEndpoint(w2);
+ const {env:e2}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f2.fetchImpl,budget:{requests:3}});
+ assert.equal(await code(Store.publishEvent(e2,{id:'slot-b',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'b'),sources:[]},{stageBudget:60})),'BudgetExceeded');
+ const w3=world();const f3=fakeEndpoint(w3);
+ const {env:e3}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f3.fetchImpl});
+ await e3.DB.prepare('SELECT 1').first();f3.log.failWrites=1;
+ assert.equal(await code(Store.publishEvent(e3,{id:'slot-u',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'u'),sources:[]},{stageBudget:60})),'write_uncertain');
+}
 console.log('events-d1-http-env: ok');

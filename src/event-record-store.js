@@ -216,7 +216,7 @@ async function snapshot(env,id){
  catch{
   // The batch reads the Event tables, so it fails where they are missing: say which kind of absence it is (fail-closed either way).
   let verdict;
-  try{verdict=eventRecordSchemaVerdict(await env.DB.prepare(PROBE_SQL).first());}catch{throw fault('event_record_unavailable');}
+  try{verdict=eventRecordSchemaVerdict(await env.DB.prepare(PROBE_SQL).first());}catch(error){throw typedTransport(error)??fault('event_record_unavailable');}
   throw fault(verdict==='absent'?'event_record_schema_absent':verdict==='invalid'?'event_record_schema_invalid':'event_record_unavailable');
  }
  const rows=index=>results?.[index]?.results??[];
@@ -237,7 +237,7 @@ async function snapshotPaged(env,id,budget,head){
  budget.spend();
  let results;
  try{results=await env.DB.batch([env.DB.prepare(PROBE_SQL).bind(),env.DB.prepare(READ_RECORD).bind(id),env.DB.prepare(READ_SOURCES).bind(id,id)]);}
- catch{throw fault('event_record_unavailable');}
+ catch(error){throw typedTransport(error)??fault('event_record_unavailable');}
  const verdict=eventRecordSchemaVerdict(results?.[0]?.results?.[0]);
  if(verdict==='invalid')throw fault('event_record_schema_invalid');
  if(verdict==='absent')throw fault('event_record_schema_absent');
@@ -325,7 +325,10 @@ function insertStatements(env,event,gen,legacyKey,archive=null){
 }
 
 const RETRYABLE=/event_revision_moved|event_ref_orphan|event_source_orphan|event_stage_closed|event_stage_conflict|event_stage_incomplete/;
+const typedTransport=error=>(error?.code==='write_uncertain'||error?.name==='BudgetExceeded')?error:null;
 function errorOf(error){
+ // A typed budget refusal or an uncertain write of an operator transport is preserved as it is: it is neither retried nor normalized into `event_record_unavailable`.
+ if(error?.code==='write_uncertain'||error?.name==='BudgetExceeded')return {error};
  const message=String(error?.message??error);
  if(FENCE_VIOLATION.test(message))return {error:fault('event_authority_stale')};
  if(RETRYABLE.test(message))return {retry:true,error:fault('event_record_contended')};
@@ -418,7 +421,7 @@ const STAGING_PROBE="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name IN ("
  +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('event_record_insert_guard','event_ref_insert_guard','event_source_insert_guard','event_ref_no_delete','event_source_no_delete') AND sql LIKE '%event_stage%') AS guards";
 export async function stagingSchemaInstalled(env){
  let row;
- try{row=await env.DB.prepare(STAGING_PROBE).first();}catch{throw fault('event_record_unavailable');}
+ try{row=await env.DB.prepare(STAGING_PROBE).first();}catch(error){throw typedTransport(error)??fault('event_record_unavailable');}
  return Number(row?.objects)===STAGING_OBJECTS.length&&Number(row?.guards)===5;
 }
 const STAGE_OPEN="INSERT INTO event_stage (event_id,gen,expected_refs,expected_sources,attempt) VALUES (?,?,?,?,?)";

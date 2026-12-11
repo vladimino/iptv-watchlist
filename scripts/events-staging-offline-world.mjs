@@ -38,15 +38,5 @@ export async function fakeOfflineWorld({budget={}}={}){
  switchEventsToD1(file);
  const fake=fakeEndpoint(file);
  const {env,stats}=createHttpD1Env({endpoint:'https://offline.invalid/client/v4',accountId:'a'.repeat(32),apiToken:'offline',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget});
- // The reaper case: a set abandoned open is reaped in bounded steps through the same shim.
- const reaperCase=async run=>{
-  const ev={id:'run-abandoned-watchlist',type:'watchlist',occurredAt:'2026-12-05T10:00:00.000Z',details:{outcome:'ok'},refs:Array.from({length:1100},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`ab-${i}`,title:`Фильм ${i}`,year:2000,tmdb:String(200000+i)})),sources:[]};
-  try{await Store.publishEvent(env,ev,{stageBudget:6});}catch(error){if(error?.code!=='event_stage_in_progress')throw error;}
-  return run('reaper: abandoned open set reaped in bounded steps',async()=>{
-   let steps=0,last;
-   do{last=await Store.reapAbandonedStage(env,{olderThan:'9999-01-01T00:00:00.000Z'});steps++;}while(!last.done&&steps<1000);
-   return {steps,done:Boolean(last.done)};
-  });
- };
- return {env,stats,file,reaperCase};
+ return {env,stats,file};
 }

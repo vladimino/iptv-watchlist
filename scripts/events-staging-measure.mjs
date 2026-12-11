@@ -60,7 +60,7 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   const before=snap(),start=process.hrtime.bigint();
   let value,stopped=null;
   try{value=await work();}catch(error){if(error instanceof BudgetExceeded)stopped={budget:error.what,limit:error.limit};else if(error?.code==='event_stage_in_progress')value={owed:true,progress:error.progress,calls:error.calls};else throw error;}
-  const entry={case:label,seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),value};
+  const entry={case:label,complete:!stopped,seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),value};
   report.push(entry);return entry;
  };
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS measure_checkpoint (id TEXT PRIMARY KEY, state TEXT NOT NULL)").run();
@@ -93,6 +93,12 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
  return {mode,accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)',stats:{...stats},report};
 }
 
+export async function reaperCase(env,run){
+ const ev={id:'run-abandoned-watchlist',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:Array.from({length:1100},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`ab-${i}`,title:`Фильм ${i}`,year:2000,tmdb:String(200000+i)})),sources:[]};
+ try{await Store.publishEvent(env,ev,{stageBudget:6});}catch(error){if(error?.code!=='event_stage_in_progress')throw error;}
+ return run('reaper: abandoned open set reaped in bounded steps',async()=>{let steps=0,last;do{last=await Store.reapAbandonedStage(env,{olderThan:'9999-01-01T00:00:00.000Z'});steps++;}while(!last.done&&steps<1000);return {steps,done:Boolean(last.done)};});
+}
+
 export function providerTarget(env,flags){
  const accountId=String(env.EVENTS_STAGING_SCRATCH_ACCOUNT_ID||'').trim(),databaseId=String(env.EVENTS_STAGING_SCRATCH_DATABASE_ID||'').trim(),name=String(env.EVENTS_STAGING_SCRATCH_DATABASE_NAME||'').trim(),apiToken=String(env.EVENTS_STAGING_SCRATCH_API_TOKEN||'').trim();
  if(!/^[0-9a-f]{32}$/.test(accountId)||!/^[0-9a-f-]{36}$/.test(databaseId)||!name||!apiToken)throw new Error('provider mode needs EVENTS_STAGING_SCRATCH_ACCOUNT_ID, _DATABASE_ID, _DATABASE_NAME and _API_TOKEN');
@@ -106,9 +112,13 @@ export function providerTarget(env,flags){
  }
  return {accountId,databaseId,name,apiToken,budget};
 }
+// The scratch target is pinned by what it HOLDS, not by a name: the 0059 chain plus the staged carrier, the Events authority open on D1, and an EMPTY Events namespace (a repeated run would otherwise measure stale rows).
 async function requireSchema(env){
- const installed=await Store.stagingSchemaInstalled(env);
- if(!installed)throw new Error('refused: the scratch database does not hold the 0059 chain plus the staged carrier');
+ if(!await Store.stagingSchemaInstalled(env))throw new Error('refused: the scratch database does not hold the 0059 chain plus the staged carrier');
+ const marker=await env.DB.prepare("SELECT mode,generation FROM event_authority WHERE id=1").first().catch(()=>null);
+ if(!marker||marker.mode!=='d1')throw new Error('refused: the scratch database does not have the Events authority open on d1');
+ const used=await env.DB.prepare("SELECT (SELECT count(*) FROM event_record) AS records,(SELECT count(*) FROM event_stage) AS stages").first();
+ if(Number(used.records)!==0||Number(used.stages)!==0)throw new Error('refused: the scratch Events namespace is not empty (use a fresh database)');
 }
 export function parseFlags(args){const flags={};for(let i=0;i<args.length;i++){if(args[i].startsWith('--')){const key=args[i].slice(2);flags[key]=args[i+1]&&!args[i+1].startsWith('--')?args[++i]:true;}}return flags;}
 
@@ -120,12 +130,12 @@ export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=
   const target=providerTarget(env,flags);
   const {env:db,stats}=createHttpD1Env({endpoint:'https://api.cloudflare.com/client/v4',accountId:target.accountId,apiToken:target.apiToken,databaseId:target.databaseId,fetchImpl,budget:target.budget});
   await requireSchema(db);
-  return runCases({env:db,stats,sizes,fillCounts,mode:'provider'});
+  return runCases({env:db,stats,sizes,fillCounts,mode:'provider',hooks:{reaper:async run=>{await reaperCase(db,run);}}});
  }
  // offline: a fake endpoint over scratch SQLite, the same shim, the same hard budget (defaults generous but finite)
  const {fakeOfflineWorld}=offlineFactory?{fakeOfflineWorld:offlineFactory}:await import('./events-staging-offline-world.mjs');
  const world=await fakeOfflineWorld({budget:{requests:Number(flags['max-requests']??20000),statements:Number(flags['max-statements']??400000),boundValues:Number(flags['max-bound-values']??40000000),requestBytes:Number(flags['max-request-bytes']??2e9),seconds:Number(flags['max-seconds']??3000)}});
- return runCases({env:world.env,stats:world.stats,sizes,fillCounts,mode:'offline',hooks:{reaper:world.reaperCase}});
+ return runCases({env:world.env,stats:world.stats,sizes,fillCounts,mode:'offline',hooks:{reaper:async run=>{await reaperCase(world.env,run);}}});
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  main(process.argv.slice(2)).then(result=>console.log(JSON.stringify(result,null,1)),error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});

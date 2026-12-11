@@ -36,7 +36,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   stats.maxStatementsInRequest=Math.max(stats.maxStatementsInRequest,statements.length);stats.maxRequestBytes=Math.max(stats.maxRequestBytes,bytes);
   for(const item of statements)stats.maxBoundValuesInStatement=Math.max(stats.maxBoundValuesInStatement,item.params.length);
   let response;
-  try{response=await fetchImpl(base,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)});}
+  try{response=await fetchImpl(base,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});}
   catch{throw write?new WriteUncertain('a write request failed in transit; its outcome is unknown and it is not retried'):new Error('D1 request failed');}
   let payload=null;try{payload=await response.json();}catch{payload=null;}
   if(write&&[429,500,502,503,504].includes(response.status))throw new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried');

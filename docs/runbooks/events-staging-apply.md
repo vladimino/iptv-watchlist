@@ -14,7 +14,7 @@ The fixtures: carrier apply and refusal, the fenced incarnation (pause before ap
 node scripts/events-staging-measure.mjs --refs 1001,5000,20000
 ```
 
-The harness runs the real composed paths over scratch SQLite and prints one JSON document: calls, batches, statements, bound values and rendered bytes per statement, sqlite rows read and written (index writes are not counted offline), wall time and the reaper steps. It has **no provider option** and refuses one. Hard budget per case: `--max-statements-per-case` (default 40000) and `--max-seconds-per-case` (default 240), exit code 2 when exceeded.
+The harness runs the real publisher, reader and reaper through the HTTP D1 stand-in against a fake endpoint over scratch SQLite and prints one JSON document: per case `complete`, requests, statements, bound values, request bytes, wall time, and (provider mode only) the provider's `meta.rows_read` / `meta.rows_written`. A case stopped by the hard budget is reported `complete: false` with `stoppedByBudget` and nothing is retried; completed cases are never presented as measurements of an incomplete one. The hard limits are `--max-requests`, `--max-statements`, `--max-bound-values`, `--max-request-bytes` and `--max-seconds` (exit code 2 when exceeded). `--provider` is described in the last section.
 
 ## Compatibility with old and new binaries
 
