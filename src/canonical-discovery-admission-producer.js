@@ -227,13 +227,13 @@ export const ROUTE_SKIP_MS=60000;
 const skipUntil=new WeakMap();
 export const LOCALIZATION_PER_CALL=5;
 // AIR-721 catch-up of unsettled proven observations, with BOUNDED work per call (measured on a 12 000-row scratch table: the unwindowed predicate cost 733 ms, a window of the unique index (media_kind, tmdb_id) costs the rows of the window only).
-// A call examines at most LOCALIZATION_WINDOW admission rows after the isolate's cursor in index order and wraps when the end is reached, so every admission is visited eventually whatever the proven cohort looks like, and a permanently refused
-// one never starves the others. The `explicit` proof filter runs first; only a proven row reaches the settlement test. SETTLED means the Film's `discovery` source row is the same observation or a newer one: the same value, version and
-// observation time, or a later observation time (the writer's monotonic rule makes an older proof lose for good). Anything else (no row, an older row, a different version) is an unsettled obligation.
+// A call examines at most LOCALIZATION_WINDOW admission rows after a random start in index order, so a dense window cannot pin it. Candidates are the rows the unit would actually accept: explicit tmdb `ru` proof with Cyrillic text and an ISO observation time.
+// SETTLED follows the projection writer's own rule (projectionSources): a stored `discovery` source row is replaced only by a STRICTLY newer observation, so an observation that is not newer than the stored row is stale for good and is settled whatever its value or
+// version; anything newer than the stored row (or with no row) is an open obligation. A refused, held or superseded attempt leaves it open and a later call retries it.
 export const LOCALIZATION_WINDOW=2000;
 export const LOCALIZATION_RESERVE_MS=1000;
 export const LOCALIZATION_WINDOW_SQL="SELECT tmdb_id FROM discovery_admission WHERE media_kind='movie' AND tmdb_id>? ORDER BY tmdb_id LIMIT ?";
-export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND (s.observed_at>json_extract(a.payload_json,'$.titleSource.observedAt') OR (s.observed_at=json_extract(a.payload_json,'$.titleSource.observedAt') AND s.value=json_extract(a.payload_json,'$.titleSource.languageValue') AND s.source_version=?)))) ORDER BY a.tmdb_id LIMIT ?";
+export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND json_extract(a.payload_json,'$.titleSource.source')='tmdb' AND json_extract(a.payload_json,'$.titleSource.language')='ru' AND json_extract(a.payload_json,'$.titleSource.languageValue') GLOB '*[а-яёА-ЯЁ]*' AND length(json_extract(a.payload_json,'$.titleSource.observedAt'))=24 AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND s.observed_at>=json_extract(a.payload_json,'$.titleSource.observedAt'))) ORDER BY a.tmdb_id LIMIT ?";
 // The start of a call is a RANDOM point of the admission identity range (no isolate-local cursor: a series of fresh Workers, an interrupted call or a held/refused prefix cannot pin the catch-up to the same rows). Every unsettled
 // obligation is inside the window of some start with positive probability, so progress is eventual without any stored position, scheduler or backfill. `start` is injectable for tests.
 export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,window=LOCALIZATION_WINDOW,start=null,random=Math.random}={}){
@@ -248,7 +248,7 @@ export async function pendingLocalizations(env,{limit=LOCALIZATION_PER_CALL,wind
  const run=async from=>{
   const ids=(await many(db,LOCALIZATION_WINDOW_SQL,[from,window])).map(row=>row.tmdb_id);
   if(!ids.length)return [];
-  return many(db,PENDING_LOCALIZATION_SQL,[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]);
+  return many(db,PENDING_LOCALIZATION_SQL,[from,ids[ids.length-1],limit]);
  };
  const found=await run(after);
  // a random start behind the last obligation finds nothing: one wrap to the beginning of the range (two window reads at most per call)

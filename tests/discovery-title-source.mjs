@@ -108,7 +108,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal(await discoveryAdmissionDigest(ok),await discoveryAdmissionDigest({...ok,titleSource:undefined}),'the film_mutation digest is unchanged by the proof');
  for(const [name,over] of [
   ['no record (an old snapshot)',{titleSource:undefined}],
-  ['another language',{titleSource:{...wolfEntry().titleSource,language:'en'}}],
+  ['another language',{titleSource:{...wolfEntry().titleSource,language:'en'}}],['an assumed basis',{titleSource:{...wolfEntry().titleSource,languageBasis:'assumed'}}],
   ['an assumed basis',{titleSource:{...wolfEntry().titleSource,languageBasis:'assumed'}}],
   ['the proof is for another value',{titleSource:{...wolfEntry().titleSource,languageValue:'Другое'}}],
   ['a non-Russian text declared ru',{title:'Wolf Man',titleSource:{...wolfEntry().titleSource,languageValue:'Wolf Man'}}],
@@ -292,6 +292,18 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
 
 // The catch-up is bounded per call: two obligations, a limit of one.
 {
+ // candidates are what the unit would accept: a Latin value, another source, another language or a non-ISO observation time never selects (they would be refused forever)
+ const file=database('open');world(file);
+ for(const [label,over] of [['latin text',{titleSource:{...wolfEntry().titleSource,languageValue:'Wolf Man'},title:'Wolf Man'}],['another source',{titleSource:{...wolfEntry().titleSource,source:'epg'}}],['another language',{titleSource:{...wolfEntry().titleSource,language:'en'}}],['an assumed basis',{titleSource:{...wolfEntry().titleSource,languageBasis:'assumed'}}],['observation time without milliseconds',{titleSource:{...wolfEntry().titleSource,observedAt:'2026-12-09T10:00:00Z'}}]]){
+  commit(file,wolfEntry(over),4);
+  assert.deepEqual(await M.pendingLocalizations(envOf(file),{limit:5}),[],label+' is not an obligation');
+ }
+ commit(file,wolfEntry(),4);
+ assert.equal((await M.pendingLocalizations(envOf(file),{limit:5})).length,1,'control: the valid proof is an obligation');
+ // and an obligation the query selects is one the writer WRITES (never a stale no-op)
+ assert.equal((await admitWolf(file,[],{localizationLimit:5})).localized,1);
+}
+{
  const file=database('open');world(file);commit(file,wolfEntry(),4);
  seedFilm(file,'film:tmdb:603',{title:'The Matrix',identity:'tmdb:603',ids:[['tmdb','603']]});
  commit(file,{...wolfEntry({title:'Матрица',original:'The Matrix',titleSource:{...wolfEntry().titleSource,languageValue:'Матрица'}}),id:'tmdb_603',tmdbId:603,canonicalIdentity:'tmdb:603'},2,'current','tmdb_603');
@@ -306,6 +318,9 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  // a NEWER observation of another value already holds the Film's discovery source: the older proof loses the writer's monotonic rule for good, so it is settled (never reselected forever)
  assert.equal(sqlite(file,"INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('"+WOLF+"','discovery','Вульфмен 2','v-other','{\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Вульфмен 2\"}','seed','2999-01-01T00:00:00.000Z','"+U+"')").status,0);
  assert.deepEqual(await M.pendingLocalizations(envOf(file),{limit:5}),[],'a newer observation settles an older proof');
+ // the writer replaces a stored row only with a STRICTLY newer observation: an EQUAL observation time with another value is stale for good, so it is settled (it would never be written, reselecting it would spin)
+ assert.equal(sqlite(file,"UPDATE film_localization_source SET observed_at='2026-12-09T10:00:00.000Z' WHERE film_id='"+WOLF+"' AND source='discovery'").status,0);
+ assert.deepEqual(await M.pendingLocalizations(envOf(file),{limit:5}),[],'an equal observation time is settled by the writer rule');
  assert.equal(sqlite(file,"UPDATE film_localization_source SET observed_at='2000-01-01T00:00:00.000Z' WHERE film_id='"+WOLF+"' AND source='discovery'").status,0);
  assert.equal((await M.pendingLocalizations(envOf(file),{limit:5})).length,1,'an OLDER row of another value leaves the proof an open obligation');
 }
