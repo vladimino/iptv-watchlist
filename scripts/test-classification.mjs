@@ -563,6 +563,15 @@ export const FILES={
  "canonical-person-v1-parity.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-reconcile.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-proof.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-diagnostics.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -750,6 +759,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-baseline.mjs": {
+  "suite": "core"
+ },
+ "personal-baseline-import.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -1307,6 +1319,9 @@ export const FILES={
  "watchlist-listing-evidence.mjs": {
   "suite": "core"
  },
+ "watchlist-listing-operator.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
@@ -1729,6 +1744,12 @@ export const FILES={
   "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-film-state.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-film-state-callers.mjs": {
   "suite": "core"
  },
  "film-prediction-read-facade.mjs": {

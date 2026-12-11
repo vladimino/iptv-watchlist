@@ -40,6 +40,9 @@ import * as Rec from './film-prediction-reconciler.js';
 
 export const BIND_LIMIT=100;                    // equals PREDICTION_BIND_LIMIT of the legacy writer (asserted by the test)
 export const STATEMENT_BYTES=100*1024;          // equals PREDICTION_STATEMENT_BYTES
+// The addressed allowance of ONE stored body (a version payload, the current content body) in `readState`: the per-statement bound every existing writer honours (a body above it could not have been written by them), not a new product cap.
+// A larger stored body (a historical or imported row) is answered with a typed resource refusal and is never truncated.
+export const STATE_PAYLOAD_BYTES=STATEMENT_BYTES;
 export const HISTORY_WINDOW=80;                 // the existing retention window of the history a reader returns (PREDICTION_HISTORY_LIMIT); evidence rows beyond it are never deleted
 export const READ_CHUNK=200;                    // Films per addressed read statement: an engineering batch size, never a limit
 export const PROFILE_CHUNK_BYTES=32768;         // the chunk size the P1 measurement fixed (at most 6 rows for the 60,000 character validator cap)
@@ -95,6 +98,12 @@ export const READ_STATEMENTS=Object.freeze({
  lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
  // The recheck of that window: only what identifies and fences it.
  lineageTokens:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.payload_sha256','r.bound_fingerprint_generation_id'],['r.detail_bytes']),
+ // P17b (AIR-918): the narrow addressed projections of `readState`, keyed through the pointer in the SAME D1 batch as the pointer reads (one coherent observation, no second round trip that a concurrent commit could split).
+ // The version: its payload and the digests that verify it, never the assessment or the basis. The generations: the current usable one and the one the version is bound to (one row when they are the same occurrence),
+ // their identity and provenance columns; the content body (`features_json`) only for the CURRENT generation, the bound one is identified by its hash and schema and needs no body.
+ // The payload is bounded IN the statement: its UTF-8 octets are always reported (`payload_bytes`) and the body is materialized only up to the addressed allowance (STATE_PAYLOAD_BYTES, the existing per-statement write bound), so an oversized historical row is a typed resource answer and is never read into the Worker.
+ stateVersion:'SELECT v.version_id,LENGTH(CAST(v.payload_json AS BLOB)) AS payload_bytes,CASE WHEN LENGTH(CAST(v.payload_json AS BLOB))<=? THEN v.payload_json END AS payload_json,v.payload_sha256 FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id=?',
+ stateGenerations:'SELECT g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.origin,g.produced,g.generated_at,g.invalidated_at,(g.generation_event_id=p.current_fingerprint_generation_id) AS is_current,(g.generation_event_id=v.bound_fingerprint_generation_id) AS is_bound,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN LENGTH(CAST(c.features_json AS BLOB)) END AS features_bytes,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id AND LENGTH(CAST(c.features_json AS BLOB))<=? THEN c.features_json END AS features_json,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN c.content_sha256 END AS content_sha256,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN c.fingerprint_hash END AS content_hash,g.prompt_version_source,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN LENGTH(CAST(g.evidence_json AS BLOB)) END AS evidence_json_bytes,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id AND LENGTH(CAST(g.evidence_json AS BLOB))<=? THEN g.evidence_json END AS evidence_json,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN LENGTH(CAST(g.produced_fields_json AS BLOB)) END AS produced_fields_json_bytes,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id AND LENGTH(CAST(g.produced_fields_json AS BLOB))<=? THEN g.produced_fields_json END AS produced_fields_json,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id THEN LENGTH(CAST(g.legacy_record_json AS BLOB)) END AS legacy_record_json_bytes,CASE WHEN g.generation_event_id=p.current_fingerprint_generation_id AND LENGTH(CAST(g.legacy_record_json AS BLOB))<=? THEN g.legacy_record_json END AS legacy_record_json FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND (g.generation_event_id=p.current_fingerprint_generation_id OR g.generation_event_id=v.bound_fingerprint_generation_id) LEFT JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash WHERE p.film_id=?',
  retry:'SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',
  reconciliation:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key>? OR (historical_key=? AND version_ref>?)) ORDER BY historical_key,version_ref LIMIT ?',
  reconciliationExact:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND historical_key=? AND version_ref=?',
@@ -295,6 +304,58 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    out.reconciliation=await readReconciliation(filmId);
    return out;
   }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+ }
+
+ // P17b (AIR-918): the BOUNDED addressed state of ONE Film for an ordinary per-Film consumer. ONE D1 batch of five keyed statements (the film, redirect and pointer rows of `readCurrent`, the version by the pointer, the
+ // generations by the pointer), so the pointer, the exact version and both generations are one coherent observation. No lineage window, retry row, reconciliation page, assessment or basis; the content body is read
+ // for the current generation only. The version payload and the current content are verified exactly as every other read verifies them (digest, canonical identity, hash); a failure of the CURRENT generation evidence
+ // withdraws that fact alone (`fingerprintProblem`), never the prediction, and a failure of the version withdraws the Film state (`unknown`). `cost` reports the statements and the octets actually materialized.
+ // A Film without a pointer is `absent`: a generation occurrence recorded before any version is evidence, never a current generation guessed from history.
+ const OCTETS=new TextEncoder();
+ const rowOctets=rows=>rows.reduce((sum,row)=>sum+Object.values(row).reduce((inner,value)=>inner+(value==null?0:typeof value==='string'?OCTETS.encode(value).length:8),0),0);
+ async function readState(filmId){
+  if(!text(filmId)||!filmId.startsWith('film:'))return {filmId,current:{state:'unknown_film',reason:'not_a_film_id'}};
+  let batch;
+  try{
+   const json=JSON.stringify([filmId]);
+   batch=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[READ_STATEMENTS.pointers,[json]],[READ_STATEMENTS.stateVersion,[STATE_PAYLOAD_BYTES,filmId]],[READ_STATEMENTS.stateGenerations,[STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,filmId]]]);
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
+  const [films,redirects,pointers,versions,generations]=batch;
+  // The cost is what was actually materialized (UTF-8 octets of the returned rows); `allowance` is the bound of one stored body and `observedBodyOctets` the octets the stored bodies really hold, reported even when a body was not read.
+  const observed=(versions[0]?.payload_bytes??0)+Math.max(0,...generations.map(g=>(Number(g.features_bytes)||0)+(Number(g.evidence_json_bytes)||0)+(Number(g.produced_fields_json_bytes)||0)+(Number(g.legacy_record_json_bytes)||0)));
+  const cost={statements:5,octets:rowOctets(films)+rowOctets(redirects)+rowOctets(pointers)+rowOctets(versions)+rowOctets(generations),allowance:STATE_PAYLOAD_BYTES,observedBodyOctets:observed};
+  if(redirects.length)return {filmId,current:{state:'redirected',to:redirects[0].to_film_id},cost};
+  if(!films.length)return {filmId,current:{state:'unknown_film',reason:'no_film_row'},cost};
+  if(!pointers.length)return {filmId,current:{state:'absent'},cost};
+  const current=outcomeOf(pointers[0]);
+  const out={filmId,current,version:null,boundGeneration:null,currentGeneration:null,cost};
+  const unknown=(reason,detail)=>({filmId,current:{state:'unknown',reason,...(detail?{detail}:{})},cost});
+  try{
+   if(current.state==='present'){
+    const row=versions[0];
+    if(!row)return unknown('pointer_names_unreadable_version');
+    // A body above the allowance is a typed resource answer (never truncated, never read): the Film state is unavailable, not absent.
+    if(row.payload_json==null)return unknown('payload_too_large',row.payload_bytes+' > '+STATE_PAYLOAD_BYTES);
+    if(sha256Hex(row.payload_json)!==row.payload_sha256)return unknown('payload_digest_mismatch');
+    const payload=JSON.parse(row.payload_json);
+    if(versionIdOf(payload)!==row.version_id)return unknown('version_identity_mismatch');
+    out.version={state:'present',versionId:row.version_id,payload};
+    const bound=generations.find(g=>Number(g.is_bound)===1);
+    if(!bound)return unknown('bound_generation_unreadable');
+    out.boundGeneration={state:'present',row:bound};
+   }
+   if(current.currentGenerationId){
+    // The CURRENT generation is independent evidence: a missing row or an unreadable body withdraws the current fingerprint alone, never the exact version and its bound generation.
+    const row=generations.find(g=>Number(g.is_current)===1);
+    if(!row)out.currentGeneration={state:'missing',reason:'current_generation_unreadable'};
+    else{
+     const content={fingerprint_hash:row.content_hash,content_sha256:row.content_sha256,features_json:row.features_json};
+     const problem=row.features_json==null?(row.features_bytes!=null&&Number(row.features_bytes)>STATE_PAYLOAD_BYTES?'content_too_large':'content_integrity'):contentRowProblem(content)?'content_integrity':null;
+     out.currentGeneration={state:'present',row,invalidated:row.invalidated_at!==null,content,contentProblem:problem};
+    }
+   }
+   return out;
+  }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)},cost};}
  }
 
  async function readVersion(filmId,versionId){
@@ -1030,7 +1091,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readState,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 

@@ -78,6 +78,17 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,film:result.films[id]};
  }
 
+ // P17b (AIR-918): the bounded addressed state of ONE Film (pointer, exact version, bound and current generation, no lineage, retry or reconciliation), same route discipline.
+ // The legacy adapter answers through `legacy.state`; the adapter of an ordinary consumer answers the sentinel `{state:'legacy_route'}` there so the route fence also covers the "not served here" answer.
+ async function state(filmId){
+  const [id]=idsOf([filmId]);
+  const result=await routed([id],{
+   [ROUTES.legacy]:legacy&&typeof legacy.state==='function'?async()=>({[id]:await legacy.state(id)}):null,
+   [ROUTES.filmId]:repository&&typeof repository.readState==='function'?async()=>({[id]:await repository.readState(id)}):null,
+  });
+  return {route:result.route,token:result.token,state:result.films[id]};
+ }
+
  // Retry or hold state by Film (settle-owned control state). The relational branch reads the relational retry rows; the legacy branch is the caller's adapter.
  async function retry(filmIds){
   const ids=idsOf(filmIds);
@@ -152,5 +163,5 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,bundle:result.films[id]};
  }
 
- return {current,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
+ return {current,state,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
 }
