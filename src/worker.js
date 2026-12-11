@@ -725,10 +725,14 @@ async function catalogFilmRoute(env,tmdbId){
  const degraded=[],optional=async(name,load)=>{try{return await load();}catch{degraded.push(name);return null;}};
  const publication=await optional('publication',()=>epgPublicationReadOnly(env));
  const pinnedRunId=publication?.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
+ // AIR-919: at the `film_id` prediction route the page reads the ratings-only index and exactly its own two keys through the scoped reader; the default (legacy, or no seam) is the unchanged whole-index read.
+ let predictionScope=null;
+ try{predictionScope=await viewPredictionSelect(env);}
+ catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  const [programme,watchlist,index,profile]=await Promise.all([
   pinnedRunId?optional('programme',()=>catalogGenerationCopy(env,publication,pinnedRunId,'programme.json')):null,
   optional('watchlist',async()=>composeWatchlistRead(env,await(publication?.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')),null)),
-  optional('index',()=>loadJSON(env,ENRICHMENT_KEY+'view-index.json')),
+  optional('index',()=>predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json')),
   optional('profile',()=>loadJSON(env,profileKey)),
  ]);
  let metadata=null,metaGate=null;
@@ -779,8 +783,9 @@ async function catalogFilmRoute(env,tmdbId){
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
+  if(predictionScope){facts=await viewPredictionMerge(predictionScope,facts,keys);await predictionScope.still();}
   if(!aggregateActive){
-   if(typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
+   if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
    if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
   }
  }catch(error){

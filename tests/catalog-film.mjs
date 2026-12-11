@@ -646,6 +646,45 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  }
  assert.deepEqual(puts,[]);
 }
+// ---- 5. AIR-919 (P17c): the page at the scoped prediction route equals the whole-index page and reads only its own keys ----
+{
+ const PRED=['prediction','fingerprint','fingerprintHash','impactFeatures','moodFacet'];
+ vm.runInContext(`{
+  const key='enrichment/view-index.json',strip=${JSON.stringify(PRED)};
+  const read=async env=>{const object=await env.BUCKET.get(key);return object?object.json():{};};
+  derivedViewIndex=async function(env,options){const index=await read(env);if(!options?.ratingsOnly)return index;const out={};for(const [id,item] of Object.entries(index)){const rest={};for(const [k,v] of Object.entries(item))if(!strip.includes(k))rest[k]=v;if(Object.keys(rest).length)out[id]=rest;}return out;};
+ }`,ctx);
+ let mode='legacy',asked=[],failWith=null,moved=false;
+ ctx.PredictionViewRead={async select(){
+  if(mode==='legacy')return null;
+  return {
+   async read(keys){
+    asked.push(...keys);const index=records.get(constant('ENRICHMENT_KEY')+'view-index.json'),byKey={};
+    for(const key of keys){
+     if(failWith===key){byKey[key]={state:'unknown',entry:null};continue;}
+     const item=index[key];if(!item){byKey[key]={state:'absent',entry:null};continue;}
+     const entry={};for(const f of PRED)if(item[f]!==undefined)entry[f]=structuredClone(item[f]);
+     byKey[key]={state:item.prediction?'present':'absent',entry:Object.keys(entry).length?entry:null};
+    }
+    return {route:'film_id',token:'t1',byKey};
+   },
+   async still(){if(moved){const error=new Error('moved');error.code='prediction_view_route_moved';throw error;}return true;},
+  };
+ }};
+ const norm=body=>{const copy=structuredClone(body);delete copy.generatedAt;return copy;};
+ for(const id of ['7','8','9','10','13']){
+  seed(base);mode='legacy';const legacy=await get(id);
+  seed(base);mode='scoped';asked=[];const scopedAnswer=await get(id);
+  assert.equal(scopedAnswer.status,legacy.status,'status of '+id);
+  assert.deepEqual(norm(scopedAnswer.body),norm(legacy.body),'the scoped page of '+id+' equals the whole-index page');
+  assert.ok(asked.every(key=>key==='tmdb_'+id||!key.startsWith('tmdb_')),'only the page\'s own spellings are read: '+asked);
+ }
+ seed(base);mode='scoped';failWith='tmdb_7';
+ let refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_unavailable');
+ failWith=null;moved=true;refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_route_moved');
+ moved=false;mode='legacy';delete ctx.PredictionViewRead;
+ seed(base);assert.equal((await get('7')).status,200,'no seam: the unchanged page');
+}
 const source=fs.readFileSync('src/worker.js','utf8');
 assert.match(source,/\/api\\\/catalog\\\/film\\\/\(\[\^\/\]\+\)\$/,'one prefix route, one id segment');
 console.log('Catalog film: one indexed row, every state (found, absent, retired, conflict, unavailable, error, invalid), no window or eligibility rule, honest shows and prediction, optional Letterboxd proof, fail closed on a held, loading or broken authority, and no write or request passed');
