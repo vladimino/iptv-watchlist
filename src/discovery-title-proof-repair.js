@@ -10,7 +10,6 @@
 // No Discovery chunk, no wake, no sweep, no catch-up, no other producer, no other Film. Preconditions are checked before the provider call; a refusal writes nothing.
 // Partial completion and lost replies: a repeat after commit 1 finds the same proof stored (`present`), makes NO provider call and goes straight to commit 2; a repeat after commit 2 is a settled no-op (the unit's digest binds the observation). The ordinary
 // catch-up of the producer settles an unfinished commit 2 by itself once the proof is committed, so a lost commit 2 is never a dead end.
-import {canonicalJson,digestOf} from './canonical-receipts.js';
 import {database,many,one} from './film-person-authority.js';
 import {applyTitleProof} from './discovery-authority.js';
 import {applyDiscoveryLocalization} from './canonical-discovery-admission-producer.js';
@@ -28,7 +27,8 @@ export function titleProofFromDetail(movie,storedTitle,now=()=>new Date().toISOS
  return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:title,...(original?{originalTitle:original}:{}),observedAt:now()};
 }
 
-const payloadDigestOf=json=>digestOf(canonicalJson(JSON.parse(json)));
+// The pin is the digest of the exact stored payload text (SHA-256 hex): the row the owner saw, byte for byte.
+const payloadDigestOf=async json=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(json)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
 async function readTarget(env,tmdbId){
  const db=database(env);
  const row=await one(db,"SELECT film_id, tmdb_id, generation, canonical_identity, payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[tmdbId]);
