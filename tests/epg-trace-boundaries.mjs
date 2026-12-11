@@ -85,7 +85,7 @@ const boundaries=()=>events('epg_memory_boundary');
  const helpers=worker.slice(worker.indexOf('const EPG_TRACE=new Map()'),worker.indexOf('async function tracedPhase('));
  assert.doesNotMatch(helpers,/BUCKET|\.put\(|fetch\(|DB\b|memoryUsage|\bgc\(|performance\.memory/);
  // Batch milestones are every 25th batch and archive milestones every 16th segment: a few dozen lines a run, none per observation or film.
- assert.match(worker,/stats\.batches%25===0/);assert.match(worker,/tally\.segments%16===0/);
+ assert.match(worker,/stats\.batches%25===0/);assert.match(worker,/tally\.segments%4===0/);assert.match(worker,/epgBoundary\(runId,'seal_stage_archive_grouped','exit'/);assert.ok(worker.indexOf("'seal_stage_archive_begin','enter'")<worker.indexOf("'seal_stage_archive_grouped','exit'")&&worker.indexOf("'seal_stage_archive_grouped','exit'")<worker.indexOf('const archiveSegment='),'grouped marker sits between the archive entry and the first segment window');
 }
 
 const trail=()=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(e=>e&&(e.event==='epg_memory_boundary'||e.event==='epg_phase')).map(e=>(e.boundary||e.phase)+':'+e.edge);
@@ -168,5 +168,17 @@ const trail=()=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}).fi
   assert.ok(!events.includes('mirrors'),'no later unit ran');
   assert.equal(run.seal.phase,'publish');
  }finally{Object.assign(context,real);}
+}
+// 10. AIR-917: the plan markers sit in the order of the plan's parts, so the last line of a killed attempt names the part: view (with its locate) before manifest, re-entry, collect and the chain, all before the archive.
+{
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ const plan=worker.slice(worker.indexOf('async function planDiscoveryLedger('),worker.indexOf('async function planDiscoveryLedger(')+16000);
+ const order=[...plan.matchAll(/epgBoundary\(runId,'(seal_stage_[a-z_]+)','(enter|exit)'/g)].map(m=>m[1]+':'+m[2]);
+ assert.deepEqual(order.slice(0,9),['seal_stage_plan_view:enter','seal_stage_plan_locate:exit','seal_stage_plan_view:exit','seal_stage_plan_manifest:exit','seal_stage_plan_reentry:exit','seal_stage_plan_collect:enter','seal_stage_plan_collect:exit','seal_stage_plan_chain:exit','seal_stage_archive_begin:enter']);
+ // The locate marker is raised by the view reader right after the object is located, before the ledger body is read.
+ const view=worker.slice(worker.indexOf('async function readLedgerView('),worker.indexOf('async function readLedgerView(')+400);
+ assert.ok(view.indexOf('onLocated()')>0&&view.indexOf('onLocated()')<view.indexOf('env.BUCKET.get(located.key)'));
+ // Every plan marker carries only the counters the code already holds (sizes of Sets and arrays), never an enumeration of its own.
+ assert.doesNotMatch(plan,/epgBoundary\([^\n]*(Object\.(keys|values|entries)|\.map\(|\.filter\()/);
 }
 console.log('epg trace boundaries ok');

@@ -305,6 +305,7 @@ export function rawFactsOf(item){
   const key=String(h.key);
   for(const v of Array.isArray(h.versions)?h.versions:[])out.push(['version',key,String(v?.versionId),sha256Hex(safeJson(v))]);
   for(const g of Array.isArray(h.generations)?h.generations:[])out.push(['generation',key,String(g?.eventId),sha256Hex(safeJson(g))]);
+  if(Array.isArray(h.sourceProblems)&&h.sourceProblems.length)out.push(['source',key,'problems',sha256Hex(safeJson(h.sourceProblems))]);
  }
  return out.sort((a,b)=>cmp(a.join('|'),b.join('|')));
 }
@@ -330,6 +331,8 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
   info.set(h.key,{fence,gens});
   for(const g of h.generations||[])contentHashes.add(g.contentHash);
   if(fence)continue;
+  // a typed fact of the holder's own source (e.g. its current fingerprint failed verification) keeps the Film unavailable; it is not a prediction version and nothing is fabricated for it
+  if(Array.isArray(h.sourceProblems)&&h.sourceProblems.length&&!missing)missing='source_problem:'+String(h.sourceProblems[0]?.code);
   h.versions.forEach((v,at)=>{
    const g=gens.get(v.boundGeneration)??null;
    const src=plain(v.payload)?v.payload:(plain(v.proof)?v.proof:{});
@@ -340,6 +343,8 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
    // a declared class that contradicts the stored facts is unproven, never "the same class"
    if(integrity===INTEGRITY_OK&&v.klass!==undefined&&(!plain(v.klass)||Object.keys(derived).some(key=>v.klass[key]!==derived[key])))integrity='class_mismatch';
    if(integrity===INTEGRITY_OK&&!validClass(derived))missing='missing_comparability_fact';
+   // a source or reference problem the loader recorded for this version (a repeated reference that contradicts its body, ...) is never chosen on the strength of its first reference
+   if(integrity===INTEGRITY_OK&&typeof v.loaderProblem==='string'&&v.loaderProblem)integrity='source_unproven';
    live.push({id:h.key+'#'+at,holderKey:h.key,versionId:v.versionId,generationId:v.boundGeneration,outcome:v.outcome,klass:derived,compatible:v.compatible===true,integrity,
     fingerprint:qualityFingerprintOf(g),declared:v.declared??{bestAccess:'none',distinctSources:0,assessment:'missing'}});
   });
@@ -422,10 +427,15 @@ export function mapControlRecords(entries,{resolve}){
 // `recorded` what received a record, and `unaccounted` their difference plus every key recorded more than once, so a collapsed duplicate, a conflicting entry or a Film that failed with known rows can
 // not read as zero. A Film whose inventory cannot even be read is counted in `unknownCompleteness`. The manifest digest chains per-Film digests in input order; each binds the canonical evidence of every
 // version and generation (hash, schema, prompt, binding, class, integrity, source identity, disposition), sorted within the Film.
-export async function reconcileCorpus(films,{resolve,assess,onFilm=null}){
- const report={comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
-  predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null};
- let chain=sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':3');
+export async function reconcileCorpus(films,{resolve,assess,onFilm=null,resume=null,progress=null}){
+ const fresh=()=>({comparatorVersion:COMPARATOR_VERSION,films:0,outcomes:{},classifications:{},fenced:{},inventoried:0,recorded:0,unaccounted:0,unknownCompleteness:0,inventoryIssues:{},adopted:0,generated:0,
+  predictionVersions:0,fingerprintGenerations:0,byVersion:{},byGeneration:{},errors:{},manifestDigest:null});
+ // `resume` is the P4 report of a previous partial pass taken at a handoff boundary (its counters and its manifest chain); the pass continues them, so a resumed pass ends with the counts and the manifest of an unbroken one
+ if(resume!==null&&(!plain(resume)||resume.comparatorVersion!==COMPARATOR_VERSION||typeof resume.manifestDigest!=='string'))throw new ReconcilerError('resume_invalid');
+ const report=resume?JSON.parse(JSON.stringify(resume)):fresh();
+ let chain=resume?resume.manifestDigest:sha256Hex('reconcile-manifest:'+COMPARATOR_VERSION+':3');
+ if(!resume)report.manifestDigest=chain;
+ if(progress)progress.snapshot=()=>JSON.parse(JSON.stringify({...report,manifestDigest:chain}));
  const inc=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
  for await(const item of films){
   report.films++;
