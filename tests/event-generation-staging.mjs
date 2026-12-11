@@ -566,6 +566,8 @@ const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:
  const first=await Store.publishEvent(w.env,body(0),{stageBudget:Number.MAX_SAFE_INTEGER});
  assert.equal(first.outcome,'published');
  assert.equal(Store.snapshotCalls(WIDE),12);
+ // the documented allocation policy: the default budget minus the authority, schema and head reads and the 2-call reserve covers 100000 references
+ assert.ok(Store.snapshotCalls(100000)+3+2<=Store.STAGE_DEFAULT_CALLS);
  // too small a grant: the typed, owed statement carries the exact requirement, nothing was written
  const small=await code(Store.publishEvent(w.env,body(100),{stageBudget:8}));
  assert.equal(small,'event_stage_in_progress');
