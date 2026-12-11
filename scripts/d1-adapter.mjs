@@ -144,6 +144,9 @@ export function createD1Adapter({target,databaseId,fetchImpl=fetch,retries=4,sle
   // Rendered statements, one HTTP batch. Each statement is its own batch entry so a semicolon inside a
   // string is not a statement boundary. Callers of this path are not the backfill unit. A write is not retried.
   executeRendered(statements){return sendBatch(statements);},
+  // Like executeRendered, but returns the proven per-statement results (AIR-901): a write batch that carries `SELECT changes()` statements must be able to read those rows back.
+  // The same limits, the same single atomic HTTP batch and the same no-retry rule apply; the rows come only from a response that proved every statement.
+  executeRenderedResults(statements){return sendBatch(statements,{results:true});},
   // Already rendered statements as one {sql} request, the measured backfill unit. The caller rendered
   // the literals, so this path does not scan the text for placeholders. A write is not retried.
   executeSql(statements){return sendSql(statements);},
@@ -153,13 +156,15 @@ export function createD1Adapter({target,databaseId,fetchImpl=fetch,retries=4,sle
   if(Buffer.byteLength(text,'utf8')>100*1024)throw new D1Error('batch_too_large','A statement exceeds D1\'s 100 KB statement limit; it is not split');
   return {sql:text};
  }
- async function sendBatch(statements){
+ async function sendBatch(statements,{results=false}={}){
   const batch=statements.map(batchEntry);
   const bytes=batch.reduce((sum,item)=>sum+Buffer.byteLength(item.sql,'utf8'),0);
   if(!batch.length)return;
   if(batch.length>target.maxBatchStatements||bytes>target.maxBatchBytes)throw new D1Error('batch_too_large','A unit needs '+batch.length+' statements and '+bytes+' bytes, above the configured batch limits; the unit is not split because atomicity across requests is not available');
   stats.batches++;stats.statements+=batch.length;stats.largestBatchStatements=Math.max(stats.largestBatchStatements,batch.length);stats.largestBatchBytes=Math.max(stats.largestBatchBytes,bytes);
-  proveWrite(await request('POST',base+'/query',{batch},{write:true}),batch.length);
+  const payload=await request('POST',base+'/query',{batch},{write:true});
+  proveWrite(payload,batch.length);
+  if(results)return payload.result.map(item=>({success:true,results:Array.isArray(item.results)?item.results:[]}));
  }
  async function sendSql(statements){
   const rendered=statements.map(sql=>{

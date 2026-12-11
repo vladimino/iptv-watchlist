@@ -456,7 +456,8 @@ export async function recordIdentityEvidenceKeyed(env,input={},{run}={}){
  let ran;
  try{
   ran=await run(env,{origin:IDENTITY_EVIDENCE_ORIGIN,operationKey:evidenceOperationKey(plan.evidenceKey),now:clock,policy},{
-   validate:async()=>(await readEvidence(env,plan.evidenceKey))?'settled':'historical',
+   // ADR 0252 decision 3: the ledger is the authority (read once); present: the newest applied receipt of the key settles it, absent: every applied receipt is historical and none is read.
+   witness:async()=>(await readEvidence(env,plan.evidenceKey))?{}:null,
    decide:async()=>{
     const existing=await known();
     if(existing)return {kind:'none',result:existing};

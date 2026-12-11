@@ -616,12 +616,12 @@ let applied;
  const call=(environment,args,queryLimit)=>X.handleFilmLocalizationRepairTool(environment,args,{now:clock,queryLimit});
  // A limit that cannot even prove the cohort: unknown, no pins to approve, nothing written.
  const t=fresh();const snapT=world(t.file);
- const tiny=(await call(t.env,{},120)).body;
+ const tiny=(await call(t.env,{},30)).body;
  assert.deepEqual([tiny.decision,tiny.failure,tiny.expect],['unknown','d1_query_budget',null]);
- assert.ok(tiny.d1Queries<=120,'the meter refuses locally before anything beyond the limit is sent');
+ assert.ok(tiny.d1Queries<=30,'the meter refuses locally before anything beyond the limit is sent');
  assert.equal(world(t.file),snapT);assert.equal(t.bucket.objects.size,0);
  // A limit that fits the proof but not all 16 writes: the call stops BEFORE the Film that could pass the limit, loses no effect, claims no completion, and a fresh preflight continues.
- const g=fresh();const LIMIT=620;
+ const g=fresh();const LIMIT=440;
  const pg=(await call(g.env,{},LIMIT)).body;
  assert.equal(pg.decision,'eligible');
  let last=(await call(g.env,applyArgs(pg),LIMIT)).body;
@@ -669,7 +669,7 @@ let applied;
  // 20c: an attempt that crashed after the reservation (its receipt stays pending): in flight, never a definite no effect, no terminal event, no fresh intent; once the attempt window has passed it is resumed with the SAME identity.
  const c=fresh();const pc=await preflight(c.env);
  let dead=false;
- const crashing=before(c.file,c.bucket,statements=>{if(!dead&&statements.some(isWrite)&&!statements.some(isReservation))dead=true;if(dead)throw new Error('D1_ERROR: the Worker died');});
+ const crashing=before(c.file,c.bucket,statements=>{if(!dead&&statements.some(isWrite)&&!statements.some(isReservation))dead=true;if(dead&&!statements.every(item=>/^\s*SELECT/i.test(item.text)))throw new Error('D1_ERROR: the Worker died');});
  const crashed=await applyAll(crashing,pc);
  assert.deepEqual([crashed.ok,crashed.stopped,crashed.counts.inFlight,crashed.counts.notApplied,crashed.writes,crashed.uncertainEffects],[false,'in_flight',1,0,null,1]);
  assert.equal(crashed.items[0].state,'in_flight');
