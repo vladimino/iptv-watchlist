@@ -1734,6 +1734,9 @@ export const FILES={
  "film-prediction-read-facade.mjs": {
   "suite": "core"
  },
+ "film-prediction-import-loader.mjs": {
+  "suite": "core"
+ },
  "film-prediction-import.mjs": {
   "suite": "core"
  },

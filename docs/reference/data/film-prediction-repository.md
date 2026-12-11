@@ -109,6 +109,6 @@ This node adds no compatibility layer and retires nothing yet: the legacy reader
 
 ### Open blockers (not delivered)
 
-- **G3 loader merge.** The shared identity helper text is identical in both PRs, but a real loader-output fixture from the merged AIR-923 module is not available here: the G1 fixtures mirror the loader's documented output shape (`importable`, `identity`, `basis: unknown_legacy`, `evidenceKind`, `source`). The reconciler test importer allowlist line differs textually from AIR-923's and needs a one-line resolution at the second merge.
+- **Loader contract (AIR-923, merged).** `tests/film-prediction-import-loader.mjs` runs the REAL loader on a legacy-writer-shaped world (a copy of the AIR-923 fixture, with a real SHA-256 profile hash), the REAL P4 comparator and the REAL writer on the 0064/0068 chain: a chosen Film imports as one canonical Film, an `unavailable` Film imports nothing, and a real `importable:false` occurrence (first immutable record) is reported as evidence only and never stored. The reconciler-importer allowlist lines of the two deliveries were merged by hand. Not proven: a real production corpus (no production read).
 - **G5.** Reconciliation observations are immutable; see [the AIR-925 comparison](../../evidence/prediction/air-925-g5-reconciliation-observation-comparison-2026-12-11.md). The reader/closure design decision is AIR-925's; G1 keeps the safe blocked-plan boundary and the `lineage_conflict` refusal.
 - **G4.** The recovery family has no relational home in 0064 and is not applied.

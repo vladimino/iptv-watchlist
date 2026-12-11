@@ -545,7 +545,7 @@ const hookDb=(w,{onJournalQuery=null,onEmptyJournal=null,filterJournal=null}={})
   if(['node_modules','.git','docs','dist','.wrangler'].includes(e.name))continue;
   const p=path.join(dir,e.name);
   if(e.isDirectory()){walk(p);continue;}
-  if(/\.(m?js|ts)$/.test(e.name)&&!p.endsWith('src/prediction-shadow-backfill.js')&&!p.endsWith('tests/prediction-shadow-backfill.mjs')&&!p.endsWith('tests/film-prediction-import.mjs')&&!p.endsWith('src/film-prediction-repository.js')&&fs.readFileSync(p,'utf8').includes('prediction-shadow-backfill'))importers.push(path.relative(root,p));
+  if(/\.(m?js|ts)$/.test(e.name)&&!p.endsWith('src/prediction-shadow-backfill.js')&&!p.endsWith('tests/prediction-shadow-backfill.mjs')&&!p.endsWith('tests/film-prediction-import.mjs')&&!p.endsWith('tests/film-prediction-import-loader.mjs')&&!p.endsWith('src/film-prediction-repository.js')&&fs.readFileSync(p,'utf8').includes('prediction-shadow-backfill'))importers.push(path.relative(root,p));
  }};
  walk(root);
  assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/prediction-legacy-holder-loader.mjs'),[],'no Worker, runner, route, script or tool imports the dormant P8 module (the only exceptions are the AIR-923 loader test, which checks the source-pin contract against it, the dormant G1 repository module, which reuses the pure operation verification, and its import test, which proves the apply statements compose with the P8 acknowledgement in one batch)');
