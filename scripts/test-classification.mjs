@@ -1746,6 +1746,9 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-view-facts.mjs": {
+  "suite": "core"
+ },
  "film-retention.mjs": {
   "suite": "core"
  },

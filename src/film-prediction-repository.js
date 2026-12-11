@@ -60,6 +60,13 @@ const refuse=(refusal,detail)=>({ok:false,refusal,detail:detail??null});
 const octetsSql=(texts,numbers)=>'('+texts.map(c=>`COALESCE(LENGTH(CAST(${c} AS BLOB)),0)`).concat(numbers.length?[String(8*numbers.length)]:[]).join('+')+')';
 const guardedRows=(order,inner,texts,numbers)=>`SELECT g.* FROM (SELECT s.*,SUM(s.rb) OVER (ORDER BY ${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run,COUNT(*) OVER () AS total_rows FROM (SELECT r.*,${octetsSql(texts,numbers)} AS rb FROM (${inner}) r) s) g WHERE g.run<=? ORDER BY g.run`;
 const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?';
+// AIR-919 (P17c): the field-narrow read of the view consumers. By `film.id`, never a scan. The prediction is the verified payload of the pointed version (no assessment, basis or lineage). The fingerprint is the
+// pointer's current usable generation or, for a Film without a pointer (a fingerprint with no prediction yet has no pointer: a pointer needs a version), the latest generation occurrence
+// (`generated_at` DESC, then `generation_event_id` DESC; an import with no stamp sorts last). The invalidation stays on the generation row and is reported, never hidden.
+export const VIEW_STATEMENTS=Object.freeze({
+ prediction:'SELECT p.film_id,p.state,p.reason,p.version_id,v.payload_json,v.payload_sha256 FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id IN (SELECT value FROM json_each(?))',
+ fingerprint:'SELECT c.film_id,g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.invalidated_at,f.features_json,f.content_sha256 FROM (SELECT w.value AS film_id,COALESCE(p.current_fingerprint_generation_id,(SELECT h.generation_event_id FROM film_prediction_fingerprint_generation h WHERE h.film_id=w.value ORDER BY COALESCE(h.generated_at,\'\') DESC,h.generation_event_id DESC LIMIT 1)) AS event_id FROM json_each(?) w LEFT JOIN film_prediction_pointer p ON p.film_id=w.value) c JOIN film_prediction_fingerprint_generation g ON g.film_id=c.film_id AND g.generation_event_id=c.event_id JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash',
+});
 const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
 const GENERATION_ORDER='s.generation_event_id';
 export const READ_STATEMENTS=Object.freeze({
@@ -234,6 +241,47 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      else result[id]=outcomeOf(pointer.get(id));
     }
    }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
+  }
+  return result;
+ }
+
+ // AIR-919: the typed view facts of N Films, field-narrow (see VIEW_STATEMENTS). Per Film: `state` of the PREDICTION (`present|conflict|absent|redirected|unknown_film|unknown`), `prediction` (the verified payload
+ // object or null) and `fingerprint` (the current generation facts and the verified body, or null) independently, so a fingerprint-only Film is `absent` with a fingerprint and a pointer-only Film is `present`
+ // with none. A payload or content digest that does not match is `unknown` for that Film, never served. One batch of four statements per chunk, statements and rows are bounded by the chunk.
+ async function readViewFacts(filmIds){
+  const ids=[...new Set(filmIds)];
+  const result=Object.create(null);
+  for(const id of ids)if(!text(id)||!id.startsWith('film:'))result[id]={state:'unknown_film',reason:'not_a_film_id',prediction:null,fingerprint:null};
+  const valid=ids.filter(id=>!result[id]);
+  for(const chunk of chunksOf(valid)){
+   try{
+    const json=JSON.stringify(chunk);
+    const [films,redirects,pointers,generations]=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[VIEW_STATEMENTS.prediction,[json]],[VIEW_STATEMENTS.fingerprint,[json]]]);
+    const present=new Set(films.map(row=>row.id)),moved=new Map(redirects.map(row=>[row.from_id,row.to_film_id])),pointer=new Map(pointers.map(row=>[row.film_id,row])),generation=new Map(generations.map(row=>[row.film_id,row]));
+    for(const id of chunk){
+     if(moved.has(id)){result[id]={state:'redirected',to:moved.get(id),prediction:null,fingerprint:null};continue;}
+     if(!present.has(id)){result[id]={state:'unknown_film',reason:'no_film_row',prediction:null,fingerprint:null};continue;}
+     const entry={state:'absent',prediction:null,fingerprint:null};
+     const row=pointer.get(id);
+     if(row?.state==='conflict'){entry.state='conflict';entry.reason=row.reason;}
+     else if(row){
+      if(row.payload_json==null||sha256Hex(row.payload_json)!==row.payload_sha256)Object.assign(entry,{state:'unknown',reason:row.payload_json==null?'pointer_names_unreadable_version':'payload_digest_mismatch'});
+      else{
+       try{entry.prediction=JSON.parse(row.payload_json);entry.state='present';}
+       catch{Object.assign(entry,{state:'unknown',reason:'payload_unreadable'});}
+      }
+     }
+     const g=generation.get(id);
+     if(g){
+      if(contentRowProblem({fingerprint_hash:g.fingerprint_hash,content_sha256:g.content_sha256,features_json:g.features_json}))Object.assign(entry,{state:'unknown',reason:'content_integrity',prediction:null});
+      else{
+       try{entry.fingerprint={generationEventId:g.generation_event_id,fingerprintHash:g.fingerprint_hash,schemaVersion:g.schema_version,promptVersion:g.prompt_version,invalidatedAt:g.invalidated_at??null,features:JSON.parse(g.features_json)};}
+       catch{Object.assign(entry,{state:'unknown',reason:'content_unreadable',prediction:null});}
+      }
+     }
+     result[id]=entry;
+    }
+   }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]={state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160),prediction:null,fingerprint:null};}
   }
   return result;
  }
@@ -706,7 +754,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readViewFacts,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 
