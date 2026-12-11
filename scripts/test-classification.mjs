@@ -572,6 +572,9 @@ export const FILES={
  "canonical-person-v1-diagnostics.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-retention.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },

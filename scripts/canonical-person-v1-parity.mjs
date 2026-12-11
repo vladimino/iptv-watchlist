@@ -178,6 +178,12 @@ const MARKER_SQL={
  owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
  schemaContract:'SELECT id,version FROM schema_contract',
 };
+export async function readMarkers(binding){
+ const markers={};
+ for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ return {markers,markersDigest:sha256(stableJson(markers))};
+}
+export const revisionMapDigest=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
 export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
  const schema=await readPersonSchema({DB:binding});
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
@@ -196,7 +202,7 @@ export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
   const last=page[page.length-1];
   cursor=[last.kind,last.id];
  }
- const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
+ const digestOf=revisionMapDigest;
  return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,countsDigest:sha256(stableJson(counts)),revisions,
   personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film)};
 }
@@ -566,7 +572,7 @@ export function insertSql(table,rows){
 }
 const normalizeSql=text=>String(text??'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').replace(/\s*([(),])\s*/g,'$1').trim().toLowerCase();
 const SCHEMA_TABLES=[...EXTRACT_TABLES.map(spec=>spec.name),...SINGLETON_TABLES,'canonical_revision'];
-const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
+export const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
 // The live definitions of every relevant table, index and trigger against the replica's (built from the repository migrations): a different definition means the
 // repository checkout is not the deployed schema, and the replica would not be a faithful reader of the live data.
 export function compareSchema(live,replica){
@@ -1003,13 +1009,13 @@ export async function readStatus(binding){
 }
 
 // ---- verify ----
-export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerClass=DEFAULT_WITNESSES_PER_CLASS,keepReplica=false,pins={},now=()=>new Date().toISOString(),sleep=realSleep,progress=()=>{},migrationsDir,reconcileRules=RECONCILE_RULES,reconcileBudget=null}={}){
+export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerClass=DEFAULT_WITNESSES_PER_CLASS,keepReplica=false,retentionDir=null,pins={},now=()=>new Date().toISOString(),sleep=realSleep,progress=()=>{},migrationsDir,reconcileRules=RECONCILE_RULES,reconcileBudget=null}={}){
  if(!KEY_PROBE_SCOPES.includes(keyProbes)||!Number.isSafeInteger(witnessesPerClass)||witnessesPerClass<0)throw stop('scope_invalid');
  const live=counted(prod);
  const startedAt=now();
  fs.mkdirSync(workDir,{recursive:true,mode:0o700});
  if(fs.readdirSync(workDir).length)throw stop('work_dir_not_empty');
- let replica;
+ let replica,retentionStage=null;
  // what a STOP keeps even without a full report: sanitized phase/interval/accounting evidence (no rows, no values)
  const trail={phase:'schema',intervals:{runStartedAt:startedAt},fences:{},reconcile:{}};
  // observed = what the fence read BEFORE it was judged, confirming = the fence read after a Film recheck, accepted = only after the judgement succeeded
@@ -1182,8 +1188,15 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
   // TERMINAL evidence: the replica is not the initial capture any more once it followed movement, so its per-table rows and digests are recomputed from the replica as it stands for the replay
   const terminal={};
   for(const spec of EXTRACT_TABLES)terminal[spec.name]=await extractTable(replica.db,spec,()=>{});
+  // PASS-only retention: staged only when every existing eligibility check passed; `retention` inside the evidence binds the manifest BODY digest (the envelope is written after the report is persisted)
+  let retention=retentionDir?{requested:true,status:'not_published',reason:'not_passed'}:null;
+  if(retentionDir&&passedFinal&&okFinal){
+   retentionStage=await stageRetention({dir:retentionDir,replica,fence:fence2,pins,o2,groundedRecordsSha256:sha256(stableJson(grounded.records)),schemaDigest:schemaObjectsDigest(await rowsOf(replica.db,schemaObjectsSql)),migrations:await migrationsIdentity(migrationsDir)});
+   retention={requested:true,status:'staged',contract:RETAINED_CONTRACT,manifestBodySha256:retentionStage.bodySha256,fileSha256:retentionStage.body.file.sha256,bytes:retentionStage.body.file.bytes};
+  }
   const evidence={
    reportVersion:REPORT_VERSION,harnessVersion:PARITY_VERSION,
+   ...(retention?{retention}:{}),
    pins:{operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null,migrationsIdentity:await migrationsIdentity(migrationsDir),schemaVersion:replica.applied.version},
    o2:{baselineSnapshot:o2.baselinePlan.snapshot,baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256},
    schema:schemaComparison,
@@ -1215,8 +1228,11 @@ export async function verify(prod,{o2,workDir,keyProbes='claims',witnessesPerCla
    evidence,evidenceSha256:evidenceSha256(evidence),
    ...(filmProof?{filmProof}:{}),
   };
+  // not enumerable: never part of the report bytes; the caller publishes it after the report is persisted, or discards it
+  if(retentionStage)Object.defineProperty(result,'retentionStage',{value:retentionStage,enumerable:false});
   return result;
  }catch(error){
+  discardRetention(retentionStage);
   // the sanitized STOP evidence: where it stopped, the intervals, the fences read so far, the per-table manifest, the logical statements and rows read, and that the work files are removed
   if(error&&typeof error==='object'&&error.name==='OperatorStop')error.stopEvidence={
    operation:'verify',outcome:'stopped',reason:error.reason,phase:trail.phase,runStartedAt:startedAt,stoppedAt:now(),intervals:trail.intervals,fences:trail.fences,
@@ -1239,8 +1255,9 @@ export async function execute(command,{binding,params={},now=()=>new Date().toIS
   const probe=gitProbe();
   if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
   if(!probe.clean)throw stop('worktree_not_clean');
+  if(params.retentionDir)enforceRetentionBoundary({retentionDir:params.retentionDir,workDir:params.workDir,stateDir:params.stateDir,reportFile:params.reportFile});
   const o2=loadO2State(params.stateDir);
-  return verify(binding,{o2,workDir:params.workDir,keyProbes:params.keyProbes,witnessesPerClass:params.witnessesPerClass,keepReplica:params.keepReplica,pins:{tree:probe.tree,commit:probe.commit},now,sleep,progress,migrationsDir,reconcileBudget:params.reconcileBudget??null});
+  return verify(binding,{o2,workDir:params.workDir,keyProbes:params.keyProbes,witnessesPerClass:params.witnessesPerClass,keepReplica:params.keepReplica,retentionDir:params.retentionDir??null,pins:{tree:probe.tree,commit:probe.commit},now,sleep,progress,migrationsDir,reconcileBudget:params.reconcileBudget??null});
  }
  if(command==='diagnose'){
   if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
@@ -1516,8 +1533,119 @@ export async function diagnoseFilmography(prod,{personId,workDir,capsuleFile=nul
  }
 }
 
+// ---- PASS-only retention of the terminal replica (ADR 0253) ----
+// An explicit mode (`--retain-pass-replica <fresh private dir>`); the default cleanup and `--keep-replica` are unchanged. Only a run that passes every existing eligibility check stages an artifact, and it is
+// published only after the report (with its `evidenceSha256`) is persisted. The binding is acyclic: finalized closed SQLite -> file hash -> canonical manifest BODY (no evidence digest) -> `manifestBodySha256`
+// inside the hashed evidence -> `evidenceSha256` -> the manifest ENVELOPE (body + both digests), written last. The envelope is renamed into place after the replica, so a missing `manifest.json` means
+// "incomplete" and nothing is consumable. Private proof inputs (the file, the full terminal fences) live only in the artifact; the shared summaries carry digests and counts, never rows or paths.
+export const RETAINED_CONTRACT='canonical-person-v1-retained-replica/1';
+export const RETAINED_NAMES=Object.freeze({replica:'replica.sqlite',manifest:'manifest.json',partial:'manifest.json.partial',staging:'.staging'});
+const retentionStop=(reason,details={})=>stop(reason,details);
+export function validateRetentionDir(dir){
+ const abs=path.resolve(dir);
+ if(abs===ROOT||abs.startsWith(ROOT+path.sep))throw retentionStop('retention_dir_in_repository');
+ let probe=path.parse(abs).root;
+ for(const part of abs.slice(probe.length).split(path.sep).filter(Boolean)){
+  probe=path.join(probe,part);
+  let info=null;
+  try{info=fs.lstatSync(probe);}catch(error){if(error?.code==='ENOENT')break;throw retentionStop('retention_dir_unreadable');}
+  if(info.isSymbolicLink())throw retentionStop('retention_dir_symlink');
+ }
+ if(fs.existsSync(abs))throw retentionStop('retention_dir_exists');
+ const parent=path.dirname(abs);
+ let parentInfo=null;try{parentInfo=fs.lstatSync(parent);}catch{throw retentionStop('retention_parent_missing');}
+ if(!parentInfo.isDirectory())throw retentionStop('retention_parent_missing');
+ return abs;
+}
+// Real-path helpers shared by the producer entry point and the consumer. A path is "private and plain" when no existing component is a symlink; overlap is judged on real paths
+// (the deepest existing ancestor resolved, the rest appended), so a symlink alias of another input cannot bypass the boundary.
+export function assertNoSymlinkComponents(abs,reason){
+ let probe=path.parse(abs).root;
+ for(const part of abs.slice(probe.length).split(path.sep).filter(Boolean)){
+  probe=path.join(probe,part);
+  let info=null;
+  try{info=fs.lstatSync(probe);}catch(error){if(error?.code==='ENOENT')return;throw stop(reason,{step:'unreadable'});}
+  if(info.isSymbolicLink())throw stop(reason,{step:'symlink'});
+ }
+}
+export function realish(target){
+ let current=path.resolve(target);const rest=[];
+ for(;;){
+  try{return path.join(fs.realpathSync(current),...rest.reverse());}
+  catch(error){
+   if(error?.code!=='ENOENT')throw stop('retention_dir_invalid',{step:'unreadable'});
+   const parent=path.dirname(current);
+   if(parent===current)return path.resolve(target);
+   rest.push(path.basename(current));current=parent;
+  }
+ }
+}
+export const pathsOverlap=(a,b)=>{const x=realish(a),y=realish(b);return x===y||x.startsWith(y+path.sep)||y.startsWith(x+path.sep);};
+export const insideRepository=target=>{const real=realish(target),root=realish(ROOT);return real===root||real.startsWith(root+path.sep);};
+// The retention entry point (not only the lexical argument check): the directory must be fresh and plain, outside the repository and must not overlap, by real path, the work directory, the O2 state or the report file.
+export function enforceRetentionBoundary({retentionDir,workDir,stateDir,reportFile}){
+ validateRetentionDir(retentionDir);
+ if(insideRepository(retentionDir))throw stop('retention_dir_in_repository');
+ // the other private outputs (capture work directory, report file) are resolved by REAL path too: a symlink alias into the repository, the O2 state or each other is refused before any capture or write
+ for(const [step,other] of [['work',workDir],['report',reportFile]])if(other&&insideRepository(other))throw stop('retention_dir_invalid',{step:step+'_in_repository'});
+ if(workDir&&reportFile&&pathsOverlap(workDir,reportFile))throw stop('retention_dir_invalid',{step:'work_report_overlap'});
+ for(const [step,other] of [['work',workDir],['report',reportFile]])if(other&&stateDir&&pathsOverlap(stateDir,other))throw stop('retention_dir_invalid',{step:step+'_state_overlap'});
+ for(const other of [workDir,stateDir,reportFile])if(other&&pathsOverlap(retentionDir,other))throw stop('retention_dir_invalid',{step:'overlap'});
+}
+export const schemaObjectsDigest=rows=>sha256(stableJson(rows.map(row=>({type:row.type,name:row.name,sql:row.sql??null}))));
+export function discardRetention(stage){
+ if(stage?.dir&&stage.created)fs.rmSync(stage.dir,{recursive:true,force:true});
+ if(stage)stage.discarded=true;
+}
+// Stages the artifact inside a directory this run creates (exclusive, 0700); any failure removes that directory, so no partial artifact survives.
+export async function stageRetention({dir,replica,fence,pins,o2,groundedRecordsSha256,schemaDigest,migrations}){
+ const stage={dir,created:false,published:false};
+ try{
+  fs.mkdirSync(dir,{mode:0o700});stage.created=true;
+  const staging=path.join(dir,RETAINED_NAMES.staging);fs.mkdirSync(staging,{mode:0o700});
+  const staged=path.join(staging,RETAINED_NAMES.replica);
+  const quoted=staged.replace(/'/g,"''");
+  const copied=sqliteSync(['-bail',replica.file],{input:"VACUUM INTO '"+quoted+"';\n",encoding:'utf8',maxBuffer:1<<24});
+  if(copied.status!==0)throw retentionStop('retention_finalize_failed',{step:'vacuum'});
+  const settled=sqliteSync(['-bail',staged],{input:'PRAGMA journal_mode=DELETE;\nPRAGMA integrity_check;\n',encoding:'utf8',maxBuffer:1<<24});
+  if(settled.status!==0||!/(^|\n)ok\s*$/.test(String(settled.stdout)))throw retentionStop('retention_finalize_failed',{step:'integrity'});
+  if(fs.readdirSync(staging).some(name=>name!==RETAINED_NAMES.replica))throw retentionStop('retention_finalize_failed',{step:'sidecar'});
+  fs.chmodSync(staged,0o400);
+  const bytes=fs.readFileSync(staged);
+  const body={format:RETAINED_CONTRACT,file:{name:RETAINED_NAMES.replica,sha256:sha256(bytes),bytes:bytes.length},fence,
+   schema:{objectsSha256:schemaDigest,migrationsApplied:replica.applied.files,version:replica.applied.version,migrationsIdentity:migrations},
+   pins:{operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null},
+   o2:{baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256,baselineWatermark:o2.baselineWatermark},
+   groundedWitnessRecordsSha256:groundedRecordsSha256,
+   scope:{target:PRODUCTION_DATABASE_NAME,tables:EXTRACT_TABLES.map(spec=>spec.name),harnessVersion:PARITY_VERSION,reportVersion:REPORT_VERSION}};
+  Object.assign(stage,{staging,staged,body,bodySha256:sha256(stableJson(body))});
+  return stage;
+ }catch(error){
+  discardRetention(stage);
+  throw error?.name==='OperatorStop'?error:retentionStop('retention_failed',{step:'stage',code:String(error?.code??'error')});
+ }
+}
+// Called only after the report file is persisted. Writes the envelope, moves the replica into place, then renames the envelope last.
+export function publishRetention(stage,result){
+ try{
+  if(!stage||stage.published||stage.discarded||!result?.passed||!result?.ok||result.evidence?.retention?.manifestBodySha256!==stage.bodySha256||result.evidenceSha256!==evidenceSha256(result.evidence))throw retentionStop('retention_not_eligible');
+  const envelope={format:RETAINED_CONTRACT,body:stage.body,manifestBodySha256:stage.bodySha256,evidenceSha256:result.evidenceSha256};
+  const partial=path.join(stage.dir,RETAINED_NAMES.partial);
+  const fd=fs.openSync(partial,'wx',0o400);
+  try{fs.writeFileSync(fd,JSON.stringify(envelope));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  fs.renameSync(stage.staged,path.join(stage.dir,RETAINED_NAMES.replica));
+  fs.rmdirSync(stage.staging);
+  fs.renameSync(partial,path.join(stage.dir,RETAINED_NAMES.manifest));
+  stage.published=true;
+  return {published:true,manifestBodySha256:stage.bodySha256,fileSha256:stage.body.file.sha256};
+ }catch(error){
+  discardRetention(stage);
+  throw error?.name==='OperatorStop'?error:retentionStop('retention_failed',{step:'publish',code:String(error?.code??'error')});
+ }
+}
+
 // ---- arguments ----
-const OPTIONS={'--target':'target','--operator-sha256':'operatorSha256','--tree':'tree','--state-dir':'stateDir','--work-dir':'workDir','--key-probes':'keyProbes','--witnesses-per-class':'witnessesPerClass','--report-file':'reportFile','--person-id':'personId','--capsule-file':'capsuleFile'};
+const OPTIONS={'--target':'target','--operator-sha256':'operatorSha256','--tree':'tree','--state-dir':'stateDir','--work-dir':'workDir','--key-probes':'keyProbes','--witnesses-per-class':'witnessesPerClass','--report-file':'reportFile','--retain-pass-replica':'retentionDir','--person-id':'personId','--capsule-file':'capsuleFile'};
 const FLAGS={'--keep-replica':'keepReplica'};
 const COMMANDS=['--status','--estimate','--verify','--diagnose-filmography'];
 export function parseArgs(argv){
@@ -1542,12 +1670,12 @@ export function parseArgs(argv){
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  const verify=command==='verify',diagnose=command==='diagnose-filmography';
- const verifyOnly=['operatorSha256','tree','stateDir','workDir','keyProbes','witnessesPerClass','reportFile','keepReplica','personId','capsuleFile'];
+ const verifyOnly=['operatorSha256','tree','stateDir','workDir','keyProbes','witnessesPerClass','reportFile','keepReplica','retentionDir','personId','capsuleFile'];
  if(!verify&&!diagnose&&verifyOnly.some(name=>parsed[name]!==undefined))usage();
  if(diagnose){
   if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||'')||!/^[0-9a-f]{40}$/.test(parsed.tree||'')||!parsed.workDir)usage();
   if(!/^person:[a-z_]+\/[^\s]{1,250}$/.test(parsed.personId||''))usage();
-  if(['stateDir','keyProbes','witnessesPerClass','keepReplica'].some(name=>parsed[name]!==undefined))usage();
+  if(['stateDir','keyProbes','witnessesPerClass','keepReplica','retentionDir'].some(name=>parsed[name]!==undefined))usage();
   const work=path.resolve(parsed.workDir),repo=ROOT,inside=(child,parent)=>child===parent||child.startsWith(parent+path.sep);
   if(inside(work,repo)||inside(repo,work))throw new OperatorStop('work_dir_invalid',2);
   const out={};
@@ -1577,6 +1705,13 @@ export function parseArgs(argv){
    if(inside(file,repo))throw new OperatorStop('report_file_in_repository',2);
    params.reportFile=file;
   }
+  if(parsed.retentionDir!==undefined){
+   // retention is explicit and separate from --keep-replica; the report must be persisted before anything is published, so a report file is required
+   if(parsed.keepReplica===true||parsed.reportFile===undefined)usage();
+   const dir=validateRetentionDir(parsed.retentionDir);
+   if(inside(dir,state)||inside(state,dir)||inside(dir,work)||inside(work,dir)||inside(dir,params.reportFile)||inside(params.reportFile,dir))throw new OperatorStop('retention_dir_invalid',2);
+   params.retentionDir=dir;
+  }
   Object.assign(params,{operatorSha256:parsed.operatorSha256,tree:parsed.tree,stateDir:parsed.stateDir,workDir:work,keyProbes:parsed.keyProbes??'claims',witnessesPerClass:parsed.witnessesPerClass===undefined?DEFAULT_WITNESSES_PER_CLASS:Number(parsed.witnessesPerClass),keepReplica:parsed.keepReplica===true});
  }
  return {command,params};
@@ -1602,10 +1737,18 @@ export async function runCanonicalPersonV1Parity({argv=process.argv,env=process.
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
   }
   const result=await execute(parsed.command,{binding,params:parsed.params,now:deps?.now,sleep:deps?.sleep,progress:deps?.progress,gitProbe:deps?.gitProbe??defaultGitProbe,migrationsDir:deps?.migrationsDir,physical,limits:deps?.limits,maxLogical:deps?.maxLogical});
-  if(parsed.params?.reportFile){
-   fs.mkdirSync(path.dirname(parsed.params.reportFile),{recursive:true});
-   fs.writeFileSync(parsed.params.reportFile,JSON.stringify(result),{flag:'wx',mode:0o600});
+  const stage=result?.retentionStage??null;
+  try{
+   if(parsed.params?.reportFile){
+    fs.mkdirSync(path.dirname(parsed.params.reportFile),{recursive:true});
+    fs.writeFileSync(parsed.params.reportFile,JSON.stringify(result),{flag:'wx',mode:0o600});
+   }
+  }catch(reportError){
+   discardRetention(stage);
+   throw reportError;
   }
+  // a published artifact exists only after the report is persisted; any failure removes it and the run ends with a distinct reason (the report already says only "staged")
+  if(stage){const retained=publishRetention(stage,result);return {exit:0,result:{...result,retention:{published:true,manifestBodySha256:retained.manifestBodySha256,fileSha256:retained.fileSha256}}};}
   return {exit:0,result};
  }catch(error){
   const stopError=normalize(error);
