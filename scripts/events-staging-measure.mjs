@@ -1,72 +1,133 @@
 #!/usr/bin/env node
-// AIR-720 (ADR 0240 decision 7): the OFFLINE measurement harness of the exceptional Events staging, over scratch SQLite (the real migrations plus the staged carrier). It reads and
-// writes NOTHING else: no network, no R2, no production, no provider database. It runs the real composed paths (stageEvent, planStagedFinalization, the visible replay, a wide fill-once
-// mutation, the reaper) with a recording D1 stand-in and prints ONE JSON document: calls, batches, statements, bound parameters, rendered bytes per statement, sqlite rows read/written
-// (index writes are NOT counted here: only the provider reports `rows_written` with indexes) and wall time. It is the fixture and accounting a later, separately approved provider
-// measurement on an isolated scratch database must reproduce; this script never opens a provider connection and refuses any attempt to (there is no such option).
+// AIR-720 (ADR 0240 decision 7): the measurement harness of the exceptional Events staging. DORMANT: importing it runs nothing.
 //
-//   node scripts/events-staging-measure.mjs [--refs 1001,5000,20000] [--title-length 28]
+// Both modes run the SAME code path: the real shared publisher, the real reader and the real reaper through `scripts/events-d1-http-env.mjs`, so every request, statement and bound value is counted
+// from what is actually sent and the HARD BUDGET (requests, statements, bound values, request bytes, seconds) is enforced BEFORE each request, never after the work returned.
 //
-// Hard budget: the harness stops (exit 2) when a single case exceeds --max-statements-per-case (default 40000 child statements) or --max-seconds-per-case (default 240).
+//   offline (default)   a fake Cloudflare endpoint over scratch SQLite (the real migrations plus the staged carrier). No network, no credentials. Accounting is `offline-sqlite`: sqlite rows only,
+//                       index writes are NOT counted. This is the fixture a provider run must reproduce, not a provider measurement.
+//   --provider          an ISOLATED SCRATCH D1 database through the real HTTP API. Accounting additionally carries the provider's own `meta.rows_read` / `meta.rows_written` (index writes included).
+//                       Separately gated: it needs an owner-approved scratch database (provisioned by the owner with the real migration chain 0001-0073 plus migrations/staged/event-generation-staging.sql;
+//                       this harness refuses a database that does not already hold both). It refuses production by account id, database id and name, requires the scratch name to be confirmed on the
+//                       command line, and requires every hard limit to be given explicitly.
+//
+//   node scripts/events-staging-measure.mjs [--refs 1001,5000,20000] [--fills 1,50,200,450]
+//   node scripts/events-staging-measure.mjs --provider --confirm-scratch <database-name> --max-requests N --max-statements N --max-bound-values N --max-request-bytes N --max-seconds N [--refs ...]
+//     environment (provider only): EVENTS_STAGING_SCRATCH_ACCOUNT_ID, EVENTS_STAGING_SCRATCH_API_TOKEN, EVENTS_STAGING_SCRATCH_DATABASE_ID, EVENTS_STAGING_SCRATCH_DATABASE_NAME
 import fs from 'node:fs';
-import {fileURLToPath} from 'node:url';
-import {migratedD1,switchEventsToD1} from '../tests/event-authority-lib.mjs';
-import {d1Standin} from '../tests/d1-standin.mjs';
-import {sqliteSync} from '../tests/sqlite-session.mjs';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createHttpD1Env,BudgetExceeded} from './events-d1-http-env.mjs';
+import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './discovery-production.mjs';
 import * as Store from '../src/event-record-store.js';
+import * as Reader from '../src/event-record-reader.js';
+import {mapLegacyObject} from '../src/event-history-import.js';
 
-const CARRIER=fs.readFileSync(fileURLToPath(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url)),'utf8');
-const args=process.argv.slice(2);
-const option=(name,fallback)=>{const at=args.indexOf('--'+name);return at>=0?args[at+1]:fallback;};
-if(args.some(arg=>/^--(scratch|database|account|token|production)/.test(arg)))throw new Error('this harness is offline only: there is no provider option');
-const SIZES=String(option('refs','1001,5000,20000')).split(',').map(Number).filter(n=>Number.isInteger(n)&&n>0);
-const TITLE=Number(option('title-length',28));
-const MAX_STATEMENTS=Number(option('max-statements-per-case',40000)),MAX_SECONDS=Number(option('max-seconds-per-case',240));
 const AT='2026-12-05T10:00:00.000Z';
 const pad=(text,length)=>(text+'х'.repeat(length)).slice(0,length);
-const refs=(n,fills=0)=>[...Array.from({length:Math.max(n-2,0)},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`https://letterboxd.com/film/${pad('slug-'+i,22)}/`,title:pad('Фильм '+i,TITLE),year:1950+(i%75),tmdb:String(100000+i)})),
- ...[0,1].slice(0,Math.min(2,n)).map(i=>({role:'removed',ord:i,sourceKind:'letterboxd',sourceRef:`https://letterboxd.com/film/gone-${i}/`,title:pad('Ушёл '+i,TITLE),year:1990+i,...(i<fills?{rating:4,ratingObservedAt:'2026-12-05T12:00:00.000Z',explainedBy:['watched']}:{})}))];
-const event=(n,fills=0)=>({id:`slot-measure-${n}`,type:'watchlist',occurredAt:AT,details:{outcome:'ok',added:n-2,removed:2},refs:refs(n,fills),sources:[]});
+// Producer-shaped: the legacy `watchlist` object the EPG producer freezes (`added` and `removed` films: id, title, year, tmdb, and for a removed film a confirmed rating) mapped by the SAME mapper the history import and
+// the run-record visibility module use. The real run-record/outbox carrier belongs to the integration PR; the witness below is a checkpoint-shaped compare-and-set stand-in until it is linked.
+export function producerEvent({added,removed,fills=0,id='run-measure-watchlist',titleLength=28}){
+ const film=(prefix,i)=>({id:`${prefix}${i}`,title:pad(`Фильм ${prefix}${i}`,titleLength),year:1950+(i%75),tmdb:String(100000+i)});
+ const addedFilms=Array.from({length:added},(_,i)=>film('a',i));
+ const removedFilms=Array.from({length:removed},(_,i)=>({...film('r',i),...(i<fills?{rating:3+(i%3)*0.5,ratingObservedAt:'2026-12-05T12:00:00.000Z'}:{})}));
+ // The mapper refuses an Event above the INLINE bound (that is the import path's rule), so a wide producer object is mapped in slices of the SAME legacy shape and the slices are joined with continuing ordinals.
+ const SLICE=900,mappedRefs=[];
+ let details=null;
+ const mapSlice=(a,r,first)=>{
+  const body={id,type:'watchlist',at:AT,total:added+removed,baseline:false,added:a,removed:r};
+  const mapped=mapLegacyObject(Store.legacyKeyOf(id,AT),new TextEncoder().encode(JSON.stringify(body)));
+  if(!mapped.ok)throw new Error('producer fixture is not mappable: '+JSON.stringify(mapped));
+  if(first)details=mapped.event.details;
+  return mapped.event.refs;
+ };
+ const roles={};
+ const take=(list,isRemoved)=>{for(let at=0;at<list.length||at===0;at+=SLICE){
+  const part=list.slice(at,at+SLICE);
+  const refs=isRemoved?mapSlice([],part,details===null):mapSlice(part,[],details===null);
+  for(const ref of refs){roles[ref.role]=roles[ref.role]??0;mappedRefs.push({...ref,ord:roles[ref.role]++});}
+  if(!list.length)break;
+ }};
+ take(addedFilms,false);take(removedFilms,true);
+ return {id,type:'watchlist',occurredAt:AT,details:details??{},refs:mappedRefs,sources:[]};
+}
+const witness=(env,id)=>({statement:env.DB.prepare("UPDATE measure_checkpoint SET state='delivered' WHERE id=? AND state='pending'").bind(id),changes:1,settled:{sql:"SELECT state='delivered' FROM measure_checkpoint WHERE id=?",binds:[id]}});
 
-function world(){
- const file=migratedD1();
- const apply=sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<28});
- if(apply.status!==0)throw new Error('carrier did not apply: '+apply.stderr);
- switchEventsToD1(file);
- const stats={batches:0,statements:0,maxStatementsInBatch:0,maxBinds:0,maxBytes:0,calls:0};
- const rowStats={read:0,written:0};
- const base=d1Standin(file,{rowStats});
- const note=item=>{const binds=(item.text.match(/'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b/g)??[]).length;stats.maxBinds=Math.max(stats.maxBinds,binds);stats.maxBytes=Math.max(stats.maxBytes,Buffer.byteLength(item.text));};
- const DB=new Proxy(base,{get(target,key){
-  if(key==='batch')return async list=>{stats.batches++;stats.calls++;stats.statements+=list.length;stats.maxStatementsInBatch=Math.max(stats.maxStatementsInBatch,list.length);list.forEach(note);return target.batch(list);};
-  if(key==='prepare')return sql=>({bind:(...params)=>{const statement=target.prepare(sql).bind(...params);return statement;},first:()=>{stats.calls++;return target.prepare(sql).first();},all:()=>{stats.calls++;return target.prepare(sql).all();},run:()=>{stats.calls++;return target.prepare(sql).run();}});
-  const value=target[key];return typeof value==='function'?value.bind(target):value;}});
- return {file,env:{DB},stats,rowStats};
+export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
+ const report=[];
+ const snap=()=>({...stats});
+ const diff=(a,b)=>({requests:b.requests-a.requests,statements:b.statements-a.statements,boundValues:b.boundValues-a.boundValues,requestBytes:b.requestBytes-a.requestBytes,providerRowsRead:b.providerRowsRead-a.providerRowsRead,providerRowsWritten:b.providerRowsWritten-a.providerRowsWritten});
+ const run=async(label,work)=>{
+  const before=snap(),start=process.hrtime.bigint();
+  let value,stopped=null;
+  try{value=await work();}catch(error){if(error instanceof BudgetExceeded)stopped={budget:error.what,limit:error.limit};else if(error?.code==='event_stage_in_progress')value={owed:true,progress:error.progress,calls:error.calls};else throw error;}
+  const entry={case:label,seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),value};
+  report.push(entry);return entry;
+ };
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS measure_checkpoint (id TEXT PRIMARY KEY, state TEXT NOT NULL)").run();
+ for(const n of sizes){
+  const removed=Math.max(...fillCounts,2),added=Math.max(n-removed,0);
+  const base=id=>producerEvent({added,removed,id});
+  const id=`run-${n}-watchlist`;
+  await env.DB.prepare("INSERT OR REPLACE INTO measure_checkpoint (id,state) VALUES (?,'pending')").bind(id).run();
+  const pick=item=>({outcome:item.outcome,seq:item.seq,committed:item.committed??false});
+  await run(`${n} refs: interrupted by a small budget, then resumed (durable progress, no prefix replay)`,()=>Store.publishEvent(env,base(id),{stageBudget:8,witness:[witness(env,id)]}));
+  await run(`${n} refs: resumed and finalized with the checked checkpoint witness`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
+  await run(`${n} refs: visible replay (counter-based, no stored child read)`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
+  const feed=await run(`${n} refs: reader, first page`,async()=>{const page=await Reader.readEventFeed(env,{});const event=page.events.find(item=>item.id===id);return {refs:event.refs.length,more:Boolean(event.refsMore),rev:event.rev};});
+  await run(`${n} refs: reader, every continuation page`,async()=>{
+   let page=(await Reader.readEventFeed(env,{})).events.find(item=>item.id===id),total=page.refs.length,more=page.refsMore,pages=1;
+   while(more){const next=await Reader.readEventRefs(env,{id,role:more.role,ord:more.ord,expectRev:page.rev});total+=next.refs.length;more=next.more;pages++;}
+   return {total,pages};
+  });
+  for(const fills of fillCounts){
+   const mid=`run-${n}-fill-${fills}-watchlist`;
+   await Store.publishEvent(env,producerEvent({added,removed,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
+   await run(`${n} refs: ${fills} removed films rated in one mutation (a sequence of complete revisions of at most ${Store.MUTATION_FILLS_PER_REVISION} fills)`,async()=>{
+    const result=await Store.publishEvent(env,producerEvent({added,removed,fills,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
+    return {outcome:result.outcome,rev:result.rev};
+   });
+  }
+  void feed;
+ }
+ if(hooks.reaper){await hooks.reaper(run);}
+ return {mode,accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)',stats:{...stats},report};
 }
-const timed=async(label,work,w)=>{
- const before={...w.stats},rows={...w.rowStats},start=process.hrtime.bigint();
- const value=await work();
- const seconds=Number(process.hrtime.bigint()-start)/1e9;
- if(seconds>MAX_SECONDS||w.stats.statements-before.statements>MAX_STATEMENTS){console.error(JSON.stringify({stopped:label,seconds,statements:w.stats.statements-before.statements}));process.exit(2);}
- return {case:label,seconds:Number(seconds.toFixed(3)),batches:w.stats.batches-before.batches,statements:w.stats.statements-before.statements,calls:w.stats.calls-before.calls,
-  sqliteRowsRead:w.rowStats.read-rows.read,sqliteRowsWritten:w.rowStats.written-rows.written,maxStatementsInBatch:w.stats.maxStatementsInBatch,maxBoundValuesInStatement:w.stats.maxBinds,maxRenderedStatementBytes:w.stats.maxBytes,value};
-};
-const report=[];
-for(const n of SIZES){
- const w=world();
- const first=await timed(`publish ${n} refs (open, append chunks, finalize)`,()=>Store.publishEvent(w.env,event(n),{stageBudget:Number.MAX_SAFE_INTEGER}),w);
- first.value={outcome:first.value.outcome,seq:first.value.seq};report.push(first);
- const replay=await timed(`visible replay of ${n} refs`,()=>Store.publishEvent(w.env,event(n),{stageBudget:Number.MAX_SAFE_INTEGER}),w);
- replay.value={outcome:replay.value.outcome};report.push(replay);
- const fill=await timed(`one fill-once mutation of ${n} refs`,()=>Store.publishEvent(w.env,event(n,1),{stageBudget:Number.MAX_SAFE_INTEGER}),w);
- fill.value={outcome:fill.value.outcome,rev:fill.value.rev};report.push(fill);
- const reap=await timed(`reaper over an abandoned set of ${n} refs`,async()=>{
-  const e={...event(n),id:`slot-abandoned-${n}`};
-  await Store.stageEvent(w.env,e,{budget:Store.makeStageBudget(Number.MAX_SAFE_INTEGER)}).catch(()=>null);
-  sqliteSync(['-bail',w.file],{input:`DROP TRIGGER event_stage_update_guard; UPDATE event_stage SET touched_at='2020-01-01T00:00:00.000Z' WHERE event_id='${e.id}';\n${CARRIER.match(/CREATE TRIGGER event_stage_update_guard[\s\S]*?\nEND;/)[0]}`});
-  let steps=0,step;do{step=await Store.reapAbandonedStage(w.env,{olderThan:'2021-01-01T00:00:00.000Z'});steps++;}while(!step.done&&steps<10000);
-  return {steps,perCallDeleteCap:Store.REAP_RANGE};
- },w);
- report.push(reap);
+
+export function providerTarget(env,flags){
+ const accountId=String(env.EVENTS_STAGING_SCRATCH_ACCOUNT_ID||'').trim(),databaseId=String(env.EVENTS_STAGING_SCRATCH_DATABASE_ID||'').trim(),name=String(env.EVENTS_STAGING_SCRATCH_DATABASE_NAME||'').trim(),apiToken=String(env.EVENTS_STAGING_SCRATCH_API_TOKEN||'').trim();
+ if(!/^[0-9a-f]{32}$/.test(accountId)||!/^[0-9a-f-]{36}$/.test(databaseId)||!name||!apiToken)throw new Error('provider mode needs EVENTS_STAGING_SCRATCH_ACCOUNT_ID, _DATABASE_ID, _DATABASE_NAME and _API_TOKEN');
+ if(accountId===PRODUCTION_ACCOUNT_ID||databaseId===PRODUCTION_DATABASE_ID||name===PRODUCTION_DATABASE_NAME||!/scratch/i.test(name))throw new Error('refused: the target is production or its name does not say scratch');
+ if(flags['confirm-scratch']!==name)throw new Error('refused: --confirm-scratch must repeat the scratch database name');
+ const budget={};
+ for(const key of ['requests','statements','bound-values','request-bytes','seconds']){
+  const value=Number(flags['max-'+key]);
+  if(!Number.isInteger(value)||value<1)throw new Error('refused: --max-'+key+' must be given explicitly');
+  budget[key.replace(/-(\w)/g,(_,c)=>c.toUpperCase())]=value;
+ }
+ return {accountId,databaseId,name,apiToken,budget};
 }
-console.log(JSON.stringify({harness:'events-staging-measure',offline:true,provider:false,staging:{STAGE_BATCH_STATEMENTS:Store.STAGE_BATCH_STATEMENTS,REFS_PER_STATEMENT:Store.REFS_PER_STATEMENT,STAGE_DEFAULT_CALLS:Store.STAGE_DEFAULT_CALLS},report},null,1));
+async function requireSchema(env){
+ const installed=await Store.stagingSchemaInstalled(env);
+ if(!installed)throw new Error('refused: the scratch database does not hold the 0059 chain plus the staged carrier');
+}
+export function parseFlags(args){const flags={};for(let i=0;i<args.length;i++){if(args[i].startsWith('--')){const key=args[i].slice(2);flags[key]=args[i+1]&&!args[i+1].startsWith('--')?args[++i]:true;}}return flags;}
+
+export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=null}={}){
+ const flags=parseFlags(args);
+ const sizes=String(flags.refs??'1001,5000,20000').split(',').map(Number).filter(n=>Number.isInteger(n)&&n>2);
+ const fillCounts=String(flags.fills??'1,50,200,450').split(',').map(Number).filter(n=>Number.isInteger(n)&&n>0);
+ if(flags.provider){
+  const target=providerTarget(env,flags);
+  const {env:db,stats}=createHttpD1Env({endpoint:'https://api.cloudflare.com/client/v4',accountId:target.accountId,apiToken:target.apiToken,databaseId:target.databaseId,fetchImpl,budget:target.budget});
+  await requireSchema(db);
+  return runCases({env:db,stats,sizes,fillCounts,mode:'provider'});
+ }
+ // offline: a fake endpoint over scratch SQLite, the same shim, the same hard budget (defaults generous but finite)
+ const {fakeOfflineWorld}=offlineFactory?{fakeOfflineWorld:offlineFactory}:await import('./events-staging-offline-world.mjs');
+ const world=await fakeOfflineWorld({budget:{requests:Number(flags['max-requests']??20000),statements:Number(flags['max-statements']??400000),boundValues:Number(flags['max-bound-values']??40000000),requestBytes:Number(flags['max-request-bytes']??2e9),seconds:Number(flags['max-seconds']??3000)}});
+ return runCases({env:world.env,stats:world.stats,sizes,fillCounts,mode:'offline',hooks:{reaper:world.reaperCase}});
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ main(process.argv.slice(2)).then(result=>console.log(JSON.stringify(result,null,1)),error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
+}
+void fs;void fileURLToPath;

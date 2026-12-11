@@ -42,9 +42,14 @@ It needs an owner-approved scratch database, distinct from production by account
 
 ## Recovery: the reaper (a named writer, not scheduled, not wired)
 
-`reapAbandonedStage(env, {olderThan})` runs one bounded step per call, on owner request, through whatever operator entrypoint the integration PR provides (none exists yet). The order inside a call is fixed:
+`reapAbandonedStage(env, {olderThan})` runs one bounded step per call, on owner request, through `scripts/events-staging-maintenance.mjs` (`--status` is read-only; `--reap` needs `--older-than`, `--max-steps`, the repeated database name and a hard request budget; nothing schedules it; the `EVENTS_STAGING_*` credentials come from the operation approval). The order inside a call is fixed:
 
 1. If a CLAIMED set exists (oldest by `touched_at`, partial index `event_stage_claimed_by_age`), continue it: delete up to `REAP_RANGE` (200) children in one batch whose first assertion is that this incarnation is still claimed, then, with no children left, delete the set row.
 2. Otherwise select ONE open set whose last durable progress `touched_at` is older than `olderThan` (partial index `event_stage_open_by_age`, `LIMIT 1`, no table scan) and claim it with a commit-time premise (same incarnation, still open, still older than the cutoff).
 
 **Abandonment premise.** Time since the last append is a heuristic, not proof that the writer ended. It is safe to be wrong: a claim is a fenced takeover. From the claim on, every append and the finalization of that incarnation is refused (typed retryable `event_record_contended`), a delayed delete cannot touch a reopened set (incarnation premise) and a new incarnation opens only after the claimed row and its children are gone. A paused live writer loses its work and restarts from the durable state; it never corrupts a fresh incarnation. Choose `olderThan` well above the budget of one producer invocation so a healthy slow attempt is not wasted.
+
+
+## Measurement harness
+
+`node scripts/events-staging-measure.mjs` is dormant and offline by default: producer-shaped fixtures (the history-import mapper over legacy watchlist objects), a checkpoint-shaped witness, interrupted/resumed, visible replay, reader pages, wide multi-fill mutations and the reaper, all through `scripts/events-d1-http-env.mjs` so statements, bound values and bytes are counted from what is sent and a hard budget is enforced before each request. `--provider` targets an owner-provisioned isolated scratch database only (refuses the production account, database id and name, requires `--confirm-scratch <name>` and every `--max-*` limit) and additionally reports the provider's own `meta.rows_read` / `rows_written`. It is not run as part of this PR.
