@@ -13,6 +13,9 @@ import * as Run from '../src/film-prediction-runner.js';
 import * as Repo from '../src/film-prediction-repository.js';
 import * as Sel from '../src/film-prediction-selection.js';
 import {BASIS_VERSION} from '../src/prediction-model-input.js';
+import * as ModelInput from '../src/prediction-model-input.js';
+import {valueDigest} from '../src/film-metadata-provenance.js';
+import {mutateFilm} from '../src/canonical-mutations.js';
 import {sha256Hex} from '../src/sha256-sync.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
@@ -904,5 +907,126 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const marginal=perFilm(one,full);
  assert.ok(marginal.statements>0&&marginal.statements<=40,JSON.stringify(marginal));
  assert.ok(pending.complete.queries+pending.complete.batches<=one.complete.queries+one.complete.batches+10,'reconciling every pending intent adds a bounded number of round trips, not one per Film: '+JSON.stringify([one.complete,pending.complete]));
+}
+
+// ---- 20. review round 4: successor recovery of a lost response, election races and a marker that closes after the manifest --------------------------------------------------------------------------------
+{
+ // a commit landed and lost its response; the lease is then taken over: the successor's start reconciles the intent from verified keyed evidence, the predecessor ends partial with ONE stop Event counting it
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1','film:2']});
+ const lossy=w.build({repository:{...w.repository,commitVersion:async args=>{const out=await w.repository.commitVersion(args);if(args.filmId==='film:1')throw new Error('response lost');return out;}}});
+ const first=await lossy.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1'),submitOf(manifest,'film:2')]});
+ assert.equal(first.results['film:1'].outcome,'unknown',JSON.stringify(first));
+ assert.equal(first.results['film:2'].status,'created');
+ assert.ok((await runOf(w)).pending['film:1']);
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});
+ w.selected=[];
+ const next=await w.runner.start({runId:'run2',size:5,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ assert.equal(next.ok,true,JSON.stringify(next));
+ const closed=await runOf(w,'run1');
+ assert.equal(closed.status,'partial');assert.equal(closed.recoveredByRunId,'run2');
+ assert.equal(closed.results['film:1'].reconciled,true);assert.equal(closed.results['film:2'].status,'created');
+ assert.equal(closed.pending,undefined);assert.equal(closed.failures?.['film:1'],undefined);
+ assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
+ assert.equal(JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).added,2);
+ assert.equal(count(w.file,'film_prediction_version'),2);assert.equal(count(w.file,'film_prediction_retry'),0);
+}
+{
+ // two starts of the same run id with different invocations race: exactly one manifest and one run exist, the loser is a typed conflict
+ const w=world();
+ w.selected=['film:1'];
+ const other={...INVOCATION,argumentHash:H('other arguments')};
+ const a=w.build(),b=w.build();
+ const [ra,rb]=await Promise.all([a.start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:LEASE}),b.start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:LEASE,invocation:other})]);
+ const wins=[ra,rb].filter(r=>r.ok);
+ assert.equal(wins.length,1,JSON.stringify([ra,rb]));
+ const lost=[ra,rb].find(r=>!r.ok);
+ assert.equal(lost.refusal,'manifest_conflict',JSON.stringify(lost));
+ assert.equal(count(w.file,'prediction_run'),1);
+ assert.deepEqual((await w.runner.readRun('run1')).invocation??wins[0].manifest.invocation,wins[0].manifest.invocation);
+}
+{
+ // the film_id marker closes AFTER the manifest write and before the run record: the marker condition is real SQL evaluated INSIDE each batch, so no run is elected and the start is a typed refusal
+ const w=world();
+ w.selected=['film:1'];
+ sql(w.file,'CREATE TABLE fx_marker (id INTEGER PRIMARY KEY, open INTEGER NOT NULL);INSERT INTO fx_marker VALUES (1,1)');
+ w.cutover={read:async()=>({...w.cut}),guard:()=>({condition:'SELECT (SELECT open FROM fx_marker WHERE id=1)',binds:[]})};
+ const db=d1Standin(w.file,{onBatch:async list=>{if(list.some(item=>/INSERT (OR \w+ )?INTO prediction_run \(/i.test(item.text)))sql(w.file,'UPDATE fx_marker SET open=0 WHERE id=1');}});
+ const out=await w.build({db}).start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:LEASE});
+ assert.equal(out.ok,false,JSON.stringify(out));
+ assert.equal(count(w.file,'prediction_run'),0,'no run is elected under a closed marker');
+ assert.equal(count(w.file,'prediction_run_manifest'),1,'the pinned manifest written before the marker closed is the only residue');
+}
+
+// ---- 21. review round 4: the REAL P3 reader (readModelInputs) over real canonical Film tables, through the runner -------------------------------------------------------------------------------------------
+// The Film is created through the canonical writer (mutateFilm) and its metadata is stored the way a canonical metadata writer does (value, bound field rows, one revision bump); the reader, the batch digest, the persisted
+// basis and the basis comparison are the real P3 functions. Only the planner and the compatibility verdict are injected here (they are proven with the real P5 and ADR 0035 rule in block 17).
+{
+ const AT='2026-12-05T12:00:00.000Z';
+ const lit=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+ const file=path.join(dir,'p3-'+(copies++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1");
+ sql(file,"UPDATE film_person_baseline SET state='verified' WHERE id=1");
+ sql(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
+ sql(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ sql(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ leaseRow(file);
+ const db=d1Standin(file);
+ const env={DB:db,R2:new Proxy({},{get(){throw new Error('R2 must not be touched');}})};
+ const revision=id=>Number(sql(file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=${lit(id)}),0) AS r`)[0].r);
+ const setMeta=(id,vals)=>{
+  const current=sql(file,`SELECT * FROM film_metadata WHERE film_id=${lit(id)}`)[0]||{year:null,runtime:null,synopsis:null,poster:null,url:null,genres_json:'[]'};
+  const next={year:current.year,runtime:current.runtime,synopsis:current.synopsis,poster:current.poster,url:current.url,genres:JSON.parse(current.genres_json),...vals};
+  const statements=[`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,updated_at) VALUES (${lit(id)},1,${lit(next.year)},${lit(next.runtime)},${lit(next.synopsis)},${lit(next.poster)},${lit(next.url)},${lit(JSON.stringify(next.genres))},1,'{}',${lit(AT)}) ON CONFLICT(film_id) DO UPDATE SET year=excluded.year,runtime=excluded.runtime,synopsis=excluded.synopsis,poster=excluded.poster,url=excluded.url,genres_json=excluded.genres_json`];
+  for(const field of ['year','runtime','synopsis','genres'])if(field in vals)statements.push(`INSERT OR REPLACE INTO film_metadata_field (film_id,field,tier,source,origin,anchor_scheme,anchor_value,anchor_digest,agreement,observed_at,checked_at,value_digest,write_key,written_revision,updated_at) VALUES (${lit(id)},${lit(field)},'automatic','tmdb','catalog_enrichment','tmdb','1',${lit('a'.repeat(64))},'not_required',${lit(AT)},${lit(AT)},${lit(valueDigest(next[field]))},${lit('k-'+field+'-'+revision(id))},1,${lit(AT)})`);
+  statements.push(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${lit(id)},1,${lit(AT)}) ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at`);
+  sql(file,statements.join(';\n'));
+ };
+ const id='film:tmdb:1';
+ await mutateFilm(env,{id,expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:'Original 1',externalIds:[{scheme:'tmdb',value:'1',trusted:true}]}});
+ setMeta(id,{year:2011,runtime:112,synopsis:'A heist goes wrong.',genres:['Crime','Thriller']});
+ let tick=0;
+ const repository=Repo.createFilmPredictionRepository(db,{now:()=>iso(NOW+(tick++))});
+ const readInputs=ids=>ModelInput.readModelInputs(env,ids);
+ const observation={read:async()=>({recoveryRevision:'recovery-1',providerRevision:'provider-1'})};
+ const planner={select:async()=>({ids:[id],outcome:'filled',recovery:[],ordinary:[id],unfilled:0,unclassifiedTail:false}),inspect:async ids=>ids.map(filmId=>({filmId,eligible:true,modelInputReady:true}))};
+ const cutover={read:async()=>({state:'open',keyScheme:'film_id',generation:1}),guard:()=>({condition:'SELECT 1',binds:[]})};
+ const runner=Run.createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat:async()=>({verdict:'generate'}),cutover,observation,now:()=>NOW});
+ const started=await runner.start({runId:'run1',size:5,context:CONTEXT,profile:PROFILE,lease:LEASE,invocation:INVOCATION});
+ assert.equal(started.ok,true,JSON.stringify(started));
+ const real=(await readInputs([id])).get(id);
+ assert.equal(real.state,'ready');assert.equal(real.inputCoherent,true);
+ assert.equal(started.manifest.films[0].inputDigest,ModelInput.assertBatchInput(real),'the manifest pins the real P3 batch digest');
+ assert.deepEqual(started.manifest.films[0].basis??started.manifest.films[0].persistedBasis??ModelInput.persistedBasisOf(real),ModelInput.persistedBasisOf(real));
+ // a material edit (year) after the start, with the Film pointer unchanged: the real digest and basis move, the submit is refused as stale and nothing is written
+ setMeta(id,{year:2012});
+ const moved=await runner.submit({runId:'run1',lease:LEASE,items:[{filmId:id,inputDigest:started.manifest.films[0].inputDigest,prediction:predictionOf(3.5),fingerprint:fingerprintOf('p3'),assessment:assessmentOf('p3')}]});
+ assert.notEqual(moved.results[id].status,'created',JSON.stringify(moved));
+ assert.equal(count(file,'film_prediction_version'),0);
+ // the original material restored: the same digest again, and the real commit lands, binding the real basis
+ setMeta(id,{year:2011});
+ const again=(await readInputs([id])).get(id);
+ assert.equal(ModelInput.assertBatchInput(again),started.manifest.films[0].inputDigest,'the digest is a function of the material only');
+ const done=await runner.submit({runId:'run1',lease:LEASE,items:[{filmId:id,inputDigest:started.manifest.films[0].inputDigest,prediction:predictionOf(3.5),fingerprint:fingerprintOf('p3'),assessment:assessmentOf('p3')}]});
+ assert.equal(done.results[id].status,'created',JSON.stringify(done));
+ const bound=sql(file,"SELECT year_digest FROM film_prediction_basis WHERE film_id='"+id+"' AND role='generated_with' LIMIT 1");
+ assert.equal(bound[0]?.year_digest,valueDigest(2011),'the committed basis is the real P3 basis');
+ assert.equal((await runner.complete({runId:'run1',lease:LEASE})).ok,true);
+}
+{
+ // an unreadable pointer at heal time is never read as "obsolete": the failure stays pending, no retry row is written, and the heal completes once the pointer is readable
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ let unreadable=false,armed=true;
+ w.runner=w.build({repository:{...w.repository,readRetry:async ids=>{if(armed)unreadable=true;return w.repository.readRetry(ids);},saveRetry:async args=>unreadable?{ok:false,refusal:'pointer_moved'}:w.repository.saveRetry(args),readCurrent:async ids=>{const out=await w.repository.readCurrent(ids);return unreadable?Object.fromEntries(Object.keys(out).map(id=>[id,{state:'unknown'}])):out;}}});
+ const out=await w.runner.submit({runId:'run1',lease:LEASE,items:[{...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}}]});
+ assert.equal(out.retryHeal,'pending',JSON.stringify(out));
+ assert.equal(count(w.file,'film_prediction_retry'),0,'no retry row and no obsolete mark under an unreadable pointer');
+ assert.equal((await runOf(w)).failures['film:1'].healed,false);
+ refused(await w.runner.complete({runId:'run1',lease:LEASE}),'retry_heal_pending');
+ unreadable=false;armed=false;
+ assert.equal((await w.runner.complete({runId:'run1',lease:LEASE})).ok,true);
+ assert.equal(sql(w.file,"SELECT attempts FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,1);
 }
 console.log('film-prediction-runner: ok');
