@@ -40,7 +40,7 @@
 // above 250_000, observation occurrences above 2_000_000) so a mistyped export fails loudly instead of exhausting
 // memory; the measured offline sizes are recorded in the AIR-838 evidence, not promised here.
 import {compareObservations,observe,validValue,SOURCE_RANK} from './personal-facts.js';
-import {normalizeLegacyFact,canonicalLegacyInventory} from './watchlist-listing-evidence.js';
+import {normalizeLegacyFact,canonicalLegacyInventory,legacyInventoryIdentity} from './watchlist-listing-evidence.js';
 
 export const BASELINE_VERSION=1;
 export class PersonalBaselineError extends Error{
@@ -92,6 +92,10 @@ const cloneJson=value=>{try{return value===undefined?null:JSON.parse(JSON.string
 // Same derivation as the legacy films-list summary: the floor observation of one lid, hashed over its fact key.
 const floorObservation=async(factKey,fact,value,scan)=>({...await observe({factKey,fact,value,observedAt:scan.observedAt,source:'letterboxd_films_list',sourceRef:scan.scanId}),sourceRef:scan.scanId});
 
+// The shared manifest digest: the canonical-JSON SHA-256 over the WHOLE manifest (id, completeness flag, freeze instant, every section pin and the freeze provenance). It is the
+// definition of `manifestDigest(bundle)` in src/personal-baseline-freeze.js (AIR-902, `sectionDigest(bundle.manifest)`), asserted equal by tests/watchlist-listing-operator.mjs; it lives
+// here because that module imports this one.
+export const manifestDigest=manifest=>sectionDigest(manifest);
 async function checkManifest(bundle){
  if(!isObject(bundle))throw refuse('invalid_bundle','bundle');
  const {manifest,documents}=bundle;
@@ -160,7 +164,10 @@ function checkClaims(claims){
 const sourceKeyOfLegacy=key=>key.startsWith('lb-')?'letterboxd:'+key.slice(3):key.startsWith('tmdb-')?'tmdb:'+key.slice(5):null;
 const idsOfFactKey=key=>key.startsWith('lb-')?{lid:key.slice(3),tmdb:null}:key.startsWith('tmdb-')?{lid:null,tmdb:key.slice(5)}:{lid:null,tmdb:null};
 
-export async function planPersonalBaseline(bundle){
+// `legacyInventory:true` (AIR-901) additionally returns the frozen legacy Watchlist facts the G2 seed consumes, with their pinned identity digest
+// (src/watchlist-listing-evidence.js), as a property OUTSIDE the plan digest: the plan, its digest and its accounting are unchanged. It is the one
+// definition of the legacy inventory; the listing-evidence operator never re-derives it.
+export async function planPersonalBaseline(bundle,{legacyInventory=false}={}){
  const {manifest,documents}=await checkManifest(bundle);
  const claims=checkClaims(documents.claims??null);
  const excluded=[];
@@ -773,5 +780,13 @@ export async function planPersonalBaseline(bundle){
   scan:scanInfo?{scanId:scanInfo.scanId,observedAt:scanInfo.observedAt,films:Object.keys(scanInfo.films).length}:null,
  };
  plan.digest=await sectionDigest(plan);
+ if(legacyInventory){
+  const identity=await legacyInventoryIdentity(legacyEntries);
+  // The frozen NON-legacy witnesses of the same freeze (the plan's own `watchlistSeed` selection, no second definition): retention may prune them between the freeze and the seed.
+  const frozenWitnesses=watchlistSeed.filter(row=>row.witnessKind!=='legacy_fact');
+  const frozenExcluded=seedExcludedList.filter(item=>!String(item.source).startsWith('legacy_fact'));
+  plan.legacyInventory={manifestDigest:await manifestDigest(manifest),facts:legacyEntries,digest:identity.digest,chosen:identity.chosen.length,degradedTime:identity.degradedKeys,excluded:identity.excluded,duplicateWithinInput:identity.duplicateWithinInput,
+   frozen:{witnesses:frozenWitnesses,excluded:frozenExcluded,pinnedPointerVersion,knownKeys:knownKeys.size,seededKeys:seededByKey.size}};
+ }
  return plan;
 }

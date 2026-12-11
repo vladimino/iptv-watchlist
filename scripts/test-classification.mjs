@@ -1319,6 +1319,9 @@ export const FILES={
  "watchlist-listing-evidence.mjs": {
   "suite": "core"
  },
+ "watchlist-listing-operator.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
