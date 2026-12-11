@@ -26,6 +26,24 @@ async function viewIndexD1Version(env){
  const [prediction,ratings]=await Promise.all([PredictionD1.readPredictionAuthority(env?.DB??null,env),RatingsD1.readRatingsAuthority(env?.DB??null,env)]);
  return 'd1:p'+prediction.generation+'.q'+prediction.queueGeneration+'.r'+ratings.generation;
 }
+// AIR-919 (ADR 0245 P17c). The bounded prediction read of the view consumers. `PredictionViewRead` is NOT in the Worker bundle yet (the real wiring is P17e, AIR-921): while it is undefined, or its
+// route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
+// reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
+// A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable'];
+const viewPredictionSelect=env=>typeof PredictionViewRead==='undefined'?null:PredictionViewRead.select(env);
+const viewPredictionRefusal=error=>VIEW_PREDICTION_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
+function viewPredictionRefuse(code){const error=new Error(code);error.code=code;return error;}
+// The keys listed are read; any key whose facts cannot be proven (`unknown`) refuses the whole answer. `conflict`, `absent`, `unresolved` and `redirected` carry no prediction entry.
+async function viewPredictionMerge(scope,index,keys){
+ const answer=await scope.read([...keys],canonicalMoodFacet);
+ const merged={...index};
+ for(const [key,state] of Object.entries(answer.byKey)){
+  if(state.state==='unknown')throw viewPredictionRefuse('prediction_view_unavailable');
+  if(state.entry)merged[key]={...(merged[key]||{}),...state.entry};
+ }
+ return merged;
+}
 const loadJSON=async(env,key,options=null)=>{
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
@@ -481,7 +499,7 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
@@ -502,6 +520,8 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
   if(!Array.isArray(film.shows)||film.showsProgrammeRunId!==programmeRunId)continue;
   const shows=dedupeShows(film.shows).filter(show=>Number(show.start)>from&&Number(show.start)<to).sort((a,b)=>Number(a.start)-Number(b.start)||String(a.channelId||'').localeCompare(String(b.channelId||''),'en'));
   if(!shows.length)continue;
+  // AIR-919: the dry run of the scoped prediction route. It stops here: the film passed every gate that does not need its prediction, so its key is one the real run may offer.
+  if(collectCandidates){collectCandidates.add(id);continue;}
   // Checked last, so the count covers only films the response would otherwise offer.
   if(hidden?.(film)){hiddenIdentities.add(identity);continue;}
   // `order` is only the list order and the choice between two ids of one identity (the latest start + 72 h, as before); it is not a field of the entry.
@@ -882,11 +902,12 @@ async function catalogAvailableRoute(env){
  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
  const watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null;
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null;
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   const programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  const others=Promise.all([watchlistLoad,loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
+  predictionScope=await viewPredictionSelect(env);
+  const others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,publication.authority==='d1'&&!!pinnedRunId);
@@ -894,7 +915,7 @@ async function catalogAvailableRoute(env){
   const read=await catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
   metadata=read.records;metaGate=read.gate;
  }catch(error){
-  const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error);
+  const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
   const faulted=watchlistRouteFault(error)||(error?.watchlistAuthority?json({error:'storage_unavailable',reason:error.code},503):null);
@@ -905,11 +926,22 @@ async function catalogAvailableRoute(env){
  if(pinnedRunId&&!catalog)return json({error:'Catalog generation copy is not in place'},409);
  if(!programme?.runId||!Array.isArray(programme.films))return json({error:'No published programme'},503);
  // The ratings seed is applied to an in-memory copy. GET /api/enrichment/view uses the same overlay and neither persists it.
- const seeded=overlayRatingsSeed(index);
+ let seeded=overlayRatingsSeed(index);
  const freshness=await predictionFreshness(env,profile);
  try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}
  catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}
- return json(catalogAvailable({catalog,programme,watchlist,index:seeded,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,freshness,watchedMarkEnabled:true}));
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true};
+ if(predictionScope){
+  // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
+  // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
+  try{
+   const wanted=new Set();
+   catalogAvailable({...inputs,index:seeded,freshness:{...freshness,indexed:()=>true},collectCandidates:wanted});
+   seeded=await viewPredictionMerge(predictionScope,seeded,wanted);
+   await predictionScope.still();
+  }catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+ }
+ return json(catalogAvailable({...inputs,index:seeded,freshness}));
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. Every other film is only looked at by the identity bridge

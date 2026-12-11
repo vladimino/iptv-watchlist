@@ -85,3 +85,32 @@ export async function readViewEntries({db,facade,keys,moodFacet=null}){
  }
  return {route:answer.route,token:answer.token,byKey};
 }
+
+// The Worker-facing seam (`PredictionViewRead` in the Worker scope, wired by P17e). `facadeFor(env)` yields the P17a facade of the request. `select(env)` reads the route ONCE and pins its token:
+// `legacy` (the default) answers null so the consumer takes its unchanged path; an unreadable route refuses; at `film_id` it answers the scope below. `read` refuses a token that moved during
+// the read, `still` re-reads the route after the consumer composed its answer, so a response never mixes two authorities.
+export function createPredictionViewRead({facadeFor}){
+ if(typeof facadeFor!=='function')throw new PredictionViewError('facade_factory_required');
+ const refuse=code=>{const error=new PredictionViewError(code);error.code=code;return error;};
+ return {
+  async select(env){
+   const facade=facadeFor(env);
+   const pinned=await facade.route();
+   if(pinned.problem)throw refuse('prediction_view_route_unreadable');
+   if(pinned.route!=='film_id')return null;
+   return {
+    token:pinned.token,
+    async read(keys,moodFacet=null){
+     const answer=await readViewEntries({db:env?.DB??null,facade,keys,moodFacet});
+     if(answer.route!==null&&(answer.route!==pinned.route||answer.token!==pinned.token))throw refuse('prediction_view_route_moved');
+     return answer;
+    },
+    async still(){
+     const now=await facade.route();
+     if(now.problem||now.route!==pinned.route||now.token!==pinned.token)throw refuse('prediction_view_route_moved');
+     return true;
+    },
+   };
+  },
+ };
+}
