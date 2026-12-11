@@ -14,6 +14,7 @@ import {sha256Hex} from '../src/sha256-sync.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 const H=label=>sha256Hex('p8g1:'+label);
 const T='2026-12-10T10:00:00.000Z';
@@ -25,19 +26,22 @@ const snapshot=file=>JSON.stringify(TABLES.map(table=>[table,sql(file,'SELECT * 
 const count=(file,table,where='1=1')=>sql(file,'SELECT COUNT(*) n FROM '+table+' WHERE '+where)[0].n;
 const refused=(result,code,detail)=>{assert.equal(result.ok,false,JSON.stringify(result));assert.equal(result.refusal,code,JSON.stringify(result));if(detail!==undefined)assert.match(String(result.detail),detail instanceof RegExp?detail:new RegExp(detail));};
 
-const OPDIGEST='c'.repeat(64);
-function world({films=4,options={}}={}){
+const opOf=(token,seed)=>SB.operationBinding({token,manifestDigest:H('manifest:'+seed),counts:{films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0},limits:{pageLimit:50,maxPages:100}});
+function world({films=4,options={},repoOptions={}}={}){
  const file=migrated();
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:films},(_,i)=>`('film:${i+1}',1,'Film ${i+1}','${T}')`).join(','));
  sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1),aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1),recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1`);
  const db=d1Standin(file,options);
- const repo=R.createFilmPredictionRepository(db,{now:clock});
+ const repo=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
  // the shadow operation as the P8 token pins it, read from the live control row and both markers (the activation is on, as an authorized shadow phase is)
- const pin=(digest=OPDIGEST)=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];return {digest,activatedSeq:c.a,fenceEpoch:c.e,baselines:{main:c.m,aux:c.x,recovery:c.r},modes:{main:sql(file,'SELECT mode m FROM prediction_domain_authority WHERE id=1')[0].m,aux:sql(file,'SELECT mode m FROM prediction_aux_authority WHERE id=1')[0].m}};};
- const fence=(extra={},digest=OPDIGEST)=>({control:{journalActive:true,operation:pin(digest)},...extra});
+ const pin=(seed='op',tok={})=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];
+  const body={version:SB.SHADOW_BACKFILL_VERSION,passId:'pass-'+seed,activatedSeq:c.a,baselines:{main:c.m,aux:c.x,recovery:c.r},counters:{main:0,aux:0,recovery:0},journalHigh:0,fenceEpoch:c.e,modes:{main:'d1',aux:'d1'},identityDigest:'a'.repeat(64),source:{loaderVersion:1,inventoryDigest:'b'.repeat(64)},...tok};
+  return opOf({...body,digest:MC.digestOf(body)},seed);};
+ const fence=(extra={},operation=pin())=>({control:{journalActive:true,operation:typeof operation==='string'?pin(operation):operation},...extra});
  const current=async film=>R.expectedFromOutcome((await repo.readCurrent([film]))[film]);
- return {file,db,repo,fence,pin,current};
+ const op=pin();
+ return {file,db,repo,fence,pin,current,op};
 }
 
 // ---- real-schema holder fixtures (the typed input of the loader G3) ---------------------------------------------------------------------------------------------------------------------------------------
@@ -47,16 +51,19 @@ const resolve=key=>key in FILM_KEYS?{filmId:FILM_KEYS[key],fence:null}:{filmId:n
 const assess=fingerprint=>{const e=fingerprint?.evidence;if(!e)return {status:'legacy'};const supported=Object.values(e).filter(Boolean).length;return {status:'evidenced',level:supported>=2?'high':'low',coverage:{keyApplicable:2,keySupported:supported,mechanicsSupported:supported}};};
 const featuresOf=(content,schema=1)=>({content,kind:'fixture',fingerprintSchemaVersion:schema});
 // `label` makes distinct holders; `content` the fingerprint content; `supported` the evidence strength; `rating` the outcome
-function holder(key,{label=key,content='c-'+label,supported=1,rating=3.5,prob=0.45,confidence='medium',spelling='tmdb_6950',schema=1,prompt=1,eventId='ev-'+label,generatedAt=T,invalidatedAt=null,produced='generated',promptSource='recorded',assessment=undefined,profileHash=H('profile'),legacy=true,hashScheme='whole_body'}={}){
+function holder(key,{label=key,content='c-'+label,supported=1,rating=3.5,prob=0.45,confidence='medium',spelling='tmdb_6950',schema=1,prompt=1,eventId='ev-'+label,generatedAt=T,invalidatedAt=null,produced='generated',promptSource='recorded',assessment=undefined,profileHash=H('profile'),legacy=true,identityScheme='legacy_full_body'}={}){
  const features=featuresOf(content,schema);
  const evidence=Object.fromEntries(Array.from({length:Math.max(supported,0)},(_,i)=>['dim'+i,true]));
  // the body exactly as the legacy writeFingerprint stores it: features, the inline evidence and filmId, hashed whole (the same contract as the repository identity)
- const stored={...features,filmId:spelling,evidence},identity=hashScheme==='whole_body'?R.fingerprintIdentityOf(stored):R.fingerprintIdentityOf({...features,filmId:spelling});
+ const stored={...features,filmId:spelling,evidence},identity=identityScheme==='legacy_full_body'?R.fingerprintIdentityOf(stored):R.fingerprintIdentityOf({...features,filmId:spelling});
  const payload={predictedRating:rating,probability4Plus:prob,confidence,tasteProfileVersion:1,tasteProfileHash:profileHash,fingerprintPromptVersion:prompt,predictionPromptVersion:1,runId:'old-run-'+label,generatedAt:T,filmId:spelling,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:schema};
  const versionId=R.versionIdOf(payload);
- const generation={eventId,contentHash:identity.fingerprintHash,schema,prompt,promptSource,produced,basis:'generated_with',generatedAt:produced==='unknown'?null:generatedAt,invalidatedAt,hashScheme,...(hashScheme==='features_only'?{evidenceDigest:sha256Hex(canonicalJson(evidence))}:{}),body:hashScheme==='whole_body'?{...stored,fingerprintHash:identity.fingerprintHash}:{...features,filmId:spelling,fingerprintHash:identity.fingerprintHash},evidence,
-  source:{objectKey:'enrichment/generations/'+key+'.json',contentHash:H('gsource:'+key)},...(legacy?{legacyRecord:{filmId:spelling,fingerprintHash:identity.fingerprintHash,generatedAt:generatedAt,previous:null}}:{})};
- const version={versionId,payload,outcome:{predictedRating:rating,probability4Plus:prob,confidence},boundGeneration:eventId,compatible:true,predictionPromptVersion:1,tasteProfileHash:profileHash,source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:H('source:'+key)},...(assessment!==undefined?{assessment}:{})};
+ const body=identityScheme==='legacy_full_body'?{...stored,fingerprintHash:identity.fingerprintHash}:{...features,filmId:spelling,fingerprintHash:identity.fingerprintHash};
+ // the shape the loader (G3) emits for an observed current occurrence: identity bound by the source format, importable, a typed unknown_legacy basis (never generated_with), the verified source object and the digest of its body
+ const generation={eventId,contentHash:identity.fingerprintHash,schema,prompt,promptSource,produced,basis:'unknown_legacy',evidenceKind:'observed_current',identity:identityScheme,importable:true,importBlock:null,producedFields:null,generatedAt:produced==='unknown'?null:generatedAt,invalidatedAt,
+  ...(identityScheme==='separated_evidence'?{evidence,evidenceDigest:sha256Hex(canonicalJson(evidence))}:{}),body,
+  source:{objectKey:'enrichment/fingerprints/'+key+'.json',contentHash:sha256Hex(canonicalJson(body))},...(legacy?{legacyRecord:{filmId:spelling,fingerprintHash:identity.fingerprintHash,generatedAt:generatedAt,previous:null}}:{})};
+ const version={versionId,payload,outcome:{predictedRating:rating,probability4Plus:prob,confidence},boundGeneration:eventId,compatible:true,predictionPromptVersion:1,tasteProfileHash:profileHash,source:{objectKey:'enrichment/predictions/'+key+'.json',contentHash:sha256Hex(canonicalJson(payload))},...(assessment!==undefined?{assessment}:{})};
  return {key,versions:[version],generations:[generation]};
 }
 const reconcile=(holders,film='film:1')=>Rec.reconcileHolders({film,holders},{resolve,assess});
@@ -88,7 +95,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  // the generation is an IMPORT occurrence: no run, no input digest, the provenance the source proved, the verbatim legacy record and the evidence map
  const g=sql(w.file,"SELECT * FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0];
  assert.equal(g.origin,'legacy_import');assert.equal(g.run_id,null);assert.equal(g.input_digest,null);assert.equal(g.discriminator,0);assert.equal(g.produced,'generated');assert.equal(g.generated_at,T);assert.equal(g.prompt_version_source,'recorded');
- assert.deepEqual(JSON.parse(g.legacy_record_json),single.generations[0].legacyRecord);assert.deepEqual(JSON.parse(g.evidence_json),single.generations[0].evidence);
+ assert.deepEqual(JSON.parse(g.legacy_record_json),single.generations[0].legacyRecord);assert.deepEqual(JSON.parse(g.evidence_json),single.generations[0].body.evidence);
  assert.equal(JSON.parse(sql(w.file,"SELECT features_json f FROM film_prediction_fingerprint WHERE film_id='film:1'")[0].f).fingerprintHash,single.generations[0].contentHash,'the content row carries its verified identity');
  // no fabricated basis, lease or run: the observed baseline is P10 and generated_with is never invented
  assert.equal(basisRows(w.file),0,'no generated_with basis is fabricated');assert.equal(count(w.file,'film_prediction_retry'),0);
@@ -98,7 +105,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const mine=R.importReconciliationRowsOf(set,out),theirs=Rec.reconciliationRowsOf(out,{targetOf:targetOfSet(set)});
  assert.deepEqual(theirs.pending,[]);assert.equal(canonicalJson(mine),canonicalJson(theirs.rows),'the writer rows equal the comparator row builder for the same proven targets');
  const pr=rows.find(r=>r.kind==='prediction'),fp=rows.find(r=>r.kind==='fingerprint');
- assert.equal(pr.version_id,single.versions[0].versionId);assert.equal(pr.classification,'chosen_current');assert.equal(pr.source_object_key,'enrichment/predictions/tmdb_6950.json');assert.equal(pr.content_hash,H('source:tmdb_6950'),'the observed source body hash stays separate from the reference');
+ assert.equal(pr.version_id,single.versions[0].versionId);assert.equal(pr.classification,'chosen_current');assert.equal(pr.source_object_key,'enrichment/predictions/tmdb_6950.json');assert.equal(pr.content_hash,single.versions[0].source.contentHash,'the observed source body hash stays separate from the reference');
  assert.equal(fp.generation_event_id,'ev-tmdb_6950');assert.equal(fp.classification,'chosen_current');assert.equal(fp.historical_key,'tmdb_6950');
  // the stored version is bound exactly and later usable by the ordinary reads
  assert.equal(sql(w.file,"SELECT run_id,generated_at,profile_version,prediction_prompt_version FROM film_prediction_version WHERE film_id='film:1'")[0].run_id,'old-run-tmdb_6950','the historical run id is a fact of the payload, not a lease');
@@ -195,7 +202,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal((await run(wb,[sole])).ok,true);
  const blocked=await wb.repo.planHistoricalImport(await input(wb,[sole,c1,c2],{out:outConflict}));
  assert.equal(blocked.ok,false);assert.equal(blocked.refusal,'plan_blocked');assert.equal(blocked.blocked,true);assert.match(blocked.detail,/reconciliation_decision_changed/);assert.ok(blocked.decisionChanged.length>0);
- assert.throws(()=>R.composeImportPlans([blocked]),/plan_blocked/);
+ assert.throws(()=>R.composeImportPlans([blocked],{operation:wb.op}),/plan_blocked/);
  const heldSnapshot=snapshot(wb.file);
  assert.equal((await wb.repo.importHistorical(await input(wb,[sole,c1,c2],{out:outConflict}))).refusal,'plan_blocked');assert.equal(snapshot(wb.file),heldSnapshot,'a blocked plan writes nothing');
  otherWriter(w4);
@@ -288,7 +295,35 @@ const basisRows=file=>count(file,'film_prediction_basis');
   refused(await w.repo.importHistorical({...await input(w,[base],{out}),identity:undefined}),'invalid_input','identity_spellings_required');
  }
  // the legacy body names its Film: a body of another Film (not a spelling the pinned identity resolved to this one) is refused, never imported
- refused(await tryImport([base],{out,identity:{spellings:['some_other_key']}}),'chosen_not_importable','generation_foreign_film');
+ {const fh=holder('tmdb_6950',{label:'fh',supported:2,spelling:'ab12'});
+  refused(await tryImport([fh],{out:reconcile([fh]),identity:{spellings:['tmdb_6950']}}),'chosen_not_importable','generation_foreign_film');}
+ // holder membership: a non-fenced record from a historical spelling the resolver did not prove to be this Film is refused; a typed holder source problem is never imported over
+ refused(await tryImport([base],{out,identity:{spellings:['some_other_key']}}),'import_source_inconsistent','holder_foreign_film');
+ refused(await tryImport([{...base,sourceProblems:[{code:'fingerprint_hash_mismatch'}]}],{out}),'import_source_inconsistent','holder_source_problem');
+ // the loader's own typed disposition is authoritative and fail-closed: an evidence-only occurrence is never stored, a fabricated basis, an unbound or tampered source digest, a missing identity scheme are refused
+ for(const [name,mutate,detail] of [
+  ['importable false',g=>{g.importable=false;g.importBlock='evidence_only_first_record';},'generation_not_importable'],
+  ['importable absent',g=>{delete g.importable;},'generation_not_importable'],
+  ['generated_with basis',g=>{g.basis='generated_with';},'generation_basis'],
+  ['first immutable record kind',g=>{g.evidenceKind='first_immutable_record';},'generation_evidence_kind'],
+  ['no identity scheme',g=>{delete g.identity;},'fingerprint_identity_required'],
+  ['unknown identity scheme',g=>{g.identity='whatever';},'fingerprint_identity_required'],
+  ['source digest of another body',g=>{g.source={...g.source,contentHash:H('other')};},'generation_source_digest'],
+  ['source object key missing',g=>{g.source={contentHash:g.source.contentHash};},'generation_source_digest'],
+  ['separate evidence beside the legacy body',g=>{g.evidence={...g.body.evidence};},'evidence_unverified'],
+  ['different separate evidence beside the legacy body',g=>{g.evidence={other:true};},'evidence_mismatch'],
+ ]){
+  const tampered=holder('tmdb_6950',{label:'t-'+name.replace(/\W/g,''),supported:2});mutate(tampered.generations[0]);
+  const wt=world(),refusedOut=await run(wt,[tampered]);
+  assert.equal(count(wt.file,'film_prediction_fingerprint_generation'),0,name+': never stored as an occurrence');assert.equal(count(wt.file,'film_prediction_pointer'),0,name);
+  // either the writer refuses the chosen binding with the typed reason, or the comparator itself already leaves the record unproven (evidence only, an observation row, no occurrence, no pointer)
+  assert.ok(refusedOut.ok===false?new RegExp(detail).test(JSON.stringify(refusedOut)):refusedOut.decision.outcome==='unproven',name+': '+JSON.stringify(refusedOut).slice(0,160));
+ }
+ // separated evidence: the map is consumed only with the verified digest of exactly that map
+ {const sep=holder('tmdb_6950',{label:'sepok',supported:2,identityScheme:'separated_evidence'});
+  const ws=world(),okSep=await run(ws,[sep]);assert.equal(okSep.ok,true,JSON.stringify(okSep));
+  const bad=holder('tmdb_6950',{label:'sepbad',supported:2,identityScheme:'separated_evidence'});bad.generations[0].evidenceDigest=H('wrong');
+  const wb2=world(),badOut=await run(wb2,[bad]);assert.ok(badOut.ok===false||badOut.decision.outcome==='unproven');assert.equal(count(wb2.file,'film_prediction_pointer'),0);assert.equal(count(wb2.file,'film_prediction_fingerprint_generation'),0);}
  // a decision that does not name the rows it came with
  refused(await tryImport([base],{out:{...clone(out),result:{...out.result,pointer:{...out.result.pointer,predictionVersion:H('other')}}}}),'import_decision_mismatch');
  refused(await tryImport([base],{out:{...clone(out),result:{...out.result,outcome:'unproven',pointer:null}}}),'import_decision_mismatch');
@@ -368,11 +403,11 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const mapped=Rec.mapControlRecords([{key:'tmdb_6950',record:retryRecord},{key:'21io',record:retryRecord}],{resolve});
  assert.equal(mapped.mapped.length,1);assert.deepEqual(mapped.mapped[0].sourceKeys,['21io','tmdb_6950']);
  // a typed recovery mapping of the existing 0024 family: cohort and intent facts, canonical Film, mode, tokens, lifecycle, expiry, plus the revision and a complete coverage flag
- const recoveryRecord={cohort:{cohortId:'pr_'+'a'.repeat(24),mode:'prediction_only',state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z'},
-  intent:{cohortId:'pr_'+'a'.repeat(24),filmId:'tmdb_6950',canonicalFilmId:'film:1',mode:'prediction_only',predictionToken:'tok-abc',fingerprintToken:null,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',closedAt:null}};
- const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:recoveryRecord}],revision:7,complete:true,ambiguous:[]}};
+ const recoveryRecord={cohort:{cohortId:'pr_'+'a'.repeat(24),idempotencyKey:'idem-key-0123456789',scopeHash:'1'.repeat(64),requestDigest:'2'.repeat(64),mode:'prediction_only',filmCount:1,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',cancelledAt:null},
+  intent:{cohortId:'pr_'+'a'.repeat(24),filmId:'tmdb_6950',canonicalFilmId:'film:1',tmdb:'6950',lid:null,mode:'prediction_only',predictionToken:'tok-abc',fingerprintToken:null,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',closedAt:null}};
+ const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:recoveryRecord}],revision:7,complete:true,sourceScope:'3'.repeat(64),ambiguous:[]}};
  const res=await w.repo.importHistorical(await input(w,[h],{control}));
- assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
+ assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',receipt:false,sourceScope:'3'.repeat(64),mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
  const row=sql(w.file,'SELECT * FROM film_prediction_retry')[0];
  assert.equal(row.attempts,3);assert.equal(row.retry_at,'2026-12-11T00:00:00.000Z');assert.equal(row.kind,'submit_failure');assert.equal(row.last_run_id,'old-run');assert.deepEqual(JSON.parse(row.validation_summary_json),{reason:'schema'});
  // replay, then a changed record under a compare-and-swap, then a removal
@@ -400,15 +435,36 @@ const basisRows=file=>count(file,'film_prediction_basis');
  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:[],record:recoveryRecord}],revision:1,complete:true,ambiguous:[]}}})),'invalid_input','recovery_record');
  // the real 0024 constraints: a record for another canonical Film, a bad cohort id, an expiry before the creation and a missing token are each refused
  for(const [bad,detail] of [[{...recoveryRecord,intent:{...recoveryRecord.intent,canonicalFilmId:'film:2'}},'recovery_intent'],[{...recoveryRecord,cohort:{...recoveryRecord.cohort,cohortId:'x'}},'recovery_cohort'],
-  [{...recoveryRecord,cohort:{...recoveryRecord.cohort,expiresAt:T}},'recovery_cohort'],[{...recoveryRecord,intent:{...recoveryRecord.intent,predictionToken:''}},'recovery_intent']])
-  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['x'],record:bad}],revision:1,complete:true}}})),'invalid_input',detail);
+  [{...recoveryRecord,cohort:{...recoveryRecord.cohort,expiresAt:T}},'recovery_cohort'],[{...recoveryRecord,intent:{...recoveryRecord.intent,predictionToken:''}},'recovery_intent'],
+  [{...recoveryRecord,cohort:{...recoveryRecord.cohort,idempotencyKey:'short'}},'recovery_cohort'],[{...recoveryRecord,cohort:{...recoveryRecord.cohort,scopeHash:'zz'}},'recovery_cohort'],[{...recoveryRecord,cohort:{...recoveryRecord.cohort,requestDigest:null}},'recovery_cohort'],
+  [{...recoveryRecord,cohort:{...recoveryRecord.cohort,filmCount:0}},'recovery_cohort'],[{...recoveryRecord,cohort:{...recoveryRecord.cohort,state:'cancelled'}},'recovery_cohort'],[{...recoveryRecord,cohort:{...recoveryRecord.cohort,cancelledAt:T}},'recovery_cohort'],
+  [{...recoveryRecord,cohort:{...recoveryRecord.cohort,createdAt:'2026-12-10'}},'recovery_cohort'],[{...recoveryRecord,intent:{...recoveryRecord.intent,filmId:'bad film'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,tmdb:'12x'}},'recovery_intent'],
+  [{...recoveryRecord,intent:{...recoveryRecord.intent,lid:'x'.repeat(41)}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,mode:'fingerprint_and_prediction'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,fingerprintToken:'ft'}},'recovery_intent'],
+  [{...recoveryRecord,intent:{...recoveryRecord.intent,state:'settled'}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,closedAt:T}},'recovery_intent'],[{...recoveryRecord,intent:{...recoveryRecord.intent,expiresAt:'2026-12-21T00:00:00.000Z'}},'recovery_intent']])
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['x'],record:bad}],revision:1,complete:true,sourceScope:'3'.repeat(64)}}})),'invalid_input',detail);
  // absence is never "none": an unsupplied source and an incomplete one carry their own blocker, only a supplied, complete, revisioned, empty mapping is none_proven
  const noRecovery=await w2.repo.planHistoricalImport(await input(w2,[h],{}));
  assert.deepEqual([noRecovery.recovery.status,noRecovery.recovery.blocker],['not_supplied','recovery_source_absent']);
- const incomplete=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:false}}}));
+ const SCOPE='3'.repeat(64);
+ const incomplete=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:false,sourceScope:SCOPE}}}));
  assert.deepEqual([incomplete.recovery.status,incomplete.recovery.blocker],['incomplete','recovery_coverage_incomplete']);
- const proven=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:true}}}));
- assert.deepEqual([proven.recovery.status,proven.recovery.blocker,proven.recovery.revision],['none_proven',null,3]);
+ const unscoped=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:true,absenceProven:true}}}));
+ assert.deepEqual([unscoped.recovery.status,unscoped.recovery.blocker],['incomplete','recovery_scope_missing'],'no exact source scope: never proven');
+ const missing=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:true,sourceScope:SCOPE}}}));
+ assert.deepEqual([missing.recovery.status,missing.recovery.blocker],['missing_mapping','recovery_mapping_missing'],'an empty mapping is a missing mapping, not proven absence');
+ const proven=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{recovery:{mapped:[],revision:3,complete:true,absenceProven:true,sourceScope:SCOPE}}}));
+ assert.deepEqual([proven.recovery.status,proven.recovery.blocker,proven.recovery.revision,proven.recovery.receipt],['none_proven',null,3,false],'even proven absence is evidence status, never a baseline or closure receipt');
+ // two active intents of one storage spelling break the 0024 unique index
+ refused(await w2.repo.importHistorical(await input(w2,[h],{control:{recovery:{mapped:[{filmId:'film:1',sourceKeys:['a'],record:recoveryRecord},{filmId:'film:1',sourceKeys:['b'],record:{...recoveryRecord,cohort:{...recoveryRecord.cohort,cohortId:'pr_'+'b'.repeat(24),idempotencyKey:'idem-key-9876543210'},intent:{...recoveryRecord.intent,cohortId:'pr_'+'b'.repeat(24)}}}],revision:3,complete:true,sourceScope:SCOPE}}})),'invalid_input','recovery_intent_active_not_unique');
+ // the loader's typed retry entry: the parity descriptor beside the exact legacy record; a descriptor that is not the record's own, or a record whose facts are malformed, is refused
+ {const inner={attempts:3,retryAt:Date.parse('2026-12-11T00:00:00.000Z'),failedAt:T,kind:'submit_failure',lastRunId:'old-run'};
+  const wrap=(desc,rec=inner)=>({filmId:'film:1',record:{...desc,record:rec}});
+  const good={state:'retry',reason:'submit_failure',until:inner.retryAt};
+  const okAdapter=await w2.repo.planHistoricalImport(await input(w2,[h],{control:{retry:wrap(good)}}));assert.equal(okAdapter.ok,true,JSON.stringify(okAdapter));
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:wrap({...good,state:'held'})}})),'invalid_input','retry_descriptor_mismatch');
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:wrap({...good,until:1})}})),'invalid_input','retry_descriptor_mismatch');
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:wrap({...good,reason:'other'})}})),'invalid_input','retry_descriptor_mismatch');
+  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:wrap(good,{...inner,failedAt:'x'})}})),'invalid_input','retry_record');}
  // a non-representable numeric retryAt is a typed refusal, never a thrown RangeError
  for(const bad of [1e20,NaN,-5])refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:{filmId:'film:1',record:{...retryRecord,retryAt:bad}}}})),'invalid_input','retry_record');
  refused(await w2.repo.importHistorical(await input(w2,[h],{control:{retry:{filmId:'film:1',record:{state:'hold',reason:'x',until:1}}}})),'invalid_input','retry_descriptor_not_a_row');
@@ -426,7 +482,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(unprovenNow.ok,false);assert.equal(unprovenNow.refusal,'plan_blocked');assert.equal(unprovenNow.blocked,true);
  assert.deepEqual(unprovenNow.holds.map(x=>x.code),['pointer_no_longer_proven'],'the held pointer is reported, never certified');
  assert.equal(snapshot(wh.file),heldBefore,'a blocked plan wrote nothing');
- assert.throws(()=>R.composeImportPlans([unprovenNow]),/plan_blocked/);
+ assert.throws(()=>R.composeImportPlans([unprovenNow],{operation:wh.op}),/plan_blocked/);
  assert.equal((await wh.repo.readCurrent(['film:1']))['film:1'].versionId,sql(wh.file,'SELECT version_id v FROM film_prediction_pointer')[0].v);
  // a stored invalidation is relied on, never undone: a later import of the same pointer version with the occurrence now invalidated is NOT given as the current generation, and a concurrent invalidation fails the batch
  const inv=holder('tmdb_6950',{label:'inv',supported:2});
@@ -460,19 +516,23 @@ const basisRows=file=>count(file,'film_prediction_basis');
  refused(await go({control:{}}),'fence_required','journalActive');
  refused(await go({control:{journalActive:false,operation:op()}}),'fence_required','journalActive');
  refused(await go({control:{journalActive:true}}),'fence_required','operation');
- refused(await go({control:{journalActive:true,operation:{...op(),fenceEpoch:'x'}}}),'fence_required','operation_counters');
- refused(await go({control:{journalActive:true,operation:{...op(),baselines:{main:0}}}}),'fence_required','operation_baselines');
- refused(await go({control:{journalActive:true,operation:{...op(),modes:{main:'d1'}}}}),'fence_required','operation_modes');
- refused(await go({control:{journalActive:true,operation:{...op(),modes:{main:'r2',aux:'d1'}}}}),'fence_required','operation_modes');
- refused(await go({control:{journalActive:true,operation:{...op(),digest:'nothex'}}}),'fence_required','operation_digest');
- refused(await go({control:{journalActive:true,operation:{...op(),digest:undefined}}}),'fence_required','operation_digest');
+ // the operation is the FULL P8 binding, verified by the P8 module's own pure verification: a forged operation (any field changed without recomputing the digests, or a well-formed digest beside another body) is refused
+ refused(await go({control:{journalActive:true,operation:{...op(),digest:'f'.repeat(64)}}}),'fence_required','operation_invalid');
+ refused(await go({control:{journalActive:true,operation:{...op(),digest:'nothex'}}}),'fence_required','operation_invalid');
+ refused(await go({control:{journalActive:true,operation:{...op(),digest:undefined}}}),'fence_required','operation_invalid');
+ refused(await go({control:{journalActive:true,operation:{...op(),token:{...op().token,fenceEpoch:op().token.fenceEpoch+1}}}}),'fence_required','operation_invalid');
+ refused(await go({control:{journalActive:true,operation:{...op(),manifestDigest:'e'.repeat(64)}}}),'fence_required','operation_invalid');
+ refused(await go({control:{journalActive:true,operation:{pin:'x'}}}),'fence_required','operation_invalid');
+ // a VALID operation whose token pins modes other than d1/d1 is not a shadow-phase operation
+ refused(await go({control:{journalActive:true,operation:w.pin('m1',{modes:{main:'r2',aux:'d1'}})}}),'fence_required','operation_modes');
+ refused(await go({control:{journalActive:true,operation:w.pin('m2',{modes:{main:'d1',aux:'closed'}})}}),'fence_required','operation_modes');
  refused(await go({...w.fence(),lease:{runId:'run1',epoch:1,token:'tok'}}),'invalid_input','fence_lease_forbidden');
  refused(await go({control:{journalActive:'no',operation:op()}}),'invalid_input');
  refused(await go({...w.fence(),authority:{generation:'x'}}),'invalid_input','fence_authority');
  // every component of the exact operation pin is checked by the batch itself: another activation, baseline, epoch or mode is a lost fence
- for(const bad of [{activatedSeq:op().activatedSeq+1},{fenceEpoch:op().fenceEpoch+1},{baselines:{...op().baselines,main:op().baselines.main+1}},{baselines:{...op().baselines,aux:op().baselines.aux+1}},
-  {baselines:{...op().baselines,recovery:op().baselines.recovery+1}},])
-  refused(await go({control:{journalActive:true,operation:{...op(),...bad}}}),'fence_lost');
+ for(const bad of [{activatedSeq:op().token.activatedSeq+1},{fenceEpoch:op().token.fenceEpoch+1},{baselines:{...op().token.baselines,main:op().token.baselines.main+1}},{baselines:{...op().token.baselines,aux:op().token.baselines.aux+1}},
+  {baselines:{...op().token.baselines,recovery:op().token.baselines.recovery+1}},])
+  refused(await go({control:{journalActive:true,operation:w.pin('lost',bad)}}),'fence_lost');
  // a new-authority commit already exists: no shadow import may land
  {const wn=world();sql(wn.file,'DROP TRIGGER prediction_migration_control_commit_fenced');sql(wn.file,'UPDATE prediction_migration_control SET new_commits=1 WHERE id=1');
   refused(await wn.repo.importHistorical({filmId:'film:1',expected:{state:'absent'},holders:[h],reconciled:out,identity:{spellings:spellingsOf('film:1')},provider:providerOf(),fence:wn.fence()}),'fence_lost');}
@@ -519,7 +579,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const a=await small.repo.planHistoricalImport(await input(small,holders,{out})),b=await big.repo.planHistoricalImport(await input(big,holders,{out}));
  assert.equal(a.statements.length,b.statements.length,'the plan does not grow with the catalog');assert.equal(small.db.calls.statements,big.db.calls.statements,'neither do the reads');
  // a payload that does not fit one statement is a typed refusal, never a truncation
- const huge=holder('tmdb_6950',{label:'huge',supported:2});huge.versions[0].payload.padding='x'.repeat(R.STATEMENT_BYTES);huge.versions[0].versionId=R.versionIdOf(huge.versions[0].payload);
+ const huge=holder('tmdb_6950',{label:'huge',supported:2});huge.versions[0].payload.padding='x'.repeat(R.STATEMENT_BYTES);huge.versions[0].versionId=R.versionIdOf(huge.versions[0].payload);huge.versions[0].source.contentHash=sha256Hex(canonicalJson(huge.versions[0].payload));
  const hugeOut=reconcile([huge]);
  assert.equal(hugeOut.result.outcome,'chosen');
  const wh=world();
@@ -540,13 +600,61 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(upd.ok,true,JSON.stringify(upd));assert.equal(upd.accounting.rows.invalidation,1);
  assert.equal(sql(wl.file,'SELECT invalidated_at i FROM film_prediction_fingerprint_generation')[0].i,'2026-12-05T00:00:00.000Z');
  // a stored invalidation is never undone and keeps its first timestamp
- { const r=await run(wl,[later]);assert.equal(r.refusal,'plan_blocked');assert.equal(r.holds[0].code,'current_generation_unavailable','an invalidated occurrence with no usable current is a typed hold, not a replay'); }
- assert.equal((await run(wl,[flipped])).refusal,'plan_blocked');assert.equal(sql(wl.file,'SELECT invalidated_at i FROM film_prediction_fingerprint_generation')[0].i,'2026-12-05T00:00:00.000Z');
+ assert.equal(sql(wl.file,'SELECT current_fingerprint_generation_id g FROM film_prediction_pointer')[0].g,null,'the in-batch invalidation clears the pointer current in the SAME batch: no successful state names an invalidated generation');
+ for(const again of [later,flipped]){const r=await run(wl,[again]);assert.equal(r.outcome,'replay',JSON.stringify(r));}
+ assert.equal(sql(wl.file,'SELECT invalidated_at i FROM film_prediction_fingerprint_generation')[0].i,'2026-12-05T00:00:00.000Z');
+ // repair of an already-invalidated current (another writer invalidated it): the exact observed-state guard lets the plan clear the pointer current, and a replay then holds nothing
+ {
+  const wr=world(),hr=holder('tmdb_6950',{label:'rep',supported:2});
+  assert.equal((await run(wr,[hr])).ok,true);
+  sql(wr.file,"UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-12-06T00:00:00.000Z' WHERE film_id='film:1'");
+  const fix=await wr.repo.planHistoricalImport(await input(wr,[hr]));
+  assert.equal(fix.ok,true,JSON.stringify(fix));assert.equal(fix.outcome,'planned');
+  assert.ok(fix.guards.some(g=>/invalidated_at IS \?/.test(g[0])&&g[1][2]==='2026-12-06T00:00:00.000Z'),'the guard carries the exact observed invalidation state');
+  await wr.db.batch(fix.statements.map(([text,params])=>wr.db.prepare(text).bind(...params)));
+  assert.equal(sql(wr.file,'SELECT current_fingerprint_generation_id g FROM film_prediction_pointer')[0].g,null);
+  assert.equal((await run(wr,[hr])).outcome,'replay');
+  // a concurrent change of the observed state between plan and apply refuses the batch
+  const wd=world();assert.equal((await run(wd,[holder('tmdb_6950',{label:'cd',supported:2})])).ok,true);
+  const plan=await wd.repo.planHistoricalImport(await input(wd,[holder('tmdb_6950',{label:'cd',supported:2,invalidatedAt:'2026-12-07T00:00:00.000Z'})]));
+  assert.equal(plan.ok,true);
+  sql(wd.file,"UPDATE film_prediction_fingerprint_generation SET invalidated_at='2026-12-06T00:00:00.000Z' WHERE film_id='film:1'");
+  await assert.rejects(()=>wd.db.batch(plan.statements.map(([text,params])=>wd.db.prepare(text).bind(...params))),/ok = 1|CHECK/,'the observed state moved: the batch refuses');
+  // an explicit current occurrence the plan does not know is refused
+  const wu2=world();
+  refused(await wu2.repo.planHistoricalImport({...(await input(wu2,[holder('tmdb_6950',{label:'u2',supported:2})])),currentOccurrence:'ev-nope'}),'invalid_input','current_occurrence_unknown');
+ }
  // an occurrence of unknown provenance (no stamp) is stored with exactly that, not a guess
  const wu=world();
  assert.equal((await run(wu,[holder('tmdb_6950',{label:'unk',supported:2,produced:'unknown',promptSource:'defaulted_absent'})])).ok,true);
  const unk=sql(wu.file,'SELECT produced,generated_at,prompt_version,prompt_version_source FROM film_prediction_fingerprint_generation')[0];
  assert.deepEqual([unk.produced,unk.generated_at,unk.prompt_version,unk.prompt_version_source],['unknown',null,1,'defaulted_absent']);
+}
+
+// ---- 8b. bounded reads: a large multibyte history, the measured envelope and the query plans ------------------------------------------------------------------------------------------------------------------
+{
+ const wm=world();
+ const big=holder('tmdb_6950',{label:'mb',supported:2,content:'é'.repeat(3000)});
+ big.versions[0].payload.padding='日本語'.repeat(8000);   // ~72 KB of three-byte characters inside one statement
+ big.versions[0].versionId=R.versionIdOf(big.versions[0].payload);big.versions[0].source.contentHash=sha256Hex(canonicalJson(big.versions[0].payload));
+ const first=await run(wm,[big]);assert.equal(first.ok,true,JSON.stringify(first).slice(0,200));
+ const stored=sql(wm.file,'SELECT length(CAST(payload_json AS BLOB)) n FROM film_prediction_version')[0].n;
+ assert.ok(stored>70000,'the stored payload is a real multibyte history of '+stored+' bytes');
+ const again=await wm.repo.planHistoricalImport(await input(wm,[big]));
+ assert.equal(again.outcome,'replay');
+ // the replay READS headers, not the payload: the returned bytes do not grow with it, and the measure covers every projection (owner, redirect, pointer included)
+ assert.ok(again.accounting.readBytes<stored/5,'returned '+again.accounting.readBytes+' bytes for a '+stored+' byte payload');
+ assert.ok(again.accounting.readRows>=6&&again.accounting.readBytes>0,JSON.stringify(again.accounting));
+ // the envelope is enforced on the returned bytes, not only on the request statement: a smaller allowance is a typed stop, never a truncated read
+ const tight=R.createFilmPredictionRepository(wm.db,{now:clock,importReadBytes:200});
+ refused(await tight.planHistoricalImport(await input(wm,[big])),'payload_too_large','film_read_bytes');
+ assert.equal(R.IMPORT_READ_BYTES,40*R.STATEMENT_BYTES);
+ // every keyed read of the import is a primary-key SEARCH, never a scan of a catalog-sized table
+ for(const name of ['versionsByIds','assessmentsByIds','generationsByIds','contentsByHashes','lineageByIds','reconciliationByKeys','retry']){
+  const plan=sqliteSync([wm.file],{input:'EXPLAIN QUERY PLAN '+R.READ_STATEMENTS[name].replace(/\?/g,"'[\"film:1\"]'")+';',encoding:'utf8'}).stdout.split('\n').filter(Boolean).join(' | ');
+  assert.ok(!/SCAN (film_prediction_[a-z_]+)(?! USING)/.test(plan.replace(/SCAN json_each/g,'')),name+' does not scan: '+plan);
+  assert.match(plan,/SEARCH|PRIMARY KEY|USING (COVERING )?INDEX/,name+': '+plan);
+ }
 }
 
 // ---- 9. composition with the P8 acknowledgement in ONE batch ----------------------------------------------------------------------------------------------------------------------------------------------------
@@ -564,14 +672,21 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const plans=[];
  for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]]){
   const out=reconcile(hs,film);
-  plans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:out,identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},operation.digest)}));
+  plans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:out,identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},operation)}));
   assert.equal(plans[plans.length-1].ok,true,JSON.stringify(plans[plans.length-1]));
  }
- const composed=R.composeImportPlans(plans);
+ const composed=R.composeImportPlans(plans,{operation});
  assert.deepEqual(composed.films,['film:1','film:2']);
  assert.equal(composed.operationDigest,operation.digest,'the composed batch is pinned to the exact P8 operation');
- {const other=await w.repo.planHistoricalImport({filmId:'film:2',expected:{state:'absent'},holders:[f2],reconciled:reconcile([f2],'film:2'),identity:{spellings:spellingsOf('film:2')},provider:providerOf(),fence:w.fence({},'d'.repeat(64))});
-  assert.throws(()=>R.composeImportPlans([plans[0],other]),/operation_mismatch/);}
+ {const tightOp=SB.operationBinding({token:operation.token,manifestDigest:operation.manifestDigest,counts:operation.counts,limits:{...operation.limits,maxWriteStatements:composed.statements.length+SB.ACK_BATCH_STATEMENTS-1}});
+  const tightPlans=[];for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])tightPlans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:reconcile(hs,film),identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},tightOp)}));
+  assert.throws(()=>R.composeImportPlans(tightPlans,{operation:tightOp}),/composed_statements/,'apply plus the mandatory acknowledgement must fit the operation write allowance');
+  const exactOp=SB.operationBinding({token:operation.token,manifestDigest:operation.manifestDigest,counts:operation.counts,limits:{...operation.limits,maxWriteStatements:composed.statements.length+SB.ACK_BATCH_STATEMENTS}});
+  const exactPlans=[];for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])exactPlans.push(await w.repo.planHistoricalImport({filmId:film,expected:{state:'absent'},holders:hs,reconciled:reconcile(hs,film),identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},exactOp)}));
+  assert.equal(R.composeImportPlans(exactPlans,{operation:exactOp}).statements.length+SB.ACK_BATCH_STATEMENTS,exactOp.limits.maxWriteStatements,'an exact fit composes');}
+ assert.deepEqual([composed.recovery.claimable,composed.recovery.owner],[false,'G4'],'a deferred recovery status is not a coverage or closure receipt: no acknowledgement can claim it from this batch');
+ {const other=await w.repo.planHistoricalImport({filmId:'film:2',expected:{state:'absent'},holders:[f2],reconciled:reconcile([f2],'film:2'),identity:{spellings:spellingsOf('film:2')},provider:providerOf(),fence:w.fence({},'other')});
+  assert.throws(()=>R.composeImportPlans([plans[0],other],{operation}),/operation_mismatch/);}
  assert.equal(composed.statements.length,plans[0].fence.length+plans[0].body.length+plans[1].body.length,'the shared fence appears once');
  assert.equal(composed.accounting.statements,composed.statements.length);
  // a stale acknowledgement (the previous state does not match) refuses the whole batch: the Films roll back WITH it
@@ -587,10 +702,10 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(composed.statements.length+first.length,composed.accounting.statements+3,'the acknowledgement adds the structural three statements');
  // replaying the composition: plans are now empty and compose to nothing; the acknowledgement alone advances
  const replans=[];
- for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])replans.push(await w.repo.planHistoricalImport({filmId:film,expected:await w.current(film),holders:hs,reconciled:reconcile(hs,film),identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},operation.digest)}));
+ for(const [film,hs] of [['film:1',[f1]],['film:2',[f2]]])replans.push(await w.repo.planHistoricalImport({filmId:film,expected:await w.current(film),holders:hs,reconciled:reconcile(hs,film),identity:{spellings:spellingsOf(film)},provider:providerOf(),fence:w.fence({},operation)}));
  assert.ok(replans.every(p=>p.outcome==='replay'));
  // a replay is not silently dropped: it composes to its guards (owner, pointer, retry state) behind the one shared fence, so a pointer, owner or retry change before the ack refuses the whole batch
- const replayed=R.composeImportPlans(replans);
+ const replayed=R.composeImportPlans(replans,{operation});
  assert.equal(replayed.statements.length,replans[0].fence.length+4+4,'one shared fence, four guards per replayed Film');
  // plans with different fences cannot be composed; a refused plan cannot be composed
  const odd=await w.repo.planHistoricalImport({filmId:'film:2',expected:await w.current('film:2'),holders:[f2],reconciled:reconcile([f2],'film:2'),identity:{spellings:spellingsOf('film:2')},provider:providerOf(),fence:w.fence({authority:{generation:g}})});
@@ -598,12 +713,12 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const w2=world();
  const p1=await w2.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[f1],reconciled:reconcile([f1]),identity:{spellings:spellingsOf('film:1')},provider:providerOf(),fence:w2.fence()});
  const p2=await w2.repo.planHistoricalImport({filmId:'film:2',expected:{state:'absent'},holders:[f2],reconciled:reconcile([f2],'film:2'),identity:{spellings:spellingsOf('film:2')},provider:providerOf(),fence:w2.fence({authority:{generation:g}})});
- assert.throws(()=>R.composeImportPlans([p1,p2]),/fence_mismatch/);
- assert.throws(()=>R.composeImportPlans([p1,{ok:false}]),/invalid_input/);
- assert.throws(()=>R.composeImportPlans([p1,p1]),/duplicate_film/);
+ assert.throws(()=>R.composeImportPlans([p1,p2],{operation:w2.op}),/fence_mismatch/);
+ assert.throws(()=>R.composeImportPlans([p1,{ok:false}],{operation:w2.op}),/invalid_input/);
+ assert.throws(()=>R.composeImportPlans([p1,p1],{operation:w2.op}),/duplicate_film/);
  // replay-only composition: the guards fail the batch when the owner, the pointer or the retry state moved between the pre-read and the batch (a replay is not evidence for an ack then), and hold when nothing moved
  const batchOf=statements=>w.db.batch(statements.map(([text,params])=>w.db.prepare(text).bind(...params)));
- const guardedReplay=R.composeImportPlans(replans);
+ const guardedReplay=R.composeImportPlans(replans,{operation});
  await batchOf(guardedReplay.statements);
  sql(w.file,"INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES ('film:1',1,NULL,'"+T+"','submit_failure',NULL,NULL,'"+T+"')");
  await assert.rejects(()=>batchOf(guardedReplay.statements),/ok = 1|CHECK/,'a retry row that appeared after the replay was planned refuses the batch');
@@ -615,18 +730,18 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(snapshot(w.file),moved,'the refused batch changed nothing');
  assert.notEqual(frozen,moved);
  // the oversized statement is refused on the exposed plan and composition path, not only inside commit()
- const big=holder('tmdb_6950',{label:'big2',supported:2});big.versions[0].payload.padding='x'.repeat(R.STATEMENT_BYTES);big.versions[0].versionId=R.versionIdOf(big.versions[0].payload);
+ const big=holder('tmdb_6950',{label:'big2',supported:2});big.versions[0].payload.padding='x'.repeat(R.STATEMENT_BYTES);big.versions[0].versionId=R.versionIdOf(big.versions[0].payload);big.versions[0].source.contentHash=sha256Hex(canonicalJson(big.versions[0].payload));
  const w3=world();
  const bigPlan=await w3.repo.planHistoricalImport({filmId:'film:1',expected:{state:'absent'},holders:[big],reconciled:reconcile([big]),identity:{spellings:spellingsOf('film:1')},provider:providerOf(),fence:w3.fence()});
  assert.equal(bigPlan.ok,false);assert.equal(bigPlan.refusal,'payload_too_large');
- assert.throws(()=>R.composeImportPlans([{...p1,body:[...p1.body,['SELECT ?',['x'.repeat(R.STATEMENT_BYTES)]]]}]),/payload_too_large/);
+ assert.throws(()=>R.composeImportPlans([{...p1,body:[...p1.body,['SELECT ?',['x'.repeat(R.STATEMENT_BYTES)]]]}],{operation:w2.op}),/payload_too_large/);
 }
 
 // ---- 10. dormant: the writer has no caller, no lease, no model and no clock of its own -------------------------------------------------------------------------------------------------------------------------
 {
  const source=fs.readFileSync('src/film-prediction-repository.js','utf8');
  const importers=[...source.matchAll(/^import .* from '(.*)';/gm)].map(m=>m[1]).sort();
- assert.deepEqual(importers,['./catalog-enrichment-plan.js','./prediction-aux-d1.js','./prediction-d1.js','./prediction-migration-control.js','./prediction-model-input.js','./sha256-sync.js'],'the repository imports neither the comparator nor the P8 protocol');
+ assert.deepEqual(importers,['./catalog-enrichment-plan.js','./film-prediction-reconciler.js','./prediction-aux-d1.js','./prediction-d1.js','./prediction-migration-control.js','./prediction-model-input.js','./prediction-shadow-backfill.js','./sha256-sync.js'],'only the  P4/P8 imports of the repository are the shared pure identity helpers and the pure operation verification (no consumer, no ledger, no ack writer, no comparison)');
  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
  const callers=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='scripts/test-classification.mjs'&&/planHistoricalImport|importHistorical|composeImportPlans|historicalImportSetOf/.test(fs.readFileSync(f,'utf8')));
@@ -634,6 +749,6 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const body=source.slice(source.indexOf('async function planHistoricalImport'),source.indexOf('function ownerRefusal'));
  assert.doesNotMatch(body,/leaseGuardStatement|prediction_lease|Date\.now|new Date\(|Math\.random|fetch\(|R2|generated_with/,'the import path has no lease, no clock, no randomness and no basis of its own');
  const code=source.replace(/\/\/.*$/gm,'');
- assert.ok(!code.includes('film-prediction-reconciler')&&!code.includes('prediction-shadow-backfill'));
+ assert.ok(!/reconcileHolders|reconcileCorpus|mapControlRecords/.test(code),'the writer runs no comparison itself: the decision is recomputed only through the injected provider');
 }
 console.log('film-prediction-import: ok');

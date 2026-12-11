@@ -13,6 +13,15 @@ import {BASIS_VERSION} from '../src/prediction-model-input.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import * as P0 from './prediction-p0/index.mjs';
+// AIR-922 (shared with AIR-923): the fingerprint identity scheme is a bound field of the generation, exactly one formula is evaluated, no fallback
+{
+ const body={filmId:'film:1',moodLabels:['a'],evidence:{k:{v:1}}},{evidence:_e,...features}=body;
+ const whole=sha256Hex(canonicalJson(body)),sep=sha256Hex(canonicalJson(features));
+ assert.deepEqual([...Rec.FINGERPRINT_IDENTITY_SCHEMES],['separated_evidence','legacy_full_body']);
+ assert.equal(Rec.fingerprintBodyIdentityOk(body,whole,'legacy_full_body'),true);assert.equal(Rec.fingerprintBodyIdentityOk({...body,evidence:{k:{v:2}}},whole,'legacy_full_body'),false);
+ assert.equal(Rec.fingerprintBodyIdentityOk(body,whole),false,'the default scheme keeps the accepted separated-evidence contract');assert.equal(Rec.fingerprintBodyIdentityOk(body,sep),true);
+ assert.equal(Rec.fingerprintBodyIdentityOk(body,sep,'legacy_full_body'),false);assert.equal(Rec.fingerprintBodyIdentityOk(body,whole,'nope'),false);
+}
 import {assess,fingerprintFixture,legacyFingerprint} from './prediction-p0/assessor.mjs';
 import {candidate,reconcile as oracleReconcile,randomCandidates} from './prediction-p0/comparator.mjs';
 import {resolveKey,IDENTITY_INDEX,OUTBREAK,holder,version,generation} from './prediction-p0/identity.mjs';
@@ -487,7 +496,7 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isDirectory())walk(file);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(file,'utf8').includes('film-prediction-reconciler'))importers.push(file);}};
  for(const dir of ['src','scripts','public'])if(fs.existsSync(dir))walk(dir);
- assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'),[],'no runtime, script or page imports the dry-run reconciler');
+ assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/film-prediction-repository.js'),[],'no runtime, script or page imports the dry-run reconciler except the dormant relational repository, which reuses only its pure identity helpers');
  assert.ok(!fs.readFileSync('build.mjs','utf8').includes('film-prediction-reconciler'));
 }
 console.log('film-prediction-reconciler: ok');

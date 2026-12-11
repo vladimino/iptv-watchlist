@@ -60,19 +60,40 @@ export const versionIdOfPayload=payload=>sha256Hex(canonicalJson(payload));
 
 // The fingerprint identity of a stored body, the same contract as `fingerprintIdentityOf` of the repository: SHA-256 of the canonical features (the body without its own `fingerprintHash` and without the
 // occurrence's separately stored `evidence` map). The evidence map is not part of the content identity; it belongs to the occurrence and is bound separately.
-// The identity scheme is DECLARED by the source (`generation.hashScheme`), never guessed and never tried in turn: `features_only` (the default, the accepted separated-evidence contract: the evidence map is bound separately)
-// or `whole_body` (the legacy `writeFingerprint` hash of `{...content, filmId}`: inline evidence and `filmId` included). A body is verified exactly under ITS scheme.
-export const HASH_SCHEMES=['features_only','whole_body'];
-export function fingerprintContentHashOf(body,scheme='features_only'){
+export function fingerprintContentHashOf(body){
  const {fingerprintHash:_own,evidence:_evidence,...features}=body;
- if(scheme==='whole_body'){const {fingerprintHash:_o,...whole}=body;return sha256Hex(canonicalJson(whole));}
  return sha256Hex(canonicalJson(features));
 }
+// AIR-923: the identity scheme of a stored fingerprint body is BOUND BY ITS VERIFIED SOURCE FORMAT, never guessed from the bytes.
+//  * `separated_evidence` (the default, the contract of this comparator since round 1): SHA-256 of the canonical features, i.e. the body without its own `fingerprintHash` and without the occurrence's separately
+//    stored `evidence` map; the evidence map is authenticated by whoever supplies it (`generation.evidence`), not by this digest.
+//  * `legacy_full_body`: the LEGACY writer's identity, the SAME formula as `fingerprintIdentityOf` of the dormant relational Predictions repository (SHA-256 of the canonical body without its own `fingerprintHash`, the inline
+//    `evidence` map INCLUDED; src/enrichment.js writeFingerprint hashes `{...content, filmId}`). A changed inline evidence map changes this digest.
+// The scheme is a field of the generation (`identity`) set by the loader that read the source; exactly ONE formula is evaluated for it, with no fallback to the other after a failed check, and an unknown scheme verifies nothing.
+export const FINGERPRINT_IDENTITY_SCHEMES=Object.freeze(['separated_evidence','legacy_full_body']);
+export function fingerprintBodyIdentityOk(body,hash,scheme='separated_evidence'){
+ if(!plain(body)||typeof hash!=='string'||!hash)return false;
+ if(scheme==='separated_evidence')return fingerprintContentHashOf(body)===hash;
+ if(scheme==='legacy_full_body'){const {fingerprintHash:_own,...whole}=body;return sha256Hex(canonicalJson(whole))===hash;}
+ return false;
+}
 // The fingerprint the assessor reads: the bound occurrence's verified features plus ITS OWN evidence map (`generation.evidence`, else `body.evidence`), never anything carried next to the version.
+// AIR-923 evidence provenance, bound to the identity scheme the loader names (`generation.identity`):
+//  * `legacy_full_body`: the inline evidence map is part of the verified digest, so ONLY that inline map is quality evidence; a separately supplied map is never consumed (`evidence_unverified` in `bindingProblem`).
+//  * `separated_evidence` named explicitly: the map is outside the digest, so it is consumed only when the generation carries the verified digest of exactly that map (`evidenceDigest`); anything else is refused,
+//    that is the quality evidence is treated as absent (a `legacy` vector with empty coverage), never guessed.
+//  * no scheme named (the original comparator contract and its fixtures): unchanged, the supplier authenticates the map.
+export const evidenceDigestOf=evidence=>sha256Hex(canonicalJson(evidence));
+export function qualityEvidenceOf(generation){
+ const own=plain(generation?.body)?generation.body.evidence:undefined;
+ if(generation?.identity==='legacy_full_body')return own;
+ if(generation?.identity==='separated_evidence'){const e=generation.evidence;return e!==undefined&&typeof generation.evidenceDigest==='string'&&generation.evidenceDigest===evidenceDigestOf(e)?e:undefined;}
+ return generation?.evidence!==undefined?generation.evidence:own;
+}
 export function qualityFingerprintOf(generation){
  if(!plain(generation?.body))return null;
- const {fingerprintHash:_own,evidence:own,...features}=generation.body;
- const evidence=generation.evidence!==undefined?generation.evidence:own;
+ const {fingerprintHash:_own,evidence:_inline,...features}=generation.body;
+ const evidence=qualityEvidenceOf(generation);
  return {...features,fingerprintHash:generation.contentHash,...(evidence!==undefined?{evidence}:{})};
 }
 const canon=value=>{try{return canonicalJson(value);}catch{return '\u0000unserializable';}};
@@ -122,14 +143,12 @@ export function bindingProblem({film,version,generation,holder=null,spelling=nul
  if(!plain(generation))return 'missing_generation';
  if(generation.contentHash!==hash||generation.schema!==schema)return 'binding_mismatch';
  if(plain(generation.body)){
-  const scheme=generation.hashScheme??'features_only';
-  if(!HASH_SCHEMES.includes(scheme))return 'fingerprint_mismatch';
-  if(fingerprintContentHashOf(generation.body,scheme)!==generation.contentHash)return 'fingerprint_mismatch';
-  // under the whole-body scheme the evidence IS part of the hash: a separate evidence value that is not exactly the hashed inline one (or any value beside a body without it) is an override
-  if(scheme==='whole_body'&&generation.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
+  if(!fingerprintBodyIdentityOk(generation.body,generation.contentHash,generation.identity))return 'fingerprint_mismatch';
   if(generation.body.fingerprintHash!==undefined&&generation.body.fingerprintHash!==generation.contentHash)return 'fingerprint_mismatch';
   if(generation.body.fingerprintSchemaVersion!==undefined&&generation.body.fingerprintSchemaVersion!==generation.schema)return 'fingerprint_mismatch';
   if(generation.evidence!==undefined&&generation.body.evidence!==undefined&&canon(generation.evidence)!==canon(generation.body.evidence))return 'evidence_mismatch';
+  if(generation.identity==='legacy_full_body'&&generation.evidence!==undefined)return 'evidence_unverified';
+  if(generation.identity==='separated_evidence'&&generation.evidence!==undefined&&generation.evidenceDigest!==evidenceDigestOf(generation.evidence))return 'evidence_unverified';
  }
  if(payload&&(payload.predictedRating!==version.outcome.predictedRating||payload.probability4Plus!==version.outcome.probability4Plus||payload.confidence!==version.outcome.confidence))return 'outcome_mismatch';
  // the duplicated class facts agree with the verified source
