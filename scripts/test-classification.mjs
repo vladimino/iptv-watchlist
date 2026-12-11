@@ -575,6 +575,9 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "prediction-view-reader.mjs": {
+  "suite": "core"
+ },
  "run-record-event-visibility-d1.mjs": {
   "suite": "core"
  },
