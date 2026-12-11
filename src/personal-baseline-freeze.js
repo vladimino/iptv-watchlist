@@ -6,17 +6,19 @@
 // assembler. The Watchlist raw section is the same shape AIR-901 consumes (`documents.watchlist`); both cards share this one assembler so that
 // there are not two incompatible freezes.
 //
-// Consistency and completeness. D1 offers no read snapshot across statements, and counts or a generation number cannot prove that a same-size
+// Consistency and completeness. D1 offers no read snapshot across statements, and counts or a generation number cannot show that a same-size
 // replacement (a claim moved to another Film, a trusted flag swapped, a ledger state changed) did not happen mid-read. The freeze therefore reads
 // every row set (document parts, Film claims, Watchlist snapshots, members, changes, ledger) TWICE, in two complete passes, and keeps an order
-// independent canonical digest of each set per pass; the two passes must be identical, set by set. Semantics: each set is unchanged over the
-// interval between its own two reads, and because the second pass starts after the first one ended, all sets were simultaneously unchanged at one
-// common instant (the end of pass one): a coherent snapshot, with no requirement that producers are inactive or that counts are stable. The
-// authority rows (ratings, Film claim authority) and the Watchlist pointer are provenance pins read before pass one and after pass two and must
-// not move either; the assembler also proves that the rows it was given equal the first-pass digests and the inventory. Refusals:
-// `freeze_unstable` (a pin or a row-set digest moved), `freeze_incomplete` (rows differ from the digests or the inventory, or a required document
-// is absent), `freeze_inconsistent` (malformed rows or documents, a required document with malformed content, a read result of the wrong shape).
-// Nothing is repaired, defaulted or guessed: the links document is required and must be a JSON object; an absent optional document is recorded as absent.
+// independent canonical digest of each set per pass; the two passes must be identical, set by set, and so must the authority and Watchlist
+// pointer pins and the inventory. The GUARANTEE IS DELIBERATELY NARROW: this is a repeatable, scoped observation with refusal on detected drift.
+// It is NOT an atomic or point-in-time snapshot and does NOT prove that nothing changed: two equal paginated observations can still hide an
+// A->B->A change or a mutation that fell between two page reads, and a change made before pass one is simply part of the observation. Nothing here
+// holds writers, adds revision infrastructure or requires a stable Film count. Legacy writers keep running after the freeze, so the G3 catch-up must
+// reconcile every later change (see `planBaselineDelta`) before any flip; Stage A needs no stronger proof than that. Refusals: `freeze_unstable`
+// (a pin, the inventory or a row-set digest differs between the passes), `freeze_incomplete` (rows differ from the first-pass digests or the
+// inventory, or a required document is absent), `freeze_inconsistent` (malformed rows or documents, a required document with malformed content,
+// a read result of the wrong shape). Nothing is repaired, defaulted or guessed: the links document is required and must be a JSON object; an
+// absent optional document is recorded as absent.
 import {canonicalJson,sectionDigest} from './personal-baseline.js';
 
 export const FREEZE_VERSION=1;
@@ -218,6 +220,8 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
   watchlist:{pointer:documents.watchlist.pointer,snapshots:documents.watchlist.snapshots.length,members:documents.watchlist.members.length,changes:documents.watchlist.changes.length,ledger:documents.watchlist.ledger.length}};
  return {manifest:{id:manifestId,complete:true,frozenAt,documents:sectionPins,freeze:provenance},documents};
 }
-// The bundle's identity for the package pins: the SHA-256 over its manifest (which pins every section) in canonical form.
-export const manifestDigest=bundle=>sectionDigest({id:bundle.manifest.id,frozenAt:bundle.manifest.frozenAt,documents:bundle.manifest.documents,freeze:bundle.manifest.freeze});
+// The bundle's identity for the package pins: the SHA-256 over its WHOLE manifest (id, completeness flag, freeze instant, every section pin and the
+// freeze provenance) in canonical form. This is the one shared definition: it is the manifest digest that `legacyInventory.manifestDigest` of the
+// AIR-901 planner carries (`sectionDigest(manifest)`), so the same generated bundle yields one digest for both cards.
+export const manifestDigest=bundle=>sectionDigest(bundle.manifest);
 export {canonicalJson};

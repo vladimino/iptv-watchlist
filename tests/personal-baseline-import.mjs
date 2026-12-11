@@ -97,6 +97,10 @@ const scratch=(opts={})=>{const w=world({films:FILMS,stageA:false,...opts});retu
  const again=await freeze(shuffled);
  assert.deepEqual(again.manifest.documents,bundle.manifest.documents);
  assert.equal(await manifestDigest(again),await manifestDigest(bundle));
+ // one shared definition with the AIR-901 planner: the SHA-256 of the WHOLE manifest, `complete` included
+ assert.equal(await manifestDigest(bundle),await sectionDigest(bundle.manifest));
+ assert.equal(bundle.manifest.complete,true);
+ assert.notEqual(await manifestDigest(bundle),await sectionDigest({id:bundle.manifest.id,frozenAt:bundle.manifest.frozenAt,documents:bundle.manifest.documents,freeze:bundle.manifest.freeze}),'the digest covers the whole manifest, not a subset');
  // the assembled bundle is consumed by the I3 planner unchanged
  const plan=await planPersonalBaseline(bundle);
  assert.equal(plan.manifestId,'freeze-902');
@@ -683,6 +687,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   assert.equal((await supersede({filmId:'film:b',payload})).safeForCatchUp,true,'the same observation retained with its payload');
   assert.equal((await supersede({filmId:'film:b',payload:{...payload,value:payload.value===5?4.5:5}})).safeForCatchUp,false,'an id match with another payload is not retention');
   assert.equal((await supersede({filmId:'film:zz',payload})).safeForCatchUp,false,'another Film is not retention');
+  assert.equal((await supersede({filmId:'film:b',payload,sourceKey:'tmdb:999'})).safeForCatchUp,false,'an observation moved to another source key is not retention');
   assert.equal((await supersede(null)).safeForCatchUp,false);
  }
  // plans must be genuine

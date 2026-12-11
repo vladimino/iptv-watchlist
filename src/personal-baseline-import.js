@@ -405,9 +405,10 @@ export async function planBaselineDelta(basePlan,nextPlan){
  for(const k of ['added','settled','promoted','removed','promotionMismatch','immutableChanged','attributionChanged'])evidence[k].sort(text);
  // An effective fact or floor that was superseded must still be accounted by the later plan (as evidence, a recorded disposition or, for a rating, its history entry).
  const histEq=(a,b)=>canonicalJson({value:a.value,observedAt:a.observedAt,source:a.source})===canonicalJson({value:b.value,observedAt:b.observedAt,source:b.source});
- // retained = the later plan still holds the SAME observation, for the SAME Film and kind, with the same immutable payload: as a recorded disposition,
- // or (for a rating) as a history entry or its `previous`.
- const retained=old=>nextPlan.dispositions.some(d=>d.filmId===old.filmId&&d.kind===old.kind&&d.observationId===old.observationId&&d.payload&&payloadKey(d.payload)===payloadKey(old))
+ // retained = the later plan still holds the SAME observation, for the SAME source identity, Film and kind, with the same immutable payload, as a recorded
+ // disposition; or (for a rating) as a history entry or its `previous`. The history schema carries no source key, so that fallback is bound only to the
+ // retained occurrence identity (observation id, Film, value, observed instant and source), a limitation recorded rather than papered over with an invented field.
+ const retained=old=>nextPlan.dispositions.some(d=>d.sourceKey===old.sourceKey&&d.filmId===old.filmId&&d.kind===old.kind&&d.observationId===old.observationId&&d.payload&&payloadKey(d.payload)===payloadKey(old))
   ||(old.kind==='rating'&&nextPlan.plannedHistory.some(h=>h.filmId===old.filmId&&((h.observationId===old.observationId&&histEq(h,old))||(h.previous&&h.previous.observationId===old.observationId&&histEq(h.previous,old)))));
  const evidenceLost=[];
  for(const name of ['facts','floors']){
