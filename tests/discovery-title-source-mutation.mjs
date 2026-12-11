@@ -19,7 +19,7 @@ const MUTANTS=[
  ["a proof for another value is accepted","canonical-discovery-admission-producer.js","record.languageValue!==value||",""],
  ["a Latin text declared Russian is accepted","canonical-discovery-admission-producer.js","||!RUSSIAN_TEXT.test(value))return null;",")return null;"],
  ["a proof without an observation time is accepted","canonical-discovery-admission-producer.js","if(typeof record.observedAt!=='string'||Number.isNaN(Date.parse(record.observedAt)))return null;",""],
- ["the localization unit is never run","canonical-discovery-admission-producer.js","if(input.titleSource&&(result.state==='applied'||result.state==='noop'))await localize(input.tmdbId);","if(false)await localize(input.tmdbId);"],
+ ["the localization unit is never run","canonical-discovery-admission-producer.js","else await localize(input.tmdbId);}","else await Promise.resolve(input.tmdbId);}"],
  ["the reconcile registry has no localization unit","canonical-discovery-admission-producer.js",",filmLocalizationProjectionOperation({replan:localizationReplan,now:clockOf(now)})",""],
  ["the evidence is not the committed current row","canonical-discovery-admission-producer.js","const row=await currentAdmission(database(env),tmdbId);\n if(!row)return {state:'none',receipt:false};","const row={tmdb_id:tmdbId,payload_json:'{}',generation:0};"],
  ["the write is source-only","canonical-discovery-admission-producer.js","return applyFilmLocalizationProjection(env,{origin","return applySourceOnly(env,{origin"],
@@ -32,7 +32,8 @@ const MUTANTS=[
  ["a newer observation of the Film is not treated as settled","canonical-discovery-admission-producer.js","(s.observed_at>json_extract(a.payload_json,'$.titleSource.observedAt') OR ","("],
  ["the catch-up ignores its bound","canonical-discovery-admission-producer.js","[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]","[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,99]"],
  ["the catch-up always starts at the same row","canonical-discovery-admission-producer.js","after=Math.floor(lo-1+random()*(hi-lo+1));","after=lo-1;"],
- ["the commit-time source fence is not written","film-localization-projection.js","if(witness)statements.push(witnessStatement(witness,id));","void witness;"]
+ ["the commit-time source fence is not written","film-localization-projection.js","if(witness)statements.push(witnessStatement(witness,id));","void witness;"],
+ ["the localization unit ignores the deadline reserve","canonical-discovery-admission-producer.js","const tight=()=>Number.isFinite(deadline)&&Date.now()>=deadline-LOCALIZATION_RESERVE_MS;","const tight=()=>false;"]
 ];
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));

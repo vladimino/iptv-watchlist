@@ -290,7 +290,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
 }
 // Settlement compares the full source evidence, and the window of one call is bounded but eventually covers every admission.
 {
- const file=database('settle');world(file);commit(file,wolfEntry(),4);
+ const file=database('open');world(file);commit(file,wolfEntry(),4);
  // a NEWER observation of another value already holds the Film's discovery source: the older proof loses the writer's monotonic rule for good, so it is settled (never reselected forever)
  assert.equal(sqlite(file,"INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('"+WOLF+"','discovery','Вульфмен 2','v-other','{\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Вульфмен 2\"}','seed','2999-01-01T00:00:00.000Z','"+U+"')").status,0);
  assert.deepEqual(await M.pendingLocalizations(envOf(file),{limit:5}),[],'a newer observation settles an older proof');
@@ -298,7 +298,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal((await M.pendingLocalizations(envOf(file),{limit:5})).length,1,'an OLDER row of another value leaves the proof an open obligation');
 }
 {
- const file=database('window');world(file);commit(file,wolfEntry(),4);
+ const file=database('open');world(file);commit(file,wolfEntry(),4);
  seedFilm(file,'film:tmdb:603',{title:'The Matrix',identity:'tmdb:603',ids:[['tmdb','603']]});
  commit(file,{...wolfEntry({title:'Матрица',original:'The Matrix',titleSource:{...wolfEntry().titleSource,languageValue:'Матрица'}}),id:'tmdb_603',tmdbId:603,canonicalIdentity:'tmdb:603'},2,'current','tmdb_603');
  const env=envOf(file);
@@ -307,5 +307,14 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  const last=await M.pendingLocalizations(env,{limit:1,random:()=>0.999999});
  assert.deepEqual([first.map(r=>String(r.tmdb_id)),last.map(r=>String(r.tmdb_id))],[['603'],['710295']],'an early start reaches the first obligation, a late start the last');
  assert.deepEqual((await M.pendingLocalizations(env,{limit:5,window:1,start:602})).map(r=>String(r.tmdb_id)),['603'],'a window of one admission examines exactly that admission');
+}
+// Deadline reserve and truthful counters: with less than the reserve left the film unit still runs and counts as applied, the localization unit is deferred (counted, not attempted), and a later call settles it.
+{
+ const file=database('open');world(file);commit(file,wolfEntry(),4);
+ const first=await admitWolf(file,['tmdb_710295'],{deadline:Date.now()+M.LOCALIZATION_RESERVE_MS-1,localizationLimit:5});
+ assert.equal(first.noop,1);assert.equal(first.applied,0);assert.equal(first.localized,undefined);assert.equal(first.localizationDeferred,1,'no time for the extra unit: deferred, not attempted');
+ assert.equal(sources(file).length,0);
+ const later=await admitWolf(file,[],{localizationLimit:5});
+ assert.equal(later.localized,1,'the deferred obligation is settled by a later call');assert.equal(later.applied,0);
 }
 console.log('discovery-title-source: ok');

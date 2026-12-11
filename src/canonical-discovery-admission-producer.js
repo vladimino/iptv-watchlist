@@ -231,6 +231,7 @@ export const LOCALIZATION_PER_CALL=5;
 // one never starves the others. The `explicit` proof filter runs first; only a proven row reaches the settlement test. SETTLED means the Film's `discovery` source row is the same observation or a newer one: the same value, version and
 // observation time, or a later observation time (the writer's monotonic rule makes an older proof lose for good). Anything else (no row, an older row, a different version) is an unsettled obligation.
 export const LOCALIZATION_WINDOW=2000;
+export const LOCALIZATION_RESERVE_MS=1000;
 export const LOCALIZATION_WINDOW_SQL="SELECT tmdb_id FROM discovery_admission WHERE media_kind='movie' AND tmdb_id>? ORDER BY tmdb_id LIMIT ?";
 export const PENDING_LOCALIZATION_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id>? AND a.tmdb_id<=? AND a.state='current' AND json_extract(a.payload_json,'$.titleSource.languageBasis')='explicit' AND EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='tmdb' AND x.value=a.tmdb_id AND x.trusted=1 AND x.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=x.film_id AND s.source='discovery' AND (s.observed_at>json_extract(a.payload_json,'$.titleSource.observedAt') OR (s.observed_at=json_extract(a.payload_json,'$.titleSource.observedAt') AND s.value=json_extract(a.payload_json,'$.titleSource.languageValue') AND s.source_version=?)))) ORDER BY a.tmdb_id LIMIT ?";
 // The start of a call is a RANDOM point of the admission identity range (no isolate-local cursor: a series of fresh Workers, an interrupted call or a held/refused prefix cannot pin the catch-up to the same rows). Every unsettled
@@ -268,6 +269,8 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  if(binding)skipUntil.delete(binding);
  const clock=clockOf(now);
  const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;
+ // the localization unit is an extra receipted write: it only starts with LOCALIZATION_RESERVE_MS left, otherwise its obligation stays derivable for the catch-up of a later call
+ const tight=()=>Number.isFinite(deadline)&&Date.now()>=deadline-LOCALIZATION_RESERVE_MS;
  // The counters of the localization unit are terminal evidence: `localized` only for an applied write, `localizationSettled` for an already settled one, `localizationSuperseded` for a stale or superseded no-op; every other outcome keeps its obligation (`localizationPending`) for the catch-up below.
  const localize=async tmdbId=>{
   try{
@@ -284,13 +287,13 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
   let result;
   try{
    result=await applyRouted(env,{event,input,now:clock});
-   if(result.state==='noop')out.noop++;else out.applied++;
+   if(result.state==='noop')out.noop++;else if(result.state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
   }catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;
    return;
   }
   // AIR-721: only an entry that carries an explicit Russian title proof, and only after the film unit reached a terminal result; the film unit never depends on it and a failure here is counted, never thrown.
-  if(input.titleSource&&(result.state==='applied'||result.state==='noop'))await localize(input.tmdbId);
+  if(input.titleSource&&(result.state==='applied'||result.state==='noop')){if(tight())out.localizationDeferred=(out.localizationDeferred||0)+1;else await localize(input.tmdbId);}
  };
  const keys=[...new Set(written)];
  for(const key of keys){
@@ -317,10 +320,10 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  // AIR-721 catch-up: current movie admissions that carry an explicit Russian proof whose Film (found by its trusted tmdb id) holds no `discovery` source row of that value. The historical admissions have no proof, so they never match
  // (no census, no backfill); a settled one never matches again. Bounded by LOCALIZATION_PER_CALL and the deadline; the obligation is derived from the data, so an interrupted, deferred, held or refused unit is picked up by a later call.
  try{
-  if(!late()&&localizationLimit>0){
+  if(!tight()&&localizationLimit>0){
    const rows=await pendingLocalizations(env,{limit:localizationLimit});
    for(const row of rows){
-    if(late())break;
+    if(tight()){out.localizationDeferred=(out.localizationDeferred||0)+1;break;}
     out.localizationSwept=(out.localizationSwept||0)+1;
     await localize(row.tmdb_id);
    }
