@@ -532,7 +532,8 @@ const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:
  // AIR-720 (fourth review, P1.4c.3b): a mutation is ONE atomic revision carrying the witness, never a sequence of visible partial revisions
  const set=await Store.stageEvent(w.env,body(REMOVED));
  const plan=await Store.planStagedFinalization(w.env,body(REMOVED),{witness:[mark()],head:set.head,attempt:set.attempt});
- assert.equal(plan.more,false,'no partial plan is ever exposed');
+ assert.equal(plan.more,undefined,'no partial plan exists');
+ assert.ok(plan.statements.length<=2*Math.ceil(REMOVED/Store.FILLS_PER_STATEMENT)+14,`grouped fills: ${plan.statements.length} statements for ${REMOVED} fills`);
  // a wrong witness aborts the WHOLE batch: no ratings change, no revision moves, the pending mark stays
  const wrong={statement:w.env.DB.prepare("UPDATE owner SET state='done' WHERE id='nope'").bind(),changes:1};
  const planBad=await Store.planStagedFinalization(w.env,body(REMOVED),{witness:[wrong],head:set.head,attempt:set.attempt});
@@ -553,7 +554,7 @@ const spyOf=(env,{onBatch=null,sqls=null}={})=>{const log={batches:0,statements:
  const w3=world();
  await Store.publishEvent(w3.env,inline(0));
  const direct=await Store.planEventPublication(w3.env,inline(300));
- assert.equal(direct.more,false,'planEventPublication never exposes a partial plan');
+ assert.equal(direct.more,undefined);assert.equal(direct.outcome,'mutated');
 }
 
 console.log('event-generation-staging: ok');

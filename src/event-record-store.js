@@ -467,7 +467,8 @@ export async function stageEvent(env,event,{budget=null,authority=null}={}){
 //   settled / permitted    the verified lifecycle plan of the ONE implementation (existingPlan), with the witness inside it.
 //   mutation
 // -> {id, gen, outcome ('published'|'replayed' is decided by `outcomeOf(results)`; 'settled'|'mutated' are fixed), statements, insertedIndex, outcomeOf}. A typed defer (`event_stage_in_progress`) leaves the witness owed.
-export const MUTATION_FILLS_PER_REVISION=200;
+// Bound parameters per D1 statement are limited (the harness sees at most 98 in use); 5 per fill plus 2 shared keeps a grouped fill UPDATE within it.
+export const FILLS_PER_STATEMENT=18;
 const ROWS_PER_UNIT=STAGE_BATCH_STATEMENTS*REFS_PER_STATEMENT;
 export async function planStagedFinalization(env,event,{registerLegacyKey=true,authority=null,witness=[],budget=null,head=undefined,attempt=null}={}){
  const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
@@ -483,7 +484,7 @@ export async function planStagedFinalization(env,event,{registerLegacyKey=true,a
  // `reserve()` right before it runs `statements`, and `confirm(env)` afterwards.
  const reserve=()=>budget.spend(2);
  const confirm=env2=>finishLight(env2??env,input.id,null);
- const common={id:input.id,gen,reserve,confirm,more:false};
+ const common={id:input.id,gen,reserve,confirm};
  if(!head){
   // First visibility needs THE incarnation that staged the set: an old incarnation's prepared finalization (reaped, deleted and reopened by another writer of the same digest) must not
   // acknowledge its witness on a different incarnation's set. An already visible Event is proven independently (below and by the SEALED_COMPLETE assertion), never by a token.
@@ -504,8 +505,7 @@ export async function planStagedFinalization(env,event,{registerLegacyKey=true,a
  const state=await snapshot(env,input.id);
  if(!state)throw fault('event_record_contended');
  const plan=await existingPlan(env,state,input,gen,fence,acknowledge);
- // A mutation of more than MUTATION_FILLS_PER_REVISION fills is applied as a SEQUENCE of complete revisions (each atomic, self-consistent and digest-checked); the witness is acknowledged only by the last one. `more` tells the caller to plan again.
- return {...common,statements:plan.statements,insertedIndex:null,more:plan.partial===true,outcomeOf:()=>plan.outcome};
+ return {...common,statements:plan.statements,insertedIndex:null,outcomeOf:()=>plan.outcome};
 }
 const finishLight=async(env,id,outcome)=>{
  const row=await env.DB.prepare(READ_RECORD).bind(id).first();
@@ -525,7 +525,6 @@ async function attemptStaged(env,input,witness,registerLegacyKey,authority,budge
    // A set that is no longer open, complete and OURS (claimed by the reaper, or reopened by another incarnation) is a lost incarnation: the retry restarts from the durable state, it is not a corrupt Event.
    throw mapped.code==='event_record_incomplete'?fault('event_record_contended'):mapped;
   }
-  if(plan.more){stagedSet.head=await env.DB.prepare("SELECT gen,rev_digest,child_count FROM event_record WHERE id=?").bind(input.id).first();stagedSet.visible=true;budget.spend();continue;}
   const outcome=plan.outcomeOf(results);
   // The operation is COMMITTED. A read-back that cannot be confirmed is reported as such, never as a failure: the next call replays and finds the witness acknowledged.
   try{return await plan.confirm(env).then(result=>({...result,outcome}));}
@@ -654,8 +653,6 @@ async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,arc
  }
  const plan=await existingPlan(env,state,input,gen,fence,acknowledge);
  await runBatch(env,plan.statements);
- // A mutation of more fills than one revision carries is a sequence of complete revisions: plan the next from a fresh snapshot (the witness is acknowledged only by the last).
- if(plan.partial)return attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive);
  return finish(env,input.id,plan.outcome);
 }
 
@@ -686,26 +683,28 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
   for(const check of plan.checks??[])statements.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_ref WHERE event_id=? AND gen=? AND role=? AND ord=? AND "+COLUMN[check.key]+"=?)",[input.id,row.gen,check.ref.role,check.ref.ord,check.value],'moved'));
   return {outcome:'settled',statements:[...statements,complete,...acknowledge]};
  }
- let next,statements=[fence,guard],partial=false;
+ let next,statements=[fence,guard];
  if(input.type==='discovery'){
   next=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:[],sources:input.sources}));
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=?, phase=?, details=? WHERE id=? AND rev=? AND phase=?").bind(next,input.phase,input.detailsText,row.id,row.rev,row.phase));
  }else{
   const body=currentBody(state);
-  // At most MUTATION_FILLS_PER_REVISION fills per revision: a larger legal mutation is a SEQUENCE of complete, digest-consistent revisions (fills are monotonic and fill-once, so every prefix is itself a legal body); only the last acknowledges.
-  const slice=plan.fills;partial=false; // AIR-720 (fourth review, P1.4c.3b): ONE atomic, witness-carrying revision. A mutation is never split into visible partial revisions.
-  const index=new Map(slice.map(item=>[item.ref.role+'\u0000'+item.ref.ord,item]));
+  // ONE atomic revision: every fill, the revision CAS and the caller's acknowledgement share one batch. Fills are written in GROUPS of at most FILLS_PER_STATEMENT per UPDATE (a bound UNION ALL list joined on the
+  // primary key), each followed by an exact affected-row assertion, so a missing row or a fill that no longer applies aborts the whole batch (`event_revision_moved`).
+  const index=new Map(plan.fills.map(item=>[item.ref.role+'\u0000'+item.ref.ord,item]));
   const merged=body.refs.map(ref=>{const fill=index.get(ref.role+'\u0000'+ref.ord);return fill?{...ref,...fill.patch}:ref;});
   next=await digestOf({...body,refs:merged});
-  for(const {ref,patch} of slice){
-   statements.push(env.DB.prepare("UPDATE event_ref SET rating=coalesce(rating,?), rating_observed_at=coalesce(rating_observed_at,?), explained_by=coalesce(explained_by,?) WHERE event_id=? AND gen=? AND role=? AND ord=?")
-    .bind(patch.rating??null,patch.ratingObservedAt??null,patch.explainedBy??null,row.id,row.gen,ref.role,ref.ord),
-    env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+  for(let at=0;at<plan.fills.length;at+=FILLS_PER_STATEMENT){
+   const group=plan.fills.slice(at,at+FILLS_PER_STATEMENT);
+   const binds=[];
+   for(const {ref,patch} of group)binds.push(ref.role,ref.ord,patch.rating??null,patch.ratingObservedAt??null,patch.explainedBy??null);
+   statements.push(env.DB.prepare("UPDATE event_ref SET rating=coalesce(event_ref.rating,v.rating), rating_observed_at=coalesce(event_ref.rating_observed_at,v.observed), explained_by=coalesce(event_ref.explained_by,v.explained) FROM ("+group.map((_,i)=>i===0?"SELECT ? AS role, ? AS ord, ? AS rating, ? AS observed, ? AS explained":"SELECT ?,?,?,?,?").join(' UNION ALL ')+") AS v WHERE event_ref.event_id=? AND event_ref.gen=? AND event_ref.role=v.role AND event_ref.ord=v.ord").bind(...binds,row.id,row.gen),
+    env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=?, 'moved'").bind(group.length));
   }
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=? WHERE id=? AND rev=?").bind(next,row.id,row.rev));
  }
- statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?)",[input.id,Number(row.rev)+1,next],'moved'),complete,...(partial?[]:acknowledge));
- return {outcome:'mutated',statements,partial};
+ statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind(),assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND rev=? AND rev_digest=?)",[input.id,Number(row.rev)+1,next],'moved'),complete,...acknowledge);
+ return {outcome:'mutated',statements};
 }
 
 // AIR-789: the statements of ONE publication of a frozen Event, for a caller whose own checked write (the EPG checkpoint save that clears the pending mark) must share the batch. Nothing is executed. The same Events authority gate and
@@ -720,7 +719,7 @@ export async function planEventPublication(env,event,{registerLegacyKey=true}={}
  await verified(state);
  const fence=fenceStatement(env,d1BatchCondition(authority));
  const plan=await existingPlan(env,state,input,gen,fence,[]);
- return {outcome:plan.outcome,id:input.id,statements:plan.statements,more:plan.partial===true};
+ return {outcome:plan.outcome,id:input.id,statements:plan.statements};
 }
 
 function resultOf(row,outcome){
