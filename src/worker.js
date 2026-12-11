@@ -30,17 +30,26 @@ async function viewIndexD1Version(env){
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
 // A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
-const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable'];
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved'];
 const viewPredictionSelect=env=>typeof PredictionViewRead==='undefined'?null:PredictionViewRead.select(env);
 const viewPredictionRefusal=error=>VIEW_PREDICTION_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
 function viewPredictionRefuse(code){const error=new Error(code);error.code=code;return error;}
-// The keys listed are read; any key whose facts cannot be proven (`unknown`) refuses the whole answer. `conflict`, `absent`, `unresolved` and `redirected` carry no prediction entry.
-async function viewPredictionMerge(scope,index,keys){
+// The keys listed are read. A key either has a PROVED answer or the whole answer refuses (typed, never a silent empty entry): `present` and `absent` (a proven absence of a prediction, also a proven absence of
+// any claim, `unresolved`/`no_claim`) carry their entry or none; a genuine prediction `conflict` carries no entry (the existing public contract); everything else (`unknown`, an identity conflict, a redirect or
+// unknown Film where a verified Film was expected, an unreadable or corrupt fingerprint) is unproved and refuses. A fingerprint that is only `undesignated` (no pointer designates a current generation) is withheld,
+// never invented. `sameFilm` lists key pairs that declare the same Film (a catalog record's own `tmdb_<n>` and its lid): both must resolve to the one canonical Film.
+async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
  const answer=await scope.read([...keys],canonicalMoodFacet);
  const merged={...index};
  for(const [key,state] of Object.entries(answer.byKey)){
-  if(state.state==='unknown')throw viewPredictionRefuse('prediction_view_unavailable');
+  if(state.state==='identity_conflict'||(state.state==='unknown'&&String(state.reason||'').startsWith('identity_'))||(state.state==='unknown'&&state.reason==='not_a_storage_key'))throw viewPredictionRefuse('prediction_view_identity_unproved');
+  if(state.state==='unknown'||state.state==='redirected'||state.state==='unknown_film'||state.fingerprintState==='unknown')throw viewPredictionRefuse('prediction_view_unavailable');
+  if(state.state==='conflict')continue;
   if(state.entry)merged[key]={...(merged[key]||{}),...state.entry};
+ }
+ for(const [a,b] of sameFilm){
+  const left=answer.byKey[a],right=answer.byKey[b];
+  if(left?.filmId&&right?.filmId&&left.filmId!==right.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');
  }
  return merged;
 }
@@ -521,7 +530,7 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
   const shows=dedupeShows(film.shows).filter(show=>Number(show.start)>from&&Number(show.start)<to).sort((a,b)=>Number(a.start)-Number(b.start)||String(a.channelId||'').localeCompare(String(b.channelId||''),'en'));
   if(!shows.length)continue;
   // AIR-919: the dry run of the scoped prediction route. It stops here: the film passed every gate that does not need its prediction, so its key is one the real run may offer.
-  if(collectCandidates){collectCandidates.add(id);continue;}
+  if(collectCandidates){collectCandidates.add(id);if(id!=='tmdb_'+String(film.tmdbId)){collectCandidates.declared.add('tmdb_'+String(film.tmdbId));collectCandidates.pairs.push([id,'tmdb_'+String(film.tmdbId)]);}continue;}
   // Checked last, so the count covers only films the response would otherwise offer.
   if(hidden?.(film)){hiddenIdentities.add(identity);continue;}
   // `order` is only the list order and the choice between two ids of one identity (the latest start + 72 h, as before); it is not a field of the entry.
@@ -747,7 +756,13 @@ async function catalogFilmRoute(env,tmdbId){
  }
  const runId=programme?.runId&&programme.runId===pinnedRunId?pinnedRunId:null;
  if(pinnedRunId&&!runId&&!degraded.includes('programme'))degraded.push('programme');
- const freshness=profile?await optional('freshness',()=>predictionFreshness(env,profile)):null;
+ let freshness=null;
+ if(profile&&predictionScope){
+  // AIR-919: at the `film_id` route the currency rule is the pure compatibility rule over the CANONICAL recovery facts the scope supplies; the legacy recovery overlay is never read. Without that proof the answer is typed unavailable.
+  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }
+ else if(profile)freshness=await optional('freshness',()=>predictionFreshness(env,profile));
  // The Letterboxd lid the D1 identity bridge verified for this TMDB id (open marker only): the owner's facts and the stored forecast are indexed under it. A contested or unreadable identity is degraded, never guessed.
  const alias=await optional('identity',async()=>{
   if((await CanonicalCatalogReader.catalogReaderGate(env)).mode!=='d1')return null;
@@ -783,7 +798,7 @@ async function catalogFilmRoute(env,tmdbId){
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
-  if(predictionScope){facts=await viewPredictionMerge(predictionScope,facts,keys);await predictionScope.still();}
+  if(predictionScope&&!aggregateActive)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
   if(!aggregateActive){
    if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
    if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
@@ -808,6 +823,11 @@ async function catalogFilmRoute(env,tmdbId){
  }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
+ // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
+ if(predictionScope){
+  try{await predictionScope.still();}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }
  return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
@@ -932,19 +952,30 @@ async function catalogAvailableRoute(env){
  if(!programme?.runId||!Array.isArray(programme.films))return json({error:'No published programme'},503);
  // The ratings seed is applied to an in-memory copy. GET /api/enrichment/view uses the same overlay and neither persists it.
  let seeded=overlayRatingsSeed(index);
- const freshness=await predictionFreshness(env,profile);
- try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}
- catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}
+ let freshness;
+ if(predictionScope){
+  // AIR-919: the pure compatibility rule over the canonical recovery facts of the scope; no legacy recovery overlay read, typed unavailable without that proof.
+  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);}
+  catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+ }else freshness=await predictionFreshness(env,profile);
+ const finishComposition=async()=>{try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}return null;};
+ if(!predictionScope){const refused=await finishComposition();if(refused)return refused;}
  const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true};
  if(predictionScope){
   // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
   try{
-   const wanted=new Set();
+   const wanted={ids:new Set(),declared:new Set(),pairs:[],add(id){this.ids.add(id);},get keys(){return new Set([...this.ids,...this.declared]);}};
    catalogAvailable({...inputs,index:seeded,freshness:{...freshness,indexed:()=>true},collectCandidates:wanted});
-   seeded=await viewPredictionMerge(predictionScope,seeded,wanted);
-   await predictionScope.still();
+   const before=seeded;
+   seeded=await viewPredictionMerge(predictionScope,seeded,wanted.keys,{sameFilm:wanted.pairs});
+   for(const key of wanted.declared)if(!wanted.ids.has(key)&&!Object.hasOwn(before,key))delete seeded[key];
   }catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+  // The closing observations come last, after the scoped reads and the metadata and Watchlist closing checks: the selected route and the identity read-sets must still hold for the WHOLE composed answer.
+  const refused=await finishComposition();if(refused)return refused;
+  const answer=catalogAvailable({...inputs,index:seeded,freshness});
+  try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  return json(answer);
  }
  return json(catalogAvailable({...inputs,index:seeded,freshness}));
 }

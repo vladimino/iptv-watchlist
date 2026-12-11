@@ -5,6 +5,13 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import * as R from '../src/film-prediction-repository.js';
+import {createPredictionReadFacade} from '../src/film-prediction-read-facade.js';
+import {createPredictionViewRead} from '../src/prediction-view-reader.js';
+import {sha256Hex} from '../src/sha256-sync.js';
+import {canonicalJson} from '../src/catalog-enrichment-plan.js';
+import {d1Standin} from './d1-standin.mjs';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 
 const records=new Map();let puts=[],fetches=[];
 const bucket={
@@ -23,9 +30,10 @@ const get=async()=>{const response=await worker.fetch(new Request('https://iptv.
 
 const hour=3600000,now=Date.now(),G0='11111111-1111-4111-8111-111111111111',G1='22222222-2222-4222-8222-222222222222',G2='33333333-3333-4333-8333-333333333333';
 const profile={version:1,profileHash:'p1'};
-const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
-const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
-const current=(extra={})=>({prediction:prediction(extra),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
+const FP=R.fingerprintIdentityOf({fingerprintSchemaVersion:1,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}}),FPH=FP.fingerprintHash;
+const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:FPH,fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
+const fingerprint={fingerprintHash:FPH,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
+const current=(extra={})=>({prediction:prediction(extra),fingerprintHash:FPH,impactFeatures:{fingerprintHash:FPH,fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 const show=(start,extra={})=>({channelId:'c1',channel:'One',start,end:start+2*hour,...extra});
 const film=(id,tmdbId,shows,extra={})=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmdb:'+tmdbId,title:'Film '+id,original:'Original '+id,year:2020,runtime:100,genres:['Драма'],poster:'https://image.tmdb.org/t/p/w342/'+id+'.jpg',url:'https://www.themoviedb.org/movie/'+tmdbId,synopsis:'SYNOPSIS-'+id,aliases:['ALIAS-'+id],directors:[{id:'tmdb_director/1',name:'Director',original:'Director'}],actors:[{id:'tmdb_actor/2',name:'Actor',original:'Actor'}],shows,showsProgrammeRunId:G1,discoveredAt:new Date(now-86400000).toISOString(),...extra});
 
@@ -48,7 +56,7 @@ function seed(){
   tmdb_10:film('tmdb_10',10,[show(now-hour)],{showsProgrammeRunId:G0}),           // shows of an earlier generation
   tmdb_11:film('tmdb_11',11,[show(now-hour)]),                                    // rated
   tmdb_13:film('tmdb_13',13,[show(now-72*hour-60000),show(now+24*hour+60000)]),   // both shows just outside the window
-  tmdb_14:film('tmdb_14',7,[show(now-10*hour)]),                                  // same identity as tmdb_7, earlier availability
+  lid14:film('lid14',7,[show(now-10*hour)]),                                      // a Letterboxd-id record of the same TMDB film as tmdb_7, earlier availability
   tmdb_15:film('tmdb_15',15,[show(now+23*hour)]),                                 // future only
   tmdb_16:film('tmdb_16',16,[show(now-hour)],{canonicalIdentity:null}),           // unverified identity
   tmdb_17:film('tmdb_17',17,[show(now-hour)]),                                    // rated through the seed only
@@ -56,7 +64,7 @@ function seed(){
   tmdb_19:film('tmdb_19',19,[show(now-hour)]),                                    // no prediction at all
  });
  records.set(constant('ENRICHMENT_KEY')+'view-index.json',{
-  tmdb_42:current(),tmdb_43:current(),tmdb_7:current(),tmdb_8:current({tasteProfileHash:'old'}),tmdb_9:current(),tmdb_10:current(),tmdb_11:{...current(),actualRating:4},tmdb_13:current(),tmdb_14:current(),tmdb_15:current(),tmdb_16:current(),tmdb_17:current(),tmdb_18:current(),
+  tmdb_42:current(),tmdb_43:current(),tmdb_7:current(),tmdb_8:current({tasteProfileHash:'old'}),tmdb_9:current(),tmdb_10:current(),tmdb_11:{...current(),actualRating:4},tmdb_13:current(),lid14:current(),tmdb_15:current(),tmdb_16:current(),tmdb_17:current(),tmdb_18:current(),
  });
 }
 
@@ -74,61 +82,134 @@ vm.runInContext(`{
   return out;
  };
 }`,context);
-let asked=[],mode='scoped',failWith=null,stillFails=false;
+// ---- the REAL seam: the real reader, the real P17a facade and the real relational repository over a sqlite D1 stand-in -----------------------------------------------------------------
+// The relational world is generated from the legacy view-index fixture (the same facts, keyed by canonical film.id and reached through film_external_id claims), so the two routes answer the same world.
+const T='2026-12-10T10:00:00.000Z';
+const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+const file=migrated();
+sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+const filmIdOf=key=>'film:'+key.replace(/[^A-Za-z0-9]/g,'_');
+function relationalWorld({conflictFor=null,noClaim=[]}={}){
+ const index=fixtureEntries();
+ const catalogKeys=Object.keys(records.get('epg/generations/'+G1+'/discovered-films.json'));
+ for(const key of new Set([...catalogKeys,...Object.keys(index)])){
+  const f=filmIdOf(key);
+  sql(file,`INSERT OR IGNORE INTO film (id,contract_version,original_title,updated_at) VALUES (${q(f)},1,${q(key)},${q(T)})`);
+  if(noClaim.includes(key))continue;
+  const tmdb=/^tmdb_(\d+)$/.exec(key);
+  if(key==='lid14'){sql(file,`INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(filmIdOf('tmdb_7'))},'letterboxd','lid14',1,0)`);continue;}
+  sql(file,`INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(f)},${tmdb?"'tmdb'":"'letterboxd'"},${q(tmdb?tmdb[1]:key)},1,0)`);
+ }
+ for(const [key,item] of Object.entries(index)){
+  if(!item.prediction)continue;
+  // lid14 shares Film t7 with tmdb_7: its facts live on the one canonical Film
+  const f=key==='lid14'?filmIdOf('tmdb_7'):filmIdOf(key);
+  if(key==='lid14')continue;
+  const eventId='g:'+key,payload=item.prediction,json=canonicalJson(payload),versionId=sha256Hex(json);
+  sql(file,`INSERT OR IGNORE INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q(f)},${q(FPH)},${q(FP.featuresJson)},${q(FP.contentSha256)},${q(T)})`);
+  sql(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q(f)},${q(eventId)},${q(FPH)},1,1,'legacy_import','generated',${q(T)},NULL,${q(T)})`);
+  sql(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(f)},${q(versionId)},${payload.predictedRating},${payload.probability4Plus},${q(payload.confidence)},1,${q(sha256Hex('profile'))},1,${q(eventId)},${q(FPH)},1,${q(json)},${q(sha256Hex(json))},${q(T)})`);
+  sql(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q(f)},'present',${q(versionId)},${q(eventId)},${q(T)})`);
+ }
+ if(conflictFor){sql(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:rival',1,'rival','${T}')`);sql(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','tmdb',${q(conflictFor)},0,0)`);}
+}
+let asked=[],mode='scoped',routeCalls=0,moveRouteAt=Infinity,afterRead=null,recoveryFor=null,legacyOverlayCalls=0,breakIdentity=false;
 const fixtureEntries=()=>records.get(constant('ENRICHMENT_KEY')+'view-index.json');
-context.PredictionViewRead={
- async select(){
-  if(mode==='legacy')return null;
-  return {
-   async read(keys){
-    asked.push(...keys);
-    const index=fixtureEntries(),byKey={};
-    for(const key of keys){
-     if(failWith===key){byKey[key]={state:'unknown',reason:'read_failed',entry:null};continue;}
-     const item=index[key];
-     if(!item){byKey[key]={state:'absent',entry:null};continue;}
-     const entry={};for(const f of PRED_FIELDS)if(item[f]!==undefined)entry[f]=structuredClone(item[f]);
-     byKey[key]={state:item.prediction?'present':'absent',entry:Object.keys(entry).length?entry:null};
-    }
-    return {route:'film_id',token:'t1',byKey};
-   },
-   async still(){if(stillFails){const error=new Error('moved');error.code='prediction_view_route_moved';throw error;}return true;},
-  };
- },
-};
-
 seed();
+relationalWorld({noClaim:['tmdb_19']});
+const db=d1Standin(file);
+const guarded={prepare:statement=>{if(breakIdentity&&/film_external_id/.test(statement))throw new Error('boom');return db.prepare(statement);},batch:list=>db.batch(list)};
+const repo=R.createFilmPredictionRepository(db);
+const repoSpy={readViewFacts:async ids=>{asked.push(...ids);const answer=await repo.readViewFacts(ids);if(afterRead){const hook=afterRead;afterRead=null;hook();}return answer;}};
+const readRoute=async()=>({route:'film_id',token:++routeCalls>=moveRouteAt?'moved':'t1'});
+const facade=createPredictionReadFacade({repository:repoSpy,readRoute});
+const noRecovery=async()=>({ready:true,revision:'canonical:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null});
+const real=()=>createPredictionViewRead({facadeFor:()=>facade,recoveryFor});
+const dbEnv={DB:guarded};
+context.PredictionViewRead={select:async()=>mode==='legacy'?null:real().select(dbEnv)};
+// the LEGACY recovery authority: if the scoped route ever read it, this counter moves
+context.PredictionRecoveryIntent={readOverlay:async()=>{legacyOverlayCalls++;return {ready:true,revision:'legacy:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null};}};
+recoveryFor=noRecovery;
+
 mode='legacy';
 const legacy=await get();
 assert.equal(legacy.status,200);assert.ok(legacy.body.films.length>0);
-mode='scoped';asked=[];
+assert.ok(legacyOverlayCalls>0,'the old branch still reads the old recovery authority');
+legacyOverlayCalls=0;
+mode='scoped';asked=[];routeCalls=0;
 const scopedAnswer=await get();
 assert.equal(scopedAnswer.status,200,JSON.stringify(scopedAnswer.body));
+assert.equal(legacyOverlayCalls,0,'the new branch never reads the legacy recovery overlay');
 // the response is identical but for the clock of the request (generatedAt and the window derived from it)
 const norm=body=>{const copy=structuredClone(body);delete copy.generatedAt;delete copy.window;return copy;};
-assert.deepEqual(norm(scopedAnswer.body),norm(legacy.body),'the scoped route answers exactly what the whole-index route answers');
-// only the keys the response's own gates leave are read: no watchlist identity, no film without shows in the window, no rated film, no unverified identity
+assert.deepEqual(norm(scopedAnswer.body),norm(legacy.body),'the scoped route answers exactly what the whole-index route answers (aliases, title suppression, ordering, mood facets, posters)');
+// only the Films the response's own gates leave are read: no watchlist identity, no film without shows in the window, no rated film, no unverified identity
 const askedSet=new Set(asked);
-for(const excluded of ['tmdb_42','tmdb_43','tmdb_9','tmdb_10','tmdb_11','tmdb_13','tmdb_16','tmdb_17'])assert.ok(!askedSet.has(excluded),excluded+' must not be read');
-for(const offered of scopedAnswer.body.films)assert.ok(askedSet.has(offered.id),offered.id+' is read');
-assert.ok(askedSet.size<Object.keys(fixtureEntries()).length,'fewer keys than the catalog index: '+asked.length);
+for(const excluded of ['tmdb_42','tmdb_43','tmdb_9','tmdb_10','tmdb_11','tmdb_13','tmdb_16','tmdb_17'])assert.ok(!askedSet.has(filmIdOf(excluded)),excluded+' must not be read');
+for(const offered of scopedAnswer.body.films)assert.ok(askedSet.has(filmIdOf(offered.id==='lid14'?'tmdb_7':offered.id)),offered.id+' is read');
+assert.ok(askedSet.size<Object.keys(fixtureEntries()).length,'fewer Films than the catalog index: '+asked.length);
 assert.deepEqual(puts,[],'a read writes nothing');assert.deepEqual(fetches,[]);
 
-// a key whose facts cannot be proven refuses the whole answer, never a partial list
-failWith='tmdb_7';
+// P1.1: an ACTIVE old recovery intent changes the old branch only; the new branch uses the canonical recovery facts of its scope and never calls the old authority
+context.PredictionRecoveryIntent={readOverlay:async()=>{legacyOverlayCalls++;return {ready:true,revision:'legacy:2',size:1,deniesPrediction:(id)=>id==='tmdb_7',deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>['tmdb_7'],confirmedAtOf:()=>null};}};
+mode='legacy';const legacyDenied=await get();
+assert.ok(!legacyDenied.body.films.some(f=>f.id==='tmdb_7'),'the old branch honours its own recovery intent');
+legacyOverlayCalls=0;mode='scoped';
+const scopedAgain=await get();
+assert.deepEqual(norm(scopedAgain.body),norm(scopedAnswer.body),'the new branch is not steered by the old intent');assert.equal(legacyOverlayCalls,0);
+// without canonical recovery facts the currency answer is unavailable, typed, never "no recovery" and never the old overlay
+recoveryFor=null;
 let refused=await get();
-assert.equal(refused.status,503);assert.deepEqual([refused.body.error,refused.body.reason],['storage_unavailable','prediction_view_unavailable']);
-failWith=null;
-// a route that moved while the answer was composed refuses
-stillFails=true;
+assert.equal(refused.status,503);assert.deepEqual([refused.body.error,refused.body.reason],['storage_unavailable','prediction_view_recovery_unproven']);assert.equal(legacyOverlayCalls,0);
+recoveryFor=noRecovery;
+
+// P1.3: typed refusals through the real reader and endpoint. A contested identity of a candidate (a second owner of tmdb 8) is not absence and not a prediction conflict
+sql(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:rival',1,'rival','"+T+"')");
+sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','tmdb','8',0,0)");
 refused=await get();
+assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_unproved');
+sql(file,"DELETE FROM film_external_id WHERE film_id='film:rival'");
+// a failing identity read is not absence either
+breakIdentity=true;refused=await get();breakIdentity=false;
+assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_unproved');
+// a candidate whose declared TMDB Film and whose Letterboxd-id record resolve to different Films refuses
+sql(file,"UPDATE film_external_id SET film_id='film:tmdb_8' WHERE scheme='letterboxd' AND value='lid14'");
+refused=await get();
+assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_unproved','lid14 and tmdb_7 must be the one Film');
+sql(file,"UPDATE film_external_id SET film_id='film:tmdb_7' WHERE scheme='letterboxd' AND value='lid14'");
+assert.equal((await get()).status,200);
+
+// P1.1: movement in the LAST awaited phase refuses the whole answer. The route moves after the scoped facts were read (the closing observation is the last step)...
+mode='scoped';routeCalls=0;moveRouteAt=4;
+refused=await get();moveRouteAt=Infinity;
 assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_route_moved');
-stillFails=false;
+// ...and so does an identity claim that moves after the read although the route token did not
+afterRead=()=>sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb_18','letterboxd','lateAlias',1,0)");
+refused=await get();
+assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_moved');
+sql(file,"DELETE FROM film_external_id WHERE value='lateAlias'");
+assert.equal((await get()).status,200);
+
+// a key whose facts cannot be proven refuses the whole answer, never a partial list (a corrupt fingerprint content row of a candidate). The content rows are immutable by trigger: the test lifts the
+// trigger on its own scratch database, corrupts the row, and restores both.
+{
+ const triggers=sql(file,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='film_prediction_fingerprint'");
+ for(const t of triggers)sql(file,'DROP TRIGGER '+t.name);
+ sql(file,"UPDATE film_prediction_fingerprint SET content_sha256='"+'0'.repeat(64)+"' WHERE film_id='film:tmdb_7'");
+ refused=await get();
+ assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_unavailable');
+ sql(file,"UPDATE film_prediction_fingerprint SET content_sha256='"+FP.contentSha256+"' WHERE film_id='film:tmdb_7'");
+ for(const t of triggers)sql(file,t.sql);
+ assert.equal((await get()).status,200);
+}
+
 // the legacy route (the default) is the unchanged path
 mode='legacy';asked=[];
+context.PredictionRecoveryIntent={readOverlay:async()=>({ready:true,revision:'legacy:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null})};
 const again=await get();assert.deepEqual(norm(again.body),norm(legacy.body));assert.deepEqual(asked,[],'the legacy route reads nothing through the seam');
 // no seam at all (the Worker bundle today) is the same unchanged path
 delete context.PredictionViewRead;
 const bare=await get();assert.deepEqual(norm(bare.body),norm(legacy.body));
 
-console.log('Catalog available scoped route: identical to the whole-index route, reads only the gate survivors, refuses unproven keys and a moved route with a typed 503, legacy and absent seam unchanged');
+console.log('Catalog available scoped route: the real reader over the relational tables answers exactly what the whole-index route answers, reads only the gate survivors, never reads the old recovery authority, refuses unproven identity, recovery, content and a moved route or identity (also in the last phase) with a typed 503, legacy and absent seam unchanged');

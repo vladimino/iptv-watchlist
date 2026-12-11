@@ -13,6 +13,12 @@ import {d1Standin} from './d1-standin.mjs';
 import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as PublishedEpgModule from '../src/published-epg.js';
 import {sqliteSync} from './sqlite-session.mjs';
+import * as PR from '../src/film-prediction-repository.js';
+import {createPredictionReadFacade} from '../src/film-prediction-read-facade.js';
+import {createPredictionViewRead} from '../src/prediction-view-reader.js';
+import {sha256Hex as sha256HexOf} from '../src/sha256-sync.js';
+import {canonicalJson as canonicalJsonOf} from '../src/catalog-enrichment-plan.js';
+import {migrated as migratedFull,sql as sqlFull} from './prediction-d1-flow-lib.mjs';
 
 // ---- 1. readFilmAdmission against a real schema (sqlite stand-in) ----
 // ADR 0162: a ratings marker that is not d1/open is refused, so the full-chain fixtures serve the (empty) ratings domain from D1.
@@ -90,9 +96,10 @@ const envW={BUCKET:bucket,FILM_PERSON_DB_OPTIONAL:'standin'};
 const get=async id=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/'+id),envW,{waitUntil(){}});return {status:r.status,body:await r.json()};};
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222',G0='11111111-1111-4111-8111-111111111111';
 const profile={version:1,profileHash:'p1'};
-const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
-const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
-const stored=(extra={})=>({prediction:prediction(extra),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
+const FP=PR.fingerprintIdentityOf({fingerprintSchemaVersion:1,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}}),FPH=FP.fingerprintHash;
+const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:FPH,fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
+const fingerprint={fingerprintHash:FPH,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
+const stored=(extra={})=>({prediction:prediction(extra),fingerprintHash:FPH,impactFeatures:{fingerprintHash:FPH,fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 const show=(start,extra={})=>({channelId:'c1',channel:'One',start,end:start+2*hour,...extra});
 const catalogFilm=(id,tmdb,extra={})=>({id,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title:'Film '+id,original:'Original '+id,year:2020,runtime:100,genres:['Драма'],poster:'https://image.tmdb.org/t/p/w342/'+id+'.jpg',url:'https://www.themoviedb.org/movie/'+tmdb,directors:[{id:'tmdb_director/1',name:'Режиссёр'}],actors:[{id:'tmdb_actor/2',name:'Актёр'}],shows:[],showsProgrammeRunId:G1,...extra});
 function seed(catalog){
@@ -646,7 +653,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  }
  assert.deepEqual(puts,[]);
 }
-// ---- 5. AIR-919 (P17c): the page at the scoped prediction route equals the whole-index page and reads only its own keys ----
+// ---- 5. AIR-919 (P17c): the page at the scoped prediction route (the REAL reader over the relational tables) equals the whole-index page, reads only its own Films, and refuses typed ----
 {
  const PRED=['prediction','fingerprint','fingerprintHash','impactFeatures','moodFacet'];
  vm.runInContext(`{
@@ -654,37 +661,60 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
   const read=async env=>{const object=await env.BUCKET.get(key);return object?object.json():{};};
   derivedViewIndex=async function(env,options){const index=await read(env);if(!options?.ratingsOnly)return index;const out={};for(const [id,item] of Object.entries(index)){const rest={};for(const [k,v] of Object.entries(item))if(!strip.includes(k))rest[k]=v;if(Object.keys(rest).length)out[id]=rest;}return out;};
  }`,ctx);
- let mode='legacy',asked=[],failWith=null,moved=false;
- ctx.PredictionViewRead={async select(){
-  if(mode==='legacy')return null;
-  return {
-   async read(keys){
-    asked.push(...keys);const index=records.get(constant('ENRICHMENT_KEY')+'view-index.json'),byKey={};
-    for(const key of keys){
-     if(failWith===key){byKey[key]={state:'unknown',entry:null};continue;}
-     const item=index[key];if(!item){byKey[key]={state:'absent',entry:null};continue;}
-     const entry={};for(const f of PRED)if(item[f]!==undefined)entry[f]=structuredClone(item[f]);
-     byKey[key]={state:item.prediction?'present':'absent',entry:Object.keys(entry).length?entry:null};
-    }
-    return {route:'film_id',token:'t1',byKey};
-   },
-   async still(){if(moved){const error=new Error('moved');error.code='prediction_view_route_moved';throw error;}return true;},
-  };
- }};
+ const T2='2026-12-10T10:00:00.000Z',q2=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+ const file=migratedFull();
+ sqlFull(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ for(const n of ['7','8','9','10','13']){
+  sqlFull(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:t${n}',1,'t${n}','${T2}')`);
+  sqlFull(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:t${n}','tmdb','${n}',1,0)`);
+ }
+ const index0=structuredClone(records.get(constant('ENRICHMENT_KEY')+'view-index.json'))||{};
+ const world={tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:'old'}),tmdb_13:stored()};
+ for(const [key,item] of Object.entries(world)){
+  const f='film:t'+key.slice(5),eventId='g:'+key,payload=item.prediction,json=canonicalJsonOf(payload),versionId=sha256HexOf(json);
+  sqlFull(file,`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q2(f)},${q2(FPH)},${q2(FP.featuresJson)},${q2(FP.contentSha256)},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q2(f)},${q2(eventId)},${q2(FPH)},1,1,'legacy_import','generated','${T2}',NULL,'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q2(f)},${q2(versionId)},${payload.predictedRating},${payload.probability4Plus},${q2(payload.confidence)},1,${q2(sha256HexOf('profile'))},1,${q2(eventId)},${q2(FPH)},1,${q2(json)},${q2(sha256HexOf(json))},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q2(f)},'present',${q2(versionId)},${q2(eventId)},'${T2}')`);
+ }
+ void index0;
+ const sdb=d1Standin(file);
+ let mode='legacy',asked=[],routeCalls=0,moveRouteAt=Infinity,recoveryFor=null,legacyOverlayCalls=0,afterRead=null;
+ const repoSpy={readViewFacts:async ids=>{asked.push(...ids);const answer=await PR.createFilmPredictionRepository(sdb).readViewFacts(ids);if(afterRead){const hook=afterRead;afterRead=null;hook();}return answer;}};
+ const facade=createPredictionReadFacade({repository:repoSpy,readRoute:async()=>({route:'film_id',token:++routeCalls>=moveRouteAt?'moved':'t1'})});
+ const noRecovery=async()=>({ready:true,revision:'canonical:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null});
+ recoveryFor=noRecovery;
+ ctx.PredictionViewRead={select:async()=>mode==='legacy'?null:createPredictionViewRead({facadeFor:()=>facade,recoveryFor}).select({DB:sdb})};
+ ctx.PredictionRecoveryIntent={readOverlay:async()=>{legacyOverlayCalls++;return {ready:true,revision:'legacy:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null};}};
+ const seedWorld=()=>{seed(base);const key=constant('ENRICHMENT_KEY')+'view-index.json';records.set(key,structuredClone(world));};
  const norm=body=>{const copy=structuredClone(body);delete copy.generatedAt;return copy;};
  for(const id of ['7','8','9','10','13']){
-  seed(base);mode='legacy';const legacy=await get(id);
-  seed(base);mode='scoped';asked=[];const scopedAnswer=await get(id);
+  seedWorld();mode='legacy';const legacy=await get(id);
+  seedWorld();mode='scoped';asked=[];legacyOverlayCalls=0;const scopedAnswer=await get(id);
   assert.equal(scopedAnswer.status,legacy.status,'status of '+id);
   assert.deepEqual(norm(scopedAnswer.body),norm(legacy.body),'the scoped page of '+id+' equals the whole-index page');
-  assert.ok(asked.every(key=>key==='tmdb_'+id||!key.startsWith('tmdb_')),'only the page\'s own spellings are read: '+asked);
+  assert.ok(asked.every(film=>film==='film:t'+id),'only the page\'s own Film is read: '+asked);
+  assert.equal(legacyOverlayCalls,0,'the new branch never reads the old recovery authority');
  }
- seed(base);mode='scoped';failWith='tmdb_7';
- let refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_unavailable');
- failWith=null;moved=true;refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_route_moved');
- moved=false;mode='legacy';delete ctx.PredictionViewRead;
- seed(base);assert.equal((await get('7')).status,200,'no seam: the unchanged page');
+ // without canonical recovery facts the currency answer is unavailable, typed (never the old overlay, never "no recovery")
+ seedWorld();mode='scoped';recoveryFor=null;
+ let refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_recovery_unproven');recoveryFor=noRecovery;
+ // a contested identity (a second owner of tmdb 7) is neither absence nor a prediction conflict
+ sqlFull(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:rival',1,'rival','"+T2+"')");
+ sqlFull(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','tmdb','7',0,0)");
+ seedWorld();refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_unproved');
+ sqlFull(file,"DELETE FROM film_external_id WHERE film_id='film:rival'");
+ // movement in the LAST awaited phase (after the Ratings overlay and the metadata closing check, with the page composed) refuses
+ seedWorld();routeCalls=0;moveRouteAt=4;refused=await get('7');moveRouteAt=Infinity;
+ assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_route_moved');
+ seedWorld();afterRead=()=>sqlFull(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:t7','letterboxd','lateAlias',1,0)");
+ refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_moved');
+ sqlFull(file,"DELETE FROM film_external_id WHERE value='lateAlias'");
+ mode='legacy';delete ctx.PredictionViewRead;
+ seedWorld();assert.equal((await get('7')).status,200,'no seam: the unchanged page');
 }
 const source=fs.readFileSync('src/worker.js','utf8');
+// AIR-919: with the dormant FilmReadiness aggregate active the aggregate owns the prediction facts of the page, so the scoped merge is skipped (one authority, not two)
+assert.match(source,/if\(predictionScope&&!aggregateActive\)facts=await viewPredictionMerge\(/,'the scoped merge yields to the aggregate path');
 assert.match(source,/\/api\\\/catalog\\\/film\\\/\(\[\^\/\]\+\)\$/,'one prefix route, one id segment');
 console.log('Catalog film: one indexed row, every state (found, absent, retired, conflict, unavailable, error, invalid), no window or eligibility rule, honest shows and prediction, optional Letterboxd proof, fail closed on a held, loading or broken authority, and no write or request passed');

@@ -1,4 +1,5 @@
 // AIR-919 (P17c) offline measurement of the SCOPED prediction view read (`readViewEntries`) over a relational catalog of N Films, for K requested keys.
+// The identity of the keys goes through the ONE existing resolver (`resolveFilmIdentityBatch`), so its statements are part of the count and grow with the number of keys read.
 // L0 only: a migrated sqlite D1 stand-in with synthetic production-shaped rows. Never bundled. Usage: node --expose-gc scripts/prediction-view-scoped-measure.mjs [sizes=200,2000,10000,21000] [keys=25]
 import fs from 'node:fs';
 import {migrated,sql} from '../tests/prediction-d1-flow-lib.mjs';
@@ -13,6 +14,7 @@ const T='2026-12-10T10:00:00.000Z',q=v=>"'"+String(v).replace(/'/g,"''")+"'";
 const pad=(t,l)=>t.repeat(Math.ceil(l/t.length)).slice(0,l);
 function seed(films){
  const file=migrated();
+ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
  const chunk=300;
  for(let from=0;from<films;from+=chunk){
   const rows={film:[],ext:[],fp:[],gen:[],ver:[],ptr:[]};
@@ -47,7 +49,7 @@ async function measure(films,keyCount){
  if(global.gc)global.gc();
  const before=process.memoryUsage().heapUsed;let peak=before;const timer=setInterval(()=>{peak=Math.max(peak,process.memoryUsage().heapUsed);},1);
  const started=process.hrtime.bigint();
- const answer=await readViewEntries({db,facade,keys});
+ const answer=await readViewEntries({env:{DB:db},facade,keys});
  const elapsedMs=Number(process.hrtime.bigint()-started)/1e6;clearInterval(timer);
  const present=Object.values(answer.byKey).filter(row=>row.state==='present').length;
  fs.rmSync(file,{force:true});

@@ -12,7 +12,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 const T='2026-12-10T10:00:00.000Z';
 const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
 const file=migrated();
-const films=['pred','fp_only','both_newer','conflict','bare','moved_from','pointer_bad_digest','content_bad'];
+const films=['pred','fp_only','both_newer','conflict','bare','moved_from','pointer_bad_digest','content_bad','null_current','bad_designated','growth','oversize'];
 sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+[...films,'moved_to'].map(name=>`('film:${name}',1,'${name}','${T}')`).join(','));
 sql(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:moved_from','film:moved_to','${T}')`);
 
@@ -25,8 +25,8 @@ function fingerprint(film,label,{generatedAt=T,event=null,invalidatedAt=null,tam
  sql(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q('film:'+film)},${q(eventId)},${q(hash)},2,3,'legacy_import','generated',${q(generatedAt)},${q(invalidatedAt)},${q(T)})`);
  return {hash,eventId,features};
 }
-function version(film,label,gen,{tamper=false}={}){
- const payload={filmId:'film:'+film,fingerprintHash:gen.hash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b']};
+function version(film,label,gen,{tamper=false,pad=0}={}){
+ const payload={filmId:'film:'+film,fingerprintHash:gen.hash,fingerprintSchemaVersion:2,predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:'risk '+label,matchSignals:['a','b'],...(pad?{pad:'x'.repeat(pad)}:{})};
  const json=canonicalJson(payload),id=sha256Hex(json);
  sql(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q('film:'+film)},${q(id)},3.5,0.4,'medium',1,${q(hex('profile'))},1,${q(gen.eventId)},${q(gen.hash)},2,${q(json)},${q(tamper?hex('wrong'):sha256Hex(json))},${q(T)})`);
  return {id,payload};
@@ -40,6 +40,16 @@ fingerprint('both_newer','new',{generatedAt:'2026-12-08T00:00:00.000Z'});pointer
 sql(file,`INSERT INTO film_prediction_pointer (film_id,state,reason,updated_at) VALUES ('film:conflict','conflict','two_holders','${T}')`);
 const badPointer=fingerprint('pointer_bad_digest','a'),badVersion=version('pointer_bad_digest','a',badPointer,{tamper:true});pointer('pointer_bad_digest',badVersion.id,badPointer.eventId);
 fingerprint('content_bad','a',{tamper:true});
+// AIR-919 review P1.2: a pointer whose current designation is explicitly NULL, with an old occurrence and a newest INVALIDATED one: no current is inferred, the prediction stays independent
+const ncOld=fingerprint('null_current','old',{generatedAt:'2026-12-01T00:00:00.000Z'}),ncVersion=version('null_current','old',ncOld);
+fingerprint('null_current','new',{generatedAt:'2026-12-09T00:00:00.000Z',invalidatedAt:'2026-12-10T00:00:00.000Z'});pointer('null_current',ncVersion.id,null);
+// a DESIGNATED current whose content row is corrupt: the fingerprint is unknown, the prediction is still served
+const badDesignated=fingerprint('bad_designated','a',{tamper:true}),badDesignatedVersion=version('bad_designated','a',badDesignated);pointer('bad_designated',badDesignatedVersion.id,badDesignated.eventId);
+// per-Film history growth: the designated current plus many newer historical occurrences (and the work stays the same)
+const growthCurrent=fingerprint('growth','cur',{generatedAt:'2026-12-01T00:00:00.000Z'}),growthVersion=version('growth','cur',growthCurrent);
+for(let i=0;i<40;i++)fingerprint('growth','h'+i,{generatedAt:'2026-12-02T00:00:'+String(i%60).padStart(2,'0')+'.000Z'});
+pointer('growth',growthVersion.id,growthCurrent.eventId);
+const bigGen=fingerprint('oversize','a'),bigVersion=version('oversize','a',bigGen,{pad:R.VIEW_PAYLOAD_MAX_BYTES+10});pointer('oversize',bigVersion.id,bigGen.eventId);
 
 const stats={queries:0,batches:0,statements:0};
 const db=d1Standin(file);
@@ -57,20 +67,34 @@ assert.equal(out['film:pred'].fingerprint.promptVersion,3);
 assert.deepEqual(out['film:pred'].fingerprint.features,pred.features);
 assert.equal(out['film:fp_only'].state,'absent','a Film with a fingerprint and no pointer has no prediction');
 assert.equal(out['film:fp_only'].prediction,null);
-assert.equal(out['film:fp_only'].fingerprint.generationEventId,fpOnlyNew.eventId,'without a pointer the latest generation occurrence is the current one');
-assert.equal(out['film:fp_only'].fingerprint.invalidatedAt,'2026-12-06T00:00:00.000Z','an invalidation is reported, never hidden');
-assert.equal(out['film:both_newer'].fingerprint.generationEventId,bothOld.eventId,'with a pointer its current usable generation wins over a newer occurrence');
+assert.equal(out['film:fp_only'].fingerprint,null,'without a pointer no current generation is designated: none is invented by timestamp');
+assert.equal(out['film:fp_only'].fingerprintState,'undesignated','occurrences exist but no current is proved: withheld, not absent');
+assert.equal(out['film:pred'].fingerprintState,'current');
+assert.equal(out['film:null_current'].state,'present');assert.equal(out['film:null_current'].fingerprint,null);assert.equal(out['film:null_current'].fingerprintState,'undesignated','an explicit NULL designation is not replaced by the newest or an invalidated occurrence');
+assert.equal(out['film:bare'].fingerprintState,'none','no occurrence at all is a proven absence');
+assert.equal(out['film:growth'].fingerprint.generationEventId,growthCurrent.eventId,'a newer historical occurrence never replaces the designated current');
+assert.equal(out['film:bad_designated'].state,'present','a corrupt fingerprint content does not discard the independent prediction');assert.deepEqual(out['film:bad_designated'].prediction,badDesignatedVersion.payload);
+assert.equal(out['film:bad_designated'].fingerprintState,'unknown');assert.equal(out['film:bad_designated'].fingerprintReason,'content_integrity');assert.equal(out['film:bad_designated'].fingerprint,null);
+assert.equal(out['film:both_newer'].fingerprint.generationEventId,bothOld.eventId,'the pointer designates the current generation, a newer occurrence is only evidence');
 assert.equal(out['film:conflict'].state,'conflict');assert.equal(out['film:conflict'].reason,'two_holders');
 assert.equal(out['film:bare'].state,'absent');assert.equal(out['film:bare'].fingerprint,null);assert.equal(out['film:bare'].prediction,null);
 assert.deepEqual([out['film:moved_from'].state,out['film:moved_from'].to],['redirected','film:moved_to']);
 assert.equal(out['film:moved_to'],undefined,'only the requested ids are answered');
 assert.equal(out['film:unknown'].state,'unknown_film');assert.equal(out['not_a_film'].reason,'not_a_film_id');
 assert.equal(out['film:pointer_bad_digest'].state,'unknown');assert.equal(out['film:pointer_bad_digest'].reason,'payload_digest_mismatch');assert.equal(out['film:pointer_bad_digest'].prediction,null);
-assert.equal(out['film:content_bad'].state,'unknown');assert.equal(out['film:content_bad'].reason,'content_integrity');
+assert.equal(out['film:content_bad'].fingerprintState,'undesignated','a corrupt content row that no pointer designates is not read at all');
+assert.equal(out['film:oversize'].state,'unknown');assert.equal(out['film:oversize'].reason,'payload_oversize','an over-allowance payload is not materialized and is never served');assert.equal(out['film:oversize'].prediction,null);
 // one batch of four statements for the chunk, nothing else; nothing is written
 assert.deepEqual(cost,{batches:1,statements:4});
 assert.equal(db.calls.queries,0);
 
+// bounded work: the rows a Film costs do not grow with its history (40 newer historical occurrences cost nothing), nor does a payload cost its bytes beyond the allowance
+{
+ const stats={read:0,written:0};const sized=R.createFilmPredictionRepository(d1Standin(file,{rowStats:stats}));
+ await sized.readViewFacts(['film:pred']);const one=stats.read;stats.read=0;
+ await sized.readViewFacts(['film:growth']);const grown=stats.read;
+ assert.equal(grown,one,'rows returned for a Film with 41 occurrences equal those of a Film with one');
+}
 // a large request is chunked, never one statement over the bind budget
 const many=Array.from({length:R.READ_CHUNK*2+1},(_,i)=>'film:x'+i);
 const b0=db.calls.batches;await repo.readViewFacts(many);
