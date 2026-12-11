@@ -57,6 +57,7 @@ const INVENTORY = [
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/prediction-view-scoped-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
