@@ -55,6 +55,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd claim backfill: read-only preflight, L3 plan and readback (owner approval required, ADR 0184 Accepted)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
 - [Personal baseline dry run over a frozen export (ADR 0246 node I3; offline planner, no live mode; producing the export and G2/G3 stay owner-gated)](personal-baseline-dry-run.md)
+- [Personal G2 Stage A: frozen inventory, create-only baseline import package, chunk readback and delta plan (ADR 0246, AIR-902; offline preparation, the L3 import needs its own owner GO)](personal-baseline-import.md)
 - [Letterboxd reverse resolve-or-import: side-effect gate, stop and rollback (dormant; owner authorization required before any call)](letterboxd-reverse-resolve.md)
 - [Watchlist unified LID-first admission: source-specific cutover gate, old-writer fence and rollback (dormant; owner authorization required for this source)](watchlist-unified-admission.md)
 - [Diary bridge unified LID-first admission: activation record, natural verification and rollback (live for the Diary route; owner option A, 2026-12-08)](diary-bridge-unified-admission.md)

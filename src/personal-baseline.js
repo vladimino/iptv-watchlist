@@ -92,10 +92,10 @@ const cloneJson=value=>{try{return value===undefined?null:JSON.parse(JSON.string
 // Same derivation as the legacy films-list summary: the floor observation of one lid, hashed over its fact key.
 const floorObservation=async(factKey,fact,value,scan)=>({...await observe({factKey,fact,value,observedAt:scan.observedAt,source:'letterboxd_films_list',sourceRef:scan.scanId}),sourceRef:scan.scanId});
 
-// The shared manifest digest: ONE explicit projection of the manifest (id, frozenAt, the section pins and the freeze receipt), canonical-JSON SHA-256, so the freeze export and the listing
-// inventory pin the same bytes; properties outside the projection do not enter it, a changed or absent `freeze` receipt does. An absent receipt is the null member.
-export const MANIFEST_DIGEST_PROJECTION='manifest-projection/1: {id, frozenAt, documents, freeze}';
-export const manifestDigest=manifest=>sectionDigest({id:manifest.id,frozenAt:manifest.frozenAt,documents:manifest.documents,freeze:manifest.freeze});
+// The shared manifest digest: the canonical-JSON SHA-256 over the WHOLE manifest (id, completeness flag, freeze instant, every section pin and the freeze provenance). It is the
+// definition of `manifestDigest(bundle)` in src/personal-baseline-freeze.js (AIR-902, `sectionDigest(bundle.manifest)`), asserted equal by tests/watchlist-listing-operator.mjs; it lives
+// here because that module imports this one.
+export const manifestDigest=manifest=>sectionDigest(manifest);
 async function checkManifest(bundle){
  if(!isObject(bundle))throw refuse('invalid_bundle','bundle');
  const {manifest,documents}=bundle;

@@ -85,7 +85,7 @@ const boundaries=()=>events('epg_memory_boundary');
  const helpers=worker.slice(worker.indexOf('const EPG_TRACE=new Map()'),worker.indexOf('async function tracedPhase('));
  assert.doesNotMatch(helpers,/BUCKET|\.put\(|fetch\(|DB\b|memoryUsage|\bgc\(|performance\.memory/);
  // Batch milestones are every 25th batch and archive milestones every 16th segment: a few dozen lines a run, none per observation or film.
- assert.match(worker,/stats\.batches%25===0/);assert.match(worker,/tally\.segments%16===0/);
+ assert.match(worker,/stats\.batches%25===0/);assert.match(worker,/tally\.segments%4===0/);assert.match(worker,/epgBoundary\(runId,'seal_stage_archive_grouped','exit'/);assert.ok(worker.indexOf("'seal_stage_archive_begin','enter'")<worker.indexOf("'seal_stage_archive_grouped','exit'")&&worker.indexOf("'seal_stage_archive_grouped','exit'")<worker.indexOf('const archiveSegment='),'grouped marker sits between the archive entry and the first segment window');
 }
 
 const trail=()=>lines.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(e=>e&&(e.event==='epg_memory_boundary'||e.event==='epg_phase')).map(e=>(e.boundary||e.phase)+':'+e.edge);
