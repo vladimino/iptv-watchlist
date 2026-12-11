@@ -372,4 +372,131 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
   assert.equal(applied(),1,'the same observation is not published twice');assert.equal(sources(file).length,1);
  }finally{if(previous===undefined)delete globalThis.CanonicalDiscoveryAdmission;else globalThis.CanonicalDiscoveryAdmission=previous;}
 }
+// P1.5a: the PREPARED single-target repair (src/discovery-title-proof-repair.js), exercised through the real Discovery authority (lease, generation fence), the real admission writer and the real projection unit. Not wired anywhere; offline only.
+{
+ const Authority=await import(pathToFileURL(path.join(SRC,'discovery-authority.js')).href);
+ const Repair=await import(pathToFileURL(path.join(SRC,'discovery-title-proof-repair.js')).href);
+ const {MemoryBucket}=await import('./memory-bucket.mjs');
+ const historical=()=>{const {titleSource,...rest}=wolfEntry();return rest;};
+ const detail=(over={})=>({id:710295,title:'Вульфмен',original_title:'Wolf Man',translations:{translations:[{iso_639_1:'ru',data:{title:'Вульфмен'}}]},...over});
+ const fresh=async()=>{
+  const file=database('open');world(file);
+  assert.equal(sqlite(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1").status,0);
+  const base=envOf(file),env={...base,BUCKET:new MemoryBucket(),discoveryLease:null};
+  const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});env.discoveryLease=taken.lease;
+  await Authority.ingestLedger(env,{programmeRunId:'run-repair',handoff:true,lease:taken.lease,items:(async function*(){yield {key:'obs-r',title:'W',normalizedTitle:'w',year:2025,durations:[100],shows:[],seenInLatestSnapshot:true,lastAiring:Date.now()+3600000};})()});
+  assert.deepEqual((await Authority.upsertAdmissions(env,{tmdb_710295:historical()},{lease:taken.lease})).written,['tmdb_710295']);
+  return {file,env,lease:taken.lease};
+ };
+ const applied=file=>rows(file,"SELECT request_id FROM canonical_write_receipt WHERE operation='film_localization_projection' AND state='applied'").length;
+ const snapshot=file=>JSON.stringify([rows(file,"SELECT film_id,generation,state,payload_json FROM discovery_admission ORDER BY film_id"),rows(file,'SELECT * FROM film_localization_source'),rows(file,"SELECT count(*) AS n FROM canonical_write_receipt")]);
+ const counted=detailValue=>{const calls={n:0};return {calls,fetchDetail:async id=>{calls.n++;assert.equal(String(id),'710295');return detailValue;}};};
+ // parity of the proof rule with the acquisition's own `movieTitleSource` on the same fixtures
+ {
+  const context=vm.createContext({TextDecoder,Date,Map,Set,Number,String,JSON,Math,RegExp,Error,Promise,AbortSignal,fetch,console,URL,URLSearchParams});
+  vm.runInContext(fs.readFileSync('src/domain/scored-resolution.js','utf8')+'\nglobalThis.showMatchBasis=showMatchBasis;',context);
+  vm.runInContext(fs.readFileSync('src/sources.js','utf8')+';globalThis.mergeCatalogIdentity=mergeCatalogIdentity;',context);
+  vm.runInContext(fs.readFileSync(path.join(SRC,'discovery.js'),'utf8')+';globalThis.movieTitleSource=movieTitleSource;',context);
+  const same=(movie,title)=>{context.args=[movie,null,()=>'2026-12-09T10:00:00.000Z'];const a=JSON.parse(JSON.stringify(vm.runInContext('movieTitleSource(...args)',context)));const b=Repair.titleProofFromDetail(movie,title,()=>'2026-12-09T10:00:00.000Z');return [a,b];};
+  for(const movie of [detail(),detail({translations:{translations:[{iso_639_1:'uk',data:{title:'Вульфмен'}}]}}),detail({translations:{translations:[{iso_639_1:'ru',data:{title:'Другое'}}]}}),detail({title:'Wolf Man',translations:{translations:[{iso_639_1:'ru',data:{title:'Wolf Man'}}]}}),detail({original_title:' '}),{id:1}]){
+   const [a,b]=same(movie,typeof movie.title==='string'?movie.title.trim():'');
+   // the acquisition does not require Cyrillic here (the admission producer does); the repair is stricter, never looser
+   if(b)assert.deepEqual(b,a,'the repair proof equals the acquisition proof'); else assert.ok(a===null||!/[а-яё]/i.test(movie.title||''),'the repair refuses only what the producer would refuse anyway');
+  }
+ }
+ // preflight is read only and reports the pins
+ {
+  const {file,env}=await fresh();
+  const before=snapshot(file);
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  assert.equal(pre.state,'ready');assert.equal(pre.filmId,WOLF);assert.equal(pre.sourceRows,0);assert.equal(snapshot(file),before,'preflight writes nothing');
+  assert.equal((await Repair.preflightTitleProofRepair(env,{tmdbId:'abc'})).reason,'invalid_tmdb_id');
+  assert.equal((await Repair.preflightTitleProofRepair(env,{tmdbId:'999'})).reason,'no_current_admission');
+ }
+ // the happy path: ONE provider call, the admission commit, then the projection commit; the Events source now has the title
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  const {calls,fetchDetail}=counted(detail());
+  const out=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail,lease,now:()=>T});
+  assert.deepEqual([out.state,out.providerCalls,out.commits.admission,out.commits.projection],['done',1,'written','applied']);
+  assert.equal(calls.n,1);
+  const row=rows(file,"SELECT generation,payload_json FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0];
+  assert.ok(row.generation>pre.pins.generation,'the proof moved the admission to a new generation');
+  assert.deepEqual(JSON.parse(row.payload_json).titleSource,{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:T});
+  assert.deepEqual(sources(file).map(item=>item.value),['Вульфмен']);assert.equal((await titleOf(file)).value,'Вульфмен');assert.equal(applied(file),1);
+  // the same call again: the proof is stored, no provider call, the projection is settled
+  const second=counted(detail());
+  const again=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:second.fetchDetail,lease,now:()=>T});
+  assert.deepEqual([again.state,again.providerCalls,again.commits.admission,again.commits.projection],['done',0,'present','noop']);
+  assert.equal(second.calls.n,0);assert.equal(applied(file),1,'no second publication');
+  assert.equal((await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'})).state,'proven');
+ }
+ // refusals write nothing and a moved row never reaches the provider
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  const before=snapshot(file);
+  const cases=[['pins moved',{pins:{...pre.pins,generation:pre.pins.generation+1},detail:detail()},'pins_moved',0],['no pins',{pins:null,detail:detail()},'pins_moved',0],['another title digest',{pins:{...pre.pins,payloadDigest:'0'.repeat(64)},detail:detail()},'pins_moved',0],['no ru translation',{pins:pre.pins,detail:detail({translations:{translations:[{iso_639_1:'en',data:{title:'Вульфмен'}}]}})},'no_proof',1],['another film id',{pins:pre.pins,detail:detail({id:1})},'provider_identity_mismatch',1],['the title differs from the stored one',{pins:pre.pins,detail:detail({title:'Волк',translations:{translations:[{iso_639_1:'ru',data:{title:'Волк'}}]}})},'no_proof',1]];
+  for(const [label,item,reason,calls] of cases){
+   const probe=counted(item.detail);
+   const out=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:item.pins,fetchDetail:probe.fetchDetail,lease,now:()=>T});
+   assert.deepEqual([out.state,out.reason,probe.calls.n],['refused',reason,calls],label);
+   assert.equal(snapshot(file),before,label+': nothing written');
+  }
+  const failing=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:async()=>{throw new Error('upstream');},lease,now:()=>T});
+  assert.deepEqual([failing.state,failing.reason,failing.providerCalls],['refused','provider_failed',1]);assert.equal(snapshot(file),before);
+ }
+ // lost reply on the admission commit: the write landed, the caller saw an error. The repeat finds the proof, calls no provider and finishes the projection.
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  let armed=true;
+  const lossy={...env,DB:{...env.DB,batch:async(...args)=>{const result=await env.DB.batch(...args);if(armed&&JSON.stringify(args).includes('$.titleSource')){armed=false;throw Object.assign(new Error('lost reply'),{code:'discovery_unavailable'});}return result;}}};
+  const first=counted(detail());
+  const out=await Repair.applyTitleProofRepair(lossy,{tmdbId:'710295',pins:pre.pins,fetchDetail:first.fetchDetail,lease,now:()=>T});
+  assert.equal(out.state,'unknown');assert.equal(first.calls.n,1);assert.equal(sources(file).length,0,'the projection did not run');
+  const second=counted(detail());
+  const fin=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:second.fetchDetail,lease,now:()=>T});
+  assert.deepEqual([fin.state,fin.providerCalls,fin.commits.admission,fin.commits.projection],['done',0,'present','applied']);assert.equal(applied(file),1);
+ }
+ // partial completion: the projection commit fails after the admission commit; the repeat (or the ordinary catch-up) completes it without a second proof write
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  let armed=true;
+  const broken={...env,DB:{...env.DB,batch:async(...args)=>{if(armed&&JSON.stringify(args).includes('film_localization_source')){armed=false;throw Object.assign(new Error('boom'),{code:'discovery_unavailable'});}return env.DB.batch(...args);}}};
+  const out=await Repair.applyTitleProofRepair(broken,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+  assert.equal(out.commits.admission,'written');assert.ok(['partial'].includes(out.state)||out.commits.projection!=='applied','the projection is not done');assert.equal(sources(file).length,0);
+  const generation=rows(file,"SELECT generation FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0].generation;
+  // a repeat of the repair never calls the provider again and never writes the proof twice; the unfinished projection receipt is retryable and belongs to the origin's own reconcile (which no per-target repair can narrow), so the repeat reports it as partial
+  const repeat=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+  assert.deepEqual([repeat.providerCalls,repeat.commits.admission],[0,'present']);
+  assert.equal(rows(file,"SELECT generation FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0].generation,generation,'the proof is not written twice');
+  // the ordinary Discovery call finishes it (reconcile of its own origin, later clock past the retry delay), once
+  const fin=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>'2026-11-13T23:00:00.000Z',sweepLimit:0,localizationLimit:5});
+  assert.ok((fin.reconciled||0)+(fin.localized||0)+(fin.localizationSettled||0)>=1,'the ordinary call settles the projection');
+  assert.equal(applied(file),1);
+  assert.equal(sources(file).length,1);
+ }
+ // the writer never overwrites another proof and never touches another row
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295'});
+  const other={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',observedAt:'2026-01-01T00:00:00.000Z'};
+  const mine={...other,observedAt:T};
+  assert.equal((await Authority.applyTitleProof(env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:pre.pins.generation,titleSource:other},{lease})).status,'written');
+  assert.equal((await Authority.applyTitleProof(env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:pre.pins.generation,titleSource:mine},{lease})).status,'changed','a stored proof is never replaced');
+  assert.equal((await Authority.applyTitleProof(env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:pre.pins.generation,titleSource:other},{lease})).status,'present','the same proof again is a repeat, not a second write');
+  assert.equal((await Authority.applyTitleProof(env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:pre.pins.generation,titleSource:other},{lease})).batches,0,'a repeat writes no batch');
+  { // another proof lands between the read and the write at the SAME generation: the statement itself refuses to replace it
+   const raced=await fresh();let armed=true;
+   const racing={...raced.env,DB:{...raced.env.DB,batch:async(...args)=>{if(armed&&JSON.stringify(args).includes('$.titleSource')){armed=false;assert.equal(sqlite(raced.file,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource',json('{\"source\":\"tmdb\",\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Вульфмен\",\"observedAt\":\"2026-01-01T00:00:00.000Z\"}')) WHERE tmdb_id='710295'").status,0);}return raced.env.DB.batch(...args);}}};
+   const lost=await Authority.applyTitleProof(racing,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:pre.pins.generation,titleSource:mine},{lease:raced.lease});
+   assert.equal(lost.status,'changed');assert.equal(JSON.parse(rows(raced.file,"SELECT payload_json FROM discovery_admission WHERE tmdb_id='710295'")[0].payload_json).titleSource.observedAt,'2026-01-01T00:00:00.000Z','the earlier proof is kept');
+  }
+  { const second=await fresh();const stale=await Authority.applyTitleProof(second.env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:1,titleSource:other},{lease:second.lease});assert.equal(stale.status,'changed','a row that moved since the read is refused');assert.equal(JSON.parse(rows(second.file,"SELECT payload_json FROM discovery_admission WHERE tmdb_id='710295'")[0].payload_json).titleSource,undefined); }
+  await assert.rejects(Authority.applyTitleProof(env,{filmId:'tmdb_710295',tmdbId:'710295',title:'Вульфмен',expectedGeneration:1,titleSource:{...other,languageValue:'Другое'}},{lease}),code('discovery_conflict'));
+ }
+}
 console.log('discovery-title-source: ok');

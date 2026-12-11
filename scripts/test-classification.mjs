@@ -1526,6 +1526,10 @@ export const FILES={
   "suite": "support",
   "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
  },
+ "event-film-titles-ui-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the real browser renderer and toast code in a vm, fed with a response of the real Events route. Executing this file runs no check; discovery-title-source-events.mjs imports it."
+ },
  "event-film-titles-ui.mjs": {
   "suite": "core"
  },

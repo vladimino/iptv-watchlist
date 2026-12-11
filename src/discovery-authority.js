@@ -2057,6 +2057,35 @@ export async function applyPosters(env,rows,context={}){
  }
  return {status,batches:1};
 }
+// AIR-721 (prepared single-target repair, NOT reachable from any route, tool, Workflow or Task: no caller outside tests). The one D1 writer of a Discovery title PROOF onto an existing admission. It sets `titleSource` inside the current admission payload of ONE
+// Film and nothing else, and it moves the row to a NEW generation (the invariant of every proof-changing writer, so the commit-time source fence of the localization unit sees the change). It sits behind the same lease and generation fence as every Discovery writer and
+// touches the row only while it is still `current`, a movie, the same TMDB id and canonical identity, at exactly the generation the caller read, with the same stored title and no proof yet. Statuses: `written`, `present` (the same proof is stored: a lost reply or a
+// repeat), `changed` (superseded, another identity, another generation or title, or a different proof). A second proof is never overwritten here.
+const TITLE_PROOF_UPDATE_SQL="UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource',json(?)), generation=? WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND generation=? AND json_extract(payload_json,'$.title')=? AND json_extract(payload_json,'$.titleSource') IS NULL";
+const sameProof=(left,right)=>canonicalJson(left)===canonicalJson(right);
+async function titleProofStatus(db,row){
+ const stored=await one(db,"SELECT generation, canonical_identity, media_kind, payload_json FROM discovery_admission WHERE state='current' AND film_id=? AND tmdb_id=?",[row.filmId,row.tmdbId]);
+ if(!stored||stored.media_kind!=='movie'||stored.canonical_identity!=='tmdb:'+row.tmdbId)return {status:'changed'};
+ let payload=null;try{payload=JSON.parse(stored.payload_json);}catch{return {status:'changed'};}
+ if(payload?.titleSource!=null)return {status:sameProof(payload.titleSource,row.titleSource)&&payload.title===row.title?'present':'changed',generation:Number(stored.generation)};
+ return {status:Number(stored.generation)===row.expectedGeneration&&payload?.title===row.title?'open':'changed',generation:Number(stored.generation)};
+}
+export async function applyTitleProof(env,row,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ if(!row||typeof row.filmId!=='string'||!/^[1-9]\d{0,11}$/.test(String(row.tmdbId))||typeof row.title!=='string'||!row.title||!Number.isSafeInteger(row.expectedGeneration)||!row.titleSource||typeof row.titleSource!=='object'||row.titleSource.languageValue!==row.title)throw failed('discovery_conflict');
+ const target={filmId:row.filmId,tmdbId:String(row.tmdbId),title:row.title,expectedGeneration:row.expectedGeneration,titleSource:row.titleSource};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ if(context.programmeRunId!==undefined&&(gate.programmeRunId??null)!==(context.programmeRunId??null))throw failed('discovery_fence');
+ const db=database(env);
+ const before=await titleProofStatus(db,target);
+ if(before.status!=='open')return {status:before.status==='present'?'present':'changed',generation:before.generation??null,batches:0};
+ const statements=[fence(gate,lease,ADMISSION_FENCE_SQL+' AND programme_run_id IS ?',[gate.programmeRunId]),[FENCE_SQL,[]],[TITLE_PROOF_UPDATE_SQL,[JSON.stringify(target.titleSource),gate.generation+1,target.filmId,target.tmdbId,'tmdb:'+target.tmdbId,target.expectedGeneration,target.title]]];
+ await commit(db,statements);
+ const after=await titleProofStatus(db,target);
+ return {status:after.status==='present'?'written':'changed',generation:after.generation??null,batches:1};
+}
 // AIR-515: the conflict clause keeps a stored https poster when the incoming same-identity film has none, so a landed admission is not byte-equal to
 // what was sent. It has landed when the stored payload is the incoming film with only that preserved poster added: any other difference is not a match.
 function admissionLanded(film,json,storedJson){

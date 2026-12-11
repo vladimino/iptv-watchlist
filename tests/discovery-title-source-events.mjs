@@ -41,6 +41,29 @@ assert.deepEqual(by(after,'wst').film,{...by(before,'wst').film,title:'Вуль�
 assert.deepEqual(after.events.map(e=>e.id),before.events.map(e=>e.id),'order is unchanged');
 assert.equal(JSON.stringify([...records]),bytes,'the stored event payload bytes are unchanged');
 
+// P1.5a: the REAL renderer and the REAL toast code over the responses of the real route, before and after the producer wrote the title: the same links, the same ids, the same order, the same response metadata, no new toast, no new journal card.
+{
+ const {uiHarness}=await import('./event-film-titles-ui-lib.mjs');
+ const ui=uiHarness();
+ const hrefs=ui.hrefs;
+ for(const id of ['wst','wst2','wwl']){
+  const old=ui.card(by(before,id)),now=ui.card(by(after,id));
+  assert.notEqual(now,old,id+': the visible title changed');
+  assert.deepEqual(hrefs(now),hrefs(old),id+': every link is the same');
+  assert.ok(now.includes('Вульфмен')&&!now.includes('Wolf Man'),id+': the card names the current title only');
+ }
+ assert.ok(ui.card(by(after,'wwl')).includes('Тайный дневник Верити'),'Verity is rendered as before');
+ const meta=body=>JSON.stringify(Object.fromEntries(Object.entries(body).filter(([key])=>key!=='events')));
+ assert.equal(meta(after),meta(before),'the response metadata (cursor, watermark, paging) is unchanged');
+ // the toast: the first read only records ids; the response with the current title is NOT announced and creates no journal card
+ assert.equal(await ui.refresh(before),true);assert.equal(ui.region.children.length,0);
+ assert.equal(await ui.refresh(after),true);
+ assert.equal(ui.region.children.length,0,'a title-only refresh creates no toast');assert.equal(ui.ctx.api.toastQueue.length,0);
+ assert.deepEqual([...ui.ctx.loadedEvents.keys()].sort(),after.events.map(e=>e.id).sort(),'the journal holds the same events, by the same ids');
+ assert.equal(ui.toastDetail(by(after,'wst')),'Вульфмен (2025)','the toast line shows the current title');
+ assert.equal(ui.toastDetail(by(before,'wst')),'Wolf Man (2025)');
+}
+
 // The bundled Worker (the production path) carries the writer the producer imports, ahead of the producer itself (build.mjs segment order).
 import fs from 'node:fs';
 if(fs.existsSync('dist/server/index.js')){

@@ -40,7 +40,12 @@ const MUTANTS=[
  ["the fence does not bind the observation key","film-localization-projection.js","observation_key IS ?","(observation_key IS ? OR 1=1)"],
  ["the fence does not bind the canonical identity","film-localization-projection.js","canonical_identity=?","(canonical_identity=? OR 1=1)"],
  ["the fence does not bind the stored title","film-localization-projection.js","json_extract(payload_json,'$.title')=?","(json_extract(payload_json,'$.title')=? OR 1=1)"],
- ["the fence does not bind the proof source","film-localization-projection.js","json_extract(payload_json,'$.titleSource.source')='tmdb'","(json_extract(payload_json,'$.titleSource.source')='tmdb' OR 1=1)"]
+ ["the fence does not bind the proof source","film-localization-projection.js","json_extract(payload_json,'$.titleSource.source')='tmdb'","(json_extract(payload_json,'$.titleSource.source')='tmdb' OR 1=1)"],
+ ["the repair skips its pins","discovery-title-proof-repair.js","if(!pins||pins.generation!==target.generation||pins.payloadDigest!==target.payloadDigest||pins.title!==target.title)return","if(false)return"],
+ ["the repair accepts another film's detail","discovery-title-proof-repair.js","if(String(movie?.id)!==out.tmdbId)return","if(false)return"],
+ ["the repair rewrites a stored proof","discovery-authority.js"," AND json_extract(payload_json,'$.titleSource') IS NULL\";","\";"],
+ ["the proof write keeps the old generation","discovery-authority.js","json(?)), generation=? WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND generation=?","json(?)), generation=generation+0*? WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND generation=?"],
+ ["the repair calls the provider again for a stored proof","discovery-title-proof-repair.js","if(!target.hasProof){","if(true){"]
 ];
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));
