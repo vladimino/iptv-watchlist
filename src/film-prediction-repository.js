@@ -127,14 +127,15 @@ function pointerCas(filmId,expected){
 // Separate operation-specific migration and cutover authorization is untouched: this adds no second control mechanism, it only refuses a write that omits the existing ones.
 function fenceOf(fence,{run}){
  if(!fence||typeof fence!=='object'||Array.isArray(fence))return {problem:'fence_required',detail:'fence'};
- const {control=null,lease=null,authority=null,runOpen=null}=fence;
+ const {control=null,lease=null,authority=null,runOpen=null,gate=null}=fence;
  if(!control||typeof control!=='object')return {problem:'fence_required',detail:'control'};
  if(control.journalActive!==undefined&&typeof control.journalActive!=='boolean')return {problem:'invalid_input',detail:'fence_control'};
  if(run&&!lease)return {problem:'fence_required',detail:'lease'};
  if(lease!==null&&(typeof lease!=='object'||!text(lease.runId)||!Number.isInteger(lease.epoch)||!text(lease.token)))return {problem:'invalid_input',detail:'fence_lease'};
  if(authority!==null&&(typeof authority!=='object'||!Number.isInteger(authority.generation)))return {problem:'invalid_input',detail:'fence_authority'};
  if(runOpen!==null&&(typeof runOpen!=='object'||!text(runOpen.runId)||(lease&&runOpen.runId!==lease.runId)))return {problem:'invalid_input',detail:'fence_run_open'};
- return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[]),...(runOpen?[runOpenGuard(runOpen.runId)]:[])]};
+ if(gate!==null&&(typeof gate!=='object'||typeof gate.condition!=='string'||!/^SELECT /.test(gate.condition)||gate.condition.includes(';')||!Array.isArray(gate.binds)||gate.binds.some(b=>!['string','number'].includes(typeof b))))return {problem:'invalid_input',detail:'fence_gate'};
+ return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[]),...(runOpen?[runOpenGuard(runOpen.runId)]:[]),...(gate?[cas(gate.condition,gate.binds)]:[])]};
 }
 // The staged row a commit settles, as structured input: {authority:{generation}, itemDigest, heldByRunId}. The Film is the commit's own Film.
 function stageOf(filmId,stage,at){
@@ -656,7 +657,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
 
  // Retry or hold control state (ADR 0152): the only mutable per-Film settle state. Saved under the fence; a successful commitVersion deletes it in its own batch.
- async function saveRetry({filmId,attempts,retryAt=null,failedAt,kind,lastRunId=null,validationSummary=null,expected:observed=null,fence,now:at=stamp()}){
+ async function saveRetry({filmId,attempts,retryAt=null,failedAt,kind,lastRunId=null,validationSummary=null,expected:observed=null,observedRetry=null,fence,now:at=stamp()}){
   if(!text(filmId)||!filmId.startsWith('film:')||!integer(attempts,1)||(retryAt!=null&&!iso(retryAt))||!iso(failedAt)||!text(kind)||kind.length>80||(lastRunId!=null&&(!text(lastRunId)||lastRunId.length>100)))return refuse('invalid_input','retry');
   const built=fenceOf(fence,{run:true});if(built.problem)return refuse(built.problem,built.detail);
   let summary=null;if(validationSummary!=null){try{summary=typeof validationSummary==='string'?validationSummary:JSON.stringify(validationSummary);JSON.parse(summary);}catch{return refuse('invalid_input','retry_summary');}}
@@ -665,7 +666,8 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // an optional pointer observation: a retry that is healed late must not outlive a success that moved the pointer meanwhile (the commit deletes the retry row in its own batch)
   let expected=null;
   if(observed!==null){const bad=expectedProblem(observed);if(bad)return refuse('invalid_input',bad);expected=normalizeExpected(observed);}
-  const refusal=await commit([...built.statements,ownerCas(filmId),...(expected?[pointerCas(filmId,expected)]:[]),['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,failed_at=excluded.failed_at,kind=excluded.kind,last_run_id=excluded.last_run_id,validation_summary_json=excluded.validation_summary_json,updated_at=excluded.updated_at',[filmId,attempts,retryAt,failedAt,kind,lastRunId,summary,at]]],{filmId,expected});
+  const retryCas=observedRetry===null?[]:[observedRetry.state==='absent'?cas('SELECT NOT EXISTS (SELECT 1 FROM film_prediction_retry WHERE film_id=?)',[filmId]):cas('SELECT COUNT(*) FROM film_prediction_retry WHERE film_id=? AND attempts=? AND last_run_id IS ? AND updated_at=?',[filmId,observedRetry.attempts,observedRetry.lastRunId??null,observedRetry.updatedAt])];
+  const refusal=await commit([...built.statements,ownerCas(filmId),...(expected?[pointerCas(filmId,expected)]:[]),...retryCas,['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,failed_at=excluded.failed_at,kind=excluded.kind,last_run_id=excluded.last_run_id,validation_summary_json=excluded.validation_summary_json,updated_at=excluded.updated_at',[filmId,attempts,retryAt,failedAt,kind,lastRunId,summary,at]]],{filmId,expected});
   return refusal??{ok:true,outcome:'committed',wrote:true,filmId};
  }
  async function clearRetry({filmId,fence}){
@@ -712,7 +714,10 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ // The versions a run issued (the durable evidence a terminal reconcile counts) and the in-batch count guard of the same fact.
+ async function readVersionsOfRun(runId){return many('SELECT film_id,version_id FROM film_prediction_version WHERE run_id=?',[runId]);}
+ const runVersionCountGuard=(runId,count)=>cas('SELECT count(*)=? FROM film_prediction_version WHERE run_id=?',[count,runId]);
+ return {readVersionsOfRun,runVersionCountGuard,readCurrent,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 

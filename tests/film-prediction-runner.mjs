@@ -22,7 +22,7 @@ for(const file of ['src/domain/film-person.js','src/sources.js','src/discovery.j
  vm.runInContext(fs.readFileSync(file,'utf8'),vmContext,{filename:file});
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 const legacy=name=>vm.runInContext(name,vmContext);
-const contracts=Object.fromEntries(['fingerprintIssues','predictionIssues','assessmentIssues','pickPrediction','deriveFingerprintSource','callerFailureIssues','callerFailureClaim'].map(name=>[name,(...args)=>plain(legacy(name)(...args))]));
+const contracts=Object.fromEntries(['fingerprintIssues','predictionIssues','assessmentIssues','pickPrediction','deriveFingerprintSource','callerFailureIssues','callerFailureClaim','assessPredictionConfidence'].map(name=>[name,(...args)=>plain(legacy(name)(...args))]));
 const BATCH_RUNNER=plain(legacy('BATCH_RUNNER'));
 const EXECUTION=plain(legacy('EXECUTION'));
 const execution=Object.fromEntries(Object.entries(EXECUTION).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
@@ -65,7 +65,8 @@ function world({films=6,planner=null}={}){
  w.planner=planner||{select:async({size})=>{const ids=w.selected.slice(0,size);return {ids,outcome:w.outcome,recovery:[],ordinary:ids,unfilled:Math.max(0,size-ids.length),unclassifiedTail:false};},
   inspect:async ids=>ids.map(filmId=>({filmId,eligible:!w.ineligible.has(filmId),modelInputReady:!w.ineligible.has(filmId),work:true}))};
  w.compat=async({filmId})=>w.verdicts.has(filmId)?w.verdicts.get(filmId):{verdict:'generate'};
- w.cutover={read:async()=>({...w.cut})};
+ w.gateOpen=true;
+ w.cutover={read:async()=>({...w.cut}),guard:generation=>({condition:'SELECT CASE WHEN ?=1 THEN 1 ELSE 0 END',binds:[w.gateOpen?1:0]})};
  w.build=(o={})=>Run.createFilmPredictionRunner({db:o.db??db,repository:o.repository??repository,planner:o.planner??w.planner,readInputs:o.readInputs??w.readInputs,contracts,compat:o.compat??w.compat,cutover:o.cutover??w.cutover,now:()=>w.time});
  w.runner=w.build();
  return w;
@@ -377,6 +378,182 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  assert.equal(out.manifest.selectedIds.length,5);
 }
 
+// ---- 12b. review round 2: the Film commit / receipt / terminal window, reconcile, count guard, hold and marker guards -------------------------------------------------------------------------------------------
+{
+ // a lost receipt is rebuilt from the durable version before the terminal Event, with the pinned settlement kind
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1','film:2']});
+ await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ const lost=await runOf(w);delete lost.results['film:1'];
+ sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(lost).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});
+ assert.equal(done.ok,true,JSON.stringify(done));
+ const run=await runOf(w);
+ assert.equal(run.results['film:1'].kind,'created');assert.equal(run.results['film:1'].reconciled,true);
+ const event=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(event.added,1,'the terminal Event counts the committed Film even though its receipt was lost');
+ // the lost-receipt replay settles with the durable kind, never an understated already_current
+ const w2=world();
+ const {manifest:m2}=await started(w2,{ids:['film:1']});
+ await w2.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m2,'film:1')]});
+ const l2=await runOf(w2);delete l2.results['film:1'];
+ sql(w2.file,"UPDATE prediction_run SET document_json='"+JSON.stringify(l2).replace(/'/g,"''")+"' WHERE run_id='run1'");
+ await w2.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m2,'film:1')]});
+ assert.equal((await runOf(w2)).results['film:1'].kind,'created');
+ // a commit that lands AFTER the complete's reconcile read but before its close makes the close fail its count guard; complete re-reads, reconciles it and settles once
+ const w3=world();
+ const {manifest:m3}=await started(w3,{ids:['film:1','film:2']});
+ await w3.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(m3,'film:1')]});
+ let injected=false;
+ const racing=w3.build({repository:{...w3.repository,readVersionsOfRun:async id=>{
+  const rows=await w3.repository.readVersionsOfRun(id);
+  if(!injected){injected=true;
+   const fp=Repo.fingerprintIdentityOf({kind:'fixture',content:'late',fingerprintSchemaVersion:1});
+   const payload={filmId:'film:2',predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:iso(NOW+3)};
+   const late=await w3.repository.commitVersion({filmId:'film:2',expected:{state:'absent'},version:{versionId:Repo.versionIdOf(payload),payloadJson:JSON.stringify(payload),predictedRating:3,probability4Plus:0.3,confidence:'low',profileVersion:3,profileHash:PROFILE.hash,predictionPromptVersion:1,runId:'run1',generatedAt:iso(NOW+3)},
+    generation:{runId:'run1',inputDigest:'late',discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:iso(NOW+3)},basis:basisOf('late'),generationBasis:basisOf('late'),fence:{control:{},lease:LEASE}});
+   assert.equal(late.ok,true,JSON.stringify(late));
+  }
+  return rows;}}});
+ const closed=await racing.complete({runId:'run1',lease:LEASE});
+ assert.equal(closed.ok,true,JSON.stringify(closed));assert.equal(injected,true);
+ const ev3=JSON.parse(sql(w3.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(ev3.added,2,'the late commit is in the one terminal Event');assert.equal(count(w3.file,'prediction_event_outbox',"run_id='run1'"),1);
+}
+{
+ // a complete that races a hold leaves no new stage work on the terminal run (the stage batch carries the run-open guard)
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ let closedOnce=false;
+ const closing={...contracts,assessPredictionConfidence:(...args)=>{
+  if(!closedOnce){closedOnce=true;const run=JSON.parse(sql(w.file,"SELECT document_json d FROM prediction_run WHERE run_id='run1'")[0].d);sql(w.file,"UPDATE prediction_run SET document_json='"+JSON.stringify({...run,status:'complete'}).replace(/'/g,"''")+"' WHERE run_id='run1'");}
+  return contracts.assessPredictionConfidence(...args);}};
+ const runner=Run.createFilmPredictionRunner({db:w.db,repository:w.repository,planner:w.planner,readInputs:w.readInputs,contracts:closing,compat:w.compat,cutover:w.cutover,now:()=>w.time});
+ const out=await runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(out.ok,false,JSON.stringify(out));
+ assert.equal(count(w.file,'prediction_batch_stage'),0,'no stage work is left on a terminal run');
+}
+{
+ // the mandatory marker seam: a guard that says closed refuses every write in its own batch, nothing is written
+ const w=world();
+ w.selected=['film:1'];
+ w.gateOpen=false;
+ const before=snapshot(w.file);
+ const startClosed=await w.runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE});
+ assert.equal(startClosed.ok,false);assert.equal(snapshot(w.file),before,'the manifest and the run are guarded');
+ w.gateOpen=true;
+ const {manifest}=await started(w,{ids:['film:1']});
+ w.gateOpen=false;
+ const frozen=snapshot(w.file);
+ const submitted=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(count(w.file,'film_prediction_version'),0,'the Film commit is guarded');
+ const held=await w.runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(held.ok,false);
+ assert.equal(snapshot(w.file),frozen);void submitted;
+ w.gateOpen=true;
+}
+{
+ // the adopted or replayed manifest is accepted only for the same invocation
+ const w=world();
+ await started(w,{ids:['film:1']});
+ sql(w.file,"DELETE FROM prediction_run WHERE run_id='run1'");
+ w.selected=['film:1'];
+ const changed={...CONTEXT,profileHash:H('profile2'),profileVersion:4};
+ refused(await w.runner.start({runId:'run1',size:3,context:changed,profile:{hash:H('profile2'),version:4},lease:LEASE}),'manifest_conflict');
+ assert.equal(count(w.file,'prediction_run'),0,'a different invocation never creates a run from the adopted manifest');
+ refused(await w.runner.start({runId:'run1',size:3,context:{...CONTEXT,predictionPromptVersion:2},profile:PROFILE,lease:LEASE}),'manifest_conflict');
+ refused(await w.runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:{...LEASE,epoch:2}}),'lease_lost');
+ const ok=await w.runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE});
+ assert.equal(ok.ok,true,JSON.stringify(ok));assert.equal(ok.replay,true);
+}
+
+// ---- 12c. review round 2: exact settlement identity of failures, the held stage and retry concurrency -------------------------------------------------------------------------------------------------------
+{
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1','film:2']});
+ // hold -> failure -> useHeld: a film the run recorded as failed is never committed from the stage
+ await w.runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ const bad={...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}};
+ assert.equal((await w.runner.submit({runId:'run1',lease:LEASE,items:[bad]})).results['film:1'].status,'validation_failure');
+ const drained=await w.runner.submit({runId:'run1',lease:LEASE,useHeld:true});
+ assert.equal(drained.results['film:1'].refusal,'idempotency_collision');assert.equal(count(w.file,'film_prediction_version'),0);
+ // two different invalid bodies with the same validation issues are not the same submission
+ const other=await w.runner.submit({runId:'run1',lease:LEASE,items:[{...bad,prediction:{...predictionOf(),predictedRating:10}}]});
+ assert.equal(other.results['film:1'].refusal,'idempotency_collision');
+ // a malformed caller failure is a request error: refused, nothing recorded, no attempt consumed
+ const claim=await w.runner.submit({runId:'run1',lease:LEASE,items:[{filmId:'film:2',inputDigest:manifest.films[1].inputDigest,failure:{kind:'not_a_kind'}}]});
+ assert.equal(claim.results['film:2'].refusal,'invalid_input');assert.equal(sql(w.file,"SELECT COUNT(*) n FROM film_prediction_retry WHERE film_id='film:2'")[0].n,0);
+ assert.equal((await runOf(w)).failures['film:2'],undefined);
+ // a valid failure for a film whose input moved is reported stale and consumes no attempt
+ w.inputs.set('film:2',{...recordOf('film:2'),modelInputDigest:H('moved-before-failure')});
+ const stale=await w.runner.submit({runId:'run1',lease:LEASE,items:[{...submitOf(manifest,'film:2'),prediction:{predictedRating:9}}]});
+ assert.equal(stale.results['film:2'].status,'stale_input');assert.equal((await runOf(w)).failures['film:2'],undefined);
+}
+{
+ // racing retry writers: a rival retry transition between the heal's read and its write is never overwritten
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ let raced=false;
+ w.runner=w.build({repository:{...w.repository,readRetry:async ids=>{
+  const out=await w.repository.readRetry(ids);
+  if(!raced){raced=true;sql(w.file,"INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES ('film:1',5,NULL,'"+iso(NOW)+"','parse_error','rival',NULL,'"+iso(NOW)+"')");}
+  return out;}}});
+ const out=await w.runner.submit({runId:'run1',lease:LEASE,items:[{...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}}]});
+ assert.equal(out.retryHeal,'pending');
+ assert.equal(sql(w.file,"SELECT attempts,last_run_id FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,5,'the newer retry transition is kept');
+ w.runner=w.build();
+ const healed=await w.runner.complete({runId:'run1',lease:LEASE});
+ assert.equal(healed.ok,true,JSON.stringify(healed));
+ assert.equal(sql(w.file,"SELECT attempts FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,6,'the next heal observes the rival row and grows forward');
+}
+{
+ // the Worker-derived confidence assessment is stored on the version, from the exact bound fingerprint
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ const film=await w.repository.readFilm('film:1');
+ const derived=contracts.deriveFingerprintSource(fingerprintOf('film:1'),{id:'film:1',title:'Title film:1'});
+ assert.deepEqual(film.version.payload.confidenceAssessment,contracts.assessPredictionConfidence({...derived,fingerprintHash:film.boundGeneration.row.fingerprint_hash}));
+}
+{
+ // reuse: only the film's authorized occurrence (current or bound) can be reused; another stored occurrence is refused; a transferable stage row is bound to its exact triple
+ const w=world();
+ const first=await started(w,{ids:['film:1']});
+ await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(first.manifest,'film:1',{label:'one'})]});
+ await w.runner.complete({runId:'run1',lease:LEASE});
+ const g1=(await w.repository.readFilm('film:1')).boundGeneration;
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});
+ w.inputs.set('film:1',{...recordOf('film:1'),modelInputDigest:H('input:film:1:v2'),basis:basisOf('film:1:v2')});w.selected=['film:1'];
+ const second=await w.runner.start({runId:'run2',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ await w.runner.submit({runId:'run2',lease:LEASE2,items:[submitOf(second.manifest,'film:1',{label:'two'})]});
+ await w.runner.complete({runId:'run2',lease:LEASE2});
+ const g2=(await w.repository.readFilm('film:1')).boundGeneration;
+ assert.notEqual(g1.eventId,g2.eventId);
+ leaseRow(w.file,{runId:'run3',epoch:3,token:'tok3'});
+ w.inputs.set('film:1',{...recordOf('film:1'),modelInputDigest:H('input:film:1:v3'),basis:basisOf('film:1:v3')});
+ w.verdicts.set('film:1',{verdict:'reuse',eventId:g1.eventId,hash:g1.row.fingerprint_hash,schema:g1.row.schema_version});
+ const stale=await w.runner.start({runId:'dry3',size:3,context:CONTEXT,dryRun:true});
+ assert.equal(stale.manifest.skipped[0].reason,'reuse_invalid','a stored but not authorized occurrence cannot be reused');
+ w.verdicts.set('film:1',{verdict:'reuse',eventId:g2.eventId,hash:g2.row.fingerprint_hash,schema:g2.row.schema_version});
+ const good=await w.runner.start({runId:'run3',size:3,context:CONTEXT,profile:PROFILE,lease:{runId:'run3',epoch:3,token:'tok3'}});
+ assert.equal(good.manifest.films[0].reuse.promptVersion,g2.row.prompt_version);
+ assert.ok(good.manifest.films[0].reuse.confidenceAssessment);
+}
+{
+ // a transferable stage row is authorized by its exact (film, digest, holder) triple: a replaced row under the same film id is never drained
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ await w.runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});w.selected=['film:1'];
+ const next=await w.runner.start({runId:'run2',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ assert.equal(next.manifest.transferableStage.length,1);
+ sql(w.file,"UPDATE prediction_batch_stage SET item_digest='"+H('replaced')+"' WHERE film_id='film:1'");
+ const drained=await w.runner.submit({runId:'run2',lease:LEASE2,useHeld:true});
+ assert.equal(drained.ok,true,JSON.stringify(drained));
+ assert.ok(drained.results['film:1']===undefined||drained.results['film:1'].refusal==='stage_changed','a replaced row is never committed: it is outside the pinned triple or refused by the stage settlement');
+ assert.equal(count(w.file,'film_prediction_version'),0);
+}
+
 // ---- 14. old marker: nothing is reachable --------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const old=path.join(dir,'old-marker.sqlite');
@@ -385,7 +562,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  leaseRow(old);
  const db=d1Standin(old);
  const repository=Repo.createFilmPredictionRepository(db,{now:()=>iso(NOW)});
- const runner=Run.createFilmPredictionRunner({db,repository,planner:{select:async()=>({ids:['film:1'],outcome:'filled'}),inspect:async()=>[]},readInputs:async ids=>new Map(ids.map(id=>[id,recordOf(id)])),contracts,compat:async()=>({verdict:'generate'}),cutover:{read:async()=>({state:'open',keyScheme:'film_id',generation:1})},now:()=>NOW});
+ const runner=Run.createFilmPredictionRunner({db,repository,planner:{select:async()=>({ids:['film:1'],outcome:'filled'}),inspect:async()=>[]},readInputs:async ids=>new Map(ids.map(id=>[id,recordOf(id)])),contracts,compat:async()=>({verdict:'generate'}),cutover:{read:async()=>({state:'open',keyScheme:'film_id',generation:1}),guard:()=>({condition:'SELECT 1',binds:[]})},now:()=>NOW});
  const before=snapshot(old);
  const out=await runner.start({runId:'run1',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE});
  assert.equal(out.ok,false);
