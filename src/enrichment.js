@@ -410,9 +410,26 @@ const fingerprintFacet=(f,usable=fingerprintCurrent(f))=>usable&&f?{plotMechanic
 // genre-specific dimensions) and the schema of the exact fingerprint. Copied from the full fingerprint, bound to its hash.
 const fingerprintImpactFacet=f=>f&&typeof f.fingerprintHash==='string'&&f.fingerprintHash?{fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.fingerprintSchemaVersion??null,fingerprintPromptVersion:f.fingerprintPromptVersion??null,invalidatedAt:f.invalidatedAt||null,plotMechanics:Array.isArray(f.plotMechanics)?[...f.plotMechanics]:null,execution:isObject(f.execution)?{...f.execution}:null}:null;
 const predictionCurrent=(p,profile,f)=>!!p&&!!profile&&fingerprintCurrent(f)&&p.tasteProfileVersion===profile.version&&p.tasteProfileHash===profile.profileHash&&p.fingerprintHash===f.fingerprintHash&&p.fingerprintSchemaVersion===FINGERPRINT_SCHEMA_VERSION&&p.predictionPromptVersion===PREDICTION_PROMPT_VERSION;
+// AIR-918 (ADR 0245 node P17b): the addressed per-Film branch. `PredictionFilmState` is the DORMANT global of the Worker bundle (P17e puts it there; today nothing defines it): `readerFor(env)` answers the reader of
+// src/film-prediction-film-state.js. ONE authority per operation: with the global UNDEFINED (genuinely unwired, today's bundle) the old keys are read exactly as before; with it DEFINED the whole read, the actual legacy
+// read included, runs inside the reader's route pin (`serve`): under `legacy` the old read is made and the route is checked again, under `film_id` the one Film is read by its canonical id (never an R2 key, a whole
+// document or an alias) and the old read is never made, and a route that moved or cannot be read, an unprovable Film or a missing reader throws (the callers' existing "unavailable" path) and is never answered from the other authority.
+async function readFilmStateRouted(env,id,legacyRead){
+ if(typeof PredictionFilmState==='undefined')return legacyRead();
+ const reader=PredictionFilmState.readerFor(env);
+ if(!reader)throw new Error('prediction_film_state_reader_unavailable');
+ return reader.serve(id,legacyRead);
+}
+// The caller's own UNROUTED read of the old authority. A consumer that already runs inside a pinned operation (per-Film diagnostics, the recovery preview) composes its legacy branch from THIS helper, never from the routed
+// `readFilmState*` below: a nested routed read would select a route and a token of its own inside the outer pin.
+async function readFilmStateLegacy(env,id,{currentOnly=false}={}){
+ const key=filmKey(id);
+ const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),currentOnly?loadJSON(env,key+'predictions.json',{currentOnly:true}):loadJSON(env,key+'predictions.json')]);
+ return {fingerprint,predictions};
+}
 // The state a batch start needs to decide freshness and to build a manifest: the fingerprint and the current prediction, without the replaced versions.
-async function readFilmStateCurrent(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json',{currentOnly:true})]);return {fingerprint,predictions};}
-async function readFilmState(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json')]);return {fingerprint,predictions};}
+async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id,{currentOnly:true}));}
+async function readFilmState(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id));}
 function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){
@@ -896,12 +913,15 @@ async function predictionVerdictRule(profile){
  const verdict=(prediction,fingerprint,genres)=>predictionTransitionCompatibility(prediction,fingerprint,{genres},profile,FINGERPRINT_TRANSITIONS,fingerprintTarget(),modes,transitionOptions);
  return {mode,fingerprintMode,registry,transitionOptions,modes,verdict};
 }
-async function predictionFreshness(env,profile){
- const recovery=await predictionRecoveryOverlay(env);
+// `options.recovery==='excluded'` (the addressed `film_id` diagnostics, AIR-918): the legacy recovery overlay is NOT read, so the verdict is the pure compatibility rule and says so (`recoveryExcluded`); recovery
+// can only deny currency, never grant it, so a consumer may report a pure "not current" as final and a pure "current" only as compatible-with-recovery-unread.
+async function predictionFreshness(env,profile,options={}){
+ const excluded=options?.recovery==='excluded';
+ const recovery=excluded?NO_RECOVERY_OVERLAY:await predictionRecoveryOverlay(env);
  const {mode,fingerprintMode,registry,transitionOptions,modes,verdict}=await predictionVerdictRule(profile);
  const fingerprintVerdict=(fingerprint,genres)=>fingerprintCompatibility(fingerprint,{genres},FINGERPRINT_TRANSITIONS,fingerprintTarget(),fingerprintMode,transitionOptions);
  // `filmId` (optional) lets the recovery overlay deny that film's exact stored version; without it the ordinary rule alone answers.
- return {mode,fingerprintMode,needsGenres:true,registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
+ return {mode,fingerprintMode,needsGenres:true,...(excluded?{recoveryExcluded:true}:{}),registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
   state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
   indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
   // The evaluator's own verdict for an indexed item ({outcome:'current'|'compatible'|'stale',reason}); the film page shows its reason, it never re-derives one from a version number.
@@ -3773,6 +3793,8 @@ async function batchSubmitItem(env,ctx,item){
      return {result:{filmId:id,status:'needs_regeneration',compatibility,assessment:item.assessment!==undefined?'not_applicable':'not_sent',...(verdict?.reason?{reason:verdict.reason}:{})},regenerate:id};
     }
    }
+   // AIR-918: the addressed (film_id) state carries no replaced versions (`historyOmitted`). The submit writer is P6's; until it is replaced it must never rebuild a history from a state that omitted it.
+   if(state.predictions?.historyOmitted)throw new Error('prediction_history_unavailable');
    const old=stored,history=[...(state.predictions?.history||[])],pointer=await writePredictionVersion(env,id,generated),prediction={...generated,...pointer};
    // Order: version object, assessment object, guarded D1 commit. A failure here leaves unreferenced objects and an unchanged pointer; the same body replays.
    let assessmentStatus='not_sent';
