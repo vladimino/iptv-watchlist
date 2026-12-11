@@ -33,7 +33,11 @@ const MUTANTS=[
  ["the catch-up ignores its bound","canonical-discovery-admission-producer.js","[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,limit]","[from,ids[ids.length-1],DISCOVERY_LOCALIZATION_SOURCE_VERSION,99]"],
  ["the catch-up always starts at the same row","canonical-discovery-admission-producer.js","after=Math.floor(lo-1+random()*(hi-lo+1));","after=lo-1;"],
  ["the commit-time source fence is not written","film-localization-projection.js","if(witness)statements.push(witnessStatement(witness,id));","void witness;"],
- ["the localization unit ignores the deadline reserve","canonical-discovery-admission-producer.js","const tight=()=>Number.isFinite(deadline)&&Date.now()>=deadline-LOCALIZATION_RESERVE_MS;","const tight=()=>false;"]
+ ["the localization unit ignores the deadline reserve","canonical-discovery-admission-producer.js","const tight=()=>Number.isFinite(deadline)&&Date.now()>=deadline-LOCALIZATION_RESERVE_MS;","const tight=()=>false;"],
+ ["the fence does not bind the observation key","film-localization-projection.js","observation_key IS ?","(observation_key IS ? OR 1=1)"],
+ ["the fence does not bind the canonical identity","film-localization-projection.js","canonical_identity=?","(canonical_identity=? OR 1=1)"],
+ ["the fence does not bind the stored title","film-localization-projection.js","json_extract(payload_json,'$.title')=?","(json_extract(payload_json,'$.title')=? OR 1=1)"],
+ ["the fence does not bind the proof source","film-localization-projection.js","json_extract(payload_json,'$.titleSource.source')='tmdb'","(json_extract(payload_json,'$.titleSource.source')='tmdb' OR 1=1)"]
 ];
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'discovery-adm-mutants-'));

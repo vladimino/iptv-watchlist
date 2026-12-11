@@ -175,7 +175,7 @@ export async function discoveryLocalizationUnit(env,row,at){
  const source={source:'discovery',value:proof.languageValue,sourceVersion:DISCOVERY_LOCALIZATION_SOURCE_VERSION,provenance:{upstream:proof.source,language:proof.language,languageBasis:proof.languageBasis,languageValue:proof.languageValue},observedAt:proof.observedAt};
  const inputs=await readProjectionInputs(env,plan.id,[source]);
  // The witness binds the COMMITTED observation (generation, value, observation time as stored) into the operation's evidence and into the fence of the write batch itself.
- const witness={kind:'discovery_admission',tmdbId:String(row.tmdb_id),generation:Number(row.generation),value:proof.languageValue,observedAt:entry.titleSource.observedAt};
+ const witness={kind:'discovery_admission',tmdbId:String(row.tmdb_id),generation:Number(row.generation),value:proof.languageValue,observedAt:entry.titleSource.observedAt,canonicalIdentity:String(row.canonical_identity??''),observationKey:row.observation_key==null?null:String(row.observation_key),title:String(entry.title??'')};
  return {id:plan.id,input:{id:plan.id,at,sources:[source],inputs,witness}};
 }
 // ONE committed admission row -> its localization. The row is read again here (state `current`), so a superseded or re-admitted entry is never written from memory. No proof: {state:'none'}; no Film: {state:'absent'}.
@@ -190,7 +190,7 @@ export async function applyDiscoveryLocalization(env,{tmdbId,now,replan,policy=R
  return applyFilmLocalizationProjection(env,{origin:DISCOVERY_ORIGIN,event:LOCALIZATION_EVENT+Number(row.generation),input:unit.input,replan,now:clock,policy});
 }
 // The CURRENT admission row of a movie id: the producer's own source for every re-plan.
-const currentAdmission=(db,tmdbId)=>one(db,"SELECT tmdb_id,payload_json,generation,observation_key FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
+const currentAdmission=(db,tmdbId)=>one(db,"SELECT tmdb_id,payload_json,generation,observation_key,canonical_identity FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
 // The environment-bound registry for the origin's own reconcile: the receipt stores no payload, so the re-plan reads the producer's own source, the CURRENT admission row of the Film's tmdb id.
 export function discoveryAdmissionRegistry(env,now){
  const replan=async receipt=>{

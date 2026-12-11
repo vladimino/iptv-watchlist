@@ -247,12 +247,24 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  await run('the admission is replaced by a payload without proof',"UPDATE discovery_admission SET payload_json=json_remove(payload_json,'$.titleSource') WHERE tmdb_id='710295'",false);
  await run('the proven value changes',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource.languageValue','Другое') WHERE tmdb_id='710295'",false);
  await run('the trusted tmdb claim is lost',"UPDATE film_external_id SET trusted=0 WHERE value='710295' AND scheme='tmdb'",false);
+ // a changed proof IDENTITY under the very same generation (no writer does this; the fence must not depend on that): every bound part is asserted
+ await run('the stored title changes under the same generation',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.title','Другой') WHERE tmdb_id='710295'",false);
+ await run('the observation key appears under the same generation',"UPDATE discovery_admission SET observation_key='k-moved' WHERE tmdb_id='710295'",false);
+ await run('the canonical identity changes under the same generation',"UPDATE discovery_admission SET canonical_identity='tmdb:1' WHERE tmdb_id='710295'",false);
+ await run('the proof source changes under the same generation',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource.source','epg') WHERE tmdb_id='710295'",false);
+ await run('the observation time changes under the same generation',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource.observedAt','2026-12-09T11:00:00.000Z') WHERE tmdb_id='710295'",false);
+ // the poster update is the one legitimate same-generation payload change: it does not touch the proof, so it does not block
+ await run('the poster of the admission changes (generation unchanged)',"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.poster','https://image.tmdb.org/t/p/w500/x.jpg') WHERE tmdb_id='710295'",true);
  // an unrelated write between the read and the batch does not block it, and no interleaving: the control publishes
  await run('control: nothing moved',"SELECT 1",true);
  // after the refusal the obligation stays derivable: the next catch-up publishes the CURRENT observation of the new generation, once.
  const {file}=await run('re-admitted',"UPDATE discovery_admission SET generation=8 WHERE tmdb_id='710295'",false);
+ // the OWN-ORIGIN RECONCILE (no catch-up, no sweep) is the replay path of the refused receipt: it replans against the CURRENT generation and the source fence is applied again on that write
+ const replay=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:0});
+ const afterReplay=sources(file).length;
  const next=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:5});
- assert.equal(next.localized,1);assert.equal(sources(file).length,1);
+ assert.equal(afterReplay+(next.localized||0),1,'the refused observation is published exactly once, by the replay or by the catch-up');assert.equal(sources(file).length,1);
+ assert.ok(replay.reconciled>=0);
  // the same content in a LATER generation is another operation identity: it is not replayed as the earlier one.
  const receipts=rows(file,"SELECT request_id,state FROM canonical_write_receipt WHERE operation='film_localization_projection' ORDER BY request_id");
  assert.equal(receipts.filter(item=>item.state==='applied').length,1,'exactly one applied publication');
@@ -316,5 +328,33 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  assert.equal(sources(file).length,0);
  const later=await admitWolf(file,[],{localizationLimit:5});
  assert.equal(later.localized,1,'the deferred obligation is settled by a later call');assert.equal(later.applied,0);
+}
+// P1.2b: the REAL writer path. `upsertAdmissions` stores the committed row (new generation), the Worker hook admits the film and publishes the proven title through the projection unit; a second call with the same content (a lost response, a re-run) is a settled no-op,
+// never a second publication; the real writer sets no observation key for a Discovery entry without one, so the witness binds null and the fence still holds.
+{
+ const Authority=await import(pathToFileURL(path.join(SRC,'discovery-authority.js')).href);
+ const {MemoryBucket}=await import('./memory-bucket.mjs');
+ const file=database('open');world(file);
+ assert.equal(sqlite(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1").status,0);
+ const env={...envOf(file),BUCKET:new MemoryBucket(),discoveryLease:null};
+ const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});env.discoveryLease=taken.lease;
+ await Authority.ingestLedger(env,{programmeRunId:'run-title',handoff:true,lease:taken.lease,items:(async function*(){yield {key:'obs-w',title:'W',normalizedTitle:'w',year:2025,durations:[100],shows:[],seenInLatestSnapshot:true,lastAiring:Date.now()+3600000};})()});
+ const previous=globalThis.CanonicalDiscoveryAdmission;
+ globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:()=>T})};
+ try{
+  const first=await Authority.upsertAdmissions(env,{tmdb_710295:wolfEntry()},{lease:taken.lease,canonicalDeadline:Date.now()+60000});
+  assert.deepEqual(first.written,['tmdb_710295']);
+  const row=rows(file,"SELECT generation,observation_key,canonical_identity FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0];
+  assert.ok(row.generation>=1&&row.observation_key===null,'the real writer stores a generation and no observation key for this entry');
+  assert.deepEqual(sources(file).map(item=>item.value),['Вульфмен'],'the proven title reaches the canonical source through the real writer');
+  assert.equal((await titleOf(file)).value,'Вульфмен');
+  const applied=()=>rows(file,"SELECT request_id FROM canonical_write_receipt WHERE operation='film_localization_projection' AND state='applied'").length;
+  assert.equal(applied(),1);
+  // a repeat of the same content in a LATER generation (lost response, re-run): settled, no second publication
+  const again=await Authority.upsertAdmissions(env,{tmdb_710295:wolfEntry()},{lease:taken.lease,canonicalDeadline:Date.now()+60000});
+  assert.deepEqual(again.written,['tmdb_710295']);
+  assert.ok(rows(file,"SELECT generation FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0].generation>row.generation,'the real writer moves the generation on every upsert');
+  assert.equal(applied(),1,'the same observation is not published twice');assert.equal(sources(file).length,1);
+ }finally{if(previous===undefined)delete globalThis.CanonicalDiscoveryAdmission;else globalThis.CanonicalDiscoveryAdmission=previous;}
 }
 console.log('discovery-title-source: ok');
