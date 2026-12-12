@@ -12,11 +12,11 @@ Status: one operator submission, read/classify only. No import, no Phase 2, no r
 
 | TMDB id | Outcome | Detail |
 |---|---|---|
-| 27205 | `classified`, state `unresolved`, reason `not_a_landing`, stop | Exact search page: HTTP 200, 87,609 body bytes, complete markup, `candidateCount` 0, no next page, capture `complete`. Requests: 1 preflight read, 1 search, 0 shortlink, 0 film, 0 TMDB import. |
+| 27205 | `classified`, state `unresolved`, reason `not_a_landing`, stop | Exact search page: HTTP 200, body length 87,609 (UTF-16 code units, not measured bytes), complete markup, `candidateCount` 0, no next page, capture `complete`. Requests: 1 preflight (TMDB movie-detail check), 1 search, 0 shortlink, 0 film, 0 TMDB import. |
 | 603 | `not_attempted` (`after_stop`) | 0 requests. |
 | 128876 | `not_attempted` (`after_stop`) | 0 requests. Zero-result control `unavailable` (`control_not_attempted`). |
 
-Totals: 1 Letterboxd request (search), 0 TMDB requests, 0 imports.
+Totals: 1 Letterboxd request (search), 1 TMDB request (the movie-detail check of the preflight, counted as `preflight.total` 1), 0 imports. Both are inside the approved ceiling (at most 12 Letterboxd and 2 TMDB requests).
 
 ## Readback (19:21:14 UTC, preview, no write)
 
@@ -33,7 +33,7 @@ Scope: analysis of the code and the already retained facts only. No upstream cal
 ### What is established
 
 - The request was the exact search URL `https://letterboxd.com/search/tmdb%3A27205/` (`createReverseTransport`, `isExactSearchUrl`). The final URL class was `exact_search`: no redirect to a film landing.
-- The answer was HTTP 200, 87,609 body bytes, complete markup (the body ends with `</html>`), not a challenge page (the challenge check runs first and would have stopped as a typed signal), no next-page link, and `searchFilmPaths` found zero film paths.
+- The answer was HTTP 200, body length 87,609 (UTF-16 code units, not measured bytes), complete markup (the body ends with `</html>`), not a challenge page (the challenge check runs first and would have stopped as a typed signal), no next-page link, and `searchFilmPaths` found zero film paths.
 - `searchFilmPaths` accepts only `<div ... data-component-class="LazyPoster" ... data-item-link="/film/<slug>/">`. Zero such tags with a valid link yields `candidateCount` 0.
 - With zero candidates and no composition-supplied zero-result recognizer, the transport returns the search response unchanged (the import branch is unreachable by design in Phase 1), so the classifier reports `unresolved` / `not_a_landing`. This is the specified STOP, not a defect in the stop logic.
 
@@ -54,3 +54,8 @@ For the 87,609-byte page: how many `data-component-class="LazyPoster"` tags it h
 
 1. Offline, testable: extend the Phase 1 `observation` with bounded structural counters that carry no page text (`lazyPosterTags`, `filmHrefCount`, `dataItemLinkCount`, `resultItemCount`, `noResultsMarker` boolean), so any future search answer discloses which explanation holds without retaining the body. This closes the observability gap and changes no request.
 2. Then, only with a separate exact envelope and owner GO: one read-only GET of the same search URL for TMDB 27205 (1 Letterboxd request, no import, shared cooldown), to read those counters. Until then no new upstream request is made.
+
+
+## Correction (same day)
+
+The first version of this note, the runbook status paragraph and the AIR-825 handoff comment said "0 TMDB requests". That was wrong: the run reported `preflight.total` 1, and the preflight is the TMDB movie-detail check, so exactly one TMDB request was made (within the approved ceiling of two). The observed counts are otherwise unchanged. The `bodyBytes` value is the JavaScript string length (UTF-16 code units) of the decoded page, not a measured UTF-8 byte count.
