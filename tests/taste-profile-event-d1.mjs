@@ -24,7 +24,15 @@ const record=(version,over={})=>({version,schemaVersion:1,updatedAt:AT,profileHa
 const live=current=>async()=>current;
 
 // ---- inert: nothing of the runtime reaches the adapter ------------------------------------------------------------------------------------------------------------------------------
-for(const file of ['src/worker.js','build.mjs','src/enrichment.js','src/prediction-d1.js','src/event-publication.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('taste-profile-event-d1'),file+' does not reference the adapter');
+// ---- AIR-720: the runtime reaches the adapter only through the bundle scope, behind the marker route ----------------------------------------------------------------------------------
+for(const file of ['src/worker.js','src/prediction-d1.js','src/event-publication.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('taste-profile-event-d1'),file+' does not reference the adapter');
+assert.ok(fs.readFileSync('build.mjs','utf8').includes('src/taste-profile-event-d1.js'),'the bundle scopes the adapter');
+{
+ const enrichment=fs.readFileSync('src/enrichment.js','utf8');
+ assert.ok(!/from\s+'[^']*taste-profile-event-d1/.test(enrichment));
+ const at=enrichment.indexOf('TasteProfileEventD1.publishTasteProfileEvent');
+ assert.ok(at>0&&enrichment.lastIndexOf("route==='d1'",at)>enrichment.lastIndexOf('async function ensureTasteProfileEvent',at),'ensureTasteProfileEvent uses it only on the d1 route');
+}
 
 // ---- the mapping: the legacy object, the history import's own map, and no profile content -------------------------------------------------------------------------------------------
 {

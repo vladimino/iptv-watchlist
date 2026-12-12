@@ -17,12 +17,13 @@
 //   historical shape   the mapping is the one the history import applies to the archive (`mapLegacyObject`), including its self-proof that the mapped Event reproduces the legacy object, so a live and an imported Event of one type share a shape;
 //   no overwrite       an `epg` or `ratings` Event is create-only: a different body under the same id is `event_identity_conflict`, an inventory finding, never an overwrite. Only a `watchlist` removed film may be filled once with a
 //                      rating, by the shared publisher's closed lifecycle table (ADR 0240 decision 4); a replay of the frozen body of an enriched Event is a settled no-op;
-//   no silent loss     an Event that does not fit the inline path is REFUSED WHOLE (`event_inline_bound_exceeded`), never truncated and never capped: the mark stays, the legacy path is unchanged, and the sizing gate says why. The uncapped
-//                      EPG watchlist is a product fact, not a limit. The exceptional sealed staging of decision 7 and the real D1 limits stay pre-activation gates of AIR-720 (a separately agreed bounded proof), not decided here.
+//   no silent loss     an Event above the inline bound is NEVER truncated or capped (the uncapped EPG watchlist is a product fact). Its children are staged under the caller's FINITE grant (`stageBudget`, ADR 0240 decision 7) and the
+//                      finalization joins the checkpoint batch like the inline plan; a grant that does not cover it is the typed owed `event_stage_in_progress` (the mark stays), and without the staging carrier it is refused whole
+//                      (`event_inline_bound_exceeded`). The sizing gate (`measureRunRecordEvent`) still reports against the inline bound.
 //
 // NOT HERE: a second publisher, a universal outbox, a scheduler, a new table, column or index, or any Worker wiring. Late ratings and removal references use the delivered AIR-791 module (`settleRemovalRefD1`,
 // `enrichRecentRemovalRatingsD1`, `resolveEventRefs`); this module only reads reference states for a run record (`removalRefStatesD1`).
-import {INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
+import {admissionDigest,makeStageBudget,planStagedFinalization,stageEvent,INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt} from './event-record-store.js';
 import {mapLegacyObject} from './event-history-import.js';
 import {resolveEventRefs} from './event-reference-d1.js';
 import {baseOf,loadRun as loadCheckpointRun} from './epg-checkpoint-d1.js';
@@ -39,7 +40,7 @@ const fault=(code,detail)=>Object.assign(new Error(code),{code,...(detail!==unde
 // ---- the mapping: frozen legacy event -> shared publisher input --------------------------------------------------------------------------------------------------------------------------------------------------
 // The frozen event is mapped by the history import's own mapper, over the key the legacy journal would use, so the live and the archive shape of a type are one. An event that does not fit (an unknown film field, an id that is not
 // a string, a reserved top-level name, a body the mapper cannot reproduce) is `event_unmappable_shape` with the mapper's code as evidence: a gap to surface, never a lossy admission.
-export function runRecordEventInput(event){
+export function runRecordEventInput(event,{staged=false}={}){
  if(!isObject(event))throw fault('event_unmappable_shape','not_an_object');
  if(!RUN_RECORD_TYPES.includes(event.type))throw fault('run_record_event_type',String(event.type));
  if(typeof event.id!=='string'||!event.id)throw fault('event_unmappable_shape','id');
@@ -50,7 +51,7 @@ export function runRecordEventInput(event){
  for(const name of Object.keys(event))if(!TRANSPORT_FIELDS.includes(name)&&event[name]!==undefined)body[name]=event[name];
  body.at=occurred;
  const key=legacyKeyOf(event.id,occurred);
- const mapped=mapLegacyObject(key,encoder.encode(JSON.stringify(body)));
+ const mapped=mapLegacyObject(key,encoder.encode(JSON.stringify(body)),{staged});
  if(!mapped.ok)throw fault(mapped.code==='inline_bound_exceeded'?'event_inline_bound_exceeded':'event_unmappable_shape',{code:mapped.code,...mapped.evidence});
  return mapped.event;
 }
@@ -108,10 +109,18 @@ export async function publishRunRecordEvent(env,event,{acknowledge=null}={}){
 // `owed`: the row exists and the frozen body is a permitted next transition (a rating still to be filled), so the publisher must mutate it; `missing`: no row; `conflict`: another body under this identity; `corrupt`: a row or child set that does not
 // reproduce its own digest; `unreadable`: the store could not answer. Classification is by the shared publisher's own rules (`classifyAgainstVisible`); it never writes and never repairs.
 export async function runRecordEventState(env,event){
- const input=runRecordEventInput(event);
+ const input=runRecordEventInput(event,{staged:true});
  // The shared Events authority gate comes BEFORE any visibility proof: readEvent also serves the history import, so under a non-`d1` marker a hidden archive row could otherwise be taken as visible. A refusal is a typed error, never "not visible".
  await requireD1Route(env);
  let state;
+ // A WIDE Event already visible at exactly this body is proven by its head row alone (one read, never the whole child set): the generation or current revision digest IS the body digest.
+ try{
+  const head=input.refs.length>INLINE_MAX_REFS?await env.DB.prepare('SELECT occurred_at,gen,rev_digest FROM event_record WHERE id=?').bind(input.id).first():null;
+  if(head&&head.occurred_at===input.occurredAt){
+   const digest=await admissionDigest(input);
+   if(digest===head.gen||digest===head.rev_digest)return {state:'visible',input,head};
+  }
+ }catch(error){return {state:'unreadable',input,code:error?.code||'event_record_unavailable'};}
  try{state=await readEvent(env,input.id);}
  catch(error){return {state:error?.code==='event_record_inconsistent'?'corrupt':'unreadable',input,code:error?.code||'event_record_unavailable'};}
  if(!state)return {state:'missing',input};
@@ -176,21 +185,40 @@ export function fillOnceSuccessor(frozen,enriched){
 // ONE shared plan for every state of the Event (`planEventPublication`): first visibility inserts; an already visible Event is replayed (premise of the original or current revision), settled or MUTATED (the permitted fill-once), each with the
 // commit-time complete-generation assertion. The plan joins the checkpoint save, so a permitted mutation of an existing row commits or rolls back WITH the pending-mark clear: a stale revision, generation, step or lease, a competing writer or a
 // failing statement leaves the prior revision, digest, rating and the mark exactly as they were.
-async function acknowledgeAtomically(env,run,event,saveWith,{change,restore}){
- const input=runRecordEventInput(event);
- try{validateEvent(input);}catch(error){throw classify(error);}
- let plan;
- try{plan=await planEventPublication(env,input);}
- catch(error){throw classify(error);}
+async function acknowledgeAtomically(env,run,event,saveWith,{change,restore,stageBudget=null}){
+ // The WIDE path (ADR 0240 decision 7) is the SAME composition with the staged set in front of it: the Event above the inline bound is mapped by the same mapper, its children are staged under the caller's FINITE grant,
+ // and the finalization statements (parent insert, sealed-complete assertion, fence) join the checkpoint batch exactly like the inline plan. The grant is spent before the commit (`reserve`), so it can never run out after it.
+ let input;
+ try{input=runRecordEventInput(event,{staged:true});}catch(error){throw classify(error);}
+ let wide=false;
+ try{validateEvent(input);}catch(error){if(error?.code==='event_inline_bound_exceeded')wide=true;else throw classify(error);}
+ let plan,staged=null;
+ try{
+  if(wide){
+   const budget=makeStageBudget(stageBudget??undefined);
+   budget.spend();
+   const authority=await requireD1Route(env);
+   staged=await stageEvent(env,input,{budget,authority});
+   plan=await planStagedFinalization(env,input,{authority,budget,head:staged.visible?staged.head:null,attempt:staged.attempt??null});
+   plan.reserve();
+  }else plan=await planEventPublication(env,input);
+ }catch(error){throw classify(error);}
  change();
  let saved;
  try{saved=await saveWith(run,plan.statements);}catch(error){restore();throw classify(error);}
  if(!saved?.ok){
   restore();
+  // A wide Event is never re-read whole here: the checkpoint's own reason is the answer, and the next call replays against the durable state (a lost reply costs nothing).
+  if(wide)return {ok:false,code:'checkpoint_'+String(saved?.reason||'failed')};
   // The checkpoint reports an Event statement that aborted as `unavailable`; a typed reason is recovered by classifying against what is visible now.
   const now=await runRecordEventState(env,event).catch(error=>({state:'unreadable',code:code(error)}));
   if(now.state==='conflict'||now.state==='corrupt'||now.state==='unreadable')return {ok:false,code:now.code||'event_record_unavailable'};
   return {ok:false,code:'checkpoint_'+String(saved?.reason||'failed')};
+ }
+ if(wide){
+  // Committed. A read-back that cannot be confirmed is still a committed acknowledgement (the mark is cleared in the same batch): never reported as a failure.
+  try{await plan.confirm(env);}catch{return {ok:true,published:staged.visible?'replayed':'published',readbackUnconfirmed:true};}
+  return {ok:true,published:staged.visible?'replayed':'published'};
  }
  const after=await runRecordEventState(env,event);
  if(after.state!=='visible')throw fault('event_visibility_unproven');
@@ -198,7 +226,7 @@ async function acknowledgeAtomically(env,run,event,saveWith,{change,restore}){
 }
 
 // `epgEventPending` of a run that is durably complete. Mirrors `flushEpgEvent`. Never throws for a refused or failed publication, and never reads or changes the watchlist mark.
-export async function flushEpgRunEventD1(env,run,{saveWith}){
+export async function flushEpgRunEventD1(env,run,{saveWith,stageBudget=null}){
  if(typeof saveWith!=='function')throw fault('run_record_save_required');
  const pending=run?.epgEventPending;
  if(!pending)return {outcome:'none'};
@@ -206,7 +234,7 @@ export async function flushEpgRunEventD1(env,run,{saveWith}){
  if(pending.type!=='epg'||pending.id!==ownId(run,'epg'))return refused('refused',fault('run_record_witness_mismatch'));
  if(pending.at!==run.completedAt)return refused('refused',fault('run_record_event_unfrozen'));
  try{
-  const out=await acknowledgeAtomically(env,run,pending,saveWith,{change:()=>{delete run.epgEventPending;},restore:()=>{run.epgEventPending=pending;}});
+  const out=await acknowledgeAtomically(env,run,pending,saveWith,{stageBudget,change:()=>{delete run.epgEventPending;},restore:()=>{run.epgEventPending=pending;}});
   return out.ok?{outcome:'acknowledged',published:out.published}:{outcome:'pending',code:out.code};
  }catch(error){return refused('pending',error);}
 }
@@ -285,7 +313,7 @@ async function enrichFrozen(enrich,frozen){
  return {event,probe,ms};
 }
 const accountingOf=(probe,ms)=>probe?.probed?{probed:probe.probed,rated:probe.rated,ms,...(probe.failed?{failed:true}:{})}:undefined;
-export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
+export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null,stageBudget=null}){
  if(typeof saveWith!=='function')throw fault('run_record_save_required');
  let verdict;
  try{verdict=await watchlistWitnessVerdict(env,run,{requireComplete:true});}
@@ -302,7 +330,7 @@ export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
   if(state.state==='visible'&&event===frozen&&!accounting&&!run.watchlistEventPending)return {outcome:'visible'};
   const hadPending=run.watchlistEventPending,before=run.removalPublication;
   const out=await acknowledgeAtomically(env,run,event,saveWith,{
-   change:()=>{delete run.watchlistEventPending;if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
+   stageBudget,change:()=>{delete run.watchlistEventPending;if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
    restore:()=>{if(hadPending)run.watchlistEventPending=true;run.events[index]=frozen;if(before===undefined)delete run.removalPublication;else run.removalPublication=before;},
   });
   if(!out.ok){run.watchlistEventPending=true;return {outcome:'pending',code:out.code};}
@@ -314,9 +342,9 @@ export async function flushWatchlistRunEventD1(env,run,{saveWith,enrich=null}){
  }
 }
 // The two flushes in the order `finishSync` runs them, each isolated from the other.
-export async function flushRunRecordEventsD1(env,run,{saveWith,enrich=null}){
- const epg=await flushEpgRunEventD1(env,run,{saveWith});
- const watchlist=await flushWatchlistRunEventD1(env,run,{saveWith,enrich});
+export async function flushRunRecordEventsD1(env,run,{saveWith,enrich=null,stageBudget=null}){
+ const epg=await flushEpgRunEventD1(env,run,{saveWith,stageBudget});
+ const watchlist=await flushWatchlistRunEventD1(env,run,{saveWith,enrich,stageBudget});
  return {epg,watchlist};
 }
 
@@ -324,7 +352,7 @@ export async function flushRunRecordEventsD1(env,run,{saveWith,enrich=null}){
 // witness that is missing, foreign, stale or unconfirmed is a typed refusal (it THROWS: a silent skip would leave the run without its Event). An Event that is ALREADY exactly visible and needs nothing else is only a replay: no write, no new
 // seq, no retiming. Anything that must be written (first visibility, a fill-once rating, the removal accounting) goes through the SAME checked checkpoint composition as the flush (`saveWith`), never an unfenced publication: a failure THROWS,
 // as `persistEvents` does, and the step retries the same frozen events. `enrich` is the Worker's stored-rating pass and is held to `fillOnceSuccessor`.
-export async function publishRunRecordJournalD1(env,run,{saveWith=null,enrich=null}={}){
+export async function publishRunRecordJournalD1(env,run,{saveWith=null,enrich=null,stageBudget=null}={}){
  const verdict=await watchlistWitnessVerdict(env,run);
  if(!verdict.ok)throw fault(verdict.code);
  if(verdict.none)return [];
@@ -342,7 +370,7 @@ export async function publishRunRecordJournalD1(env,run,{saveWith=null,enrich=nu
  if(typeof saveWith!=='function')throw fault('run_record_save_required');
  const before=run.removalPublication;
  const out=await acknowledgeAtomically(env,run,event,saveWith,{
-  change:()=>{if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
+  stageBudget,change:()=>{if(event!==frozen)run.events[index]=event;if(accounting)run.removalPublication=accounting;},
   restore:()=>{run.events[index]=frozen;if(before===undefined)delete run.removalPublication;else run.removalPublication=before;},
  });
  if(!out.ok)throw fault(out.code);

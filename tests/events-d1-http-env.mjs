@@ -1,0 +1,185 @@
+// AIR-720: the D1 HTTP stand-in of the Events staging operators, against a fake Cloudflare endpoint backed by scratch SQLite (no network). Real bound parameters, a hard budget enforced BEFORE a request is
+// sent, no retry of a write of unknown outcome, and the real publisher and reaper running through it unchanged.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {migratedD1,switchEventsToD1} from './event-authority-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {sql} from './prediction-d1-flow-lib.mjs';
+import * as Store from '../src/event-record-store.js';
+import {createHttpD1Env,BudgetExceeded,WriteUncertain} from '../scripts/events-d1-http-env.mjs';
+import {fakeEndpoint} from '../scripts/events-staging-offline-world.mjs';
+
+const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url),'utf8');
+export {fakeEndpoint};
+const world=()=>{const file=migratedD1();assert.equal(sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8'}).status,0);switchEventsToD1(file);return file;};
+const connect=(file,budget={})=>{const fake=fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://api.example.test/client/v4',accountId:'a'.repeat(32),apiToken:'token',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget}),fake};};
+const AT='2026-12-05T10:00:00.000Z';
+const refs=(n,tag)=>Array.from({length:n},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`${tag}-${i}`,title:`Фильм ${i}`,year:2000+(i%25),tmdb:String(100000+i)}));
+const code=async p=>{try{await p;return null;}catch(error){return error.code||error.name||error.message;}};
+
+// the hard budget is enforced BEFORE a request: nothing is sent past it
+{
+ const file=world();
+ const {env,stats,fake}=connect(file,{requests:2});
+ await env.DB.prepare('SELECT 1 AS n').first();await env.DB.prepare('SELECT 2 AS n').first();
+ assert.equal(await code(env.DB.prepare('SELECT 3 AS n').first()),'BudgetExceeded');
+ assert.equal(fake.log.requests,2,'the refused request was never sent');assert.equal(stats.requests,2);
+ const e2=connect(file,{statements:2}).env;
+ assert.equal(await code(e2.DB.batch([e2.DB.prepare('SELECT 1').bind(),e2.DB.prepare('SELECT 2').bind(),e2.DB.prepare('SELECT 3').bind()])),'BudgetExceeded');
+ const e3=connect(file,{boundValues:3});
+ assert.equal(await code(e3.env.DB.prepare('SELECT ?,?,?,?').bind(1,2,3,4).first()),'BudgetExceeded');
+ assert.equal(e3.fake.log.requests,0);
+}
+// a write of unknown outcome is never retried
+{
+ const file=world();
+ const {env,fake}=connect(file);
+ fake.log.failWrites=1;
+ assert.equal(await code(env.DB.batch([env.DB.prepare("CREATE TABLE t (a)").bind()])),'write_uncertain');
+ assert.equal(fake.log.requests,1,'one attempt, no retry');
+}
+// the real publisher and reaper run through it unchanged, with REAL bound parameters
+{
+ const file=world();
+ const {env,stats,fake}=connect(file,{requests:400,statements:4000});
+ const ev={id:'slot-http',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'h'),sources:[]};
+ const first=await Store.publishEvent(env,ev,{stageBudget:60});
+ assert.equal(first.outcome,'published');
+ assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM event_ref")[0].n),1100);
+ assert.equal((await Store.publishEvent(env,ev)).outcome,'replayed');
+ assert.ok(stats.maxBoundValuesInStatement<=98,`a statement bound ${stats.maxBoundValuesInStatement} values (limit 100)`);
+ assert.ok(fake.log.bodies.every(body=>(body.batch??[body]).every(item=>Array.isArray(item.params))),'every statement carries a params array');
+ assert.ok(stats.providerRowsWritten>0&&stats.providerRequests===stats.requests);
+ // an abandoned set is reaped in bounded calls through the same stand-in
+ await Store.stageEvent(env,{...ev,id:'slot-http-ab'},{budget:7}).catch(()=>null);
+ sqliteSync(['-bail',file],{input:`DROP TRIGGER event_stage_update_guard; UPDATE event_stage SET touched_at='2020-01-01T00:00:00.000Z' WHERE event_id='slot-http-ab';\n${CARRIER.match(/CREATE TRIGGER event_stage_update_guard[\s\S]*?\nEND;/)[0]}`});
+ let step,steps=0;do{step=await Store.reapAbandonedStage(env,{olderThan:'2021-01-01T00:00:00.000Z'});steps++;}while(!step.done&&steps<50);
+ assert.equal(step.done,true);assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM event_stage WHERE event_id='slot-http-ab'")[0].n),0);
+}
+
+// the bounded maintenance entrypoint: read-only status, gated reap, no scheduler
+{
+ const {main}=await import('../scripts/events-staging-maintenance.mjs');
+ const file=world();
+ const fake=fakeEndpoint(file);
+ const environment={EVENTS_STAGING_ACCOUNT_ID:'a'.repeat(32),EVENTS_STAGING_API_TOKEN:'t',EVENTS_STAGING_DATABASE_ID:'b'.repeat(36),EVENTS_STAGING_DATABASE_NAME:'scratch-events'};
+ const run=args=>main(args,environment,{fetchImpl:fake.fetchImpl,endpoint:'https://api.example.test/client/v4'});
+ assert.equal((await run(['--status'])).mode,'status');
+ for(const bad of [[],['--status','--reap'],['--reap'],['--reap','--older-than','2030-01-01T00:00:00Z','--max-steps','3'],['--reap','--older-than','x','--max-steps','3','--confirm-database','scratch-events'],['--reap','--older-than','2030-01-01T00:00:00Z','--max-steps','3','--confirm-database','other']])
+  assert.ok(await code(run(bad)),'refused: '+bad.join(' '));
+ const before=fake.log.requests;
+ const out=await run(['--reap','--older-than','2030-01-01T00:00:00Z','--max-steps','3','--confirm-database','scratch-events']);
+ assert.equal(out.mode,'reap');assert.ok(out.steps<=3);assert.ok(fake.log.requests>before);
+}
+
+// provider preflight and typed errors through the real publisher
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const file=world();
+ const fake=fakeEndpoint(file);
+ const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
+ const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+ const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
+ assert.equal(out.mode,'provider');assert.ok(out.report.every(item=>typeof item.complete==='boolean'));assert.ok(out.report.some(item=>/reaper/.test(item.case)),'provider mode runs the reaper case');
+ // a second run against the same database is refused: the namespace is not fresh
+ assert.match(String(await code(main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>Promise.reject(error)))),/./);
+ const again=await main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>error);
+ assert.equal(again.status,'refused');assert.match(String(again.reason),/not empty/);
+ // production identity is refused before any request
+ const before=fake.log.requests;
+ const prod=await main(flags,{...scratch,EVENTS_STAGING_SCRATCH_DATABASE_ID:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb'},{fetchImpl:fake.fetchImpl}).catch(error=>error);
+ assert.match(String(prod.message),/production/);assert.equal(fake.log.requests,before);
+ // typed uncertain-write and budget errors survive the publisher unchanged
+ const w2=world();const f2=fakeEndpoint(w2);
+ const {env:e2}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f2.fetchImpl,budget:{requests:3}});
+ assert.equal(await code(Store.publishEvent(e2,{id:'slot-b',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'b'),sources:[]},{stageBudget:60})),'BudgetExceeded');
+ const w3=world();const f3=fakeEndpoint(w3);
+ const {env:e3}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f3.fetchImpl});
+ await e3.DB.prepare('SELECT 1').first();f3.log.failWrites=1;
+ assert.equal(await code(Store.publishEvent(e3,{id:'slot-u',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'u'),sources:[]},{stageBudget:60})),'write_uncertain');
+}
+
+// the measurement harness: a hard budget exhausted mid-case stops the sequence, keeps the partial accounting and reports incomplete; an uncertain write is not "complete"
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const out=await main(['--refs','1001','--fills','5','--max-requests','12','--max-statements','5000'],{}, {});
+ assert.equal(out.status,'incomplete');assert.ok(out.stoppedAt);
+ const last=out.report[out.report.length-1];
+ assert.equal(last.complete,false);assert.ok(last.stoppedByBudget,'the exhausted case names its budget');
+ assert.ok(out.report.filter(item=>item.complete).length<out.report.length);
+ assert.ok(!out.report.some(item=>item.case!==last.case&&/replay|reader|mutation/.test(item.case)&&out.report.indexOf(item)>out.report.indexOf(last)),'no dependent case ran after the stop');
+ const full=await main(['--refs','1001','--fills','5'],{},{});
+ assert.equal(full.status,'complete');
+ assert.ok(full.report.every(item=>item.complete));
+ assert.ok(full.report.some(item=>item.intentionalInterruption),'the interruption case is intentional, not an uncompleted measurement');
+}
+// partial accounting and STOP categories outside and inside a measured case, ambiguous commit, unmet expectations
+{
+ const {runCases,main}=await import('../scripts/events-staging-measure.mjs');
+ const sized=(budget,fake)=>{const file=world();const f=fake?fakeEndpoint(file):fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f.fetchImpl,budget}),f};};
+ // hard exhaustion in SETUP (outside a measured case): typed reason kept, status incomplete, nothing dependent ran
+ {
+  const {env,stats}=sized({requests:1});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'setup');assert.ok(out.report.at(-1).stoppedByBudget);assert.equal(out.report.length,1);
+ }
+ // a response LOST AFTER a committed write, inside a measured case: the write executed (state persisted), the harness reports uncertainWrite, stops, never retries, runs no dependent case
+ const lostAfter=(fake,nth)=>{let writes=0;const real=fake.fetchImpl;fake.writes=()=>writes;return async(url,init)=>{const body=JSON.parse(init.body);const items=body.batch??[{sql:body.sql}];const isWrite=items.some(item=>!/^\s*select\b/i.test(item.sql));const response=await real(url,init);if(isWrite){writes++;if(writes===nth)throw new Error('response lost after commit');}return response;};};
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const wrapped=lostAfter(fake,3); // writes 1 and 2 are the harness setup; write 3 is the first write of the first measured case
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:wrapped,budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');
+  const last=out.report.at(-1);
+  assert.equal(last.uncertainWrite,true);assert.equal(last.complete,false);assert.notEqual(out.stoppedAt,'setup');assert.ok(/refs/.test(last.case),'inside a measured case');
+  assert.equal(out.report.length,1,'no dependent case ran');
+  assert.equal(fake.writes(),3,'the lost write was not retried and nothing was written after it');
+  assert.ok(Number(sql(file,"SELECT COUNT(*) AS n FROM event_stage")[0].n)>=1,'the lost write really committed');
+ }
+ // the same loss in SETUP (write 1) is a different, distinct disposition
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:lostAfter(fake,1),budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'setup');
+ }
+ // a committed finalization whose READ-BACK is lost: the publisher intentionally returns committed + readbackUnconfirmed; the harness reports committedUnconfirmed, stops incomplete, keeps the flag
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const real=fake.fetchImpl;
+  let readbackSeen=0;
+  const wrapped=async(url,init)=>{const body=JSON.parse(init.body);if(body.sql&&/^SELECT seq,id,type,origin/.test(body.sql)){readbackSeen++;throw new Error('read-back lost');}return real(url,init);};
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:wrapped,budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');
+  const last=out.report.at(-1);
+  assert.equal(last.committedUnconfirmed,true);assert.equal(last.complete,false);assert.equal(last.value.readbackUnconfirmed,true);assert.ok(readbackSeen>=1);
+  assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM event_record")[0].n),1,'the finalization really committed');
+  assert.ok(!out.report.some(item=>/visible replay|reader|mutation/.test(item.case)),'no dependent case after the stop');
+ }
+ // the NEGATIVE interruption predicate: an inline-sized Event cannot be interrupted, so the intentional-interruption case is an unmet expectation, not a completed measurement
+ {
+  const {env,stats}=sized({});
+  const out=await runCases({env,stats,sizes:[500],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.report[0].expectationUnmet,true);assert.equal(out.report[0].complete,false);assert.equal(out.report.length,1);
+ }
+ // an incomplete reaper
+ {
+  const hooks={reaper:async run=>run('stuck reaper',async()=>({steps:1000,done:false}),{expect:value=>value.done===true})};
+  const w=sized({});
+  const stuck=await runCases({env:w.env,stats:w.stats,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
+  assert.equal(stuck.status,'incomplete');assert.equal(stuck.report.at(-1).expectationUnmet,true);
+ }
+ // the provider PREFLIGHT: a hard budget of one request is incomplete (exit category 2), never a schema refusal, and nothing was written
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
+  const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','1','--max-statements','50','--max-bound-values','500','--max-request-bytes','100000','--max-seconds','60','--refs','1001','--fills','5'];
+  const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'preflight');assert.equal(out.stats.requests,1);
+  assert.ok(fake.log.bodies.every(body=>/^\s*select\b/i.test(body.sql??body.batch?.[0]?.sql??'')),'the preflight wrote nothing');
+ }
+}
+console.log('events-d1-http-env: ok');

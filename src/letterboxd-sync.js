@@ -7,6 +7,8 @@
 // INERT: the mode table is empty by default, which reads as `external`, so `ensure` creates nothing. No cron or binding names this
 // module (AIR-571). Everything here is D1 (env.DB) plus one create-only R2 put per Event; it reads no EPG, Discovery or resolver state.
 import {applyFailure, cooldownMs} from './domain/orchestration-policy.js';
+import {readEventAuthority, eventRoute, guardLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
+import {planEventInsert, publishEvent} from './event-record-store.js';
 import {latestDueSlot, nextSlot, previousSlot, slotInstanceId, slotEventKey, parseSlotKey} from './domain/letterboxd-slots.js';
 
 export const MODES = ['external', 'switching', 'cloudflare'];
@@ -297,12 +299,23 @@ export async function closeSlot(env, slot, {status, ratings, watchlist, reconcil
   if (guarded) statements.push(fenceGuard(env, epoch));
   statements.push(db.prepare("UPDATE letterboxd_slot SET status = ?, phase = 'done', ratings_outcome = ?, ratings_at = ?, watchlist_outcome = ?, watchlist_at = ?, watchlist_summary = ?, reconciliation_outcome = ?, failure_code = ?, closed_at = ?, updated_at = ?, revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL")
     .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission), facts: watchlist?.facts && typeof watchlist.facts === 'object' ? {drained: watchlist.facts.drained === true, ...(watchlist.facts.code ? {code: String(watchlist.facts.code).slice(0, 60)} : {})} : null})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
+  // AIR-720 (ADR 0240 decision 8): the route is read from the ONE Events authority marker, never from a caller. `d1` joins the shared publisher into this batch; `r2` keeps the legacy
+  // pending carriers and the batch asserts the marker is STILL `r2` at commit, so a close that read `r2` can never land after the switch. An unreadable or inconsistent marker refuses
+  // the close (it is retried by the slot machinery); it never defaults to legacy.
+  let legacyAuthority = null;
   if (!d1Events) {
+    const authority = await readEventAuthority(env);
+    if (eventRoute(authority) === 'd1') d1Events = {planEventInsert};
+    else legacyAuthority = authority;
+  }
+  if (!d1Events) {
+    if (legacyAuthority.proof !== 'not_installed') statements.unshift(fenceStatement(env, legacyBatchCondition(legacyAuthority)));
     for (const type of ['ratings', 'watchlist']) {
       statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
         .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
     }
-    await batch(env, statements);
+    try { await batch(env, statements); }
+    catch (error) { if (FENCE_VIOLATION.test(String(error?.message || ''))) throw Object.assign(new Error('event_authority_d1'), {code: 'event_authority_d1'}); throw error; }
   } else {
     // The slot compare-and-swap must change exactly one row, else nothing of this batch may commit (an Event for a slot this call did not close would be a lie).
     statements.push(db.prepare(WITNESS).bind());
@@ -340,6 +353,15 @@ async function putEvent(env, row) {
   const saved = await env.BUCKET.put(eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
   return saved === null ? 'exists' : 'written';
 }
+// The `d1` delivery of one owed carrier row (a pending row left over from before the switch, or a lost reply). The Event and the carrier acknowledgement are ONE batch; an Event that
+// already exists is a replay (an imported archive identity or an earlier delivery) acknowledged by the same witness, never a second Event.
+const SLOT_EVENT_DELIVERED = "SELECT status = 'delivered' FROM letterboxd_slot_event WHERE slot_key = ? AND type = ?";
+async function publishSlotEventD1(env, row, now) {
+  const input = slotEventOfD1(row.slot_key, row.type, {at: row.at, payload: JSON.parse(row.payload_json)});
+  const ack = dbOf(env).prepare("UPDATE letterboxd_slot_event SET status = 'delivered', attempts = attempts + 1, delivered_at = ?, next_retry_at = NULL WHERE slot_key = ? AND type = ? AND status = 'pending'").bind(iso(now), row.slot_key, row.type);
+  await publishEvent(env, input, {witness: [{statement: ack, settled: {sql: SLOT_EVENT_DELIVERED, binds: [row.slot_key, row.type]}}]});
+  return 'written';
+}
 // Delivers up to `eventBatch` pending rows, oldest slot first. A failed put leaves the row pending with a backoff; it never blocks a scan or a run.
 export async function deliverEvents(env, {now = Date.now(), limit = LIMITS.eventBatch} = {}) {
   let rows;
@@ -347,9 +369,13 @@ export async function deliverEvents(env, {now = Date.now(), limit = LIMITS.event
     rows = (await dbOf(env).prepare("SELECT slot_key, type, event_key, at, payload_json, attempts, next_retry_at FROM letterboxd_slot_event WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY slot_key ASC, type ASC LIMIT ?").bind(iso(now), limit).all()).results || [];
   } catch (error) { if (/no such table/i.test(String(error?.message || ''))) return {delivered: 0, failed: 0, pending: 0}; throw classifyStorage(error); }
   let delivered = 0, failed = 0;
+  // AIR-720: the route is the ONE Events authority marker. `r2` puts to the legacy journal behind a FRESH precheck before EVERY put (not atomic with R2: the C2 drain proof is);
+  // `d1` publishes the frozen row through the shared publisher with the delivered-marker as its same-batch witness; an unreadable marker delivers nothing and leaves the rows pending.
+  let route;
+  try { route = eventRoute(await readEventAuthority(env)); } catch { return {delivered: 0, failed: 0, pending: rows.length, skipped: 'authority_unavailable'}; }
   for (const row of rows) {
     let result;
-    try { result = await putEvent(env, row); } catch { result = 'failed'; }
+    try { result = route === 'd1' ? await publishSlotEventD1(env, row, now) : (await guardLegacyEventWrite(env), await putEvent(env, row)); } catch { result = 'failed'; }
     if (result === 'written' || result === 'exists') {
       await batch(env, [dbOf(env).prepare("UPDATE letterboxd_slot_event SET status = 'delivered', attempts = attempts + 1, delivered_at = ?, next_retry_at = NULL WHERE slot_key = ? AND type = ? AND status = 'pending'").bind(iso(now), row.slot_key, row.type)]);
       delivered++;

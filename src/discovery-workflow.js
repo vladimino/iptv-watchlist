@@ -176,7 +176,21 @@ async function discoveryReportQueue(env,report,programmeRunId,record=null){
 // Delivers every pending report: the events of the outbox and a legacy per-chain tick that was settled and not yet delivered. An entry leaves
 // the record only after its create-only put is confirmed. The record is written back with its `updatedAt` untouched, so delivery never hides a
 // stalled instance. A legacy open tick (never settled) is dropped: its lifetime totals are not a report and must not double the hourly ones.
+// AIR-720 (ADR 0240 decisions 5 and 13): the route of a Discovery Event delivery from the ONE Events authority marker: 'legacy', 'd1' or 'unavailable' (never a legacy default). Without the Events
+// modules in scope (the legacy-only fixture context) the answer is 'legacy'.
+async function discoveryEventsRoute(env){
+ if(typeof EventAuthority==='undefined'||typeof DiscoveryEventVisibilityD1==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
 async function deliverDiscoveryOutbox(env){
+ const route=await discoveryEventsRoute(env);
+ if(route==='unavailable')return {delivered:0,reason:'authority_unavailable'};
+ if(route==='d1'){
+  // Each entry is published together with its own settlement in the record (the adapter's one batch); a refused or deferred entry stays in the record, delivery is eventual (ADR 0239 decision 3).
+  const out=await DiscoveryEventVisibilityD1.deliverDiscoveryOutboxD1(env,{legacyEvent:discoveryTickEvent}).catch(()=>({error:'error'}));
+  if(out.error)return {delivered:0,reason:'error'};
+  return {delivered:out.delivered,pending:out.pending+out.residual,marked:true};
+ }
  try{
   const state=await readWorkflowState(env),record=state.record;
   if(!record)return {delivered:0,reason:'no_record'};
@@ -391,6 +405,13 @@ const sameFault=(a,b)=>a[0]===b[0]&&a[1]===b[1];
 // refuses it, a durable entry in the ledger for a later firing. `lost` means the ledger is at its bound (the newest entry is refused, no older one is evicted) or both
 // stores refused (a storage outage): nothing was persisted, and the log line is the trace.
 async function deliverDiscoveryReportFailure(env,event){
+ // On the D1 route the notice is a DIRECT Event insert under its stable id (decision 5 class (c), owner direction 13(a)): no ledger, no backfill. A notice that did not land is `lost` and the log line is the trace.
+ const route=await discoveryEventsRoute(env);
+ if(route==='unavailable')return 'lost';
+ if(route==='d1'){
+  const out=await DiscoveryEventVisibilityD1.publishDiscoveryNoticeD1(env,event).catch(()=>({delivery:'lost'}));
+  return out.delivery==='delivered'?'delivered':'lost';
+ }
  const written=await putDiscoveryEvent(env,event);
  if(written==='written'||written==='exists')return 'delivered';
  const tuple=encodeDiscoveryReportFault(event);
@@ -411,6 +432,9 @@ async function deliverDiscoveryReportFailure(env,event){
 // Drains the ledger: the oldest entries first, at most DISCOVERY_REPORT_FAULT_DRAIN a firing, each put create-only; an entry leaves the ledger only after a confirmed
 // put (written, or the key already holds the notice or the report of that hour). Never throws.
 async function deliverDiscoveryReportFaults(env){
+ // The fault ledgers are the retry of the LEGACY independent notice path only; they are not carried into the D1 contract (ADR 0240 decision 10). On `d1` (and on an unreadable marker) nothing is drained or
+ // written to the R2 journal; entries still in a ledger at the switch need the explicit disposition of the C2 plan (docs/runbooks/events-c2-path-matrix.md), never a silent drop.
+ if(await discoveryEventsRoute(env)!=='legacy')return {delivered:0,pending:null,attempted:0,skipped:'events_route'};
  // One logical ledger over the two objects (ADR 0118, ADR 0209): the entries of both are merged and drained oldest hour first, at most
  // DISCOVERY_REPORT_FAULT_DRAIN journal puts a firing in total, whatever fails afterwards (the batch is fixed before the first put). Each object is then
  // cleaned with its own compare-and-swap; an entry leaves only after a confirmed put. An uncertain cleanup answers `pending: null` and the next firing

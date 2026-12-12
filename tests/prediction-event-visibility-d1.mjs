@@ -447,10 +447,13 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  // the genuine twin and the actual archive replay (above) still pass
 }
 
-// ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- AIR-720: the Worker reaches the adapter only through the bundle scope and only on the d1 route of the marker ---------------------------------------------------------------------------------
 {
  const fs=await import('node:fs');
- const imports=['src/worker.js','src/enrichment.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
- assert.equal(/prediction-event-visibility-d1|PredictionEventVisibility/.test(imports),false,'no Worker path imports the adapter: it is inert');
+ const enrichment=fs.readFileSync('src/enrichment.js','utf8');
+ assert.equal(/from\s+'[^']*prediction-event-visibility-d1/.test(enrichment),false,'no ES import: the bundle scopes it');
+ const at=enrichment.indexOf('PredictionEventVisibilityD1.publishOutboxRow');
+ assert.ok(at>0&&enrichment.lastIndexOf("route==='d1'",at)>enrichment.lastIndexOf('async function auxFlushRow',at),'auxFlushRow uses it only on the d1 route');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes('src/prediction-event-visibility-d1.js'));
 }
 console.log('prediction event visibility d1: one-batch visibility and delivered, lost reply, fences, concurrent replay, superseded, quarantine, skipped cap, compaction, sizing gate, journal, inert');
