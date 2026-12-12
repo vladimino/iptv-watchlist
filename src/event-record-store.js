@@ -153,7 +153,7 @@ export function parentStatementBytes(input,{archive=false}={}){
 }
 // The staged admission shape of an oversize Event (ADR 0240 decision 7): the same validation, with the fan-out above the inline bound allowed (it is then staged, never truncated).
 export const validateEventStaged=event=>validate(event,{staged:true});
-function validate(event,{staged=false,fit=false,archive=false,external=false}={}){
+function validate(event,{staged=false,fit=false,archive=false,external=false,wide=false}={}){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
  // first publication stays within 120 (checked where a row would be inserted), so an existing archive Event of 121 to 160 characters can still be
@@ -172,7 +172,7 @@ function validate(event,{staged=false,fit=false,archive=false,external=false}={}
  // bound it is the exceptional sealed-generation staging of ADR 0240 decision 7 (publishEvent only, and only where the staging schema is installed), never a truncation or a product cap.
  // `external`: the details are NOT bound into the parent statement (they are selected from a frozen row in the same batch and compared chunk by chunk), so only the 2,000,000-byte column bound applies.
  // An ARCHIVE row (historical import) is bounded by the 2,000,000-byte column only: the operator transports an oversized parent statement with bound parameters (scripts/published-epg-production.mjs `boundStatements`).
- if(external||archive){if(bytesOf(detailsText)>COLUMN_BYTES)throw fault('event_inline_bound_exceeded');}
+ if(external||wide){if(bytesOf(detailsText)>COLUMN_BYTES)throw fault('event_inline_bound_exceeded');}
  else if(!fit&&bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
  const oversize=refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES;
  if(oversize&&!staged)throw fault('event_inline_bound_exceeded');
@@ -647,7 +647,7 @@ export const REAP_CANDIDATE="SELECT event_id,gen,attempt FROM event_stage WHERE 
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
 export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null,fit=false}={}){
- const input=validate(event,{staged:!archive,fit,archive:!!archive});
+ const input=validate(event,{staged:!archive,fit,archive:!!archive,wide:!!archive});
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).

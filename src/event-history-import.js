@@ -111,7 +111,8 @@ function moveLists(holder,roles,{keys,sourceKind,rename}){
  return {refs,rest};
 }
 // -> {ok:true, event, normalized:[...], stats} | {ok:false, code, evidence}
-export function mapLegacyObject(key,bytes,{staged=false}={}){
+// `wide`: ONLY the history import's own passes set it (the archive details bound is the 2,000,000-byte column, transported with bound parameters); every live writer maps with the 90,000-byte inline bound.
+export function mapLegacyObject(key,bytes,{staged=false,wide=false}={}){
  const parsed=parseLegacyKey(key);
  if(!parsed.ok)return {ok:false,code:parsed.code,evidence:{reason:'key_grammar'}};
  let text;
@@ -161,7 +162,7 @@ export function mapLegacyObject(key,bytes,{staged=false}={}){
  }
  const event={id:parsed.id,type,occurredAt:occurred,phase,details:JSON.parse(JSON.stringify(details)),refs,sources};
  let checked;
- try{checked=staged?validateEventStaged(event):validateEvent(event,{archive:true});}
+ try{checked=staged?validateEventStaged(event):validateEvent(event,{archive:true,wide});}
  catch(error){
   const code=error?.code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event';
   return {ok:false,code,evidence:{reason:String(error?.code??'validate'),refs:refs.length,sources:sources.length,detailsBytes:bytesOf(JSON.stringify(details))}};
@@ -338,7 +339,7 @@ export async function readPass(env,source,{limit=Infinity,after=null,clock=nowIs
   if(got.status===404){report.gone.push(row.legacy_key);continue;}
   if(got.status===412){report.changed.push(row.legacy_key);continue;}
   report.read++;
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   const bind=[got.etag,got.digest,got.body.length,row.legacy_key,row.etag];
   const statements=[env.DB.prepare(SUPERSEDE).bind(row.legacy_key,row.etag)];
   if(mapped.ok){
@@ -464,7 +465,7 @@ export async function applySweep(env,source,{after=null,pageSize=200,maxRows=Inf
 async function applyOne(env,source,authority,row,report,passId){
  const got=await fetchBound(source,row);
  if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
- const mapped=mapLegacyObject(row.legacy_key,got.body);
+ const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
  if(!mapped.ok){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest,size:got.body.length},passId);report.exceptions++;return null;}
  const digest=await digestOf(eventBody({...mapped.event}));
  const witness=[];
@@ -508,7 +509,7 @@ async function applyGroup(env,source,authority,siblings,report,passId,done){
  const load=async row=>{
   const got=await fetchBound(source,row);
   if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   if(!mapped.ok){if(row.state==='held'){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest},passId);report.exceptions++;}return null;}
   return {got,mapped,digest:await digestOf(eventBody({...mapped.event}))};
  };
@@ -768,7 +769,7 @@ export async function verifyParity(env,source){
    if(await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))mismatch('evidence_registered');
    continue;
   }
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   if(!mapped.ok){mismatch('unmappable_now');continue;}
   if(row.applied_etag!==row.etag||Number(row.mapping_version)!==MAPPING_VERSION)mismatch('applied_stale');
   if(await digestOf(eventBody({...mapped.event}))!==row.applied_digest)mismatch('applied_digest');
@@ -830,7 +831,7 @@ export async function measureCorpus(source,{maxPages=Infinity}={}){
    report.bytes+=got.body.length;
    const parsed=parseLegacyKey(object.key);
    if(parsed.ok)(report.idsByKeys[parsed.id]=report.idsByKeys[parsed.id]||[]).push(object.key);
-   const mapped=mapLegacyObject(object.key,got.body);
+   const mapped=mapLegacyObject(object.key,got.body,{wide:true});
    if(!mapped.ok){report.exceptions[mapped.code]=(report.exceptions[mapped.code]||0)+1;continue;}
    report.mapped++;
    report.types[mapped.event.type]=(report.types[mapped.event.type]||0)+1;
