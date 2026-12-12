@@ -13,7 +13,7 @@ import {d1Standin} from './d1-standin.mjs';
 import * as Import from '../src/event-history-import.js';
 import {historicalTick} from './events-per-tick-historical-fixtures.mjs';
 import {CLASS,classifyObject} from '../src/events-per-tick-cohort.js';
-import {MAX_COHORT,RETIREMENT_GUARDS,RetirementRefused,cohortJson,interpretState,reconcile,retirementBatch,stateStatements} from '../src/events-per-tick-retirement.js';
+import {IMAGE_PAGE,IMAGE_TABLES,MAX_COHORT,RETIREMENT_GUARDS,RetirementRefused,captureState,cohortJson,imageProblems,interpretState,reconcile,retirementBatch,stateStatements} from '../src/events-per-tick-retirement.js';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
 
 const T=(minute,second=0)=>new Date(Date.UTC(2026,10,1,10,minute,second)).toISOString();
@@ -66,7 +66,8 @@ async function build(){
  assert.equal(cohort.length,4,'the four per-tick Events of the fixture are in the cohort, no ordinary Event is');
  return {w,cohort};
 }
-const read=async(w,cohort)=>{const statements=stateStatements(cohort);const results=await w.env.DB.batch(statements.map(item=>w.env.DB.prepare(item.sql).bind(...item.params)));return interpretState(results.map(item=>item.results));};
+const queryOf=w=>async(sql,params)=>(await w.env.DB.batch([w.env.DB.prepare(sql).bind(...params)]))[0].results;
+const read=(w,cohort,query=queryOf(w))=>captureState(query,cohort);
 const send=async(db,batch)=>db.batch(batch.statements.map(item=>db.prepare(item.sql).bind(...item.params)));
 const TABLES=['event_record','event_ref','event_source','event_legacy_key','event_import_manifest','event_import_pass','event_import_exception','event_import_disposition','event_authority','schema_contract'];
 const snapshot=w=>({master:w.sql("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"),sequence:w.sql("SELECT name,seq FROM sqlite_sequence ORDER BY name"),
@@ -156,7 +157,9 @@ const drift={
  'a cohort admission generation no longer matches its manifest':[w=>exec(w.file,"UPDATE event_import_manifest SET applied_gen='"+'cd'.repeat(32)+"' WHERE event_id='cet-1';"),WITNESS],
  'the schema version moved':[w=>exec(w.file,"UPDATE schema_contract SET version = version + 1 WHERE id = 1;"),WITNESS],
  'an object was added to the schema':[w=>exec(w.file,"CREATE INDEX per_tick_probe ON event_import_pass (state);"),WITNESS],
- 'a cohort Event gained a child row':[w=>tamper(w,'event_ref_insert_guard',"INSERT INTO event_ref (event_id, gen, role, ord, source_kind, source_ref) SELECT id, gen, 'film', 0, 'other', 'x' FROM event_record WHERE id='cet-2'"),/event_incomplete/],
+ 'a cohort Event gained a child row':[w=>tamper(w,'event_ref_insert_guard',"INSERT INTO event_ref (event_id, gen, role, ord, source_kind, source_ref) SELECT id, gen, 'film', 0, 'other', 'x' FROM event_record WHERE id='cet-2'"),WITNESS],
+ // the child row also changes a table count, which the every-table count premise now answers before the cohort-children premise; that one stays as the second line of defence
+ 'a retained table gained a row (event_source)':[w=>tamper(w,'event_source_insert_guard',"INSERT INTO event_source (event_id, gen, kind, ord, ref) SELECT id, gen, 'probe', 0, 'x' FROM event_record WHERE id='e-1'"),WITNESS],
 };
 for(const [name,[mutate,expected]] of Object.entries(drift)){
  const {w,cohort}=await build();
@@ -206,32 +209,83 @@ for(const [name,rewrite,expected] of [
  assert.equal(fault.state,'uncertain');assert.ok(fault.diffs.includes('guards')&&fault.diffs.includes('objects'));
 }
 
-// ---- 5b. the attribution proves the WHOLE image, not the totals: any drift in what must not change, or a partial cohort, is 'uncertain' (no retry) ---------------------------
+// ---- 5b. the attribution proves the COMPLETE image: every column of every row, children, schema and sequence; a partial read or any drift is 'uncertain' (no retry) ----------------------
 {
  const {w,cohort}=await build();
  const before=await read(w,cohort);
- assert.ok(before.retained.records.length>0&&before.retained.keys.length>0&&before.retained.manifest.length>0&&before.children&&before.children.refs>0,'the before-image carries the full retained image and the child totals');
- await send(d1Standin(w.file,{maxBinds:100}),retirementBatch({cohort,before}));
- const applied=await read(w,cohort);
- assert.equal(reconcile({before,after:applied,cohort}).state,'applied');
- const clone=value=>JSON.parse(JSON.stringify(value));
- const uncertain=(name,mutate,from=applied)=>{const after=clone(from);mutate(after);const result=reconcile({before,after,cohort});assert.equal(result.state,'uncertain',name+': '+JSON.stringify(result));return result;};
- // the totals are the same everywhere; only one field of one retained row differs
- assert.ok(uncertain('a retained Event differs in one field',after=>{after.retained.records[0].published_at='2000-01-01T00:00:00.000Z';}).diffs.includes('retained_image'));
- assert.ok(uncertain('a retained Event was swapped for another with the same count',after=>{after.retained.records[0].id='other-id';}).diffs.includes('retained_image'));
- assert.ok(uncertain('a retained manifest row differs',after=>{after.retained.manifest[0].applied_gen='f'.repeat(64);}).diffs.includes('retained_image'));
- assert.ok(uncertain('a retained key points elsewhere',after=>{after.retained.keys[0].event_id='other-id';}).diffs.includes('retained_image'));
- assert.ok(uncertain('a child table changed',after=>{after.children.refs+=1;}).diffs.includes('children_totals'));
- assert.ok(uncertain('a child row of the cohort is left behind',after=>{after.cohort.refs=1;}).diffs.includes('cohort_partial'));
- assert.ok(uncertain('the cohort is partly gone',after=>{after.cohort.records=2;}).diffs.includes('cohort_partial'));
- assert.ok(uncertain('a part of the image could not be read',after=>{after.retained=null;}).diffs.includes('retained_image'));
- assert.ok(uncertain('an empty readback is not a match',after=>{after.totals=null;}).diffs.includes('totals'));
- assert.ok(uncertain('the sequence counter moved',after=>{after.totals.counter+=1;}).diffs.includes('totals_after_image'));
- // the same holds for the 'unchanged' answer
+ assert.deepEqual(imageProblems(before.image),[],'a clean read is a complete image');
+ for(const table of IMAGE_TABLES)assert.equal(before.image.tables[table].length,before.image.counts[table],table+' read in full');
+ // paging does not change the image: a page of two rows reads the same bytes as the default page
+ assert.deepEqual(await (await import('../src/events-per-tick-retirement.js')).readImage(queryOf(w),{pageSize:2}),before.image,'a small page size reads the identical image');
+ // columns the old projection left out are in the image now
+ for(const column of ['details','rev','rev_digest','phase','sort_key','origin_rank','child_count','source_count'])assert.ok(column in before.image.tables.event_record[0],'event_record.'+column+' is captured');
+ for(const column of ['etag','uploaded_at'])assert.ok(column in before.image.tables.event_legacy_key[0],'event_legacy_key.'+column+' is captured');
+ for(const column of ['read_etag','read_size','first_pass','last_pass','mapping_version'])assert.ok(column in before.image.tables.event_import_manifest[0],'event_import_manifest.'+column+' is captured');
+ // a real SQLite mutation of one field, with the table's own triggers put back exactly so only the field differs
+ const mutateQuietly=(table,sql)=>{
+  const triggers=w.sql(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '${table}'`);
+  for(const trigger of triggers)exec(w.file,`DROP TRIGGER ${trigger.name};`);
+  exec(w.file,sql);
+  for(const trigger of triggers)exec(w.file,trigger.sql+';');
+ };
+ const retainedId=w.sql("SELECT id FROM event_record WHERE type <> 'catalog_enrichment' ORDER BY seq LIMIT 1")[0].id;
+ const cohortId=cohort[0].id;
+ const verdict=async(name,state,from=before,expect='uncertain')=>{const result=reconcile({before:from,after:await read(w,cohort),cohort});assert.equal(result.state,expect,name+': '+JSON.stringify(result.diffs));return result;};
+ // unchanged baseline
+ await verdict('baseline',null,before,'unchanged');
+ // (1) a field the old projection omitted, in a RETAINED Event: no count, id, seq or gen changes
+ const keepDetails=w.sql(`SELECT details FROM event_record WHERE id = '${retainedId}'`)[0].details;
+ mutateQuietly('event_record',`UPDATE event_record SET details = json_set(COALESCE(details,'{}'),'$.tampered',1) WHERE id = '${retainedId}';`);
+ assert.ok((await verdict('a retained Event details differ',null)).diffs.includes('image'));
+ mutateQuietly('event_record',`UPDATE event_record SET details = ${keepDetails===null?'NULL':"'"+String(keepDetails).replace(/'/g,"''")+"'"} WHERE id = '${retainedId}';`);
+ await verdict('restored',null,before,'unchanged');
+ // (2) a retained child row changes without any table count changing
+ const refRow=w.sql("SELECT event_id, gen, role, ord FROM event_ref WHERE event_id <> 'x' ORDER BY event_id, gen, role, ord LIMIT 1")[0];
+ const refColumns=before.image.columns.event_ref.filter(name=>!['event_id','gen','role','ord'].includes(name));
+ assert.ok(refColumns.includes('source_ref'),'a ref has a free-text column to change');
+ const refColumn='source_ref',refOld=w.sql(`SELECT ${refColumn} AS v FROM event_ref WHERE event_id = '${refRow.event_id}' AND gen = '${refRow.gen}' AND role = '${refRow.role}' AND ord = ${refRow.ord}`)[0].v;
+ const quote=v=>v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'";
+ mutateQuietly('event_ref',`UPDATE event_ref SET ${refColumn} = ${typeof refOld==='number'?refOld+1:quote(String(refOld)+'x')} WHERE event_id = '${refRow.event_id}' AND gen = '${refRow.gen}' AND role = '${refRow.role}' AND ord = ${refRow.ord};`);
+ assert.equal(w.sql('SELECT count(*) AS n FROM event_ref')[0].n,before.image.counts.event_ref,'the count did not change');
+ assert.ok((await verdict('a retained child row differs with the same count',null)).diffs.includes('image'));
+ mutateQuietly('event_ref',`UPDATE event_ref SET ${refColumn} = ${quote(refOld)} WHERE event_id = '${refRow.event_id}' AND gen = '${refRow.gen}' AND role = '${refRow.role}' AND ord = ${refRow.ord};`);
+ await verdict('restored child',null,before,'unchanged');
+ // (3) a field of a COHORT row (unchanged must compare the cohort itself, not only tuple counts)
+ mutateQuietly('event_record',`UPDATE event_record SET details = json_set(COALESCE(details,'{}'),'$.tampered',1) WHERE id = '${cohortId}';`);
+ assert.ok((await verdict('a cohort row differs: never reported unchanged',null)).diffs.includes('image'));
+ mutateQuietly('event_import_manifest',`UPDATE event_import_manifest SET size = size + 1 WHERE event_id = '${cohortId}';`);
+ assert.ok((await verdict('a cohort manifest field differs',null)).diffs.includes('image'));
+ // (4) a truncated or partial read never yields a positive verdict
  const fresh=await build();const beforeFresh=await read(fresh.w,fresh.cohort);
- assert.equal(reconcile({before:beforeFresh,after:clone(beforeFresh),cohort:fresh.cohort}).state,'unchanged');
- const drifted=clone(beforeFresh);drifted.retained.manifest[0].etag='changed';
- assert.equal(reconcile({before:beforeFresh,after:drifted,cohort:fresh.cohort}).state,'uncertain','an image that is not the before-image is never reported as unchanged');
+ const realQuery=queryOf(fresh.w);
+ const truncated=async(sql,params)=>{const rows=await realQuery(sql,params);return /FROM event_record ORDER BY/.test(sql)&&rows.length>1?rows.slice(0,rows.length-1):rows;};
+ const partial=await read(fresh.w,fresh.cohort,truncated);
+ assert.ok(imageProblems(partial.image).length>0,'a truncated page is reported as an incomplete image');
+ assert.equal(reconcile({before:beforeFresh,after:partial,cohort:fresh.cohort}).state,'uncertain','a truncated after-image is uncertain');
+ assert.equal(reconcile({before:partial,after:beforeFresh,cohort:fresh.cohort}).state,'uncertain','a truncated before-image is uncertain');
+ assert.throws(()=>retirementBatch({cohort:fresh.cohort,before:partial}),error=>error instanceof RetirementRefused&&error.code==='image_incomplete','the batch is not built from an incomplete witness');
+ const noRows=structuredClone(beforeFresh);noRows.image.tables.event_ref=[];
+ assert.ok(imageProblems(noRows.image).length>0,'rows removed without the count');
+ const noColumn=structuredClone(beforeFresh);delete noColumn.image.tables.event_record[0].details;
+ assert.ok(imageProblems(noColumn.image).includes('row_incomplete:event_record'),'a row with a column missing');
+ const noTable=structuredClone(beforeFresh);delete noTable.image.tables.event_ref;
+ assert.ok(imageProblems(noTable.image).includes('table_missing:event_ref'),'a table missing from the image');
+ assert.equal(reconcile({before:beforeFresh,after:noTable,cohort:fresh.cohort}).state,'uncertain');
+ const noColumns=structuredClone(beforeFresh);noColumns.image.columns.event_source=[];
+ assert.ok(imageProblems(noColumns.image).includes('table_missing:event_source'),'a table whose column list is empty');
+ const noSchema=structuredClone(beforeFresh);noSchema.image.master=[];
+ assert.ok(imageProblems(noSchema.image).includes('schema_missing'));
+ assert.equal(reconcile({before:beforeFresh,after:{...beforeFresh,image:null},cohort:fresh.cohort}).state,'uncertain','a missing image');
+ // (5) the applied verdict needs the whole image minus exactly the cohort
+ await send(d1Standin(fresh.w.file,{maxBinds:100}),retirementBatch({cohort:fresh.cohort,before:beforeFresh}));
+ const appliedState=await read(fresh.w,fresh.cohort);
+ assert.equal(reconcile({before:beforeFresh,after:appliedState,cohort:fresh.cohort}).state,'applied');
+ const tweaked=structuredClone(appliedState);tweaked.image.tables.event_import_pass[0][Object.keys(tweaked.image.tables.event_import_pass[0]).find(k=>!/id$/.test(k))]='tampered';
+ assert.equal(reconcile({before:beforeFresh,after:tweaked,cohort:fresh.cohort}).state,'uncertain','a pass row differs: not applied');
+ const schemaDrift=structuredClone(appliedState);schemaDrift.image.master[0].sql=String(schemaDrift.image.master[0].sql)+' ';
+ assert.equal(reconcile({before:beforeFresh,after:schemaDrift,cohort:fresh.cohort}).state,'uncertain','a schema definition differs: not applied');
+ const seqDrift=structuredClone(appliedState);seqDrift.image.sequence[0].seq+=1;
+ assert.equal(reconcile({before:beforeFresh,after:seqDrift,cohort:fresh.cohort}).state,'uncertain','a sequence counter differs: not applied');
 }
 
 // ---- 6. refusals before any statement is built ---------------------------------------------------------------------------------------------------

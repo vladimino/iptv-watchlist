@@ -69,12 +69,6 @@ export function stateStatements(cohort){
    ${count(`event_import_disposition d, ${EACH}`,`d.legacy_key = ${J_KEY}`)} AS dispositions,
    ${count('event_import_manifest m',`m.event_id IN ${IDS}`)} AS manifest_rows`,params:Array(11).fill(json)},
   {sql:`SELECT count(*) AS n FROM event_record WHERE type = 'catalog_enrichment' AND id NOT IN ${IDS}`,params:[json]},
-  // the full image of everything the operation must NOT touch, read outside the batch: the before/after proof and the attribution of a lost response (the in-batch premises stay aggregates)
-  {sql:`SELECT seq, id, type, origin, gen, occurred_at, published_at FROM event_record WHERE id NOT IN ${IDS} ORDER BY seq`,params:[json]},
-  {sql:`SELECT legacy_key, event_id FROM event_legacy_key WHERE event_id NOT IN ${IDS} ORDER BY legacy_key`,params:[json]},
-  {sql:`SELECT legacy_key, event_id, state, etag, read_digest, applied_etag, applied_digest, applied_gen FROM event_import_manifest WHERE legacy_key NOT IN (SELECT json_extract(value,'$.key') FROM json_each(?)) ORDER BY legacy_key`,params:[json]},
-  {sql:`SELECT (SELECT count(*) FROM event_ref) AS refs, (SELECT count(*) FROM event_source) AS sources, (SELECT count(*) FROM event_publication) AS publications, (SELECT count(*) FROM event_import_pass) AS passes,
-   (SELECT count(*) FROM event_import_exception) AS exceptions, (SELECT count(*) FROM event_import_disposition) AS dispositions`,params:[]},
  ];
 }
 // results: one row array per statement, in order. -> the interpreted state, or null parts when a read came back empty (a missing row is never a known value).
@@ -85,9 +79,68 @@ export function interpretState(results){
  const num=value=>value===null||value===undefined?null:Number(value);
  return {authority:authority?{mode:authority.mode,generation:num(authority.generation)}:null,schemaVersion:num(schema?.version),guards,objects:num(objects?.objects),
   totals:totals?{records:num(totals.records),keys:num(totals.keys),manifest:num(totals.manifest),maxSeq:num(totals.max_seq),counter:num(totals.counter)}:null,
-  cohort:cohort?Object.fromEntries(Object.entries(cohort).map(([name,value])=>[name,num(value)])):null,otherCatalogEnrichment:num(other?.n),
-  retained:results[7]&&results[8]&&results[9]?{records:results[7],keys:results[8],manifest:results[9]}:null,
-  children:results[10]?.[0]?Object.fromEntries(Object.entries(results[10][0]).map(([name,value])=>[name,num(value)])):null};
+  cohort:cohort?Object.fromEntries(Object.entries(cohort).map(([name,value])=>[name,num(value)])):null,otherCatalogEnrichment:num(other?.n)};
+}
+
+// ---- the complete before/after image (outside the batch) ----
+// The in-batch premises are aggregates, because one D1 statement cannot hold a whole image. The proof of what changed is this image: EVERY column of EVERY row of every table the operation could touch, read in a
+// deterministic primary-key order and in bounded pages, plus every schema object definition and the sequence counters. It is private (it holds Event bodies): it lives in the operator's memory or a local 0600 file,
+// never in a repository, a comment or a log. It is read through `query(sql, params) -> rows`; any transport error propagates and is treated by the caller as 'uncertain'.
+export const IMAGE_TABLES=Object.freeze(['event_record','event_ref','event_source','event_legacy_key','event_import_pass','event_import_manifest','event_import_exception','event_import_disposition','event_publication','event_authority','schema_contract']);
+export const IMAGE_PAGE=200;
+export async function readImage(query,{pageSize=IMAGE_PAGE}={}){
+ const image={tables:{},columns:{},counts:{},master:null,sequence:null};
+ for(const table of IMAGE_TABLES){
+  const info=await query('SELECT name, pk FROM pragma_table_info(?) ORDER BY cid',[table]);
+  const columns=info.map(row=>row.name),keys=info.filter(row=>Number(row.pk)>0).sort((a,b)=>Number(a.pk)-Number(b.pk)).map(row=>row.name);
+  image.columns[table]=columns;
+  const countOf=async()=>Number((await query(`SELECT count(*) AS n FROM ${table}`,[]))[0]?.n);
+  const first=await countOf();
+  const rows=[];
+  if(keys.length&&Number.isInteger(first))for(let offset=0;offset<first;offset+=pageSize){
+   const page=await query(`SELECT * FROM ${table} ORDER BY ${keys.join(', ')} LIMIT ? OFFSET ?`,[pageSize,offset]);
+   rows.push(...page);
+   if(page.length<Math.min(pageSize,first-offset))break;
+  }
+  image.tables[table]=rows;
+  image.counts[table]=first;
+  // a count that moved while the pages were read is not a consistent image: leave it visible, the validation below refuses it
+  const last=await countOf();
+  if(last!==first)image.counts[table]=null;
+ }
+ image.master=await query('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name',[]);
+ image.sequence=await query('SELECT name, seq FROM sqlite_sequence ORDER BY name',[]);
+ return image;
+}
+// The problems that make an image unusable as a proof. Empty = complete. Never trusts a flag: it re-derives completeness from the data.
+export function imageProblems(image){
+ const problems=[];
+ if(!image||typeof image!=='object')return ['image_missing'];
+ for(const table of IMAGE_TABLES){
+  const rows=image.tables?.[table],columns=image.columns?.[table];
+  if(!Array.isArray(rows)||!Array.isArray(columns)||!columns.length){problems.push('table_missing:'+table);continue;}
+  if(!Number.isInteger(image.counts?.[table])||image.counts[table]!==rows.length){problems.push('table_incomplete:'+table);continue;}
+  const names=[...columns].sort().join(',');
+  if(!rows.every(row=>row&&typeof row==='object'&&Object.keys(row).sort().join(',')===names))problems.push('row_incomplete:'+table);
+ }
+ if(!Array.isArray(image.master)||!image.master.length||!image.master.every(row=>row&&typeof row.name==='string'&&typeof row.type==='string'))problems.push('schema_missing');
+ if(!Array.isArray(image.sequence))problems.push('sequence_missing');
+ return problems;
+}
+// The state read of the operation: the aggregate premises plus the complete image.
+export async function captureState(query,cohort){
+ const results=[];
+ for(const item of stateStatements(cohort))results.push(await query(item.sql,item.params));
+ return {...interpretState(results),image:await readImage(query)};
+}
+// The image the database must have after a clean apply: the before-image minus exactly the cohort's rows. Null when the cohort is not in the before-image as proven.
+export function expectedAfterImage(before,cohort){
+ const ids=new Set(cohort.map(entry=>entry.id)),keys=new Set(cohort.map(entry=>entry.key));
+ const image=JSON.parse(JSON.stringify(before));
+ const drop=(table,test)=>{const kept=image.tables[table].filter(row=>!test(row));const removed=image.tables[table].length-kept.length;image.tables[table]=kept;image.counts[table]=kept.length;return removed;};
+ const n=cohort.length;
+ if(drop('event_record',row=>ids.has(row.id))!==n||drop('event_legacy_key',row=>ids.has(row.event_id)&&keys.has(row.legacy_key))!==n||drop('event_import_manifest',row=>ids.has(row.event_id)&&keys.has(row.legacy_key))!==n)return null;
+ return image;
 }
 
 // ---- the write: one atomic batch ----
@@ -97,6 +150,7 @@ const SQL_DDL_TEXT=name=>new RegExp('^CREATE TRIGGER '+name+'\\b');
 export function retirementBatch({cohort,before}){
  const json=cohortJson(cohort),n=cohort.length;
  if(!before||!before.authority||before.authority.mode!=='r2'||before.authority.generation!==0)refuse('authority_not_r2_gen0');
+ if(imageProblems(before.image).length)refuse('image_incomplete',{problems:imageProblems(before.image)});
  if(!Number.isInteger(before.schemaVersion)||!before.totals||Object.values(before.totals).some(value=>!Number.isInteger(value))||!Number.isInteger(before.objects))refuse('state_incomplete');
  for(const name of RETIREMENT_GUARDS)if(typeof before.guards?.[name]!=='string'||!SQL_DDL_TEXT(name).test(before.guards[name]))refuse('guard_text_missing',{guard:name});
  const c=before.cohort;
@@ -116,6 +170,8 @@ export function retirementBatch({cohort,before}){
  for(const name of RETIREMENT_GUARDS)statements.push(assertWitness("(SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?) = ?",[name,before.guards[name]]));
  statements.push(assertWitness(`(SELECT count(*) FROM event_record) = ? AND (SELECT count(*) FROM event_legacy_key) = ? AND (SELECT count(*) FROM event_import_manifest) = ?
   AND (SELECT max(seq) FROM event_record) = ? AND (SELECT seq FROM sqlite_sequence WHERE name = 'event_record') = ?`,[totals.records,totals.keys,totals.manifest,totals.maxSeq,totals.counter]));
+ // every table the operation could touch has exactly the row count of the before-image (the field-level proof is the image read outside; a count is what one statement can assert)
+ statements.push(assertWitness(IMAGE_TABLES.map(table=>`(SELECT count(*) FROM ${table}) = ?`).join(' AND '),IMAGE_TABLES.map(table=>before.image.counts[table])));
  statements.push(assertWitness(present(`event_record r, ${EACH}`,`r.id = ${J_ID} AND r.type = 'catalog_enrichment' AND r.origin = 'archive'`)+' = ?',[json,n]));
  statements.push(assertWitness(present(`event_legacy_key k, ${EACH}`,`k.event_id = ${J_ID} AND k.legacy_key = ${J_KEY}`)+' = ? AND '+present(`event_legacy_key k, ${EACH}`,`k.event_id = ${J_ID}`)+' = ?',[json,n,json,n]));
  statements.push(assertWitness(present(`event_import_manifest m, ${EACH}`,`m.legacy_key = ${J_KEY} AND m.event_id = ${J_ID} AND m.state = 'imported' AND m.etag = ${J_ETAG} AND m.read_digest = ${J_DIGEST} AND m.applied_etag = ${J_ETAG}`)+' = ? AND '+present('event_import_manifest m',`m.event_id IN ${IDS}`)+' = ?',[json,n,json,n]));
@@ -141,25 +197,27 @@ export function retirementBatch({cohort,before}){
 
 // ---- after a lost response or a failed batch: read again and classify. The only legitimate answers are the whole before-image or the whole after-image. ----
 // Attribution of the database after an uncertain response (lost response, timeout, transport error). Three answers only:
-//   'applied'    the cohort and every row of it is gone, every child table total is unchanged, the retained image (every retained Event, key and manifest row, field by field) is identical to the before-image, the totals are
-//                the before totals minus the cohort, the sequence counter and max(seq) are unchanged, and schema/guards/authority are the before values;
-//   'unchanged'  the whole before-image is back, premises included (the cohort intact in every table, the retained image, totals, children, schema, guards, authority);
-//   'uncertain'  anything else: a partial cohort, any drift, an unreadable part. Then the attribution is NOT proven: do not retry, do not repair, stop and take the evidence to the owner.
-// A read that came back empty is a missing value, never a match.
+//   'applied'    the after-image equals the before-image minus exactly the cohort's rows, every column of every other row, every child and pass/exception/disposition/publication row, every schema object definition and the
+//                sequence counters included; plus the aggregate premises (authority, schema version, guards, totals, max seq and counter) as expected;
+//   'unchanged'  the after-image equals the before-image, cohort rows included, field by field;
+//   'uncertain'  anything else: any drift, a partial cohort, an incomplete or truncated image on either side, an unreadable part. The attribution is then NOT proven: do not retry, do not repair, stop and take the
+//                evidence to the owner. A comparison that is not complete is never called proven.
 export function reconcile({before,after,cohort}){
  const n=cohort.length,diffs=[];
  const same=(name,a,b)=>{if(a===null||a===undefined||JSON.stringify(a)!==JSON.stringify(b))diffs.push(name);};
+ const beforeProblems=imageProblems(before?.image),afterProblems=imageProblems(after?.image);
+ if(beforeProblems.length)diffs.push('before_image_incomplete');
+ if(afterProblems.length)diffs.push('after_image_incomplete');
  same('authority',after.authority,before.authority);same('schema_version',after.schemaVersion,before.schemaVersion);same('guards',after.guards,before.guards);same('objects',after.objects,before.objects);
  same('other_catalog_enrichment',after.otherCatalogEnrichment,before.otherCatalogEnrichment);
- same('retained_image',after.retained,before.retained);same('children_totals',after.children,before.children);
- const c=after.cohort;
- const childless=c&&c.refs===0&&c.sources===0&&c.publications===0&&c.exceptions===0&&c.dispositions===0;
- const gone=childless&&c.records===0&&c.keys===0&&c.manifest===0&&c.bound===0&&c.key_rows===0&&c.manifest_rows===0;
- const intact=childless&&c.records===n&&c.keys===n&&c.manifest===n&&c.bound===n&&c.key_rows===n&&c.manifest_rows===n;
+ if(diffs.includes('before_image_incomplete')||diffs.includes('after_image_incomplete'))return {state:'uncertain',diffs};
+ const expected=expectedAfterImage(before.image,cohort);
+ if(!expected)return {state:'uncertain',diffs:[...diffs,'before_cohort_not_in_image']};
+ const applied=JSON.stringify(after.image)===JSON.stringify(expected),unchanged=JSON.stringify(after.image)===JSON.stringify(before.image);
+ if(!applied&&!unchanged)diffs.push('image');
  if(!after.totals||!before.totals)diffs.push('totals');
- else if(gone)same('totals_after_image',after.totals,{records:before.totals.records-n,keys:before.totals.keys-n,manifest:before.totals.manifest-n,maxSeq:before.totals.maxSeq,counter:before.totals.counter});
- else if(intact)same('totals_before_image',after.totals,before.totals);
- else diffs.push('cohort_partial');
+ else if(applied)same('totals_after_image',after.totals,{records:before.totals.records-n,keys:before.totals.keys-n,manifest:before.totals.manifest-n,maxSeq:before.totals.maxSeq,counter:before.totals.counter});
+ else if(unchanged)same('totals_before_image',after.totals,before.totals);
  if(diffs.length)return {state:'uncertain',diffs};
- return {state:gone?'applied':'unchanged',diffs:[]};
+ return {state:applied?'applied':'unchanged',diffs:[]};
 }
