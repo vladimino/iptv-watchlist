@@ -1,5 +1,5 @@
-// AIR-737 slice (a): migration 0066, the one partial expression index that makes the owed per-tick delivery indexed. Offline scratch sqlite only: refusals, an additive and inert
-// apply, and the REAL query text of deliverTicks planned on the real migrated chain (a SEARCH of the index, no scan, no temporary B-tree), plus the equality of the index expression and DUE_MS.
+// AIR-737 slice (a): migration 0066, the one partial expression index that made the owed per-tick delivery indexed. Offline scratch sqlite only: refusals and an additive, inert apply.
+// AIR-927: the delivery that searched this index is retired, so the Worker query and its plan are no longer pinned here.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';

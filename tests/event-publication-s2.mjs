@@ -86,7 +86,7 @@ const pubRow=(file,id)=>rows(file,"SELECT seq,type,occurred_at,payload_key FROM 
 const pubObject=id=>objects.get('events/pub/'+id+'.json')?.body;
 const legacyObject=id=>[...objects.keys()].some(key=>key.startsWith('events/items/')&&key.endsWith('-'+id+'.json'));
 
-// ---- catalog enrichment tick: the real drain admits the mode, deliverTicks owes it until the index row reads back ----
+// ---- catalog enrichment tick (AIR-927): the real drain writes diagnostics only; no mode is admitted and nothing is published ----
 const res=(status,body='')=>({status,ok:status>=200&&status<300,headers:{get:()=>null},text:async()=>body,body:null});
 const mockStep=()=>({do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}});
 async function tickWorld(flag){
