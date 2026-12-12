@@ -1,6 +1,7 @@
 # ADR 0104: A personal Letterboxd export may link a film to TMDB by one unique original title and year, recorded as inferred
 
 **Status:** Accepted  
+**Amended by ADR 0255:** [ADR 0255](0255-historical-inferred-letterboxd-tmdb-pairs-are-accepted-by-a-versioned-rule-as-inferred-trusted-claims.md) (Accepted 2026-12-12, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551)): its trusted-claim effect is restored for the historical cohort only; the pre-canonical link effect stays retired. The original decision and its unaffected scope remain historical and binding; the amendment takes effect through its gated delivery, not by this reference alone.  
 **Partially superseded by ADR 0241:** [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) (Accepted 2026-12-05, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)): only the trusted-claim and pre-canonical link effects; inferred pairs remain candidates and existing marks and evidence are preserved. The original decision and its unaffected scope remain historical and binding; the accepted target takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-11-08 (owner decision on the AIR-388 card, Madrid)  
 **Recorded at:** 2026-11-08  
