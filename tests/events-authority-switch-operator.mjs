@@ -126,6 +126,23 @@ assert.equal(writeBatchesOf(mock.calls).length,1);
  assert.ok(out&&(out.lostReply===true||out.reason),'the operator reports the lost reply or stops with a reason');
 }
 
+// ---- H-0 report and the optional seed through the operator ----
+{
+ const v=world({source:memorySource({pageSize:2})});
+ const m=restFetch(v.file);
+ sqliteSync(['-bail',v.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});
+ v.sql("INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (60,'p60','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p60.json')");
+ const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.deepEqual(status.seq,{served:60,counter:0,behind:true},'H-0 reports the served high-water and the counter');
+ const seedArgs=target=>['--seed-seq','--seq-target',String(target),'--target','iptv','--confirm','seed-seq','--operator-sha256',SHA,'--go',GO];
+ assert.equal(reason(['--seed-seq','--target','iptv','--confirm','seed-seq','--operator-sha256',SHA,'--go',GO]),'seq_target_invalid');
+ await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:seedArgs(59),env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}}),error=>error.reason==='event_seed_invalid_target');
+ assert.equal(writeBatchesOf(m.calls).length,0,'a refused target dispatched no write');
+ const seeded=await runEventsAuthoritySwitchProduction({argv:seedArgs(60),env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.equal(seeded.seeded,true);assert.equal(writeBatchesOf(m.calls).length,1,'one guarded batch');
+ const after=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.equal(after.seq.behind,false);
+}
 // ---- dormancy ----
 {
  const text=fs.readFileSync('scripts/events-authority-switch-production.mjs','utf8');

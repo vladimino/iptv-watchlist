@@ -157,11 +157,38 @@ const plainOf=value=>JSON.parse(JSON.stringify(value));
  // delivered through the real checkpoint save: the same call no longer holds the run
  const flushed=await V.flushRunRecordEventsD1(w.env,await stored(w),{saveWith:saveWith(w)});
  assert.equal(flushed.epg.outcome,'acknowledged');assert.equal(flushed.watchlist.outcome,'acknowledged');
- const dbg=await run('loadJSON',env,'sync.json');// The gate no longer holds the run: beginSync proceeds to CREATE a new run. This fixture has no live step lease for that create, so the proof is that the answer is no longer the finished run (a returned
- // new run or the checkpoint's own typed refusal of the create), never `owed`.
- let proceeded;
- try{const after=await run('beginSync',env);proceeded=after.runId!==frozen.runId;}catch(error){proceeded=error?.code==='epg_checkpoint_conflict';}
- assert.equal(proceeded,true,'delivered: beginSync leaves the finished run and goes on to start the next one');
+ // The fixture's step lease expires at T0+5min, which the REAL clock (the Worker's and the database's) passed long ago: renew it into the real future, nothing else is faked. The real beginSync then
+ // creates the next run through the real checkpoint under that lease.
+ sql(w.file,"UPDATE epg_orchestration_document SET body=replace(body,'2026-11-20T10:05:00.000Z','"+new Date(Date.now()+3600000).toISOString()+"') WHERE key='lease'");
+ let after;
+ after=await run('beginSync',env);
+ assert.notEqual(after.runId,frozen.runId,'delivered: beginSync leaves the finished run and COMMITS a new one');
+ const next=await stored(w);
+ assert.equal(next.runId,after.runId,'the new run is the actual committed checkpoint run');
+ assert.notEqual(next.stage,'complete');
+ assert.equal(count(w.file,'event_record'),2,'the two delivered Events of the old run are still stored exactly once (nothing lost, nothing republished)');
+ assert.equal(next.epgEventPending,undefined,'no obligation of the old run is carried into the new one');
+ // replay: the same call over the committed new run returns that run (a repeat or a lost reply never starts a third run)
+ const again=await run('beginSync',env);
+ assert.equal(again.runId,after.runId,'replay: the committed new run is returned again, never a third run');
+ assert.equal(count(w.file,'epg_checkpoint_run'),1,'one checkpoint run row');
+ // unknown response: the create batch COMMITS and its reply is lost. The checkpoint reads its own write back by write id, so the SAME call answers with the committed run, and a retry returns it again: never a second run.
+ {
+  const v=world();
+  const old=await completed(v);
+  const vEnv={...envOf(v),epgStep:{holder:'h1',modeRevision:1},epgFence:{revision:1}};
+  sql(v.file,"UPDATE epg_orchestration_document SET body=replace(body,'2026-11-20T10:05:00.000Z','"+new Date(Date.now()+3600000).toISOString()+"') WHERE key='lease'");
+  const delivered=await V.flushRunRecordEventsD1(v.env,await stored(v),{saveWith:saveWith(v)});assert.equal(delivered.epg.outcome,'acknowledged');
+  v.hooks.afterBatch=()=>{throw new Error('reply lost');};
+  let failure=null,answer=null;try{answer=await run('beginSync',vEnv);}catch(error){failure=error;}
+  assert.equal(failure,null);
+  const committed=await stored(v);
+  assert.notEqual(committed.runId,old.runId,'the create batch had committed');
+  assert.equal(answer.runId,committed.runId,'the lost reply was reconciled to the committed run');
+  const next=await run('beginSync',vEnv);
+  assert.equal(next.runId,committed.runId,'the retry returns the committed run');
+  assert.equal(count(v.file,'epg_checkpoint_run'),1);
+ }
  assert.equal(journalTouches.length,0,'no R2 journal access on the d1 route');
 }
 console.log('epg-lifecycle-d1-route: ok');

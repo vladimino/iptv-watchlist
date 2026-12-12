@@ -686,10 +686,46 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
 // is the statement the owner-approved L3 window runs under the recorded GO, and it is inert until then.
 const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
 // Live `seq` continuity (ADR 0240 decision 6): the D1 live counter (the highest of the AUTOINCREMENT counter and the stored rows) must already be at or above the highest `seq` the legacy publication index ever served (`event_publication`,
-// the `head.seq` of today's merged reader), otherwise the first live Event after the switch would sit at or below an open tab's watermark and its toast would be missed. The switch REFUSES while it is behind; seeding the counter is a separate
-// owner-gated step, never part of this batch.
+// the `head.seq` of today's merged reader), otherwise the first live Event after the switch would sit at or below an open tab's watermark and its toast would be missed. The served high-water is DURABLE: the index is insert-only
+// (no update or delete trigger path), so it is the higher of its AUTOINCREMENT counter and its stored maximum. The switch REFUSES while the counter is behind; seeding it is the separate, exact, owner-reviewed step of the C2 envelope
+// (`seedSeqCounter`, run BEFORE the window from the H-0 report, never inside the switch batch and never by a synthetic Event).
 const COUNTER="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))";
-export const SEQ_CONTINUITY="coalesce((SELECT max(seq) FROM event_publication),0)<="+COUNTER;
+const SERVED="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_publication'),0),coalesce((SELECT max(seq) FROM event_publication),0))";
+export const SEQ_CONTINUITY=SERVED+"<="+COUNTER;
+// Read-only H-0 report: the legacy served high-water, the D1 record counter and whether the counter is behind.
+export async function seqContinuity(env){
+ const row=await first(env,"SELECT "+SERVED+" AS served,"+COUNTER+" AS counter");
+ const served=Number(row.served),counter=Number(row.counter);
+ return {served,counter,behind:served>counter};
+}
+// The minimal monotonic seed, one guarded batch: only before the switch (marker `r2` generation 0), only upward (a lower target is refused, an existing higher counter is never lowered), the target at or above the served
+// high-water and within a sanity bound of it, then a read-back fence that the counter is at the target. It writes only the counter row of `event_record` in sqlite_sequence: no Event, no synthetic publication. Provider
+// acceptance of a sqlite_sequence write is NOT proved offline; it is a named live check of the envelope that carries this step.
+export const SEQ_SEED_MAX_ABOVE=1000000;
+export async function seedSeqCounter(env,{target}={}){
+ if(!Number.isSafeInteger(target)||target<1)throw switchError('event_seed_invalid_target');
+ const before=await seqContinuity(env);
+ if(target<before.served||target>before.served+SEQ_SEED_MAX_ABOVE)throw switchError('event_seed_invalid_target',{served:before.served,target});
+ if(target<=before.counter)return {seeded:false,counter:before.counter,served:before.served};
+ const authority=await readEventAuthority(env);
+ if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_seed_marker_not_r2');
+ const statements=[
+  fenceStatement(env,{sql:"EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0) AND "+COUNTER+"<?",params:[target]}),
+  env.DB.prepare("INSERT INTO sqlite_sequence (name,seq) SELECT 'event_record',? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='event_record')").bind(target),
+  env.DB.prepare("UPDATE sqlite_sequence SET seq=? WHERE name='event_record' AND seq<?").bind(target,target),
+  fenceStatement(env,{sql:COUNTER+">=?",params:[target]}),
+ ];
+ try{await env.DB.batch(statements);}
+ catch(error){
+  const after=await seqContinuity(env).catch(()=>null);
+  if(after&&after.counter>=target)return {seeded:true,lostReply:true,counter:after.counter,served:after.served};
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_seed_refused','condition_false');
+  throw switchError('event_seed_unavailable');
+ }
+ const after=await seqContinuity(env);
+ if(after.counter<target)throw switchError('event_seed_unavailable','not_read_back');
+ return {seeded:true,lostReply:false,counter:after.counter,served:after.served};
+}
 export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
  +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
@@ -713,8 +749,8 @@ export async function switchAuthority(env,{readiness,switchedAt}={}){
  // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
  const counts=readiness.acceptedCounts;
  if(!counts||!['manifest','archive','dispositions','exceptions'].every(key=>Number.isInteger(counts[key])))throw switchError('event_switch_not_accepted','counts_missing');
- const served=await first(env,"SELECT coalesce((SELECT max(seq) FROM event_publication),0) AS served,"+COUNTER+" AS counter");
- if(Number(served.served)>Number(served.counter))throw switchError('event_switch_seq_behind',{served:Number(served.served),counter:Number(served.counter)});
+ const continuity=await seqContinuity(env);
+ if(continuity.behind)throw switchError('event_switch_seq_behind',{served:continuity.served,counter:continuity.counter});
  const statements=[
   fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),

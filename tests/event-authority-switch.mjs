@@ -103,6 +103,38 @@ for(const [name,mutate] of [
  await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),'event_switch_refused');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0},'the marker stays r2');
 }
+// 3d. H-0 report and the minimal monotonic seed: the served high-water is durable (counter or stored max), the seed only raises, only before the switch, only to a sane target, with read-back
+{
+ const w=world();
+ let report=await Import.seqContinuity(w.env);
+ assert.deepEqual(report,{served:0,counter:0,behind:false});
+ sql(w.file,"INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (60,'p60','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p60.json')");
+ report=await Import.seqContinuity(w.env);
+ assert.deepEqual(report,{served:60,counter:0,behind:true});
+ await refuses(Import.seedSeqCounter(w.env,{target:59}),'event_seed_invalid_target');
+ await refuses(Import.seedSeqCounter(w.env,{target:60+Import.SEQ_SEED_MAX_ABOVE+1}),'event_seed_invalid_target');
+ await refuses(Import.seedSeqCounter(w.env,{target:'61'}),'event_seed_invalid_target');
+ assert.deepEqual(await Import.seedSeqCounter(w.env,{target:60}),{seeded:true,lostReply:false,counter:60,served:60});
+ assert.equal((await Import.seqContinuity(w.env)).behind,false);
+ // monotonic: a repeat or a lower target never lowers the counter
+ assert.equal((await Import.seedSeqCounter(w.env,{target:60})).seeded,false);
+ assert.equal(Number(sql(w.file,"SELECT seq FROM sqlite_sequence WHERE name='event_record'")[0].seq),60);
+ // the first live Event is above the seed
+ const readiness=await accepted(w.env);
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ sql(w.file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='h5' WHERE id=1`); // H-5: admission reopens after the readback
+ const published=await (await import('../src/event-record-store.js')).publishEvent(w.env,{id:'seed-live',type:'epg',occurredAt:'2026-12-06T09:00:00.000Z',details:{films:1},refs:[],sources:[]});
+ assert.ok(published.seq>60,'first live seq '+published.seq);
+ // a durable high-water beyond the stored maximum counts too (the index counter, not only its rows)
+ sql(w.file,"DELETE FROM sqlite_sequence WHERE name='event_publication'");sql(w.file,"INSERT INTO sqlite_sequence (name,seq) VALUES ('event_publication',500)");
+ assert.equal((await Import.seqContinuity(w.env)).served,500);
+}
+{
+ // never after the switch
+ const w=world();const readiness=await accepted(w.env);
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ await refuses(Import.seedSeqCounter(w.env,{target:5}),'event_seed_marker_not_r2');
+}
 // 4. a lost reply is read back: the batch committed, the answer was lost -> reported as switched, never re-run
 {
  const w=world();
