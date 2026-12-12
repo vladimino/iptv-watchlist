@@ -2517,7 +2517,9 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
    if(!already){
     if(!live||live.fence!==payload.fence)throw new Error('EPG generation changed during publish');
     await saveJSON(env,epgGenerationKey(run.runId,'programme.json'),report);
-    await PublishedEpg.publishGeneration(env,{programmeRunId:run.runId,phase:'published',publishedAt:report?.updatedAt||null,expectedProgrammeRunId:payload.expectedProgrammeRunId,madridRunKey:await publicationRunKey(env,run,run.runId),programme:report,watchlist:payload.watchlist});
+    const published=await PublishedEpg.publishGeneration(env,{programmeRunId:run.runId,phase:'published',publishedAt:report?.updatedAt||null,expectedProgrammeRunId:payload.expectedProgrammeRunId,madridRunKey:await publicationRunKey(env,run,run.runId),programme:report,watchlist:payload.watchlist});
+    // AIR-851: a requested stage that carries no typed references says why (bounded reason), never silently.
+    if(published?.refsReason){try{console.log(JSON.stringify({event:'epg_source_refs_fallback',runId:run.runId,reason:published.refsReason}));}catch{}}
    }
    return 'ok';
   }},

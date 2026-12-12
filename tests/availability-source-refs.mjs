@@ -337,6 +337,57 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   assert.equal((await resume(file, 'on')).authoritative, true);
 }
 
+// F8 (AIR-851). An ordinary large EPG at the REAL caps carries references: the chunk layout reserves room for them, so a chunk packed to the legacy cap no longer overflows once its statements are widened.
+// Production case: a chunk mixing ~545 shows with 13 full documents measured 987.5 kB legacy and ~1.011 MB extended (cap 1 MB), so the whole stage fell back to reference-less every day.
+{
+  const films = (count, pad) => Array.from({length: count}, (_, i) => ({id: 'l' + (1000 + i).toString(36), title: 'Film ' + i, tmdbId: String(1000 + i), tmdbLink: {status: 'resolved', link: {type: 'movie', id: 1000 + i}}, synopsis: 'я'.repeat(pad), shows: Array.from({length: 1 + (i % 2)}, (_, k) => ({channelId: 'ch' + (i % 40), channel: 'Channel ' + (i % 40), start: 1e12 + i * 1e6 + k * 1e5, end: 1e12 + i * 1e6 + k * 1e5 + 7e6, epgTitle: 'Film title ' + i, basis: 'title_year', matchReason: null}))}));
+  const publishAt = async (pad, setting) => {
+    const file = chain(true); openAuthority(file);
+    const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, {programmeRunId: 'run-big', phase: 'published', expectedProgrammeRunId: null, programme: doc(films(1665, pad), 'run-big'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
+    const rows = sql(file, 'SELECT COUNT(*) AS n, SUM(source_lid IS NOT NULL) AS lid, SUM(source_tmdb IS NOT NULL) AS tmdb FROM published_epg_show')[0];
+    return {out, rows, chunks: sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage_chunk')[0].n};
+  };
+  // Real caps, production-sized payload: references everywhere, no fallback.
+  for (const pad of [150, 400, 700]) {
+    const {out, rows} = await publishAt(pad, 'on');
+    assert.equal(out.refsReason, undefined, 'no fallback at payload pad ' + pad);
+    assert.equal(rows.lid, rows.n, 'every show carries its LID at pad ' + pad);
+    assert.equal(rows.tmdb, rows.n, 'every show carries its TMDB id at pad ' + pad);
+  }
+  // The boundary itself: sweep the per-chunk byte cap across every legacy near-fit (same sweep as F7). Before AIR-851 the legacy chunk packed to the cap and the wider statements overflowed it, so about half of the caps
+  // fell back to reference-less; now every cap that can hold a statement carries all the references.
+  {
+    const runCap = async cap => { const file = chain(true); openAuthority(file); const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: 'on'}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(FILMS, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, chunkBytes: cap}); return {out, rows: sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show')}; };
+    // Below ~5.5 kB the single document statement alone exceeds the cap (genuinely oversized, stays reference-less); from there up every cap carries references.
+    for (let cap = 5700; cap <= 9000; cap += 150) {
+      const {out, rows} = await runCap(cap);
+      assert.equal(rows.length, 14);
+      assert.ok(rows.every(r => r.source_lid !== null), 'all references at byte cap ' + cap + ' ' + JSON.stringify([out.refsReason, rows.slice(0,2)]));
+      assert.equal(out.refsReason, undefined, 'no fallback at byte cap ' + cap);
+    }
+  }
+  // The layout is identical whatever the setting (a stage resumes across a flip) and the legacy publication is unchanged.
+  for (const pad of [150, 400, 700]) {
+    const on = await publishAt(pad, 'on'), off = await publishAt(pad);
+    assert.equal(on.chunks, off.chunks, 'same chunk layout with the setting on and off at pad ' + pad);
+    assert.equal(off.out.refsReason, undefined, 'setting off is not a fallback');
+    assert.equal(off.rows.lid, 0);
+  }
+}
+// F9 (AIR-851). A requested stage that carries no references names the bounded reason.
+{
+  const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
+  const publishOne = async (file, films, setting, opts) => PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts});
+  let good = 0;
+  for (let len = 88000; len <= 91000; len += 10) { try { const f = chain(true); openAuthority(f); await publishOne(f, big(len), undefined); good = len; } catch { break; } }
+  const edge = chain(true); openAuthority(edge);
+  assert.equal((await publishOne(edge, big(good), 'on')).refsReason, 'layout_statement', 'a genuinely oversized unit names the statement cap');
+  const noColumns = chain(false); openAuthority(noColumns);
+  assert.equal((await publishOne(noColumns, big(100), 'on')).refsReason, 'setting_or_columns', 'missing columns are named');
+  const roomy = chain(true); openAuthority(roomy);
+  assert.equal((await publishOne(roomy, big(100), 'on')).refsReason, undefined, 'a stage with references reports no reason');
+}
+
 // ---- G. The same-run replacement is inert for references (review P2): a pre-activation run patched with the setting on gets none ----
 {
   const file = chain(true); openAuthority(file);

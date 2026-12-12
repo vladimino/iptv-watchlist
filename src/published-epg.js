@@ -16,6 +16,9 @@
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
 export const MAX_STATEMENT_BYTES=90000;
+// AIR-851 (ADR 0248): bytes every show row reserves in the chunk layout for the typed references it may carry (the 27 extra SQL bytes of the extended statement plus a bounded lid and tmdb value). The reserve depends only on
+// the row kind, never on the setting, so chunk boundaries are identical whatever the mode and a stage resumes across a flip; it makes an ordinary near-cap chunk still fit once the references are added.
+export const SHOW_REFS_RESERVE_BYTES=72;
 export const DOCUMENT_BYTES=60000;
 export const CLAIM_TTL_MS=15*60*1000;
 const POINTER_KEY='epg/published-generation.json';
@@ -170,9 +173,10 @@ function pack(stageId,rows,statementCap,byteCap){
   const statement=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const size=bytesOf(statement[0],statement[1]);
   if(size>MAX_STATEMENT_BYTES)throw failed('published_epg_show');
-  if(current.length>=room||bytes+size>byteCap)push();
+  const reserve=row.kind==='show'?SHOW_REFS_RESERVE_BYTES:0;
+  if(current.length>=room||bytes+size+reserve>byteCap)push();
   const placed=statementFor(stageId,chunks.length,current.length,legacyRow(row));
-  const placedSize=bytesOf(placed[0],placed[1]);
+  const placedSize=bytesOf(placed[0],placed[1])+reserve;
   current.push({row,statement:placed,index});
   bytes+=placedSize;
  });
@@ -184,17 +188,20 @@ function pack(stageId,rows,statementCap,byteCap){
 // AIR-846 (review P1): chunk identity and boundaries come from the legacy projection only (so a stage resumes whatever its mode). The extended statements are wider, so before a stage may carry
 // references every statement and chunk is measured as it would really be sent, against the same caps as the legacy layout (MAX_STATEMENT_BYTES per statement, `byteCap` per chunk batch).
 // A stage whose layout cannot take them stays reference-less as a whole: reliable publication is never traded for reference coverage. The answer depends only on the rows and the caps.
-function layoutFits(stageId,chunks,byteCap){
- return chunks.every((chunk,index)=>{
+// AIR-851: returns null when the layout fits, else the bounded reason (`layout_statement` or `layout_bytes`) so a reference-less stage is never silent.
+function layoutMisfit(stageId,chunks,byteCap){
+ for(let index=0;index<chunks.length;index++){
+  const chunk=chunks[index];
   let bytes=2048;
   for(let ordinal=0;ordinal<chunk.length;ordinal++){
    const statement=statementFor(stageId,index,ordinal,chunk[ordinal].row);
    const size=bytesOf(statement[0],statement[1]);
-   if(size>MAX_STATEMENT_BYTES)return false;
+   if(size>MAX_STATEMENT_BYTES)return 'layout_statement';
    bytes+=size;
   }
-  return bytes<=byteCap;
- });
+  if(bytes>byteCap)return 'layout_bytes';
+ }
+ return null;
 }
 
 export function advancedFence(before,after){
@@ -561,7 +568,10 @@ async function stageCommit(db,spec,options){
  const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs:false};
  stage.certPresent=stage.pausePresent===true?await certPresent(db):false;
  const claim=await ensureClaim(db,stage,now,ttl,owner);
- stage.refs=candidate&&claim.created===true&&layoutFits(spec.stageId,chunks,options.chunkBytes||CHUNK_BYTES);
+ // AIR-851: the bounded reason a requested stage carries no references (null when it does, or when the setting is off): setting_or_columns, resumed, layout_statement, layout_bytes.
+ const misfit=candidate&&claim.created===true?layoutMisfit(spec.stageId,chunks,options.chunkBytes||CHUNK_BYTES):null;
+ stage.refs=candidate&&claim.created===true&&misfit===null;
+ const refsReason=spec.refsRequested!==true?null:stage.refs?null:!candidate?'setting_or_columns':claim.created!==true?'resumed':misfit;
  if(!claim.done){
   for(let index=0;index<chunks.length;index++)await writeChunk(db,{...stage,owner},chunks[index],index,claim,now,ttl);
   await validate(db,{...stage,owner},claim,now,ttl);
@@ -595,7 +605,7 @@ async function stageCommit(db,spec,options){
   }
  }
  const after=await readAuthority(db);
- return attachment?{...after,attachment}:after;
+ return {...after,...(attachment?{attachment}:{}),...(refsReason?{refsReason}:{})};
 }
 
 // ADR 0185. The EPG checkpoint marker is `d1` when the checkpoint rows are the authority of `stage=complete`. Only then the certificate also requires the checkpoint
@@ -697,7 +707,7 @@ export async function publishGeneration(env,input,options={}){
  const logical=logicalRows(programme,watchlist,programmeText,watchlistText,refsRequested);
  const authority=await stageCommit(db,{refsRequested,stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
  if(phase==='published'&&authority.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.attachment?{attachment:authority.attachment}:{})};
+ return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.attachment?{attachment:authority.attachment}:{}),...(authority.refsReason?{refsReason:authority.refsReason}:{})};
 }
 
 async function replacePart(env,target,kind,programme,watchlist,options){
