@@ -24,6 +24,7 @@
 // WHAT THE MAPPER NEVER DOES: drop a field, invent a ref, guess an owner disposition, coerce a value it cannot reproduce, or accept an object whose reconstructed legacy body differs
 // from the stored one. An object the mapper cannot reproduce is an exception with evidence.
 import {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
+import {CLASS as COHORT_CLASS,EVENT_TYPE as COHORT_EVENT_TYPE,classifyObject as classifyCohortObject} from './events-per-tick-cohort.js';
 import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent} from './event-record-store.js';
 
 export const TOOL_VERSION='events-history-import/1';
@@ -122,6 +123,15 @@ export function mapLegacyObject(key,bytes){
  const occurred=typeof body.at==='string'?eventOccurredAt(body.at):null;
  if(!occurred)return {ok:false,code:'invalid_event',evidence:{reason:'at'}};
  if(Date.parse(occurred)!==parsed.ms)return {ok:false,code:'at_key_mismatch',evidence:{keyMs:parsed.ms,atMs:Date.parse(occurred)}};
+ // AIR-928 (owner decision 12 Dec 2026): the technical Catalog Enrichment per-tick Events are retired, never admitted. This is a fail-closed guard on the one mapping entry every pass uses
+ // (read, apply, parity, measure), NOT an excluded state: the object becomes an ordinary `unmappable_shape` exception, an open exception blocks readiness, and nothing is written for it.
+ // The strict classifier is reused as is. An object of this type that is neither provably a per-tick nor provably an episode report is NOT waved through as "probably fine": it stops
+ // with its own reason. The episode report (`ceep-` id / report marker) and every other type map as before.
+ if(body.type===COHORT_EVENT_TYPE){
+  const verdict=classifyCohortObject(key,bytes);
+  if(verdict.class===COHORT_CLASS.PER_TICK)return unmappable('retired_per_tick_cohort');
+  if(verdict.class===COHORT_CLASS.AMBIGUOUS)return unmappable('catalog_enrichment_ambiguous',{classifier:verdict.reason});
+ }
  const reserved=RESERVED_TOP.filter(name=>own(body,name));
  if(reserved.length)return unmappable('reserved_top_level_field',{fields:reserved});
  const type=body.type;
