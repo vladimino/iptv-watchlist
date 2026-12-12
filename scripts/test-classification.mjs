@@ -600,6 +600,9 @@ export const FILES={
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
+ "event-write-admission.mjs": {
+  "suite": "core"
+ },
  "events-size-bounds.mjs": {
   "suite": "core"
  },

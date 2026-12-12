@@ -229,7 +229,7 @@ export async function importAuthority(env){
 // EVERY write batch of the tool starts with the legacy `r2` fence (src/event-authority.js): a switch that lands between the authority read and the batch aborts the whole batch, and the
 // refusal surfaces as `event_authority_stale`. The archive publisher fences its own batch; this covers the manifest, pass, exception and disposition writes.
 async function fenced(env,authority,statements){
- try{return await env.DB.batch([fenceStatement(env,legacyBatchCondition(authority)),...statements]);}
+ try{return await env.DB.batch([fenceStatement(env,legacyBatchCondition(authority,{allowClosed:true})),...statements]);}
  catch(error){
   if(FENCE_VIOLATION.test(String(error?.message??error)))throw fault('event_authority_stale');
   throw error;

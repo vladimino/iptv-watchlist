@@ -664,7 +664,7 @@ async function runBatch(env,statements){
 }
 async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive=null){
  const state=await snapshot(env,input.id);
- const fence=fenceStatement(env,archive?legacyBatchCondition(authority):d1BatchCondition(authority));
+ const fence=fenceStatement(env,archive?legacyBatchCondition(authority,{allowClosed:true}):d1BatchCondition(authority));
  const acknowledge=witnessStatements(env,witness);
  if(!state){
   if(!archive&&input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
