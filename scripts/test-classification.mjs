@@ -1663,7 +1663,7 @@ export const FILES={
  },
  "film-search-r2-harness.mjs": {
   "suite": "core",
-  "note": "The offline R2 harness helpers (scripts/film-search-r2-harness.mjs): pinned query-class registry, drain-to-exhaustion, work accounting and ordered-parity compare against the oracle pattern on the sqlite stand-in. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, export closure, read-only traversal DB reusing the W2 adapter patterns, fail-closed caps/provider meta/work, catalog-fact oracle, all eight classes with derivation witnesses, mocked lifecycle prove. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",

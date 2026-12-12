@@ -195,19 +195,22 @@ the standing procedure it parameterizes:
 
 R1 proves plans and candidate counts; it does not prove traversal. R2 reuses the delivered dark reader
 unchanged — `searchFilms`/`filmSearchResponse` in `src/film-search-reader.js` with its real injected
-collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline helpers in
-`scripts/film-search-r2-harness.mjs`. The exact scoped GO parameters, binding comparison and
-**recommended throwaway-shadow binding** (production read-only cannot prove same-dataset ordered parity
-under live index maintenance) are frozen in the
+collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline operator
+package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `prove`; reuses the reviewed
+W2 adapter for exports/load; read-only traversal binding; catalog-fact oracle; shared budget holdpoints).
+The exact scoped GO parameters, export closure, binding comparison and **recommended throwaway-shadow
+binding** (production read-only cannot prove same-dataset ordered parity under live index maintenance)
+are frozen in the
 [R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md); this section remains
 the standing procedure it parameterizes. Per representative query class (exact name, prefix, selective
-and dense substring, short tokens, browse, alphabetical with text, selective watchlist filter): walk
-cursors to exhaustion and record pages, empty intermediate pages, the reader `work` object per page
-(statements by bucket, driver rows vs probe/hydration rows separately, plan, latency) and the provider
-`meta` per statement; compare the concatenated sequence, in order and deduplicated, against the
-brute-force oracle over the same frozen name sets (the `tests/film-search-reader.mjs` oracle pattern).
-Equality of candidate counts in R1 is never presented as this proof. R2 needs no second reader and no
-new runtime surface; nothing here executes the harness against production or a shadow.
+and dense interior substring, short tokens, browse, alphabetical with text, selective watchlist filter):
+walk cursors to exhaustion and record pages, empty intermediate pages, the reader `work` object per page
+(statements by bucket, driver rows vs probe/hydration rows separately, plan, latency) **and** the provider
+`meta` per statement (including collaborator reads; missing meta fails closed); compare the concatenated
+sequence, in order and deduplicated, against the brute-force oracle over the same frozen **canonical
+catalog** name/sort/filter facts (`catalogFromRows`, not the search index alone). Equality of candidate
+counts in R1 is never presented as this proof. R2 needs no second reader and no new runtime surface;
+nothing here executes the harness against production or a shadow.
 
 ## Decisions this evidence feeds (no new gate)
 
