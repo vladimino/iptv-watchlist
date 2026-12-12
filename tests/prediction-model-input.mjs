@@ -513,8 +513,8 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
 {
  const w=newWorld();
  const ENR=(id,part,source,status,reason,slot=0)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES (${q(id)},${q(part)},${q(source)},${slot},${q(status)},${q(reason)},${q(AT)},${q(AT)})`;
- // (1) known absent versus missing. A Film whose enrichment settled the credits and core parts as COMPLETE (a typed terminal outcome of ADR 0244) but whose stored rows are empty is `missing`
- //     in the adapter, never `explicit_absent`: the typed settlement lives in catalog_enrichment_state, which the adapter does not read (G1 stays open, recorded for X2).
+ // (1) READER NON-CONSUMPTION fixture, not evidence about a genuine plan: synthetic `complete` rows with NO expected plan (no expected_json) and empty stored values read `missing` in the adapter, never
+ //     `explicit_absent`, and catalog_enrichment_state is not read (G7, G1). What a real current complete plan attests is read from the plan contract in the D8b census, not from this fixture.
  const bare=await w.film(970,{actors:[],directors:[],synopsis:null,genres:[],bound:false});
  w.sql([ENR(bare,'film','*','active',null),ENR(bare,'core','tmdb','complete',null),ENR(bare,'credits','tmdb','complete',null)].join(';\n'));
  w.calls.length=0;
