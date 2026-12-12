@@ -80,15 +80,9 @@ export const VIEW_STATEMENTS=Object.freeze({
  prediction:'SELECT p.film_id,p.state,p.reason,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,(SELECT g.origin FROM film_prediction_fingerprint_generation g WHERE g.film_id=p.film_id AND g.generation_event_id=v.bound_fingerprint_generation_id) AS bound_origin,LENGTH(CAST(v.payload_json AS BLOB)) AS payload_bytes,CASE WHEN LENGTH(CAST(v.payload_json AS BLOB))<=? THEN v.payload_json END AS payload_json,v.payload_sha256 FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id IN (SELECT value FROM json_each(?))',
  fingerprint:'SELECT w.value AS film_id,p.film_id AS pointer_film,p.current_fingerprint_generation_id AS current_event_id,g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.invalidated_at,LENGTH(CAST(f.features_json AS BLOB)) AS features_bytes,CASE WHEN LENGTH(CAST(f.features_json AS BLOB))<=? THEN f.features_json END AS features_json,f.content_sha256,EXISTS(SELECT 1 FROM film_prediction_fingerprint_generation h WHERE h.film_id=w.value) AS has_generations FROM json_each(?) w LEFT JOIN film_prediction_pointer p ON p.film_id=w.value LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=w.value AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash',
 });
-// AIR-919 (P17c part 2): the footer's field-narrow projection by canonical `film.id`. The footer counts CURRENCY, so it reads the outcome columns, the bound and current generation identity and only the small facets the
-// freshness rule and the effective-confidence rule read (the payload fields are extracted INSIDE the statement; the payload body, the features body and the assessment are never returned or materialized).
-// One statement per chunk of READ_CHUNK Films, no identity resolution, no history. The payload digest is NOT recomputed here (a count of currency does not need the Worker to hash 21,000 bodies); the versioned
-// ownership facts a native payload must carry (its Film, the bound hash and schema) are compared from the extracted values, and an unproved historical spelling is `unknown`, never guessed.
-export const FOOTER_STATEMENT='SELECT w.value AS film_id,p.state,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,bg.origin AS bound_origin,json_extract(v.payload_json,\'$.filmId\') AS payload_film,json_extract(v.payload_json,\'$.fingerprintHash\') AS payload_fingerprint,json_extract(v.payload_json,\'$.fingerprintSchemaVersion\') AS payload_schema,json_type(v.payload_json,\'$.confidenceAssessment\') AS assessment_type,json_extract(v.payload_json,\'$.confidenceAssessment\') AS assessment,g.generation_event_id AS current_event_id,g.fingerprint_hash AS current_hash,g.schema_version AS current_schema,g.prompt_version AS current_prompt,g.invalidated_at,json_extract(f.features_json,\'$.plotMechanics\') AS plot_mechanics,json_extract(f.features_json,\'$.execution\') AS execution FROM json_each(?) w JOIN film_prediction_pointer p ON p.film_id=w.value LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id LEFT JOIN film_prediction_fingerprint_generation bg ON bg.film_id=v.film_id AND bg.generation_event_id=v.bound_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash';
-// AIR-919 (P17c part 2): the canonical POPULATION and the mood traversal. Population is computed from the owning tables by indexed aggregates (primary keys), never from a key set: Films with a pointer (and how many are conflicts) and Films with any generation occurrence.
-// The mood traversal is a keyset page over the pointer (`film_id > ?` ORDER BY the primary key, LIMIT), so each canonical Film is visited once and no map of Films is built; it returns only the mood labels of the CURRENT designated generation and of the pointed version's payload.
+// AIR-919 (P17c part 2): the exact sets of the prediction population, by indexed aggregates over the owning tables (never a key set): `pointers` = Films that have a pointer row, `conflicts` = pointers in state conflict, `designated` = present pointers that
+// designate a current fingerprint generation, `generationFilms` = Films with at least one generation occurrence. None of them is "all canonical Films": a Film with no prediction domain row is in no set, and no consumer may present one of them as the Film population.
 export const POPULATION_STATEMENT='SELECT (SELECT COUNT(*) FROM film_prediction_pointer) AS pointers,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'conflict\') AS conflicts,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'present\' AND current_fingerprint_generation_id IS NOT NULL) AS designated,(SELECT COUNT(DISTINCT film_id) FROM film_prediction_fingerprint_generation) AS generation_films';
-export const MOOD_PAGE_STATEMENT='SELECT p.film_id,json_extract(v.payload_json,\'$.moodLabels\') AS prediction_moods,json_extract(f.features_json,\'$.moodLabels\') AS fingerprint_moods FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash WHERE p.film_id>? ORDER BY p.film_id LIMIT ?';
 // AIR-919 (P17c part 2): the canonical keyset page of the `/api/enrichment/view` traversal. The ids of the page come from the pointer (the owning table, primary-key order), their typed facts from `readViewFacts` (the one field-narrow view read),
 // and the PUBLIC projection keys of each Film from its own trusted, non-conflicting external ids (a Letterboxd id is the lid key, a TMDB id is `tmdb_<n>`): only proven links, no alias guessing, no holder authority. An id that is not trusted or is conflicting is not a key.
 export const VIEW_PAGE_IDS_STATEMENT='SELECT film_id FROM film_prediction_pointer WHERE film_id>? ORDER BY film_id LIMIT ?';
@@ -385,51 +379,60 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return result;
  }
 
- // AIR-919 (P17c part 2): the footer's facts of N canonical Films (see FOOTER_STATEMENT). Per Film `{state,prediction,fingerprintHash,impactFeatures}`; `state` is `present|conflict|absent|redirected|unknown_film|unknown`.
- // `prediction` carries only the fields the freshness and effective-confidence rules read, built from the version row's columns; `impactFeatures` is the bound-to-hash facet the index carried (plot mechanics and execution of the CURRENT generation).
- async function readFooterFacts(filmIds){
-  const ids=[...new Set(filmIds)],result=Object.create(null);
-  const bad=(state,reason)=>({state,reason,prediction:null,fingerprintHash:null,impactFeatures:null});
-  for(const id of ids)if(!text(id)||!id.startsWith('film:'))result[id]=bad('unknown_film','not_a_film_id');
-  for(const chunk of chunksOf(ids.filter(id=>!result[id]))){
-   try{
-    const json=JSON.stringify(chunk);
-    const [films,redirects,rows]=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[FOOTER_STATEMENT,[json]]]);
-    const present=new Set(films.map(r=>r.id)),moved=new Map(redirects.map(r=>[r.from_id,r.to_film_id])),row=new Map(rows.map(r=>[r.film_id,r]));
-    for(const id of chunk){
-     if(moved.has(id)){result[id]={...bad('redirected'),to:moved.get(id)};continue;}
-     if(!present.has(id)){result[id]=bad('unknown_film','no_film_row');continue;}
-     const r=row.get(id);
-     if(!r){result[id]={...bad('absent')};continue;}
-     if(r.state==='conflict'){result[id]=bad('conflict','pointer_conflict');continue;}
-     if(r.version_id==null||r.bound_fingerprint_hash==null){result[id]=bad('unknown','pointer_names_unreadable_version');continue;}
-     const imported=r.bound_origin==='legacy_import';
-     if(!imported&&(r.payload_film!==id||r.payload_fingerprint!==r.bound_fingerprint_hash||r.payload_schema!==r.bound_fingerprint_schema_version)){result[id]=bad('unknown','payload_binding');continue;}
-     if(imported&&r.payload_film!=null&&r.payload_film!==id){result[id]=bad('unknown',String(r.payload_film).startsWith('film:')?'payload_film':'payload_film_spelling_unproved');continue;}
-     if(imported&&r.payload_fingerprint!=null&&r.payload_fingerprint!==r.bound_fingerprint_hash){result[id]=bad('unknown','payload_fingerprint');continue;}
-     const prediction={predictedRating:r.predicted_rating,probability4Plus:r.probability_4plus,confidence:r.confidence,tasteProfileVersion:r.profile_version,tasteProfileHash:r.profile_hash,predictionPromptVersion:r.prediction_prompt_version,fingerprintHash:r.bound_fingerprint_hash,fingerprintSchemaVersion:r.bound_fingerprint_schema_version,generatedAt:r.generated_at??null,runId:r.run_id??null};
-     if(r.assessment_type!=null){try{prediction.confidenceAssessment=JSON.parse(r.assessment);}catch{result[id]=bad('unknown','assessment_unreadable');continue;}}
-     let impactFeatures=null;
-     if(r.current_hash!=null){try{impactFeatures={fingerprintHash:r.current_hash,fingerprintSchemaVersion:r.current_schema,fingerprintPromptVersion:r.current_prompt,invalidatedAt:r.invalidated_at??null,plotMechanics:r.plot_mechanics==null?undefined:JSON.parse(r.plot_mechanics),execution:r.execution==null?undefined:JSON.parse(r.execution)};}catch{result[id]=bad('unknown','features_unreadable');continue;}}
-     result[id]={state:'present',prediction,fingerprintHash:r.current_hash??null,impactFeatures};
-    }
-   }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]=bad('unknown','read_failed');}
+ // AIR-919 (P17c part 2): the footer's facts of N canonical Films. Integrity is the contract of `readViewFacts` and is NOT re-implemented or weakened here: each chunk of READ_CHUNK Films is read through it (payload and content digests, identity and outcome agreement, oversize
+ // bounds in the statements, typed conflict, redirect, unknown and undesignated states), and only then projected to the fields the freshness, effective-confidence and coverage rules read; the verified bodies are dropped before the next chunk, so no global payload map is held.
+ // Per Film: `state` of the PREDICTION (`present|conflict|absent|redirected|unknown_film|unknown` with `reason`), `prediction` (a projection of the verified payload, or null), and independently `fingerprintState` (`current|none|undesignated|unknown`) with `fingerprintHash` and
+ // `impactFeatures` (the bound-to-hash facet of the CURRENT generation: plot mechanics and execution of its verified content). An unproved fact is `unknown`, never absent, zero or fresh. An imported payload that names a historical spelling is `unknown` (`payload_film_spelling_unproved`)
+ // unless the caller's `proveSpelling(spelling,filmId)` (the shared identity bridge, injected; never a second resolver) answers `true`.
+ const FOOTER_PREDICTION_KEYS=['predictedRating','probability4Plus','confidence','confidenceAssessment','tasteProfileVersion','tasteProfileHash','predictionPromptVersion','fingerprintHash','fingerprintSchemaVersion','generatedAt','runId'];
+ async function footerFactsOf(id,entry,proveSpelling){
+  const out={state:entry.state,prediction:null,fingerprintState:entry.fingerprintState,fingerprintHash:null,impactFeatures:null};
+  if(entry.reason!==undefined)out.reason=entry.reason;
+  if(entry.to!==undefined)out.to=entry.to;
+  if(entry.fingerprintReason!==undefined)out.fingerprintReason=entry.fingerprintReason;
+  if(entry.state==='present'){
+   if(entry.payloadFilmSpelling!==undefined&&!(typeof proveSpelling==='function'&&await proveSpelling(entry.payloadFilmSpelling,id)===true)){out.state='unknown';out.reason='payload_film_spelling_unproved';}
+   else{out.prediction={};for(const key of FOOTER_PREDICTION_KEYS)if(Object.hasOwn(entry.prediction,key))out.prediction[key]=entry.prediction[key];}
   }
-  return result;
+  const g=entry.fingerprint;
+  if(entry.fingerprintState==='current'&&g){
+   out.fingerprintHash=g.fingerprintHash;
+   out.impactFeatures={fingerprintHash:g.fingerprintHash,fingerprintSchemaVersion:g.schemaVersion,fingerprintPromptVersion:g.promptVersion,invalidatedAt:g.invalidatedAt??null,plotMechanics:g.features?.plotMechanics,execution:g.features?.execution};
+  }
+  return out;
  }
-
- // AIR-919: the canonical population (see POPULATION_STATEMENT). Counts only; a conflicted pointer is counted, never resolved.
+ async function readFooterFacts(filmIds,{proveSpelling=null}={}){
+  const out=Object.create(null);
+  for(const chunk of chunksOf([...new Set(filmIds)])){
+   const facts=await readViewFacts(chunk);
+   for(const id of chunk)out[id]=await footerFactsOf(id,facts[id],proveSpelling);
+  }
+  return out;
+ }
+ // AIR-919: the canonical POPULATION (see POPULATION_STATEMENT). Counts only, over named sets; a conflicted pointer is counted, never resolved.
  async function readPopulation(){
   const [rows]=await batchRead([[POPULATION_STATEMENT,[]]]);
   const r=rows[0]||{};
   return {pointers:Number(r.pointers)||0,conflicts:Number(r.conflicts)||0,designated:Number(r.designated)||0,generationFilms:Number(r.generation_films)||0};
  }
- // AIR-919: one keyset page of minimal mood facts after `after` (a canonical film id or null). `next` is the last film id when the page is full, null at the end. A label list that is not a JSON array of strings is treated as absent, never guessed.
+ // AIR-919: one keyset page (the pointer's primary key order) of the mood facts of canonical Films. The labels come ONLY from verified facts (`readViewFacts`): a prediction or fingerprint that is conflicted, unknown, undesignated, oversize or fails
+ // its digest or identity check contributes no labels and marks the Film `unverified` (never silently dropped as "no moods"). `next` is the last film id of a full page, null at the end.
  async function readMoodPage(after=null,limit=READ_CHUNK){
-  const [rows]=await batchRead([[MOOD_PAGE_STATEMENT,[after??'',limit]]]);
-  const labels=value=>{if(value==null)return null;try{const parsed=JSON.parse(value);return Array.isArray(parsed)&&parsed.every(x=>typeof x==='string')?parsed:null;}catch{return null;}};
-  const items=rows.map(r=>({filmId:r.film_id,fingerprint:labels(r.fingerprint_moods)?{moodLabels:labels(r.fingerprint_moods)}:null,prediction:labels(r.prediction_moods)?{moodLabels:labels(r.prediction_moods)}:null}));
-  return {items,next:rows.length===limit?rows[rows.length-1].film_id:null};
+  const [idRows]=await batchRead([[VIEW_PAGE_IDS_STATEMENT,[after??'',limit]]]);
+  const ids=idRows.map(r=>r.film_id);
+  if(!ids.length)return {items:[],next:null};
+  const facts=await readViewFacts(ids);
+  const labels=value=>Array.isArray(value)&&value.every(x=>typeof x==='string')?value:undefined;
+  const items=ids.map(id=>{
+   const entry=facts[id];
+   let unverified=!(entry.state==='present'||entry.state==='absent')||entry.fingerprintState==='unknown'||entry.fingerprintState==='undesignated'||(entry.state==='present'&&entry.payloadFilmSpelling!==undefined);
+   const item={filmId:id,state:entry.state,fingerprintState:entry.fingerprintState,fingerprint:null,prediction:null};
+   if(entry.state==='present'&&entry.payloadFilmSpelling===undefined&&Object.hasOwn(entry.prediction,'moodLabels')){const l=labels(entry.prediction.moodLabels);if(l)item.prediction={moodLabels:l};else unverified=true;}
+   if(entry.fingerprintState==='current'&&Object.hasOwn(entry.fingerprint.features,'moodLabels')){const l=labels(entry.fingerprint.features.moodLabels);if(l)item.fingerprint={moodLabels:l};else unverified=true;}
+   item.unverified=unverified;
+   return item;
+  });
+  return {items,next:ids.length===limit?ids[ids.length-1]:null};
  }
 
  // AIR-919: one page of the canonical view traversal after `after`. `next` is the last film id of a full page, null at the end. Each item: `{filmId,facts,keys:{tmdb:[..],lid:[..]}}`.
