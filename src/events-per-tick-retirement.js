@@ -108,8 +108,22 @@ export async function readImage(query,{pageSize=IMAGE_PAGE}={}){
   const last=await countOf();
   if(last!==first)image.counts[table]=null;
  }
- image.master=await query('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name',[]);
- image.sequence=await query('SELECT name, seq FROM sqlite_sequence ORDER BY name',[]);
+ // the two metadata reads follow the same discipline as the tables: an independent count, bounded ordered pages, a count that must not move
+ const paged=async(from,columns,order)=>{
+  const countOf=async()=>Number((await query(`SELECT count(*) AS n FROM ${from}`,[]))[0]?.n);
+  const first=await countOf(),rows=[];
+  if(Number.isInteger(first))for(let offset=0;offset<first;offset+=pageSize){
+   const page=await query(`SELECT ${columns} FROM ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,[pageSize,offset]);
+   rows.push(...page);
+   if(page.length<Math.min(pageSize,first-offset))break;
+  }
+  const last=await countOf();
+  return {rows,count:last===first?first:null};
+ };
+ const master=await paged('sqlite_master','type, name, tbl_name, sql','type, name');
+ const sequence=await paged('sqlite_sequence','name, seq','name');
+ image.master=master.rows;image.counts.sqlite_master=master.count;
+ image.sequence=sequence.rows;image.counts.sqlite_sequence=sequence.count;
  return image;
 }
 // The problems that make an image unusable as a proof. Empty = complete. Never trusts a flag: it re-derives completeness from the data.
@@ -123,15 +137,24 @@ export function imageProblems(image){
   const names=[...columns].sort().join(',');
   if(!rows.every(row=>row&&typeof row==='object'&&Object.keys(row).sort().join(',')===names))problems.push('row_incomplete:'+table);
  }
- if(!Array.isArray(image.master)||!image.master.length||!image.master.every(row=>row&&typeof row.name==='string'&&typeof row.type==='string'))problems.push('schema_missing');
- if(!Array.isArray(image.sequence))problems.push('sequence_missing');
+ // schema objects and sequence counters: the row count must equal an independent count, each row its full shape, and the totals must agree with the separately read aggregates of captureState
+ const shaped=(rows,names)=>Array.isArray(rows)&&rows.every(row=>row&&typeof row==='object'&&Object.keys(row).sort().join(',')===names);
+ if(!shaped(image.master,'name,sql,tbl_name,type')||!image.master.length||!Number.isInteger(image.counts?.sqlite_master)||image.counts.sqlite_master!==image.master.length)problems.push('schema_incomplete');
+ if(!Number.isInteger(image.objects)||!Array.isArray(image.master)||image.objects!==image.master.length)problems.push('schema_object_count');
+ if(!shaped(image.sequence,'name,seq')||!Number.isInteger(image.counts?.sqlite_sequence)||image.counts.sqlite_sequence!==image.sequence.length)problems.push('sequence_incomplete');
+ const counter=Array.isArray(image.sequence)?image.sequence.find(row=>row.name==='event_record'):null;
+ if(!counter||!Number.isInteger(image.counter)||Number(counter.seq)!==image.counter)problems.push('sequence_counter');
  return problems;
 }
 // The state read of the operation: the aggregate premises plus the complete image.
 export async function captureState(query,cohort){
  const results=[];
  for(const item of stateStatements(cohort))results.push(await query(item.sql,item.params));
- return {...interpretState(results),image:await readImage(query)};
+ const state=interpretState(results);
+ // the aggregates read separately from the image are the independent counts the image is checked against: the object count and the event_record counter
+ const image=await readImage(query);
+ image.objects=state.objects;image.counter=state.totals?.counter??null;
+ return {...state,image};
 }
 // The image the database must have after a clean apply: the before-image minus exactly the cohort's rows. Null when the cohort is not in the before-image as proven.
 export function expectedAfterImage(before,cohort){

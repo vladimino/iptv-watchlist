@@ -216,7 +216,7 @@ for(const [name,rewrite,expected] of [
  assert.deepEqual(imageProblems(before.image),[],'a clean read is a complete image');
  for(const table of IMAGE_TABLES)assert.equal(before.image.tables[table].length,before.image.counts[table],table+' read in full');
  // paging does not change the image: a page of two rows reads the same bytes as the default page
- assert.deepEqual(await (await import('../src/events-per-tick-retirement.js')).readImage(queryOf(w),{pageSize:2}),before.image,'a small page size reads the identical image');
+ assert.deepEqual(Object.assign(await (await import('../src/events-per-tick-retirement.js')).readImage(queryOf(w),{pageSize:2}),{objects:before.image.objects,counter:before.image.counter}),before.image,'a small page size reads the identical image');
  // columns the old projection left out are in the image now
  for(const column of ['details','rev','rev_digest','phase','sort_key','origin_rank','child_count','source_count'])assert.ok(column in before.image.tables.event_record[0],'event_record.'+column+' is captured');
  for(const column of ['etag','uploaded_at'])assert.ok(column in before.image.tables.event_legacy_key[0],'event_legacy_key.'+column+' is captured');
@@ -268,13 +268,50 @@ for(const [name,rewrite,expected] of [
  assert.ok(imageProblems(noRows.image).length>0,'rows removed without the count');
  const noColumn=structuredClone(beforeFresh);delete noColumn.image.tables.event_record[0].details;
  assert.ok(imageProblems(noColumn.image).includes('row_incomplete:event_record'),'a row with a column missing');
+ // (4b) metadata read cut the same way on BOTH captures. Each case isolates ONE completeness check: the named problem must be the only one reported, so removing that check would let the verdict through.
+ {
+  const realQ=queryOf(fresh.w);
+  const omitOne=table=>async(sql,params)=>{   // omit exactly one row of the whole ordered result, pagination preserved
+   if(!new RegExp('FROM '+table+' ORDER BY').test(sql))return realQ(sql,params);
+   const all=await realQ(sql.replace(/LIMIT \? OFFSET \?/,'LIMIT 100000 OFFSET 0'),[]);
+   const index=table==='sqlite_master'?all.findIndex(row=>row.type==='index'&&!/^sqlite_autoindex/.test(row.name)):all.findIndex(row=>row.name!=='event_record');
+   assert.ok(index>=0,'a '+table+' row that is not load-bearing exists to omit');
+   return all.filter((_,i)=>i!==index).slice(params[1],params[1]+params[0]);
+  };
+  const countOff=(table,delta)=>fn=>async(sql,params)=>{const rows=await fn(sql,params);return new RegExp('^SELECT count\\(\\*\\) AS n FROM '+table+'$').test(sql)?[{n:Number(rows[0].n)+delta}]:rows;};
+  const same=table=>async(sql,params)=>realQ(sql,params);
+  const reshape=table=>async(sql,params)=>{const rows=await realQ(sql,params);return new RegExp('FROM '+table+' ORDER BY').test(sql)?rows.map(row=>({...row,extra:1})):rows;};
+  const cases={
+   'a schema row omitted, every count honest':[omitOne('sqlite_master'),['schema_incomplete','schema_object_count']],
+   'a schema row omitted and the image count agreeing with the rows':[countOff('sqlite_master',-1)(omitOne('sqlite_master')),['schema_object_count']],   // only the separately read object count can see it
+   'the image count disagrees with honest rows':[countOff('sqlite_master',-1)(same('sqlite_master')),['schema_incomplete']],   // the rows equal the object count, the independent count of the image does not
+   'a sequence row omitted, count honest':[omitOne('sqlite_sequence'),['sequence_incomplete']],
+   'a sequence row with a changed shape':[reshape('sqlite_sequence'),['sequence_incomplete']],
+   'every sequence row omitted with a matching zero count':[async(sql,params)=>/FROM sqlite_sequence ORDER BY/.test(sql)?[]:/^SELECT count\(\*\) AS n FROM sqlite_sequence$/.test(sql)?[{n:0}]:realQ(sql,params),['sequence_counter']],
+   'a schema row with a changed shape':[reshape('sqlite_master'),['schema_incomplete']],
+  };
+  for(const [name,[query,expected]] of Object.entries(cases)){
+   const cutBefore=await read(fresh.w,fresh.cohort,query),cutAfter=await read(fresh.w,fresh.cohort,query);
+   assert.deepEqual(imageProblems(cutBefore.image),expected,name+': exactly the check under test fires');
+   assert.deepEqual(cutBefore.image,cutAfter.image,name+': the two captures are identical, so only the completeness check can refuse');
+   assert.equal(reconcile({before:cutBefore,after:cutAfter,cohort:fresh.cohort}).state,'uncertain',name+': unchanged is refused');
+   assert.throws(()=>retirementBatch({cohort:fresh.cohort,before:cutBefore}),error=>error instanceof RetirementRefused&&error.code==='image_incomplete',name+': the batch is not built');
+  }
+  // after the batch the same truncation on the after-image: applied is refused too
+  const world=await build();const fullBefore=await read(world.w,world.cohort);
+  await send(d1Standin(world.w.file,{maxBinds:100}),retirementBatch({cohort:world.cohort,before:fullBefore}));
+  assert.equal(reconcile({before:fullBefore,after:await read(world.w,world.cohort),cohort:world.cohort}).state,'applied','the honest after-image is applied');
+  const q2=queryOf(world.w);
+  const cutAfterApply=await read(world.w,world.cohort,async(sql,params)=>{if(!/FROM sqlite_master ORDER BY/.test(sql))return q2(sql,params);const all=await q2(sql.replace(/LIMIT \? OFFSET \?/,'LIMIT 100000 OFFSET 0'),[]);const i=all.findIndex(row=>row.type==='index'&&!/^sqlite_autoindex/.test(row.name));return all.filter((_,k)=>k!==i).slice(params[1],params[1]+params[0]);});
+  assert.equal(reconcile({before:fullBefore,after:cutAfterApply,cohort:world.cohort}).state,'uncertain','a truncated after-image is never applied');
+ }
  const noTable=structuredClone(beforeFresh);delete noTable.image.tables.event_ref;
  assert.ok(imageProblems(noTable.image).includes('table_missing:event_ref'),'a table missing from the image');
  assert.equal(reconcile({before:beforeFresh,after:noTable,cohort:fresh.cohort}).state,'uncertain');
  const noColumns=structuredClone(beforeFresh);noColumns.image.columns.event_source=[];
  assert.ok(imageProblems(noColumns.image).includes('table_missing:event_source'),'a table whose column list is empty');
  const noSchema=structuredClone(beforeFresh);noSchema.image.master=[];
- assert.ok(imageProblems(noSchema.image).includes('schema_missing'));
+ assert.ok(imageProblems(noSchema.image).includes('schema_incomplete'));
  assert.equal(reconcile({before:beforeFresh,after:{...beforeFresh,image:null},cohort:fresh.cohort}).state,'uncertain','a missing image');
  // (5) the applied verdict needs the whole image minus exactly the cohort
  await send(d1Standin(fresh.w.file,{maxBinds:100}),retirementBatch({cohort:fresh.cohort,before:beforeFresh}));
