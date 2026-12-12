@@ -58,12 +58,16 @@ export function documentWitnessGuard(fence){
  return {sql:'(SELECT COUNT(*) FROM ratings_document WHERE key=? AND etag=?)=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=?',params:[fence.key,fence.etag,fence.parts,fence.key,fence.parts]};
 }
 
-// The bounded CURRENT WITNESS of the recomputed uniqueness (review P1.1a): how many Films hold that stored year and the sum of their revisions. A Film that arrives (or a title that changes, which bumps the revision) in that year after the candidate
-// answer was read moves it. The candidate index must return the witness it was read under; the planner re-reads it and the batch asserts it.
+// The bounded CURRENT WITNESS of the recomputed uniqueness (review P1.1a/P1.2b): the TITLE-side facts of the Films that hold that stored year - their count and three order-independent checksums of the original titles (length, first and last code point).
+// A Film that arrives in that year, or a title that changes, after the candidate answer was read moves it. A Film REVISION does not: applying a historical claim bumps its own Film's revision, and that must not invalidate the other approved items.
+// The candidate index must return the witness it was read under; the planner re-reads it and the batch asserts it.
+const WITNESS_FROM="FROM film f JOIN film_metadata m ON m.film_id=f.id WHERE m.year=?";
 export async function readYearWitness(db,year){
- const row=await one(db,"SELECT COUNT(*) AS n,COALESCE(SUM(r.revision),0) AS rev FROM film_metadata m LEFT JOIN canonical_revision r ON r.kind='film' AND r.id=m.film_id WHERE m.year=?",[year]);
- return {count:Number(row?.n??0),revisionSum:Number(row?.rev??0)};
+ const row=await one(db,"SELECT COUNT(*) AS n,COALESCE(SUM(length(f.original_title)),0) AS len,COALESCE(SUM(unicode(substr(f.original_title,1,1))),0) AS first,COALESCE(SUM(unicode(substr(f.original_title,-1,1))),0) AS last "+WITNESS_FROM,[year]);
+ return {count:Number(row?.n??0),lengthSum:Number(row?.len??0),firstSum:Number(row?.first??0),lastSum:Number(row?.last??0)};
 }
-export function yearWitnessGuard(year,witness){
- return {sql:"(SELECT COUNT(*) FROM film_metadata WHERE year=?)=? AND (SELECT COALESCE(SUM(r.revision),0) FROM film_metadata m LEFT JOIN canonical_revision r ON r.kind='film' AND r.id=m.film_id WHERE m.year=?)=?",params:[year,witness.count,year,witness.revisionSum]};
+export function yearWitnessGuard(year,w){
+ return {sql:"(SELECT COUNT(*) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(length(f.original_title)),0) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(unicode(substr(f.original_title,1,1))),0) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(unicode(substr(f.original_title,-1,1))),0) "+WITNESS_FROM+")=?",
+  params:[year,w.count,year,w.lengthSum,year,w.firstSum,year,w.lastSum]};
 }
+export const witnessKey=w=>[w.count,w.lengthSum,w.firstSum,w.lastSum].join(':');

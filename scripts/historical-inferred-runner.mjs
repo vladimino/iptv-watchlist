@@ -51,8 +51,9 @@ const itemKeyOf=(lid,tmdb)=>digestOf({v:1,lid,tmdb});
 const manifestDigestOf=m=>digestOf({v:1,rule:m.rule,executable:m.executable,authority:m.authority,freezeDigest:m.freezeDigest,frozenAt:m.frozenAt,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
 
 // H2 (read only). -> {manifest (PRIVATE), aggregate}. The manifest holds ids and must stay outside GitHub; the aggregate holds counts and digests only.
-export async function buildManifest(env,{freeze,pin,candidates,executable,authority}={}){
+export async function buildManifest(env,{freeze,pin,candidates,executable,actualExecutable,authority}={}){
  if(!SHA.test(String(executable)))return {refused:'executable_invalid'};
+ if(actualExecutable!==executable)return {refused:'executable_mismatch'};
  if(!authorityOk(authority))return {refused:'authority_pins_invalid'};
  const pinned=await normalizePin(pin,freeze);
  if(!pinned.ok)return {refused:pinned.reason};
@@ -141,7 +142,7 @@ async function main(argv){
  const mode=need('--mode');
  let result,detail=null;
  if(mode==='build'){
-  const built=await buildManifest(env,{freeze:sealed.freeze,pin,candidates,executable:need('--executable'),authority:readJson('--authority')});
+  const built=await buildManifest(env,{freeze:sealed.freeze,pin,candidates,executable:need('--executable'),actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),authority:readJson('--authority')});
   if(built.refused){console.log(JSON.stringify({state:'refused',reason:built.refused}));process.exit(2);}
   fs.writeFileSync(need('--manifest-out'),JSON.stringify(built.manifest,null,1),{mode:0o600});
   result=built.aggregate;

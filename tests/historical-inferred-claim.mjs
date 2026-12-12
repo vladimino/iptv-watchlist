@@ -243,7 +243,8 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  const env=envOf(file);
  const fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1)));
  const EXE='a'.repeat(40);
- const built=await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
+ const built=await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,actualExecutable:EXE,authority:authorityOf(file)});
+ assert.equal((await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,actualExecutable:'b'.repeat(40),authority:authorityOf(file)})).refused,'executable_mismatch','the executable is checked at build too');
  assert.ok(built.manifest,JSON.stringify(built));assert.equal(built.aggregate.selected,N);assert.equal(built.aggregate.writes,0);assert.equal(histRows(file),0,'H2 writes nothing');
  assert.ok(!JSON.stringify(built.aggregate).includes('L1"'),'the aggregate carries no ids');
  const run=extra=>R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'req-1',executable:EXE,actualExecutable:EXE,now:()=>T,...extra});
@@ -252,7 +253,7 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  assert.equal((await run({expectedDigest:sha('other')})).reason,'manifest_pin_mismatch');
  assert.equal((await run({executable:'b'.repeat(40)})).reason,'executable_mismatch');
  assert.equal((await run({actualExecutable:'b'.repeat(40)})).reason,'executable_mismatch','the checked-out executable, not the CLI string, is pinned');
- assert.equal((await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:{...authorityOf(file),ownerReviewGeneration:99}})).refused,'authority_pin_mismatch','every authority pin is compared with the live stores');
+ assert.equal((await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,actualExecutable:EXE,authority:{...authorityOf(file),ownerReviewGeneration:99}})).refused,'authority_pin_mismatch','every authority pin is compared with the live stores');
  assert.equal(built.manifest.dispositions.length,N,'private per-pair dispositions are retained');
  assert.equal((await run({limit:H.HISTORICAL_RUN_CAP+1})).reason,'limit_invalid');
  assert.equal(histRows(file),0);
@@ -268,14 +269,14 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
 {
  // late movement between manifest and execution: STOP on drift, nothing further written
  const file=world(3);const fp=await freezeOf([1,2,3].map(k=>ENTRY(k)));const EXE='c'.repeat(40);
- const built=await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
+ const built=await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,executable:EXE,actualExecutable:EXE,authority:authorityOf(file)});
  const first=built.manifest.items[0];
  {const key='letterboxd/facts/films/lb-L'+first.lid.slice(1)+'.json';const rec=getDoc(file,key);rec.note='moved';putDoc(file,key,rec);}
  const r=await R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,actualExecutable:EXE,now:()=>T});
  assert.equal(r.state,'stopped');assert.equal(r.drift,1);assert.equal(r.writtenNow,0);assert.equal(histRows(file),0);assert.equal(r.done+r.writtenNow+r.pending+r.unknown+r.drift,r.total);
  // loss BEFORE the commit: the receipt is reserved but the batch never ran; the next invocation meets the SAME exact receipt (stable per-item event) and STOPS, it never reserves a new one
  const f3=world(2);const fp3=await freezeOf([1,2].map(k=>ENTRY(k)));
- const b3=await R.buildManifest(envOf(f3),{freeze:fp3.freeze,pin:fp3.pin,executable:EXE,authority:authorityOf(f3)});
+ const b3=await R.buildManifest(envOf(f3),{freeze:fp3.freeze,pin:fp3.pin,executable:EXE,actualExecutable:EXE,authority:authorityOf(f3)});
  const in3=d1Standin(f3,{exprDepth:100});let dropped=false;
  const dropping={DB:{prepare:s=>in3.prepare(s),batch:async list=>{if(!dropped&&list.length>10){dropped=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return in3.batch(list);}}};
  const run3=env=>R.executeManifest(env,{manifest:b3.manifest,freeze:fp3.freeze,pin:fp3.pin,expectedDigest:b3.manifest.digest,confirmGo:true,requestId:'any-'+Math.random(),executable:EXE,actualExecutable:EXE,now:()=>T});
@@ -286,7 +287,7 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  assert.equal(l2.state,'stopped');assert.equal(histRows(f3),0);assert.equal(l2.done+l2.writtenNow+l2.pending+l2.unknown+l2.drift,l2.total);
  // lost response: the batch committed but the caller saw an error -> the next invocation recognizes the exact state and does not rewrite it
  const f2=world(2);const fp2=await freezeOf([1,2].map(k=>ENTRY(k)));
- const b2=await R.buildManifest(envOf(f2),{freeze:fp2.freeze,pin:fp2.pin,executable:EXE,authority:authorityOf(f2)});
+ const b2=await R.buildManifest(envOf(f2),{freeze:fp2.freeze,pin:fp2.pin,executable:EXE,actualExecutable:EXE,authority:authorityOf(f2)});
  const inner=d1Standin(f2,{exprDepth:100});let lost=false;
  const lossy={DB:{prepare:s=>inner.prepare(s),batch:async list=>{const out=await inner.batch(list);if(!lost&&list.length>10){lost=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return out;}}};
  const u=await R.executeManifest(lossy,{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,actualExecutable:EXE,now:()=>T});
@@ -388,5 +389,31 @@ const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'writ
  const gone=await H.correctHistoricalInferredClaim(envOf(file),{...CORR,evidenceKey:w.evidenceKey});
  assert.equal(gone.state,'removed');
  await assert.rejects(()=>envOf(file).DB.prepare(st.sql).bind(...st.params).run(),e=>!/expression tree/i.test(String(e.message)),'the hoisted statement fails its CHECK (not the depth) once the acceptance is retired');
+}
+
+// --- 9. P1.2b: recomputed items of the SAME year across invocations with the ACTUAL candidate index; applying one claim must not invalidate the approved manifest; a late same-title competitor still must ---
+{
+ const N=H.HISTORICAL_RUN_CAP+3;const EXE='d'.repeat(40);
+ const file=database();
+ for(let k=1;k<=N;k++){seedFilm(file,k,{title:'Distinct '+k,year:2005});legacyRestrict(file,{lid:'L'+k,tmdb:String(k)});seedRetained(file,k);}
+ const fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1,{raw:{name:'Distinct '+(i+1),year:2005}})));
+ const built=await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,candidates:R.catalogCandidates(envOf(file)),executable:EXE,actualExecutable:EXE,authority:authorityOf(file)});
+ assert.equal(built.aggregate.selected,N);assert.deepEqual(built.aggregate.bases,{recomputed:N});
+ const run=(extra={})=>R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,candidates:R.catalogCandidates(envOf(file)),expectedDigest:built.manifest.digest,confirmGo:true,requestId:'q',executable:EXE,actualExecutable:EXE,now:()=>T,...extra});
+ const first=await run({limit:5});assert.equal(first.writtenNow,5);assert.equal(first.drift,0);assert.equal(first.state,'partial');
+ // a fresh invocation (the cache restarted) sees other Films' claims applied and still matches the approved pins
+ const second=await run();assert.equal(second.drift,0,JSON.stringify(second));assert.equal(second.state,'complete');assert.equal(histRows(file),N);
+ // an empty complete answer is not proof of the target
+ const empty=world();const fpE=await freezeOf([ENTRY(1,{raw:{name:'Title 1',year:2001}})]);
+ const vE=await H.planHistoricalInferredClaim(envOf(empty),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fpE.freeze,pin:fpE.pin,candidates:async({year})=>({complete:true,ids:[],witness:await readYearWitness(dbOf(envOf(empty)),year)})});
+ assert.equal(vE.reason,'candidate_target_absent');
+ // a late same-title competitor of ONE item (after the manifest) is a drift/stale for THAT item and writes nothing for it
+ const f2=database();
+ for(let k=1;k<=3;k++){seedFilm(f2,k,{title:'Distinct '+k,year:2005});legacyRestrict(f2,{lid:'L'+k,tmdb:String(k)});seedRetained(f2,k);}
+ const fp2=await freezeOf([1,2,3].map(k=>ENTRY(k,{raw:{name:'Distinct '+k,year:2005}})));
+ const b2=await R.buildManifest(envOf(f2),{freeze:fp2.freeze,pin:fp2.pin,candidates:R.catalogCandidates(envOf(f2)),executable:EXE,actualExecutable:EXE,authority:authorityOf(f2)});
+ seedFilm(f2,50,{title:'Distinct 2',year:2005});
+ const r2=await R.executeManifest(envOf(f2),{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,candidates:R.catalogCandidates(envOf(f2)),expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'q',executable:EXE,actualExecutable:EXE,now:()=>T});
+ assert.equal(claims(f2,2).length,0,'the item with a late same-title competitor is never written');
 }
 console.log('sections 1-8 ok');

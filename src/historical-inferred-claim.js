@@ -27,7 +27,7 @@ import {FILM_EXTERNAL_IDS_OPERATION,applyFilmExternalIds,filmExternalIdsDigest} 
 import {proveFilmSide} from './canonical-letterboxd-claim.js';
 import {HISTORICAL_INFERRED_RULE,claimLedgerAcceptedHistoricalStatement,claimLedgerHistoricalCandidateStatement,claimLedgerHistoricalOnlyProofStatement,claimLedgerIndependentProofStatement,claimLedgerRetiredStatement,readAcceptedPairDecision,readHistoricalPairState} from './claim-ledger-veto.js';
 import {evidenceInsertStatement,evidencePropositionCondition,planHistoricalWithdrawal,planIdentityEvidence,recordIdentityEvidence} from './identity-evidence.js';
-import {acceptedRowStoredGuard,documentWitnessGuard,historicalCompetitionGuard,readEvidenceRow,readHistoricalCompetition,readWithdrawalOf,readYearWitness,yearWitnessGuard} from './historical-inferred-ledger.js';
+import {acceptedRowStoredGuard,documentWitnessGuard,historicalCompetitionGuard,readEvidenceRow,readHistoricalCompetition,readWithdrawalOf,readYearWitness,witnessKey,yearWitnessGuard} from './historical-inferred-ledger.js';
 import {COHORT_MARK_BASIS,readRetainedPair} from './historical-inferred-source.js';
 import {normTitle} from './letterboxd-match.js';
 
@@ -166,7 +166,7 @@ async function filmFacts(db,filmId){
  return {originalTitle:title,year,revision:Number(row?.revision??0)};
 }
 // The exact pins of one planned item: what an approval freezes and what a write, a replan and a replay must still equal (review P1.1/P1.2).
-export const pinsOf=plan=>({filmId:plan.filmId,basis:plan.basis,evidenceKey:plan.evidenceKey,sourceRoot:plan.sourceRoot,linksEtag:plan.source.links.etag,recordEtag:plan.source.record.etag,recordKey:plan.source.recordKey,filmRevision:plan.facts.revision,factsDigest:plan.factsDigest,yearWitness:plan.yearWitness?plan.yearWitness.count+':'+plan.yearWitness.revisionSum:null});
+export const pinsOf=plan=>({filmId:plan.filmId,basis:plan.basis,evidenceKey:plan.evidenceKey,sourceRoot:plan.sourceRoot,linksEtag:plan.source.links.etag,recordEtag:plan.source.record.etag,recordKey:plan.source.recordKey,filmRevision:plan.facts.revision,factsDigest:plan.factsDigest,yearWitness:plan.yearWitness?witnessKey(plan.yearWitness):null});
 const PIN_FIELDS=['filmId','basis','evidenceKey','sourceRoot','linksEtag','recordEtag','recordKey','filmRevision','factsDigest','yearWitness'];
 const samePins=(a,b)=>!!a&&!!b&&PIN_FIELDS.every(field=>a[field]===b[field]);
 
@@ -239,12 +239,15 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
    let answer;
    try{answer=await candidates({name:normTitle(raw.name),year:raw.year});}catch{return await done(out('not_proved','candidate_index_unavailable',{filmId:owner}));}
    if(!plain(answer)||answer.complete!==true||!Array.isArray(answer.ids))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner}));
-   if(answer.ids.map(String).some(id=>id!==entry.tmdb))return await done(out('not_proved','ambiguous_candidates',{filmId:owner}));
+   const ids=answer.ids.map(String);
+   // the approved target MUST be among the candidates (an empty complete answer proves nothing) and the ONLY one
+   if(!ids.includes(entry.tmdb))return await done(out('not_proved','candidate_target_absent',{filmId:owner}));
+   if(ids.some(id=>id!==entry.tmdb))return await done(out('not_proved','ambiguous_candidates',{filmId:owner}));
    // The answer must carry the witness it was read under; the CURRENT witness must equal it (a Film that arrived since the read fails closed) and travels as a pin and a batch guard.
    const claimed=answer.witness;
-   if(!plain(claimed)||!Number.isInteger(claimed.count)||!Number.isInteger(claimed.revisionSum))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner,detail:'witness_missing'}));
+   if(!plain(claimed)||![claimed.count,claimed.lengthSum,claimed.firstSum,claimed.lastSum].every(Number.isInteger))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner,detail:'witness_missing'}));
    yearWitness=await readYearWitness(db,raw.year);
-   if(yearWitness.count!==claimed.count||yearWitness.revisionSum!==claimed.revisionSum)return await done(out('not_proved','candidate_index_stale',{filmId:owner}));
+   if(witnessKey(yearWitness)!==witnessKey(claimed))return await done(out('not_proved','candidate_index_stale',{filmId:owner}));
    basis='recomputed';recomputedUnavailable=null;
   }
   // 5. The ledger of the pair itself: still a legal candidate (no non-inference restriction, no refutation, no owner action, nothing unresolved), the exact pair not retired, and no accepted row of another basis.
