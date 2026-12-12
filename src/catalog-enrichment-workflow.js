@@ -9,12 +9,12 @@
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
-import {readControl,deliverTicks} from './catalog-enrichment-store.js';
+import {readControl} from './catalog-enrichment-store.js';
 import {deliverEpisodes,sealEpisode,readAttemptGen} from './catalog-enrichment-episode-d1.js';
 
-// Delivery is separate from sealing (ADR 0247 D4): owed per-tick and owed episode Events (warning and error transitions at every terminal tick boundary, finals once sealed) reach the Events Log best effort; none of it blocks a run.
+// Delivery is separate from sealing (ADR 0247 D4): owed episode Events (warning and error transitions at every terminal tick boundary, finals once sealed) reach the Events Log best effort; none of it blocks a run.
+// AIR-927: there is NO per-tick delivery any more. A technical tick is diagnostics only; the episode report is the only `catalog_enrichment` Event.
 async function deliverOwed(env,nowMs){
- try{await deliverTicks(env,{nowMs});}catch{/* delivery is retried */}
  try{await deliverEpisodes(env,{nowMs});}catch{/* delivery is retried */}
 }
 // A seal is attempted only at an actual idle recheck or a confirmed stopped control. It carries its own guards (observed generation, no live lease, and for a stopped control the control itself); inert without the schema.

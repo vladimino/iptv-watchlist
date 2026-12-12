@@ -1,6 +1,7 @@
 # ADR 0237: D1-native target architecture: one cross-domain contract for identity, ownership, derivation and retirement
 
 **Status:** Accepted  
+**Amended by ADR 0255:** [ADR 0255](0255-historical-inferred-letterboxd-tmdb-pairs-are-accepted-by-a-versioned-rule-as-inferred-trusted-claims.md) (Accepted 2026-12-12, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551)): INV-2 wording: a trusted claim has two closed proof classes, authoritative upstream and accepted historical inference. The original decision and its unaffected scope remain historical and binding; the amendment takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `e4daf7d`)  
 **Recorded at:** 2026-12-04, from `main` `e91c8b8` (the audit baseline); revised 2026-12-05 with the accepted audit, `main` at `02515ef`  
 **Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1234#issuecomment-7434518536), recorded by the Delivery Controller after the [independent re-review PASS](https://github.com/vladimino/iptv-watchlist/pull/1234#pullrequestreview-6201499019)  

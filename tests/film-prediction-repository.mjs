@@ -671,7 +671,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
 {
  const sample={films:['["film:1"]'],redirects:['["film:1"]'],pointers:['["film:1"]'],version:['film:1',H('v')],generation:['film:1','g'],generationReplay:['film:1','r','d',0],generationsByContent:['film:1',H('f')],content:['film:1',H('f')],assessment:['film:1',H('v')],basisOfVersion:['film:1',H('v')],basisOfGeneration:['film:1','g'],
   stateVersion:[100000,'film:1'],stateGenerations:[100000,100000,100000,100000,'film:1'],
-  lineage:['film:1',80],lineageFacts:[2000,'film:1',80,100000],lineageTokens:['film:1',80,100000],lineageCountBounded:['film:1',81],generationFacts:[1000,'film:1','["g"]',100000],generationTokens:['film:1','["g"]',100000],generationCount:['film:1','["g"]'],lineageCount:['film:1'],retry:['["film:1"]'],reconciliation:['film:1','','','',100],reconciliationExact:['film:1','k','r'],profileHeader:[1],profileChunks:[1]};
+  lineage:['film:1',80],lineageFacts:[2000,'film:1',80,100000],lineageTokens:['film:1',80,100000],lineageCountBounded:['film:1',81],generationFacts:[1000,'film:1','["g"]',100000],generationTokens:['film:1','["g"]',100000],generationCount:['film:1','["g"]'],lineageCount:['film:1'],retry:['["film:1"]'],versionsByIds:['film:1','["v"]'],assessmentsByIds:['film:1','["v"]'],generationsByIds:['film:1','["g"]'],contentsByHashes:['film:1','["f"]'],lineageByIds:['film:1','["v"]'],reconciliationByKeys:['film:1','[["k","v"]]'],reconciliation:['film:1','','','',100],reconciliationExact:['film:1','k','r'],profileHeader:[1],profileChunks:[1]};
  assert.deepEqual(Object.keys(sample).sort(),Object.keys(R.READ_STATEMENTS).sort(),'every read statement has plan evidence');
  await P0.withMigratedDb(async db=>{
   for(const [name,params] of Object.entries(sample)){
@@ -702,7 +702,7 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
 {
  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
- const users=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='scripts/test-classification.mjs'&&/film-prediction-repository|createFilmPredictionRepository/.test(fs.readFileSync(f,'utf8')));
+ const users=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='src/film-prediction-runner.js'&&f!=='scripts/test-classification.mjs'&&/film-prediction-repository|createFilmPredictionRepository/.test(fs.readFileSync(f,'utf8')));
  assert.deepEqual(users,[],'no ordinary runtime file names the repository');
  // import closure of the Worker entries
  const resolve=(from,spec)=>{const target=path.normalize(path.join(path.dirname(from),spec));return fs.existsSync(target)?target:null;};

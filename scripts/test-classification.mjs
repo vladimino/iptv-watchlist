@@ -187,6 +187,16 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-title-source.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-events.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "canonical-epg-person-producer-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -1540,6 +1550,10 @@ export const FILES={
   "suite": "support",
   "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
  },
+ "event-film-titles-ui-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the real browser renderer and toast code in a vm, fed with a response of the real Events route. Executing this file runs no check; discovery-title-source-events.mjs imports it."
+ },
  "event-film-titles-ui.mjs": {
   "suite": "core"
  },
@@ -1764,10 +1778,19 @@ export const FILES={
  "film-prediction-read-facade.mjs": {
   "suite": "core"
  },
+ "film-prediction-import-loader.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-import.mjs": {
+  "suite": "core"
+ },
  "film-prediction-reconciler.mjs": {
   "suite": "core"
  },
  "film-prediction-repository.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-runner.mjs": {
   "suite": "core"
  },
  "film-prediction-selection.mjs": {

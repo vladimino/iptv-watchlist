@@ -855,7 +855,7 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   if(/\.(m?js|ts)$/.test(e.name)&&!p.endsWith('src/prediction-legacy-holder-loader.js')&&!p.endsWith('tests/prediction-legacy-holder-loader.mjs')&&fs.readFileSync(p,'utf8').includes('prediction-legacy-holder-loader'))importers.push(path.relative(root,p));
  }};
  walk(root);
- assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/film-prediction-reconciler.mjs'&&f!=='tests/prediction-shadow-backfill.mjs'),[],'no Worker, runner, route, script or tool imports the dormant loader');
+ assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/film-prediction-reconciler.mjs'&&f!=='tests/prediction-shadow-backfill.mjs'&&f!=='tests/film-prediction-import-loader.mjs'),[],'no Worker, runner, route, script or tool imports the dormant loader (the G1 contract test runs it as a fixture)');
  assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-legacy-holder-loader'));
 }
 console.log('prediction-legacy-holder-loader: ok');

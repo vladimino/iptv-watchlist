@@ -509,12 +509,81 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  w.sql(`UPDATE film SET original_title='Z' WHERE id=${q(id)}`);w.bump(id);assert.deepEqual(M.compareBasis(stored('g-val'),await one(w,id)).changed.includes('originalTitle'),true);
 }
 
+// ---- 11b. AIR-897 X2: field coverage of the canonical model input; each case locks one verified source-coverage fact (docs/evidence/prediction/air-897-x2-model-metadata-coverage-2026-12-11.md) ---------------------
+{
+ const w=newWorld();
+ const ENR=(id,part,source,status,reason,slot=0)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES (${q(id)},${q(part)},${q(source)},${slot},${q(status)},${q(reason)},${q(AT)},${q(AT)})`;
+ // (1) READER NON-CONSUMPTION fixture, not evidence about a genuine plan: synthetic `complete` rows with NO expected plan (no expected_json) and empty stored values read `missing` in the adapter, never
+ //     `explicit_absent`, and catalog_enrichment_state is not read (G7, G1). What a real current complete plan attests is read from the plan contract in the D8b census, not from this fixture.
+ const bare=await w.film(970,{actors:[],directors:[],synopsis:null,genres:[],bound:false});
+ w.sql([ENR(bare,'film','*','active',null),ENR(bare,'core','tmdb','complete',null),ENR(bare,'credits','tmdb','complete',null)].join(';\n'));
+ w.calls.length=0;
+ const settled=await one(w,bare);
+ assert.equal(settled.state,'ready');
+ for(const key of ['synopsis','genres'])assert.equal(settled.fields[key].state,'missing',key+': a settled enrichment part is not read as proven absence');
+ for(const key of ['directors','actors'])assert.equal(settled.fields[key].state,'missing',key);
+ assert.equal(settled.coverage.model.actors.state,'missing');assert.equal(settled.coverage.model.actors.reason,'no_credits');
+ assert.equal(JSON.stringify(settled).includes('explicit_absent'),false,'the adapter never produces proven absence');
+ assert.equal(w.calls.some(text=>/catalog_enrichment_state/.test(text)),false,'the typed enrichment settlement is not an input of the adapter (recorded gap G1)');
+ assert.deepEqual(settled.coverage.gaps,['G1','G2','G3','G4','G5','G6','G7'],'the recorded gaps travel with every record');
+ const untouched=await w.film(971,{actors:[],directors:[],synopsis:null,genres:[],bound:false});
+ const never=await one(w,untouched);
+ assert.deepEqual([settled.basis.synopsis_state,settled.basis.credits_state],[never.basis.synopsis_state,never.basis.credits_state],'a settled-empty Film and a never-enriched Film have the same basis states');
+ assert.deepEqual(M.compareBasis(M.basisFromRow(settled.basis),never).changed,['originalTitle'],'only the raw original title differs between the two Films: the typed enrichment settlement leaves no trace in the basis');
+}
+{
+ // (2) a capped credits write (the Letterboxd page parser keeps ten actors unless asked for all) followed by the full TMDB credits: the first ten keep their ordinals, the rest are appended, the model gets every actor
+ //     (no cap in the adapter), and the completion is a MATERIAL credits change that moves the basis. The adapter cannot tell a capped cast from a complete one (credit rows carry no source or completeness): X2 records it.
+ const w=newWorld();
+ const names=Array.from({length:10},(_,i)=>'Актёр '+String.fromCharCode(1072+i));
+ const id=await w.film(972,{actors:names,directors:['Режиссёр']});
+ const capped=await one(w,id);
+ assert.equal(capped.fields.actors.identityCount,10);assert.equal(capped.coverage.model.actors.state,'present','a capped cast reads as present: completeness is not attested by the credit rows');
+ const more=[];
+ for(let i=0;i<15;i++){const pid='person:actor/972-more-'+i;await w.person(pid,'Дополнительный '+i);more.push({personId:pid,role:'actor'});}
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:more}});
+ const full=await one(w,id);
+ assert.equal(full.state,'ready');assert.equal(full.fields.actors.identityCount,25,'no cap in the adapter: every stored credit is read');
+ assert.equal(full.modelMetadata.actors.length,25);
+ assert.deepEqual(full.modelMetadata.actors.slice(0,10),capped.modelMetadata.actors,'the earlier credits keep their order; the completion is appended');
+ const verdict=M.compareBasis(M.basisFromRow(capped.basis),full);
+ assert.equal(verdict.status,'changed');assert.deepEqual(verdict.changed,['credits'],'completing credits is a material change and only that');
+ assert.equal(full.modelInputDigest===capped.modelInputDigest,false);
+}
+{
+ // (3) the credited name is display, the credit identity is material: a Person with no usable name keeps its identity in the basis and degrades only the usable coverage (partial), never the state of the field to missing
+ const w=newWorld();
+ const id=await w.film(973,{actors:['Актёр Первый'],directors:['Режиссёр']});
+ await mutatePerson(w.e,{id:'person:actor/973-unnamed',expectedRevision:0,at:AT,person:{roleId:'actor/973-unnamed',contractVersion:1}});
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/973-unnamed',role:'actor'}]}});
+ const r=await one(w,id);
+ assert.equal(r.fields.actors.state,'present');assert.equal(r.fields.actors.identityCount,2);
+ assert.equal(r.coverage.model.actors.state,'partial');assert.equal(r.coverage.model.actors.reason,'some_names_unusable');
+ assert.deepEqual(r.modelMetadata.actors,['Актёр Первый'],'an unnamed credit is not invented into the model input');
+ assert.ok(r.basis.credits_signature.includes('person:actor/973-unnamed'),'the unnamed credit is still part of the material identity of the cast');
+}
+{
+ // (4) provenance binding of the four metadata facts: a stored value with a bound field row is `bound`, one without is `unproven` (digest source `value`), a row contradicting the value is `unknown`; the model input is the same
+ //     in the three cases, so coverage must be read from proof, never inferred from the value. Per-field proof is reported for every scalar fact.
+ const w=newWorld();
+ const boundId=await w.film(974),looseId=await w.film(975,{bound:false});
+ const mismatchId=await w.film(976);
+ w.sql(`UPDATE film_metadata_field SET value_digest=${q('0'.repeat(64))} WHERE film_id=${q(mismatchId)} AND field='runtime'`);w.bump(mismatchId);
+ const got=await read(w,[boundId,looseId,mismatchId]);
+ assert.deepEqual(got.get(boundId).coverage.provenance,{year:'bound',runtime:'bound',synopsis:'bound',genres:'bound'});
+ assert.deepEqual(got.get(looseId).coverage.provenance,{year:'unproven',runtime:'unproven',synopsis:'unproven',genres:'unproven'});
+ assert.equal(got.get(mismatchId).coverage.provenance.runtime,'unknown');assert.equal(got.get(mismatchId).fields.runtime.reason,'provenance_mismatch');
+ assert.equal(got.get(mismatchId).coverage.material.unknown.includes('runtime'),true);
+ for(const key of ['year','runtime','synopsis','genres'])assert.equal(got.get(boundId).modelMetadata[key]!=null,true);
+ assert.equal(JSON.stringify(got.get(boundId).modelMetadata).replace(boundId,'X').replace(/974/g,'N'),JSON.stringify(got.get(looseId).modelMetadata).replace(looseId,'X').replace(/975/g,'N'),'bound and unproven give the same model input: only the proof differs');
+}
+
 // ---- 12. dormant, read-only, no R2 ---------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const hits=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+entry.name;if(entry.isDirectory())walk(p);else if(/\.(js|mjs)$/.test(entry.name)&&!p.endsWith('prediction-model-input.js')&&/(?:from\s*|import\s*\(\s*|require\(\s*)['"][^'"]*prediction-model-input/.test(fs.readFileSync(p,'utf8')))hits.push(p);}};
  walk('src');walk('scripts');
- assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository is the one allowed importer, itself proven unimported)');
+ assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'&&p!=='src/film-prediction-runner.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository and the dormant P6 runner are the allowed importers, each itself proven unimported)');
  const source=fs.readFileSync('src/prediction-model-input.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/\b(INSERT|UPDATE|DELETE)\s+(INTO|FROM)?\s*[a-z_]+/i.test(source.replace(/'[^']*'/g,"''")),false,'no write statement');
  assert.equal(/fetch\(|BUCKET|\bR2\b/.test(source),false,'no R2 and no network');

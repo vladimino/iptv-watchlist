@@ -403,9 +403,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const handle=database(env);
  try{
   if(tickId===null)throw new Error('no tick');
-  const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
   const cols=['tick_id','started_at','state','counts_json'],marks=['?','?',"'started'","'{}'"],params=[tickId,clock()];
-  if(mode===2){cols.push('pub_mode');marks.push('2');}
+  // AIR-927: no `pub_mode` is frozen on the tick any more; a tick publishes nothing (the episode report is the only Event)
   if(attemptGen){cols.push('attempt_gen');marks.push('?');params.push(attemptGen);}
   await handle.prepare(`INSERT INTO catalog_enrichment_tick (${cols.join(',')}) VALUES (${marks.join(',')}) ON CONFLICT(tick_id) DO NOTHING`).bind(...params).run();
  }catch{/* the outbox never blocks the work */}
