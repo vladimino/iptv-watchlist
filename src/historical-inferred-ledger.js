@@ -3,6 +3,7 @@
 // candidate state) stays in `src/claim-ledger-veto.js`, written once.
 import {failed,many,one} from './film-person-authority.js';
 import {HISTORICAL_INFERRED_RULE,readHistoricalPairState} from './claim-ledger-veto.js';
+import {digestOf} from './canonical-receipts.js';
 
 // ADR 0255 predicates 4 and 5 (competing export codes, contradicting evidence): the rows of this ledger that name `A` with another movie or `n` with another export code, through the existing `subject` and `object` indexes, bounded. Read-only.
 // -> {competingCodes:[{lid, polarity}], otherMovies:[{tmdb, polarity}], truncated}. It is deliberately conservative: it does not settle withdrawal chains (any such row is a reason for an owner look, never a guess).
@@ -58,16 +59,21 @@ export function documentWitnessGuard(fence){
  return {sql:'(SELECT COUNT(*) FROM ratings_document WHERE key=? AND etag=?)=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=?',params:[fence.key,fence.etag,fence.parts,fence.key,fence.parts]};
 }
 
-// The bounded CURRENT WITNESS of the recomputed uniqueness (review P1.1a/P1.2b): the TITLE-side facts of the Films that hold that stored year - their count and three order-independent checksums of the original titles (length, first and last code point).
-// A Film that arrives in that year, or a title that changes, after the candidate answer was read moves it. A Film REVISION does not: applying a historical claim bumps its own Film's revision, and that must not invalidate the other approved items.
+// The EXACT CURRENT WITNESS of the recomputed uniqueness (review P1.2c): the read-set the candidate answer is a function of - every Film that holds that stored year together with its trusted TMDB ownership and its original title, in one canonical order as self-delimiting (length-prefixed) fields, so no title can imitate a separator. Nothing else is in it: a Film
+// REVISION, an unrelated LID write or any other column leaves it unchanged (applying a historical claim bumps its own Film's revision and must not invalidate the other approved items), while an arriving Film, a renamed title (whatever its length or code points) and a moved trusted TMDB
+// ownership change it. The commit-time guard compares the same canonical text for equality, so the in-batch uniqueness assertion is exact, not a checksum. It is a bounded text: a year with more than YEAR_WITNESS_CAP trusted Films is not provable and fails closed.
 // The candidate index must return the witness it was read under; the planner re-reads it and the batch asserts it.
-const WITNESS_FROM="FROM film f JOIN film_metadata m ON m.film_id=f.id WHERE m.year=?";
+export const YEAR_WITNESS_CAP=3000;
+const ROWS="SELECT length(f.id)||':'||f.id||length(e.value)||':'||e.value||length(COALESCE(f.original_title,''))||':'||COALESCE(f.original_title,'') AS x FROM film f JOIN film_metadata m ON m.film_id=f.id JOIN film_external_id e ON e.film_id=f.id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE m.year=? ORDER BY f.id,e.value";
+const TEXT="COALESCE((SELECT group_concat(x,'') FROM ("+ROWS+")),'')";
 export async function readYearWitness(db,year){
- const row=await one(db,"SELECT COUNT(*) AS n,COALESCE(SUM(length(f.original_title)),0) AS len,COALESCE(SUM(unicode(substr(f.original_title,1,1))),0) AS first,COALESCE(SUM(unicode(substr(f.original_title,-1,1))),0) AS last "+WITNESS_FROM,[year]);
- return {count:Number(row?.n??0),lengthSum:Number(row?.len??0),firstSum:Number(row?.first??0),lastSum:Number(row?.last??0)};
+ const row=await one(db,"SELECT (SELECT COUNT(*) FROM ("+ROWS+")) AS n,"+TEXT+" AS text",[year,year]);
+ const count=Number(row?.n??0);
+ if(count>YEAR_WITNESS_CAP)return {count,text:null,key:null,tooLarge:true};
+ const text=String(row?.text??'');
+ return {count,text,key:await digestOf({v:2,year,text})};
 }
 export function yearWitnessGuard(year,w){
- return {sql:"(SELECT COUNT(*) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(length(f.original_title)),0) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(unicode(substr(f.original_title,1,1))),0) "+WITNESS_FROM+")=? AND (SELECT COALESCE(SUM(unicode(substr(f.original_title,-1,1))),0) "+WITNESS_FROM+")=?",
-  params:[year,w.count,year,w.lengthSum,year,w.firstSum,year,w.lastSum]};
+ return {sql:TEXT+"=?",params:[year,w.text]};
 }
-export const witnessKey=w=>[w.count,w.lengthSum,w.firstSum,w.lastSum].join(':');
+export const witnessKey=w=>w.key;

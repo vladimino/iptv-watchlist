@@ -249,9 +249,10 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
    if(ids.some(id=>id!==entry.tmdb))return await done(out('not_proved','ambiguous_candidates',{filmId:owner}));
    // The answer must carry the witness it was read under; the CURRENT witness must equal it (a Film that arrived since the read fails closed) and travels as a pin and a batch guard.
    const claimed=answer.witness;
-   if(!plain(claimed)||![claimed.count,claimed.lengthSum,claimed.firstSum,claimed.lastSum].every(Number.isInteger))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner,detail:'witness_missing'}));
+   if(!plain(claimed)||!Number.isInteger(claimed.count)||typeof claimed.text!=='string')return await done(out('not_proved','candidate_index_incomplete',{filmId:owner,detail:'witness_missing'}));
    yearWitness=await readYearWitness(db,raw.year);
-   if(witnessKey(yearWitness)!==witnessKey(claimed))return await done(out('not_proved','candidate_index_stale',{filmId:owner}));
+   if(yearWitness.tooLarge)return await done(out('not_proved','candidate_year_too_large',{filmId:owner}));
+   if(yearWitness.text!==claimed.text)return await done(out('not_proved','candidate_index_stale',{filmId:owner}));
    basis='recomputed';recomputedUnavailable=null;
   }
   // 5. The ledger of the pair itself: still a legal candidate (no non-inference restriction, no refutation, no owner action, nothing unresolved), the exact pair not retired, and no accepted row of another basis.
@@ -275,9 +276,11 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
   // ONE combined NON-recursive guard (the unit's 12-condition cap keeps three places for the operator's pins): no competing export code or other movie in the ledger, the lid admitted to or rated on no other Film, the retained source documents unchanged
   // (the exact witness the plan read), the Film's stored title and year and revision unchanged. The recursive ledger conditions are separate hoisted statements of the batch (provider expression-depth limit, `claimLedger...Statement`).
   const guards=[...side.guards,
-   {sql:competitionGuard.sql+' AND NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE (source_code=? AND film_id<>?) OR (film_id=? AND (source_code<>? OR tmdb<>?))) AND '+links.sql+' AND '+record.sql+(yearWitness?' AND '+yearWitnessGuard(raw.year,yearWitness).sql:'')
+   {sql:competitionGuard.sql+' AND NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE (source_code=? AND film_id<>?) OR (film_id=? AND (source_code<>? OR tmdb<>?))) AND '+links.sql+' AND '+record.sql
      +" AND EXISTS (SELECT 1 FROM film f WHERE f.id=? AND f.original_title IS ? AND (SELECT year FROM film_metadata WHERE film_id=f.id) IS ?) AND COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=?),0)=?",
-    params:[...competitionGuard.params,entry.letterboxd,owner,entry.letterboxd,owner,owner,entry.letterboxd,entry.tmdb,...links.params,...record.params,...(yearWitness?yearWitnessGuard(raw.year,yearWitness).params:[]),owner,facts.originalTitle,facts.year,owner,facts.revision]},
+    params:[...competitionGuard.params,entry.letterboxd,owner,entry.letterboxd,owner,owner,entry.letterboxd,entry.tmdb,...links.params,...record.params,owner,facts.originalTitle,facts.year,owner,facts.revision]},
+   // the EXACT year read-set (P1.2c) is its own guard: its subquery would otherwise deepen the combined expression tree past the provider's depth limit
+   ...(yearWitness?[yearWitnessGuard(raw.year,yearWitness)]:[]),
   ];
   return await done(out('pass','proved',{filmId:owner,already:false,basis,recomputedUnavailable,generation:gate.generation,evidenceKey:evidence.evidenceKey,sourceRoot:root,sourceRef:ref,guards,yearWitness,source:{recordKey:source.recordKey,links:source.witness.links,record:source.witness.record},facts,factsDigest}));
  }catch(error){

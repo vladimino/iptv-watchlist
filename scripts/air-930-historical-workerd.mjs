@@ -8,6 +8,7 @@ import {world,sql,STAMP,claimSql,filmSql} from '../tests/personal-facts-support.
 import {recordLineage} from '../src/personal-facts.js';
 import {planRelationalLetterboxdClaim} from '../src/personal-claim-planner.js';
 import * as H from '../src/historical-inferred-claim.js';
+import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import {applyFilmExternalIds} from '../src/canonical-film-external-ids-producer.js';
 import {fenced} from '../src/canonical-mutations.js';
 
@@ -69,6 +70,24 @@ await scenario('writerLateCompetitor',{},async p=>{p.state.before=async()=>{awai
 // (3) writer: the Film/Person generation moves after the plan
 await scenario('writerMovedAuthority',{},async p=>{p.state.before=async()=>{await p.RAW.prepare("UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").run();};
  const r=await write({DB:p.DB},FP,{approvedPins:await authority(p)});const c=await counts(p);expect('writerMovedAuthority',p.state.hook===1&&r.state!=='written'&&c.claim===0&&c.accepted===0&&c.applied===0,{r:r.state,reason:r.reason,hook:p.state.hook,c});return {state:r.state,reason:r.reason??null,hookReached:p.state.hook,...c};});
+// (3b) P1.2c recomputed uniqueness: the commit asserts the EXACT year read-set. After the plan a trusted other Film of that year is renamed 'Tilde 1' -> 'Title 1' (same length, same first and last code point: every checksum is unchanged), or an untrusted
+// same-title Film becomes a trusted owner (every title unchanged): the pair now has two candidates and the guarded commit must roll back whole.
+const RECOMPUTED=async()=>{const sealed=await H.sealFreeze({schemaVersion:1,frozenAt:'2026-11-18T00:00:00.000Z',entries:[{letterboxd:'L1',tmdb:'1',kind:'inferred',basis:BASIS,sourceRef:SRC_REF,recordRef:'lb-L1',raw:{name:'Title 1',year:2001}}]});return {freeze:sealed.freeze,pin:{freezeDigest:sealed.freeze.digest,frozenAt:'2026-11-18T00:00:00.000Z',ruleDigest:await H.ruleDigest()}};};
+const otherFilm=(id,title,trusted)=>"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:"+id+"',2,'tmdb:"+id+"','"+title+"','"+U+"');INSERT INTO film_metadata (film_id,schema_version,genres_json,payload_json,year,updated_at) VALUES ('film:tmdb:"+id+"',1,'[]','{}',2001,'"+U+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+id+"','tmdb','"+id+"',"+(trusted?1:0)+",0,NULL);";
+for(const [name,seedSql,mutateSql] of [
+ ['recomputedSameLengthRename',otherFilm(5,'Tilde 1',true),"UPDATE film SET original_title='Title 1' WHERE id='film:tmdb:5'"],
+ ['recomputedUntrustedBecomesTrusted',otherFilm(5,'Title 1',false),"UPDATE film_external_id SET trusted=1 WHERE film_id='film:tmdb:5' AND scheme='tmdb'"],
+])await scenario(name,{},async p=>{
+ const rawExec=async text=>{for(const part of text.split(';').filter(x=>x.trim()))await p.RAW.prepare(part).run();};
+ await rawExec(seedSql);
+ const fp=await RECOMPUTED();
+ const candidates=async({year})=>({complete:true,ids:['1'],witness:await readYearWitness(p.DB,year)});
+ // the positive control: with no late movement the same plan commits
+ const control=await H.planHistoricalInferredClaim({DB:p.DB},{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,candidates});
+ p.state.before=async()=>{await p.RAW.prepare(mutateSql).run();};
+ const r=await write({DB:p.DB},fp,{candidates,approvedPins:await authority(p)});const c=await counts(p);
+ expect(name,control.verdict==='pass'&&control.basis==='recomputed'&&p.state.hook===1&&r.state!=='written'&&c.claim===0&&c.accepted===0&&c.applied===0,{control:control.verdict,basis:control.basis,r:r.state,reason:r.reason,hook:p.state.hook,c});
+ return {controlVerdict:control.verdict,controlBasis:control.basis,state:r.state,reason:r.reason??null,hookReached:p.state.hook,...c};});
 // the correction scenarios start from a WRITTEN claim
 const corrected=async(name,fn)=>scenario(name,{},async p=>{const w=await write({DB:p.DB},FP,{approvedPins:await authority(p)});if(w.state!=='written')throw new Error('setup '+w.state);return fn(p,w);});
 const CORR=w=>({event:'air930:c',now:()=>T,lid:'L1',tmdb:'1',filmId:'film:tmdb:1',evidenceKey:w.evidenceKey,correctionRef:'owner-approved-1'});

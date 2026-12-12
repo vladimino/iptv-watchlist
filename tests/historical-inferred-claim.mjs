@@ -112,7 +112,7 @@ const completeIndex=(ids,file)=>async({year})=>({complete:true,ids,witness:await
  const f2=world();
  const entry=ENTRY(1,{raw:{name:'title 1',year:2001}});
  const fp=await freezeOf([entry]);
- const w=await apply(f2,1,{fp,candidates:completeIndex(['1'],f2)});assert.equal(w.state,'written',JSON.stringify(w));assert.equal(w.basis,'recomputed');
+ const w=await apply(f2,1,{fp,candidates:completeIndex(['1'],f2)});assert.equal(w.state,'written',JSON.stringify({s:w.state,r:w.reason,d:w.detail}));assert.equal(w.basis,'recomputed');
 }
 // --- 2. raw and candidate rules: no fallback ---
 {
@@ -231,9 +231,37 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  v=(await plan(file,1,{entry:{raw},candidates:async()=>cached})).result;assert.equal(v.reason,'candidate_index_stale');
  // late: the answer is current at plan time, a competing Film lands between the plan and the batch -> the batch fails whole
  const f2=world();const fp=await freezeOf([ENTRY(1,{raw})]);
- const st=hookAfterPlan(f2,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:77',2,'tmdb:77','Title 1','"+U+"');INSERT INTO film_metadata (film_id,schema_version,genres_json,payload_json,year,updated_at) VALUES ('film:tmdb:77',1,'[]','{}',2001,'"+U+"');");
+ const st=hookAfterPlan(f2,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:77',2,'tmdb:77','Title 1','"+U+"');INSERT INTO film_metadata (film_id,schema_version,genres_json,payload_json,year,updated_at) VALUES ('film:tmdb:77',1,'[]','{}',2001,'"+U+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:77','tmdb','77',1,0,NULL);");
  const r=await H.applyHistoricalInferredClaim(st,{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,candidates:completeIndex(['1'],f2),noReplay:true});
  assert.notEqual(r.state,'written',JSON.stringify(r));assert.equal(claims(f2).length,0);assert.equal(histRows(f2),0);
+}
+// P1.2c: the witness is the EXACT read-set, not a checksum. A trusted Film of the same year whose title changes between the plan and the commit to a title of the SAME length, first and last code point as before
+// ('Tilde 1' -> 'Title 1': identical count, total length and edge checksums) now makes the pair have two candidates; the guarded commit must refuse it. So must a moved trusted TMDB ownership with every title unchanged.
+for(const [label,seed,mutate] of [
+ ['same-length rename',{title:'Tilde 1'},"UPDATE film SET original_title='Title 1' WHERE id='film:tmdb:5';"],
+ ['untrusted same-title Film becomes a trusted owner (every title unchanged)',{title:'Title 1',ids:[['tmdb','5',0,0]]},"UPDATE film_external_id SET trusted=1 WHERE film_id='film:tmdb:5' AND scheme='tmdb';"],
+ ['trusted ownership moves to another Film (every title unchanged)',{title:'Tilde 1'},"UPDATE film_external_id SET film_id='film:tmdb:6' WHERE film_id='film:tmdb:5' AND scheme='tmdb';"],
+ ['titles swapped between two Films (the exact read-set moved: fail closed)',{title:'Tilde 1'},"UPDATE film SET original_title='Tilde 2' WHERE id='film:tmdb:5';UPDATE film SET original_title='Tilde 1' WHERE id='film:tmdb:6';"],
+]){
+ const f=world();seedFilm(f,5,{year:2001,...seed});seedFilm(f,6,{title:'Tilde 2',year:2001});
+ const fp=await freezeOf([ENTRY(1,{raw:{name:'Title 1',year:2001}})]);
+ const st=hookAfterPlan(f,mutate);
+ const r=await H.applyHistoricalInferredClaim(st,{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,candidates:completeIndex(['1'],f),noReplay:true});
+ assert.equal(r.state,'refused',label+': '+JSON.stringify(r));assert.equal(r.reason,'moved_during_commit',label);assert.equal(claims(f).length,0,label);assert.equal(histRows(f),0,label);
+}
+// the same exact read-set survives unrelated writes: another LID write and a Film revision of a different year leave the pair provable
+{
+ const f=world();seedFilm(f,5,{title:'Tilde 1',year:2001});seedFilm(f,8,{title:'Other',year:1999});
+ const fp=await freezeOf([ENTRY(1,{raw:{name:'Title 1',year:2001}})]);
+ const st=hookAfterPlan(f,"UPDATE film SET updated_at='2026-12-01T00:00:00.000Z' WHERE id='film:tmdb:8';UPDATE film SET original_title='Another' WHERE id='film:tmdb:8';");
+ const r=await H.applyHistoricalInferredClaim(st,{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,candidates:completeIndex(['1'],f),noReplay:true});
+ assert.equal(r.state,'written',JSON.stringify(r));
+}
+// a year too large to witness is not provable
+{
+ const f=world();const fp=await freezeOf([ENTRY(1,{raw:{name:'Title 1',year:2001}})]);
+ const v=(await plan(f,1,{entry:{raw:{name:'Title 1',year:2001}},candidates:async()=>({complete:true,ids:['1'],witness:{count:1,text:'x'}})})).result;
+ assert.equal(v.reason,'candidate_index_stale','a forged or outdated witness text never equals the stored read-set');
 }
 // --- 6. runner: one approval over one manifest, bounded resumable invocations, replay, unknown/drift ---
 {
@@ -449,9 +477,37 @@ const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'writ
  assert.equal((await freezeFromBundle(dropped,{expectedManifestDigest:digest})).reason,'bundle_sections_differ_from_pins');
  const incomplete=structuredClone(bundle);incomplete.manifest.complete=false;
  assert.equal((await freezeFromBundle(incomplete,{expectedManifestDigest:digest})).reason,'bundle_malformed');
- // a pinned link index that does not tie the aliases to the record
+ // P1.1c: a pinned link index that does not tie the aliases to the record is a typed per-pair exclusion, never a whole-cohort abort
  const bad=await mkBundle({links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-other'},pairs:[1]});
- assert.equal((await freezeFromBundle(bad.bundle,{expectedManifestDigest:bad.digest})).reason,'bundle_link_index_disagrees');
+ const badOut=await freezeFromBundle(bad.bundle,{expectedManifestDigest:bad.digest});
+ assert.equal(badOut.ok,true);assert.equal(badOut.freeze.count,0);assert.deepEqual(badOut.excluded.map(e=>[e.letterboxd,e.tmdb,e.verdict,e.reason]),[['L1','1','not_proved','not_linked_in_frozen_index']]);
+ // P1.1c: the producer's DUAL mark (record.identity and the exact inferredPairs entry, same pair and same export source) is ONE entry; a failed historical attempt beside a valid pair is accounted per item
+ const mark=(k,extra={})=>({kind:'inferred',basis:BASIS,sourceRef:SRC_REF,letterboxd:'L'+k,tmdb:String(k),...extra});
+ const dual=await mkBundle({records:[
+  {factKey:'lb-L1',record:{links:{letterboxd:'L1',tmdb:'1'},identity:{kind:'inferred',basis:BASIS,sourceRef:SRC_REF},inferredPairs:[mark(1),mark(1)]}},
+  {factKey:'lb-L2',record:{links:{letterboxd:'L2',tmdb:'2'},identity:{kind:'inferred',basis:BASIS,sourceRef:SRC_REF},inferredPairs:[mark(2),mark(2,{tmdb:'7'})]}}, // the failed attempt (L2 with movie 7) is kept by the append-only list and is not linked
+ ],links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-L1','letterboxd:L2':'lb-L2','tmdb:2':'lb-L2'}});
+ const dualOut=await freezeFromBundle(dual.bundle,{expectedManifestDigest:dual.digest});
+ assert.equal(dualOut.ok,true,JSON.stringify(dualOut));assert.equal(dualOut.freeze.count,2,'deterministic deduplication: both valid pairs, each ONE entry');
+ assert.deepEqual([...dualOut.freeze.entries.keys()],['L1|1','L2|2']);
+ assert.deepEqual(dualOut.excluded.map(e=>[e.letterboxd,e.tmdb,e.verdict,e.reason]),[['L2','7','not_proved','not_linked_in_frozen_index']],'the failed attempt is a typed disposition, the valid pairs are still accounted');
+ const dualAgain=await freezeFromBundle(structuredClone(dual.bundle),{expectedManifestDigest:dual.digest});assert.equal(dualAgain.freeze.digest,dualOut.freeze.digest,'the extraction is deterministic');
+ // the same pair marked with two different export sources is a typed conflict (never silently one of them), and a pair that shares its code or movie with it is not decided by order either
+ const otherSrc=sha('another-export');
+ const clash=await mkBundle({records:[
+  {factKey:'lb-L1',record:{links:{letterboxd:'L1',tmdb:'1'},identity:{kind:'inferred',basis:BASIS,sourceRef:otherSrc},inferredPairs:[mark(1)]}},
+  {factKey:'lb-L3',record:{links:{letterboxd:'L3',tmdb:'3'},inferredPairs:[mark(3)]}},
+ ],links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-L1','letterboxd:L3':'lb-L3','tmdb:3':'lb-L3'}});
+ const clashOut=await freezeFromBundle(clash.bundle,{expectedManifestDigest:clash.digest});
+ assert.equal(clashOut.ok,true);assert.deepEqual([...clashOut.freeze.entries.keys()],['L3|3']);assert.deepEqual(clashOut.excluded.map(e=>[e.letterboxd,e.tmdb,e.verdict,e.reason]),[['L1','1','conflict','conflicting_marks']]);
+ // H2 accounts every excluded pair as a disposition (selected:false), beside the valid pairs
+ {
+  const f=world(3);const EXE='a'.repeat(40);
+  const fpD=await freezeOf([ENTRY(1),ENTRY(2)]);
+  const built=await R.buildManifest(envOf(f),{freeze:fpD.freeze,pin:fpD.pin,excluded:dualOut.excluded,executable:EXE,actualExecutable:EXE,authority:authorityOf(f)});
+  assert.ok(built.manifest,JSON.stringify(built));assert.equal(built.aggregate.excluded,1);assert.deepEqual(built.aggregate.excludedReasons,{not_linked_in_frozen_index:1});assert.equal(built.manifest.dispositions.length,3);
+  assert.equal(built.manifest.dispositions.filter(d=>d.reason==='excluded:not_linked_in_frozen_index'&&d.selected===false).length,1);assert.equal(built.manifest.items.length,2);
+ }
  // another basis is not in the cohort
  const other=await mkBundle({records:[{factKey:'lb-L1',record:{links:{letterboxd:'L1',tmdb:'1'},inferredPairs:[{kind:'inferred',basis:'other_basis',sourceRef:SRC_REF,letterboxd:'L1',tmdb:'1'}]}}],links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-L1'}});
  assert.equal((await freezeFromBundle(other.bundle,{expectedManifestDigest:other.digest})).freeze.count,0);

@@ -33,3 +33,7 @@ Every scenario runs on a fresh D1. In the late-movement scenarios a hook injects
 - Personal consumer: the planner's nine guards and its hoisted statement composed into the real external-ids unit with its receipt commit on the provider; a withdrawal of the accepted inference landing before the commit rolls the unit back whole.
 
 Limits: synthetic data on one local workerd; it proves the statements and the unit at the provider's limit, not production behaviour. The sqlite stand-in regression at `exprDepth: 100` stays in `tests/historical-inferred-claim.mjs`.
+
+## Round 4 addendum: exact recomputed uniqueness (2026-12-12)
+
+The year witness of the `recomputed` basis is now the exact read-set (film id, trusted TMDB value, original title of every trusted Film of that stored year), asserted by its own commit guard, instead of count and title checksums. Two additional scenarios of the same harness prove it on the provider (same command, `node scripts/air-930-historical-workerd.mjs`): `recomputedSameLengthRename` (another trusted Film of that year renamed to a title of the same length and edge code points after the plan) and `recomputedUntrustedBecomesTrusted` (an untrusted same-title Film becomes a trusted TMDB owner after the plan). In both a positive control without the late movement plans `pass` on the `recomputed` basis, the late movement is injected before the guarded batch (`hookReached` 1), and the unit rolls back whole: `moved_during_commit`, no claim, no accepted row, no applied receipt. The other nine scenarios are unchanged.

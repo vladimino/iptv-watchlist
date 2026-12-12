@@ -51,7 +51,7 @@ const itemKeyOf=(lid,tmdb)=>digestOf({v:1,lid,tmdb});
 const manifestDigestOf=m=>digestOf({v:1,rule:m.rule,executable:m.executable,authority:m.authority,freezeDigest:m.freezeDigest,frozenAt:m.frozenAt,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
 
 // H2 (read only). -> {manifest (PRIVATE), aggregate}. The manifest holds ids and must stay outside GitHub; the aggregate holds counts and digests only.
-export async function buildManifest(env,{freeze,pin,candidates,executable,actualExecutable,authority}={}){
+export async function buildManifest(env,{freeze,pin,candidates,executable,actualExecutable,authority,excluded=[]}={}){
  if(!SHA.test(String(executable)))return {refused:'executable_invalid'};
  if(actualExecutable!==executable)return {refused:'executable_mismatch'};
  if(!authorityOk(authority))return {refused:'authority_pins_invalid'};
@@ -66,13 +66,15 @@ export async function buildManifest(env,{freeze,pin,candidates,executable,actual
   dispositions.push({key:await itemKeyOf(entry.letterboxd,entry.tmdb),verdict:plan.verdict,reason:plan.reason,already:!!plan.already,basis:plan.basis??null,selected:plan.verdict==='pass'&&!plan.already});
   if(plan.verdict==='pass'&&!plan.already)items.push({key:await itemKeyOf(entry.letterboxd,entry.tmdb),lid:entry.letterboxd,tmdb:entry.tmdb,pins:pinsOf(plan)});
  }
+ // pairs the bundle extraction left out (failed attempt, conflicting marks): accounted per pair, never selected
+ for(const item of excluded)dispositions.push({key:await itemKeyOf(item.letterboxd,item.tmdb),verdict:item.verdict,reason:'excluded:'+item.reason,already:false,basis:null,selected:false});
  items.sort((a,b)=>a.key<b.key?-1:1);
  const manifest={v:1,rule:await ruleDigest(),executable,authority,freezeDigest:pinned.pin.freezeDigest,frozenAt:pinned.pin.frozenAt,items};
  manifest.digest=await manifestDigestOf(manifest);
  // PRIVATE per-pair H2 dispositions, selected or not (outside the digest: the approval pins the selected items; the dispositions are the evidence of what was left out and why).
  manifest.dispositions=dispositions.sort((a,b)=>a.key<b.key?-1:1);
  return {manifest,aggregate:{state:'dry_run',writes:0,freezeCount:freeze.count,manifestDigest:manifest.digest,ruleDigest:manifest.rule,freezeDigest:manifest.freezeDigest,selected:items.length,already:plans.filter(p=>p.already).length,
-  verdicts:tally(plans,p=>p.verdict),reasons:tally(plans,p=>p.reason),bases:tally(items,item=>item.pins.basis),runCap:HISTORICAL_RUN_CAP}};
+  excluded:excluded.length,excludedReasons:tally(excluded,item=>item.reason),verdicts:tally(plans,p=>p.verdict),reasons:tally(plans,p=>p.reason),bases:tally(items,item=>item.pins.basis),runCap:HISTORICAL_RUN_CAP}};
 }
 
 const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.isArray(m.items)&&m.digest===await manifestDigestOf(m)&&m.items.every(item=>HEX64.test(item.key));
@@ -144,7 +146,7 @@ async function main(argv){
  const mode=need('--mode');
  let result,detail=null;
  if(mode==='build'){
-  const built=await buildManifest(env,{freeze:sealed.freeze,pin,candidates,executable:need('--executable'),actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),authority:readJson('--authority')});
+  const built=await buildManifest(env,{freeze:sealed.freeze,excluded:sealed.excluded,pin,candidates,executable:need('--executable'),actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),authority:readJson('--authority')});
   if(built.refused){console.log(JSON.stringify({state:'refused',reason:built.refused}));process.exit(2);}
   fs.writeFileSync(need('--manifest-out'),JSON.stringify(built.manifest,null,1),{mode:0o600});
   result=built.aggregate;
