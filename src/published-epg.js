@@ -16,9 +16,6 @@
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
 export const MAX_STATEMENT_BYTES=90000;
-// AIR-851 (ADR 0248): bytes every show row reserves in the chunk layout for the typed references it may carry (the 27 extra SQL bytes of the extended statement plus a bounded lid and tmdb value). The reserve depends only on
-// the row kind, never on the setting, so chunk boundaries are identical whatever the mode and a stage resumes across a flip; it makes an ordinary near-cap chunk still fit once the references are added.
-export const SHOW_REFS_RESERVE_BYTES=72;
 export const DOCUMENT_BYTES=60000;
 export const CLAIM_TTL_MS=15*60*1000;
 const POINTER_KEY='epg/published-generation.json';
@@ -40,6 +37,17 @@ function commitGuards(guards){
  return guards;
 }
 const RESERVED_STATEMENTS=3;
+const SHOW_SQL='INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)';
+const SHOW_REFS_SQL='INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason,source_lid,source_tmdb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+// AIR-851 / ADR 0248. The exact bytes the typed references add to one show statement, derived from the accepted inputs and independent of the setting: the extra SQL text, the source LID (the show's film id when it
+// is alphanumeric, exactly `memberSourceRefs`, else NULL = 4 bytes; a bound parameter costs its UTF-8 bytes + 2) and the source TMDB id (at most 12 digits + 2, else NULL). It is an upper bound of the real widening, so a chunk
+// packed with it always fits the cap once widened, for every valid LID length. The chunk layout reserves it, so boundaries never depend on the mode.
+const encoder=new TextEncoder();
+export function showRefsReserve(filmId){
+ const id=filmId==null?'':String(filmId);
+ const lid=/^[A-Za-z0-9]+$/.test(id)?encoder.encode(id).length+2:4;
+ return encoder.encode(SHOW_REFS_SQL).length-encoder.encode(SHOW_SQL).length+lid+14;
+}
 const TABLES=['published_epg_authority','published_epg_cas','published_epg_generation','published_epg_document','published_epg_member','published_epg_show','published_epg_stage','published_epg_stage_chunk','published_epg_stage_row'];
 
 export function generationObjectKey(runId,name){return 'epg/generations/'+runId+'/'+name;}
@@ -158,11 +166,11 @@ function logicalRows(programme,watchlist,programmeText,watchlistText,withRefs=fa
 function statementFor(stageId,chunk,ordinal,row){
  if(row.kind==='member')return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,doc_kind,item_ordinal,film_id) VALUES (?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'member',row.memberKind,row.ordinal,row.filmId]];
  // AIR-846: only a row that carries the typed references (the setting is on AND the columns are present) uses the extended statement; every other row is the statement it always was.
- if(row.kind==='show'&&Object.prototype.hasOwnProperty.call(row,'sourceLid'))return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason,source_lid,source_tmdb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason,row.sourceLid??null,row.sourceTmdb??null]];
- if(row.kind==='show')return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason]];
+ if(row.kind==='show'&&Object.prototype.hasOwnProperty.call(row,'sourceLid'))return [SHOW_REFS_SQL,[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason,row.sourceLid??null,row.sourceTmdb??null]];
+ if(row.kind==='show')return [SHOW_SQL,[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason]];
  return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,doc_kind,item_ordinal,payload_json) VALUES (?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'document',row.docKind,row.ordinal,row.text]];
 }
-function pack(stageId,rows,statementCap,byteCap){
+function pack(stageId,rows,statementCap,byteCap,reserveRefs=true){
  if(statementCap<=RESERVED_STATEMENTS)throw failed('published_epg_unavailable');
  const chunks=[];
  let current=[];
@@ -173,7 +181,7 @@ function pack(stageId,rows,statementCap,byteCap){
   const statement=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const size=bytesOf(statement[0],statement[1]);
   if(size>MAX_STATEMENT_BYTES)throw failed('published_epg_show');
-  const reserve=row.kind==='show'?SHOW_REFS_RESERVE_BYTES:0;
+  const reserve=reserveRefs&&row.kind==='show'?showRefsReserve(row.filmId):0;
   if(current.length>=room||bytes+size+reserve>byteCap)push();
   const placed=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const placedSize=bytesOf(placed[0],placed[1])+reserve;
@@ -545,6 +553,27 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   [FENCE_SQL,[]],
  ]);
 }
+// AIR-851: the chunk layout of a stage. A new stage takes the current layout (room reserved for the references). A stage that already exists keeps the layout it was written with: the one whose chunk count equals the stored
+// count and whose every stored chunk hash equals the hash of the same chunk (a stage prepared by the predecessor writer has no reserve; a stage prepared by this writer has it). The two layouts are the only ones ever written, the
+// choice reads the stored stage and chunks only and writes nothing, and a stage that matches neither keeps the current layout, so the existing count/hash checks still refuse a true payload conflict.
+async function chooseLayout(db,stageId,rows,statementCap,byteCap){
+ const current=pack(stageId,rows,statementCap,byteCap,true);
+ const stored=await one(db,'SELECT chunk_count AS chunks FROM published_epg_stage WHERE programme_run_id=?',[stageId]);
+ if(!stored)return current;
+ const previous=pack(stageId,rows,statementCap,byteCap,false);
+ const count=Number(stored.chunks);
+ const candidates=[current,previous].filter(layout=>layout.length===count);
+ if(candidates.length===0)return current;
+ if(candidates.length===1)return candidates[0];
+ const hashes=await many(db,'SELECT chunk_index AS idx, content_sha256 AS sha FROM published_epg_stage_chunk WHERE programme_run_id=?',[stageId]);
+ if(!hashes.length)return current;
+ for(const layout of candidates){
+  let match=true;
+  for(const row of hashes){const chunk=layout[Number(row.idx)];if(!chunk||await chunkSha(chunk)!==row.sha){match=false;break;}}
+  if(match)return layout;
+ }
+ return current;
+}
 async function stageCommit(db,spec,options){
  let attachment=null;
  const now=Number.isFinite(options.now)?options.now:Date.now();
@@ -564,7 +593,7 @@ async function stageCommit(db,spec,options){
   ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return candidate?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
   ...spec.logical.documents,
  ];
- const chunks=pack(spec.stageId,rows,options.chunkStatements||CHUNK_STATEMENTS,options.chunkBytes||CHUNK_BYTES);
+ const chunks=await chooseLayout(db,spec.stageId,rows,options.chunkStatements||CHUNK_STATEMENTS,options.chunkBytes||CHUNK_BYTES);
  const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs:false};
  stage.certPresent=stage.pausePresent===true?await certPresent(db):false;
  const claim=await ensureClaim(db,stage,now,ttl,owner);

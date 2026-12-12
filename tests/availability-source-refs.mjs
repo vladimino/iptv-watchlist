@@ -10,6 +10,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
+// The writer of main before AIR-851, frozen verbatim (git 6fd791a): the predecessor of the chunk layout, used to resume and be resumed across the layout change.
+import * as Predecessor from './fixtures/published-epg-predecessor-air-851.mjs';
 import vm from 'node:vm';
 
 const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
@@ -349,7 +351,9 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   };
   // Real caps, production-sized payload: references everywhere, no fallback.
   for (const pad of [150, 400, 700]) {
-    const {out, rows} = await publishAt(pad, 'on');
+    const {out, rows, chunks} = await publishAt(pad, 'on');
+    assert.equal(rows.n, 2497, 'the expected number of shows at pad ' + pad);
+    assert.ok(chunks >= 5, 'a multi-chunk stage at pad ' + pad);
     assert.equal(out.refsReason, undefined, 'no fallback at payload pad ' + pad);
     assert.equal(rows.lid, rows.n, 'every show carries its LID at pad ' + pad);
     assert.equal(rows.tmdb, rows.n, 'every show carries its TMDB id at pad ' + pad);
@@ -361,7 +365,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     // Below ~5.5 kB the single document statement alone exceeds the cap (genuinely oversized, stays reference-less); from there up every cap carries references.
     for (let cap = 5700; cap <= 9000; cap += 150) {
       const {out, rows} = await runCap(cap);
-      assert.equal(rows.length, 14);
+      assert.equal(rows.length, 14, 'the expected number of shows at byte cap ' + cap);
       assert.ok(rows.every(r => r.source_lid !== null), 'all references at byte cap ' + cap + ' ' + JSON.stringify([out.refsReason, rows.slice(0,2)]));
       assert.equal(out.refsReason, undefined, 'no fallback at byte cap ' + cap);
     }
@@ -386,6 +390,102 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   assert.equal((await publishOne(noColumns, big(100), 'on')).refsReason, 'setting_or_columns', 'missing columns are named');
   const roomy = chain(true); openAuthority(roomy);
   assert.equal((await publishOne(roomy, big(100), 'on')).refsReason, undefined, 'a stage with references reports no reason');
+}
+
+// F10 (AIR-851 review P1.1/P1.2). The chunk layout is a stage property: a stage prepared by the predecessor writer (no reference reserve) is resumed by this writer on its own layout, whatever was stored (zero chunks, partial,
+// validated), and the refusal of a true payload conflict is kept. The reverse direction (a stage prepared by this writer, resumed by the predecessor after a code rollback) is only safe when the layouts agree; the exact boundary is asserted.
+{
+  const chunkRows = file => sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index');
+  const layoutOf = async (writer, cap) => { const file = chain(true); openAuthority(file); await writer.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, chunkBytes: cap, now: 0}); return chunkRows(file); };
+  // Find caps whose layouts differ between the writers: a different chunk count, and the same count with a different hash.
+  let changedCount = null, sameCountOtherHash = null, identical = null;
+  for (let cap = 5400; cap <= 9000; cap += 25) {
+    const a = await layoutOf(Predecessor, cap), b = await layoutOf(PublishedEpg, cap);
+    assert.ok(a.length > 0 && b.length > 0, 'stages were written at cap ' + cap);
+    if (a.length !== b.length) changedCount ??= cap;
+    else if (JSON.stringify(a) !== JSON.stringify(b)) sameCountOtherHash ??= cap;
+    else identical ??= cap;
+    if (changedCount && sameCountOtherHash && identical) break;
+  }
+  assert.ok(changedCount, 'a cap where the reserve changes the chunk count exists in the fixture sweep');
+  assert.ok(identical, 'a cap where both layouts agree exists');
+  let refusedSeen = 0, resumedSeen = 0;
+  const hasSame = sameCountOtherHash !== null;
+  const kinds = {zero: 0, partial: 2, validated: -1};
+  const startWith = async (writer, cap, kind, setting) => {
+    const file = chain(true); openAuthority(file);
+    let armed = true;
+    const opts = {...SMALL, chunkBytes: cap, now: 0, owner: 'first'};
+    if (kinds[kind] === -1) opts.afterValidate = async () => { if (armed) throw new Error('interrupted after validation'); };
+    const standin = d1Standin(file, {onBatch: async batch => { if (armed && kinds[kind] >= 0 && batch.some(item => /INSERT INTO published_epg_stage_chunk/.test(item.text) && new RegExp("VALUES \\('run-r'," + kinds[kind] + ',').test(item.text))) throw new Error('interrupted before chunk ' + kinds[kind]); }});
+    await assert.rejects(writer.publishGeneration({DB: standin, BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, input, opts));
+    armed = false;
+    return file;
+  };
+  const resumeWith = (writer, file, cap, setting) => writer.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, input, {...SMALL, chunkBytes: cap, now: PublishedEpg.CLAIM_TTL_MS + 10, owner: 'second'});
+  const legacyShows = file => sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id');
+  const reference = async cap => { const file = chain(true); openAuthority(file); await Predecessor.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, chunkBytes: cap, now: 0}); return legacyShows(file); };
+  const caps = [['changed count', changedCount], ['identical', identical], ...(hasSame ? [['same count, other hash', sameCountOtherHash]] : [])];
+  for (const [label, cap] of caps) {
+    const expected = await reference(cap);
+    assert.equal(expected.length, 14);
+    for (const kind of Object.keys(kinds)) {
+      // predecessor interrupted, this writer resumes (setting on and off): publishes, reference-less as a whole, pointer moved, same shows, no conflict.
+      for (const setting of [undefined, 'on']) {
+        const file = await startWith(Predecessor, cap, kind, undefined);
+        const stored = chunkRows(file).length;
+        if (kind === 'zero') assert.equal(stored, 0); if (kind === 'partial') assert.ok(stored > 0, 'chunks were stored by the predecessor');
+        const out = await resumeWith(PublishedEpg, file, cap, setting);
+        assert.equal(out.authoritative, true, label + '/' + kind + ': resumed');
+        assert.equal(sql(file, 'SELECT programme_run_id AS p FROM published_epg_authority')[0].p, 'run-r');
+        assert.deepEqual(legacyShows(file), expected, label + '/' + kind + ': same published shows');
+        assert.ok(referenceless(finalRows(file)), label + '/' + kind + ': reference-less as a whole');
+        assert.equal(out.refsReason, setting ? 'resumed' : undefined);
+        assert.deepEqual(chunkRows(file).map(r => r.i), chunkRows(file).map((r, n) => n), 'contiguous chunks');
+      }
+      // this writer interrupted, this writer resumes: its own layout, same shows.
+      { const file = await startWith(PublishedEpg, cap, kind, undefined); assert.equal((await resumeWith(PublishedEpg, file, cap)).authoritative, true); assert.deepEqual(legacyShows(file), expected, label + '/' + kind + ': own stage resumed'); }
+      // code rollback: this writer interrupted, the predecessor resumes. Only layouts that agree are resumable; a differing layout is refused as a conflict, never overwritten.
+      { const file = await startWith(PublishedEpg, cap, kind, undefined);
+        const stored = chunkRows(file).length;
+        const stored_ = f => Number(sql(f, 'SELECT chunk_count AS n FROM published_epg_stage')[0].n);
+        const rolledBack = () => resumeWith(Predecessor, file, cap);
+        const predecessorLayout = await layoutOf(Predecessor, cap);
+        const resumable = predecessorLayout.length === stored_(file) && chunkRows(file).every(r => predecessorLayout[r.i]?.sha === r.sha);
+        if (resumable) { resumedSeen++; assert.equal((await rolledBack()).authoritative, true, label + '/' + kind + ': every stored chunk equals the predecessor layout: resumable after rollback'); assert.deepEqual(legacyShows(file), expected); }
+        else { refusedSeen++; await assert.rejects(rolledBack(), /published_epg_conflict/, label + '/' + kind + ' (stored ' + stored + '): a differing layout is refused after rollback'); } }
+    }
+    // A true payload conflict is still refused on the resumed layout: same run, different content.
+    const file = await startWith(Predecessor, cap, 'partial', undefined);
+    const changed = {...input, programme: doc(many(14).map((film, i) => i === 3 ? {...film, title: 'changed'} : film), 'run-r')};
+    await assert.rejects(PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, changed, {...SMALL, chunkBytes: cap, now: PublishedEpg.CLAIM_TTL_MS + 10, owner: 'third'}), /published_epg_conflict/, label + ': a changed payload is still a conflict');
+  }
+  assert.ok(refusedSeen > 0 && resumedSeen > 0, 'the rollback boundary was exercised both ways: ' + refusedSeen + ' refused, ' + resumedSeen + ' resumed');
+  // Supported rollback with no stage in flight: the fixed writer publishes completely and the predecessor publishes the next run on the same database.
+  const file = chain(true); openAuthority(file);
+  await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, chunkBytes: changedCount, now: 0});
+  const next = {...input, programmeRunId: 'run-r2', expectedProgrammeRunId: 'run-r', programme: doc(FILMS, 'run-r2')};
+  assert.equal((await Predecessor.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, next, {...SMALL, chunkBytes: changedCount, now: 0})).authoritative, true, 'rollback with no stage in flight publishes the next run');
+}
+// F11 (review P1.2). The reserve is exact for every accepted input: a valid LID of any length with a 12-digit TMDB id never overflows the byte cap, and the chunk identity does not depend on the setting.
+{
+  const longLid = 'L' + 'x'.repeat(59);
+  const wide = Array.from({length: 40}, (_, i) => ({id: i % 2 ? longLid + i : 'abc' + i, title: 'W' + i, tmdbId: '999999999999', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 999999999999}}, shows: [{channelId: 'c' + i, channel: 'C' + i, start: 1000 + i, end: 2000 + i, epgTitle: 'T' + i, basis: 'title_year', matchReason: null}]}));
+  const wideInput = {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(wide, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}};
+  const publishWide = async (cap, setting) => { const file = chain(true); openAuthority(file); const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, wideInput, {chunkBytes: cap, now: 0}); return {out, file, rows: sql(file, 'SELECT film_id, source_lid, source_tmdb FROM published_epg_show ORDER BY film_id'), chunks: sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index')}; };
+  let checked = 0, byteChunks = new Set();
+  for (let cap = 17000; cap <= 45000; cap += 100) {
+    const on = await publishWide(cap, 'on'), off = await publishWide(cap);
+    assert.equal(on.rows.length, 40, 'expected shows at cap ' + cap);
+    assert.equal(on.out.refsReason, undefined, 'no fallback for valid long LIDs at cap ' + cap);
+    assert.equal(on.rows.filter(r => r.source_lid === r.film_id && r.source_tmdb === '999999999999').length, 40, 'every row carries its LID and the maximum TMDB id at cap ' + cap);
+    assert.deepEqual(on.chunks, off.chunks, 'identical chunk count and hashes with the setting on and off at cap ' + cap);
+    byteChunks.add(on.chunks.length); checked++;
+  }
+  assert.ok(checked > 40 && byteChunks.size > 1, 'the sweep crosses several layouts (' + [...byteChunks].join(',') + ')');
+  // The bound is exact: the widest accepted row's widening is within the reserve, and a row that cannot fit even alone still falls back.
+  assert.ok(PublishedEpg.showRefsReserve(longLid) >= 27 + 60 + 2 + 14, 'the reserve covers a 60-byte LID and a 12-digit TMDB id');
+  assert.equal(PublishedEpg.showRefsReserve('tmdb_1'), PublishedEpg.showRefsReserve('tmdb_222'), 'a non-LID id is bound by its NULL');
 }
 
 // ---- G. The same-run replacement is inert for references (review P2): a pre-activation run patched with the setting on gets none ----
