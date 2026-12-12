@@ -63,13 +63,19 @@ Failure isolation: a failure that belongs to one Film (a credit page, names, the
 ## Known gaps (recorded, not closed by a permanent projection)
 
 - **G1** No canonical source records proven absence of a field or of credits.
-- **G2** `film.original_title` has no `film_metadata_field` row, tier or change time.
+- **G2** `film.original_title` has no `film_metadata_field` row, tier or change time. Its writers are admission (fills a missing value from the admitted title) and the ranked canonical Film writers; no Catalog Enrichment source reads an original title, so no writer attests that the text is the original-language title (AIR-897).
 - **G3** Credits have no per-Film credit version or change time.
 - **G4** `film_metadata_field` covers year, runtime, synopsis, poster, url and genres, and exists only with migration 0049; without a binding row the digest is computed from the stored value (source `value`).
 - **G5** Coherence is fenced for the canonical writers (revision token, identity read-set, Person revisions, owner-review generation). A writer outside them, or an owner-review entry written in place inside one marker generation, is not fenced.
+- **G6** Credit rows carry no source, completeness or capture time. A cast capped by a legacy parser (ten actors: `src/worker.js` metadata refresh, rated-candidate page parse) reads `present` like a complete one, and its later completion is a material credits change (AIR-897).
+- **G7** The typed settlement of Catalog Enrichment (`catalog_enrichment_state`) is not an input of the adapter: a Film whose parts settled with nothing to store reads `missing`, the same as a Film never enriched. Refines G1 (AIR-897).
 
-G1 to G4 on the enrichment side belong to AIR-769 (ADR 0244 decision 11); P3 introduces no competing metadata authority. X1 (the canonical catalog identity cut-over) is reused through the shared seam without a dependency on its merge.
+G1 to G4 on the enrichment side belong to AIR-769 (ADR 0244 decision 11); P3 introduces no competing metadata authority.
+
+## X2 coverage disposition (AIR-897, 11 Dec 2026)
+
+The external gate X2 of ADR 0245 is **open**. The reader side is proven field by field; the coverage side is not: credits completeness is not attested (G6, G7), `original` has no attesting writer (G2), and no live coverage was measured (L0 only). The dated per-field matrix (PASS, GAP, UNPROVEN), the writer inventory, the three bounded observations still needed and their authorization boundary are in the [AIR-897 evidence](../../evidence/prediction/air-897-x2-model-metadata-coverage-2026-12-11.md). Until then, `ready` in a record means the canonical read was coherent, not that the Film's metadata coverage is complete. Credits will have another source after ADR 0236 O3 and must be re-proven then. X1 (the canonical catalog identity cut-over) is reused through the shared seam without a dependency on its merge.
 
 ## Verification
 
-`tests/prediction-model-input.mjs` (core suite): real migrated schema, every field and state, identity states equal to the single-Film seams, edits without EPG, display-only, EPG and Watchlist rows present, owner tier, the P1 round trip, deterministic interleavings through real writers, paged and large casts, group against single equality, per-Film failure and fan-in isolation, fail-closed shared authority, statement bounds and plans, forbidden-table scan, dormancy, and the P0 cases of matrix rows 23 to 25. Evidence: [AIR-833 P3 evidence](../../evidence/prediction/air-833-p3-model-input-adapter-2026-12-05.md).
+`tests/prediction-model-input.mjs` (core suite): real migrated schema, every field and state, identity states equal to the single-Film seams, edits without EPG, display-only, EPG and Watchlist rows present, owner tier, the P1 round trip, deterministic interleavings through real writers, paged and large casts, group against single equality, per-Film failure and fan-in isolation, fail-closed shared authority, statement bounds and plans, forbidden-table scan, dormancy, the P0 cases of matrix rows 23 to 25, and the X2 coverage cases (section 11b: settled-empty versus never-enriched, capped then completed credits, unnamed credited Person, bound versus unproven versus mismatching provenance). Evidence: [AIR-833 P3 evidence](../../evidence/prediction/air-833-p3-model-input-adapter-2026-12-05.md), [AIR-897 X2 evidence](../../evidence/prediction/air-897-x2-model-metadata-coverage-2026-12-11.md).

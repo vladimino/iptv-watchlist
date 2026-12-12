@@ -60,10 +60,12 @@ export const FIELD_SOURCES=Object.freeze({
 // Known gaps recorded for the Enrichment owner (AIR-769) and the cutover (X2). None is closed by inventing a permanent projection here.
 export const KNOWN_GAPS=Object.freeze([
  {id:'G1',text:'No canonical source records proven absence of a metadata field or of credits; an empty value is reported as `missing`, never as `explicit_absent`.'},
- {id:'G2',text:'film.original_title has no film_metadata_field row: its basis is the raw text, and it has no recorded change time or tier.'},
+ {id:'G2',text:'film.original_title has no film_metadata_field row: its basis is the raw text, and it has no recorded change time or tier. Its writers are admission (fills only a missing value from the admitted title) and the ranked canonical Film writers; no Catalog Enrichment source reads an original title (AIR-897 X2), so no writer attests that the text is the work\'s original-language title.'},
  {id:'G3',text:'Credits have no per-Film credit version or change time (film_metadata.people_version is a format stamp); the signature is computed from the credit rows of one canonical read.'},
  {id:'G4',text:'film_metadata_field covers year, runtime, synopsis, poster, url and genres only and exists only when migration 0049 is applied; without a row binding the stored value the digest is computed from the stored value (source `value`) and asserts no authoritative provenance.'},
  {id:'G5',text:'Display coherence. The material basis is fenced by the Film revision, the typed identity read-set and the marker. The display parts of a model input (resolved Person names and title) are fenced by the credited Persons\' revisions and the owner-review marker generation (`inputCoherent`); a writer outside the canonical writers is not fenced.'},
+ {id:'G6',text:'Credit rows carry no source, completeness or capture time: a cast capped by a legacy parser (ten actors) reads as `present` exactly like a complete one, and the later completion is a material credits change (AIR-897 X2). Completeness is a fact of catalog_enrichment_state (part `credits`), which this adapter does not read.'},
+ {id:'G7',text:'The typed settlement of Catalog Enrichment (catalog_enrichment_state: complete, complete_with_gaps, not_applicable and their reasons) is not an input of this adapter, so a Film whose parts settled with nothing to store reads `missing`, the same as a Film never enriched (refines G1; AIR-897 X2).'},
 ]);
 
 export const FILM_CHUNK=50;               // films per canonical read: an engineering batch size inside CANONICAL_READ_MAX_IDS, never a limit
