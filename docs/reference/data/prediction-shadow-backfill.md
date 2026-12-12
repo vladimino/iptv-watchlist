@@ -1,6 +1,6 @@
 # Predictions shadow backfill and incremental reconciliation (ADR 0245 node P8, offline preparation)
 
-Status: **offline preparation, dormant.** [`src/prediction-shadow-backfill.js`](../../../src/prediction-shadow-backfill.js) is imported by nothing in the Worker, the runner, a route, a script or an MCP tool (the test proves it by import closure). It performs no production read or write and never enables, fences, retries or restores anything: the database handle, the apply writer and the ack ledger are injected by a caller that holds an owner GO. Nothing here authorizes a production operation; ENABLE is an L2 operation and the shadow write is an L3 operation, each under its own owner GO ([ADR 0245 decision 16](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [migration-control contract](prediction-migration-control-contract.md), [cutover closure runbook](../../runbooks/prediction-cutover-closure.md)).
+Status: **offline preparation, dormant.** [`src/prediction-shadow-backfill.js`](../../../src/prediction-shadow-backfill.js) is imported by nothing in the Worker, the runner, a route, a script or an MCP tool (the test proves it by import closure; the only exceptions are the equally dormant relational repository module, which reuses the pure `verifyOperation` to bind the G1 import to the verified operation, and the G1 import test). It performs no production read or write and never enables, fences, retries or restores anything: the database handle, the apply writer and the ack ledger are injected by a caller that holds an owner GO. Nothing here authorizes a production operation; ENABLE is an L2 operation and the shadow write is an L3 operation, each under its own owner GO ([ADR 0245 decision 16](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [migration-control contract](prediction-migration-control-contract.md), [cutover closure runbook](../../runbooks/prediction-cutover-closure.md)).
 
 Offline proof: `tests/prediction-shadow-backfill.mjs` on the real schema of migrations 0064 and 0068. This is offline evidence, not production conformance.
 
@@ -50,7 +50,9 @@ The three gaps are findings of this preparation, not deferrals of convenience: e
 
 ## Gaps found by this preparation
 
-### G1. The dormant P2 repository has no lease-free import path
+### G1. The dormant P2 repository has no lease-free import path (DELIVERED by AIR-922, dormant)
+
+**Status:** `importHistorical` and `planHistoricalImport` are delivered in the P2 repository, see [the import writer contract](film-prediction-repository.md). The text below is the original finding.
 
 `createFilmPredictionRepository` writes a version only through `commitVersion`, which requires the runner **lease** fence (`fence_required: lease`), a `generated_with` **basis**, and a lineage reason of the new-submit path. A shadow import of historical versions has no run and no lease, must not invent a `generated_with` basis ([B1, ADR 0245 decision 7](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md): the baseline is observed in P10, never `generated_with`), must set the pointer to the comparator's chosen version **together with** its bound generation, and must record the comparator's lineage reasons. The schema allows this (an import generation has no submit identity; `film_prediction_basis` is a separate table), so **no new schema is needed**, but a guarded **import writer** is.
 
@@ -89,6 +91,16 @@ The separate row keeps the safety-critical control row untouched and its migrati
 3. **G2 schema** (after the decision above): migration, its own schema apply card, the owner assigning the number.
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
+
+### G4. Recovery intent, cohort and revision records are not applied by the import (found by AIR-922)
+
+The G1 writer validates the mapped recovery records against the real 0024 columns and returns them with every fact under an evidence-only `recovery.status` (`not_supplied`, `incomplete`, `missing_mapping`, `deferred_not_applied`, `none_proven`; `receipt` is always `false`, blocker for a mapping `recovery_family_not_in_0064`) but writes nothing: a deferred status is NOT a baseline or closure receipt and the composed batch carries `recovery.claimable: false` (G4 owns applying the family). ADR 0245 decisions 2 and 8 keep the existing recovery family with `film.id` ownership, so absence of a table in 0064 is not a decision to create another family. The exact ownership and revision constraints of the existing family (0024) and the application of the mapped records are an integration blocker for the cutover closure, not delivered here. No schema number is reserved.
+
+### G5. Reconciliation rows are immutable observations (found by AIR-922)
+
+`film_prediction_reconciliation` has no decision dimension in its key and no update path, so a later different decision for an already recorded source (a formerly chosen record that is lineage now, or a stub whose target stays NULL after a late proof) is not durably re-stated; the writer reports it (`decisionChanged`) and the current disposition is the pointer plus lineage. A version that was lineage and becomes the winner is refused (`lineage_conflict`): lineage is immutable and documented as a version that is no longer current. A durable, replayable interpretation of incremental re-evaluation needs a decision on these two points before an acknowledgement certifies parity.
+
+**Integration contract with the P8 protocol.** The statements of `planHistoricalImport` and `composeImportPlans` are the body of the P8 `apply(groups)` and travel in ONE batch with `ackStatements(...)`, with no dependency on an installed ack table (the table exists only in tests). The G3 loader must supply `promptSource` per generation, a profile version per version, the whole stored body whose hash is the recorded `contentHash` (no stripped or re-keyed body), the pinned operation (`fence.control.operation` of the P8 token) and the pinned spelling set of the Film. A replay composes to guards, not to nothing.
 
 ### G3. The legacy-holder loader (closed offline by AIR-923; the text below is the finding that motivated it)
 
