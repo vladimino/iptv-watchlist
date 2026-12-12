@@ -1663,7 +1663,7 @@ export const FILES={
  },
  "film-search-r2-harness.mjs": {
   "suite": "core",
-  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, export closure, read-only traversal DB reusing the W2 adapter patterns, fail-closed caps/provider meta/work, catalog-fact oracle, all eight classes with derivation witnesses, mocked lifecycle prove. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",

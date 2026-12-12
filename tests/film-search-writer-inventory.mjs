@@ -69,8 +69,12 @@ const INVENTORY = [
   ['scripts/film-search-parity-profile.mjs', 'film_localization_source', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'owner_review_entry', 'INSERT INTO', 1, SCRIPT],
-  // AIR-899 R2 operator: string literals used only to prove read-only refusal before send; never executed as writers.
+  // AIR-899 R2 operator: offline lifecycle seed/load string sites + read-only refusal literals; never a production writer.
   ['scripts/film-search-r2-harness.mjs', 'film', 'DELETE FROM', 2, SCRIPT],
+  ['scripts/film-search-r2-harness.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/film-search-r2-harness.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/film-search-r2-harness.mjs', 'film_localization_source', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/film-search-r2-harness.mjs', 'owner_review_entry', 'INSERT INTO', 2, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_localization_source', 'INSERT INTO', 1, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
@@ -84,6 +88,9 @@ const DYNAMIC_INVENTORY = [
   ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
   // Offline synthetic measurement (AIR-763): the helper inserts bulk synthetic rows into a scratch sqlite copy of the schema; the tables it reaches are film (plus person, canonical_revision, person_external_id, person_alias and film_person_credit). Never a runtime writer.
   ['scripts/canonical-person-v1-scale-measure.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  // AIR-899 R2 offline shadow load helper: INSERT INTO ${tableName} / UPDATE ${name} for export closure tables only (never production).
+  ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
 ];
 
 // Indirect sites (AIR-808 S3.2c review): statements built from a SHARED SQL definition (src/canonical-film-writers.js LOCALIZATION_ROW, PROJECTION_UPSERT) and pushed by a file that holds no table-name literal.

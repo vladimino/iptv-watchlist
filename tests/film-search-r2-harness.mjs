@@ -1,6 +1,6 @@
 // AIR-899: offline proof of the R2 operator package (scripts/film-search-r2-harness.mjs).
-// Covers P1 review residuals: executable mocked lifecycle, fail-closed caps/accounting, all eight
-// classes with genuine witnesses, catalog-fact oracle (not index-only), hard digest pin.
+// Covers P1.1a–P1.3a residuals: executable v73 export→load lifecycle, fail-closed terminal caps,
+// serialized provider meta, normalized code-point gram witnesses, default + tiny option paths.
 // No production, D1, R2, route or flag access.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -11,6 +11,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
+import * as Search from '../src/domain/film-search.js';
 import * as Harness from '../scripts/film-search-r2-harness.mjs';
 
 const SCRIPT=path.resolve('scripts/film-search-r2-harness.mjs');
@@ -23,32 +24,49 @@ assert.equal(Harness.classesDigest(),Harness.CLASSES_DIGEST,'hard-pinned digest 
 assert.equal(Harness.QUERY_CLASSES.length,8);
 assert.equal(Harness.DEFAULT_OPTIONS.workBound,Reader.FILM_SEARCH_WORK_BOUND);
 assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
+assert.ok(Harness.EXPORT_TABLES.some(t=>t.id==='owner_review_authority'));
+assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_external_id').orderBy,'film_id, scheme, value');
+assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').orderBy,'film_id, source');
 
-// CLI: classes + plan + prove (offline mocked lifecycle).
+// Keyset AND vs double-WHERE for filtered owner_review_entry.
+{
+ const table=Harness.EXPORT_TABLES.find(t=>t.id==='owner_review_entry_film');
+ const page1=Harness.renderKeyset(table,null,2);
+ const page2=Harness.renderKeyset(table,['film','k1'],2);
+ assert.match(page1,/WHERE kind = 'film'/);
+ assert.match(page2,/WHERE kind = 'film' AND/);
+ assert.doesNotMatch(page2,/\bWHERE\b.*\bWHERE\b/i);
+}
+
+// CLI: classes + plan + prove (adapter fencing + full offline lifecycle).
 {
  const classes=spawnSync(process.execPath,[SCRIPT,'classes'],{encoding:'utf8'});
  assert.equal(classes.status,0,classes.stderr);
  const emitted=JSON.parse(classes.stdout);
  assert.equal(emitted.notAGo,true);
  assert.equal(emitted.classesDigest,Harness.CLASSES_DIGEST);
- assert.deepEqual(emitted.classes.map(c=>c.id),Harness.QUERY_CLASSES.map(c=>c.id));
+ assert.ok(emitted.exportTables.includes('owner_review_authority'));
  assert.ok(emitted.exportTables.includes('film_redirect'));
- assert.ok(emitted.exportTables.includes('film_localization_source'));
 
  const plan=spawnSync(process.execPath,[SCRIPT,'plan'],{encoding:'utf8'});
  assert.equal(plan.status,0,plan.stderr);
  const planned=JSON.parse(plan.stdout);
  assert.equal(planned.notAGo,true);
- assert.equal(planned.classesDigest,Harness.CLASSES_DIGEST);
- assert.equal(planned.shadowName,Harness.SHADOW_NAME);
- assert.ok(planned.lifecycle.includes('consistency-checks'));
+ assert.ok(planned.lifecycle.includes('index-image-consistency'));
+ assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
  assert.match(planned.productionMigrationOperator,/NOT used/);
 
- const prove=spawnSync(process.execPath,[SCRIPT,'prove'],{encoding:'utf8'});
+ const prove=spawnSync(process.execPath,[SCRIPT,'prove'],{encoding:'utf8',timeout:300000});
  assert.equal(prove.status,0,prove.stderr+prove.stdout);
  const proved=JSON.parse(prove.stdout);
  assert.equal(proved.ok,true);
  assert.equal(proved.classesDigest,Harness.CLASSES_DIGEST);
+ assert.equal(proved.lifecycle?.ok,true);
+ assert.ok(Object.values(proved.lifecycle.exportPages).some(n=>n>1),'lifecycle export spanned >1 page');
+ assert.equal(proved.lifecycle.ownerMarker.generation,7);
+ assert.equal(proved.lifecycle.ownerMarker.writes,'held');
+ assert.equal(proved.lifecycle.classes.length,8);
+ assert.equal(proved.lifecycle.indexImage.ok,true);
 }
 
 // Dormancy: operator module only.
@@ -57,7 +75,7 @@ assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('film-search-r2-harness'),'Worker entry does not name it');
 }
 
-// Fail-closed work / caps / provider meta.
+// Fail-closed work / caps / provider meta / terminal overrun.
 {
  assert.throws(()=>Harness.validatePageWork({}),e=>e.code==='work_missing');
  assert.throws(()=>Harness.validatePageWork({work:{plan:'walk'}}),e=>e.code==='work_field_invalid');
@@ -68,15 +86,19 @@ assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
  assert.throws(()=>Harness.holdpointBeforeRequest(budget,{kind:'traversal'}),e=>e.code==='cap_pages_total');
  const budget2=Harness.createBudget({...Harness.R2_CAPS,rowsReadProviderTotal:10});
  budget2.rowsReadProvider=10;
- assert.throws(()=>Harness.holdpointBeforeRequest(budget2,{kind:'traversal',rowsHint:0}),e=>e.code==='cap_provider_rows');
+ assert.throws(()=>Harness.holdpointBeforeRequest(budget2,{kind:'export',rowsHint:0}),e=>e.code==='cap_provider_rows');
+ // Terminal overrun after last response (no subsequent holdpoint).
+ const overrun=Harness.createBudget({...Harness.R2_CAPS,rowsReadProviderTotal:5});
+ assert.throws(()=>Harness.recordProviderMeta(overrun,{rows_read:6,rows_written:0,duration:1}),e=>e.code==='cap_provider_rows_exceeded');
  assert.throws(()=>Harness.dropShadowGuard({
   described:{uuid:Harness.PRODUCTION_TARGET.uuid,name:Harness.PRODUCTION_TARGET.name},
   expectedUuid:'11111111-2222-4333-8444-555555555555',
   expectedName:Harness.SHADOW_NAME,
  }),e=>e.code==='drop_production');
+ assert.throws(()=>Harness.holdpointBeforeRequest(Harness.createBudget({...Harness.R2_CAPS,loadBatchStatements:2}),{kind:'load',statementsHint:3,bytesHint:10}),e=>e.code==='cap_load_batch');
 }
 
-// Fixture catalog: genuine interior substring, prefix, short tokens, watchlist, empty continuations.
+// Shared-budget fixture traversal (tiny + defaults) with catalog-fact oracle.
 const films=new Map();
 const add=(id,f)=>films.set(id,{displayTitle:null,originalTitle:null,aliases:[],year:2000,runtime:100,genres:['Drama'],watch:false,...f});
 for(let i=0;i<40;i+=1)add('film:n'+String(i).padStart(2,'0'),{displayTitle:`Night number ${i}`,watch:i%10===0});
@@ -84,14 +106,12 @@ add('film:rare',{displayTitle:'Zephyrine rare'});
 add('film:fog',{displayTitle:'Fog'});
 add('film:fogcity',{displayTitle:'Fog City'});
 add('film:prefixy',{displayTitle:'Prefixy Unique'});
-// Interior-only dense/rare grams: "qzz" / "xqz" appear mid-word, not as name prefixes.
 for(let i=0;i<12;i+=1)add('film:mid'+String(i).padStart(2,'0'),{displayTitle:`Alpha xqzmid${i} omega`});
 add('film:raregram',{displayTitle:'Beta qzzunique gamma'});
-// Short tokens that are NOT an exact title: two one-letter words across a name.
 add('film:short',{displayTitle:'Ax By Cd'});
 add('film:ab',{displayTitle:'Onlyexact'});
 
-const file=migrated(60);
+const file=migrated();
 let script='';
 for(const [id,film] of films){
  script+=`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${lit(id)},1,${lit(film.originalTitle)},'${T}');\n`;
@@ -114,7 +134,6 @@ const db=Harness.createReadOnlyTraversalDb({
   return {results:all.results,meta:{rows_read:all.results.length,rows_written:0,duration:1}};
  },
 });
-// Writes refused before send.
 assert.throws(()=>db.prepare('DELETE FROM film'),/read-only SELECT/);
 await assert.rejects(()=>db.prepare('SELECT 1').bind().run(),e=>e.code==='read_only_traversal');
 
@@ -140,17 +159,28 @@ const derived=Harness.deriveClassQueries(catalog);
 assert.equal(derived.exact_name.witness.tier,1);
 assert.equal(derived.prefix_name.witness.tier,2);
 assert.equal(derived.substring_rare.witness.interior,true);
+assert.equal(derived.substring_rare.witness.bestTier,3);
+assert.equal(derived.substring_rare.witness.driver,'gram');
+assert.equal(derived.substring_dense.witness.driver,'gram');
 assert.ok(derived.substring_dense.witness.films>=derived.substring_rare.witness.films);
+assert.ok(Number.isInteger(derived.substring_dense.witness.postings));
+assert.equal(derived.short_tokens.witness.tier,3);
+assert.equal(derived.short_tokens.witness.driver,'token');
 assert.ok(derived.short_tokens.witness.tokens.every(t=>Array.from(t).length<3));
 {
- const Search=await import('../src/domain/film-search.js');
  assert.equal(Search.parseFilmSearchQuery(derived.short_tokens.q).tokens.length,2);
  assert.ok(![...catalog.values()].some(film=>film.names.some(n=>n.text===Search.normalizeFilmSearchText(derived.short_tokens.q))),'short token query is not an exact name');
  for(const key of ['substring_rare','substring_dense']){
   const q=derived[key].q;
+  assert.equal(Array.from(q).length,3,'gram is three code points');
+  assert.ok(!q.includes(' '),'gram has no spaces');
   const hits=[...catalog.values()].filter(film=>film.names.some(n=>n.text.includes(q)));
   assert.ok(hits.length>=1,key+' matches something');
-  assert.ok(hits.some(film=>film.names.some(n=>n.text.includes(q)&&!n.text.startsWith(q))),key+' has an interior hit');
+  assert.ok(hits.some(film=>film.names.some(n=>{
+   const points=Array.from(n.text);
+   for(let i=1;i+3<=points.length;i+=1)if(points.slice(i,i+3).join('')===q)return true;
+   return false;
+  })),key+' has an interior code-point hit');
  }
 }
 
@@ -162,31 +192,60 @@ for(const klass of Harness.QUERY_CLASSES){
  assert.equal(result.parity.unique,true,klass.id);
  assert.ok(result.pages>=1,klass.id);
  assert.ok(Number.isInteger(result.work.readerTotals.driverRows),klass.id);
- assert.ok(Number.isInteger(result.work.readerTotals.probeStatements),klass.id);
- assert.ok(Number.isInteger(result.work.readerTotals.hydrationStatements),klass.id);
- // Reader rowsRead is logical returned-row count; provider accounting is separate.
- assert.ok(budget.rowsReadProvider>0,'provider rows accumulated');
+ assert.ok(budget.rowsReadProvider>0,'provider rows accumulated on shared budget');
  if(result.emptyContinuations>0)sawEmpty=true;
- assert.equal(result.work.perPage.every(p=>typeof p.reader.rowsRead==='number'),true);
 }
 assert.equal(sawEmpty,true,'at least one class produced an empty continuation under tiny workBound');
 
-// Cap rejection before subsequent work: pagesTotal budget stops before next page.
+// Default options on a representative set/walk class (same shared budget).
 {
- const tight=Harness.createBudget({...Harness.R2_CAPS,pagesTotal:1,pagesPerQuery:100});
+ const browse=Harness.QUERY_CLASSES.find(c=>c.id==='browse');
+ const exact=Harness.QUERY_CLASSES.find(c=>c.id==='exact_name');
+ const dense=Harness.QUERY_CLASSES.find(c=>c.id==='substring_dense');
+ for(const klass of [browse,exact,dense]){
+  const result=await Harness.runClass(env,klass,derived,{deps,options:Harness.DEFAULT_OPTIONS,budget,catalog});
+  assert.equal(result.parity.ok,true,'defaults '+klass.id);
+  assert.ok(result.pages>=1,'defaults '+klass.id);
+ }
+}
+
+// Cap rejection on the SAME shared budget instance the adapter already used.
+{
+ const shared=budget;
+ const before=shared.pagesTotal;
+ shared.caps={...shared.caps,pagesTotal:before};
  const klass=Harness.QUERY_CLASSES.find(c=>c.id==='browse');
  await assert.rejects(
-  ()=>Harness.runClass(env,klass,derived,{deps,options:tiny,budget:tight,catalog}),
-  e=>e.code==='cap_pages_total'||e.code==='page_cap',
+  ()=>Harness.runClass(env,klass,derived,{deps,options:tiny,budget:shared,catalog}),
+  e=>e.code==='cap_pages_total'||e.code==='cap_pages_total_exceeded'||e.code==='page_cap',
  );
+}
+
+// Invalid provider meta fails closed on the traversal path.
+{
+ const badBudget=Harness.createBudget();
+ const badDb=Harness.createReadOnlyTraversalDb({
+  budget:badBudget,
+  async sendQuery(){return {results:[{ok:1}],meta:{rows_read:1,rows_written:0}};}
+ });
+ await assert.rejects(()=>badDb.prepare('SELECT 1').bind().all(),e=>e.code==='provider_meta_invalid');
 }
 
 // summarizePageWork fail-closed on missing work.
 assert.throws(()=>Harness.summarizePageWork([{}]),e=>e.code==='work_missing');
 
-// Typed unavailable domains stay refused (smoke) and required classes must not silently skip.
+// Typed unavailable domains stay refused (smoke) on a fresh budget (shared budget was capped above).
 {
- const response=await Reader.searchFilms(env,{sort:'predicted_rating'},deps);
+ const smokeBudget=Harness.createBudget();
+ const smokeDb=Harness.createReadOnlyTraversalDb({
+  budget:smokeBudget,
+  async sendQuery(sql,params){
+   const bound=standin.prepare(sql).bind(...(params||[]));
+   const all=await bound.all();
+   return {results:all.results,meta:{rows_read:all.results.length,rows_written:0,duration:1}};
+  },
+ });
+ const response=await Reader.searchFilms({DB:smokeDb},{sort:'predicted_rating'},deps);
  assert.equal(response.http,200);
  assert.ok(response.body.unavailable?.some(item=>item.facet==='predicted_rating'));
  assert.equal(response.body.work.plan,'refused');

@@ -22,10 +22,10 @@ R1 evidence: [air-899-s5b-r1-measurement-2026-12-12.md](air-899-s5b-r1-measureme
 | Check | Result |
 | --- | --- |
 | Dark reader | `searchFilms` / `filmSearchResponse` reused; no second reader / no route registration |
-| Operator package | `scripts/film-search-r2-harness.mjs`: `classes` / `plan` / `prove` CLI; export closure; read-only traversal DB; budget holdpoints; catalog-fact oracle; query derivation with witnesses; drop guards |
-| W2 adapter reuse | Production exports via `createW2Adapter({readOnly:true})` (`exportRead` + `assertReadOnly` before send); shadow load via writable W2 instance; **`d1-migration-window-production.mjs` neither used nor relaxed** |
-| `node scripts/film-search-r2-harness.mjs classes\|plan\|prove` | `notAGo: true`; offline mocked lifecycle proves write refusal, identity, drop-production refusal |
-| `node tests/film-search-r2-harness.mjs` | `ok film-search-r2-harness` — all **eight** classes, interior grams, genuine short tokens, ≥1 empty continuation, fail-closed caps/meta/work, hard digest pin |
+| Operator package | `scripts/film-search-r2-harness.mjs`: `classes` / `plan` / `prove` CLI; export closure (PK keysets, AND-continuation, `owner_review_authority`); `loadExports` with authority transition path; index-image consistency; read-only traversal DB; shared budget + **terminal** `assertWithinCaps`; catalog-fact oracle; code-point gram/token witnesses; drop guards |
+| W2 adapter reuse | Production exports via `createW2Adapter({readOnly:true})` (`exportRead` + `assertReadOnly` before send); shadow load via writable W2 instance; traversal via `traversalDbFromW2Adapter` (serialized meta bind); **`d1-migration-window-production.mjs` neither used nor relaxed** |
+| `node scripts/film-search-r2-harness.mjs classes\|plan\|prove` | `notAGo: true`; `prove` runs offline **v73 sqlite lifecycle** (export multipage → load → real `displayTitles` → 8 classes under defaults → drop guard) plus W2 write/drop fencing |
+| `node tests/film-search-r2-harness.mjs` | `ok film-search-r2-harness` — lifecycle + all **eight** classes (tiny + representative defaults), interior code-point grams, short-token/token driver, ≥1 empty continuation, shared-budget terminal caps, hard digest pin |
 | Classes digest | **`f1878a69bade108e9285e9c148bba24a4e0f63d96cecab268abb89c187b8589b`** (`CLASSES_DIGEST` hard pin ≡ `classesDigest()`) |
 
 ## Exact GO parameters proposed
@@ -43,29 +43,27 @@ R1 evidence: [air-899-s5b-r1-measurement-2026-12-12.md](air-899-s5b-r1-measureme
 | Query-class registry | Eight ids in `QUERY_CLASSES`; digest hard-pinned. Concrete `q` from `deriveClassQueries(catalog)` on the shadow after load with tier/interior/short-token witnesses. Watchlist uses `watchlist=true` only |
 | Traversal | Per class: `runClass` → `drainSearch` to exhaustion under shared budget. Empty continuations counted. Concatenate non-identity `filmId`s; compare to catalog-fact oracle (`oracleRelevance` / `oracleAlpha` over `catalogFromRows`, not the search index alone). Unique IDs + exact order + cursor exhaustion required |
 | Accounting | **Separate** reader logical `work.*` (including `work.rowsRead` = returned result rows inside the reader) from **provider** `meta.rows_read` / `duration` / `rows_written` on every export, load, collaborator and traversal statement. Missing/non-numeric meta or missing required `work` fields fail closed (never defaulted to 0). Provider `rows_written` must be 0 on reads |
-| Caps / holdpoints | `R2_CAPS` enforced **before** the next request: pages/query 5,000; pages total 50,000; provider rows_read total 50,000,000; wall 1,800,000 ms; export rows_read 2,000,000 / 120,000 ms. Cursor repetition, non-exhaustion, unexpected `unavailable`/`indexLag` for required classes, ordered-parity failure → stop |
+| Caps / holdpoints | `R2_CAPS` enforced **before** the next request **and** by terminal `assertWithinCaps` after every accepted response (catches last-response overruns): pages/query 5,000; pages total 50,000; shared provider rows_read 50,000,000 (export included); wall 1,800,000 ms; export rows_read 2,000,000 / 120,000 ms; load batch ≤200 statements / 512 KiB; load rows_written total 50,000,000. Cursor repetition, non-exhaustion, missing/non-zero `indexLag`, unexpected `unavailable`, ordered-parity failure → stop |
 | Typed unavailable | Domain sorts/filters still `unavailable` are **not** approximated; one refused-capability smoke page is enough; required classes must not silently skip |
-| Dataset consistency | Frozen shadow + `CONSISTENCY_SQL` before traversal: `film` count = `film_search_sort` count; zero sort orphans; zero redirect `from_id` still present as `film` rows; schema pin match. Live keyset remains the product semantic; R2 proves ordered parity on one immobilized dataset |
-| Export scope (production reads) | Exact tables in `EXPORT_TABLES`: `schema_contract`, `film_person_authority`, `film`, `film_alias`, `film_redirect`, `film_external_id`, `film_metadata`, `watchlist_film`, `film_dimension`, `film_localization_source`, `owner_review_entry` (film), `film_search_term`, `film_search_sort`. Keyset pages of `exportPageRows=1000`. One request per statement, no retries, `rows_written=0` required |
+| Dataset consistency | Frozen shadow + `CONSISTENCY_SQL` before traversal: `film` count = `film_search_sort` count; zero sort orphans; zero redirect `from_id` still present as `film` rows; schema pin match. Plus `indexImageConsistency`: full rebuilt name/gram/token/sort sets vs loaded index (not counts alone). Coherent capture, not a temporal production snapshot claim. Live keyset remains the product semantic; R2 proves ordered parity on one immobilized dataset |
+| Export scope (production reads) | Exact tables in `EXPORT_TABLES`: `schema_contract`, `film_person_authority`, **`owner_review_authority`**, `owner_review_cas`, `film`, `film_alias`, `film_redirect`, `film_external_id` (orderBy PK `film_id, scheme, value`), `film_metadata`, `watchlist_film`, `film_dimension`, `film_localization_source` (orderBy PK `film_id, source`), `owner_review_entry` (film; page 2+ uses **AND**), `film_search_term`, `film_search_sort`. Keyset pages of `exportPageRows=1000`. One request per statement, no retries, `rows_written=0` required |
 | Cleanup | `dropShadowGuard` before drop: described uuid+name must match GO-recorded shadow; **never** drop production uuid; ambiguous create/drop → stop and reconcile. Describe-verified gone on all exits unless owner retains |
 | Explicitly out | Second reader; route/UI; changing `W`/`setMax` in the same GO; mandatory optimizer from R1 dense DISTINCT counts alone; treating candidate-count agreement as ordered parity; production writes; production migration operator |
 
 ## Lifecycle (executable entry)
 
-Offline: `node scripts/film-search-r2-harness.mjs plan` emits the frozen operation (still `notAGo: true`). Under a future GO the operator process follows:
+Offline: `node scripts/film-search-r2-harness.mjs plan` emits the frozen operation (still `notAGo: true`). `prove` runs the full offline sqlite v73 rehearsal (`runOfflineLifecycle` / `proveWithLifecycle`). Under a future GO the operator process follows the same steps with W2 adapters:
 
 1. Describe + `verifyIdentity` production  
-2. `exportAll` through read-only W2 adapter (holdpoints on export caps)  
+2. `exportAll` through read-only W2 adapter (shared + export holdpoints; terminal caps)  
 3. Create shadow; describe must show a **fresh** id+name (`iptv-s5b-r2-shadow`); pre-existing name stops  
-4. Apply migration chain to schema pin; readback  
-5. Load exports (batch limits from `R2_CAPS`); per-table count readback  
-6. `consistencyChecks` / `CONSISTENCY_SQL`  
-7. Build catalog via `catalogFromRows` (canonical titles/aliases/filters from loaded facts + real `displayTitles` on shadow)  
-8. `deriveClassQueries` with witnesses  
-9. `runClass` × 8 under shared budget; provider accounting includes collaborator reads  
-10. Sanitized evidence; `dropShadowGuard` + drop + describe-gone  
-
-`prove` CLI exercises the mocked subset (identity, export read-only refusal, traversal write refusal, production drop refusal) without network credentials.
+4. Apply migration chain to schema pin; readback (`schema_contract` verify-only on load)  
+5. `loadExports`: singleton verify/update; `film_person_authority` via **legal transition path** (baseline → prepared → d1); inserts under load batch caps with actual write meta  
+6. `consistencyChecks` / `CONSISTENCY_SQL` + `indexImageConsistency`  
+7. Build catalog via `catalogFromRows` + real canonical `displayTitles` on shadow (exported non-default `owner_review_authority` required)  
+8. `deriveClassQueries` with code-point gram / token-driver / tier witnesses and measured densities  
+9. `runClass` × 8 under **shared** budget (defaults; tiny path used offline to force empty continuations); collaborator reads serialized through the same adapter accounting  
+10. Sanitized evidence; `dropShadowGuard` + drop + describe-gone 
 
 ## Representative classes (pinned)
 
@@ -73,9 +71,9 @@ Offline: `node scripts/film-search-r2-harness.mjs plan` emits the frozen operati
 | --- | --- | --- |
 | exact_name | Tier-1 exact | Unique exact normalized name |
 | prefix_name | Tier-2 prefix | Proper prefix with tier 2, not an exact name |
-| substring_rare | Selective gram/substring | Interior trigram, DISTINCT Films = 1 |
-| substring_dense | Dense gram/substring | Interior trigram, highest DISTINCT Films among interior grams |
-| short_tokens | Token driver | Two tokens each < 3 chars; query is not an exact name |
+| substring_rare | Selective gram/substring | Interior **code-point** trigram (no spaces); sole best-tier-3; recorded postings + bestDistinct |
+| substring_dense | Dense gram/substring | Interior code-point trigram with highest best-tier-3 / postings among eligible grams |
+| short_tokens | Token driver | Two tokens each < 3 chars; best tier 3; driver=`token`; not an exact name |
 | browse | Full alphabetical browse | No `q` |
 | alphabetical_text | Alpha + text | Reuses a selective text `q` |
 | watchlist_filter | Selective available filter | `watchlist=true` browse |

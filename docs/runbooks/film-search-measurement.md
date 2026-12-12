@@ -196,7 +196,7 @@ the standing procedure it parameterizes:
 R1 proves plans and candidate counts; it does not prove traversal. R2 reuses the delivered dark reader
 unchanged — `searchFilms`/`filmSearchResponse` in `src/film-search-reader.js` with its real injected
 collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline operator
-package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `prove`; reuses the reviewed
+package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `prove` — `prove` rehearses offline v73 export→load→`displayTitles`→8-class traversal; reuses the reviewed
 W2 adapter for exports/load; read-only traversal binding; catalog-fact oracle; shared budget holdpoints).
 The exact scoped GO parameters, export closure, binding comparison and **recommended throwaway-shadow
 binding** (production read-only cannot prove same-dataset ordered parity under live index maintenance)

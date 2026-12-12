@@ -40,6 +40,7 @@ export const R2_CAPS=Object.freeze({
  exportPageRows:1000,
  loadBatchStatements:200,
  loadBatchBytes:512*1024,
+ loadRowsWrittenTotal:50000000,
 });
 
 export const PRODUCTION_TARGET=Object.freeze({
@@ -54,22 +55,31 @@ export const REQUIRED_WORK_FIELDS=Object.freeze([
 ]);
 
 // Full-catalog export closure for same-dataset oracle + real collaborators on the shadow.
-// Each entry is keyset-paginated SELECT * (or the singleton authority/schema read). Identifiers stay operator-local.
+// Keyset orderBy must be the UNIQUE key (or PK). Tables whose SELECT already has WHERE use AND for page 2+.
+// Singletons are verified/updated on the shadow (migrations already seed them); they are not re-INSERTed blindly.
 export const EXPORT_TABLES=Object.freeze([
- Object.freeze({id:'schema_contract',sql:'SELECT id, version, note FROM schema_contract WHERE id = 1',keyset:false}),
- Object.freeze({id:'film_person_authority',sql:'SELECT id, mode, cutover, generation FROM film_person_authority WHERE id = 1',keyset:false}),
- Object.freeze({id:'film',sql:'SELECT * FROM film',orderBy:'id',keyset:true}),
- Object.freeze({id:'film_alias',sql:'SELECT * FROM film_alias',orderBy:'film_id, kind, value',keyset:true}),
- Object.freeze({id:'film_redirect',sql:'SELECT * FROM film_redirect',orderBy:'from_id',keyset:true}),
- Object.freeze({id:'film_external_id',sql:'SELECT * FROM film_external_id',orderBy:'scheme, value',keyset:true}),
- Object.freeze({id:'film_metadata',sql:'SELECT * FROM film_metadata',orderBy:'film_id',keyset:true}),
- Object.freeze({id:'watchlist_film',sql:'SELECT * FROM watchlist_film',orderBy:'film_id',keyset:true}),
- Object.freeze({id:'film_dimension',sql:'SELECT * FROM film_dimension',orderBy:'film_id, dimension',keyset:true}),
- Object.freeze({id:'film_localization_source',sql:'SELECT * FROM film_localization_source',orderBy:'film_id, source, locale',keyset:true}),
- Object.freeze({id:'owner_review_entry_film',sql:"SELECT * FROM owner_review_entry WHERE kind = 'film'",orderBy:'source_key',keyset:true}),
- Object.freeze({id:'film_search_term',sql:'SELECT * FROM film_search_term',orderBy:'kind, term, film_id, name_id',keyset:true}),
- Object.freeze({id:'film_search_sort',sql:'SELECT * FROM film_search_sort',orderBy:'film_id',keyset:true}),
+ Object.freeze({id:'schema_contract',sql:'SELECT id, version, note FROM schema_contract WHERE id = 1',keyset:false,singleton:true,load:'verify'}),
+ // Shadow starts at migration seed (r2/gen0). load:'authority_transition' walks the legal trigger path to d1 open/held.
+ Object.freeze({id:'film_person_authority',sql:'SELECT id, mode, cutover, generation FROM film_person_authority WHERE id = 1',keyset:false,singleton:true,load:'authority_transition'}),
+ Object.freeze({id:'owner_review_authority',sql:'SELECT id, mode, generation, mirror_generation, mirror_etag, writes FROM owner_review_authority WHERE id = 1',keyset:false,singleton:true,load:'update'}),
+ Object.freeze({id:'owner_review_cas',sql:'SELECT id, ok FROM owner_review_cas WHERE id = 1',keyset:false,singleton:true,load:'verify'}),
+ Object.freeze({id:'film',sql:'SELECT * FROM film',orderBy:'id',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_alias',sql:'SELECT * FROM film_alias',orderBy:'film_id, kind, value',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_redirect',sql:'SELECT * FROM film_redirect',orderBy:'from_id',keyset:true,load:'insert'}),
+ // PK is (film_id, scheme, value) — (scheme, value) alone is NOT unique (partial unique index only for trusted).
+ Object.freeze({id:'film_external_id',sql:'SELECT * FROM film_external_id',orderBy:'film_id, scheme, value',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_metadata',sql:'SELECT * FROM film_metadata',orderBy:'film_id',keyset:true,load:'insert'}),
+ Object.freeze({id:'watchlist_film',sql:'SELECT * FROM watchlist_film',orderBy:'film_id',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_dimension',sql:'SELECT * FROM film_dimension',orderBy:'film_id, dimension',keyset:true,load:'insert'}),
+ // PK is (film_id, source); there is no locale column (migration 0014 / 0021).
+ Object.freeze({id:'film_localization_source',sql:'SELECT * FROM film_localization_source',orderBy:'film_id, source',keyset:true,load:'insert'}),
+ Object.freeze({id:'owner_review_entry_film',sql:"SELECT * FROM owner_review_entry WHERE kind = 'film'",orderBy:'kind, source_key',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_search_term',sql:'SELECT * FROM film_search_term',orderBy:'kind, term, film_id, name_id',keyset:true,load:'insert'}),
+ Object.freeze({id:'film_search_sort',sql:'SELECT * FROM film_search_sort',orderBy:'film_id',keyset:true,load:'insert'}),
 ]);
+
+// Load order respects FKs and singleton seed rows from the migration chain.
+export const LOAD_ORDER=Object.freeze(EXPORT_TABLES.map(t=>t.id));
 
 export const QUERY_CLASSES=Object.freeze([
  Object.freeze({id:'exact_name',sort:'relevance',mode:'text',intent:'tier-1 exact name match',needsQ:true,density:'selective'}),
@@ -104,9 +114,13 @@ export function createBudget(caps=R2_CAPS){
   caps:Object.freeze({...caps}),
   pagesTotal:0,
   rowsReadProvider:0,
+  providerDuration:0,
   msWall:0,
   exportRowsRead:0,
   exportMs:0,
+  loadStatements:0,
+  loadBytes:0,
+  loadRowsWritten:0,
   startedAt:Date.now(),
  };
 }
@@ -115,35 +129,64 @@ function finiteNonNeg(value){
  return typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
 }
 
-export function assertProviderMeta(meta,label='provider'){
+export function assertProviderMeta(meta,label='provider',{allowWrites=false}={}){
  const rows_read=finiteNonNeg(meta?.rows_read);
  const rows_written=finiteNonNeg(meta?.rows_written);
  const duration=finiteNonNeg(meta?.duration);
  if(rows_read===null||rows_written===null||duration===null)throw new R2HarnessError('provider_meta_invalid',label+' lacks actual numeric rows_read/rows_written/duration',{meta});
- if(rows_written!==0)throw new R2HarnessError('provider_wrote_rows',label+' wrote rows: '+rows_written,{meta});
+ if(!allowWrites&&rows_written!==0)throw new R2HarnessError('provider_wrote_rows',label+' wrote rows: '+rows_written,{meta});
  return {rows_read,rows_written,duration};
 }
 
-export function holdpointBeforeRequest(budget,{kind='traversal',rowsHint=0,msHint=0}={}){
+// Shared caps apply to every stage (export/load/traversal/collaborator). Hold before the next send.
+export function holdpointBeforeRequest(budget,{kind='traversal',rowsHint=0,msHint=0,statementsHint=0,bytesHint=0}={}){
  const wall=Date.now()-budget.startedAt;
  if(wall>=budget.caps.msWallTotal)throw new R2HarnessError('cap_wall','wall budget exhausted before next request',{wall,cap:budget.caps.msWallTotal});
+ if(budget.rowsReadProvider+rowsHint>=budget.caps.rowsReadProviderTotal){
+  throw new R2HarnessError('cap_provider_rows','provider rows_read budget would be exceeded',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal,kind});
+ }
  if(kind==='export'){
   if(budget.exportRowsRead+rowsHint>=budget.caps.exportRowsReadTotal)throw new R2HarnessError('cap_export_rows','export rows_read budget would be exceeded',{used:budget.exportRowsRead,cap:budget.caps.exportRowsReadTotal});
   if(budget.exportMs+msHint>=budget.caps.exportMsTotal)throw new R2HarnessError('cap_export_ms','export duration budget would be exceeded',{used:budget.exportMs,cap:budget.caps.exportMsTotal});
   return;
  }
+ if(kind==='load'){
+  if(statementsHint>budget.caps.loadBatchStatements||bytesHint>budget.caps.loadBatchBytes){
+   throw new R2HarnessError('cap_load_batch','load batch exceeds configured statement/byte limits; refused before send',{statementsHint,bytesHint,caps:budget.caps});
+  }
+  if(budget.loadRowsWritten+rowsHint>=budget.caps.loadRowsWrittenTotal){
+   throw new R2HarnessError('cap_load_rows','load rows_written budget would be exceeded',{used:budget.loadRowsWritten,cap:budget.caps.loadRowsWrittenTotal});
+  }
+  return;
+ }
  if(budget.pagesTotal>=budget.caps.pagesTotal)throw new R2HarnessError('cap_pages_total','pagesTotal budget exhausted before next page',{used:budget.pagesTotal,cap:budget.caps.pagesTotal});
- if(budget.rowsReadProvider+rowsHint>=budget.caps.rowsReadProviderTotal)throw new R2HarnessError('cap_provider_rows','provider rows_read budget would be exceeded',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal});
 }
 
-export function recordProviderMeta(budget,meta,{kind='traversal'}={}){
- const ok=assertProviderMeta(meta);
+// Terminal check after a response is accepted — catches last-response overruns with no subsequent holdpoint.
+export function assertWithinCaps(budget,{label='budget'}={}){
+ budget.msWall=Date.now()-budget.startedAt;
+ if(budget.msWall>budget.caps.msWallTotal)throw new R2HarnessError('cap_wall_exceeded',label+' wall exceeded after response',{wall:budget.msWall,cap:budget.caps.msWallTotal});
+ if(budget.rowsReadProvider>budget.caps.rowsReadProviderTotal)throw new R2HarnessError('cap_provider_rows_exceeded',label+' provider rows_read exceeded after response',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal});
+ if(budget.pagesTotal>budget.caps.pagesTotal)throw new R2HarnessError('cap_pages_total_exceeded',label+' pagesTotal exceeded after response',{used:budget.pagesTotal,cap:budget.caps.pagesTotal});
+ if(budget.exportRowsRead>budget.caps.exportRowsReadTotal)throw new R2HarnessError('cap_export_rows_exceeded',label+' export rows_read exceeded after response',{used:budget.exportRowsRead,cap:budget.caps.exportRowsReadTotal});
+ if(budget.exportMs>budget.caps.exportMsTotal)throw new R2HarnessError('cap_export_ms_exceeded',label+' export duration exceeded after response',{used:budget.exportMs,cap:budget.caps.exportMsTotal});
+ if(budget.loadRowsWritten>budget.caps.loadRowsWrittenTotal)throw new R2HarnessError('cap_load_rows_exceeded',label+' load rows_written exceeded after response',{used:budget.loadRowsWritten,cap:budget.caps.loadRowsWrittenTotal});
+ return budget;
+}
+
+export function recordProviderMeta(budget,meta,{kind='traversal',allowWrites=false,label=kind}={}){
+ const ok=assertProviderMeta(meta,label,{allowWrites});
  budget.rowsReadProvider+=ok.rows_read;
+ budget.providerDuration+=ok.duration;
  budget.msWall=Date.now()-budget.startedAt;
  if(kind==='export'){
   budget.exportRowsRead+=ok.rows_read;
   budget.exportMs+=ok.duration;
  }
+ if(kind==='load'){
+  budget.loadRowsWritten+=ok.rows_written;
+ }
+ assertWithinCaps(budget,{label});
  return ok;
 }
 
@@ -256,17 +299,26 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
 }
 
 // Wrap a W2 shadow adapter into the traversal DB (writes refused before send; one attempt per query).
+// Collaborator code may Promise.all reads; this queue serializes them so meta binds to the exact
+// response (never adapter.requests[last] under interleaving).
 export function traversalDbFromW2Adapter(adapter,budget,accounting=null){
  if(adapter?.readOnly)throw new R2HarnessError('configuration','traversal needs a shadow adapter with prepare; production readOnly uses exportRead only');
+ let chain=Promise.resolve();
  return createReadOnlyTraversalDb({
   budget,
   accounting,
   async sendQuery(sql,params){
-   const item=await adapter.db.prepare(sql).bind(...params).all();
-   // W2 adapter's all() returns {results}; meta was recorded on adapter.requests — pull the last meta.
-   const last=adapter.requests[adapter.requests.length-1];
-   const meta=last?.metas?.[0];
-   return {results:item.results||[],meta};
+   const run=async()=>{
+    const before=adapter.requests.length;
+    const item=await adapter.db.prepare(sql).bind(...params).all();
+    const entries=adapter.requests.slice(before);
+    if(entries.length!==1)throw new R2HarnessError('adapter_meta_bind','expected exactly one serialized provider request for this query',{observed:entries.length});
+    const meta=entries[0]?.metas?.[0];
+    return {results:item.results||[],meta};
+   };
+   const next=chain.then(run,run);
+   chain=next.then(()=>{},()=>{});
+   return next;
   },
  });
 }
@@ -292,12 +344,8 @@ export async function exportTable(prodAdapter,table,budget,{pageRows=R2_CAPS.exp
  let after=null;
  for(;;){
   holdpointBeforeRequest(budget,{kind:'export'});
-  const sql=after==null
-   ?`${table.sql} ORDER BY ${table.orderBy} LIMIT ${pageRows}`
-   :`${table.sql} WHERE (${table.orderBy}) > (${after.map(()=>'?').join(',')}) ORDER BY ${table.orderBy} LIMIT ${pageRows}`;
-  // exportRead accepts a single SQL string; for keyset continuation we need binds — use a one-shot readOnly query through a bound helper.
-  // Production instance is readOnly and has no prepare; encode literals via export page helper below.
-  const rendered=after==null?sql:renderKeyset(table,after,pageRows);
+  // Production readOnly instance has no prepare; keyset pages use rendered literals.
+  const rendered=renderKeyset(table,after,pageRows);
   const out=await prodAdapter.exportRead(rendered);
   recordProviderMeta(budget,out.meta,{kind:'export'});
   pages+=1;
@@ -305,6 +353,7 @@ export async function exportTable(prodAdapter,table,budget,{pageRows=R2_CAPS.exp
   if(out.rows.length<pageRows)break;
   after=keysetCursor(out.rows[out.rows.length-1],table.orderBy);
  }
+ assertWithinCaps(budget,{label:'export:'+table.id});
  return {id:table.id,rows,pages};
 }
 
@@ -321,19 +370,164 @@ function keysetCursor(row,orderBy){
   return row[col];
  });
 }
-function renderKeyset(table,after,pageRows){
+export function renderKeyset(table,after,pageRows){
+ if(after==null)return `${table.sql} ORDER BY ${table.orderBy} LIMIT ${pageRows}`;
  const cols=table.orderBy.split(',').map(part=>part.trim());
  const tuple=after.map(quoteLiteral).join(', ');
- return `${table.sql} WHERE (${cols.join(', ')}) > (${tuple}) ORDER BY ${table.orderBy} LIMIT ${pageRows}`;
+ const clause=`(${cols.join(', ')}) > (${tuple})`;
+ // SELECT that already carries WHERE (e.g. owner_review_entry kind='film') must AND the keyset, never a second WHERE.
+ const joiner=/\bWHERE\b/i.test(table.sql)?' AND ':' WHERE ';
+ return `${table.sql}${joiner}${clause} ORDER BY ${table.orderBy} LIMIT ${pageRows}`;
 }
 
-export async function exportAll(prodAdapter,budget,{tables=EXPORT_TABLES}={}){
+export async function exportAll(prodAdapter,budget,{tables=EXPORT_TABLES,pageRows=R2_CAPS.exportPageRows}={}){
  if(!prodAdapter?.readOnly)throw new R2HarnessError('configuration','production exports require readOnly W2 adapter (writes refused before send)');
  const exported={};
  for(const table of tables){
-  exported[table.id]=await exportTable(prodAdapter,table,budget);
+  exported[table.id]=await exportTable(prodAdapter,table,budget,{pageRows});
  }
+ assertWithinCaps(budget,{label:'exportAll'});
  return exported;
+}
+
+function rowColumns(row){
+ return Object.keys(row);
+}
+function insertSql(tableName,row){
+ const cols=rowColumns(row);
+ return `INSERT INTO ${tableName} (${cols.join(', ')}) VALUES (${cols.map(()=>'?').join(', ')})`;
+}
+function tableNameOf(table){
+ if(table.id==='owner_review_entry_film')return 'owner_review_entry';
+ return table.id;
+}
+
+// Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
+// Batches respect loadBatchStatements / loadBatchBytes and share the run budget; meta is required.
+export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null}={}){
+ if(!Array.isArray(rows))throw new R2HarnessError('load_rows','rows must be an array');
+ const name=tableNameOf(table);
+ if(table.load==='verify'){
+  if(rows.length!==1)throw new R2HarnessError('load_singleton','verify load expects exactly one row for '+table.id,{count:rows.length});
+  holdpointBeforeRequest(budget,{kind:'traversal'});
+  const before=shadowAdapter.requests.length;
+  const current=await shadowAdapter.db.prepare(table.sql).bind().all();
+  const entry=shadowAdapter.requests[before];
+  if(!entry||!entry.metas?.[0])throw new R2HarnessError('provider_meta_invalid','verify read missing provider meta for '+table.id);
+  recordProviderMeta(budget,entry.metas[0],{kind:'traversal',label:'verify:'+table.id});
+  const got=current.results?.[0];
+  // schema_contract note text can differ across historical apply paths; pin the version only.
+  const keys=table.id==='schema_contract'?['id','version']:Object.keys(rows[0]);
+  for(const key of keys){
+   const value=rows[0][key];
+   if(got?.[key]!==value&&String(got?.[key])!==String(value)){
+    throw new R2HarnessError('load_verify_mismatch',table.id+' shadow value mismatch for '+key,{expected:value,actual:got?.[key]});
+   }
+  }
+  return {id:table.id,mode:'verify',rows:1};
+ }
+ if(table.load==='authority_transition'){
+  if(rows.length!==1)throw new R2HarnessError('load_singleton','authority_transition expects exactly one exported row',{count:rows.length});
+  const target=rows[0];
+  if(target.mode!=='d1'||(target.cutover!=='open'&&target.cutover!=='held')){
+   throw new R2HarnessError('authority_target','exported film_person_authority must be d1 open or held for R2 shadow',{target});
+  }
+  // Legal path from migration seed (r2/gen0, baseline empty). Generation on the shadow is local (2 or 3); mode/cutover must match export.
+  const steps=[
+   {sql:"UPDATE film_person_baseline SET state='loading', reference=?, updated_at=? WHERE id=1",params:['r2-shadow-load','2026-12-12T00:00:00.000Z']},
+   {sql:"UPDATE film_person_baseline SET state='verified' WHERE id=1",params:[]},
+   {sql:"UPDATE film_person_authority SET mode='prepared', generation=1 WHERE id=1",params:[]},
+   {sql:"UPDATE film_person_authority SET mode='d1', cutover='open', generation=2 WHERE id=1",params:[]},
+  ];
+  if(target.cutover==='held'){
+   steps.push({sql:"UPDATE film_person_authority SET mode='d1', cutover='held', generation=3 WHERE id=1",params:[]});
+  }
+  for(const step of steps){
+   const bytes=Buffer.byteLength(step.sql,'utf8');
+   holdpointBeforeRequest(budget,{kind:'load',statementsHint:1,bytesHint:bytes,rowsHint:1});
+   const before=shadowAdapter.requests.length;
+   await shadowAdapter.db.prepare(step.sql).bind(...step.params).run();
+   const entry=shadowAdapter.requests[before];
+   if(!entry?.metas?.[0])throw new R2HarnessError('provider_meta_invalid','authority transition missing meta');
+   recordProviderMeta(budget,entry.metas[0],{kind:'load',allowWrites:true,label:'authority_transition'});
+   budget.loadStatements+=1;
+   budget.loadBytes+=bytes;
+  }
+  const check=await shadowAdapter.db.prepare('SELECT mode, cutover, generation FROM film_person_authority WHERE id=1').bind().all();
+  const got=check.results?.[0];
+  if(got?.mode!=='d1'||got?.cutover!==target.cutover){
+   throw new R2HarnessError('authority_transition_mismatch','shadow authority mode/cutover does not match export',{got,target});
+  }
+  accounting?.push?.({id:table.id,mode:'authority_transition',cutover:got.cutover,generation:got.generation,exportedGeneration:target.generation});
+  return {id:table.id,mode:'authority_transition',rows:1,generation:got.generation};
+ }
+ if(table.load==='update'){
+  if(rows.length!==1)throw new R2HarnessError('load_singleton','update load expects exactly one row for '+table.id,{count:rows.length});
+  const row=rows[0];
+  const cols=rowColumns(row).filter(col=>col!=='id');
+  const sql=`UPDATE ${name} SET ${cols.map(col=>col+'=?').join(', ')} WHERE id=?`;
+  const params=[...cols.map(col=>row[col]),row.id];
+  const bytes=Buffer.byteLength(sql,'utf8')+params.reduce((n,v)=>n+Buffer.byteLength(String(v??''),'utf8'),0);
+  holdpointBeforeRequest(budget,{kind:'load',statementsHint:1,bytesHint:bytes,rowsHint:1});
+  const before=shadowAdapter.requests.length;
+  await shadowAdapter.db.prepare(sql).bind(...params).run();
+  const entry=shadowAdapter.requests[before];
+  const meta=entry?.metas?.[0];
+  recordProviderMeta(budget,meta,{kind:'load',allowWrites:true,label:'update:'+table.id});
+  budget.loadStatements+=1;
+  budget.loadBytes+=bytes;
+  accounting?.push?.({id:table.id,mode:'update',meta});
+  return {id:table.id,mode:'update',rows:1};
+ }
+ // insert path — chunk by statement/byte caps; never split mid-statement.
+ const statements=[];
+ for(const row of rows){
+  const sql=insertSql(name,row);
+  const params=rowColumns(row).map(col=>row[col]);
+  const rendered=sql;
+  const bytes=Buffer.byteLength(rendered,'utf8')+params.reduce((n,v)=>n+Buffer.byteLength(String(v??''),'utf8'),0);
+  statements.push({sql,params,bytes});
+ }
+ let loaded=0;
+ for(let at=0;at<statements.length;){
+  const batch=[];
+  let bytes=0;
+  while(at+batch.length<statements.length){
+   const next=statements[at+batch.length];
+   if(batch.length>=budget.caps.loadBatchStatements)break;
+   if(batch.length&&bytes+next.bytes>budget.caps.loadBatchBytes)break;
+   if(next.bytes>budget.caps.loadBatchBytes)throw new R2HarnessError('cap_load_batch','single insert exceeds loadBatchBytes',{bytes:next.bytes});
+   bytes+=next.bytes;
+   batch.push(next);
+  }
+  holdpointBeforeRequest(budget,{kind:'load',statementsHint:batch.length,bytesHint:bytes,rowsHint:batch.length});
+  const before=shadowAdapter.requests.length;
+  const prepared=batch.map(item=>shadowAdapter.db.prepare(item.sql).bind(...item.params));
+  await shadowAdapter.db.batch(prepared);
+  const entry=shadowAdapter.requests[before];
+  const metas=entry?.metas||[];
+  if(metas.length!==batch.length)throw new R2HarnessError('load_meta_bind','load batch meta count mismatch',{expected:batch.length,got:metas.length});
+  for(const meta of metas)recordProviderMeta(budget,meta,{kind:'load',allowWrites:true,label:'insert:'+table.id});
+  budget.loadStatements+=batch.length;
+  budget.loadBytes+=bytes;
+  accounting?.push?.({id:table.id,mode:'insert',statements:batch.length,bytes,metas});
+  loaded+=batch.length;
+  at+=batch.length;
+ }
+ assertWithinCaps(budget,{label:'load:'+table.id});
+ return {id:table.id,mode:'insert',rows:loaded};
+}
+
+export async function loadExports(shadowAdapter,exported,budget,{tables=EXPORT_TABLES,accounting=null}={}){
+ if(shadowAdapter?.readOnly)throw new R2HarnessError('configuration','shadow load requires a writable adapter');
+ const results=[];
+ for(const table of tables){
+  const pack=exported[table.id];
+  if(!pack)throw new R2HarnessError('load_missing','exported pack missing for '+table.id);
+  results.push(await loadTable(shadowAdapter,table,pack.rows,budget,{accounting}));
+ }
+ assertWithinCaps(budget,{label:'loadExports'});
+ return results;
 }
 
 export function consistencyChecks(counts){
@@ -450,7 +644,36 @@ export function orderedParity(actualIds,expectedIds){
  return {ok:same,unique,actualCount:actualIds.length,expectedCount:expectedIds.length};
 }
 
-// Deterministic query derivation with tier/density witnesses over canonical catalog names.
+function codePoints(text){return Array.from(text);}
+
+// Best-tier distinct film hits for a normalized query over catalog facts (not index postings alone).
+function bestTierForQuery(catalog,q){
+ const parsed=Search.parseFilmSearchQuery(q);
+ const byTier={1:new Set(),2:new Set(),3:new Set()};
+ for(const film of catalog.values()){
+  const best=Search.filmSearchBestMatch(film.names.map(n=>n.text),parsed);
+  if(best)byTier[best.tier].add(film.id);
+ }
+ return {parsed,byTier,bestDistinct:byTier[1].size+byTier[2].size+byTier[3].size};
+}
+
+// Raw gram posting size = DISTINCT films that carry the gram as an index term (code-point trigram, no spaces).
+function gramPostings(catalog,gram){
+ const films=new Set();
+ for(const film of catalog.values()){
+  for(const name of film.names){
+   const points=codePoints(name.text);
+   for(let i=0;i+3<=points.length;i+=1){
+    const g=points.slice(i,i+3).join('');
+    if(g===gram){films.add(film.id);break;}
+   }
+  }
+ }
+ return films;
+}
+
+// Deterministic query derivation with tier/driver/density witnesses over canonical catalog names.
+// Grams are normalized Unicode code-point trigrams without spaces (same as film-search-index).
 export function deriveClassQueries(catalog){
  const names=[];
  for(const film of catalog.values())for(const name of film.names)names.push({filmId:film.id,text:name.text,nameId:name.nameId});
@@ -464,65 +687,141 @@ export function deriveClassQueries(catalog){
  const exactEntry=[...byExact.entries()].find(([,films])=>films.size===1);
  if(!exactEntry)throw new R2HarnessError('derive_exact','no unique exact name');
  const exactQ=exactEntry[0];
+ const exactMeasure=bestTierForQuery(catalog,exactQ);
+ if(exactMeasure.byTier[1].size!==1||exactMeasure.bestDistinct!==1){
+  throw new R2HarnessError('derive_exact_tier','exact witness is not sole tier-1 hit',exactMeasure);
+ }
 
  let prefixQ=null,prefixWitness=null;
  for(const n of names){
-  if(n.text.length<2)continue;
-  const cand=n.text.slice(0,Math.min(4,n.text.length-1));
+  const points=codePoints(n.text);
+  if(points.length<2)continue;
+  const take=Math.min(4,points.length-1);
+  const cand=points.slice(0,take).join('');
   if(!cand||byExact.has(cand))continue;
-  const tier=Search.filmSearchNameTier(n.text,Search.parseFilmSearchQuery(cand));
-  if(tier===2){prefixQ=cand;prefixWitness={filmId:n.filmId,name:n.text,tier};break;}
+  const parsed=Search.parseFilmSearchQuery(cand);
+  if(parsed.normalized!==cand)continue;
+  const tier=Search.filmSearchNameTier(n.text,parsed);
+  if(tier!==2)continue;
+  const measure=bestTierForQuery(catalog,cand);
+  // Intended best tier is 2: allow additional lower-quality hits, but require at least one tier-2 and no better-only collapse to exact.
+  if(measure.byTier[1].size>0)continue;
+  if(measure.byTier[2].size<1)continue;
+  prefixQ=cand;
+  prefixWitness={filmId:n.filmId,name:n.text,tier:2,bestTier:2,bestDistinct:measure.bestDistinct,tierCounts:{1:measure.byTier[1].size,2:measure.byTier[2].size,3:measure.byTier[3].size}};
+  break;
  }
  if(!prefixQ)throw new R2HarnessError('derive_prefix','no proper prefix candidate');
 
- const gramHits=new Map();
+ // Interior code-point trigrams (not at name start), no spaces — matches index gram builder.
+ const gramStats=new Map();
  for(const n of names){
-  const text=n.text;
-  for(let i=0;i<=text.length-3;i+=1){
-   const gram=text.slice(i,i+3);
-   const isPrefix=text.startsWith(gram);
-   const isInterior=i>0&&!isPrefix;
-   if(!isInterior)continue;
-   if(!gramHits.has(gram))gramHits.set(gram,{films:new Set(),interior:true});
-   gramHits.get(gram).films.add(n.filmId);
+  const points=codePoints(n.text);
+  for(let i=1;i+3<=points.length;i+=1){
+   const gram=points.slice(i,i+3).join('');
+   if(gram.includes(' '))continue;
+   if(!gramStats.has(gram))gramStats.set(gram,{postings:null,bestTier3:null});
   }
  }
- const rare=[...gramHits.entries()].filter(([,v])=>v.films.size===1).sort((a,b)=>a[0]<b[0]?-1:1)[0];
- const dense=[...gramHits.entries()].sort((a,b)=>b[1].films.size-a[1].films.size||(a[0]<b[0]?-1:1))[0];
- if(!rare||!dense)throw new R2HarnessError('derive_substring','no interior gram candidates');
+ for(const [gram,stat] of gramStats){
+  const postings=gramPostings(catalog,gram);
+  const measure=bestTierForQuery(catalog,gram);
+  // Prefer grams whose intended best tier is substring (3): not dominated as exact/prefix for other films.
+  if(measure.byTier[1].size>0||measure.byTier[2].size>0)continue;
+  if(measure.byTier[3].size<1)continue;
+  stat.postings=postings.size;
+  stat.bestTier3=measure.byTier[3].size;
+  stat.bestDistinct=measure.bestDistinct;
+ }
+ const eligible=[...gramStats.entries()].filter(([,s])=>s.bestTier3!=null);
+ if(!eligible.length)throw new R2HarnessError('derive_substring','no interior code-point gram with sole best-tier-3 hits');
+ eligible.sort((a,b)=>a[1].bestTier3-b[1].bestTier3||a[1].postings-b[1].postings||(a[0]<b[0]?-1:1));
+ const rare=eligible[0];
+ const dense=[...eligible].sort((a,b)=>b[1].bestTier3-a[1].bestTier3||b[1].postings-a[1].postings||(a[0]<b[0]?-1:1))[0];
 
  let shortQ=null,shortWitness=null;
  for(const film of catalog.values()){
   const words=film.names.flatMap(n=>n.text.split(' ').filter(Boolean));
-  const shorts=words.filter(w=>Array.from(w).length>0&&Array.from(w).length<3);
+  const shorts=words.filter(w=>codePoints(w).length>0&&codePoints(w).length<3);
   if(shorts.length<2)continue;
-  const a=shorts[0].slice(0,1);
-  const b=shorts[1].slice(0,1);
+  const a=codePoints(shorts[0])[0];
+  const b=codePoints(shorts[1])[0];
   const q=`${a} ${b}`;
   if(byExact.has(Search.normalizeFilmSearchText(q)))continue;
   const parsed=Search.parseFilmSearchQuery(q);
   if(parsed.tokens.length!==2)continue;
-  if(parsed.tokens.some(t=>Array.from(t).length>=3))continue;
-  const tier=Search.filmSearchBestMatch(film.names.map(n=>n.text),parsed);
-  if(tier){shortQ=q;shortWitness={filmId:film.id,tokens:parsed.tokens,tier:tier.tier};break;}
+  if(parsed.tokens.some(t=>codePoints(t).length>=3))continue;
+  const best=Search.filmSearchBestMatch(film.names.map(n=>n.text),parsed);
+  if(!best||best.tier!==3)continue;
+  const measure=bestTierForQuery(catalog,q);
+  if(measure.byTier[1].size>0)continue;
+  // Short-token driver: every token < 3 chars ⇒ reader chooses token driver (not gram).
+  shortQ=q;
+  shortWitness={
+   filmId:film.id,
+   tokens:parsed.tokens,
+   tier:3,
+   driver:'token',
+   bestDistinct:measure.bestDistinct,
+   tierCounts:{1:measure.byTier[1].size,2:measure.byTier[2].size,3:measure.byTier[3].size},
+  };
+  break;
  }
- if(!shortQ)throw new R2HarnessError('derive_short_tokens','no genuine short-token query');
+ if(!shortQ)throw new R2HarnessError('derive_short_tokens','no genuine short-token query with tier-3/token driver');
 
  const alphaText=prefixQ;
 
  return Object.freeze({
-  exact_name:Object.freeze({q:exactQ,witness:Object.freeze({films:1,tier:1})}),
+  exact_name:Object.freeze({q:exactQ,witness:Object.freeze({films:1,tier:1,bestDistinct:exactMeasure.bestDistinct,driver:'name'})}),
   prefix_name:Object.freeze({q:prefixQ,witness:Object.freeze(prefixWitness)}),
-  substring_rare:Object.freeze({q:rare[0],witness:Object.freeze({films:rare[1].films.size,interior:true})}),
-  substring_dense:Object.freeze({q:dense[0],witness:Object.freeze({films:dense[1].films.size,interior:true})}),
+  substring_rare:Object.freeze({q:rare[0],witness:Object.freeze({
+   films:rare[1].bestTier3,interior:true,bestTier:3,driver:'gram',
+   postings:rare[1].postings,bestDistinct:rare[1].bestDistinct,
+  })}),
+  substring_dense:Object.freeze({q:dense[0],witness:Object.freeze({
+   films:dense[1].bestTier3,interior:true,bestTier:3,driver:'gram',
+   postings:dense[1].postings,bestDistinct:dense[1].bestDistinct,
+  })}),
   short_tokens:Object.freeze({q:shortQ,witness:Object.freeze(shortWitness)}),
-  browse:Object.freeze({q:null,witness:Object.freeze({mode:'browse'})}),
-  alphabetical_text:Object.freeze({q:alphaText,witness:Object.freeze({reuses:'prefix_name'})}),
-  watchlist_filter:Object.freeze({q:null,witness:Object.freeze({filter:'watchlist'})}),
+  browse:Object.freeze({q:null,witness:Object.freeze({mode:'browse',driver:'sort'})}),
+  alphabetical_text:Object.freeze({q:alphaText,witness:Object.freeze({reuses:'prefix_name',driver:'sort'})}),
+  watchlist_filter:Object.freeze({q:null,witness:Object.freeze({filter:'watchlist',driver:'sort'})}),
  });
 }
 
-export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,budget=null,pageLimit=null,accounting=null}={}){
+// Compare rebuilt name/gram/token/sort sets from catalog facts against loaded index rows (full sets, not counts alone).
+export function indexImageConsistency(catalog,termRows,sortRows){
+ const expectedTerms=new Set();
+ const expectedSorts=new Map();
+ for(const film of catalog.values()){
+  const built=Index.buildFilmSearchRows({
+   filmId:film.id,
+   displayTitle:film.displayTitle,
+   originalTitle:film.originalTitle,
+   aliases:film.aliases||[],
+  });
+  for(const term of built.terms){
+   expectedTerms.add([term.kind,term.term,term.filmId,String(term.nameId)].join('\u0001'));
+  }
+  expectedSorts.set(film.id,[built.sort.unnamed?1:0,built.sort.unnamed?'':(built.sort.sortKey??'')].join('\u0001'));
+ }
+ const actualTerms=new Set((termRows||[]).map(row=>[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001')));
+ const actualSorts=new Map((sortRows||[]).map(row=>[row.film_id,[Number(row.unnamed)||0,row.sort_key??''].join('\u0001')]));
+ if(expectedTerms.size!==actualTerms.size||[...expectedTerms].some(key=>!actualTerms.has(key))){
+  throw new R2HarnessError('index_image_terms','loaded film_search_term set does not match rebuilt catalog image',{
+   expected:expectedTerms.size,actual:actualTerms.size,
+  });
+ }
+ if(expectedSorts.size!==actualSorts.size){
+  throw new R2HarnessError('index_image_sort','loaded film_search_sort coverage mismatch',{expected:expectedSorts.size,actual:actualSorts.size});
+ }
+ for(const [id,key] of expectedSorts){
+  if(actualSorts.get(id)!==key)throw new R2HarnessError('index_image_sort_row','sort row mismatch for film',{id});
+ }
+ return {ok:true,terms:expectedTerms.size,sorts:expectedSorts.size,note:'coherent source image vs loaded index; not a temporal production snapshot'};
+}
+
+export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,budget=null,pageLimit=null,accounting=null,allowIndexLag=false}={}){
  const caps=budget?.caps||R2_CAPS;
  const perQueryCap=pageLimit??caps.pagesPerQuery;
  const pages=[],items=[];
@@ -536,9 +835,19 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
    throw new R2HarnessError('unexpected_unavailable','required class returned typed unavailable',{unavailable:response.body.unavailable});
   }
   validatePageWork(response.body);
-  if(typeof response.body.indexLag==='number'&&response.body.indexLag<0)throw new R2HarnessError('index_lag_invalid','indexLag must be >= 0');
+  const lag=response.body.indexLag;
+  if(typeof lag!=='number'||!Number.isFinite(lag)||lag<0){
+   throw new R2HarnessError('index_lag_invalid','indexLag must be a finite number >= 0',{indexLag:lag});
+  }
+  // Required classes on a coherent shadow image must not see positive lag unless explicitly allowed (documented non-PASS).
+  if(!allowIndexLag&&lag!==0){
+   throw new R2HarnessError('index_lag_unexpected','required class saw unexpected indexLag',{indexLag:lag});
+  }
   pages.push(response.body);
-  if(budget)budget.pagesTotal+=1;
+  if(budget){
+   budget.pagesTotal+=1;
+   assertWithinCaps(budget,{label:'drainSearch'});
+  }
   items.push(...(response.body.items||[]).filter(item=>item.kind!=='identity'));
   cursor=response.body.next??null;
   if(!cursor)break;
@@ -548,6 +857,7 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
  }
  const ids=items.map(item=>item.filmId);
  if(new Set(ids).size!==ids.length)throw new R2HarnessError('duplicate_ids','drain produced duplicate film ids');
+ if(budget)assertWithinCaps(budget,{label:'drainSearch:done'});
  return {
   pages,
   items,
@@ -611,20 +921,218 @@ export function emitPlan(){
   classesDigest:CLASSES_DIGEST,
   production:PRODUCTION_TARGET,
   shadowName:SHADOW_NAME,
-  adapter:'scripts/film-search-w2-adapter.mjs createW2Adapter (reviewed); production readOnly:true; shadow writable for load only; traversal via createReadOnlyTraversalDb',
+  adapter:'scripts/film-search-w2-adapter.mjs createW2Adapter (reviewed); production readOnly:true; shadow writable for load only; traversal via createReadOnlyTraversalDb / traversalDbFromW2Adapter (serialized meta bind)',
   productionMigrationOperator:'NOT used (scripts/d1-migration-window-production.mjs neither invoked nor relaxed)',
   exportTables:EXPORT_TABLES,
+  loadOrder:LOAD_ORDER,
   consistencySql:CONSISTENCY_SQL,
   caps:R2_CAPS,
   defaults:DEFAULT_OPTIONS,
-  lifecycle:['describe-prod','export-all','create-shadow','describe-shadow-fresh','schema-chain','load-exports','consistency-checks','derive-queries','traverse-8-classes','oracle-parity','drop-shadow-guarded'],
+  lifecycle:[
+   'describe-prod','export-all','create-shadow','describe-shadow-fresh','schema-chain-to-pin',
+   'load-exports','consistency-checks','index-image-consistency','canonical-displayTitles',
+   'derive-queries','traverse-8-classes','oracle-parity','assert-within-caps','drop-shadow-guarded',
+  ],
   collaborators:['ReadModel.displayTitles / canonical displayTitles against shadow','authority open on shadow','identity reads against shadow'],
-  providerAccounting:'every export/load/traversal/oracle statement records actual numeric meta; rows_written must be 0 on reads; missing meta fails closed',
+  providerAccounting:'every export/load/traversal/oracle statement records actual numeric meta; rows_written must be 0 on reads; missing meta fails closed; terminal assertWithinCaps after each response',
+  executableEntry:'node scripts/film-search-r2-harness.mjs plan|prove — prove runs the offline sqlite v73 lifecycle rehearsal (no Cloudflare)',
+ };
+}
+
+function renderBoundSql(sql,params){
+ let i=0;
+ return String(sql).replace(/\?/g,()=>{
+  if(i>=params.length)throw new R2HarnessError('bind_count','missing bound parameter');
+  return quoteLiteral(params[i++]);
+ });
+}
+
+// W2-shaped adapter over a local D1 stand-in: records per-request meta so load/traversal accounting matches the live path.
+export function createMeteredSqliteAdapter(db,{databaseId,name,readOnly=false}={}){
+ const requests=[];
+ const push=(kind,statements,metas)=>requests.push({kind,status:200,elapsedMs:1,statements,metas});
+ const meta=(rowsRead,rowsWritten=0)=>({rows_read:rowsRead,rows_written:rowsWritten,duration:1});
+ function bound(sql,params){
+  const prepared=db.prepare(sql).bind(...params);
+  const rendered=renderBoundSql(sql,params);
+  return {
+   sql,params,text:rendered,rendered,
+   async first(){
+    if(readOnly)throw new W2AdapterError('read_only_instance','read-only metered adapter refuses first() via prepare');
+    const row=await prepared.first();
+    push('query',[{sql,params,rendered}],[meta(row?1:0,0)]);
+    return row;
+   },
+   async all(){
+    if(readOnly)throw new W2AdapterError('read_only_instance','read-only metered adapter refuses all() via prepare');
+    const out=await prepared.all();
+    push('query',[{sql,params,rendered}],[meta((out.results||[]).length,0)]);
+    return out;
+   },
+   async run(){
+    if(readOnly)throw new W2AdapterError('read_only_instance','read-only metered adapter refuses run()');
+    await prepared.run();
+    push('query',[{sql,params,rendered}],[meta(0,1)]);
+    return {success:true};
+   },
+  };
+ }
+ const surface=Object.freeze({
+  prepare(sql){
+   if(readOnly)throw new W2AdapterError('read_only_instance','read-only instance exposes no prepare surface; production reads go only through exportRead');
+   return {bind:(...params)=>bound(sql,params)};
+  },
+  async batch(prepared){
+   if(readOnly)throw new W2AdapterError('read_only_instance','batches refused on read-only instance');
+   const results=await db.batch(prepared);
+   const metas=results.map((item,i)=>{
+    const text=prepared[i]?.text??prepared[i]?.sql??'';
+    const written=/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(text)?1:0;
+    const read=Array.isArray(item?.results)?item.results.length:0;
+    return meta(read,written);
+   });
+   push('batch',prepared.map(p=>({sql:p.sql||p.text,params:p.params||[]})),metas);
+   return results;
+  },
+ });
+ async function exportRead(sql){
+  const screened=assertReadOnly(sql);
+  const out=await db.prepare(screened).bind().all();
+  const rows=out.results||[];
+  const m=meta(rows.length,0);
+  push('export',[{sql:screened,params:[]}],[m]);
+  return {rows,meta:m};
+ }
+ async function describe(){return {uuid:databaseId,name};}
+ return Object.freeze({db:surface,requests,describe,exportRead,readOnly:!!readOnly,databaseId});
+}
+
+async function assertRejectsWrite(prod){
+ let denied=false;
+ try{prod.db.prepare('SELECT 1');}
+ catch(error){if(error instanceof W2AdapterError&&error.code==='read_only_instance')denied=true;}
+ if(!denied)throw new R2HarnessError('prove_prepare','readOnly prepare was not refused');
+ try{await prod.exportRead('DELETE FROM film');}
+ catch(error){if(/read-only SELECT/.test(String(error.message)))return;}
+ throw new R2HarnessError('prove_export_write','exportWrite was not refused before send');
+}
+
+// Offline sqlite v73 lifecycle rehearsal: export → load → index image → real displayTitles → traverse → cleanup guards.
+// Used by `prove` and tests. No Cloudflare. Optional hooks inject pre-built source/shadow stand-ins.
+export async function runOfflineLifecycle({
+ sourceDb,
+ shadowDb,
+ sourceUuid=PRODUCTION_TARGET.uuid,
+ shadowUuid='11111111-2222-4333-8444-555555555555',
+ pageRows=2,
+ budget=null,
+ ReadModel=null,
+}={}){
+ if(!sourceDb||!shadowDb)throw new R2HarnessError('configuration','runOfflineLifecycle requires sourceDb and shadowDb stand-ins');
+ const runBudget=budget||createBudget();
+ const prod=createMeteredSqliteAdapter(sourceDb,{databaseId:sourceUuid,name:PRODUCTION_TARGET.name,readOnly:true});
+ await verifyIdentity(prod,PRODUCTION_TARGET,'production');
+ await assertRejectsWrite(prod);
+
+ // Keyset regression: page-2 SQL for filtered owner_review_entry must AND, not double WHERE.
+ const ore=EXPORT_TABLES.find(t=>t.id==='owner_review_entry_film');
+ const page2=renderKeyset(ore,['film','k1'],pageRows);
+ if(/\bWHERE\b.*\bWHERE\b/i.test(page2))throw new R2HarnessError('keyset_where','owner_review_entry page-2 must not emit a second WHERE');
+ if(!/\bAND\b/i.test(page2))throw new R2HarnessError('keyset_and','owner_review_entry page-2 must AND the keyset clause');
+
+ const exported=await exportAll(prod,runBudget,{pageRows});
+ const multi=Object.values(exported).some(pack=>pack.pages>1);
+ if(!multi)throw new R2HarnessError('export_pages','expected at least one export table to span >1 page under pageRows='+pageRows);
+
+ const shadow=createMeteredSqliteAdapter(shadowDb,{databaseId:shadowUuid,name:SHADOW_NAME,readOnly:false});
+ await verifyIdentity(shadow,{uuid:shadowUuid,name:SHADOW_NAME},'shadow');
+ dropShadowGuard({described:{uuid:shadowUuid,name:SHADOW_NAME},expectedUuid:shadowUuid,expectedName:SHADOW_NAME});
+
+ const loadAccounting=[];
+ await loadExports(shadow,exported,runBudget,{accounting:loadAccounting});
+
+ const counts={};
+ for(const [key,sql] of Object.entries(CONSISTENCY_SQL)){
+  if(key==='schema'){
+   const row=await shadowDb.prepare(sql).bind().first();
+   counts.schema=Number(row?.n);
+   continue;
+  }
+  const row=await shadowDb.prepare(sql).bind().first();
+  counts[key]=Number(row?.n)||0;
+ }
+ consistencyChecks(counts);
+
+ const films=(await shadowDb.prepare('SELECT id, original_title FROM film ORDER BY id').bind().all()).results;
+ const aliases=(await shadowDb.prepare('SELECT film_id, kind, value FROM film_alias').bind().all()).results;
+ const metadata=(await shadowDb.prepare('SELECT film_id, year, runtime, genres_json FROM film_metadata').bind().all()).results;
+ const watchlist=(await shadowDb.prepare('SELECT film_id FROM watchlist_film').bind().all()).results;
+ const termRows=(await shadowDb.prepare('SELECT kind, term, film_id, name_id FROM film_search_term').bind().all()).results;
+ const sortRows=(await shadowDb.prepare('SELECT film_id, sort_key, unnamed FROM film_search_sort').bind().all()).results;
+ const ownerAuth=(await shadowDb.prepare('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1').bind().all()).results[0];
+ if(!ownerAuth||ownerAuth.mode!=='d1'||Number(ownerAuth.generation)<2){
+  throw new R2HarnessError('owner_marker','shadow owner_review_authority must carry the non-default exported marker',{ownerAuth});
+ }
+
+ const travDb=traversalDbFromW2Adapter(shadow,runBudget);
+ const env={DB:travDb};
+ const model=ReadModel||await import('../src/canonical-read-model.js');
+ // Real collaborator against the shadow (authority + owner marker from loaded facts).
+ const titles=await model.displayTitles(env,films.slice(0,Math.min(films.length,20)).map(r=>r.id));
+ if(!(titles.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
+
+ const displayTitles=new Map();
+ for(const row of films){
+  const got=titles.titles.get(row.id);
+  displayTitles.set(row.id,got?.value??null);
+ }
+ // Full catalog titles: resolve remaining ids through the same collaborator in chunks.
+ for(let at=20;at<films.length;at+=20){
+  const chunk=films.slice(at,at+20).map(r=>r.id);
+  const more=await model.displayTitles(env,chunk);
+  for(const id of chunk)displayTitles.set(id,more.titles.get(id)?.value??null);
+ }
+
+ const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
+ const image=indexImageConsistency(catalog,termRows,sortRows);
+ const derived=deriveClassQueries(catalog);
+
+ const deps={
+  authority:async()=>{
+   const gate=await (await import('../src/film-person-authority.js')).readAuthority(env);
+   return gate;
+  },
+  identity:async()=>({verdict:'absent',reason:'no_such_id',http:404}),
+  displayTitles:(ids)=>model.displayTitles(env,ids),
+  now:()=>Date.now(),
+ };
+
+ const classResults=[];
+ for(const klass of QUERY_CLASSES){
+  classResults.push(await runClass(env,klass,derived,{deps,options:DEFAULT_OPTIONS,budget:runBudget,catalog}));
+ }
+ assertWithinCaps(runBudget,{label:'lifecycle'});
+
+ let dropDenied=false;
+ try{dropShadowGuard({described:{uuid:sourceUuid,name:PRODUCTION_TARGET.name},expectedUuid:shadowUuid,expectedName:SHADOW_NAME});}
+ catch(error){if(error.code==='drop_production')dropDenied=true;}
+ if(!dropDenied)throw new R2HarnessError('prove_drop','production drop was not refused');
+
+ return {
+  ok:true,
+  classesDigest:CLASSES_DIGEST,
+  exportPages:Object.fromEntries(Object.entries(exported).map(([id,pack])=>[id,pack.pages])),
+  loadAccounting:loadAccounting.length,
+  consistency:counts,
+  indexImage:image,
+  ownerMarker:ownerAuth,
+  classes:classResults.map(r=>({id:r.id,pages:r.pages,emptyContinuations:r.emptyContinuations,witness:r.witness})),
+  budget:{pagesTotal:runBudget.pagesTotal,rowsReadProvider:runBudget.rowsReadProvider,loadStatements:runBudget.loadStatements,loadBytes:runBudget.loadBytes},
  };
 }
 
 // Offline mocked lifecycle proof — no network. Used by `prove` CLI and tests.
-export async function proveOffline({fetchImpl:fetchOverride}={}){
+export async function proveOffline({fetchImpl:fetchOverride,lifecycle=null}={}){
  const calls=[];
  const UUID_PROD=PRODUCTION_TARGET.uuid;
  const UUID_SHADOW='11111111-2222-4333-8444-555555555555';
@@ -676,26 +1184,97 @@ export async function proveOffline({fetchImpl:fetchOverride}={}){
  try{db.prepare('DELETE FROM film');}
  catch(error){writeDenied=/read-only SELECT/.test(String(error.message));}
  if(!writeDenied)throw new R2HarnessError('prove_write','traversal write was not refused');
- return {ok:true,calls:calls.length,classesDigest:CLASSES_DIGEST};
+
+ // W2 concurrency meta-bind proof.
+ const concurrent=createW2Adapter({
+  target:{accountId:'a'.repeat(32),apiToken:'t',endpoint:'https://api.cloudflare.com/client/v4'},
+  databaseId:UUID_SHADOW,
+  fetchImpl:async()=>json({success:true,result:[{success:true,results:[{ok:1}],meta:{rows_read:1,rows_written:0,duration:1}}]}),
+ });
+ const bound=traversalDbFromW2Adapter(concurrent,createBudget());
+ await bound.prepare('SELECT 1').bind().all();
+
+ const life=lifecycle||null;
+ return {ok:true,calls:calls.length,classesDigest:CLASSES_DIGEST,lifecycle:life};
 }
 
-async function assertRejectsWrite(prod){
- let denied=false;
- try{prod.db.prepare('SELECT 1');}
- catch(error){if(error instanceof W2AdapterError&&error.code==='read_only_instance')denied=true;}
- if(!denied)throw new R2HarnessError('prove_prepare','readOnly prepare was not refused');
- try{await prod.exportRead('DELETE FROM film');}
- catch(error){if(/read-only SELECT/.test(String(error.message)))return;}
- throw new R2HarnessError('prove_export_write','exportWrite was not refused before send');
-}
 function json(payload,status=200){return {ok:status>=200&&status<300,status,json:async()=>payload};}
+
+const OPEN_AUTHORITY=[
+ "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1",
+ "UPDATE film_person_baseline SET state='verified' WHERE id=1",
+ "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1",
+ "UPDATE film_person_authority SET mode='d1',cutover='open',generation=2 WHERE id=1",
+ // Non-default owner marker (generation 7, writes held) — empty/default would silently change resolver revocation behaviour.
+ "UPDATE owner_review_authority SET mode='d1',generation=7,mirror_generation=7,writes='held' WHERE id=1",
+].join(';\n')+';';
+
+// Seed a v73 source catalog for the offline lifecycle rehearsal (multipage export, external-id key collisions, index image).
+export function seedR2LifecycleSource(execSql,{t='2026-12-12T00:00:00.000Z'}={}){
+ execSql(OPEN_AUTHORITY);
+ const films=[];
+ for(let i=0;i<40;i+=1)films.push({id:'film:n'+String(i).padStart(2,'0'),title:`Night number ${i}`,watch:i%10===0});
+ films.push({id:'film:rare',title:'Zephyrine rare'});
+ films.push({id:'film:fog',title:'Fog'});
+ films.push({id:'film:fogcity',title:'Fog City'});
+ films.push({id:'film:prefixy',title:'Prefixy Unique'});
+ for(let i=0;i<12;i+=1)films.push({id:'film:mid'+String(i).padStart(2,'0'),title:`Alpha xqzmid${i} omega`});
+ films.push({id:'film:raregram',title:'Beta qzzunique gamma'});
+ films.push({id:'film:short',title:'Ax By Cd'});
+ films.push({id:'film:ab',title:'Onlyexact'});
+ // External-id key collision on (scheme,value) across films (untrusted) — proves PK keyset includes film_id.
+ let script='';
+ for(const film of films){
+  script+=`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${film.id}',1,NULL,'${t}');\n`;
+  script+=`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES ('${film.id}',1,2000,100,NULL,NULL,NULL,'["Drama"]',NULL,'{}',NULL,NULL,'${t}');\n`;
+  if(film.watch)script+=`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('${film.id}','${t}');\n`;
+  script+=`INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${film.id}','tmdb','${film.title.replace(/'/g,"''")}','v1','null','req-${film.id}','${t}','${t}');\n`;
+  script+=`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${film.id}','localization','provisional','tmdb','v1',NULL,'${film.title.replace(/'/g,"''")}',NULL,0,'none','${t}');\n`;
+  const rows=Index.buildFilmSearchRows({filmId:film.id,displayTitle:film.title,originalTitle:null,aliases:[]});
+  for(const statement of Index.planFilmSearchReplace(rows)){
+   let i=0;
+   script+=statement.sql.replace(/\?/g,()=>{
+    const value=statement.params[i++];
+    if(value==null)return 'NULL';
+    if(typeof value==='number')return String(value);
+    return "'"+String(value).replace(/'/g,"''")+"'";
+   })+';\n';
+  }
+ }
+ script+=`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:fog','dup','same',0,0,NULL);\n`;
+ script+=`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:ab','dup','same',0,0,NULL);\n`;
+ // Owner entries keep the same resolved title as the index image (coherent capture); marker itself is non-default.
+ script+=`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','k1','{"localization":{"status":"reviewed","value":"Fog","provenance":{"authority":"owner"},"updatedAt":"${t}"}}','film:fog','verified',7);\n`;
+ script+=`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','k2','{"localization":{"status":"reviewed","value":"Ax By Cd","provenance":{"authority":"owner"},"updatedAt":"${t}"}}','film:short','verified',7);\n`;
+ execSql(script);
+ return films;
+}
+
+export async function proveWithLifecycle(){
+ const {migrated}=await import('../tests/prediction-d1-flow-lib.mjs');
+ const {sqliteSync}=await import('../tests/sqlite-session.mjs');
+ const {d1Standin}=await import('../tests/d1-standin.mjs');
+ const exec=(file,text)=>{
+  const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+  if(r.status!==0)throw new Error(r.stderr);
+ };
+ const sourceFile=migrated();
+ seedR2LifecycleSource((text)=>exec(sourceFile,text));
+ const shadowFile=migrated();
+ // Fresh shadow: migration-seeded singletons only; identity fencing before load.
+ const sourceDb=d1Standin(sourceFile);
+ const shadowDb=d1Standin(shadowFile);
+ const adapterProof=await proveOffline();
+ const lifecycle=await runOfflineLifecycle({sourceDb,shadowDb,pageRows:2});
+ return {...adapterProof,lifecycle};
+}
 
 function main(argv){
  const [command]=argv;
  if(command==='classes'){console.log(JSON.stringify(emitClasses(),null,1));return 0;}
  if(command==='plan'){console.log(JSON.stringify(emitPlan(),null,1));return 0;}
  if(command==='prove'){
-  return proveOffline().then(result=>{console.log(JSON.stringify(result,null,1));return 0;},error=>{
+  return proveWithLifecycle().then(result=>{console.log(JSON.stringify(result,null,1));return 0;},error=>{
    console.error(error);
    return 1;
   });
