@@ -72,9 +72,10 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
    else throw error;
   }
   // Expected outcomes are validated, not only the absence of exceptions: an intentional interruption that did not interrupt, or a case whose own predicate fails, is NOT a completed measurement.
-  const unmet=expectOwed?!owed:(owed||(expect&&!stopped&&!uncertain&&!expect(value)));
+  const unconfirmed=Boolean(value?.readbackUnconfirmed);
+  const unmet=expectOwed?!owed:(owed||unconfirmed||(expect&&!stopped&&!uncertain&&!expect(value)));
   const complete=!stopped&&!uncertain&&!unmet;
-  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true}:{}),...(unmet&&!stopped&&!uncertain?{expectationUnmet:true}:{}),value};
+  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true}:{}),...(unconfirmed?{committedUnconfirmed:true}:{}),...(unmet&&!stopped&&!uncertain&&!unconfirmed?{expectationUnmet:true}:{}),value};
   report.push(entry);
   if(!complete){stoppedAt=label;throw new MeasurementStopped(label);}
   return entry;
@@ -87,23 +88,24 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   const base=id=>producerEvent({added,removed,id});
   const id=`run-${n}-watchlist`;
   await env.DB.prepare("INSERT OR REPLACE INTO measure_checkpoint (id,state) VALUES (?,'pending')").bind(id).run();
-  const pick=item=>({outcome:item.outcome,seq:item.seq,committed:item.committed??false});
+  const pick=item=>({outcome:item.outcome,seq:item.seq,committed:item.committed??false,...(item.readbackUnconfirmed?{readbackUnconfirmed:true}:{})});
+  const widthOf=Math.max(...fillCounts,2)+Math.max(n-Math.max(...fillCounts,2),0);
   await run(`${n} refs: interrupted by a small budget, then resumed (durable progress, no prefix replay)`,()=>Store.publishEvent(env,base(id),{stageBudget:8,witness:[witness(env,id)]}),{expectOwed:true});
-  await run(`${n} refs: resumed and finalized with the checked checkpoint witness`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
-  await run(`${n} refs: visible replay (counter-based, no stored child read)`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})));
-  const feed=await run(`${n} refs: reader, first page`,async()=>{const page=await Reader.readEventFeed(env,{});const event=page.events.find(item=>item.id===id);return {refs:event.refs.length,more:Boolean(event.refsMore),rev:event.rev};});
+  await run(`${n} refs: resumed and finalized with the checked checkpoint witness`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})),{expect:value=>value.outcome==='published'});
+  await run(`${n} refs: visible replay (counter-based, no stored child read)`,async()=>pick(await Store.publishEvent(env,base(id),{stageBudget:Number.MAX_SAFE_INTEGER,witness:[witness(env,id)]})),{expect:value=>value.outcome==='replayed'});
+  const feed=await run(`${n} refs: reader, first page`,async()=>{const page=await Reader.readEventFeed(env,{});const event=page.events.find(item=>item.id===id);return {refs:event.refs.length,more:Boolean(event.refsMore),rev:event.rev};},{expect:value=>value.refs>0});
   await run(`${n} refs: reader, every continuation page`,async()=>{
    let page=(await Reader.readEventFeed(env,{})).events.find(item=>item.id===id),total=page.refs.length,more=page.refsMore,pages=1;
    while(more){const next=await Reader.readEventRefs(env,{id,role:more.role,ord:more.ord,expectRev:page.rev});total+=next.refs.length;more=next.more;pages++;}
    return {total,pages};
-  });
+  },{expect:value=>value.total===widthOf});
   for(const fills of fillCounts){
    const mid=`run-${n}-fill-${fills}-watchlist`;
    await Store.publishEvent(env,producerEvent({added,removed,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
    await run(`${n} refs: ${fills} removed films rated in one atomic mutation (one revision)`,async()=>{
     const result=await Store.publishEvent(env,producerEvent({added,removed,fills,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
-    return {outcome:result.outcome,rev:result.rev};
-   });
+    return {outcome:result.outcome,rev:result.rev,...(result.readbackUnconfirmed?{readbackUnconfirmed:true}:{})};
+   },{expect:value=>value.outcome==='mutated'});
   }
   void feed;
  }
@@ -139,7 +141,7 @@ export function providerTarget(env,flags){
 // The scratch target is pinned by what it HOLDS, not by a name: the 0059 chain plus the staged carrier, the Events authority open on D1, and an EMPTY Events namespace (a repeated run would otherwise measure stale rows).
 async function requireSchema(env){
  if(!await Store.stagingSchemaInstalled(env))throw new Error('refused: the scratch database does not hold the 0059 chain plus the staged carrier');
- const marker=await env.DB.prepare("SELECT mode,generation FROM event_authority WHERE id=1").first().catch(()=>null);
+ const marker=await env.DB.prepare("SELECT mode,generation FROM event_authority WHERE id=1").first().catch(error=>{if(error instanceof BudgetExceeded||error?.code==='write_uncertain')throw error;return null;});
  if(!marker||marker.mode!=='d1')throw new Error('refused: the scratch database does not have the Events authority open on d1');
  const used=await env.DB.prepare("SELECT (SELECT count(*) FROM event_record) AS records,(SELECT count(*) FROM event_stage) AS stages").first();
  if(Number(used.records)!==0||Number(used.stages)!==0)throw new Error('refused: the scratch Events namespace is not empty (use a fresh database)');

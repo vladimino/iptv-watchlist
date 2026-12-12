@@ -116,7 +116,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
 }
 // partial accounting and STOP categories outside and inside a measured case, ambiguous commit, unmet expectations
 {
- const {runCases,reaperCase}=await import('../scripts/events-staging-measure.mjs');
+ const {runCases,main}=await import('../scripts/events-staging-measure.mjs');
  const sized=(budget,fake)=>{const file=world();const f=fake?fakeEndpoint(file):fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f.fetchImpl,budget}),f};};
  // hard exhaustion in SETUP (outside a measured case): typed reason kept, status incomplete, nothing dependent ran
  {
@@ -124,27 +124,62 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
   assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'setup');assert.ok(out.report.at(-1).stoppedByBudget);assert.equal(out.report.length,1);
  }
- // an ambiguous write in the middle of a measured case: uncertainWrite, no retry, no dependent case
+ // a response LOST AFTER a committed write, inside a measured case: the write executed (state persisted), the harness reports uncertainWrite, stops, never retries, runs no dependent case
+ const lostAfter=(fake,nth)=>{let writes=0;const real=fake.fetchImpl;fake.writes=()=>writes;return async(url,init)=>{const body=JSON.parse(init.body);const items=body.batch??[{sql:body.sql}];const isWrite=items.some(item=>!/^\s*select\b/i.test(item.sql));const response=await real(url,init);if(isWrite){writes++;if(writes===nth)throw new Error('response lost after commit');}return response;};};
  {
-  const {env,stats,f}=sized({});
-  await env.DB.prepare('SELECT 1').first();
-  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline',hooks:{}}).catch(error=>error);
-  assert.equal(out.status,'complete');
-  const second=sized({});await second.env.DB.prepare('SELECT 1').first();
-  second.f.log.failWrites=1;
-  const bad=await runCases({env:second.env,stats:second.stats,sizes:[1001],fillCounts:[5],mode:'offline'});
-  assert.equal(bad.status,'incomplete');assert.ok(bad.stoppedAt);
-  assert.ok(bad.report.length>=1&&bad.report.some(item=>item.uncertainWrite||/setup/.test(item.case)));
+  const file=world();const fake=fakeEndpoint(file);
+  const wrapped=lostAfter(fake,3); // writes 1 and 2 are the harness setup; write 3 is the first write of the first measured case
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:wrapped,budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');
+  const last=out.report.at(-1);
+  assert.equal(last.uncertainWrite,true);assert.equal(last.complete,false);assert.notEqual(out.stoppedAt,'setup');assert.ok(/refs/.test(last.case),'inside a measured case');
+  assert.equal(out.report.length,1,'no dependent case ran');
+  assert.equal(fake.writes(),3,'the lost write was not retried and nothing was written after it');
+  assert.ok(Number(sql(file,"SELECT COUNT(*) AS n FROM event_stage")[0].n)>=1,'the lost write really committed');
  }
- // an intentional interruption that does not interrupt, and a reaper that does not finish, are NOT completed measurements
+ // the same loss in SETUP (write 1) is a different, distinct disposition
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:lostAfter(fake,1),budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'setup');
+ }
+ // a committed finalization whose READ-BACK is lost: the publisher intentionally returns committed + readbackUnconfirmed; the harness reports committedUnconfirmed, stops incomplete, keeps the flag
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const real=fake.fetchImpl;
+  let readbackSeen=0;
+  const wrapped=async(url,init)=>{const body=JSON.parse(init.body);if(body.sql&&/^SELECT seq,id,type,origin/.test(body.sql)){readbackSeen++;throw new Error('read-back lost');}return real(url,init);};
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:wrapped,budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');
+  const last=out.report.at(-1);
+  assert.equal(last.committedUnconfirmed,true);assert.equal(last.complete,false);assert.equal(last.value.readbackUnconfirmed,true);assert.ok(readbackSeen>=1);
+  assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM event_record")[0].n),1,'the finalization really committed');
+  assert.ok(!out.report.some(item=>/visible replay|reader|mutation/.test(item.case)),'no dependent case after the stop');
+ }
+ // the NEGATIVE interruption predicate: an inline-sized Event cannot be interrupted, so the intentional-interruption case is an unmet expectation, not a completed measurement
  {
   const {env,stats}=sized({});
-  const noInterrupt=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
-  assert.ok(noInterrupt.report[0].intentionalInterruption,'sanity: the real case interrupts');
+  const out=await runCases({env,stats,sizes:[500],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.report[0].expectationUnmet,true);assert.equal(out.report[0].complete,false);assert.equal(out.report.length,1);
+ }
+ // an incomplete reaper
+ {
   const hooks={reaper:async run=>run('stuck reaper',async()=>({steps:1000,done:false}),{expect:value=>value.done===true})};
   const w=sized({});
   const stuck=await runCases({env:w.env,stats:w.stats,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
-  assert.equal(stuck.status,'incomplete');assert.equal(stuck.report.at(-1).expectationUnmet,true);assert.equal(stuck.report.at(-1).complete,false);
+  assert.equal(stuck.status,'incomplete');assert.equal(stuck.report.at(-1).expectationUnmet,true);
+ }
+ // the provider PREFLIGHT: a hard budget of one request is incomplete (exit category 2), never a schema refusal, and nothing was written
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
+  const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','1','--max-statements','50','--max-bound-values','500','--max-request-bytes','100000','--max-seconds','60','--refs','1001','--fills','5'];
+  const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'preflight');assert.equal(out.stats.requests,1);
+  assert.ok(fake.log.bodies.every(body=>/^\s*select\b/i.test(body.sql??body.batch?.[0]?.sql??'')),'the preflight wrote nothing');
  }
 }
 console.log('events-d1-http-env: ok');
