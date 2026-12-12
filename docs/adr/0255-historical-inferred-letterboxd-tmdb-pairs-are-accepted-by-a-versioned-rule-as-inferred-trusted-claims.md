@@ -1,9 +1,9 @@
 # ADR 0255: A historical inferred Letterboxd↔TMDB pair is accepted as a trusted claim by one versioned rule, recorded as accepted inference and never as upstream proof
 
-**Status:** Proposed  
-**Original decision date:** pending (Product Owner decision required before merge)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-12 (Product Owner, option A)  
 **Recorded at:** 2026-12-12, from `main` `3683536` (code and documents read at that head; no production readback, no upstream call)  
-**Approval source:** not documented (pending the ADR-specific Product Owner disposition; the owner's 12 Dec 2026 instruction to *revisit* ADR 0241 decision 4 is a direction, not this decision)  
+**Approval source:** [Product Owner decision, option A, Accepted, 12 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551), recorded by the Delivery Controller after the independent architecture review (technical PASS on head `c60ecb1`). It is a design decision, **not** a production GO: H3 and the AIR-902 import keep their separate operation gates  
 **Related work:** [AIR-929](https://trello.com/c/3k867meK) (this record); [AIR-775](https://trello.com/c/JrqUlFXd) and [AIR-829](https://trello.com/c/cBHFpMrP) (delivered [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) and [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md)); [AIR-902](https://trello.com/c/4JlUjOvZ) (Personal baseline import and its RCA); [AIR-910](https://trello.com/c/sLdjAMQB) (S6 and S9/S10 consumers); [AIR-388](https://trello.com/c/fFvwYLjM) (the original pragmatic decision)  
 **Supersedes:** None. It **amends** the *inferred pairs* clause of ADR 0241 decision 4 for one class of data (decision 1 below) and the exact clauses of ADR 0184, 0213, 0215 and INV-2 listed in decision 9; every other clause is retained  
 **Superseded by:** None
@@ -71,7 +71,7 @@ The cohort and the cutoff are the **pinned freeze** (`frozenAt` and manifest dig
 
 **Basis rules that hold under any selected basis:** `persisted_basis` never requires a missing raw name or year; the rule **never falls back** to `persisted_basis` when raw inputs are available and **contradict** the match (that pair is `conflict`); the cohort is the **original pre-ADR freeze**, never a rolling or newer one. The persisted mark records that the approved inferred plan wrote the method; the import writer did not itself rerun the matcher, so `persisted_basis` is **accepted historical provenance, not proof independently verified at apply**. Under choice A no new freeze, raw export reconstruction or upstream call is a prerequisite; the AIR-902 executor reports aggregate availability and mark-integrity counts from existing files only.
 
-**The narrowest alternative, put to the owner as the choice below:** where raw name and year are not retained, the persisted matcher provenance for the exact pair, plus the **current** Film-domain checks (predicates 1 and 3 to 6: current ownership, competing owners and export codes, contradiction, veto and retirement), is the basis (`persisted_basis`). It is not an upstream re-verification gate. Unavailable facts are reported separately per basis and never assumed.
+**The narrowest alternative, selected by the owner (option A, see the decision above):** where raw name and year are not retained, the persisted matcher provenance for the exact pair, plus the **current** Film-domain checks (predicates 1 and 3 to 6: current ownership, competing owners and export codes, contradiction, veto and retirement), is the basis (`persisted_basis`). It is not an upstream re-verification gate. Unavailable facts are reported separately per basis and never assumed.
 
 ### 6. Applicability to the 1,785 pairs, and what needs new checking
 
@@ -145,13 +145,9 @@ Independent narrow substeps; none depends on S4 activation, AIR-825, S5a (AIR-82
 | lossless reassignment after a baseline import | holder `film_id` moves through the ADR 0246 reassignment; content and `origin_film_id` unchanged; `planBaselineDelta` no longer reports `attribution_changed` |
 | any new or live inferred candidate | still candidate-only (ADR 0241 decision 4); no claim, no evidence row |
 
-## Owner choice in this record
+## Owner decision in this record
 
-**Proof basis for predicate 2 where the original export name and year are not retained** (decision 5). The rule as the owner approved it (ADR 0104) is title, year and uniqueness. The saved records persist only that the matcher proved them (`original_title_exact_year_unique`, export `sourceRef`), not the raw name and year.
-
-- **A (recommended).** `recomputed` where the raw inputs are retained, `persisted_basis` otherwise, always with the current ownership, competition, contradiction, veto and retirement checks and a fixed cohort. This changes the proof basis for the pairs without retained raw inputs from *re-evaluated now* to *proved at import and not contradicted now*. Evidence: the contract text above. Missing: the aggregate coverage that the AIR-902 executor reports.
-- **B.** `recomputed` only. Faithful to the original rule, but it may leave most pairs `input_unavailable` and the import blocked.
-- **C.** Keep ADR 0241's per-code upstream verification (rejected as the only path in Alternatives A).
+**Selected: option A** ([approval](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551)). `recomputed` when the retained raw inputs are available and consistent, otherwise `persisted_basis` for the fixed original pre-ADR historical cohort, with the exact persisted matching provenance and the **current** ownership, competition, contradiction, veto and retirement checks. No fallback when raw inputs contradict the match, no upstream verification prerequisite, no new Films, no widening of live admission or positive absence. The raw-input coverage and the pass rate stay **unmeasured**, and the offline aggregate report requested from the AIR-902 executor is **not** an additional implementation gate. Options B (`recomputed` only) and C (ADR 0241 per-code upstream verification as the only path) were not selected.
 
 ## Alternatives considered
 
@@ -161,7 +157,7 @@ Independent narrow substeps; none depends on S4 activation, AIR-825, S5a (AIR-82
 - **D. Verify a sample or a risk-based subset by upstream and accept the rest:** rejected as a gate. It requires upstream capacity that does not exist, would introduce an arbitrary threshold and does not change what the rule can know.
 - **E. Let Personal attribute by its own title/year heuristic:** rejected; it would create a second identity authority and bypass the planner.
 
-The only material choice is the proof basis above.
+The proof basis was the one material choice, decided above (option A).
 
 ## Consequences
 
@@ -173,7 +169,7 @@ This record is documentation only; reverting it is an ordinary reviewed document
 
 ## Evidence
 
-- **Original decision:** the owner's instruction of 2026-12-12 on [AIR-929](https://trello.com/c/3k867meK) (a revisit with direction, not a decision on this text); the 2026-11-08 [AIR-388](https://trello.com/c/fFvwYLjM#comment-6af092e25b9e2259c53d3e52) decision quoted by ADR 0104.
+- **Original decision:** the owner's disposition linked above; the owner's instruction of 2026-12-12 on [AIR-929](https://trello.com/c/3k867meK) (a revisit with direction, not a decision on this text); the 2026-11-08 [AIR-388](https://trello.com/c/fFvwYLjM#comment-6af092e25b9e2259c53d3e52) decision quoted by ADR 0104.
 - **Implementation:** none yet.
 - **Dated verification:** offline reading of ADR 0104, 0105, 0184, 0213, 0215, 0241, 0246, the export contract, the Personal baseline runbook and `main` `3683536`; RCA counts as quoted on the card (aggregated). No production readback, no frozen-bundle read, no upstream call, no test run for the planned fixtures.
 - **Uncertainty:** the raw name and year coverage of the saved inputs (not read here); the pass rate of each predicate over the cohort; the true false-match rate; whether the existing `0041`/`0042` triggers admit the accepted-inference row shape without a schema change (H1 confirms; a refusal returns to the owner); whether any applied Personal row already exists (the card states the import has not run, not re-verified live here).
