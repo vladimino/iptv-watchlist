@@ -54,3 +54,5 @@ Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the o
 ## Run and manifest identity
 
 A run pins the `manifestHash` and run id it was created under. Every entry point that uses the stored manifest (`hold`, `submit`, `complete`, successor recovery of a predecessor) first applies one check: the manifest must carry the run's id and exactly the run's pinned `manifestHash`. A valid, internally consistent manifest that is not the run's own is refused with `manifest_conflict` / `run_pin` before any intent is reconciled, promoted or dropped and before a terminal Event is emitted; the refusal writes nothing and keeps the pending intents. No new storage or hash protocol is involved.
+
+The check sits at the entry boundary, before any write: `complete` and successor recovery apply it (on each fresh run revision) BEFORE `healRetries` or any run persist, and the same-run `start` replay applies it next to its pin comparison. A pending retry heal under a mismatched pin therefore refuses `manifest_conflict`/`run_pin` with zero writes; restoring the pin restores the heal and the recovery.

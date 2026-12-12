@@ -241,6 +241,9 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   if(TERMINAL.has(run.status)&&run.retryHeal!=='pending')return null;
   const fence={control,lease,authority:{generation:authority.generation},gate};
   let current=run;
+  const recManifest=await readManifest(db,run.runId);                                        // identity BEFORE any write: a mismatched manifest refuses before a retry or the run is touched
+  if(recManifest&&manifestPinProblem(run,recManifest))throw new Refusal('manifest_conflict','run_pin',{status:'blocked',wrote:tally.wrote});
+  if(Object.keys(run.pending||{}).length&&!recManifest)throw new Refusal('run_not_found','manifest',{status:'blocked',wrote:tally.wrote});
   if(run.retryHeal==='pending'){
    const healed=await healRetries(run,{fence});
    if(healed.wrote)tally.wrote=true;
@@ -249,9 +252,6 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
    current=cleared;
    if(TERMINAL.has(run.status)){await persistRun(cleared,{lease,gate,expectRevision:run.revision??null});tally.wrote=true;return row.id;}
   }
-  const recManifest=await readManifest(db,run.runId);
-  if(Object.keys(current.pending||{}).length&&!recManifest)throw new Refusal('run_not_found','manifest',{status:'blocked',wrote:tally.wrote});
-  if(recManifest&&manifestPinProblem(current,recManifest))throw new Refusal('manifest_conflict','run_pin',{status:'blocked',wrote:tally.wrote});
   const rec=await reconcile(current,recManifest);
   const closed={...current,results:rec.results,status:'partial',stopReason:'lease_lost_recovered',recoveredByRunId:lease.runId,completedAt:iso(now())};
   delete closed.retryHeal;delete closed.pending;
@@ -356,7 +356,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     if(existing.cutoverGeneration!==cut.generation)return refuse('authority_moved',String(cut.generation));
     const manifest=await readManifest(db,runId);
     if(!manifest)return refuse('run_exists_without_manifest',runId);
-    const conflict=pinConflict(manifest);
+    const conflict=pinConflict(manifest)||(manifestPinProblem(existing,manifest)&&'run_pin');
     return conflict?refuse('manifest_conflict',conflict):{ok:true,status:'started',replay:true,manifest,wrote:false};
    }
    await recoverPredecessor({runId,lease:held,authority,control,tally,gate});
@@ -737,6 +737,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const run=await readRun(runId);
    if(!run||run.recoveredByRunId)return refuse(run?'run_recovered':'run_not_found',run?.recoveredByRunId);
    if(TERMINAL.has(run.status))return {ok:true,replay:true,status:run.status,wrote:tally.wrote};
+   if(manifest&&manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin',{wrote:tally.wrote});   // identity BEFORE any heal or run write, on each fresh revision
+   if(Object.keys(run.pending||{}).length&&!manifest)return refuse('run_not_found','manifest',{wrote:tally.wrote});
    let current=run;
    if(run.retryHeal==='pending'||Object.values(run.failures||{}).some(f=>f.healed!==true)){
     const healed=await healRetries(run,{fence});
@@ -746,8 +748,6 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     try{current=await persistRun(cleared,{lease:held,gate,expectRevision:run.revision??null});tally.wrote=true;}
     catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')continue;throw error;}
    }
-   if(manifest&&manifestPinProblem(current,manifest))return refuse('manifest_conflict','run_pin',{wrote:tally.wrote});   // a manifest that is not the run's pinned one is never reconciled against
-   if(Object.keys(current.pending||{}).length&&!manifest)return refuse('run_not_found','manifest',{wrote:tally.wrote});   // no terminal reconciliation without the manifest
    const rec=await reconcile(current,manifest);               // a committed Film whose receipt was lost is counted before the terminal Event, and a commit that lands after this read fails the count guard below
    current={...current,results:rec.results};delete current.pending;
    const pending=current.selectedIds.filter(id=>!current.results[id]&&!current.failures[id]);

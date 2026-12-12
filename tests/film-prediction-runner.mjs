@@ -1119,5 +1119,31 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const ev=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
  assert.equal(ev.added,1);assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
 }
+{
+ // P1.1e: the identity check precedes any heal or run write. A pending retry heal under a mismatched pin: complete, successor recovery and the same-run start replay refuse with ZERO writes, then the restored pin heals
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ let unreadable=false,armed=true;
+ w.runner=w.build({repository:{...w.repository,readRetry:async ids=>{if(armed)unreadable=true;return w.repository.readRetry(ids);},saveRetry:async args=>unreadable?{ok:false,refusal:'pointer_moved'}:w.repository.saveRetry(args),readCurrent:async ids=>{const out=await w.repository.readCurrent(ids);return unreadable?Object.fromEntries(Object.keys(out).map(id=>[id,{state:'unknown'}])):out;}}});
+ const out=await w.runner.submit({runId:'run1',lease:LEASE,items:[{...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}}]});
+ assert.equal(out.retryHeal,'pending',JSON.stringify(out));
+ unreadable=false;armed=false;                                                             // the pointer is readable again; only the pin is wrong
+ const realPin=(await runOf(w)).manifestHash;
+ sql(w.file,"UPDATE prediction_run SET document_json=json_set(document_json,'$.manifestHash','"+H('another run pin')+"') WHERE run_id='run1'");
+ const before=snapshot(w.file);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});
+ assert.equal(done.refusal,'manifest_conflict',JSON.stringify(done));assert.equal(done.detail,'run_pin');assert.equal(snapshot(w.file),before,'complete wrote nothing');
+ const replay=await w.runner.start({runId:'run1',size:10,context:CONTEXT,profile:PROFILE,lease:LEASE,invocation:INVOCATION});
+ assert.equal(replay.refusal,'manifest_conflict',JSON.stringify(replay));assert.equal(replay.detail,'run_pin');assert.equal(snapshot(w.file),before,'the start replay wrote nothing');
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});w.selected=[];
+ const next=await w.runner.start({runId:'run2',size:5,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ assert.equal(next.refusal,'manifest_conflict',JSON.stringify(next));assert.equal(snapshot(w.file),before,'successor recovery wrote nothing');
+ // restoring the pin restores the accepted recovery
+ sql(w.file,"UPDATE prediction_run SET document_json=json_set(document_json,'$.manifestHash','"+realPin+"') WHERE run_id='run1'");
+ const ok=await w.runner.start({runId:'run2',size:5,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ assert.equal(ok.ok,true,JSON.stringify(ok));
+ assert.equal((await runOf(w,'run1')).recoveredByRunId,'run2');
+ assert.equal(sql(w.file,"SELECT attempts FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,1);
+}
 
 console.log('film-prediction-runner: ok');
