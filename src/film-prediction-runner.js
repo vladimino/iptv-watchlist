@@ -251,6 +251,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   }
   const recManifest=await readManifest(db,run.runId);
   if(Object.keys(current.pending||{}).length&&!recManifest)throw new Refusal('run_not_found','manifest',{status:'blocked',wrote:tally.wrote});
+  if(recManifest&&manifestPinProblem(current,recManifest))throw new Refusal('manifest_conflict','run_pin',{status:'blocked',wrote:tally.wrote});
   const rec=await reconcile(current,recManifest);
   const closed={...current,results:rec.results,status:'partial',stopReason:'lease_lost_recovered',recoveredByRunId:lease.runId,completedAt:iso(now())};
   delete closed.retryHeal;delete closed.pending;
@@ -259,6 +260,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   tally.wrote=true;
   return row.id;
  }
+
+ // One identity contract between a run and its stored manifest: the run pins the manifest hash and run id it was created under, and a valid, internally consistent manifest that is not THAT manifest is never reconciled
+ // against, held into, submitted into or closed over. It is the already stored `manifestHash`, no new storage or hash protocol; it fails closed (typed refusal, zero writes) before any intent is promoted or dropped.
+ const manifestPinProblem=(run,manifest)=>!manifest||manifest.runId!==run.runId||!text(run.manifestHash)||manifest.manifestHash!==run.manifestHash?'run_pin':null;
 
  // A Film commit is its own batch and its receipt a later run write. The settlement is therefore a recoverable protocol: (A) the run durably records a settlement INTENT per Film (exact item digest, input digest,
  // version id, original issue time, settlement kind) under the revision compare-and-set, (B) the Film commits, (C) the receipt replaces the intent. A crash after B leaves an intent whose version exists; before any
@@ -449,6 +454,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(bad)return refuse(bad==='item_count'?'invalid_input':'payload_too_large',bad);
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
+  if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
   {const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
   const results=[],stageItems=[],seenIds=new Set();
   for(const submitted of items){
@@ -496,6 +502,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const {held,run,authority,control,gate}=await openRun({runId,lease,allowTerminal:true});
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
+  if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
   const terminal=TERMINAL.has(run.status);
   if(!terminal){const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
   const results={},work=[],failures={},pendingFailures=[];
@@ -739,6 +746,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     try{current=await persistRun(cleared,{lease:held,gate,expectRevision:run.revision??null});tally.wrote=true;}
     catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')continue;throw error;}
    }
+   if(manifest&&manifestPinProblem(current,manifest))return refuse('manifest_conflict','run_pin',{wrote:tally.wrote});   // a manifest that is not the run's pinned one is never reconciled against
    if(Object.keys(current.pending||{}).length&&!manifest)return refuse('run_not_found','manifest',{wrote:tally.wrote});   // no terminal reconciliation without the manifest
    const rec=await reconcile(current,manifest);               // a committed Film whose receipt was lost is counted before the terminal Event, and a commit that lands after this read fails the count guard below
    current={...current,results:rec.results};delete current.pending;

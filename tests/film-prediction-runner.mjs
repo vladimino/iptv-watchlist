@@ -1029,4 +1029,95 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  assert.equal((await w.runner.complete({runId:'run1',lease:LEASE})).ok,true);
  assert.equal(sql(w.file,"SELECT attempts FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,1);
 }
+// ---- 22. review round 5: one run/manifest identity contract, and the two competing success/failure orderings at the settlement boundary ---------------------------------------------------------------------
+{
+ // a valid, internally consistent manifest that is NOT the run's pinned one (different run pin), with a committed version whose receipt was lost: every entry point refuses typed, nothing is closed, the intent survives
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const lossy=w.build({repository:{...w.repository,commitVersion:async args=>{await w.repository.commitVersion(args);throw new Error('response lost');}}});
+ const lost=await lossy.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(lost.results['film:1'].outcome,'unknown',JSON.stringify(lost));
+ const pendingBefore=(await runOf(w)).pending['film:1'];assert.ok(pendingBefore);
+ const realPin=(await runOf(w)).manifestHash;
+ sql(w.file,"UPDATE prediction_run SET document_json=json_set(document_json,'$.manifestHash','"+H('another run pin')+"') WHERE run_id='run1'");
+ const events=()=>count(w.file,'prediction_event_outbox');
+ const complete=await w.runner.complete({runId:'run1',lease:LEASE});
+ assert.equal(complete.ok,false,JSON.stringify(complete));assert.equal(complete.refusal,'manifest_conflict');assert.equal(complete.detail,'run_pin');
+ assert.equal(events(),0,'no terminal Event under a mismatched manifest');
+ const run=await runOf(w);assert.equal(run.status,'running');assert.deepEqual(run.pending['film:1'],pendingBefore,'the pending intent is not lost');
+ const held=await w.runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});assert.equal(held.refusal,'manifest_conflict');
+ const sub=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});assert.equal(sub.refusal,'manifest_conflict');assert.equal(sub.detail,'run_pin');assert.equal(sub.wrote,false);
+ assert.equal(count(w.file,'film_prediction_version'),1);assert.equal(count(w.file,'film_prediction_retry'),0);
+ // successor recovery refuses too: the predecessor is neither closed nor stripped of its intent
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});w.selected=[];
+ const next=await w.runner.start({runId:'run2',size:5,context:CONTEXT,profile:PROFILE,lease:LEASE2});
+ assert.equal(next.ok,false,JSON.stringify(next));assert.equal(next.refusal,'manifest_conflict',JSON.stringify(next));
+ const still=await runOf(w,'run1');assert.equal(still.status,'running');assert.deepEqual(still.pending['film:1'],pendingBefore);assert.equal(still.recoveredByRunId,undefined);
+ assert.equal(events(),0);
+ // restoring the pin (and the original lease holder) restores the accepted successful case
+ leaseRow(w.file);
+ sql(w.file,"UPDATE prediction_run SET document_json=json_set(document_json,'$.manifestHash','"+realPin+"') WHERE run_id='run1'");
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ assert.equal(JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).added,1);
+}
+{
+ // (a) a failure wins before the valid submit reserves its intent: the valid submit is refused, no version, one retry attempt, counters say failed
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const bad={...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}};
+ let inner=null,armed=true;
+ const pausing=w.build({repository:{...w.repository,readCurrent:async ids=>{
+  const out=await w.repository.readCurrent(ids);
+  if(armed){armed=false;inner=await w.runner.submit({runId:'run1',lease:LEASE,items:[bad]});}
+  return out;}}});
+ const outer=await pausing.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});
+ assert.equal(inner.results['film:1'].status,'validation_failure',JSON.stringify(inner));
+ assert.notEqual(outer.results?.['film:1']?.status,'created',JSON.stringify(outer));
+ assert.equal(count(w.file,'film_prediction_version'),0,'no version after the failure won');
+ assert.equal(sql(w.file,"SELECT attempts FROM film_prediction_retry WHERE film_id='film:1'")[0].attempts,1);
+ const run=await runOf(w);assert.ok(run.failures['film:1']);assert.equal(run.results['film:1'],undefined);assert.equal(run.pending?.['film:1'],undefined);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ const ev=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(ev.added??0,0);assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
+}
+{
+ // (b) the valid commit wins before a failure that read the OLD pointer tries to reserve: the failure is refused, no retry row, one version, one success counted
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const bad={...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}};
+ let inner=null,armed=true;
+ const pausing=w.build({repository:{...w.repository,readCurrent:async ids=>{
+  const out=await w.repository.readCurrent(ids);
+  if(armed){armed=false;inner=await w.runner.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});}
+  return out;}}});
+ const outer=await pausing.submit({runId:'run1',lease:LEASE,items:[bad]});
+ assert.equal(inner.results['film:1'].status,'created',JSON.stringify(inner));
+ assert.notEqual(outer.results?.['film:1']?.status,'validation_failure',JSON.stringify(outer));
+ assert.equal(count(w.file,'film_prediction_version'),1);assert.equal(count(w.file,'film_prediction_retry'),0,'the losing failure wrote no retry');
+ const run=await runOf(w);assert.equal(run.results['film:1'].status,'created');assert.equal(run.failures?.['film:1'],undefined);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ const ev=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(ev.added,1);
+}
+{
+ // (b') the receipt gap: the valid commit landed and its response (receipt) was lost, THEN a failure that read the old pointer tries to reserve: it is refused while the intent stands, never a contradictory failure
+ const w=world();
+ const {manifest}=await started(w,{ids:['film:1']});
+ const bad={...submitOf(manifest,'film:1'),prediction:{...predictionOf(),predictedRating:9}};
+ const lossy=w.build({repository:{...w.repository,commitVersion:async args=>{await w.repository.commitVersion(args);throw new Error('response lost');}}});
+ let inner=null,armed=true;
+ const pausing=w.build({repository:{...w.repository,readCurrent:async ids=>{
+  const out=await w.repository.readCurrent(ids);
+  if(armed){armed=false;inner=await lossy.submit({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1')]});}
+  return out;}}});
+ const outer=await pausing.submit({runId:'run1',lease:LEASE,items:[bad]});
+ assert.equal(inner.results['film:1'].outcome,'unknown',JSON.stringify(inner));
+ assert.notEqual(outer.results?.['film:1']?.status,'validation_failure',JSON.stringify(outer));
+ assert.equal(count(w.file,'film_prediction_retry'),0);assert.equal(count(w.file,'film_prediction_version'),1);
+ const run=await runOf(w);assert.ok(run.pending['film:1']);assert.equal(run.failures?.['film:1'],undefined);
+ const done=await w.runner.complete({runId:'run1',lease:LEASE});assert.equal(done.ok,true,JSON.stringify(done));
+ const ev=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json);
+ assert.equal(ev.added,1);assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
+}
+
 console.log('film-prediction-runner: ok');
