@@ -484,5 +484,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-900 Personal G1: migration 0073 applied to production D1 (v72 to v73, listing capture at prefix 24), preflight, readback and limits | [d1-migration/air-900-0073-apply-2026-12-10.md](d1-migration/air-900-0073-apply-2026-12-10.md) |
 | AIR-901 Watchlist listing evidence seed, catch-up and seal: operator package and offline proof on the real chain (no production operation) | [d1-migration/air-901-listing-evidence-offline-2026-12-10.md](d1-migration/air-901-listing-evidence-offline-2026-12-10.md) |
 | AIR-721 current film titles in Events: offline proof (no production operation) | [events/air-721-event-film-titles-2026-12-09.md](events/air-721-event-film-titles-2026-12-09.md) |
+| AIR-721 follow-up: Discovery Russian title into canonical localization (offline proof, no production operation) | [events/air-721-discovery-localization-source-2026-12-09.md](events/air-721-discovery-localization-source-2026-12-09.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
