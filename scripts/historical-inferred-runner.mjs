@@ -89,7 +89,7 @@ const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.i
 // disagrees with the store stops the run. Nothing here caches a write-time fence: each written item is freshly planned, compared with its approved pins, guarded atomically and read back.
 const PROGRESS_V=1;
 const reasonOf=error=>(error?.details?.status===429||error?.cause?.details?.status===429||/too many requests|rate limit/i.test(String(error?.cause?.message??error?.message??'')))?'rate_limited':String(error?.code||'error');
-export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null}={}){
+export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null,halted=null}={}){
  const refuse=reason=>({state:'refused',reason,writes:0});
  if(!confirmGo||typeof requestId!=='string'||!requestId.trim())return refuse('apply_gate_missing');
  if(!progress||typeof progress.load!=='function'||typeof progress.save!=='function')return refuse('progress_required');
@@ -110,11 +110,14 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  if(!Number.isInteger(state.done)||state.done<0||state.done>total||(state.inFlight!==null&&(typeof state.inFlight!=='string'||state.done>=total||manifest.items[state.done].key!==state.inFlight)))return refuse('progress_corrupt');
  const out={state:'partial',total,done:state.done,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
  const detail=[];
- let stop=false,budget=limit,checkpointBroken=false;
+ let stop=false,budget=limit,checkpointBroken=false,at=null,unconfirmed=null;
  const eventOf=item=>'historical-inferred:'+manifest.digest.slice(0,24)+':'+item.key.slice(0,24);
  const read=async item=>{try{return await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){return {done:false,unreadable:reasonOf(error)};}};
  const stopAt=(item,reason,kind)=>{if(kind==='unknown')out.unknown++;else out.drift++;out.stopped={key:item.key,reason,state:kind};stop=true;detail.push({key:item.key,outcome:kind,reason});};
- const save=async()=>{await progress.save({v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done:state.done,inFlight:state.inFlight});};
+ // The in-memory state moves ONLY after the save succeeded: `state` is always the last DURABLE checkpoint, never a proposed one, so a failed save is attributed to the exact item and never counts the unsaved prefix as confirmed.
+ const checkpoint=async(done,inFlight)=>{await progress.save({v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done,inFlight});state.done=done;state.inFlight=inFlight;};
+ // `halted()` is the transport-level signal of the production binding (an HTTP 429 or an unresolved write uncertainty): it ends the run AFTER the current item is settled and checkpointed; no further cohort item is started.
+ const haltReason=()=>{try{return halted?halted()||null:null;}catch{return 'halt_check_failed';}};
  try{
   // 1. the last confirmed item must still read back (a progress file that disagrees with the store is a STOP, never trusted)
   if(state.done>0){
@@ -123,36 +126,41 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
   }
   // 2. an item whose write was started but not confirmed is reconciled exactly before anything else
   if(!stop&&state.inFlight!==null){
-   const item=manifest.items[state.done],back=await read(item);
-   if(back.done){state.done++;state.inFlight=null;await save();detail.push({key:item.key,outcome:'done',recovered:true});}
+   const item=manifest.items[state.done],back=await read(item);at=item;
+   if(back.done){await checkpoint(state.done+1,null);detail.push({key:item.key,outcome:'done',recovered:true});}
    else if(back.unreadable)stopAt(item,back.unreadable,'unknown');
   }
   // 3. the next items, one after another, until the write budget or the first STOP
   while(!stop&&budget>0&&state.done<total){
-   const item=manifest.items[state.done];
+   const item=manifest.items[state.done];at=item;
+   const halt=haltReason();
+   if(halt){out.stopped={key:item.key,reason:halt,state:'halted'};stop=true;detail.push({key:item.key,outcome:'halted',reason:halt});break;}
    const before=await read(item);
    if(before.unreadable){stopAt(item,before.unreadable,'unknown');break;}
-   if(before.done){state.done++;state.inFlight=null;await save();detail.push({key:item.key,outcome:'done'});continue;}
-   state.inFlight=item.key;await save();
+   if(before.done){await checkpoint(state.done+1,null);detail.push({key:item.key,outcome:'done'});continue;}
+   await checkpoint(state.done,item.key);
    let result;
    try{
     result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
-   }catch(error){stopAt(item,reasonOf(error),'unknown');break;}
+   }catch(error){stopAt(item,haltReason()?'rate_limited':reasonOf(error),'unknown');break;}
    const reread=await read(item);
    if(reread.done){
-    state.done++;state.inFlight=null;await save();
-    if(result.state==='written'){out.writtenNow++;budget--;detail.push({key:item.key,outcome:'written'});}else detail.push({key:item.key,outcome:'done',recovered:true});
+    // the item IS committed and read back; until its checkpoint is durable it is reported as committed-but-checkpoint-unconfirmed
+    unconfirmed=item.key;const wrote=result.state==='written';if(wrote){out.writtenNow++;budget--;}
+    await checkpoint(state.done+1,null);unconfirmed=null;
+    detail.push(wrote?{key:item.key,outcome:'written'}:{key:item.key,outcome:'done',recovered:true});
     continue;
    }
    if(result.state==='written'||result.state==='unknown'||result.state==='deferred'||reread.unreadable)stopAt(item,reread.unreadable||result.reason||result.outcomeState||'readback_not_confirmed','unknown');
-   else{state.inFlight=null;await save();stopAt(item,result.reason||'drift','drift');}
+   else{await checkpoint(state.done,null);stopAt(item,result.reason||'drift','drift');}
   }
  }catch(error){
   // the progress record itself could not be saved: nothing after it is attempted
-  const at=manifest.items[Math.min(state.done,total-1)];
-  if(!out.stopped)stopAt(at,'progress_unwritable','unknown');
+  if(!out.stopped)stopAt(at??manifest.items[Math.min(state.done,total-1)],'progress_unwritable','unknown');
+  if(unconfirmed){out.committedUnconfirmed=1;detail.push({key:unconfirmed,outcome:'committed_checkpoint_unconfirmed'});}
  }
  out.done=checkpointBroken?state.done-1:state.done;
+ out.committedUnconfirmed=out.committedUnconfirmed??0;
  out.pending=total-out.done-out.unknown-out.drift;
  out.remaining=total-out.done;
  out.state=out.stopped?'stopped':(out.remaining===0?'complete':'partial');
@@ -163,12 +171,15 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
 export async function verifyManifest(env,{manifest,expectedDigest}={}){
  if(!await validManifest(manifest))return {state:'refused',reason:'manifest_invalid'};
  if(expectedDigest!==manifest.digest)return {state:'refused',reason:'manifest_pin_mismatch'};
- const out={state:'incomplete',total:manifest.items.length,verified:0,notDone:0,unreadable:0,firstProblem:null};
+ const out={state:'incomplete',total:manifest.items.length,verified:0,notDone:0,unreadable:0,unexamined:0,firstProblem:null};
+ let examined=0;
  for(const item of manifest.items){
+  examined++;
   let back;
   try{back=await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){back={done:false,unreadable:reasonOf(error)};}
   if(back.done)out.verified++;else{if(back.unreadable)out.unreadable++;else out.notDone++;out.firstProblem=out.firstProblem||{key:item.key,reason:back.unreadable||back.reason||'not_done'};if(back.unreadable)break;}
  }
+ out.unexamined=out.total-examined;
  out.state=out.verified===out.total?'verified':'incomplete';
  return out;
 }
@@ -211,11 +222,16 @@ async function main(argv){
   fs.writeFileSync(need('--manifest-out'),JSON.stringify(done.manifest,null,1),{mode:0o600});
   console.log(JSON.stringify(done.aggregate,null,1));process.exit(0);
  }
- let env,close=()=>{},candidatesOf=catalogCandidates,transport=null;
+ let env,close=()=>{},candidatesOf=catalogCandidates,transport=null,halted=null;
  if(args.get('--binding')==='production'){
   const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
-  const opened=await openProductionBinding(process.env,globalThis.fetch);
+  // optional pacing below the measured account rate: requests leave the process at least `--pace-ms` apart (one serial operator loop)
+  const paceMs=args.has('--pace-ms')?Number(args.get('--pace-ms')):0;let nextAt=0;
+  const paced=paceMs>0?async(...a)=>{const wait=Math.max(0,nextAt-Date.now());nextAt=Math.max(nextAt,Date.now())+paceMs;if(wait)await new Promise(r=>setTimeout(r,wait));return globalThis.fetch(...a);}:globalThis.fetch;
+  const opened=await openProductionBinding(process.env,paced);
   env={DB:opened.binding};transport=opened.ctx?.transport??null;
+  const {writeStateOf}=await import('./letterboxd-claim-historical-production.mjs');
+  halted=()=>transport?.halted?'rate_limited':(writeStateOf(opened.ctx)==='unknown'?'write_uncertain':null);
  }else{
   const mod=await import(pathToFileURL(need('--env-module')).href);
   env=await mod.createEnv();if(mod.candidates)candidatesOf=()=>mod.candidates;
@@ -234,12 +250,13 @@ async function main(argv){
   result=built.aggregate;
  }else if(mode==='execute'){
   const manifest=readJson('--manifest');
-  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress'))});
+  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress')),halted});
   ({detail,...result}=run);
  }else if(mode==='verify'){
   result=await verifyManifest(env,{manifest:readJson('--manifest'),expectedDigest:need('--expected-manifest-digest')});
  }else throw new Error('unknown --mode');
- if(transport)result.transport={requests:transport.requests,rowsRead:transport.rowsRead,rowsWritten:transport.rowsWritten};
+ if(transport)result.transport={requests:transport.requests,rowsRead:transport.rowsRead,rowsWritten:transport.rowsWritten,rateLimited:transport.rateLimited||0,halted:!!transport.halted};
+ if(args.get('--result-log'))fs.appendFileSync(args.get('--result-log'),JSON.stringify({at:new Date().toISOString(),mode,...result})+'\n',{mode:0o600});
  if(detail&&args.get('--detail-out'))fs.writeFileSync(args.get('--detail-out'),JSON.stringify(detail,null,1),{mode:0o600});
  close();
  console.log(JSON.stringify(result,null,1));

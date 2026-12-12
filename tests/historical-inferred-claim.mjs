@@ -546,6 +546,7 @@ console.log('sections 1-8 ok');
   const flaky={load:inner.load,save:async r=>{saves++;if(saves===4)throw new Error('disk');return inner.save(r);}}; // save 1: inFlight L1, 2: done 1, 3: inFlight L2, 4: done 2 (fails)
   const r1=await runner(S,flaky);assert.equal(r1.state,'stopped');assert.equal(r1.stopped.reason,'progress_unwritable');assert.equal(histRows(S.file),2,'the second claim is committed');
   assert.equal(inner.peek().done,1);assert.ok(inner.peek().inFlight);
+  assert.equal(r1.done,1,'done is the last DURABLE checkpoint');assert.equal(r1.unknown,1);assert.equal(r1.committedUnconfirmed,1);assert.equal(r1.writtenNow,2,'the committed item is counted as written');assert.equal(r1.pending,3);assert.equal(r1.remaining,4);assert.equal(r1.done+r1.pending+r1.unknown+r1.drift,r1.total);assert.equal(r1.stopped.key,S.built.manifest.items[1].key,'the failure is attributed to the exact in-flight item');
   const receiptsBefore=receipts(S.file);
   const r2=await runner(S,inner);assert.equal(r2.state,'complete');assert.equal(r2.writtenNow,3,'the reconciled item is not written again');assert.equal(histRows(S.file),5);assert.equal(receipts(S.file),receiptsBefore+3);
  }
@@ -577,6 +578,44 @@ console.log('sections 1-8 ok');
   limited.on=true;
   const r=await runner(S,prog,{env:limited});assert.equal(r.state,'stopped');assert.equal(r.stopped.reason,'rate_limited');assert.equal(r.writtenNow,0);assert.equal(histRows(S.file),0);assert.equal(r.done+r.pending+r.unknown+r.drift,r.total);
  }
+ // (e2) the LAST item: its post-readback save fails -> no negative or overlapping counts; the resume completes without a rewrite
+ {
+  const S=await setup(2),inner=memProgress();let saves=0;
+  const flaky={load:inner.load,save:async r=>{saves++;if(saves===4)throw new Error('disk');return inner.save(r);}}; // 1 inFlight, 2 done 1, 3 inFlight, 4 done 2 (fails)
+  const r1=await runner(S,flaky);assert.equal(r1.state,'stopped');assert.equal(r1.stopped.reason,'progress_unwritable');
+  assert.deepEqual([r1.done,r1.unknown,r1.pending,r1.remaining,r1.committedUnconfirmed,r1.writtenNow],[1,1,0,1,1,2],JSON.stringify(r1));
+  const rows=histRows(S.file),receiptsBefore=receipts(S.file);
+  const r2=await runner(S,inner);assert.equal(r2.state,'complete');assert.equal(r2.writtenNow,0);assert.equal(histRows(S.file),rows);assert.equal(receipts(S.file),receiptsBefore);
+ }
+ // (e3) a REAL REST adapter path: HTTP 429 on the claim batch (the batch committed, the reply is the 429) -> the settled item is checkpointed, NO further item is started, the 429 is latched at the metered fetch
+ {
+  const {createD1Adapter}=await import('../scripts/d1-adapter.mjs');
+  const P=await import('../scripts/published-epg-production.mjs');
+  const Q=await import('../scripts/letterboxd-claim-historical-production.mjs');
+  const S=await setup(3),prog=memProgress();let limited=false,writes=0;
+  const json=text=>{const out=sqliteSync(['-json','-bail',S.file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26}).stdout.trim();return out?JSON.parse(out):[];};
+  const fetchImpl=async(url,init={})=>{
+   if((init.method||'GET')==='GET')return new Response(JSON.stringify({success:true,result:{uuid:P.PRODUCTION_DATABASE_ID,name:P.PRODUCTION_DATABASE_NAME}}),{status:200});
+   const body=JSON.parse(init.body),statements=(body.batch||[{sql:body.sql}]).map(item=>item.sql.replace(/;?\s*$/,''));
+   if(statements.every(t=>/^\s*(SELECT|WITH)/i.test(t)))return new Response(JSON.stringify({success:true,result:statements.map(t=>({success:true,results:json(t),meta:{}}))}),{status:200});
+   writes++;
+   const r=sqliteSync(['-bail',S.file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(t=>t+';').join('\n')+'\nCOMMIT;',encoding:'utf8',maxBuffer:1<<26});
+   if(r.status!==0)return new Response(JSON.stringify({success:false,errors:[{message:String(r.stderr).slice(0,80)}]}),{status:400});
+   if(!limited&&statements.some(t=>/INSERT INTO film_external_id/.test(t))){limited=true;return new Response(JSON.stringify({success:false,errors:[{message:'rate limited'}]}),{status:429});}
+   return new Response(JSON.stringify({success:true,result:statements.map(()=>({success:true,results:[],meta:{}}))}),{status:200});
+  };
+  const ctx={writeState:'none',transport:{requests:0,rowsRead:0,rowsWritten:0}};
+  const adapter=await Q.trackWrites(createD1Adapter({target:P.productionTarget({D1_BACKFILL_ACCOUNT_ID:P.PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'dummy-not-a-credential'}),databaseId:P.PRODUCTION_DATABASE_ID,fetchImpl:Q.meteredFetch(fetchImpl,ctx.transport),retries:0}),ctx);
+  const env={DB:await Q.strictBinding(adapter)};
+  const halted=()=>ctx.transport.halted?'rate_limited':(Q.writeStateOf(ctx)==='unknown'?'write_uncertain':null);
+  const r=await runner(S,prog,{env,halted});
+  assert.equal(limited,true);assert.equal(ctx.transport.halted,true,'the 429 is latched at the metered fetch');
+  assert.equal(r.state,'stopped');assert.equal(R.EXIT[r.state],4);
+  assert.equal(histRows(S.file),1,'the committed item is the only one; no next item was started');
+  assert.equal(r.done+r.pending+r.unknown+r.drift,r.total,JSON.stringify(r));assert.ok(r.done<=1);
+  const stopped=r.stopped.reason;assert.ok(['rate_limited','write_uncertain'].includes(stopped),stopped);
+  assert.equal(writes<=3,true,'no write after the 429: '+writes);
+ }
  // (f) the one final independent full-cohort readback
  {
   const S=await setup(4),prog=memProgress();
@@ -584,7 +623,8 @@ console.log('sections 1-8 ok');
   const v=await R.verifyManifest(envOf(S.file),{manifest:S.built.manifest,expectedDigest:S.built.manifest.digest});assert.equal(v.state,'verified');assert.equal(v.verified,4);
   assert.equal((await R.verifyManifest(envOf(S.file),{manifest:S.built.manifest,expectedDigest:sha('other')})).reason,'manifest_pin_mismatch');
   sqlite(S.file,"DELETE FROM film_external_id WHERE film_id='"+S.built.manifest.items[2].pins.filmId+"' AND scheme='letterboxd'");
-  const w=await R.verifyManifest(envOf(S.file),{manifest:S.built.manifest,expectedDigest:S.built.manifest.digest});assert.equal(w.state,'incomplete');assert.equal(w.verified,3);assert.equal(w.notDone,1);
+  const w=await R.verifyManifest(envOf(S.file),{manifest:S.built.manifest,expectedDigest:S.built.manifest.digest});assert.equal(w.state,'incomplete');assert.equal(w.verified,3);assert.equal(w.notDone,1);assert.equal(w.unexamined,0);
+  {const lim={DB:{prepare:sql=>{const inner=envOf(S.file).DB.prepare(sql);return {...inner,bind:(...x)=>{const b=inner.bind(...x);const boom=async()=>{throw Object.assign(new Error('limited'),{code:'request',details:{status:429}});};return {...b,first:boom,all:boom};}};}}};const u=await R.verifyManifest(lim,{manifest:S.built.manifest,expectedDigest:S.built.manifest.digest});assert.equal(u.state,'incomplete');assert.equal(u.unreadable,1);assert.equal(u.unexamined,S.built.manifest.items.length-1);assert.equal(u.verified+u.notDone+u.unreadable+u.unexamined,u.total);}
  }
  // (g) a new executable SHA without a new selection: the same items and pins, only the executable and the derived digest change
  {

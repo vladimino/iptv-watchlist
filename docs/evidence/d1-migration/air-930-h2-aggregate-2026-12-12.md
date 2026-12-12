@@ -36,3 +36,7 @@ The first runner re-read every item on every invocation: at least 1785 x 149 = 2
 Limit of the proof: a run at N = 1785 hits a size limit of the test stand-in (its JSON output for the large links document is truncated), not a product path. Cost is extrapolated linearly from the constant per-invocation figure: about 70 reads and 36 write statements per written item (about 190,000 statements for 1785) plus 7,140 readback reads. Offline scenarios also cover interrupted-before-checkpoint resume, mismatched or corrupt progress, drift mid-cohort, HTTP 429 as a terminal STOP, and offline executable rebase with equal items and pins.
 
 The duration is an estimate from measured H2 latency (about 0.2 to 0.36 s per request, API limit near 4 requests per second), not an SLA.
+
+## Controller review residuals (same PR)
+
+A failed checkpoint save is now attributed to the exact in-flight item with non-overlapping accounting (including the last item and the resume); `verify` reports the unexamined suffix; an HTTP 429 or write uncertainty latched at the metered fetch ends the run after the current item is settled, proved offline through the real REST adapter path (429 on a committed claim batch, no next item started). Physical requests, not SQL statements, are the pacing unit.
