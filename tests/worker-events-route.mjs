@@ -35,7 +35,7 @@ const epgRun=()=>({runId:'r1',stage:'complete',completedAt:'2026-12-09T10:00:00.
 context.__env=null;context.__run=null;
 const flushEpg=async(env,run)=>{context.__env=env;context.__run=run;return call('flushEpgEvent(__env,__run)');};
 const flushWl=async(env,run)=>{context.__env=env;context.__run=run;return call('flushWatchlistEvent(__env,__run)');};
-const guard=async env=>{context.__env=env;try{await call('guardLegacyJournalWrite(__env)');return 'passed';}catch(error){return error.code||error.message;}};
+const guard=async env=>{context.__env=env;try{await call("legacyJournalEffect(__env,'test',async()=>{})");return 'passed';}catch(error){return error.code||error.message;}};
 
 // d1: the adapter is used and no R2 object is written
 {

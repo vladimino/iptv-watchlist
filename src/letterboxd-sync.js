@@ -7,7 +7,7 @@
 // INERT: the mode table is empty by default, which reads as `external`, so `ensure` creates nothing. No cron or binding names this
 // module (AIR-571). Everything here is D1 (env.DB) plus one create-only R2 put per Event; it reads no EPG, Discovery or resolver state.
 import {applyFailure, cooldownMs} from './domain/orchestration-policy.js';
-import {readEventAuthority, eventRoute, guardLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
+import {readEventAuthority, eventRoute, withLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
 import {planEventInsert, publishEvent} from './event-record-store.js';
 import {latestDueSlot, nextSlot, previousSlot, slotInstanceId, slotEventKey, parseSlotKey} from './domain/letterboxd-slots.js';
 
@@ -348,7 +348,7 @@ async function putEvent(env, row) {
   const event = {id: row.event_key, ...payload};
   if (Number(event.pub) === 2) {
     if (typeof commitPublishedPayload !== 'function') return 'failed';
-    try { return await commitPublishedPayload(env, event); } catch { return 'failed'; }
+    return await commitPublishedPayload(env, event);
   }
   const saved = await env.BUCKET.put(eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
   return saved === null ? 'exists' : 'written';
@@ -375,7 +375,7 @@ export async function deliverEvents(env, {now = Date.now(), limit = LIMITS.event
   try { route = eventRoute(await readEventAuthority(env)); } catch { return {delivered: 0, failed: 0, pending: rows.length, skipped: 'authority_unavailable'}; }
   for (const row of rows) {
     let result;
-    try { result = route === 'd1' ? await publishSlotEventD1(env, row, now) : (await guardLegacyEventWrite(env), await putEvent(env, row)); } catch { result = 'failed'; }
+    try { result = route === 'd1' ? await publishSlotEventD1(env, row, now) : await withLegacyEventWrite(env, 'slot', () => putEvent(env, row)); } catch { result = 'failed'; }
     if (result === 'written' || result === 'exists') {
       await batch(env, [dbOf(env).prepare("UPDATE letterboxd_slot_event SET status = 'delivered', attempts = attempts + 1, delivered_at = ?, next_retry_at = NULL WHERE slot_key = ? AND type = ? AND status = 'pending'").bind(iso(now), row.slot_key, row.type)]);
       delivered++;

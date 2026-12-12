@@ -30,6 +30,7 @@ export const EVENT_AUTHORITY_TRIGGERS=Object.freeze(['event_authority_assert_ins
 const TABLE='event_authority';
 const FENCE_TABLE='event_authority_assert';
 const ADMISSION_TABLE='event_write_admission';
+const INFLIGHT_TABLE='event_write_inflight';
 export const eventWriteClosedError=()=>failed('event_write_closed');
 
 const unavailable=(cause,reason)=>{if(cause?.code==='write_uncertain'||cause?.name==='BudgetExceeded')return cause;const error=failed('event_authority_unavailable',cause);if(reason)error.reason=reason;return error;};
@@ -172,3 +173,48 @@ export function fenceStatement(env,condition){
 }
 // The named abort of the sink trigger, or the sink's own CHECK when that trigger is missing: both are a refused (false) assertion.
 export const FENCE_VIOLATION=/event_authority_fence|event_authority_assert_ok/;
+
+// ---- the in-flight bracket of a LEGACY Event effect (C2 window, temporary; retired with the legacy writers) ------------------------------------------------------------------------------------------------
+// ONE shared seam for every legacy R2 journal effect (a put or delete under events/items/ or events/pub/, a publication commit, a legacy mutation). `withLegacyEventWrite(env, writer, effect)`:
+//   1. the marker/closed precheck (`guardLegacyEventWrite`), then REGISTRATION: one batch inserts a token only while the admission row says `closed=0` and asserts that it did, so a registration either
+//      happens before the close (and is counted by the drain) or is refused (`event_write_closed`); there is no third outcome;
+//   2. the effect runs;
+//   3. the token is released ONLY after the effect returned (settled). An effect that threw has an unknown outcome (the put may have landed), so its token stays UNRESOLVED unless the error carries
+//      `noEffect` (a refusal raised before any put). No timer, no TTL and no automatic recovery releases a token: an unresolved token stops the switch and is the owner's to dispose.
+// Without the admission control installed there is no registration (the C2 preflight requires it installed). The effect's result and errors pass through unchanged.
+export async function withLegacyEventWrite(env,writer,effect){
+ const authority=await guardLegacyEventWrite(env);
+ let token=null;
+ if(authority.admission?.installed){
+  token=globalThis.crypto.randomUUID();
+  try{
+   await env.DB.batch([
+    env.DB.prepare('INSERT INTO '+INFLIGHT_TABLE+' (token,writer,registered_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM '+ADMISSION_TABLE+' WHERE id=1 AND closed=0)').bind(token,String(writer).slice(0,64),new Date().toISOString()),
+    fenceStatement(env,{sql:'changes() = 1',params:[]}),
+   ]);
+  }catch(error){
+   if(FENCE_VIOLATION.test(String(error?.message??error)))throw eventWriteClosedError();
+   throw unavailable(error,'registration_failed');
+  }
+ }
+ let result;
+ try{result=await effect();}
+ catch(error){
+  if(token&&error?.noEffect===true)await releaseLegacyEventWrite(env,token);
+  throw error;
+ }
+ if(token)await releaseLegacyEventWrite(env,token);
+ return result;
+}
+// A failed release leaves the token unresolved (the safe direction: it blocks the drain and the owner reconciles it); it never fails the settled effect.
+async function releaseLegacyEventWrite(env,token){
+ try{await env.DB.prepare('DELETE FROM '+INFLIGHT_TABLE+' WHERE token=?').bind(token).run();return true;}
+ catch{return false;}
+}
+// The drain proof: admission closed AND no unresolved registration. -> {installed, closed, unresolved:[{token,writer,registered_at}], drained}. Read-only.
+export async function legacyEventWritesDrained(env){
+ const authority=await readEventAuthority(env);
+ if(!authority.admission?.installed)return {installed:false,closed:false,unresolved:[],drained:false};
+ const rows=await many(database(env),'SELECT token,writer,registered_at FROM '+INFLIGHT_TABLE+' ORDER BY registered_at');
+ return {installed:true,closed:authority.admission.closed,unresolved:rows,drained:authority.admission.closed&&rows.length===0};
+}

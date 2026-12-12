@@ -6,7 +6,7 @@ Status: **work in progress, offline L0/L1 only.** Read against `main` at `b8726e
 
 Every writer, reader and mutation below now takes its route from the ONE Events authority marker (`src/event-authority.js`), read fresh per delivery: `r2`/not installed -> the unchanged legacy path, `d1` -> the delivered D1 adapter, unreadable or inconsistent marker -> nothing is delivered and nothing falls back to legacy. While the marker is `r2` (production today) the legacy behaviour is unchanged. The adapters are reached through the Worker bundle scope (`build.mjs`), not through ES imports.
 
-Every legacy write to the R2 journal also takes a fresh precheck (`guardLegacyJournalWrite` in `src/worker.js`, `guardLegacyEventWrite` elsewhere). It is a precheck, not a transaction with the R2 put: after the switch the guarantee that no old invocation writes R2 is the C2 drain proof, and the D1 side is fenced inside the publisher's own batch.
+Every legacy write to the R2 journal also takes a fresh precheck (`legacyJournalEffect` (precheck plus in-flight bracket) in `src/worker.js`, `guardLegacyEventWrite` elsewhere). It is a precheck, not a transaction with the R2 put: after the switch the guarantee that no old invocation writes R2 is the C2 drain proof, and the D1 side is fenced inside the publisher's own batch.
 
 ## Writers (admission)
 

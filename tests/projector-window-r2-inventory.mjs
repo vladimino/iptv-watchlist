@@ -169,7 +169,7 @@ const classes={
  'drRefreshIndex@src/admin/discovery-recovery.js':'admin recovery observation index (not a projector input)',
  'peExecute@src/admin/discovery-recovery.js':'admin recovery policy-exclude receipt (not a projector input)',
  // The generic writers: the key comes from the caller, which is classified above; an owned key is D1-routed.
- 'saveJSON@src/worker.js':'generic writer: DiscoveryAuthority.routeWrite for an owned key, else R2 (callers classified)',
+ 'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'putStoredJson@src/worker.js':'generic writer: titles.json/people.json freeze at BUCKET.put, else R2',
  // State that is not a projector input at all: the prediction queue, its D1 mirror, the removal queue.
  'writeQueue@src/prediction-d1.js':'prediction queue (not a projector input)',
@@ -199,11 +199,11 @@ const classes={
  'storePlannedDiscovery@src/worker.js':'under the publication lease',
  'writeLedgerSegment@src/worker.js':'under the publication lease',
  'putKnownLength@src/worker.js':'under the publication lease',
- 'writeEvent@src/worker.js':'EPG event log (not a projector input)',
+ 'writeEventLegacy@src/worker.js':'the body of writeEvent inside the C2 in-flight bracket; same classification as writeEvent',
  'commitPublishedPayload@src/event-publication.js':'events/pub payload create or authorized replacement (not a projector input)',
  // ADR 0239: the start of a work episode is delivered right after the Workflow's admission or checkpoint write (and, as before, by the hourly close): an immutable `discovery` Events Log entry
  // under events/items/ or events/pub/ by a create-only put (not a projector input), after the guarded Workflow record write that carried it.
- 'writeDiscoveryEvent@src/worker.js':'immutable discovery Events Log entries (events/items/ or events/pub/) by a create-only put, never a projector input; the outbox delivery that follows a guarded Workflow record write',
+ 'writeDiscoveryEventLegacy@src/worker.js':'the body of writeDiscoveryEvent inside the C2 in-flight bracket; same classification as writeDiscoveryEvent',
  'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused inside a held window by windowHeldGuard',
  // ADR 0179 (AIR-543). The daily poster cron is reached by name from the Worker's scheduled entry; none of these is a projector input.
  'catalogPosterApply@src/discovery.js':'poster-only copy write of the owner route and of the weekly sweep (the shared core); takes the resolver lease and re-checks the generation before every write (ADR 0048, ADR 0179)',
@@ -230,7 +230,7 @@ const NAMING={
  'loadJSON@src/worker.js':'a read of published documents and other JSON; it does not write',
  'catalogMetadataRead@src/worker.js':'AIR-569: a READ of the canonical metadata (D1 reader in d1 mode, else the metadata.json mirror) for the identity of a new Watchlist member; it writes nothing',
  'putStoredJson@src/worker.js':'frozen titles.json/people.json put after epgStepGuard; other keys are ordinary R2 JSON',
- 'saveJSON@src/worker.js':'generic writer: the root watchlist.json key is routed to the one guarded writer (PublishedEpg.putWatchlistRoot) through saveWatchlistRoot (AIR-571 C3); every other key as before',
+ 'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'writeMirrors@src/published-epg.js':'writes those mirrors from the D1 document, idempotently',
  'persistWatchlist@src/worker.js':'publication path, under the lease',
  'persistScan@src/worker.js':'publication scan path; reads view-index to plan watchlist false retention, writes no frozen mirror',

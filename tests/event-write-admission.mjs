@@ -87,4 +87,67 @@ const fails=async(promise,pattern)=>{try{await promise;}catch(error){assert.matc
  sql(w.file,'DROP TRIGGER event_write_admission_keep');sql(w.file,'DELETE FROM event_write_admission');
  await fails(Authority.readEventAuthority(w.env),/event_authority_unavailable/);
 }
+// 7. the IN-FLIGHT bracket (temporary; the positive drain proof of the legacy R2 effects)
+{
+ const w=world({route:'r2'});
+ const inflight=()=>sql(w.file,'SELECT token,writer FROM event_write_inflight');
+ // 7a. registered for the whole effect, released after it settles
+ let during=null;
+ const out=await Authority.withLegacyEventWrite(w.env,'journal',async()=>{during=inflight();return 'put';});
+ assert.equal(out,'put');assert.equal(during.length,1,'the effect runs inside a registration');assert.equal(during[0].writer,'journal');assert.equal(inflight().length,0,'released after the effect');
+ // 7b. close while an effect is in flight: the in-flight one is COUNTED and not drained; new registrations are refused and never run
+ let release;const gate=new Promise(resolve=>{release=resolve;});
+ const running=Authority.withLegacyEventWrite(w.env,'producer',()=>gate);
+ await new Promise(resolve=>setTimeout(resolve,20));
+ setClosed(w.file,1);
+ let ran=false;
+ await fails(Authority.withLegacyEventWrite(w.env,'late',async()=>{ran=true;}),/event_write_closed/);
+ assert.equal(ran,false,'a registration after the close never reaches its effect');
+ let proof=await Authority.legacyEventWritesDrained(w.env);
+ assert.equal(proof.closed,true);assert.equal(proof.drained,false,'closed is not drained while a registration is unresolved');assert.deepEqual(proof.unresolved.map(r=>r.writer),['producer']);
+ release('done');assert.equal(await running,'done');
+ proof=await Authority.legacyEventWritesDrained(w.env);assert.equal(proof.drained,true,'closed and zero unresolved registrations');
+ // 7c. two concurrent pre-close admissions: drained only after BOTH settle
+ setClosed(w.file,0);
+ const gates=[0,1].map(()=>{let r;const p=new Promise(resolve=>{r=resolve;});return {p,r};});
+ const both=gates.map((g,i)=>Authority.withLegacyEventWrite(w.env,'w'+i,()=>g.p));
+ await new Promise(resolve=>setTimeout(resolve,20));setClosed(w.file,1);
+ gates[0].r();await both[0];
+ assert.equal((await Authority.legacyEventWritesDrained(w.env)).unresolved.length,1);assert.equal((await Authority.legacyEventWritesDrained(w.env)).drained,false);
+ gates[1].r();await both[1];assert.equal((await Authority.legacyEventWritesDrained(w.env)).drained,true);
+ // 7d. an effect of UNKNOWN outcome (it threw) leaves its token: no timer releases it; the switch stays stopped until the owner disposes it
+ setClosed(w.file,0);
+ await fails(Authority.withLegacyEventWrite(w.env,'crash',async()=>{throw new Error('r2 put timed out');}),/timed out/);
+ await new Promise(resolve=>setTimeout(resolve,50));
+ setClosed(w.file,1);
+ const stuck=await Authority.legacyEventWritesDrained(w.env);assert.equal(stuck.drained,false);assert.equal(stuck.unresolved[0].writer,'crash');
+ // a refusal raised before any put is a KNOWN no-effect and releases
+ setClosed(w.file,0);sql(w.file,'DELETE FROM event_write_inflight');
+ await fails(Authority.withLegacyEventWrite(w.env,'pre',async()=>{throw Object.assign(new Error('refused before the put'),{noEffect:true});}),/refused/);
+ assert.equal(inflight().length,0);
+ // 7e. abort/reopen: reopening admits again; reads and routing were never touched
+ setClosed(w.file,1);setClosed(w.file,0);
+ assert.equal(await Authority.withLegacyEventWrite(w.env,'again',async()=>'ok'),'ok');
+ assert.equal(Authority.eventRoute(await Authority.readEventAuthority(w.env)),'legacy');
+ // 7f. not installed: no registration, the effect just runs behind the marker precheck
+ const bare=world({route:'r2',carrier:false});
+ assert.equal(await Authority.withLegacyEventWrite(bare.env,'x',async()=>'ran'),'ran');
+ assert.equal((await Authority.legacyEventWritesDrained(bare.env)).drained,false,'no control installed is never a drain proof');
+ // 7g. the d1 route refuses a legacy effect before registering anything
+ const d1=world();await fails(Authority.withLegacyEventWrite(d1.env,'x',async()=>'no'),/event_authority_d1/);
+ assert.equal(count(d1.file,'event_write_inflight'),0);
+}
+// 8. seam audit: no legacy writer takes the bare precheck any more (a precheck alone is not covered by the drain proof); every one goes through the in-flight bracket
+{
+ const offenders=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='event-authority.js')
+  .filter(name=>/guardLegacyEventWrite\s*\(|guardLegacyJournalWrite\s*\(/.test(fs.readFileSync('src/'+name,'utf8').replace(/\/\/[^\n]*/g,'')))
+  .filter(name=>!(name==='worker.js'));
+ assert.deepEqual(offenders,[],'only the shared seam may call the bare precheck');
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ const bare=[...worker.matchAll(/guardLegacyJournalWrite\(env\)/g)].length;
+ assert.equal(bare,0,'the Worker no longer calls the bare precheck at any journal write');
+ for(const name of ['writeEvent','writeDiscoveryEvent','saveJSON'])assert.match(worker,new RegExp('legacyJournalEffect\\(env,[^)]*\\)?.*'+(name==='saveJSON'?'saveJSONUnbracketed':name+'Legacy')),name+' runs in the bracket');
+ assert.match(worker,/legacyJournalEffect\(env,'ratings'/);
+ for(const file of ['src/canonical-producer-events.js','src/letterboxd-sync.js','src/catalog-poster-weekly.js'])assert.match(fs.readFileSync(file,'utf8'),/withLegacyEventWrite|events\.lease/,file+' uses the bracket');
+}
 console.log('event-write-admission: ok');

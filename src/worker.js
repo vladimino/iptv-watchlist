@@ -978,9 +978,10 @@ async function saveWatchlistRoot(env,value){
  const out=await PublishedEpg.putWatchlistRoot(env,value);
  return out.blocked?{skipped:'watchlist_root_not_writable'}:{etag:out.etag};
 }
-const saveJSON=async(env,key,value,context=undefined)=>{
+// AIR-720: a legacy journal key is written inside the in-flight bracket (one shared seam, `legacyJournalEffect`); every other key is untouched.
+const saveJSON=(env,key,value,context=undefined)=>/^events\/(items|pub)\//.test(String(key))?legacyJournalEffect(env,'journal',()=>saveJSONUnbracketed(env,key,value,context)):saveJSONUnbracketed(env,key,value,context);
+const saveJSONUnbracketed=async(env,key,value,context=undefined)=>{
  await epgStepGuard(env);
- if(/^events\/(items|pub)\//.test(String(key)))await guardLegacyJournalWrite(env);
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
   if(gate.state==='closed')throw checkpointError('unavailable');
@@ -1157,12 +1158,13 @@ function sameRemovalIdentity(event,expected){return !!event&&String(event.id)===
 // AIR-720 (ADR 0240 decision 8): EVERY legacy write to the R2 journal (`events/items/`, `events/pub/`) takes a FRESH precheck of the one Events authority marker. `d1` and an unreadable marker
 // refuse it (the caller keeps its pending mark and retries), `r2` and a not-installed marker pass. It is a precheck, not a transaction with the R2 put: the cross-store guarantee is the C2
 // quiescence and drain proof (docs/runbooks/events-c2-path-matrix.md), and the D1 side is fenced inside the publisher's own batch.
-async function guardLegacyJournalWrite(env){
- if(typeof EventAuthority==='undefined'||typeof EventAuthority.guardLegacyEventWrite!=='function')return;
- await EventAuthority.guardLegacyEventWrite(env);
+// The ONE shared seam of every legacy R2 journal effect (C2 write admission): the marker/closed precheck, an atomic in-flight registration, the effect, then release after a KNOWN settlement (src/event-authority.js `withLegacyEventWrite`).
+async function legacyJournalEffect(env,writer,effect){
+ if(typeof EventAuthority==='undefined'||typeof EventAuthority.withLegacyEventWrite!=='function')return effect();
+ return EventAuthority.withLegacyEventWrite(env,writer,effect);
 }
-async function writeEvent(env,event,key=removalEventKey(event),expected=null){
- await guardLegacyJournalWrite(env);
+async function writeEvent(env,event,key=removalEventKey(event),expected=null){return legacyJournalEffect(env,'journal',()=>writeEventLegacy(env,event,key,expected));}
+async function writeEventLegacy(env,event,key,expected){
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
  if(event?.type!=='watchlist'){
   if(Number(event?.pub)===2){
@@ -1198,13 +1200,13 @@ async function writeRatingsEvent(env,event){
  const route=await eventsRoute(env);
  if(route==='unavailable')return 'failed';
  if(route==='d1'&&typeof RunRecordEventVisibilityD1!=='undefined')return RunRecordEventVisibilityD1.writeRatingsEventD1(env,event);
- await guardLegacyJournalWrite(env);if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
+ return legacyJournalEffect(env,'ratings',async()=>{if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';error.noEffect=true;throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';});}
 // AIR-410: a `discovery` event is immutable and its id is the tick id: a second put of the same tick finds the key and keeps the first.
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
-async function writeDiscoveryEvent(env,event){
- await guardLegacyJournalWrite(env);
+async function writeDiscoveryEvent(env,event){return legacyJournalEffect(env,'discovery',()=>writeDiscoveryEventLegacy(env,event));}
+async function writeDiscoveryEventLegacy(env,event){
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
@@ -3103,7 +3105,7 @@ async scheduled(controller,env,execution){const at=controller.scheduledTime||Dat
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
 if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));return;}
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
-if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite}:null})).catch(()=>{}));return;}
+if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,lease:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(()=>{}));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
