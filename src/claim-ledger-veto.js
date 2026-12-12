@@ -187,6 +187,16 @@ export function claimLedgerGuard(lid,tmdb){
  return {sql,params:[lid,tmdb]};
 }
 
+// AIR-826: the veto as ONE assertion STATEMENT of a fenced batch, with the reduction hoisted to the statement's own `WITH`. The same condition inside the batch's assertion wrapper
+// (`INSERT INTO film_person_cas ... (SELECT CASE WHEN ... AND (<condition>) ...)`, `claimLedgerGuard`) nests the whole reduction under four more levels of the expression tree, and
+// D1 refuses a tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR; the sqlite3 CLI allows 1000): the unified admission commit therefore failed on every
+// pair in production. Hoisted, the condition keeps its own depth and a false verdict still sets `ok` to 0 and fails the whole batch by the same CHECK. Same truth value as `claimLedgerGuard`.
+export function claimLedgerGuardStatement(lid,tmdb){
+ const sql=REDUCTION+"INSERT INTO film_person_cas (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND (("+REASON_CASE+") IS NULL) THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
+ if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
+ return {sql,params:[lid,tmdb]};
+}
+
 function owner(row){return row.route==='owner_action'&&row.method==='owner_statement';}
 
 // The same closure as claimLedgerReasonSql, on rows of this one proposition. A cycle is unresolved.
