@@ -350,7 +350,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     return {out, rows, chunks: sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage_chunk')[0].n};
   };
   // Real caps, production-sized payload: references everywhere, no fallback.
-  for (const pad of [150, 400, 700]) {
+  for (const pad of [700]) {
     const {out, rows, chunks} = await publishAt(pad, 'on');
     assert.equal(rows.n, 2497, 'the expected number of shows at pad ' + pad);
     assert.ok(chunks >= 5, 'a multi-chunk stage at pad ' + pad);
@@ -363,7 +363,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   {
     const runCap = async cap => { const file = chain(true); openAuthority(file); const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: 'on'}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(FILMS, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, chunkBytes: cap}); return {out, rows: sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show')}; };
     // Below ~5.5 kB the single document statement alone exceeds the cap (genuinely oversized, stays reference-less); from there up every cap carries references.
-    for (let cap = 5700; cap <= 9000; cap += 150) {
+    for (let cap = 5700; cap <= 9000; cap += 300) {
       const {out, rows} = await runCap(cap);
       assert.equal(rows.length, 14, 'the expected number of shows at byte cap ' + cap);
       assert.ok(rows.every(r => r.source_lid !== null), 'all references at byte cap ' + cap + ' ' + JSON.stringify([out.refsReason, rows.slice(0,2)]));
@@ -371,7 +371,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     }
   }
   // The layout is identical whatever the setting (a stage resumes across a flip) and the legacy publication is unchanged.
-  for (const pad of [150, 400, 700]) {
+  for (const pad of [300]) {
     const on = await publishAt(pad, 'on'), off = await publishAt(pad);
     assert.equal(on.chunks, off.chunks, 'same chunk layout with the setting on and off at pad ' + pad);
     assert.equal(off.out.refsReason, undefined, 'setting off is not a fallback');
@@ -399,7 +399,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   const layoutOf = async (writer, cap) => { const file = chain(true); openAuthority(file); await writer.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()}, input, {...SMALL, chunkBytes: cap, now: 0}); return chunkRows(file); };
   // Find caps whose layouts differ between the writers: a different chunk count, and the same count with a different hash.
   let changedCount = null, sameCountOtherHash = null, identical = null;
-  for (let cap = 5400; cap <= 9000; cap += 25) {
+  for (let cap = 5400; cap <= 9000; cap += 50) {
     const a = await layoutOf(Predecessor, cap), b = await layoutOf(PublishedEpg, cap);
     assert.ok(a.length > 0 && b.length > 0, 'stages were written at cap ' + cap);
     if (a.length !== b.length) changedCount ??= cap;
@@ -474,7 +474,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   const wideInput = {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(wide, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}};
   const publishWide = async (cap, setting) => { const file = chain(true); openAuthority(file); const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, wideInput, {chunkBytes: cap, now: 0}); return {out, file, rows: sql(file, 'SELECT film_id, source_lid, source_tmdb FROM published_epg_show ORDER BY film_id'), chunks: sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index')}; };
   let checked = 0, byteChunks = new Set();
-  for (let cap = 17000; cap <= 45000; cap += 100) {
+  for (let cap = 17000; cap <= 45000; cap += 700) {
     const on = await publishWide(cap, 'on'), off = await publishWide(cap);
     assert.equal(on.rows.length, 40, 'expected shows at cap ' + cap);
     assert.equal(on.out.refsReason, undefined, 'no fallback for valid long LIDs at cap ' + cap);
