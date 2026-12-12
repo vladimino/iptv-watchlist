@@ -107,7 +107,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(JSON.stringify(a.get(id)),JSON.stringify(r),'the same facts give the same bytes');
  assert.notEqual(a.get(id).basis.credits_signature,a.get(two).basis.credits_signature);
 }
-// AIR-933: P3 diagnostic ranked proof of originalTitle via the existing titleSource carrier (material basis stays raw; attestation of the same value does not change compareBasis / modelInputDigest)
+// AIR-933: P3 diagnostic value-bound proof of originalTitle (material basis stays raw; proof transitions do not change compareBasis / modelInputDigest)
 {
  const {writeFilmFacts,readFilmSnapshot}=await import('../src/canonical-film-writers.js');
  const w=newWorld(),id=await w.film(9330,{original:'The Matrix'});
@@ -115,30 +115,52 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(before.fields.originalTitle.proof,'unproven');
  assert.equal(before.modelMetadata.original,'The Matrix');
  const snap=await readFilmSnapshot(w.e,id);
- await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-attest',expectedRevision:snap.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},requireExisting:true});
+ // legacy rank-only titleSource=tmdb is still unproven
+ await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-legacy',expectedRevision:snap.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},requireExisting:true});
+ const legacy=await one(w,id);
+ assert.equal(legacy.fields.originalTitle.proof,'unproven','legacy {source,at} is not value-bound attestation');
+ assert.equal(legacy.fields.originalTitle.rankedSource?.source,'tmdb');
+ assert.equal(M.compareBasis(M.persistedBasisOf(before),legacy).status,'same');
+ const snap2=await readFilmSnapshot(w.e,id);
+ await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-attest',expectedRevision:snap2.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'9330'}}},requireExisting:true});
  const after=await one(w,id);
- assert.equal(after.fields.originalTitle.proof,'ranked');
+ assert.equal(after.fields.originalTitle.proof,'attested');
  assert.deepEqual(after.fields.originalTitle.rankedSource?.source,'tmdb');
- assert.equal(after.coverage.model.original.proof,'ranked');
- assert.equal(after.coverage.provenance.originalTitle,'ranked');
+ assert.equal(after.coverage.model.original.proof,'attested');
+ assert.equal(after.coverage.provenance.originalTitle,'attested');
  assert.equal(after.modelMetadata.original,'The Matrix','modelMetadata.original stays the raw title');
  assert.equal(after.modelInputDigest,before.modelInputDigest,'same-value attestation does not move the batch input digest');
- assert.equal(M.compareBasis(M.persistedBasisOf(before),after).status,'same','material basis ignores ranked proof');
- // protected dictionary value is ranked as dictionary, never claimed as TMDB-confirmed
+ assert.equal(M.compareBasis(M.persistedBasisOf(before),after).status,'same','material basis ignores diagnostic proof');
+ // protected dictionary value is attested as dictionary (value-bound, no tmdb anchor), never claimed as TMDB-confirmed
  const id2=await w.film(9331,{original:'Dictionary Original'});
- const snap2=await readFilmSnapshot(w.e,id2);
- await writeFilmFacts(w.e,{id:id2,at:AT,requestId:'air-933-dict',expectedRevision:snap2.revision,film:{contractVersion:1,originalTitle:'Dictionary Original',source:'dictionary'},requireExisting:true});
+ const snapDict=await readFilmSnapshot(w.e,id2);
+ await writeFilmFacts(w.e,{id:id2,at:AT,requestId:'air-933-dict',expectedRevision:snapDict.revision,film:{contractVersion:1,originalTitle:'Dictionary Original',source:'dictionary'},requireExisting:true});
  const dict=await one(w,id2);
- assert.equal(dict.fields.originalTitle.proof,'ranked');
+ assert.equal(dict.fields.originalTitle.proof,'attested');
  assert.equal(dict.fields.originalTitle.rankedSource.source,'dictionary');
  assert.notEqual(dict.fields.originalTitle.rankedSource.source,'tmdb');
- // unreadable titleSource is unknown without turning a present value into missing
+ // unreadable titleSource: diagnostic unknown, material present (P1.2)
  w.sql(`UPDATE film_dimension SET provenance_json='not-json' WHERE film_id=${q(id)} AND dimension='identity'`);
  const bad=await one(w,id);
- assert.equal(bad.fields.originalTitle.state,'unknown');
+ assert.equal(bad.fields.originalTitle.state,'present','malformed proof does not drop material state');
  assert.equal(bad.fields.originalTitle.proof,'unknown');
  assert.equal(bad.fields.originalTitle.reason,'provenance_unreadable');
  assert.equal(bad.fields.originalTitle.value,'The Matrix','absence of readable proof does not erase the stored title');
+ assert.equal(bad.coverage.material.present,before.coverage.material.present);
+ assert.deepEqual(bad.coverage.material.unknown,[], 'proof-only unknown stays out of material.unknown');
+ assert.equal(M.compareBasis(M.persistedBasisOf(after),bad).status,'same','compareBasis ignores proof-only transition');
+ // value mismatch / wrong anchor: diagnostic unknown, material present
+ w.sql(`UPDATE film_dimension SET provenance_json='${JSON.stringify({titleSource:{source:'tmdb',at:AT,field:'original_title',value:'Other',anchor:{scheme:'tmdb',value:'9330'}}})}' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const mismatch=await one(w,id);
+ assert.equal(mismatch.fields.originalTitle.state,'present');
+ assert.equal(mismatch.fields.originalTitle.proof,'unknown');
+ assert.equal(mismatch.fields.originalTitle.reason,'proof_value_mismatch');
+ w.sql(`UPDATE film_dimension SET provenance_json='${JSON.stringify({titleSource:{source:'tmdb',at:AT,field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'999'}}})}' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const badAnchor=await one(w,id);
+ assert.equal(badAnchor.fields.originalTitle.state,'present');
+ assert.equal(badAnchor.fields.originalTitle.proof,'unknown');
+ assert.equal(badAnchor.fields.originalTitle.reason,'proof_anchor_mismatch');
+ assert.equal(M.compareBasis(M.persistedBasisOf(after),badAnchor).status,'same');
 }
 
 // ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------

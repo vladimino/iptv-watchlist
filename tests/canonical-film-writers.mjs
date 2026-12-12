@@ -234,7 +234,30 @@ if(section('7b')){
   assert.equal(state().p.titleSource.source,hi,'a refused title leaves its provenance');
   assert.equal((await w(hi,'hi2')).written,true,'equal rank overwrites');assert.equal(state().t,'hi2');
   assert.deepEqual([state().p.tmdbId,state().p.keep],['603','me'],'other provenance keys survive');
-  assert.deepEqual(Object.keys(state().p.titleSource).sort(),['at','source']);
+  const ts=state().p.titleSource;
+  assert.equal(ts.source,hi);
+  if(hi==='tmdb')assert.deepEqual(Object.keys(ts).sort(),['at','source'],'tmdb without titleProof stays legacy rank-only');
+  else{assert.equal(ts.field,'original_title');assert.equal(ts.value,'hi2');}
+ }
+ // AIR-933: value-bound TMDB attestation (same-rank upgrade once; identical replay idempotent; title change drops obsolete proof)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film)=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'vb'+revision,film:{contractVersion:1,...film}});if(r.written)revision++;return r;};
+  const carrier=()=>JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource;
+  await write({originalTitle:'The Matrix',source:'tmdb'});
+  assert.deepEqual(Object.keys(carrier()).sort(),['at','source'],'legacy tmdb rank without titleProof');
+  const proof={field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}};
+  assert.equal((await write({originalTitle:'The Matrix',source:'tmdb',titleProof:proof})).written,true,'same-rank same-value attests once');
+  assert.deepEqual(carrier(),{source:'tmdb',at:T,field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}});
+  assert.equal((await write({originalTitle:'The Matrix',source:'tmdb',titleProof:proof})).written,false,'identical attestation is idempotent');
+  assert.equal((await write({originalTitle:'The Matrix Reloaded',source:'tmdb',titleProof:{...proof,value:'The Matrix Reloaded'}})).written,true);
+  assert.equal(carrier().value,'The Matrix Reloaded','a title change replaces the whole carrier');
+  assert.equal((await write({originalTitle:'The Matrix Reloaded',source:'tmdb'})).written,false,'legacy tmdb does not downgrade an attested carrier');
+  assert.equal(carrier().field,'original_title');
+  assert.equal((await write({originalTitle:'Wrong',source:'tmdb',titleProof:{field:'original_title',value:'Wrong',anchor:{scheme:'tmdb',value:'999'}}})).written,true);
+  assert.deepEqual(Object.keys(carrier()).sort(),['at','source'],'untrusted anchor falls back to legacy rank-only');
  }
  const {file,env}=fresh();
  await seed(env);

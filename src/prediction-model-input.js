@@ -17,6 +17,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
 import {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects} from './canonical-read-model.js';
 import {catalogFilmIdentityProofs} from './canonical-catalog-reader.js';
+import {TITLE_SOURCE_ORDER,titleSourceValueBound} from './title-source-carrier.js';
 
 // ---- classification (ADR 0245 decision 7, verbatim; changing it needs an amendment) ------------------------------------------------------------------------------------------------------
 export const MATERIAL_FIELDS=Object.freeze(['genres','year','runtime','synopsis','directors','actors','originalTitle']);
@@ -42,11 +43,11 @@ export const BASIS_COLUMNS=Object.freeze(['basis_version',...SCALAR.flatMap(n=>[
 
 // ---- field-by-field source mapping (ADR 0245 decision 5: "states per field which canonical source supplies it and what a missing field means") ---------------------------------------------
 // state of a field in a record:  present | missing (read, empty; NOT proof that the fact does not exist) | partial (credits only: some credited people have no usable name) | unknown (not readable, in conflict or contradicted)
-// proof of a basis field:        bound (a field row binds the stored value: digest source field_row) | unproven (a value is stored, no row binds it: digest source value; or original title with no titleSource) | missing | ranked (original title with readable titleSource) | signature (credits) | unknown
+// proof of a basis field:        bound (a field row binds the stored value: digest source field_row) | unproven (a value is stored, no row binds it: digest source value; or original title with no value-bound titleSource) | missing | attested (original title with value-bound titleSource matching the stored title and, for tmdb, the trusted anchor) | signature (credits) | unknown
 // `explicit_absent` (proven absence) is not produced: no canonical source records it today (gap G1), and the adapter never infers it from an empty value.
-// originalTitle material basis stays raw text (BASIS_VERSION 1); ranked/unproven is diagnostic only and never changes compareBasis or modelInputDigest by itself (AIR-933).
+// originalTitle material basis stays raw text (BASIS_VERSION 1); attested/unproven/unknown proof is diagnostic only and never changes compareBasis or modelInputDigest by itself (AIR-933). A malformed/mismatched proof keeps material state present.
 export const FIELD_SOURCES=Object.freeze({
- originalTitle:{shape:'original',material:true,source:'film.original_title',provenance:'film_dimension.identity.provenance_json.titleSource (ranked diagnostic; not material)',basis:'original_title_state and the raw text (original_title)',missing:'NULL or blank',coverage:'material text on the film row; ranked titleSource is diagnostic proof only (AIR-933 G2)'},
+ originalTitle:{shape:'original',material:true,source:'film.original_title',provenance:'film_dimension.identity.provenance_json.titleSource (value-bound diagnostic; not material)',basis:'original_title_state and the raw text (original_title)',missing:'NULL or blank',coverage:'material text on the film row; value-bound titleSource is diagnostic proof only (AIR-933 G2); legacy {source,at} is unproven'},
  year:{shape:'year',material:true,source:'film_metadata.year',provenance:'film_metadata_field(year)',basis:'year_state, year_digest (digest of the stored value) and year_digest_source (field_row when a row binds it, else value)',missing:'no film_metadata row or NULL',coverage:'bound when metadata provenance is enforced'},
  runtime:{shape:'runtime',material:true,source:'film_metadata.runtime',provenance:'film_metadata_field(runtime)',basis:'runtime_state/_digest/_digest_source, as year',missing:'no film_metadata row or NULL',coverage:'as year'},
  synopsis:{shape:'synopsis',material:true,source:'film_metadata.synopsis (addressed read)',provenance:'film_metadata_field(synopsis)',basis:'synopsis_state/_digest/_digest_source, as year',missing:'no film_metadata row, NULL or blank',coverage:'as year; the language of the synopsis is provenance, not basis'},
@@ -61,7 +62,7 @@ export const FIELD_SOURCES=Object.freeze({
 // Known gaps recorded for the Enrichment owner (AIR-769) and the cutover (X2). None is closed by inventing a permanent projection here.
 export const KNOWN_GAPS=Object.freeze([
  {id:'G1',text:'No canonical source records proven absence of a metadata field or of credits; an empty value is reported as `missing`, never as `explicit_absent`.'},
- {id:'G2',text:'film.original_title has no film_metadata_field row: its material basis remains the raw text (no change time or tier). Catalog Enrichment core now attests a verified TMDB original_title through writeFilmFacts (source=tmdb, titleSource carrier; AIR-933). P3 reads titleSource as diagnostic ranked proof (ranked | unproven | missing | unknown) without changing basis_version or modelMetadata.original. X2 population coverage of already-processed Films remains a separate observation; titleSource=tmdb alone is not proof of a TMDB original_title observation.'},
+ {id:'G2',text:'film.original_title has no film_metadata_field row: its material basis remains the raw text (no change time or tier). Catalog Enrichment core now attests a verified TMDB original_title through writeFilmFacts (source=tmdb, value-bound titleSource with field/value/trusted tmdb anchor; AIR-933). P3 reads titleSource as diagnostic proof (attested | unproven | missing | unknown) without changing basis_version or modelMetadata.original; legacy rank-only titleSource=tmdb stays unproven. X2 residual population of already-processed Films remains a separate observation under a later GO.'},
  {id:'G3',text:'Credits have no per-Film credit version or change time (film_metadata.people_version is a format stamp); the signature is computed from the credit rows of one canonical read.'},
  {id:'G4',text:'film_metadata_field covers year, runtime, synopsis, poster, url and genres only and exists only when migration 0049 is applied; without a row binding the stored value the digest is computed from the stored value (source `value`) and asserts no authoritative provenance.'},
  {id:'G5',text:'Display coherence. The material basis is fenced by the Film revision, the typed identity read-set and the marker. The display parts of a model input (resolved Person names and title) are fenced by the credited Persons\' revisions and the owner-review marker generation (`inputCoherent`); a writer outside the canonical writers is not fenced.'},
@@ -96,12 +97,10 @@ export function buildModelInput(snapshot){
  const original=text(snapshot.view.originalTitle);
  const titleSource=snapshot.titleSource;
  const originalSource=FIELD_SOURCES.originalTitle.source;
+ const trustedTmdbId=snapshot.tmdb?.state==='present'?snapshot.tmdb.id:null;
  if(unreadable.has('originalTitle'))fields.originalTitle={state:'unknown',proof:'unknown',value:null,reason:'read_failed',source:originalSource};
  else if(original===null)fields.originalTitle={state:'missing',proof:'missing',value:null,reason:'empty',source:originalSource};
- else if(titleSource==='unreadable')fields.originalTitle={state:'unknown',proof:'unknown',value:snapshot.view.originalTitle,reason:'provenance_unreadable',source:originalSource};
- else if(plain(titleSource)&&typeof titleSource.source==='string'&&titleSource.source){
-  fields.originalTitle={state:'present',proof:'ranked',value:snapshot.view.originalTitle,source:originalSource,rankedSource:{source:titleSource.source,at:typeof titleSource.at==='string'?titleSource.at:null}};
- }else fields.originalTitle={state:'present',proof:'unproven',value:snapshot.view.originalTitle,source:originalSource};
+ else fields.originalTitle=classifyOriginalProof(snapshot.view.originalTitle,titleSource,trustedTmdbId,originalSource);
 
  // credits: identity evidence (what the basis fingerprints) and usable-name coverage (what the model can be given) are two different facts
  const credits=snapshot.credits,named={directors:[],actors:[]},unnamed={directors:0,actors:0},conflicts={directors:0,actors:0};
@@ -248,7 +247,23 @@ function titleSourceOf(row){
  const ranked=provenance.titleSource;
  if(ranked===undefined||ranked===null)return null;
  if(!plain(ranked)||typeof ranked.source!=='string'||!ranked.source)return 'unreadable';
- return {source:ranked.source,at:typeof ranked.at==='string'?ranked.at:null};
+ return ranked;
+}
+// AIR-933: material state stays present whenever film.original_title is readable; proof is diagnostic only (attested | unproven | unknown).
+function classifyOriginalProof(storedTitle,titleSource,trustedTmdbId,originalSource){
+ const value=storedTitle;
+ if(titleSource==='unreadable')return {state:'present',proof:'unknown',value,reason:'provenance_unreadable',source:originalSource};
+ if(!plain(titleSource)||typeof titleSource.source!=='string'||!titleSource.source)return {state:'present',proof:'unproven',value,source:originalSource};
+ const rankedSource={source:titleSource.source,at:typeof titleSource.at==='string'?titleSource.at:null};
+ if(TITLE_SOURCE_ORDER.indexOf(titleSource.source)<0)return {state:'present',proof:'unknown',value,reason:'unrecognized_source',source:originalSource,rankedSource};
+ if(titleSource.field!=='original_title'||typeof titleSource.value!=='string'||!titleSource.value.trim())return {state:'present',proof:'unproven',value,source:originalSource,rankedSource};
+ if(titleSource.value!==value)return {state:'present',proof:'unknown',value,reason:'proof_value_mismatch',source:originalSource,rankedSource};
+ if(titleSource.source==='tmdb'){
+  if(!plain(titleSource.anchor)||titleSource.anchor.scheme!=='tmdb'||titleSource.anchor.value==null||titleSource.anchor.value==='')return {state:'present',proof:'unproven',value,source:originalSource,rankedSource};
+  if(trustedTmdbId==null||String(titleSource.anchor.value)!==String(trustedTmdbId))return {state:'present',proof:'unknown',value,reason:'proof_anchor_mismatch',source:originalSource,rankedSource};
+ }
+ if(!titleSourceValueBound(titleSource,value,trustedTmdbId))return {state:'present',proof:'unproven',value,source:originalSource,rankedSource};
+ return {state:'present',proof:'attested',value,source:originalSource,rankedSource};
 }
 const noTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
 // Failures of the shared authority (the marker, the owner-evidence table) fail the whole call closed; every other failure of a read is isolated to the Film it belongs to.

@@ -1289,8 +1289,14 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
   assert.equal(fetchCount(up),before+1,'ordinary core still uses the existing TMDB detail; no extra request');
   assert.equal(titleOf(w.file),'The Matrix');
   assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  assert.equal(titleSourceOf(w.file)?.value,'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.anchor?.scheme,'tmdb');
   assert.deepEqual(locValues(w.file).filter(v=>v.startsWith('tmdb:')),['tmdb:Матрица'],'Russian display localization is unchanged and separate');
+  assert.equal(done.report.originalTitle?.outcome,'attested');
   assert.ok(done.report.originalTitle?.value==='The Matrix'&&done.report.originalTitle.source==='tmdb');
+  const coreFilm=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreFilm?.coverage?.originalTitle?.outcome,'attested','durable G2 outcome on core/tmdb coverage note');
  }
  // all scalar fields already settled: reopen core, attest original_title without needing metadata fills
  {
@@ -1363,7 +1369,18 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
   await step(w,up,at(12));
   assert.equal(titleOf(w.file),'The Matrix');
   assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  assert.equal(titleSourceOf(w.file)?.value,'The Matrix');
   assert.ok(locValues(w.file).includes('tmdb:Матрица'));
+ }
+ // durable G2 outcomes for absent / unreadable observation without clearing a settled title path
+ {
+  const w=await world();
+  const blank=upstream({tm:movie({original_title:''})});
+  await step(w,blank);const doneBlank=await step(w,blank,at(11));
+  assert.equal(doneBlank.report.originalTitle?.outcome,'missing');
+  const coreBlank=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreBlank?.coverage?.originalTitle?.outcome,'missing');
  }
 }
 
