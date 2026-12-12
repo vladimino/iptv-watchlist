@@ -1273,4 +1273,98 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
  assert.ok((filmJson(w.file).supersededKept||[]).includes('synopsis'),'and it does NOT clear the established finding: only an actual replacement or adoption does');
 }
 
+// ---- AIR-933 G2: confirmed original_title from the identity-checked TMDB core observation through receipted writeFilmFacts ----
+{
+ const titleOf=file=>rows(file,`SELECT original_title FROM film WHERE id='${FILM}'`)[0]?.original_title??null;
+ const titleSourceOf=file=>{const raw=rows(file,`SELECT provenance_json AS p FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity'`)[0]?.p;if(!raw)return null;try{return JSON.parse(raw)?.titleSource??null;}catch{return 'unreadable';};};
+ const locValues=file=>loc(file).map(r=>r.source+':'+r.value);
+ const fetchCount=up=>up.calls.filter(url=>url.startsWith('https://api.themoviedb.org/')).length;
+ // new Film / blank overwrite of the seeded admission title: TMDB original_title wins, display localization unchanged, one TMDB fetch
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);const before=fetchCount(up);
+  const done=await step(w,up,at(11));
+  assert.equal(done.state,'done');
+  assert.equal(fetchCount(up),before+1,'ordinary core still uses the existing TMDB detail; no extra request');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.deepEqual(locValues(w.file).filter(v=>v.startsWith('tmdb:')),['tmdb:Матрица'],'Russian display localization is unchanged and separate');
+  assert.ok(done.report.originalTitle?.value==='The Matrix'&&done.report.originalTitle.source==='tmdb');
+ }
+ // all scalar fields already settled: reopen core, attest original_title without needing metadata fills
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(titleOf(w.file),'The Matrix');
+  // wipe title provenance to a blank admission-style title with no titleSource, keep metadata filled, reopen core
+  assert.equal(sqlite(w.file,`UPDATE film SET original_title='',updated_at='${at(12)}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';`).status,0);
+  reopenCore(w.file);
+  const before=fetchCount(up);
+  const attest=await step(w,up,at(13));
+  assert.equal(attest.state,'done');
+  assert.equal(fetchCount(up),before+1,'settled scalars still reuse the same detail fetch');
+  assert.equal(titleOf(w.file),'The Matrix','blank original is filled from the verified TMDB observation');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(meta(w.file).year,1999,'scalar metadata stays filled; title attestation does not require a metadata rewrite');
+ }
+ // same-value adoption: lower-rank discovery titleSource upgrades to tmdb without changing the string; localization untouched
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','unresolved',NULL,NULL,'${JSON.stringify({titleSource:{source:'discovery',at:T}})}',NULL,NULL,NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET provenance_json=excluded.provenance_json,status='unresolved',authority=NULL;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`).status,0);
+  const locBefore=locValues(w.file);
+  reopenCore(w.file);
+  const adopt=await step(w,up,at(12));
+  assert.equal(adopt.state,'done');
+  assert.equal(titleOf(w.file),'The Matrix','same-value adoption keeps the string');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb','and upgrades the ranked carrier');
+  assert.deepEqual(locValues(w.file),locBefore,'display sources unchanged');
+ }
+ // protected owner / reviewed / dictionary: TMDB cannot overwrite
+ for(const [label,setup] of [
+  ['owner',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${JSON.stringify({titleSource:{source:'owner',at:T}})}',NULL,'owner',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',provenance_json=excluded.provenance_json;UPDATE film SET original_title='Owner Title' WHERE id='${FILM}';`],
+  ['dictionary',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','dictionary',NULL,'${JSON.stringify({titleSource:{source:'dictionary',at:T}})}',NULL,'dictionary',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='dictionary',source='dictionary',provenance_json=excluded.provenance_json;UPDATE film SET original_title='Dictionary Title' WHERE id='${FILM}';`],
+ ]){
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,setup).status,0,label);
+  const kept=titleOf(w.file);
+  reopenCore(w.file);
+  await step(w,up,at(12));
+  assert.equal(titleOf(w.file),kept,label+' original is protected');
+  assert.equal(titleSourceOf(w.file)?.source,label==='owner'?'owner':'dictionary',label+' titleSource kept');
+ }
+ // malformed / blank / anchor mismatch: typed, never clears a proven title; no extra fetch beyond the ordinary answer
+ {
+  const w=await world();
+  const good=upstream({tm:movie({original_title:'Kept Original'})});
+  await step(w,good);await step(w,good,at(11));
+  assert.equal(titleOf(w.file),'Kept Original');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  for(const [name,tm] of [['blank',movie({original_title:''})],['unreadable',movie({original_title:7})],['mismatch',movie({id:1,original_title:'Other'})]]){
+   reopenCore(w.file);
+   const up=upstream({tm});
+   await step(w,up,at(20));
+   assert.equal(titleOf(w.file),'Kept Original',name+': does not clear a confirmed original');
+   assert.equal(titleSourceOf(w.file)?.source,'tmdb',name+': provenance kept');
+  }
+ }
+ // lower-rank legacy fallback is corrected; localization display stays Russian
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','unresolved',NULL,NULL,'${JSON.stringify({titleSource:{source:'epg',at:T}})}',NULL,NULL,NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET provenance_json=excluded.provenance_json;UPDATE film SET original_title='EPG Fallback' WHERE id='${FILM}';`).status,0);
+  reopenCore(w.file);
+  await step(w,up,at(12));
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.ok(locValues(w.file).includes('tmdb:Матрица'));
+ }
+}
+
 console.log('catalog enrichment producer: ok');

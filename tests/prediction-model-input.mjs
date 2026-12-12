@@ -92,7 +92,9 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  for(const key of SHAPE)assert.equal(r.coverage.model[key].state,'present',key);
  assert.deepEqual(r.coverage.identity,{directors:1,actors:2,peopleVersion:1});
  assert.equal(r.fields.year.proof,'bound');assert.equal(r.fields.year.digest,valueDigest(2011));
- assert.equal(r.fields.originalTitle.proof,'raw');
+ assert.equal(r.fields.originalTitle.proof,'unproven','mutateFilm fills original_title without titleSource: diagnostic unproven, material still present');
+ assert.equal(r.coverage.model.original.proof,'unproven');
+ assert.equal(r.coverage.provenance.originalTitle,'unproven');
  assert.equal(r.basis.credits_signature,'actor:person:actor/6950-0|actor:person:actor/6950-1|director:person:director/6950-0','role, then ordinal, exactly the P1 expression');
  assert.deepEqual(Object.keys(r.basis),[...M.BASIS_COLUMNS],'the basis is exactly the P1 columns');
  assert.deepEqual([r.basis.basis_version,r.basis.year_state,r.basis.year_digest,r.basis.year_digest_source,r.basis.credits_state,r.basis.original_title_state,r.basis.original_title],[1,'present',valueDigest(2011),'field_row','present','present','Original 6950']);
@@ -104,6 +106,39 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(JSON.stringify(a.get(id)),JSON.stringify(b.get(id)));
  assert.equal(JSON.stringify(a.get(id)),JSON.stringify(r),'the same facts give the same bytes');
  assert.notEqual(a.get(id).basis.credits_signature,a.get(two).basis.credits_signature);
+}
+// AIR-933: P3 diagnostic ranked proof of originalTitle via the existing titleSource carrier (material basis stays raw; attestation of the same value does not change compareBasis / modelInputDigest)
+{
+ const {writeFilmFacts,readFilmSnapshot}=await import('../src/canonical-film-writers.js');
+ const w=newWorld(),id=await w.film(9330,{original:'The Matrix'});
+ const before=await one(w,id);
+ assert.equal(before.fields.originalTitle.proof,'unproven');
+ assert.equal(before.modelMetadata.original,'The Matrix');
+ const snap=await readFilmSnapshot(w.e,id);
+ await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-attest',expectedRevision:snap.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},requireExisting:true});
+ const after=await one(w,id);
+ assert.equal(after.fields.originalTitle.proof,'ranked');
+ assert.deepEqual(after.fields.originalTitle.rankedSource?.source,'tmdb');
+ assert.equal(after.coverage.model.original.proof,'ranked');
+ assert.equal(after.coverage.provenance.originalTitle,'ranked');
+ assert.equal(after.modelMetadata.original,'The Matrix','modelMetadata.original stays the raw title');
+ assert.equal(after.modelInputDigest,before.modelInputDigest,'same-value attestation does not move the batch input digest');
+ assert.equal(M.compareBasis(M.persistedBasisOf(before),after).status,'same','material basis ignores ranked proof');
+ // protected dictionary value is ranked as dictionary, never claimed as TMDB-confirmed
+ const id2=await w.film(9331,{original:'Dictionary Original'});
+ const snap2=await readFilmSnapshot(w.e,id2);
+ await writeFilmFacts(w.e,{id:id2,at:AT,requestId:'air-933-dict',expectedRevision:snap2.revision,film:{contractVersion:1,originalTitle:'Dictionary Original',source:'dictionary'},requireExisting:true});
+ const dict=await one(w,id2);
+ assert.equal(dict.fields.originalTitle.proof,'ranked');
+ assert.equal(dict.fields.originalTitle.rankedSource.source,'dictionary');
+ assert.notEqual(dict.fields.originalTitle.rankedSource.source,'tmdb');
+ // unreadable titleSource is unknown without turning a present value into missing
+ w.sql(`UPDATE film_dimension SET provenance_json='not-json' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const bad=await one(w,id);
+ assert.equal(bad.fields.originalTitle.state,'unknown');
+ assert.equal(bad.fields.originalTitle.proof,'unknown');
+ assert.equal(bad.fields.originalTitle.reason,'provenance_unreadable');
+ assert.equal(bad.fields.originalTitle.value,'The Matrix','absence of readable proof does not erase the stored title');
 }
 
 // ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------
@@ -452,7 +487,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
- const binds={film:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
+ const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
  const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
  for(const [name,text,params] of plans){
   let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
@@ -570,8 +605,8 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  const mismatchId=await w.film(976);
  w.sql(`UPDATE film_metadata_field SET value_digest=${q('0'.repeat(64))} WHERE film_id=${q(mismatchId)} AND field='runtime'`);w.bump(mismatchId);
  const got=await read(w,[boundId,looseId,mismatchId]);
- assert.deepEqual(got.get(boundId).coverage.provenance,{year:'bound',runtime:'bound',synopsis:'bound',genres:'bound'});
- assert.deepEqual(got.get(looseId).coverage.provenance,{year:'unproven',runtime:'unproven',synopsis:'unproven',genres:'unproven'});
+ assert.deepEqual(got.get(boundId).coverage.provenance,{year:'bound',runtime:'bound',synopsis:'bound',genres:'bound',originalTitle:'unproven'});
+ assert.deepEqual(got.get(looseId).coverage.provenance,{year:'unproven',runtime:'unproven',synopsis:'unproven',genres:'unproven',originalTitle:'unproven'});
  assert.equal(got.get(mismatchId).coverage.provenance.runtime,'unknown');assert.equal(got.get(mismatchId).fields.runtime.reason,'provenance_mismatch');
  assert.equal(got.get(mismatchId).coverage.material.unknown.includes('runtime'),true);
  for(const key of ['year','runtime','synopsis','genres'])assert.equal(got.get(boundId).modelMetadata[key]!=null,true);

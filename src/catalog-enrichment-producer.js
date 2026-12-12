@@ -365,9 +365,16 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const {supersededKept:_old,...rest}=refreshed.film||{};
   return {...refreshed,film:{...rest,fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,storedDiffers,...(supersededKept.length?{supersededKept}:{}),writtenFields:[...new Set([...(refreshed.film?.writtenFields||[]),...report.written])]}};
  };
- if(metadataEligible&&writeFields.length){
-  const sourceRow=rowOf('core',core.writes[writeFields[0]].source);
-  const sync=CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
+ // AIR-933 G2: when the identity-checked TMDB detail carries a verified non-blank original_title, pass it into the same receipted writeFilmFacts as film.originalTitle with source=tmdb (never movie.title, localization, EPG or LID).
+ // The writer's ranked order (owner > dictionary > tmdb > …), reviewed/owner protection, same-value adoption and blank refusal decide; an absent/unreadable original is typed and clears nothing. Outside CORE_FIELDS, so a title attestation can open the writer even when every scalar is already filled.
+ const tmdbOriginal=answers.tmdb?.status==='ok'?answers.tmdb.observation?.originalTitle:null;
+ const originalTitleValue=tmdbOriginal?.coverage==='verified'&&typeof tmdbOriginal.value==='string'&&tmdbOriginal.value.trim()?tmdbOriginal.value.trim():null;
+ const titleAttest=!!originalTitleValue;
+ if(metadataEligible&&(writeFields.length||titleAttest)){
+  const sourceRow=rowOf('core',writeFields.length?core.writes[writeFields[0]].source:'tmdb')||rowOf('core',applicable.find(name=>answers[name]?.status==='ok')||applicable[0]);
+  if(!sourceRow){/* a title attestation without a due core row cannot be fenced; leave the part due */}
+  else{
+  const sync=writeFields.length?CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]):false;
   const anchorGuard=Plan.anchorSetGuard(filmId,context.anchors);
   // a blank fill keeps its blank guard; an offered replacement, adoption or absence is fenced by the Film revision of the writer instead (ADR 0214 decision 12)
   const guards=[...writeFields.filter(field=>!core.writes[field].offer).map(field=>Plan.blankFieldGuard(filmId,field)),anchorGuard,Plan.epochGuard(filmId,{part:'core',source:sourceRow.source,refreshEpoch:sourceRow.refreshEpoch,planEpoch:filmRow.planEpoch}),lockGuard(filmId),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation),...(provenanceGuard?[provenanceGuard]:[])];
@@ -381,8 +388,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const tag=!!(typed&&typed.language);
    return [field,{source,anchor:{scheme:source,value:anchor?.value??''},observedAt:now,agreedAnchorDigest:agreed?digest:null,...(tag?{language:typed.language,languageBasis:typed.languageBasis}:{})}];
   }));
-  const metadata={updatedAt:now,declared,...Object.fromEntries(writeFields.map(field=>[field,core.writes[field].value]))};
-  const input={id:filmId,at:now,film:{contractVersion:context.film.contractVersion},metadata,...(sync?{sync:{metadataAt:now}}:{}),requireExisting:true,guards,leaseId};
+  const filmFacts={contractVersion:context.film.contractVersion,...(titleAttest?{originalTitle:originalTitleValue,source:'tmdb'}:{})};
+  const metadata=writeFields.length?{updatedAt:now,declared,...Object.fromEntries(writeFields.map(field=>[field,core.writes[field].value]))}:undefined;
+  const input={id:filmId,at:now,film:filmFacts,...(metadata?{metadata}:{}),...(sync?{sync:{metadataAt:now}}:{}),requireExisting:true,guards,leaseId};
   {const stop=await mayWrite();if(stop)return partial(report,stop);}
   const unit=await runUnit(env,{kind:'facts',unitKey:unitKeys.core(filmId),input,now:()=>now});
   report.units.push({part:'core',state:unit.state});
@@ -395,6 +403,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    report.written.push(...(Array.isArray(changed)&&context.provenance.mode!=='off'?writeFields.filter(field=>changed.some(item=>['provenance:','replace:'].some(prefix=>String(item)===prefix+field))):unit.state==='applied'?writeFields.filter(field=>!core.writes[field].offer):[]));
    // the typed declarations of what was offered: the one explicit boundary to a provenance writer (AIR-631); each value is bound to the language and basis its observation carried
    report.declarations=writeFields.map(name=>({field:name,...declared[name]}));
+   if(titleAttest)report.originalTitle={source:'tmdb',value:originalTitleValue,state:unit.state,changes:Array.isArray(changed)?changed.filter(item=>item==='film'||item==='titleSource'||String(item).startsWith('dimension:')):[]};
    if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
    const next=[...byKey.values()].filter(row=>row.part==='core'&&applicable.includes(row.source)&&settles(row.source));
    const entries=[];
@@ -407,8 +416,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
    await putAtomicGuarded(env,coreCtx,entries);
   }
+  }
  }else if(metadataEligible&&core.complete){
-  // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
+  // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned, and no TMDB original_title attestation owed) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
   // (a verified source change) would stay due for ever and a later equal observation could never be told from a change.
   if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
   const entries=[];
