@@ -1,6 +1,7 @@
 // AIR-899: offline proof of the R2 operator package (scripts/film-search-r2-harness.mjs).
-// Covers P1.1a–P1.3a residuals: executable v73 export→load lifecycle, fail-closed terminal caps,
-// serialized provider meta, normalized code-point gram witnesses, default + tiny option paths.
+// Covers P1.1a–P1.3a plus residual P1.1b/P1.2b: adapter-injected runShadowLifecycle, CLI `run`,
+// sticky STOP latch (serial critical section + Promise.all one-send), distinctFilmPostings label,
+// loadExports expectedShadow gate, schema pin v73 + per-table counts.
 // No production, D1, R2, route or flag access.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -22,6 +23,7 @@ const T='2026-12-12T00:00:00.000Z';
 
 assert.equal(Harness.classesDigest(),Harness.CLASSES_DIGEST,'hard-pinned digest matches classesDigest()');
 assert.equal(Harness.QUERY_CLASSES.length,8);
+assert.equal(Harness.SCHEMA_PIN,73);
 assert.equal(Harness.DEFAULT_OPTIONS.workBound,Reader.FILM_SEARCH_WORK_BOUND);
 assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
 assert.ok(Harness.EXPORT_TABLES.some(t=>t.id==='owner_review_authority'));
@@ -38,7 +40,41 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.doesNotMatch(page2,/\bWHERE\b.*\bWHERE\b/i);
 }
 
-// CLI: classes + plan + prove (adapter fencing + full offline lifecycle).
+// loadExports refuses without expectedShadow (identity gate before any write).
+{
+ await assert.rejects(
+  ()=>Harness.loadExports({readOnly:false,describe:async()=>({})},{},Harness.createBudget()),
+  e=>e.code==='configuration',
+ );
+}
+
+// Sticky STOP: Promise.all sibling cannot send after first response overruns; latch survives swallow.
+{
+ const budget=Harness.createBudget({...Harness.R2_CAPS,rowsReadProviderTotal:5});
+ let sends=0;
+ const db=Harness.createReadOnlyTraversalDb({
+  budget,
+  async sendQuery(){
+   sends+=1;
+   return {results:[{a:1},{b:2},{c:3}],meta:{rows_read:6,rows_written:0,duration:1}};
+  },
+ });
+ const settled=await Promise.allSettled([
+  db.prepare('SELECT 1').bind().all(),
+  db.prepare('SELECT 2').bind().all(),
+ ]);
+ assert.equal(sends,1,'exactly one provider send under sticky STOP');
+ assert.ok(budget.stop,'budget.stop latched');
+ assert.ok(settled.every(item=>item.status==='rejected'));
+ // Collaborator swallows the first STOP; follow-up must still refuse before send.
+ try{await db.prepare('SELECT 3').bind().all();}catch{/* swallowed */}
+ let followSends=sends;
+ try{await db.prepare('SELECT 4').bind().all();}
+ catch(error){assert.equal(error,budget.stop);}
+ assert.equal(sends,followSends,'no additional send after latched STOP');
+}
+
+// CLI: classes + plan + run + prove (adapter fencing + full offline lifecycle + sticky STOP).
 {
  const classes=spawnSync(process.execPath,[SCRIPT,'classes'],{encoding:'utf8'});
  assert.equal(classes.status,0,classes.stderr);
@@ -52,21 +88,36 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(plan.status,0,plan.stderr);
  const planned=JSON.parse(plan.stdout);
  assert.equal(planned.notAGo,true);
+ assert.equal(planned.schemaPin,73);
  assert.ok(planned.lifecycle.includes('index-image-consistency'));
  assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
+ assert.ok(planned.lifecycle.includes('assertShadowWritable'));
  assert.match(planned.productionMigrationOperator,/NOT used/);
+ assert.match(planned.orchestrator,/runShadowLifecycle/);
+
+ const run=spawnSync(process.execPath,[SCRIPT,'run'],{encoding:'utf8'});
+ assert.equal(run.status,0,run.stderr);
+ const operator=JSON.parse(run.stdout);
+ assert.equal(operator.notAGo,true);
+ assert.equal(operator.orchestrator,'runShadowLifecycle');
+ assert.ok(operator.commands.some(line=>/runShadowLifecycle/.test(line)));
+ assert.ok(operator.stickyStop);
 
  const prove=spawnSync(process.execPath,[SCRIPT,'prove'],{encoding:'utf8',timeout:300000});
  assert.equal(prove.status,0,prove.stderr+prove.stdout);
  const proved=JSON.parse(prove.stdout);
  assert.equal(proved.ok,true);
  assert.equal(proved.classesDigest,Harness.CLASSES_DIGEST);
+ assert.equal(proved.stickyStop?.sends,1);
  assert.equal(proved.lifecycle?.ok,true);
+ assert.equal(proved.lifecycle.schemaPin,73);
  assert.ok(Object.values(proved.lifecycle.exportPages).some(n=>n>1),'lifecycle export spanned >1 page');
  assert.equal(proved.lifecycle.ownerMarker.generation,7);
  assert.equal(proved.lifecycle.ownerMarker.writes,'held');
  assert.equal(proved.lifecycle.classes.length,8);
  assert.equal(proved.lifecycle.indexImage.ok,true);
+ assert.ok(proved.lifecycle.tableCounts?.film?.exported>0);
+ assert.equal(proved.lifecycle.tableCounts.film.exported,proved.lifecycle.tableCounts.film.loaded);
 }
 
 // Dormancy: operator module only.
@@ -163,7 +214,7 @@ assert.equal(derived.substring_rare.witness.bestTier,3);
 assert.equal(derived.substring_rare.witness.driver,'gram');
 assert.equal(derived.substring_dense.witness.driver,'gram');
 assert.ok(derived.substring_dense.witness.films>=derived.substring_rare.witness.films);
-assert.ok(Number.isInteger(derived.substring_dense.witness.postings));
+assert.ok(Number.isInteger(derived.substring_dense.witness.distinctFilmPostings),'postings labelled as DISTINCT Films, not raw term rows');
 assert.equal(derived.short_tokens.witness.tier,3);
 assert.equal(derived.short_tokens.witness.driver,'token');
 assert.ok(derived.short_tokens.witness.tokens.every(t=>Array.from(t).length<3));
