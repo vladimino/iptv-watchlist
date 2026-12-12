@@ -67,6 +67,17 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   });
  }
 
+ // AIR-919 (P17c): the field-narrow view facts (prediction payload and current fingerprint) of N Films under the same route discipline. Only the `film_id` route has such a read: the legacy branch
+ // is deliberately absent (`legacy_branch_unavailable`), so a view reader never falls back to the old authority or mixes the two inside one answer.
+ async function viewFacts(filmIds){
+  const ids=idsOf(filmIds);
+  if(!ids.length)return {route:null,token:null,films:{}};
+  return routed(ids,{
+   [ROUTES.legacy]:null,
+   [ROUTES.filmId]:repository&&typeof repository.readViewFacts==='function'?()=>repository.readViewFacts(ids):null,
+  });
+ }
+
  // The whole current picture of one Film (version, generations, bases, lineage window, retry, reconciliation page) from the selected authority.
  // The legacy adapter keeps serving its own contract through `legacy.film`; a legacy adapter without it answers `legacy_branch_unavailable`, never an inferred picture.
  async function film(filmId){
@@ -163,5 +174,5 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,bundle:result.films[id]};
  }
 
- return {current,state,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
+ return {current,state,viewFacts,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
 }
