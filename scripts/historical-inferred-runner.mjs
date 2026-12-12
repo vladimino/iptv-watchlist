@@ -78,11 +78,21 @@ export async function buildManifest(env,{freeze,pin,candidates,executable,actual
 }
 
 const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.isArray(m.items)&&m.digest===await manifestDigestOf(m)&&m.items.every(item=>HEX64.test(item.key));
-// H3. ONE bounded invocation over the SAME approved manifest. -> {state:'complete'|'partial'|'stopped'|'refused', total, done, writtenNow, pending, unknown, drift, stopped, remaining, detail}. `done` counts items whose exact state is verified (written by an
-// earlier invocation or by this one); the accounting always sums to the total. `limit` bounds the items WRITTEN in this invocation only.
-export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable}={}){
+// H3. ONE bounded invocation over the SAME approved manifest, resumable from a manifest-bound private PROGRESS record (AIR-930 operational fix: the cost of an invocation is bounded by its own write budget, never by the cohort). The items are processed in
+// manifest order, strictly one after another, so the progress is a PREFIX: `done` items are confirmed by their strict readback and are never read again. -> {state:'complete'|'partial'|'stopped'|'refused', total, done, writtenNow, pending, unknown, drift, stopped,
+// remaining, detail}. `partial` = a healthy invocation that reached its write budget (run it again); `stopped` = a terminal STOP (drift, unknown, unreadable, rate limit): nothing continues until it is understood. `done` counts items whose exact state is
+// verified; the accounting always sums to the total (done + unknown + drift + pending). `limit` bounds the items WRITTEN in this invocation only.
+//
+// `progress` = {load(): record|null, save(record)} (the CLI keeps it in a private 0600 file outside the repository; it is NOT a store and is never read by the Worker). The record is {v:1, manifestDigest, executable, rule, done, inFlight}. `inFlight` is the key of
+// the item whose write was started and whose readback is not yet confirmed; it is saved BEFORE the write and the checkpoint advances ONLY after the strict readback confirms the item. A resume reconciles the in-flight item exactly (one read): confirmed -> the
+// checkpoint advances; not confirmed -> it is met again by the ordinary path, where the stable operation id and `noReplay` refuse an unsettled receipt (STOP, never a blind retry). The last confirmed item is re-read once per invocation so a progress file that
+// disagrees with the store stops the run. Nothing here caches a write-time fence: each written item is freshly planned, compared with its approved pins, guarded atomically and read back.
+const PROGRESS_V=1;
+const reasonOf=error=>(error?.details?.status===429||error?.cause?.details?.status===429||/too many requests|rate limit/i.test(String(error?.cause?.message??error?.message??'')))?'rate_limited':String(error?.code||'error');
+export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null}={}){
  const refuse=reason=>({state:'refused',reason,writes:0});
  if(!confirmGo||typeof requestId!=='string'||!requestId.trim())return refuse('apply_gate_missing');
+ if(!progress||typeof progress.load!=='function'||typeof progress.save!=='function')return refuse('progress_required');
  if(!await validManifest(manifest))return refuse('manifest_invalid');
  if(expectedDigest!==manifest.digest)return refuse('manifest_pin_mismatch');
  if(manifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
@@ -92,48 +102,120 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  if(!Number.isInteger(limit)||limit<1||limit>HISTORICAL_RUN_CAP)return refuse('limit_invalid');
  const live=await readAuthority(env);
  if(live.state!=='open'||!samePinSet(await liveAuthorityPins(env),manifest.authority))return refuse('authority_pin_mismatch');
- const out={state:'partial',total:manifest.items.length,done:0,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
+ const total=manifest.items.length;
+ let state;
+ try{state=await progress.load();}catch{return refuse('progress_unreadable');}
+ if(state==null)state={v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done:0,inFlight:null};
+ if(!state||state.v!==PROGRESS_V||state.manifestDigest!==manifest.digest||state.executable!==manifest.executable||state.rule!==manifest.rule)return refuse('progress_mismatch');
+ if(!Number.isInteger(state.done)||state.done<0||state.done>total||(state.inFlight!==null&&(typeof state.inFlight!=='string'||state.done>=total||manifest.items[state.done].key!==state.inFlight)))return refuse('progress_corrupt');
+ const out={state:'partial',total,done:state.done,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
  const detail=[];
- let stop=false,budget=limit;
- // The operation identity of one item is STABLE: derived from the approved manifest and the item, never from this invocation's request id, so an unresolved receipt is met again (and stops the run) instead of being bypassed by a new event.
+ let stop=false,budget=limit,checkpointBroken=false;
  const eventOf=item=>'historical-inferred:'+manifest.digest.slice(0,24)+':'+item.key.slice(0,24);
- const read=async item=>{try{return await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){return {done:false,unreadable:String(error?.code||'error')};}};
- for(const item of manifest.items){
-  const key=item.key;
-  // Every failure of ONE item becomes accounting (unknown / stopped), never an exception that discards the progress already counted.
-  const exact=await read(item);
-  if(exact.done){out.done++;detail.push({key,outcome:'done'});continue;}
-  if(exact.unreadable){out.unknown++;out.stopped=out.stopped||{key,reason:exact.unreadable,state:'unknown'};stop=true;detail.push({key,outcome:'unknown',reason:exact.unreadable});continue;}
-  if(stop||budget<=0){out.pending++;detail.push({key,outcome:'pending'});continue;}
-  let result;
-  try{
-   result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
-  }catch(error){
-   // A typed failure of this item (including an unsettled exact receipt, `receipt_prior_attempt`): UNKNOWN until read back; never retried under a new event.
-   out.unknown++;out.stopped={key,reason:String(error?.code||'error'),state:'unknown'};stop=true;detail.push({key,outcome:'unknown',reason:out.stopped.reason});continue;
+ const read=async item=>{try{return await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){return {done:false,unreadable:reasonOf(error)};}};
+ const stopAt=(item,reason,kind)=>{if(kind==='unknown')out.unknown++;else out.drift++;out.stopped={key:item.key,reason,state:kind};stop=true;detail.push({key:item.key,outcome:kind,reason});};
+ const save=async()=>{await progress.save({v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done:state.done,inFlight:state.inFlight});};
+ try{
+  // 1. the last confirmed item must still read back (a progress file that disagrees with the store is a STOP, never trusted)
+  if(state.done>0){
+   const last=manifest.items[state.done-1],back=await read(last);
+   if(!back.done){stopAt(last,back.unreadable||'checkpoint_not_confirmed','unknown');checkpointBroken=true;}
   }
-  if(result.state==='written'){out.writtenNow++;budget--;detail.push({key,outcome:'written'});continue;}
-  const reread=await read(item);
-  if(reread.done){out.done++;detail.push({key,outcome:'done',recovered:true});continue;}
-  if(result.state==='unknown'||result.state==='deferred'||reread.unreadable){out.unknown++;out.stopped={key,reason:result.reason||result.outcomeState||reread.unreadable||result.state,state:'unknown'};}
-  else{out.drift++;out.stopped={key,reason:result.reason||'drift',state:'drift'};}
-  stop=true;detail.push({key,outcome:out.stopped.state,reason:out.stopped.reason});
+  // 2. an item whose write was started but not confirmed is reconciled exactly before anything else
+  if(!stop&&state.inFlight!==null){
+   const item=manifest.items[state.done],back=await read(item);
+   if(back.done){state.done++;state.inFlight=null;await save();detail.push({key:item.key,outcome:'done',recovered:true});}
+   else if(back.unreadable)stopAt(item,back.unreadable,'unknown');
+  }
+  // 3. the next items, one after another, until the write budget or the first STOP
+  while(!stop&&budget>0&&state.done<total){
+   const item=manifest.items[state.done];
+   const before=await read(item);
+   if(before.unreadable){stopAt(item,before.unreadable,'unknown');break;}
+   if(before.done){state.done++;state.inFlight=null;await save();detail.push({key:item.key,outcome:'done'});continue;}
+   state.inFlight=item.key;await save();
+   let result;
+   try{
+    result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
+   }catch(error){stopAt(item,reasonOf(error),'unknown');break;}
+   const reread=await read(item);
+   if(reread.done){
+    state.done++;state.inFlight=null;await save();
+    if(result.state==='written'){out.writtenNow++;budget--;detail.push({key:item.key,outcome:'written'});}else detail.push({key:item.key,outcome:'done',recovered:true});
+    continue;
+   }
+   if(result.state==='written'||result.state==='unknown'||result.state==='deferred'||reread.unreadable)stopAt(item,reread.unreadable||result.reason||result.outcomeState||'readback_not_confirmed','unknown');
+   else{state.inFlight=null;await save();stopAt(item,result.reason||'drift','drift');}
+  }
+ }catch(error){
+  // the progress record itself could not be saved: nothing after it is attempted
+  const at=manifest.items[Math.min(state.done,total-1)];
+  if(!out.stopped)stopAt(at,'progress_unwritable','unknown');
  }
- out.remaining=out.pending+out.unknown+out.drift;
+ out.done=checkpointBroken?state.done-1:state.done;
+ out.pending=total-out.done-out.unknown-out.drift;
+ out.remaining=total-out.done;
  out.state=out.stopped?'stopped':(out.remaining===0?'complete':'partial');
  return {...out,detail};
 }
+
+// The one FINAL independent full-cohort readback (read only, once, after `complete`): every approved item is read back exactly through the strict binding. -> {state:'verified'|'incomplete'|'refused', total, verified, notDone, unreadable}.
+export async function verifyManifest(env,{manifest,expectedDigest}={}){
+ if(!await validManifest(manifest))return {state:'refused',reason:'manifest_invalid'};
+ if(expectedDigest!==manifest.digest)return {state:'refused',reason:'manifest_pin_mismatch'};
+ const out={state:'incomplete',total:manifest.items.length,verified:0,notDone:0,unreadable:0,firstProblem:null};
+ for(const item of manifest.items){
+  let back;
+  try{back=await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){back={done:false,unreadable:reasonOf(error)};}
+  if(back.done)out.verified++;else{if(back.unreadable)out.unreadable++;else out.notDone++;out.firstProblem=out.firstProblem||{key:item.key,reason:back.unreadable||back.reason||'not_done'};if(back.unreadable)break;}
+ }
+ out.state=out.verified===out.total?'verified':'incomplete';
+ return out;
+}
+
+// OFFLINE (no store read): the approved H2 manifest re-issued for a new executable SHA. The items, their pins, the rule, the authority pins and the freeze are COPIED unchanged; only `executable` and the derived manifest digest change. The equality of the
+// item/pin set is proven (`itemsDigest` of both sides) and the original digest is kept as `rebasedFrom` (outside the digest, like the dispositions). It is not a new selection and re-pins nothing.
+export async function rebaseManifest(manifest,{executable}={}){
+ if(!SHA.test(String(executable)))return {refused:'executable_invalid'};
+ if(!await validManifest(manifest))return {refused:'manifest_invalid'};
+ if(executable===manifest.executable)return {refused:'executable_unchanged'};
+ const next={...manifest,executable};
+ delete next.rebasedFrom;
+ next.digest=await manifestDigestOf(next);
+ next.rebasedFrom=manifest.digest;
+ const itemsOf=m=>digestOf({v:1,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
+ const same=await itemsOf(manifest)===await itemsOf(next)&&next.rule===manifest.rule&&next.freezeDigest===manifest.freezeDigest&&next.frozenAt===manifest.frozenAt&&canonical(next.authority)===canonical(manifest.authority)&&next.items.length===manifest.items.length;
+ if(!same)return {refused:'rebase_not_equal'};
+ return {manifest:next,aggregate:{state:'rebased',writes:0,items:next.items.length,itemsDigest:await itemsOf(next),previousManifestDigest:manifest.digest,manifestDigest:next.digest,previousExecutable:manifest.executable,executable,ruleDigest:next.rule,freezeDigest:next.freezeDigest,equalItemsAndPins:true}};
+}
+const canonical=value=>JSON.stringify(value,Object.keys(value).sort());
+
+// The progress record lives in ONE private file outside the repository (mode 0600), written atomically (temp file, fsync, rename) so an interrupted save never leaves a half record. It is the operator's own resume state, not a store.
+export function fileProgress(file){
+ return {
+  load:async()=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){if(error.code==='ENOENT')return null;throw error;}},
+  save:async record=>{const tmp=file+'.tmp';const fd=fs.openSync(tmp,'w',0o600);try{fs.writeFileSync(fd,JSON.stringify(record));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(tmp,file);},
+ };
+}
+// Exit codes: a healthy `partial` (budget reached, run again) is NOT a STOP. 0 dry_run/complete/verified/rebased; 3 partial (continue); 4 stopped or incomplete verification (do not continue); 2 refused.
+export const EXIT={dry_run:0,complete:0,verified:0,rebased:0,partial:3,stopped:4,incomplete:4,refused:2};
 
 async function main(argv){
  const args=new Map();
  for(let i=0;i<argv.length;i++){const a=argv[i];if(!a.startsWith('--'))continue;const next=argv[i+1];if(next&&!next.startsWith('--')){args.set(a,next);i++;}else args.set(a,true);}
  const need=name=>{if(!args.get(name))throw new Error('missing '+name);return args.get(name);};
  const readJson=name=>JSON.parse(fs.readFileSync(need(name),'utf8'));
- let env,close=()=>{},candidatesOf=catalogCandidates;
+ if(args.get('--mode')==='rebase'){
+  const done=await rebaseManifest(readJson('--manifest'),{executable:need('--executable')});
+  if(done.refused){console.log(JSON.stringify({state:'refused',reason:done.refused}));process.exit(2);}
+  fs.writeFileSync(need('--manifest-out'),JSON.stringify(done.manifest,null,1),{mode:0o600});
+  console.log(JSON.stringify(done.aggregate,null,1));process.exit(0);
+ }
+ let env,close=()=>{},candidatesOf=catalogCandidates,transport=null;
  if(args.get('--binding')==='production'){
   const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
   const opened=await openProductionBinding(process.env,globalThis.fetch);
-  env={DB:opened.binding};
+  env={DB:opened.binding};transport=opened.ctx?.transport??null;
  }else{
   const mod=await import(pathToFileURL(need('--env-module')).href);
   env=await mod.createEnv();if(mod.candidates)candidatesOf=()=>mod.candidates;
@@ -152,12 +234,15 @@ async function main(argv){
   result=built.aggregate;
  }else if(mode==='execute'){
   const manifest=readJson('--manifest');
-  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP});
+  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress'))});
   ({detail,...result}=run);
+ }else if(mode==='verify'){
+  result=await verifyManifest(env,{manifest:readJson('--manifest'),expectedDigest:need('--expected-manifest-digest')});
  }else throw new Error('unknown --mode');
+ if(transport)result.transport={requests:transport.requests,rowsRead:transport.rowsRead,rowsWritten:transport.rowsWritten};
  if(detail&&args.get('--detail-out'))fs.writeFileSync(args.get('--detail-out'),JSON.stringify(detail,null,1),{mode:0o600});
  close();
  console.log(JSON.stringify(result,null,1));
- process.exit(['dry_run','complete'].includes(result.state)?0:2);
+ process.exit(EXIT[result.state]??2);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main(process.argv.slice(2)).catch(error=>{console.error('error:',error.code||error.message);process.exit(1);});
