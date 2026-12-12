@@ -188,14 +188,18 @@ export async function applyDiscoveryLocalization(env,{tmdbId,now,replan,policy=R
  if(expect){
   let proof=null;try{proof=JSON.parse(row.payload_json)?.titleSource??null;}catch{proof=null;}
   if(Number(row.generation)!==expect.generation||!proof||proof.observedAt!==expect.observedAt||proof.languageValue!==expect.languageValue)return {state:'moved',receipt:false};
+  // the admission's own identity (P1.5c): another holder or canonical identity is another operation
+  if((expect.admissionFilmId!==undefined&&row.film_id!==expect.admissionFilmId)||(expect.canonicalIdentity!==undefined&&row.canonical_identity!==expect.canonicalIdentity))return {state:'moved',receipt:false};
  }
  const unit=await discoveryLocalizationUnit(env,row,clock());
  if(!unit)return {state:'none',receipt:false};
  if(unit.absent)return {state:'absent',receipt:false};
+ // P1.5c: the Film the unit resolved (the trusted tmdb claim's holder) must be the authorized one; the commit-time witness then fences THAT Film's claim, so a holder moved after this check refuses at the write.
+ if(expect&&expect.filmId!==undefined&&unit.id!==expect.filmId)return {state:'moved',receipt:false,holder:'moved'};
  return applyFilmLocalizationProjection(env,{origin:DISCOVERY_ORIGIN,event:LOCALIZATION_EVENT+Number(row.generation),input:unit.input,replan,now:clock,policy});
 }
 // The CURRENT admission row of a movie id: the producer's own source for every re-plan.
-const currentAdmission=(db,tmdbId)=>one(db,"SELECT tmdb_id,payload_json,generation,observation_key,canonical_identity FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
+const currentAdmission=(db,tmdbId)=>one(db,"SELECT film_id,tmdb_id,payload_json,generation,observation_key,canonical_identity FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[String(tmdbId)]);
 // The environment-bound registry for the origin's own reconcile: the receipt stores no payload, so the re-plan reads the producer's own source, the CURRENT admission row of the Film's tmdb id.
 export function discoveryAdmissionRegistry(env,now){
  const replan=async receipt=>{

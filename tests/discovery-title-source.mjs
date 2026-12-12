@@ -599,6 +599,74 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
   const out=await Repair.applyTitleProofRepair(lying,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
   assert.notEqual(out.state,'done','no done without the source row');assert.equal(sources(file).length,0);
  }
+ // P1.5c: the pinned canonical holder is fenced across the commits WITHOUT any change of the admission generation
+ {
+  const moveClaim=file=>{seedFilm(file,'film:other',{title:'Other'});assert.equal(sqlite(file,"UPDATE film_external_id SET film_id='film:other' WHERE scheme='tmdb' AND value='710295'").status,0);};
+  // between the commits: the unit resolves another holder and writes nothing
+  {
+   const {file,env,lease}=await fresh();
+   const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295',now:()=>T});
+   let landed=false;
+   const racing={...env,DB:{...env.DB,batch:async(...args)=>{const result=await env.DB.batch(...args);if(JSON.stringify(args).includes('$.titleSource'))landed=true;return result;},prepare:(sql,...rest)=>{if(landed&&String(sql).includes('observation_key,canonical_identity FROM discovery_admission')){landed=false;moveClaim(file);}return env.DB.prepare(sql,...rest);}}};
+   const generation=()=>rows(file,"SELECT generation FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0].generation;
+   const out=await Repair.applyTitleProofRepair(racing,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+   assert.deepEqual([out.state,out.reason,out.commits.projection],['moved','holder_moved_before_projection','moved']);
+   assert.equal(sources(file).length,0,'nothing is published to the other Film');assert.equal(applied(file),0);
+   assert.equal(rows(file,"SELECT count(*) AS n FROM film_localization_source WHERE film_id='film:other'")[0].n,0);assert.ok(generation()>pre.pins.generation);
+  }
+  // after the projection, before the readback: the publication happened for the pinned Film, but the claim moved, so the operation is not reported done
+  {
+   const {file,env,lease}=await fresh();
+   const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295',now:()=>T});
+   let projected=false;
+   const racing={...env,DB:{...env.DB,batch:async(...args)=>{const result=await env.DB.batch(...args);if(JSON.stringify(args).includes('film_localization_source')&&JSON.stringify(args).includes('observation_key'))projected=true;return result;},prepare:(sql,...rest)=>{if(projected&&String(sql).includes("FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1")){projected=false;moveClaim(file);}return env.DB.prepare(sql,...rest);}}};
+   const out=await Repair.applyTitleProofRepair(racing,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+   assert.deepEqual([out.state,out.reason],['moved','holder_moved_before_readback']);
+  }
+  // an unrelated NEWER observation of the same value is not this operation's publication
+  {
+   const {file,env,lease}=await fresh();
+   const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295',now:()=>T});
+   assert.equal(sqlite(file,"INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('"+WOLF+"','discovery','Вульфмен','v-other','{\"language\":\"ru\",\"languageBasis\":\"explicit\",\"languageValue\":\"Вульфмен\"}','seed','2999-01-01T00:00:00.000Z','"+U+"')").status,0);
+   const out=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+   assert.deepEqual([out.state,out.reason],['superseded','newer_observation_present']);assert.notEqual(out.state,'done');
+  }
+ }
+ // P1.5d: an uncertain or lost first commit never re-observes under the old pins
+ {
+  const {file,env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295',now:()=>T});
+  // provider timeout: the request may have been sent, the observation is spent; a re-run with that evidence stops without a request
+  const first=counted(detail());
+  const timedOut=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:async()=>{first.calls.n++;throw new Error('timeout');},lease,now:()=>T});
+  assert.deepEqual([timedOut.state,timedOut.reason,timedOut.spent,timedOut.providerCalls],['refused','provider_failed',true,1]);
+  const second=counted(detail());
+  const again=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:second.fetchDetail,lease,resume:{spent:true},now:()=>T});
+  assert.deepEqual([again.state,again.reason,again.providerCalls,second.calls.n],['refused','observation_spent',0,0]);
+  // commit 1 did not land (the batch never reached the database): unknown, with the observation carried; the re-run writes it without a request
+  const lost={...env,DB:{...env.DB,batch:async(...args)=>{if(JSON.stringify(args).includes('$.titleSource'))throw Object.assign(new Error('not landed'),{code:'discovery_unavailable'});return env.DB.batch(...args);}}};
+  const third=counted(detail());
+  const unknown=await Repair.applyTitleProofRepair(lost,{tmdbId:'710295',pins:pre.pins,fetchDetail:third.fetchDetail,lease,now:()=>T});
+  assert.deepEqual([unknown.state,unknown.providerCalls,third.calls.n,!!unknown.resume?.proof],['unknown',1,1,true]);
+  assert.equal(rows(file,"SELECT json_extract(payload_json,'$.titleSource') AS p FROM discovery_admission WHERE tmdb_id='710295' AND state='current'")[0].p,null,'no proof landed');
+  const invalid=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,resume:{proof:{...unknown.resume.proof,languageValue:'Другое'}},now:()=>T});
+  assert.equal(invalid.reason,'resume_evidence_invalid');
+  const fourth=counted(detail());
+  const fin=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:fourth.fetchDetail,lease,resume:unknown.resume,now:()=>T});
+  assert.deepEqual([fin.state,fin.providerCalls,fourth.calls.n,fin.commits.admission,fin.commits.projection],['done',0,0,'written','applied']);
+  assert.equal(applied(file),1);
+ }
+ // the unit's own binding: holder Film, admission identity and canonical identity each refuse alone
+ {
+  const {env,lease}=await fresh();
+  const pre=await Repair.preflightTitleProofRepair(env,{tmdbId:'710295',now:()=>T});
+  const out=await Repair.applyTitleProofRepair(env,{tmdbId:'710295',pins:pre.pins,fetchDetail:counted(detail()).fetchDetail,lease,now:()=>T});
+  assert.equal(out.state,'done');
+  const Producer=await load('canonical-discovery-admission-producer.js');
+  const good={generation:out.generation,observedAt:T,languageValue:'Вульфмен',filmId:pre.pins.filmId,admissionFilmId:pre.pins.admissionFilmId,canonicalIdentity:pre.pins.canonicalIdentity};
+  assert.equal((await Producer.applyDiscoveryLocalization(env,{tmdbId:'710295',now:()=>T,expect:good})).state,'noop');
+  for(const [label,change] of [['another Film',{filmId:'film:other'}],['another admission holder',{admissionFilmId:'tmdb_1'}],['another canonical identity',{canonicalIdentity:'tmdb:1'}]])assert.equal((await Producer.applyDiscoveryLocalization(env,{tmdbId:'710295',now:()=>T,expect:{...good,...change}})).state,'moved',label);
+ }
  // the callable wrapper: lease taken and released, at most one TMDB request, nothing without the token
  {
   const {file,env,lease}=await fresh();

@@ -9,7 +9,7 @@
 //     1. the admission commit  : `applyTitleProof` (discovery-authority.js): behind the Discovery lease/generation fence, sets `titleSource` on that ONE row and moves its generation;
 //     2. the projection commit : `applyDiscoveryLocalization` (canonical-discovery-admission-producer.js): the receipted `film_localization_projection` unit, itself fenced at commit time on the committed admission row.
 // No Discovery chunk, no wake, no sweep, no catch-up, no other producer, no other Film. Preconditions are checked before the provider call; a refusal writes nothing.
-// Partial completion and lost replies: a repeat after commit 1 finds the same proof stored (`present`), makes NO provider call and goes straight to commit 2; a repeat after commit 2 is a settled no-op (the unit's digest binds the observation). The ordinary
+// Partial completion and lost replies: the authorization covers ONE provider observation. A provider failure is `spent`; an uncertain commit 1 returns the derived proof as `resume`, so a re-run never re-observes (`resume {spent:true}` without a proof stops). A repeat after commit 1 finds the same proof stored (`present`), makes NO provider call and goes straight to commit 2, which is bound to the pinned Film and admission identity and ends in an exact readback; a repeat after commit 2 is a settled no-op (the unit's digest binds the observation). The ordinary
 // catch-up of the producer settles an unfinished commit 2 by itself once the proof is committed, so a lost commit 2 is never a dead end.
 import {database,many,one} from './film-person-authority.js';
 import {applyTitleProof,assertTitleProofLease,acquireLease,releaseLease} from './discovery-authority.js';
@@ -58,7 +58,7 @@ const pinsValid=pins=>!!pins&&typeof pins==='object'&&PIN_STRINGS.every(key=>typ
 // The stored proof is exactly the authorized observation: the pinned title and time, a complete explicit tmdb `ru` proof (an original title is the provider's and is not pinned).
 const authorized=(proof,pins)=>!!proof&&proof.source==='tmdb'&&proof.language==='ru'&&proof.languageBasis==='explicit'&&proof.languageValue===pins.title&&proof.observedAt===pins.plannedObservedAt&&(proof.originalTitle===undefined||typeof proof.originalTitle==='string');
 
-export async function applyTitleProofRepair(env,{tmdbId,pins,fetchDetail,lease,now=()=>new Date().toISOString()}={}){
+export async function applyTitleProofRepair(env,{tmdbId,pins,fetchDetail,lease,resume=null,now=()=>new Date().toISOString()}={}){
  const out={tmdbId:String(tmdbId??''),providerCalls:0,commits:{admission:null,projection:null}};
  if(!ID.test(out.tmdbId)||typeof fetchDetail!=='function')return {...out,state:'refused',reason:'invalid_input'};
  if(!pinsValid(pins))return {...out,state:'refused',reason:'pins_required'};
@@ -70,16 +70,25 @@ export async function applyTitleProofRepair(env,{tmdbId,pins,fetchDetail,lease,n
  let generation;
  if(!target.hasProof){
   if(pins.generation!==target.generation||pins.payloadDigest!==target.payloadDigest)return {...out,state:'refused',reason:'pins_moved'};
+  // The authorization covers ONE provider observation. A re-run that reports an earlier observation (carried proof) reuses it; one that reports a spent observation without evidence stops: it never re-observes under the old pins.
+  let proof=null;
+  if(resume&&resume.proof){
+   const carried=resume.proof;
+   if(!authorized(carried,pins)||carried.languageValue!==target.title)return {...out,state:'refused',reason:'resume_evidence_invalid'};
+   proof=carried;
+  }else if(resume&&resume.spent)return {...out,state:'refused',reason:'observation_spent',next:'the one authorized provider observation was spent without a stored proof; a new owner-approved pin set (new plannedObservedAt) is needed'};
   // the same gate and lease the writer is fenced on, BEFORE the one provider request
   try{await assertTitleProofLease(env,lease);}catch(error){return {...out,state:'refused',reason:String(error?.code||'discovery_lease')};}
-  let movie;
-  try{out.providerCalls=1;movie=await fetchDetail(out.tmdbId);}catch{return {...out,state:'refused',reason:'provider_failed'};}
-  if(String(movie?.id)!==out.tmdbId)return {...out,state:'refused',reason:'provider_identity_mismatch'};
-  const proof=titleProofFromDetail(movie,target.title,()=>pins.plannedObservedAt);
-  if(!proof)return {...out,state:'refused',reason:'no_proof'};
+  if(!proof){
+   let movie;
+   try{out.providerCalls=1;movie=await fetchDetail(out.tmdbId);}catch{return {...out,state:'refused',reason:'provider_failed',spent:true,next:'the request may have been sent: re-run only with resume {spent:true} (it refuses) or with new owner-approved pins'};}
+   if(String(movie?.id)!==out.tmdbId)return {...out,state:'refused',reason:'provider_identity_mismatch',spent:true};
+   proof=titleProofFromDetail(movie,target.title,()=>pins.plannedObservedAt);
+   if(!proof)return {...out,state:'refused',reason:'no_proof',spent:true};
+  }
   let written;
   try{written=await applyTitleProof(env,{filmId:target.admissionFilmId,tmdbId:out.tmdbId,title:target.title,expectedGeneration:target.generation,titleSource:proof},{lease});}
-  catch(error){return {...out,state:'unknown',reason:String(error?.code||'admission_commit_failed'),next:'re-run with the same pins: a stored proof of exactly this observation is found and the provider is not called again'};}
+  catch(error){return {...out,state:'unknown',reason:String(error?.code||'admission_commit_failed'),spent:true,resume:{proof},next:'re-run with the same pins and this `resume`: a landed proof is found, otherwise the carried observation is written; the provider is not called again'};}
   out.commits.admission=written.status;
   if(written.status!=='written')return {...out,state:'refused',reason:'admission_moved'};
   generation=written.generation;
@@ -89,20 +98,24 @@ export async function applyTitleProofRepair(env,{tmdbId,pins,fetchDetail,lease,n
   out.commits.admission='present';
   generation=target.generation;
  }
+ // the projection commit is bound to the pinned holder Film and admission identity and to the exact committed observation
  let done;
- try{done=await applyDiscoveryLocalization(env,{tmdbId:out.tmdbId,now:()=>now(),expect:{generation,observedAt:pins.plannedObservedAt,languageValue:target.title}});}
+ try{done=await applyDiscoveryLocalization(env,{tmdbId:out.tmdbId,now:()=>now(),expect:{generation,observedAt:pins.plannedObservedAt,languageValue:target.title,filmId:pins.filmId,admissionFilmId:pins.admissionFilmId,canonicalIdentity:pins.canonicalIdentity}});}
  catch(error){return {...out,state:'partial',reason:String(error?.code||'projection_commit_failed'),next:'re-run with the same pins: the proof is committed, the provider is not called again'};}
  out.commits.projection=done.state;
- if(done.state==='moved')return {...out,state:'moved',reason:'admission_moved_before_projection',generation};
- // `done` only on readback: the Film's discovery source carries the title, observed no earlier than the authorized observation
+ if(done.state==='moved')return {...out,state:'moved',reason:done.holder==='moved'?'holder_moved_before_projection':'admission_moved_before_projection',generation};
+ // `done` only on an EXACT readback of the authorized publication: same Film, admission identity, generation and proof, the source row of exactly the authorized observation, and a terminal projection outcome
  const after=await readTarget(env,out.tmdbId);
- const source=after.state==='ok'?after.sources.find(item=>item.value===target.title&&String(item.observed_at)>=pins.plannedObservedAt):null;
- if(!source)return {...out,state:'partial',reason:'readback_mismatch',projection:done.state,generation,sourceRows:after.state==='ok'?after.sources.length:null,next:'re-run with the same pins'};
- return {...out,state:'done',projection:done.state,generation,sourceRows:after.sources.length};
+ if(after.state!=='ok')return {...out,state:'moved',reason:'admission_gone_before_readback',generation};
+ if(after.filmId!==pins.filmId||after.admissionFilmId!==pins.admissionFilmId||after.canonicalIdentity!==pins.canonicalIdentity||after.generation!==generation||!authorized(after.proof,pins))return {...out,state:'moved',reason:after.filmId!==pins.filmId?'holder_moved_before_readback':'admission_moved_before_readback',generation};
+ const exact=after.sources.find(item=>item.value===target.title&&String(item.observed_at)===pins.plannedObservedAt);
+ if(exact&&(done.state==='applied'||done.state==='noop'))return {...out,state:'done',projection:done.state,generation,sourceRows:after.sources.length};
+ if(!exact&&after.sources.some(item=>String(item.observed_at)>pins.plannedObservedAt))return {...out,state:'superseded',reason:'newer_observation_present',projection:done.state,generation,sourceRows:after.sources.length};
+ return {...out,state:'partial',reason:exact?'projection_not_terminal':'readback_mismatch',projection:done.state,generation,sourceRows:after.sources.length,next:'re-run with the same pins'};
 }
 
 // The callable form of the repair: inert (nothing imports it), and a call is a production write that needs its own owner GO. It takes the Discovery lease, makes AT MOST ONE TMDB request (a budget of one, enforced here), and releases the lease in every path.
-export async function runTitleProofRepair(env,{tmdbId,pins,now=()=>new Date().toISOString(),fetchImpl=fetch,coordination=null,timeoutMs=12000}={}){
+export async function runTitleProofRepair(env,{tmdbId,pins,resume=null,now=()=>new Date().toISOString(),fetchImpl=fetch,coordination=null,timeoutMs=12000}={}){
  const id=String(tmdbId??'');
  if(!ID.test(id)||!pinsValid(pins))return {tmdbId:id,providerCalls:0,state:'refused',reason:pinsValid(pins)?'invalid_input':'pins_required'};
  if(!env?.TMDB_API_READ_ACCESS_TOKEN)return {tmdbId:id,providerCalls:0,state:'refused',reason:'tmdb_not_configured'};
@@ -119,7 +132,7 @@ export async function runTitleProofRepair(env,{tmdbId,pins,now=()=>new Date().to
   return response.json();
  };
  let result;
- try{result=await applyTitleProofRepair(env,{tmdbId:id,pins,fetchDetail,lease:taken.lease,now});}
+ try{result=await applyTitleProofRepair(env,{tmdbId:id,pins,fetchDetail,lease:taken.lease,resume,now});}
  finally{
   var released=false;
   try{await releaseLease(env,taken.lease);released=true;}catch{released=false;}
