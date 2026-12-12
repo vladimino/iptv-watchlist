@@ -85,7 +85,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  // a second run against the same database is refused: the namespace is not fresh
  assert.match(String(await code(main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>Promise.reject(error)))),/./);
  const again=await main(flags,scratch,{fetchImpl:fake.fetchImpl}).catch(error=>error);
- assert.match(String(again.message),/not empty/);
+ assert.equal(again.status,'refused');assert.match(String(again.reason),/not empty/);
  // production identity is refused before any request
  const before=fake.log.requests;
  const prod=await main(flags,{...scratch,EVENTS_STAGING_SCRATCH_DATABASE_ID:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb'},{fetchImpl:fake.fetchImpl}).catch(error=>error);
@@ -113,5 +113,38 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  assert.equal(full.status,'complete');
  assert.ok(full.report.every(item=>item.complete));
  assert.ok(full.report.some(item=>item.intentionalInterruption),'the interruption case is intentional, not an uncompleted measurement');
+}
+// partial accounting and STOP categories outside and inside a measured case, ambiguous commit, unmet expectations
+{
+ const {runCases,reaperCase}=await import('../scripts/events-staging-measure.mjs');
+ const sized=(budget,fake)=>{const file=world();const f=fake?fakeEndpoint(file):fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f.fetchImpl,budget}),f};};
+ // hard exhaustion in SETUP (outside a measured case): typed reason kept, status incomplete, nothing dependent ran
+ {
+  const {env,stats}=sized({requests:1});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'setup');assert.ok(out.report.at(-1).stoppedByBudget);assert.equal(out.report.length,1);
+ }
+ // an ambiguous write in the middle of a measured case: uncertainWrite, no retry, no dependent case
+ {
+  const {env,stats,f}=sized({});
+  await env.DB.prepare('SELECT 1').first();
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline',hooks:{}}).catch(error=>error);
+  assert.equal(out.status,'complete');
+  const second=sized({});await second.env.DB.prepare('SELECT 1').first();
+  second.f.log.failWrites=1;
+  const bad=await runCases({env:second.env,stats:second.stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(bad.status,'incomplete');assert.ok(bad.stoppedAt);
+  assert.ok(bad.report.length>=1&&bad.report.some(item=>item.uncertainWrite||/setup/.test(item.case)));
+ }
+ // an intentional interruption that does not interrupt, and a reaper that does not finish, are NOT completed measurements
+ {
+  const {env,stats}=sized({});
+  const noInterrupt=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.ok(noInterrupt.report[0].intentionalInterruption,'sanity: the real case interrupts');
+  const hooks={reaper:async run=>run('stuck reaper',async()=>({steps:1000,done:false}),{expect:value=>value.done===true})};
+  const w=sized({});
+  const stuck=await runCases({env:w.env,stats:w.stats,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
+  assert.equal(stuck.status,'incomplete');assert.equal(stuck.report.at(-1).expectationUnmet,true);assert.equal(stuck.report.at(-1).complete,false);
+ }
 }
 console.log('events-d1-http-env: ok');

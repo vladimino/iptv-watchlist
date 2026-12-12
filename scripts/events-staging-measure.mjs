@@ -60,7 +60,7 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
  // `expectOwed`: the case INTENTIONALLY interrupts (a small budget); an owed result is then the expected outcome, anything else owed is an uncompleted measurement. A hard budget exhaustion or an uncertain write stops the
  // whole sequence (dependent cases never run on an unknown state) and the partial accounting is kept.
  let stoppedAt=null;
- const run=async(label,work,{expectOwed=false}={})=>{
+ const run=async(label,work,{expectOwed=false,expect=null}={})=>{
   if(stoppedAt)throw new MeasurementStopped(stoppedAt);
   const before=snap(),start=process.hrtime.bigint();
   let value,stopped=null,uncertain=false,owed=false;
@@ -71,8 +71,10 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
    else if(error?.code==='event_stage_in_progress'){owed=true;value={owed:true,progress:error.progress,calls:error.calls};}
    else throw error;
   }
-  const complete=!stopped&&!uncertain&&(!owed||expectOwed);
-  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true}:{}),value};
+  // Expected outcomes are validated, not only the absence of exceptions: an intentional interruption that did not interrupt, or a case whose own predicate fails, is NOT a completed measurement.
+  const unmet=expectOwed?!owed:(owed||(expect&&!stopped&&!uncertain&&!expect(value)));
+  const complete=!stopped&&!uncertain&&!unmet;
+  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true}:{}),...(unmet&&!stopped&&!uncertain?{expectationUnmet:true}:{}),value};
   report.push(entry);
   if(!complete){stoppedAt=label;throw new MeasurementStopped(label);}
   return entry;
@@ -108,7 +110,8 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
  if(hooks.reaper){await hooks.reaper(run);}
  }catch(error){
   if(error instanceof MeasurementStopped)return result();
-  // anything else outside a case is a harness failure: the accumulated report is kept and the status says so
+  // A hard exhaustion or an uncertain write outside a measured case (setup writes, reaper setup) keeps its typed reason and its STOP category; anything else is a harness failure. The report so far is kept.
+  if(error instanceof BudgetExceeded||error?.code==='write_uncertain'){stoppedAt=stoppedAt??'setup';report.push({case:'setup (outside a measured case)',complete:false,...(error instanceof BudgetExceeded?{stoppedByBudget:{budget:error.what,limit:error.limit}}:{uncertainWrite:true})});return result();}
   stoppedAt=stoppedAt??'harness';report.push({case:'harness failure',complete:false,error:String(error?.code??error?.message??error)});return {...result(),status:'failed'};
  }
  return result();
@@ -117,7 +120,7 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
 export async function reaperCase(env,run){
  const ev={id:'run-abandoned-watchlist',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:Array.from({length:1100},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`ab-${i}`,title:`Фильм ${i}`,year:2000,tmdb:String(200000+i)})),sources:[]};
  try{await Store.publishEvent(env,ev,{stageBudget:6});}catch(error){if(error?.code!=='event_stage_in_progress')throw error;}
- return run('reaper: abandoned open set reaped in bounded steps',async()=>{let steps=0,last;do{last=await Store.reapAbandonedStage(env,{olderThan:'9999-01-01T00:00:00.000Z'});steps++;}while(!last.done&&steps<1000);return {steps,done:Boolean(last.done)};});
+ return run('reaper: abandoned open set reaped in bounded steps',async()=>{let steps=0,last;do{last=await Store.reapAbandonedStage(env,{olderThan:'9999-01-01T00:00:00.000Z'});steps++;}while(!last.done&&steps<1000);return {steps,done:Boolean(last.done)};},{expect:value=>value.done===true});
 }
 
 export function providerTarget(env,flags){
@@ -150,7 +153,7 @@ export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=
  if(flags.provider){
   const target=providerTarget(env,flags);
   const {env:db,stats}=createHttpD1Env({endpoint:'https://api.cloudflare.com/client/v4',accountId:target.accountId,apiToken:target.apiToken,databaseId:target.databaseId,fetchImpl,budget:target.budget});
-  await requireSchema(db);
+  try{await requireSchema(db);}catch(error){if(error instanceof BudgetExceeded||error?.code==='write_uncertain')return {mode:'provider',status:'incomplete',stoppedAt:'preflight',reason:String(error.message),stats:{...stats},report:[]};return {mode:'provider',status:'refused',reason:String(error.message),stats:{...stats},report:[]};}
   return runCases({env:db,stats,sizes,fillCounts,mode:'provider',hooks:{reaper:async run=>{await reaperCase(db,run);}}});
  }
  // offline: a fake endpoint over scratch SQLite, the same shim, the same hard budget (defaults generous but finite)
@@ -159,6 +162,6 @@ export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=
  return runCases({env:world.env,stats:world.stats,sizes,fillCounts,mode:'offline',hooks:{reaper:async run=>{await reaperCase(world.env,run);}}});
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- main(process.argv.slice(2)).then(result=>{console.log(JSON.stringify(result,null,1));if(result.status==='incomplete')process.exit(2);if(result.status==='failed')process.exit(1);},error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
+ main(process.argv.slice(2)).then(result=>{console.log(JSON.stringify(result,null,1));if(result.status==='incomplete')process.exit(2);if(result.status==='failed'||result.status==='refused')process.exit(1);},error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
 }
 void fs;void fileURLToPath;
