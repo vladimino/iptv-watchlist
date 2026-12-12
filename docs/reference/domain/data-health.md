@@ -42,6 +42,8 @@ Errors, checked in this order, return `{error}` and nothing else: `invalid_snaps
 
 A dimension envelope (`identity`, `metadata`, `fingerprint`, `prediction`) is read for `status`, `updatedAt`, `retryAt`, `attempts`, `nextAction`, `failureReason`, `terminalReason` and `provenance.conflictingTmdbIds`. Unknown fields are ignored. A field that is `undefined` was not supplied; a field that is `null` was read and the object was absent. The two are reported differently (below).
 
+**Dormant computed queue (AIR-920).** While `PredictionComputedDiagnostics` is undefined, `predictionQueue` is the document in the table. When that global is defined and the route is `film_id`, the input is `{computed: true, membership, retries, counts, sample, sampleDeferred, sampleExhausted, frontier, programmeRunId: null}` and the queue document is not read. Membership is `true`, `false` or `null`. A `null` membership on a film that is not already failed or retrying is `progress_unknown` (`supply_evidence`, `evidence_incomplete`), not `work_pending`. Queue-level issues use the counts and a bounded sample: `progress_unknown` on subject `prediction_frontier` when unclassified work remains, `eligible_work_without_runs` when proven eligible work remains, `prediction_retry_exhausted`, and `all_deferred_by_retry` only when eligible and unclassified are both zero. The Worker bundle does not define the global, so today's evaluation is the document path.
+
 `observedAt` on a projection is when the caller read it. It is not required, but without it the issue's evidence is `partial` and `observedAt` on the issue is `null`.
 
 ### Result

@@ -1962,7 +1962,26 @@ async function readFilmsById(env,report,ids,known=undefined,prebuilt=null){
  }
  return found;
 }
-async function queueStatus(env){return queueStatusView(await loadJSON(env,predictionQueueKey));}
+// AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.
+async function queueStatus(env){
+ if(typeof PredictionComputedDiagnostics==='undefined')return queueStatusView(await loadJSON(env,predictionQueueKey));
+ const reader=PredictionComputedDiagnostics.readerFor(env);
+ if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+ const status=await reader.operation({
+  legacy:async()=>queueStatusView(await loadJSON(env,predictionQueueKey)),
+  filmId:async()=>({...await reader.status(),...scheduledRunFields()}),
+ });
+ return status;
+}
+async function footerQueueLoad(env){
+ if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:await loadJSON(env,predictionQueueKey)};
+ const reader=PredictionComputedDiagnostics.readerFor(env);
+ if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+ return reader.operation({
+  legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
+  filmId:async()=>{const facts=await reader.footerFacts();return {computed:true,status:{...facts.status,...scheduledRunFields()},slices:facts.slices};},
+ });
+}
 function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.hotCount,coldCount:q.coldCount,coldWithoutPrediction:q.coldWithoutPrediction,hotPredicted:q.hotPredicted,profileVersion:q.profileVersion,programmeRunId:q.programmeRunId,refreshedAt:q.refreshedAt,pendingCount:q.pending.length,priorityCount:q.priorityCount,hotRemaining:q.priorityCount,coldRemaining:q.coldRemaining??q.coldWithoutPrediction??0,urgentCount:q.urgentCount||0,adaptiveBatch:adaptivePredictionBatch(q),compatibility:q.compatibility||null,fingerprintCompatibility:q.fingerprintCompatibility||null,fingerprintSchemaVersion:q.fingerprintSchemaVersion??null,fingerprintPromptVersion:q.fingerprintPromptVersion??null,predictionPromptVersion:q.predictionPromptVersion??null,discovery:q.discovery||null,metrics:q.metrics||null,lastBatch:q.lastBatch,lastCheckAt:q.lastCheckAt,...scheduledRunFields()}:null;}
 // AIR-389. The collection and recommendation blocks of the compact footer. Pure and read-only: they use only objects `footerStatus` already holds
 // (programme, catalog, watchlist, metadata cache, view index, profile) and never write, fetch or scan anything else.
@@ -2283,8 +2302,8 @@ function predictionEligibleNow(queue,slices){
 }
 function predictionLatestAt(...values){return values.filter(value=>Number.isFinite(Date.parse(value||''))).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;}
 // What the Monitor needs from the queue, the lease and the run history, read through the same helpers the Footer uses (queue slices, retry budget).
-function predictionProgressFacts({queue,runs,latestRun,lease,now}){
- const slices=predictionQueueSlices(queue,now);
+function predictionProgressFacts({queue,runs,latestRun,lease,now,slices=null}){
+ const slices_=slices||predictionQueueSlices(queue,now);
  const evidence=predictionRunEvidence({run:latestRun,recentRuns:runs,now});
  const activeRun=!!(lease&&lease.runId&&Number.isFinite(lease.expiresAt)&&lease.expiresAt>now);
  // The start of the run that holds the lease: its own record, else its diagnostic checkpoint; a lease for another or an unreadable run has no provable start.
@@ -2293,7 +2312,8 @@ function predictionProgressFacts({queue,runs,latestRun,lease,now}){
  // AIR-596: the queue's own last batch is durable evidence beside the bounded history; the orphan count still comes from the history after that progress.
  const lastBatchAt=predictionLastBatchProgressAt(queue,now),lastProgressAt=predictionLatestAt(evidence.lastProgressAt,lastBatchAt);
  const orphanStarts=predictionOrphansAfter(evidence,lastProgressAt?Date.parse(lastProgressAt):-Infinity,now);
- return {slices,eligibleNow:predictionEligibleNow(queue,slices),lastProgressAt,historyProgressAt:evidence.lastProgressAt,lastBatchProgressAt:lastBatchAt,orphanStarts,activeRun,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,runHistoryEmpty:!evidence.facts.length};
+ const eligibleNow=slices?Number.isInteger(slices.eligibleNow)?slices.eligibleNow:null:predictionEligibleNow(queue,slices_);
+ return {slices:slices_,eligibleNow,lastProgressAt,historyProgressAt:evidence.lastProgressAt,lastBatchProgressAt:lastBatchAt,orphanStarts,activeRun,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,runHistoryEmpty:!evidence.facts.length};
 }
 // The ownerless starts of the history newer than a progress time that came from outside it (the durable clock), under the same rule as predictionRunEvidence.
 function predictionOrphansAfter(evidence,progressMs,now){
@@ -2302,12 +2322,12 @@ function predictionOrphansAfter(evidence,progressMs,now){
 // AIR-596 (ADR 0210): the Footer's verdict is the shared assessment above, fed with the same durable clock as the Monitor (the history, the queue's last batch
 // and the Monitor's stored clock). A proven no-progress verdict wins over a live lease, so «нет подтверждённого прогресса прогнозов» and the last confirmed success
 // stay visible while Tasks keep starting runs that never commit; the run line still says «выполняется» (operational state, not health).
-function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null}){
+function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,slices=null}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const evidence=predictionRunEvidence({run,recentRuns,now});
  const {facts,isHard,isFailedOnly,isInterrupt}=evidence;
- const slices=predictionQueueSlices(queue,now),eligibleNow=predictionEligibleNow(queue,slices);
+ const slices_=slices||predictionQueueSlices(queue,now),eligibleNow=slices?Number.isInteger(slices.eligibleNow)?slices.eligibleNow:null:predictionEligibleNow(queue,slices_);
  const workLeft=Number.isInteger(eligibleNow)&&eligibleNow>0;
  const lastSuccessAt=predictionLatestAt(evidence.lastProgressAt,predictionLastBatchProgressAt(queue,now),predictionStoredClockAt(clock,now));
  const startedMs=live?Date.parse(run?.createdAt||''):NaN,liveYoung=Number.isFinite(startedMs)&&now-startedMs<PREDICTION_ACTIVE_RUN_MAX_MS;
@@ -2322,7 +2342,7 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null}){
  const storedSince=predictionStoredUnknownSince(clock,now);
  const observedSinceMs=successMs!==null?null:storedSince?Date.parse(storedSince):Number.isFinite(oldestMs)?oldestMs:null;
  const orphanStarts=predictionOrphansAfter(evidence,successMs??-Infinity,now);
- const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
+ const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices_.nextRetryAt?Date.parse(slices_.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
  // An unreadable split is unknown health (ADR 0182 decision 4), whatever the run line says: never running, never healthy from an earlier success. A proven hard stop stays proven.
  if(stall.state==='unknown'&&stall.reason==='queue_unreadable')return hardUnresolved?integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt):integrationEntry('predictions','capability','unknown','no_data',lastSuccessAt,lastFailureAt);
  if(stall.state==='no_progress')return integrationEntry('predictions','capability','degraded',hardUnresolved?'prediction_blocked':'prediction_no_recent_progress',lastSuccessAt,hardUnresolved?hardFailureAt:lastFailureAt);
@@ -2397,7 +2417,7 @@ async function footerProducerView(env,readMonitorState,now){
  if(facts===null)return undefined;
  return {facts,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
 }
-function integrationHealth({posters,producer,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,ratingsRun=null,ratingsBlocked=null,recentRuns=null,queue=null,predictionClock=null}){
+function integrationHealth({posters,producer,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,ratingsRun=null,ratingsBlocked=null,recentRuns=null,queue=null,predictionClock=null,slices=null}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const watchlistSuccess=[sync?.stage==='complete'&&!sync.error?integrationTime(sync.updatedAt):null,integrationTime(report?.watchlistUpdatedAt),integrationTime(watchlistIngest?.lastSuccessAt)].filter(Boolean).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
@@ -2492,7 +2512,7 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
   if(['authority_loading','generation_mismatch','generation_handoff','gate_generation_moved'].includes(q.reason))return resolverEntry('waiting','resolver_handoff',priorResolverSuccess,null);
   return resolverEntry('unknown','resolver_unconfirmed',priorResolverSuccess,null);
  })();
- const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock});
+ const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock,slices});
  const films=report?.watchlistCount||report?.films?.length||0,missing=(report?.stats?.metadataMissing||0)+(report?.stats?.titleMissing||0)+(report?.stats?.titleProvisional||0);
  const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),predictions];
  // `posters` is undefined only where the module is not bundled; a failed or timed-out read is null and shows as unknown, never healthy.
@@ -2635,9 +2655,9 @@ async function footerStatus(env){
  const decisions=authority?.ready?{}:await guard('decisions',()=>loadJSON(env,'epg/discovery-resolution.json'));
  const ledger=await guard('ledger',()=>ledgerStatusAggregates(pinned,decisions||{},Date.now()));
  // The small records are read together; the four large documents are then read one at a time and projected as each arrives (AIR-519).
- const [profile,storedQueue,run,lease,sync,ratings,discoveryRead,watchlistIngest,metadataR2,predictionRuns]=await Promise.all([
+ const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,metadataR2,predictionRuns]=await Promise.all([
   guard('profile',()=>loadJSON(env,profileKey)),
-  guard('queue',()=>loadJSON(env,predictionQueueKey)),guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),guard('sync',()=>loadJSON(env,'sync.json')),guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
+  guard('queue',()=>footerQueueLoad(env)),guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),guard('sync',()=>loadJSON(env,'sync.json')),guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   guard('discovery_queue',()=>readDiscoveryQueue(env)),guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
   // AIR-389 / AIR-499: metadata.json is frozen at open, so D1 replaces it after the large reads name the ids.
@@ -2676,7 +2696,7 @@ async function footerStatus(env){
  const unknownCoverage={confirmedFilmsTotal:null,currentPredictionsTotal:null,windowFilmsTotal:null,windowCurrentPredictions:null,cacheOffWindowTotal:null,pendingOffWindowTotal:null};
  const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly),null)||unknownCoverage:unknownCoverage;
  const coverageKnown=coverage!==unknownCoverage;
- const queue=footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
+ const storedQueue=queueLoad?.computed?null:queueLoad?.raw??null,queue=queueLoad?.computed?queueLoad.status:footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=queueLoad?.computed?queueLoad.slices:footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
  const collection=footerCompute(degraded,'collection',()=>footerCollection({report,catalog,watchlist,index,metadata}),{state:'unknown',total:null,watched:null,rated:null,watchlist:null});
  const newUnseen=footerCompute(degraded,'recommendations',()=>footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}),{state:'unknown',rating40to44:null,rating45plus:null});
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
@@ -2685,7 +2705,7 @@ async function footerStatus(env){
  const live=run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>Date.now(),summary=run?footerCompute(degraded,'run',()=>runSummary(run),null):null;
  const runStatus=!run?'idle':live?'running':run.status==='running'?'blocked':run.status==='partial'?'blocked':run.status==='complete'?'completed':run.status||'idle';
  const rawReason=run?.stopReason||run?.reason,reason=['queue_empty','eligible_queue_empty','retry_backoff'].includes(rawReason)?rawReason:safePredictionReason(rawReason);
- return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions),pendingCold:queue?.coldRemaining??coverage.pendingOffWindowTotal,outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:queue?.adaptiveBatch?.batchSize??0,nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,ratingsRun,ratingsBlocked,recentRuns:predictionRuns,queue:storedQueue,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
+ return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:queueLoad?.computed?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:queueLoad?.computed?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:queueLoad?.computed?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,ratingsRun,ratingsBlocked,recentRuns:predictionRuns,queue:queueLoad?.computed?{lastBatch:null}:storedQueue,slices:queueLoad?.computed?queueLoad.slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
 }
 function queueLaneIds(queue,exclude=new Set()){
  const skip=id=>exclude.has(id)||retryBudgetExhausted(queue.retries?.[id]);

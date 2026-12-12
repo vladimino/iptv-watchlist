@@ -430,8 +430,18 @@ function filmIssues(record, context) {
     const dimensionStale = generationChanged || queueStale || projectionGenerationDiffers(state.programmeRunId, published);
     const dimensionBlocked = dimensionStale ? 'generation_changed' : null;
     const dimensionAnomalies = dimensionStale && !generationChanged ? ['projection_generation_differs'] : [];
-    const queued = queue ? queue.outstanding.has(id) : null;
+    const queued = !queue ? null : queue.computed ? (Object.hasOwn(queue.membership, id) ? queue.membership[id] : null) : queue.outstanding.has(id);
     const retry = queue?.retries?.[id];
+    if (queue?.computed && queued == null && state.status !== 'failed' && !retry) {
+      issues.push(issue({
+        subsystem: dimension, category: 'incomplete', severity: 'info', reason: 'progress_unknown',
+        subject: {kind: 'film', id}, evidence: base({missing: ['predictionQueue.membership'], anomalies: dimensionAnomalies}), observedAt: iso(observed.ms), lastProgressAt: null,
+        progress: {status: 'unknown', reason: 'progress_unknown', retryAt: null, sinceProgressMs: null, attempts: state.attempts ?? null, thresholdMs: null},
+        provenance: provenance(dimension + '.computed', {status: state.status, queued: null}),
+        action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+      }));
+      continue;
+    }
     if (state.status === 'failed' || retry) {
       const facts = retry ? {retryAt: retry.retryAt ?? null, failedAt: retry.failedAt ?? null, updatedAt: state.updatedAt ?? null, attempts: retry.attempts ?? state.attempts} : stateFacts(state);
       const progress = progressOf(facts, clock, thresholds, thresholds.predictionMaxBackoffMs);
@@ -520,6 +530,14 @@ function observationIssues(entry, context) {
 
 function queueView(raw) {
   if (!isObject(raw)) return null;
+  if (raw.computed === true) {
+    const membership = isObject(raw.membership) ? raw.membership : {};
+    return {
+      raw, computed: true, programmeRunId: null, membership,
+      outstanding: new Set(Object.entries(membership).filter(([, value]) => value === true).map(([id]) => String(id))),
+      retries: isObject(raw.retries) ? raw.retries : {},
+    };
+  }
   const hot = Array.isArray(raw.hotPending) ? raw.hotPending : [];
   const cold = Array.isArray(raw.coldPending) ? raw.coldPending : [];
   const pending = Array.isArray(raw.pending) ? raw.pending : [];
@@ -531,11 +549,68 @@ function queueView(raw) {
   };
 }
 
+// Computed queue (AIR-920): counts, not id lists. Unknown membership is `progress_unknown`. Exact eligible work is named only from the proven count; a non-zero unclassified frontier keeps that evidence partial.
+function computedQueueIssues(context, queue) {
+  const {clock, thresholds} = context;
+  const issues = [];
+  const observed = clock.at(queue.raw.observedAt);
+  const counts = isObject(queue.raw.counts) ? queue.raw.counts : {};
+  const unclassified = Number(counts.unclassified) || 0;
+  const proven = Number.isInteger(counts.provenEligible) ? counts.provenEligible : 0;
+  const eligible = Number.isInteger(counts.eligible) ? counts.eligible : null;
+  const deferred = Number(counts.deferred) || 0;
+  const exhausted = Number(counts.exhausted) || 0;
+  const evidence = filmEvidence(queue.raw, observed, 'predictionQueue');
+  if (unclassified > 0) {
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
+      subject: {kind: 'queue', id: 'prediction_frontier'},
+      evidence: evidenceOf('partial', 'predictionQueue', {missing: ['predictionQueue.frontier'], anomalies: evidence.anomalies}),
+      observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.computed_frontier', unclassified, proven},
+      affected: {count: unclassified, sample: sample(queue.raw.sample || [], thresholds)},
+      action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+    }));
+  }
+  if (proven > 0) {
+    const partial = unclassified > 0;
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'eligible_work_without_runs',
+      subject: {kind: 'queue', id: 'prediction'},
+      evidence: partial ? evidenceOf('partial', 'predictionQueue', {missing: ['predictionQueue.frontier'], anomalies: evidence.anomalies}) : evidence,
+      observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.computed_eligible', eligible: proven, unclassified},
+      affected: {count: proven, sample: sample(queue.raw.sample || [], thresholds)},
+      action: action('wait', 'check_scheduled_tasks', false, 'already_queued'),
+    }));
+  }
+  if (exhausted > 0) {
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'prediction_retry_exhausted',
+      subject: {kind: 'queue', id: 'prediction_retry_exhausted'}, evidence, observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.retry_exhausted', exhausted},
+      affected: {count: exhausted, sample: sample(queue.raw.sampleExhausted || [], thresholds)},
+      action: action('wait', 'manual_review', false, 'manual_review_required'),
+    }));
+  }
+  if (eligible === 0 && unclassified === 0 && deferred > 0) {
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'all_deferred_by_retry',
+      subject: {kind: 'queue', id: 'prediction_deferred'}, evidence, observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.deferred', eligible: 0, deferred},
+      affected: {count: deferred, sample: sample(queue.raw.sampleDeferred || [], thresholds)},
+      action: action('wait', 'prediction_retry', false, 'in_backoff'),
+    }));
+  }
+  return issues;
+}
+
 // The prediction queue as a whole: eligible work that nobody takes is stuck; work deferred by retries is waiting.
 function queueIssues(context) {
   const {clock, thresholds, published, queue} = context;
   const issues = [];
   if (!queue) return issues;
+  if (queue.computed) return computedQueueIssues(context, queue);
   const observed = clock.at(queue.raw.observedAt);
   const generationChanged = projectionGenerationDiffers(queue.programmeRunId, published);
   const subject = {kind: 'queue', id: 'prediction'};

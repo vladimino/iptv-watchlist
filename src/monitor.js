@@ -92,16 +92,28 @@ const Monitor=(()=>{
  // processed counter (it says a run completed since the last tick, not when) and a lost monitor document are never progress, and an unknown time is never "now":
  // without any evidence the clock starts at the first tick that saw eligible work (`unknownSince`, persisted), so the silence is bounded, not hidden.
  const predictionFacts=(env,now,previous)=>guarded(async()=>{
-  const queue=await loadJSON(env,predictionQueueKey);
-  if(!queue)return {present:false};
+  let queue,computed=null;
+  if(typeof PredictionComputedDiagnostics==='undefined'){
+   queue=await loadJSON(env,predictionQueueKey);
+   if(!queue)return {present:false};
+  }else{
+   const reader=PredictionComputedDiagnostics.readerFor(env);
+   if(!reader)throw new Error('prediction_computed_diagnostics_unavailable');
+   const loaded=await reader.operation({
+    legacy:async()=>({computed:false,queue:await loadJSON(env,predictionQueueKey)}),
+    filmId:async()=>({computed:true,inputs:await reader.monitorInputs()}),
+   });
+   if(!loaded.computed){queue=loaded.queue;if(!queue)return {present:false};}
+   else computed=loaded.inputs;
+  }
   const [latest,runs,lease]=await Promise.all([
    loadJSON(env,ENRICHMENT_KEY+'latest-run.json').catch(()=>null),
    diagnosticHistory(env,20).then(history=>history.runs).catch(()=>null),
    loadJSON(env,RUNNER_LEASE_KEY).catch(()=>null)]);
-  const shared=predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
+  const shared=computed?predictionProgressFacts({queue:{lastBatch:null,pending:null},runs,latestRun:latest,lease,now,slices:computed.slices}):predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
   const slices=shared.slices;
   const evidenceAt=shared.lastProgressAt?Date.parse(shared.lastProgressAt):null;
-  const processedTotal=Number.isInteger(queue.metrics?.hotProcessedTotal)?queue.metrics.hotProcessedTotal:null;
+  const processedTotal=computed?null:Number.isInteger(queue.metrics?.hotProcessedTotal)?queue.metrics.hotProcessedTotal:null;
   // Only a stored progress time that came from evidence is carried over: an earlier build stamped `now` when it had none.
   const known=Date.parse(predictionStoredClockAt(previous,now)||'');
   const candidates=[evidenceAt,Number.isFinite(known)?known:null].filter(value=>Number.isFinite(value)&&value<=now+300000);
@@ -113,9 +125,9 @@ const Monitor=(()=>{
   // The orphan chain is counted after the progress time actually used, so a carried clock does not re-count starts that an evicted success preceded.
   const orphanStarts=predictionOrphansAfter(predictionRunEvidence({run:latest,recentRuns:runs,now}),lastProgressMs??-Infinity,now);
   const stall=predictionStallAssessment({now,sinceMs:lastProgressMs,eligibleNow:shared.eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:shared.activeRun,activeStartedAtMs:shared.activeStartedAtMs,observedSinceMs:unknownSince?Date.parse(unknownSince):null,orphanStarts});
-  return {present:true,pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
+  return {present:true,pendingCount:computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
-   blockedReason:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
+   blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });
  // AIR-543 / ADR 0179: one bounded read of the poster checkpoint plus the Monitor's two write-once markers. The markers are written only by this
  // tick (never by a GET), are never cleared, and the first valid checkpoint fixes `seenAt` so a later loss is `lost`, not a new first-run grace.
