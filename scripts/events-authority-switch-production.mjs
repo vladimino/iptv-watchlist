@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+// AIR-720 / ADR 0240 decision 8 (H-4): the dormant operator that runs the ONE guarded Events authority switch (`switchAuthority`). DORMANT: merging this file authorizes nothing. The history-import driver
+// has no switch command by design; this is the separate, single-purpose script the L3 window runs under its own recorded owner GO. It adds no logic of its own: it reads the accepted `--readiness --out-file`
+// result the import driver produced, refuses anything but `accepted: true` carrying `acceptedCounts`, and hands it to the delivered library `switchAuthority`, whose single atomic batch re-checks the marker,
+// the CLOSED write admission, zero unresolved legacy registrations and the accepted pass/counts at commit time. Same strict production D1 binding as the import driver (pinned target, zero write retries,
+// write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status.
+//
+//   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
+//   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
+//   --switch --readiness-file F --target iptv --confirm switch --operator-sha256 <digest> --go <https link>   the one switch.
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
+import {checkoutCommit,openProductionBinding} from './events-history-import-production.mjs';
+import {readEventAuthority,eventRoute} from '../src/event-authority.js';
+import {switchAuthority} from '../src/event-history-import.js';
+
+export const OPERATOR_PATH=fileURLToPath(import.meta.url);
+const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
+export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/staged/event-write-admission.sql']);
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
+export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
+export const pinReport=()=>({operatorSha256:operatorSha256(),files:fileDigests(),checkout:checkoutCommit(),target:{database:PRODUCTION_DATABASE_NAME,id:PRODUCTION_DATABASE_ID}});
+const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile'});
+const usage=()=>new OperatorStop('usage',2);
+const httpsLink=value=>typeof value==='string'&&/^https:\/\/\S+$/.test(value);
+export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=operatorSha256()}={}){
+ if(!Array.isArray(argv))throw usage();
+ const seen={};let command=null;
+ for(let index=0;index<argv.length;index++){
+  const flag=argv[index];
+  if(Object.prototype.hasOwnProperty.call(COMMAND_FLAGS,flag)){if(command!==null)throw usage();command=COMMAND_FLAGS[flag];continue;}
+  if(!Object.prototype.hasOwnProperty.call(VALUE_FLAGS,flag))throw usage();
+  const value=argv[++index];
+  if(value===undefined||String(value).startsWith('--'))throw usage();
+  const name=VALUE_FLAGS[flag];
+  if(seen[name]!==undefined)throw usage();
+  seen[name]=String(value);
+ }
+ if(command===null)command='status';
+ if(seen.target!==undefined&&seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
+ if(command==='switch'){
+  if(seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_required',2);
+  if(seen.confirm!=='switch')throw new OperatorStop('confirm_required',2);
+  if(!seen.operatorSha256||seen.operatorSha256!==expectedOperatorSha256)throw new OperatorStop('operator_sha256_mismatch',3);
+  if(!httpsLink(seen.go))throw new OperatorStop('go_required',2);
+  if(!seen.readinessFile)throw new OperatorStop('readiness_file_required',2);
+ }else if(seen.confirm!==undefined||seen.operatorSha256!==undefined||seen.go!==undefined||seen.readinessFile!==undefined)throw usage();
+ return {command,...seen};
+}
+function readinessOf(file){
+ let parsed;
+ try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}catch{throw new OperatorStop('input_file_unreadable',2);}
+ const readiness=parsed?.detail??parsed;
+ if(!readiness||typeof readiness!=='object'||Array.isArray(readiness))throw new OperatorStop('input_file_unreadable',2);
+ return readiness;
+}
+export async function executeSwitchCommand({args,env,readiness=null,now=()=>new Date().toISOString()}={}){
+ switch(args?.command){
+  case 'pins':{const summary=pinReport();return {summary};}
+  case 'status':{
+   const authority=await readEventAuthority(env);
+   return {summary:{command:'status',route:eventRoute(authority),mode:authority.mode,generation:authority.generation,switchedAt:authority.switchedAt??null,admission:authority.admission??null}};
+  }
+  case 'switch':{
+   const done=await switchAuthority(env,{readiness,switchedAt:now()});
+   return {summary:{command:'switch',...done}};
+  }
+  default:throw usage();
+ }
+}
+const stopFor=error=>error instanceof OperatorStop?error:(typeof error?.code==='string'&&error.code?new OperatorStop(error.code,3):normalize(error));
+export async function runEventsAuthoritySwitchProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,now,out=text=>process.stdout.write(text+'\n')}={}){
+ const args=parseArgs(argv);
+ const ctx={writeState:'none'};
+ const readiness=args.command==='switch'?readinessOf(args.readinessFile):null;
+ let resolved=binding;
+ if(args.command!=='pins'&&!resolved)resolved={DB:await openProductionBinding(env,fetchImpl,ctx).binding()};
+ try{
+  const {summary}=await executeSwitchCommand({args,env:resolved?{DB:resolved.DB??resolved}:null,readiness,now});
+  out(JSON.stringify(summary,null,1));
+  return summary;
+ }catch(error){
+  const stop=stopFor(error);
+  if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
+  throw stop;
+ }
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ runEventsAuthoritySwitchProduction().catch(error=>{
+  const stop=stopFor(error);
+  process.stdout.write(JSON.stringify({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details?.writes??false},null,1)+'\n');
+  process.exitCode=stop.exit||3;
+ });
+}

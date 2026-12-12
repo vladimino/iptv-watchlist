@@ -606,6 +606,9 @@ export const FILES={
  "event-authority-switch.mjs": {
   "suite": "core"
  },
+ "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
  "event-write-admission.mjs": {
   "suite": "core"
  },

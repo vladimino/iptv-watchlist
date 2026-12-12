@@ -263,7 +263,7 @@ export function latchWriteUncertain(adapter,state={uncertain:false}){
  };
  return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
 }
-function openProductionBinding(env,fetchImpl,ctx){
+export function openProductionBinding(env,fetchImpl,ctx){
  const target=productionTarget(env);
  const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
  return {adapter,target,async binding(){
