@@ -587,6 +587,28 @@ console.log('sections 1-8 ok');
   const rows=histRows(S.file),receiptsBefore=receipts(S.file);
   const r2=await runner(S,inner);assert.equal(r2.state,'complete');assert.equal(r2.writtenNow,0);assert.equal(histRows(S.file),rows);assert.equal(receipts(S.file),receiptsBefore);
  }
+ // (e4) the latch is tested before any terminal status: last item, write-budget boundary, and a failed checkpoint on the resume of a confirmed in-flight item
+ {
+  const S=await setup(1),prog=memProgress();
+  const r=await runner(S,prog,{halted:()=>histRows(S.file)>=1?'rate_limited':null});
+  assert.equal(r.state,'stopped');assert.equal(R.EXIT[r.state],4,'a halted final item is never exit 0');assert.equal(r.stopped.reason,'rate_limited');assert.equal(r.stopped.state,'halted');assert.equal(r.stopped.key,S.built.manifest.items[0].key);
+  assert.deepEqual([r.done,r.unknown,r.pending,r.writtenNow],[1,0,0,1],'the confirmed item keeps its accounting');
+ }
+ {
+  const S=await setup(3),prog=memProgress();
+  const r=await runner(S,prog,{limit:1,halted:()=>histRows(S.file)>=1?'write_uncertain':null});
+  assert.equal(r.state,'stopped');assert.equal(R.EXIT[r.state],4,'a halted budget boundary is never exit 3');assert.equal(r.stopped.reason,'write_uncertain');assert.equal(r.stopped.key,S.built.manifest.items[0].key,'attributed to the item that met the signal, not the next one');
+  assert.deepEqual([r.done,r.unknown,r.writtenNow,histRows(S.file)],[1,0,1,1]);assert.equal(r.done+r.pending+r.unknown+r.drift,r.total);
+ }
+ {
+  const S=await setup(2),inner=memProgress();let saves=0;
+  const flaky={load:inner.load,save:async r=>{saves++;if(saves===4)throw new Error('disk');return inner.save(r);}};
+  await runner(S,flaky);
+  const rows=histRows(S.file);
+  const broken={load:inner.load,save:async()=>{throw new Error('disk');}};
+  const r=await runner(S,broken);
+  assert.equal(r.state,'stopped');assert.equal(r.stopped.reason,'progress_unwritable');assert.equal(r.committedUnconfirmed,1,'the reconciled in-flight item is committed but not checkpointed');assert.deepEqual([r.done,r.unknown],[1,1]);assert.equal(r.done+r.pending+r.unknown+r.drift,r.total);assert.equal(histRows(S.file),rows);
+ }
  // (e3) a REAL REST adapter path: HTTP 429 on the claim batch (the batch committed, the reply is the 429) -> the settled item is checkpointed, NO further item is started, the 429 is latched at the metered fetch
  {
   const {createD1Adapter}=await import('../scripts/d1-adapter.mjs');

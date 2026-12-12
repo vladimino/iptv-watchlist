@@ -110,7 +110,7 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  if(!Number.isInteger(state.done)||state.done<0||state.done>total||(state.inFlight!==null&&(typeof state.inFlight!=='string'||state.done>=total||manifest.items[state.done].key!==state.inFlight)))return refuse('progress_corrupt');
  const out={state:'partial',total,done:state.done,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
  const detail=[];
- let stop=false,budget=limit,checkpointBroken=false,at=null,unconfirmed=null;
+ let stop=false,budget=limit,checkpointBroken=false,at=null,unconfirmed=null,lastKey=null;
  const eventOf=item=>'historical-inferred:'+manifest.digest.slice(0,24)+':'+item.key.slice(0,24);
  const read=async item=>{try{return await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){return {done:false,unreadable:reasonOf(error)};}};
  const stopAt=(item,reason,kind)=>{if(kind==='unknown')out.unknown++;else out.drift++;out.stopped={key:item.key,reason,state:kind};stop=true;detail.push({key:item.key,outcome:kind,reason});};
@@ -121,28 +121,30 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  try{
   // 1. the last confirmed item must still read back (a progress file that disagrees with the store is a STOP, never trusted)
   if(state.done>0){
-   const last=manifest.items[state.done-1],back=await read(last);
+   const last=manifest.items[state.done-1],back=await read(last);lastKey=last.key;
    if(!back.done){stopAt(last,back.unreadable||'checkpoint_not_confirmed','unknown');checkpointBroken=true;}
   }
   // 2. an item whose write was started but not confirmed is reconciled exactly before anything else
   if(!stop&&state.inFlight!==null){
-   const item=manifest.items[state.done],back=await read(item);at=item;
-   if(back.done){await checkpoint(state.done+1,null);detail.push({key:item.key,outcome:'done',recovered:true});}
+   const item=manifest.items[state.done],back=await read(item);at=item;lastKey=item.key;
+   if(back.done){unconfirmed=item.key;await checkpoint(state.done+1,null);unconfirmed=null;detail.push({key:item.key,outcome:'done',recovered:true});}
    else if(back.unreadable)stopAt(item,back.unreadable,'unknown');
   }
   // 3. the next items, one after another, until the write budget or the first STOP
   while(!stop&&budget>0&&state.done<total){
    const item=manifest.items[state.done];at=item;
+   // the stop is attributed to the item that ENCOUNTERED the signal (the last one touched), never to the next one
    const halt=haltReason();
-   if(halt){out.stopped={key:item.key,reason:halt,state:'halted'};stop=true;detail.push({key:item.key,outcome:'halted',reason:halt});break;}
+   if(halt){out.stopped={key:lastKey,reason:halt,state:'halted'};stop=true;detail.push({key:lastKey,outcome:'halted',reason:halt});break;}
+   lastKey=item.key;
    const before=await read(item);
    if(before.unreadable){stopAt(item,before.unreadable,'unknown');break;}
-   if(before.done){await checkpoint(state.done+1,null);detail.push({key:item.key,outcome:'done'});continue;}
+   if(before.done){unconfirmed=item.key;await checkpoint(state.done+1,null);unconfirmed=null;detail.push({key:item.key,outcome:'done'});continue;}
    await checkpoint(state.done,item.key);
    let result;
    try{
     result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
-   }catch(error){stopAt(item,haltReason()?'rate_limited':reasonOf(error),'unknown');break;}
+   }catch(error){stopAt(item,haltReason()||reasonOf(error),'unknown');break;}
    const reread=await read(item);
    if(reread.done){
     // the item IS committed and read back; until its checkpoint is durable it is reported as committed-but-checkpoint-unconfirmed
@@ -154,6 +156,11 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
    if(result.state==='written'||result.state==='unknown'||result.state==='deferred'||reread.unreadable)stopAt(item,reread.unreadable||result.reason||result.outcomeState||'readback_not_confirmed','unknown');
    else{await checkpoint(state.done,null);stopAt(item,result.reason||'drift','drift');}
   }
+ if(!stop&&!out.stopped){
+  // the loop may end on the last item or the write budget without another turn: the latch is tested before any successful or partial terminal status
+  const halt=haltReason();
+  if(halt){out.stopped={key:lastKey,reason:halt,state:'halted'};detail.push({key:lastKey,outcome:'halted',reason:halt});}
+ }
  }catch(error){
   // the progress record itself could not be saved: nothing after it is attempted
   if(!out.stopped)stopAt(at??manifest.items[Math.min(state.done,total-1)],'progress_unwritable','unknown');
