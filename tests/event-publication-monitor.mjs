@@ -89,13 +89,14 @@ for(const version of [57]){
  const file=migrated(version);seed(file);
  const aggregate=await store(file);
  assert.equal(aggregate.configured,true);
- assert.equal(aggregate.delivery.pending,3,'the existing delivery aggregate is unchanged: every undelivered terminal run, legacy included');
- assert.equal(aggregate.delivery.oldestAt,'2026-12-01T07:10:00.000Z');
- assert.deepEqual(aggregate.delivery.publication,{count:2,oldestAt:'2026-12-01T08:10:00.000Z'},'the new-mode subset of the SAME pass');
+ assert.equal(aggregate.delivery.pending,null,'AIR-927: the per-tick obligation is retired: no number, never a zero that reads as delivered');
+ assert.equal(aggregate.delivery.retired,true);assert.equal(aggregate.delivery.oldestAt,null);
+ assert.deepEqual(aggregate.delivery.publication,{retired:true},'the tick carrier is retired: not a count, not an unknown');
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
  assert.deepEqual(facts.head,{seq:2,publishedAt:'2026-12-01T10:06:00.000Z'},version+': head');
- assert.deepEqual(facts.pending.byCarrier,{letterboxd_slot_event:2,canonical_producer_outcome:1,catalog_enrichment_tick:2,prediction_event_outbox:1},version+': per carrier');
- assert.equal(facts.pending.known,6,version+': total');
+ assert.deepEqual(facts.pending.byCarrier,{letterboxd_slot_event:2,canonical_producer_outcome:1,prediction_event_outbox:1},version+': per carrier, the retired tick carrier is not a number');
+ assert.deepEqual(facts.pending.retired,['catalog_enrichment_tick'],'named as retired');
+ assert.equal(facts.pending.known,4,version+': total');
  assert.equal(facts.pending.oldestAt,'2026-12-01T08:00:00.000Z',version+': oldest across carriers (the Producer outcome)');
  assert.deepEqual(facts.pending.unknown,[]);
  assert.equal(facts.admission,'off','the flag is shown as configured, never changed');
@@ -106,23 +107,18 @@ for(const version of [57]){
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${T}','test');
 INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivered_at,delivery_attempts) VALUES ('t1','2026-12-01T08:00:00.000Z','2026-12-01T08:10:00.000Z','finished','{}',NULL,0);`);
  const aggregate=await store(file);
- assert.equal(aggregate.delivery.pending,1);assert.equal(aggregate.delivery.publication,undefined);
+ assert.equal(aggregate.delivery.pending,null);assert.equal(aggregate.delivery.retired,true,'the retired obligation does not depend on the installed schema');
 }
-// One pass, never two: exactly one statement reads the undelivered terminal runs, with and without the column; a failing metadata lookup falls back to the
-// unchanged statement and cannot change the catalog read.
+// AIR-927: the tick history is not read at all for the (retired) delivery fact: no scan, no metadata lookup, so a failing lookup cannot change anything either.
 for(const version of [56,57]){
- const file=migrated(version);
- exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${T}','test');`);
+ const file=migrated(version);if(version===57)seed(file);
+ if(version!==57)exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${T}','test');`);
  const seen=[];
- await store(file,{onQuery:text=>{if(/delivered_at IS NULL/.test(text)&&/FROM catalog_enrichment_tick/.test(text))seen.push(text);}});
- assert.equal(seen.length,1,version+': one scan statement over the tick history');
-}
-{
- const file=migrated(57);seed(file);
- const aggregate=await store(file,{onQuery:text=>{if(/name='pub_mode'/.test(text))throw new Error('d1 down');}});
- assert.equal(aggregate.configured,true);assert.equal(aggregate.delivery.pending,3);assert.equal(aggregate.delivery.publication,undefined,'no subset when the column check failed');
- const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
- assert.deepEqual(facts.pending.unknown,['catalog_enrichment_tick']);assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,undefined);
+ const aggregate=await store(file,{onQuery:text=>{if(/delivered_at IS NULL/.test(text)&&/FROM catalog_enrichment_tick/.test(text))seen.push(text);if(/name='pub_mode'/.test(text))throw new Error('d1 down');}});
+ assert.equal(seen.length,0,version+': no statement scans the tick history for an owed set');
+ assert.deepEqual(aggregate.delivery,{pending:null,retired:true,oldestAt:null,publication:{retired:true}});
+ if(version===57){const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
+  assert.deepEqual(facts.pending.unknown,[]);assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,undefined);assert.deepEqual(facts.pending.retired,['catalog_enrichment_tick']);}
 }
 // Malformed receipts are never a known zero: Number(null) is 0, so only a present non-negative integer counts.
 {
@@ -145,27 +141,6 @@ for(const version of [56,57]){
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(migrated(57))},{catalogTicks:{count:' 3 ',oldestAt:null}});
  assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,3,'a non-blank digit string is a count');
 }
-// The optional new-mode subset cannot change the existing catalog read: when only the enhanced statement (pub_n) is refused, the original aggregate runs once and the
-// existing facts and verdict are unchanged, the publication carrier unknown; when the original statement also fails, its failure is the existing one.
-{
- const file=migrated(57);seed(file);
- const now=Date.parse('2026-12-01T12:00:00.000Z');
- const plain1=JSON.parse(JSON.stringify(await store(file)));
- const seen=[];
- const refused=await store(file,{onQuery:text=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(text))seen.push(/pub_n/.test(text)?'enhanced':'original');if(/pub_n/.test(text))throw new Error('d1 statement refused');}});
- assert.deepEqual(seen,['enhanced','original'],'one fallback to the original aggregate, only after the failure');
- const expected=JSON.parse(JSON.stringify(plain1));delete expected.delivery.publication;
- assert.deepEqual(JSON.parse(JSON.stringify(refused)),expected,'delivery.pending and oldestAt are the original values; only the subset is missing');
- assert.equal(refused.delivery.pending,3);assert.equal(refused.delivery.oldestAt,'2026-12-01T07:10:00.000Z');
- const Policy=await import('../src/domain/monitor-policy.js');
- const verdict=facts=>JSON.parse(JSON.stringify(Policy.evaluateCatalogEnrichment(facts,now)));
- assert.deepEqual(verdict(refused),verdict(expected),'the catalog stream verdict is unchanged');
- assert.notDeepEqual(verdict(refused),verdict({error:true}),'not the unreadable verdict of the existing stream');
- assert.ok(!verdict(refused).issues.some(item=>/unreadable/.test(item.key)),'no unreadable issue');
- assert.deepEqual((await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:refused.delivery.publication})).pending.unknown,['catalog_enrichment_tick']);
- // the original statement failing as well keeps the existing failure semantics
- await assert.rejects(()=>store(file,{onQuery:text=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(text))throw new Error('d1 down');}}));
-}
 // Boundedness: the plan of each count on the real v57 schema, with retained history (delivered rows are never deleted).
 {
  const file=migrated(57);seed(file,{history:1500});
@@ -179,8 +154,6 @@ for(const version of [56,57]){
  // Retained history does not change the answers: only the pending range is read.
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:{count:2,oldestAt:'2026-12-01T08:10:00.000Z'}});
  assert.equal(facts.pending.known,6);
- // The tick table, by contrast, has no pending index: its single existing pass is a SCAN, which is why this fact reuses that pass.
- assert.match(plan("SELECT COUNT(*) AS n,MIN(finished_at) AS oldest FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL"),/SCAN catalog_enrichment_tick/);
 }
 // 4. Unavailable: D1 failing the probe, the head, or one carrier. Typed, never a guess; a failed carrier is unknown, the rest stay known.
 {
