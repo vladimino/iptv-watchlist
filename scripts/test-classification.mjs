@@ -1770,6 +1770,9 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-footer-facts.mjs": {
+  "suite": "core"
+ },
  "film-prediction-view-facts.mjs": {
   "suite": "core"
  },

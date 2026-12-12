@@ -73,6 +73,11 @@ export const VIEW_STATEMENTS=Object.freeze({
  prediction:'SELECT p.film_id,p.state,p.reason,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,(SELECT g.origin FROM film_prediction_fingerprint_generation g WHERE g.film_id=p.film_id AND g.generation_event_id=v.bound_fingerprint_generation_id) AS bound_origin,LENGTH(CAST(v.payload_json AS BLOB)) AS payload_bytes,CASE WHEN LENGTH(CAST(v.payload_json AS BLOB))<=? THEN v.payload_json END AS payload_json,v.payload_sha256 FROM film_prediction_pointer p LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id IN (SELECT value FROM json_each(?))',
  fingerprint:'SELECT w.value AS film_id,p.film_id AS pointer_film,p.current_fingerprint_generation_id AS current_event_id,g.generation_event_id,g.fingerprint_hash,g.schema_version,g.prompt_version,g.invalidated_at,LENGTH(CAST(f.features_json AS BLOB)) AS features_bytes,CASE WHEN LENGTH(CAST(f.features_json AS BLOB))<=? THEN f.features_json END AS features_json,f.content_sha256,EXISTS(SELECT 1 FROM film_prediction_fingerprint_generation h WHERE h.film_id=w.value) AS has_generations FROM json_each(?) w LEFT JOIN film_prediction_pointer p ON p.film_id=w.value LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=w.value AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash',
 });
+// AIR-919 (P17c part 2): the footer's field-narrow projection by canonical `film.id`. The footer counts CURRENCY, so it reads the outcome columns, the bound and current generation identity and only the small facets the
+// freshness rule and the effective-confidence rule read (the payload fields are extracted INSIDE the statement; the payload body, the features body and the assessment are never returned or materialized).
+// One statement per chunk of READ_CHUNK Films, no identity resolution, no history. The payload digest is NOT recomputed here (a count of currency does not need the Worker to hash 21,000 bodies); the versioned
+// ownership facts a native payload must carry (its Film, the bound hash and schema) are compared from the extracted values, and an unproved historical spelling is `unknown`, never guessed.
+export const FOOTER_STATEMENT='SELECT w.value AS film_id,p.state,p.version_id,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,bg.origin AS bound_origin,json_extract(v.payload_json,\'$.filmId\') AS payload_film,json_extract(v.payload_json,\'$.fingerprintHash\') AS payload_fingerprint,json_extract(v.payload_json,\'$.fingerprintSchemaVersion\') AS payload_schema,json_type(v.payload_json,\'$.confidenceAssessment\') AS assessment_type,json_extract(v.payload_json,\'$.confidenceAssessment\') AS assessment,g.generation_event_id AS current_event_id,g.fingerprint_hash AS current_hash,g.schema_version AS current_schema,g.prompt_version AS current_prompt,g.invalidated_at,json_extract(f.features_json,\'$.plotMechanics\') AS plot_mechanics,json_extract(f.features_json,\'$.execution\') AS execution FROM json_each(?) w JOIN film_prediction_pointer p ON p.film_id=w.value LEFT JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id LEFT JOIN film_prediction_fingerprint_generation bg ON bg.film_id=v.film_id AND bg.generation_event_id=v.bound_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id LEFT JOIN film_prediction_fingerprint f ON f.film_id=g.film_id AND f.fingerprint_hash=g.fingerprint_hash';
 const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
 const GENERATION_ORDER='s.generation_event_id';
 export const READ_STATEMENTS=Object.freeze({
@@ -328,6 +333,39 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      result[id]=entry;
     }
    }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]=empty('unknown',{reason:'read_failed',detail:String(error?.message||error).slice(0,160)});}
+  }
+  return result;
+ }
+
+ // AIR-919 (P17c part 2): the footer's facts of N canonical Films (see FOOTER_STATEMENT). Per Film `{state,prediction,fingerprintHash,impactFeatures}`; `state` is `present|conflict|absent|redirected|unknown_film|unknown`.
+ // `prediction` carries only the fields the freshness and effective-confidence rules read, built from the version row's columns; `impactFeatures` is the bound-to-hash facet the index carried (plot mechanics and execution of the CURRENT generation).
+ async function readFooterFacts(filmIds){
+  const ids=[...new Set(filmIds)],result=Object.create(null);
+  const bad=(state,reason)=>({state,reason,prediction:null,fingerprintHash:null,impactFeatures:null});
+  for(const id of ids)if(!text(id)||!id.startsWith('film:'))result[id]=bad('unknown_film','not_a_film_id');
+  for(const chunk of chunksOf(ids.filter(id=>!result[id]))){
+   try{
+    const json=JSON.stringify(chunk);
+    const [films,redirects,rows]=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[FOOTER_STATEMENT,[json]]]);
+    const present=new Set(films.map(r=>r.id)),moved=new Map(redirects.map(r=>[r.from_id,r.to_film_id])),row=new Map(rows.map(r=>[r.film_id,r]));
+    for(const id of chunk){
+     if(moved.has(id)){result[id]={...bad('redirected'),to:moved.get(id)};continue;}
+     if(!present.has(id)){result[id]=bad('unknown_film','no_film_row');continue;}
+     const r=row.get(id);
+     if(!r){result[id]={...bad('absent')};continue;}
+     if(r.state==='conflict'){result[id]=bad('conflict','pointer_conflict');continue;}
+     if(r.version_id==null||r.bound_fingerprint_hash==null){result[id]=bad('unknown','pointer_names_unreadable_version');continue;}
+     const imported=r.bound_origin==='legacy_import';
+     if(!imported&&(r.payload_film!==id||r.payload_fingerprint!==r.bound_fingerprint_hash||r.payload_schema!==r.bound_fingerprint_schema_version)){result[id]=bad('unknown','payload_binding');continue;}
+     if(imported&&r.payload_film!=null&&r.payload_film!==id){result[id]=bad('unknown',String(r.payload_film).startsWith('film:')?'payload_film':'payload_film_spelling_unproved');continue;}
+     if(imported&&r.payload_fingerprint!=null&&r.payload_fingerprint!==r.bound_fingerprint_hash){result[id]=bad('unknown','payload_fingerprint');continue;}
+     const prediction={predictedRating:r.predicted_rating,probability4Plus:r.probability_4plus,confidence:r.confidence,tasteProfileVersion:r.profile_version,tasteProfileHash:r.profile_hash,predictionPromptVersion:r.prediction_prompt_version,fingerprintHash:r.bound_fingerprint_hash,fingerprintSchemaVersion:r.bound_fingerprint_schema_version,generatedAt:r.generated_at??null,runId:r.run_id??null};
+     if(r.assessment_type!=null){try{prediction.confidenceAssessment=JSON.parse(r.assessment);}catch{result[id]=bad('unknown','assessment_unreadable');continue;}}
+     let impactFeatures=null;
+     if(r.current_hash!=null){try{impactFeatures={fingerprintHash:r.current_hash,fingerprintSchemaVersion:r.current_schema,fingerprintPromptVersion:r.current_prompt,invalidatedAt:r.invalidated_at??null,plotMechanics:r.plot_mechanics==null?undefined:JSON.parse(r.plot_mechanics),execution:r.execution==null?undefined:JSON.parse(r.execution)};}catch{result[id]=bad('unknown','features_unreadable');continue;}}
+     result[id]={state:'present',prediction,fingerprintHash:r.current_hash??null,impactFeatures};
+    }
+   }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]=bad('unknown','read_failed');}
   }
   return result;
  }
@@ -852,7 +890,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readState,readViewFacts,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readCurrent,readState,readViewFacts,readFooterFacts,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile};
 }
 

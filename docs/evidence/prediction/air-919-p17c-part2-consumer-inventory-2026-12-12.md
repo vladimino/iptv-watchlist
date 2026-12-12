@@ -37,6 +37,22 @@ Where the statements go: about **87 % are identity** (the shared `resolveFilmIde
 - **Limbo and the queue portions of footer and health:** AIR-920 (P17d).
 - No arbitrary statement budget on Paid; look at real limits, latency, heap, CPU and the 70 MB regression.
 
+## Footer: the minimal correct path, first step (measured, offline, 12 Dec 2026)
+
+`readFooterFacts(filmIds)` (`src/film-prediction-repository.js`, `FOOTER_STATEMENT`) is the footer's field-narrow projection **by canonical `film.id`**, with **no identity resolution** (the candidates are already canonical Films; a historical spelling is not re-resolved and a payload spelling that is not the Film is `unknown`, never guessed). Three statements per 200 Films (films, redirects, one projection). The statement returns only the outcome columns, the bound and current generation identity and the small facets the freshness and effective-confidence rules read (`confidenceAssessment`, the current generation's `plotMechanics` and `execution`, extracted inside SQL); the payload body and the features body are never returned. The payload digest is deliberately not recomputed (hashing 21,000 bodies in the Worker is the cost the footer does not need for a currency count; ownership and binding facts are compared from the extracted values). `tests/film-prediction-footer-facts.mjs` proves parity with the typed view read (`readViewFacts`) on native, imported, imported-with-spelling, foreign-Film, bad-binding, conflict, absent, redirected, unknown, no-current and assessment fixtures.
+
+Measured with `MODE=footer node --expose-gc scripts/prediction-view-scoped-measure.mjs 2000,10000,21000` (synthetic 21,000-Film L0, every Film with a prediction and a fingerprint; sqlite stand-in, **not** Worker CPU):
+
+| Films | Statements | Output (JSON) | Elapsed |
+| ---: | ---: | ---: | ---: |
+| 2,000 | 30 | 1.6 MB | 60 ms |
+| 10,000 | 150 | 8.0 MB | 292 ms |
+| 21,000 | 315 | 16.8 MB | 621 ms |
+
+Against the earlier identity-resolving reader (6,055 statements, 31.2 MB, 6.7 s at 21,000) the cause is removed, not tuned: statements fall about 19 times because identity is no longer resolved. The remaining payload is the impact facet the freshness rule genuinely reads. It is not a statement-budget target; this is **a reader-level figure, not the whole endpoint**.
+
+Still open for the footer: wiring `footerViewIndex`, `canonicalCoverageSummary`, `footerCollection` and `footerNewUnseen` to candidates from the owning domains (canonical Film, availability, Personal) through this reader behind the route seam (AIR-921 wires it into the bundle), the whole-endpoint measurement (Ratings overlay, metadata, serialization, cold and warm, closing fences, heap), the 70 MB `owner-limbo-memory-production-size` regression and the old-route regression.
+
 ## What stays open in AIR-919 after this record
 
 - Migration of `/api/enrichment/view`, health and moods to canonical-Film population, with before/after fixtures (dual holder, ratings-only, prediction-only admitted Film, no holder, unresolved or conflict, alias pairs, Similar exclusions).

@@ -55,5 +55,20 @@ async function measure(films,keyCount){
  fs.rmSync(file,{force:true});
  return {films,keys:keyCount,present,statements,rowsRead:rowStats.read,outputBytes:JSON.stringify(answer.byKey).length,heapPeakMB:+((peak-before)/1048576).toFixed(1),elapsedMs:+elapsedMs.toFixed(0)};
 }
+async function measureFooter(films){
+ const file=seed(films);
+ const rowStats={read:0,written:0};let statements=0;
+ const db=d1Standin(file,{rowStats,onQuery:()=>{statements++;},onBatch:async list=>{statements+=list.length;}});
+ const repo=R.createFilmPredictionRepository(db);
+ const ids=Array.from({length:films},(_,n)=>'film:m'+n);
+ if(global.gc)global.gc();
+ const before=process.memoryUsage().heapUsed;let peak=before;const timer=setInterval(()=>{peak=Math.max(peak,process.memoryUsage().heapUsed);},1);
+ const started=process.hrtime.bigint();
+ const out=await repo.readFooterFacts(ids);
+ const elapsedMs=Number(process.hrtime.bigint()-started)/1e6;clearInterval(timer);
+ const present=Object.values(out).filter(row=>row.state==='present').length;
+ fs.rmSync(file,{force:true});
+ return {mode:'footer-narrow',films,present,statements,rowsRead:rowStats.read,outputBytes:JSON.stringify(out).length,heapPeakMB:+((peak-before)/1048576).toFixed(1),elapsedMs:+elapsedMs.toFixed(0)};
+}
 const sizes=(process.argv[2]||'200,2000,10000,21000').split(',').map(Number).filter(Boolean),keyCount=Number(process.argv[3]||25);
-for(const films of sizes)console.log(JSON.stringify(await measure(films,keyCount)));
+for(const films of sizes)console.log(JSON.stringify(process.env.MODE==='footer'?await measureFooter(films):await measure(films,keyCount)));
