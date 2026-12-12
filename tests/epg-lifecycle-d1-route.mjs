@@ -12,6 +12,7 @@ import * as Ref from '../src/event-reference-d1.js';
 import * as Store from '../src/event-record-store.js';
 import * as Checkpoint from '../src/epg-checkpoint-d1.js';
 import * as Authority from '../src/event-authority.js';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const context=loadWorker();
 const build=(name,...args)=>{context.__args=args;return JSON.parse(JSON.stringify(vm.runInContext(`${name}(...__args)`,context)));};
@@ -135,5 +136,32 @@ const plainOf=value=>JSON.parse(JSON.stringify(value));
  const frozen=await completed(w,{marks:false});
  assert.equal(await run('watchlistEventOwed',env,frozen),true,'legacy: no journal object means owed');
  assert.ok(reads.some(key=>key.startsWith('events/')),'the legacy route still proves delivery in the R2 journal');
+}
+// ---- 5. the REAL beginSync over the real checkpoint (P1.2a): an owed Event keeps the finished run, a delivered one lets a new run start --------------------------------
+{
+ const w=world();
+ const frozen=await completed(w);
+ const env={...envOf(w),epgStep:{holder:'h1',modeRevision:1},epgFence:{revision:1}};
+ Object.assign(context,{
+  getHTML:async()=>'<html></html>',parseWatchlist:()=>({total:1,films:[{id:'lb1',title:'A'}],next:null}),
+  sourceConfig:()=>({watchlist:'https://letterboxd.example/u/watchlist/',letterboxdUsername:'u'}),
+  requirePausePresence:async()=>false,sealedPublishAvailable:async()=>false,ratingsGate:async()=>({active:false}),
+ });
+ vm.runInContext("globalThis.MetadataCache=globalThis.MetadataCache||{loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>true};",context);
+ // owed (pending marks, nothing visible): beginSync returns the SAME run, never starts a new one over an undelivered Event
+ // ONE module instance, as in the bundle: the checkpoint base registry is identity-keyed, so the Worker and the adapter must share it.
+ context.EpgCheckpointD1=Checkpoint;vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy'),context);
+ const owed=await run('beginSync',env);
+ assert.equal(owed.runId,frozen.runId,'an owed Event keeps its finished run');assert.equal(owed.stage,'complete');
+ assert.equal(count(w.file,'event_record'),0,'beginSync itself publishes nothing');
+ // delivered through the real checkpoint save: the same call no longer holds the run
+ const flushed=await V.flushRunRecordEventsD1(w.env,await stored(w),{saveWith:saveWith(w)});
+ assert.equal(flushed.epg.outcome,'acknowledged');assert.equal(flushed.watchlist.outcome,'acknowledged');
+ const dbg=await run('loadJSON',env,'sync.json');// The gate no longer holds the run: beginSync proceeds to CREATE a new run. This fixture has no live step lease for that create, so the proof is that the answer is no longer the finished run (a returned
+ // new run or the checkpoint's own typed refusal of the create), never `owed`.
+ let proceeded;
+ try{const after=await run('beginSync',env);proceeded=after.runId!==frozen.runId;}catch(error){proceeded=error?.code==='epg_checkpoint_conflict';}
+ assert.equal(proceeded,true,'delivered: beginSync leaves the finished run and goes on to start the next one');
+ assert.equal(journalTouches.length,0,'no R2 journal access on the d1 route');
 }
 console.log('epg-lifecycle-d1-route: ok');
