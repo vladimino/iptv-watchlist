@@ -136,6 +136,8 @@ export function archiveSortKey(id,occurredAt){
 }
 
 export const validateEvent=event=>validate(event);
+// The staged admission shape of an oversize Event (ADR 0240 decision 7): the same validation, with the fan-out above the inline bound allowed (it is then staged, never truncated).
+export const validateEventStaged=event=>validate(event,{staged:true});
 function validate(event,{staged=false}={}){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
@@ -398,7 +400,8 @@ const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:
 // AIR-789: the READ-ONLY classification of a frozen input against the row that is already visible, by the same rules attemptOnce applies inside its batch (digest of the original or of the current revision,
 // then the closed per-type table). It writes nothing and is a plan only: the publish batch re-asserts every premise at commit. -> {kind:'replay'|'settled'|'mutation'|'conflict'}
 export async function classifyAgainstVisible(state,event){
- const input=validate(event);
+ // Classification only (nothing is planned or written here): a WIDE input (decision 7) is classified by the same rules; its writes go through the staged composition.
+ const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
  const {row}=state;
  if(row.type!==input.type)return {kind:'conflict'};
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));

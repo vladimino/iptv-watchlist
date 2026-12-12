@@ -24,7 +24,7 @@
 // WHAT THE MAPPER NEVER DOES: drop a field, invent a ref, guess an owner disposition, coerce a value it cannot reproduce, or accept an object whose reconstructed legacy body differs
 // from the stored one. An object the mapper cannot reproduce is an exception with evidence.
 import {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
-import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent} from './event-record-store.js';
+import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent,validateEventStaged} from './event-record-store.js';
 
 export const TOOL_VERSION='events-history-import/1';
 export const MAPPING_VERSION=1;
@@ -109,7 +109,7 @@ function moveLists(holder,roles,{keys,sourceKind,rename}){
  return {refs,rest};
 }
 // -> {ok:true, event, normalized:[...], stats} | {ok:false, code, evidence}
-export function mapLegacyObject(key,bytes){
+export function mapLegacyObject(key,bytes,{staged=false}={}){
  const parsed=parseLegacyKey(key);
  if(!parsed.ok)return {ok:false,code:parsed.code,evidence:{reason:'key_grammar'}};
  let text;
@@ -150,7 +150,7 @@ export function mapLegacyObject(key,bytes){
  }
  const event={id:parsed.id,type,occurredAt:occurred,phase,details:JSON.parse(JSON.stringify(details)),refs,sources};
  let checked;
- try{checked=validateEvent(event);}
+ try{checked=staged?validateEventStaged(event):validateEvent(event);}
  catch(error){
   const code=error?.code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event';
   return {ok:false,code,evidence:{reason:String(error?.code??'validate'),refs:refs.length,sources:sources.length,detailsBytes:bytesOf(JSON.stringify(details))}};
