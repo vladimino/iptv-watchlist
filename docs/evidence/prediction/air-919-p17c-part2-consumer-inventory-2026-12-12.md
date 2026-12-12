@@ -67,6 +67,10 @@ Tests: `tests/film-prediction-population-moods.mjs` (450 Films over three pages 
 
 Not done here and stated plainly: wiring into the routes (the route seam, Personal join, `stale` through `freshness.indexed` with the canonical overlay and the exclusion rule for Similar) is AIR-921; the before/after fixtures for dual holder, ratings-only, prediction-only admitted Film, no holder, unresolved and alias pairs exist only at the reader level (the key and conflict rules above), not yet as full route fixtures; a ratings-only Film with no prediction row has no pointer and is therefore **not** visited by this traversal, so the `/view` entries for such Films (watched and rating only) must come from the Personal domain at wiring. That is a possible visible change of the `/view` key set and is the item for the owner brief if the Personal join does not reproduce it.
 
+## Old-route regression (12 Dec 2026, tree `e6bd24d`)
+
+Nothing in this PR is wired into the Worker bundle, so the footer, `/view`, health and moods still run the old authority unchanged. The nightly `owner-limbo-memory-production-size` scenario of `tests/footer-memory.mjs` (the 70 MB production-shaped case) and the core `footer-memory.mjs` equivalence checks both passed inside the full `npm run test:all` of the merged tree (core 854 files, nightly all files, `EXIT=0`). This is the old-route regression; it says nothing about the new reader, whose whole-endpoint cost can only be measured once the route seam exists (AIR-921).
+
 ## What stays open in AIR-919 after this record
 
 - Migration of `/api/enrichment/view`, health and moods to canonical-Film population, with before/after fixtures (dual holder, ratings-only, prediction-only admitted Film, no holder, unresolved or conflict, alias pairs, Similar exclusions).
