@@ -94,4 +94,17 @@ assert.equal(client.api.watchlistFilms(JSON.parse(JSON.stringify(liveWl))).remov
  }
 }
 
+// ---- AIR-720 P1.1a: ONE inverse mapping. The importer's self-proof inverse is the served-shape restoration itself, never a second implementation. -------------------------------------------------
+{
+ const sample=[
+  {id:'w1',type:'watchlist',occurredAt:'2026-12-09T09:00:00.000Z',details:{note:'x'},refs:[{role:'added',ord:1,sourceKind:'watchlist_entry',sourceRef:'lb2',title:'Два',year:2002},{role:'added',ord:0,sourceKind:'watchlist_entry',sourceRef:'lb1',title:'Один',year:2001,tmdb:'11'},{role:'removed',ord:0,sourceKind:'watchlist_entry',sourceRef:'lb3',title:'Три',year:null}]},
+  {id:'r1',type:'ratings',occurredAt:'2026-12-09T09:00:00.000Z',details:{details:{processed:2}},refs:[{role:'updated',ord:0,sourceKind:'ratings_entry',sourceRef:'lb1',title:'Один',year:2001,rating:4,previousRating:3}]},
+  {id:'s1',type:'started',occurredAt:'2026-12-09T09:00:00.000Z',details:{},refs:[{role:'film',ord:0,sourceKind:'film',sourceRef:'lb1',title:'Один',year:2001,tmdb:'11'}]},
+ ];
+ for(const event of sample){
+  const served=LegacyShape.legacyShape({...event.details,id:event.id,type:event.type,at:event.occurredAt},event.refs);
+  assert.deepEqual(Import.reconstructLegacy(event),served,event.type+': the importer inverse IS the served-shape restoration');
+ }
+}
+
 console.log('events-d1-presentation: ok');

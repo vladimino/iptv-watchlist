@@ -24,6 +24,7 @@
 // WHAT THE MAPPER NEVER DOES: drop a field, invent a ref, guess an owner disposition, coerce a value it cannot reproduce, or accept an object whose reconstructed legacy body differs
 // from the stored one. An object the mapper cannot reproduce is an exception with evidence.
 import {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
+import {legacyShape} from './event-legacy-shape.js';
 import {CLASS as COHORT_CLASS,EVENT_TYPE as COHORT_EVENT_TYPE,classifyObject as classifyCohortObject} from './events-per-tick-cohort.js';
 import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent,validateEventStaged} from './event-record-store.js';
 
@@ -180,29 +181,9 @@ const maxFieldBytes=event=>{
 };
 // The inverse of the map, from the mapped (or stored) Event back to the legacy object.
 export function reconstructLegacy(event){
- const body={...event.details,id:event.id,type:event.type,at:event.occurredAt};
- const byRole=new Map();
- for(const ref of [...event.refs].sort((a,b)=>a.role<b.role?-1:a.role>b.role?1:a.ord-b.ord)){
-  if(!byRole.has(ref.role))byRole.set(ref.role,[]);
-  byRole.get(ref.role).push(ref);
- }
- const film=ref=>{
-  const out={id:ref.sourceRef,title:ref.title??null,year:ref.year??null};
-  for(const key of ['tmdb','rating','ratingObservedAt','previousRating'])if(ref[key]!=null)out[key]=ref[key];
-  if(ref.explainedBy!=null)out.explainedBy=typeof ref.explainedBy==='string'?JSON.parse(ref.explainedBy):ref.explainedBy;
-  return out;
- };
- if(event.type==='watchlist'){
-  for(const role of WATCHLIST_ROLES)if(byRole.has(role))body[role]=byRole.get(role).map(film);
- }else if(event.type==='ratings'&&isObject(body.details)){
-  const groups={};
-  for(const role of RATINGS_ROLES)if(byRole.has(role))groups[role]=byRole.get(role).map(ref=>{const out=film(ref);if(out.previousRating!==undefined){out.from=out.previousRating;delete out.previousRating;}return out;});
-  body.details={...body.details,...groups};
- }else if((event.type==='started'||event.type==='unstarted')&&byRole.has('film')){
-  const {id,title,year,tmdb}=film(byRole.get('film')[0]);
-  body.film={id,title,year,...(tmdb!==undefined?{tmdb}:{})};
- }
- return body;
+ // ONE inverse mapping (AIR-720 P1.1a): the served-shape restoration of src/event-legacy-shape.js, the same function the D1 feed route applies, so the import self-proof, the parity check and the
+ // renderers can never disagree about the legacy shape.
+ return legacyShape({...event.details,id:event.id,type:event.type,at:event.occurredAt},event.refs);
 }
 // The comparison form of a legacy object: sorted JSON, with the documented normalizations applied to BOTH sides (a null optional film field equals an absent one; a numeric tmdb
 // equals its decimal text, because the served shape is text; `at` is compared in its 24-character form).
