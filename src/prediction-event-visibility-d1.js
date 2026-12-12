@@ -23,7 +23,7 @@
 // WHAT IT DOES NOT DO. It never truncates, stages or invents: an Event whose mapped details exceed the shared publisher's inline bound is REFUSED (`event_inline_bound_exceeded`), the row stays `pending` and the
 // existing drain counts the failure (quarantine at the 8th). The exceptional sealed staging of ADR 0240 decision 7 stays deferred (AIR-776); `measureOutboxEvent` is the sizing gate that proves, per payload, whether the
 // inline path fits. No new table, no scheduler, no universal outbox.
-import {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES} from './event-record-store.js';
+import {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES} from './event-record-store.js';
 import {FENCE_VIOLATION} from './event-authority.js';
 import {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256} from './prediction-aux-d1.js';
 
@@ -82,13 +82,16 @@ export async function measureOutboxEvent(event,{at=null,kind='stop',identity='si
  const admission=await admissionVerdict({kind,identity,event,journalKey:journalKeyOf(event)});
  const detailsText=JSON.stringify(input.details);
  const detailsBytes=bytesOf(detailsText);
+ const parentBytes=parentStatementBytes({...input,occurred:input.occurredAt,detailsText});
  return {
   eventChars:[...JSON.stringify(event)].length,eventBytes:bytesOf(JSON.stringify(event)),detailsBytes,
   films:{success:Array.isArray(event.details?.success)?event.details.success.length:0,failure:Array.isArray(event.details?.failure)?event.details.failure.length:0},
   refs:0,sources:0,
   inlineBoundBytes:INLINE_MAX_DETAILS_BYTES,statementBoundBytes:STATEMENT_BYTES,
   admission,admissible:admission.admissible,
-  fits:detailsBytes<=INLINE_MAX_DETAILS_BYTES,
+  // The exact fit of the mapped parent statement (SQL text + every bound value) within the documented D1 statement; the global inline bound is not the criterion for this adapter (AIR-720 P1.4a).
+  parentStatementBytes:parentBytes,statementLimitBytes:D1_STATEMENT_BYTES,
+  fits:parentBytes<=D1_STATEMENT_BYTES,
  };
 }
 
@@ -158,9 +161,9 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  };
  if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId))return supersedeOrRead();
  const input=eventInputOf(current);
- try{validateEvent(input);}catch(error){throw classify(error);}
+ try{validateEvent(input,{fit:true});}catch(error){throw classify(error);}
  let plan;
- try{plan=await planEventInsert(env,input);}
+ try{plan=await planEventInsert(env,input,{fit:true});}
  catch(error){
   // A refused publication plan (inline bound, schema gate) for a run that is recovered in the meantime is still a supersession.
   if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId).catch(()=>false))return supersedeOrRead();

@@ -150,7 +150,7 @@ export function mapLegacyObject(key,bytes,{staged=false}={}){
  }
  const event={id:parsed.id,type,occurredAt:occurred,phase,details:JSON.parse(JSON.stringify(details)),refs,sources};
  let checked;
- try{checked=staged?validateEventStaged(event):validateEvent(event);}
+ try{checked=staged?validateEventStaged(event):validateEvent(event,{fit:type==='enrichment',archive:true});}
  catch(error){
   const code=error?.code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event';
   return {ok:false,code,evidence:{reason:String(error?.code??'validate'),refs:refs.length,sources:sources.length,detailsBytes:bytesOf(JSON.stringify(details))}};
@@ -480,7 +480,7 @@ async function applyOne(env,source,authority,row,report,passId){
  witness.push({statement:env.DB.prepare(MANIFEST_APPLY).bind('imported',row.etag,digest,mapped.event.id,MAPPING_VERSION,row.legacy_key,row.etag,row.read_etag,row.read_digest),changes:1,
   settled:{sql:"SELECT 1 FROM event_import_manifest WHERE legacy_key=? AND applied_etag=? AND applied_digest=? AND state IN ('imported','alias')",binds:[row.legacy_key,row.etag,digest]}});
  try{
-  const published=await publishEvent(env,mapped.event,{witness,registerLegacyKey:true,archive:{authority,legacyKey:row.legacy_key,etag:row.etag,uploadedAt:row.uploaded_at??null}});
+  const published=await publishEvent(env,mapped.event,{witness,registerLegacyKey:true,fit:mapped.event.type==='enrichment',archive:{authority,legacyKey:row.legacy_key,etag:row.etag,uploadedAt:row.uploaded_at??null}});
   report.outcomes[published.outcome]=(report.outcomes[published.outcome]||0)+1;
   report.imported++;
   return published;

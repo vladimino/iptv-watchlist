@@ -135,10 +135,21 @@ export function archiveSortKey(id,occurredAt){
  return String(9999999999999-at).padStart(13,'0')+'1'+String(id);
 }
 
-export const validateEvent=event=>validate(event);
+// `fit` (AIR-720 P1.4a, Prediction details): the details bound is the EXACT fit of the parent statement (its SQL text plus every bound value, counted as the repository counts bound text) within the one
+// documented D1 statement of 100,000 bytes, instead of the conservative 90,000-byte inline bound. It is an opt-in of the callers whose payload is admitted by a statement budget of its own; the global bound
+// is unchanged, and an Event whose parent statement still does not fit is refused whole (never truncated).
+export const D1_STATEMENT_BYTES=100000;
+export const validateEvent=(event,options)=>validate(event,options);
+export function parentStatementBytes(input,{archive=false}={}){
+ const sql=archive?ARCHIVE_INSERT:RECORD_INSERT;
+ const sortKey=archive?(archiveSortKey(input.id,input.occurred)||''):'';
+ // gen and rev_digest are 64 hex characters each; the counts are at most 4 digits each; the occurrence is bound once (live) or twice (archive).
+ const binds=[input.id,input.type,input.occurred,archive?input.occurred:'',sortKey,'0'.repeat(64),'0'.repeat(64),input.phase??'',input.detailsText,'0000','0000'];
+ return bytesOf(sql)+binds.reduce((sum,value)=>sum+bytesOf(value),0);
+}
 // The staged admission shape of an oversize Event (ADR 0240 decision 7): the same validation, with the fan-out above the inline bound allowed (it is then staged, never truncated).
 export const validateEventStaged=event=>validate(event,{staged:true});
-function validate(event,{staged=false}={}){
+function validate(event,{staged=false,fit=false,archive=false}={}){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
  // first publication stays within 120 (checked where a row would be inserted), so an existing archive Event of 121 to 160 characters can still be
@@ -155,7 +166,7 @@ function validate(event,{staged=false}={}){
  if(typeof detailsText!=='string')throw fault('event_invalid_details');
  // The details travel in the parent row's one statement and are never staged: a value above the bound is refused whole. The reference and source FAN-OUT is the unbounded dimension; above the inline
  // bound it is the exceptional sealed-generation staging of ADR 0240 decision 7 (publishEvent only, and only where the staging schema is installed), never a truncation or a product cap.
- if(bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
+ if(!fit&&bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
  const oversize=refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES;
  if(oversize&&!staged)throw fault('event_inline_bound_exceeded');
  const seen=new Set();
@@ -181,7 +192,9 @@ function validate(event,{staged=false}={}){
   if(seenSource.has(key))throw fault('event_invalid_source');
   seenSource.add(key);
  }
- return {id,type,occurred,phase,refs,sources,details,detailsText,oversize};
+ const result={id,type,occurred,phase,refs,sources,details,detailsText,oversize};
+ if(fit&&parentStatementBytes(result,{archive})>D1_STATEMENT_BYTES)throw fault('event_inline_bound_exceeded');
+ return result;
 }
 
 // ---- SQL ------------------------------------------------------------------------------------------------------------------
@@ -615,8 +628,8 @@ export const REAP_CANDIDATE="SELECT event_id,gen,attempt FROM event_stage WHERE 
 // write (a foreign key refuses an unknown one); it is stored apart from the reference as written and never enters the digest. A source
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
-export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null}={}){
- const input=validate(event,{staged:!archive});
+export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null,fit=false}={}){
+ const input=validate(event,{staged:!archive,fit,archive:!!archive});
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).
@@ -642,8 +655,8 @@ export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,
 // the same body a no-op (RAISE(IGNORE)) and any other body under the same id a whole-batch abort (`event_identity_conflict`). The schema is
 // probed here and a missing or partial one is refused before anything is planned (fail-closed). No lifecycle mutation is planned: an
 // existing Event of another revision is the publisher's concern (publishEvent), never a slot close's.
-export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
- const input=validate(event);
+export async function planEventInsert(env,event,{registerLegacyKey=true,fit=false}={}){
+ const input=validate(event,{fit});
  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const verdict=await readEventRecordSchema(env);
  if(verdict!=='active')throw fault('event_record_schema_absent');
