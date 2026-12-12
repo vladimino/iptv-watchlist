@@ -615,6 +615,9 @@ export const FILES={
  "events-history-import-bound-transport.mjs": {
   "suite": "core"
  },
+ "events-d1-switch-scroll.mjs": {
+  "suite": "core"
+ },
  "event-write-admission.mjs": {
   "suite": "core"
  },
