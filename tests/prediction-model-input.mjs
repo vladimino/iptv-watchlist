@@ -161,6 +161,25 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(badAnchor.fields.originalTitle.proof,'unknown');
  assert.equal(badAnchor.fields.originalTitle.reason,'proof_anchor_mismatch');
  assert.equal(M.compareBasis(M.persistedBasisOf(after),badAnchor).status,'same');
+ // P1.2a: a TITLE_SOURCE_SQL read failure isolates to diagnostic unknown; material Film facts and compareBasis stay available
+ {
+  const failId=await w.film(9332,{original:'Isolated Original'});
+  const beforeFail=await one(w,failId);
+  assert.equal(beforeFail.fields.originalTitle.state,'present');
+  assert.equal(beforeFail.modelMetadata.original,'Isolated Original');
+  w.state.hook=text=>{if(/FROM film_dimension WHERE dimension='identity'/.test(text)&&/json_each/.test(text))throw Object.assign(new Error('titleSource storage read failed'),{code:'D1_ERROR'});};
+  const isolated=await one(w,failId);
+  w.state.hook=null;
+  assert.equal(isolated.state,'ready','diagnostic titleSource failure does not abort the chunk');
+  assert.equal(isolated.fields.originalTitle.state,'present');
+  assert.equal(isolated.fields.originalTitle.value,'Isolated Original');
+  assert.equal(isolated.fields.originalTitle.proof,'unknown');
+  assert.equal(isolated.fields.originalTitle.reason,'provenance_unreadable');
+  assert.equal(isolated.modelMetadata.original,'Isolated Original');
+  assert.deepEqual(isolated.coverage.material.unknown,[],'proof-only read failure stays out of material.unknown');
+  assert.equal(M.compareBasis(M.persistedBasisOf(beforeFail),isolated).status,'same');
+  assert.equal(isolated.modelInputDigest,beforeFail.modelInputDigest);
+ }
 }
 
 // ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------

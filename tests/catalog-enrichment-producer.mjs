@@ -1382,6 +1382,52 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
   const coreBlank=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
   assert.equal(coreBlank?.coverage?.originalTitle?.outcome,'missing');
  }
+ // P1.1a / P1.3a: equal-value owner/dictionary is classified from the STORED carrier (owner_kept / dictionary_kept), never attested_idempotent
+ for(const [label,setup,want] of [
+  ['owner',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${JSON.stringify({titleSource:{source:'owner',at:T}})}',NULL,'owner',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',provenance_json=excluded.provenance_json;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`,'owner_kept'],
+  ['dictionary',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','dictionary',NULL,'${JSON.stringify({titleSource:{source:'dictionary',at:T,field:'original_title',value:'The Matrix'}})}',NULL,'dictionary',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='dictionary',source='dictionary',provenance_json=excluded.provenance_json;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`,'dictionary_kept'],
+ ]){
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,setup).status,0,label+' equal-value setup');
+  reopenCore(w.file);
+  const kept=await step(w,up,at(12));
+  assert.equal(titleOf(w.file),'The Matrix',label+' equal-value title retained');
+  assert.equal(titleSourceOf(w.file)?.source,label==='owner'?'owner':'dictionary',label+' carrier retained');
+  assert.equal(kept.report.originalTitle?.outcome,want,label+' G2 from stored standing, not unit noop');
+  const coreKept=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreKept?.coverage?.originalTitle?.outcome,want,label+' durable coverage note matches stored postcondition');
+ }
+ // P1.1a: actual idempotent TMDB proof (value-bound carrier already matches) reports attested_idempotent after replay
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  reopenCore(w.file);
+  const again=await step(w,up,at(12));
+  assert.equal(again.report.originalTitle?.outcome,'attested_idempotent');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.anchor?.value,'603');
+ }
+ // P1.3b: incomplete six-field core still retains a durable typed G2 outcome on the tmdb row (no invented complete settlement)
+ {
+  const w=await world();
+  const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+  await step(w,incomplete);
+  const out=await step(w,incomplete,at(11));
+  assert.equal(out.state,'done');
+  assert.equal(out.report.originalTitle?.outcome,'attested','G2 attestation may succeed while six-field core cannot settle');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+  assert.notEqual(coreRow.status,'complete');
+  assert.notEqual(coreRow.status,'complete_with_gaps');
+  assert.equal(coreRow.reason,'incomplete_core_coverage');
+  assert.equal(coreRow.film?.coverage?.originalTitle?.outcome,'attested','durable G2 retained on repairable incomplete-core row');
+  assert.equal(coreRow.sourceVersion,null,'six-field incompleteness still withholds a core version');
+ }
 }
 
 console.log('catalog enrichment producer: ok');

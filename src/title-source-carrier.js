@@ -35,3 +35,28 @@ export function sameTitleSourceCarrier(existing,next){
  if(a&&(a.scheme!==b.scheme||String(a.value)!==String(b.value)))return false;
  return true;
 }
+const rank=source=>{const index=TITLE_SOURCE_ORDER.indexOf(source);return index<0?-1:TITLE_SOURCE_ORDER.length-index;};
+// AIR-933: classify G2 from the STORED title + carrier + protected standing + trusted TMDB anchor (never from unit state or the mere presence of an offered titleProof).
+// facts: {originalTitle, identityStatus, identityAuthority, titleSource} from a revision-consistent read. observation: typed TMDB originalTitle field or null.
+export function classifyStoredOriginalTitleG2({facts,observation,offeredValue=null,trustedTmdbId=null,wrote=false}){
+ if(plain(observation)){
+  if(observation.coverage==='unreadable')return {outcome:'unreadable',source:'tmdb'};
+  if(observation.coverage==='absent')return {outcome:'missing',source:'tmdb'};
+ }
+ if(typeof offeredValue!=='string'||!offeredValue.trim())return null;
+ const offered=offeredValue.trim();
+ const stored=typeof facts?.originalTitle==='string'&&facts.originalTitle.trim()?facts.originalTitle.trim():null;
+ const carrier=plain(facts?.titleSource)&&typeof facts.titleSource.source==='string'?facts.titleSource:null;
+ const strong=!!facts&&(facts.identityStatus==='reviewed'||facts.identityAuthority==='owner');
+ if(strong&&facts.identityAuthority==='owner')return {outcome:'owner_kept',source:'tmdb',value:offered,reason:'owner_kept',stored};
+ if(strong)return {outcome:'dictionary_kept',source:'tmdb',value:offered,reason:'reviewed_kept',stored};
+ if(titleSourceValueBound(carrier,stored,trustedTmdbId)&&carrier.source==='tmdb'&&stored===offered)
+  return {outcome:wrote?'attested':'attested_idempotent',source:'tmdb',value:stored,proof:true};
+ if(stored===offered&&carrier?.source&&rank(carrier.source)>rank('tmdb'))
+  return {outcome:'refused_lower',source:'tmdb',value:offered,reason:'lower_precedence',stored,rankedSource:carrier.source};
+ if(carrier?.source==='tmdb'&&stored===offered)
+  return {outcome:'unproven',source:'tmdb',value:stored,proof:false};
+ if(stored===offered&&(!carrier||TITLE_SOURCE_ORDER.indexOf(carrier.source)<0))
+  return {outcome:'unproven',source:'tmdb',value:stored,proof:false};
+ return {outcome:'observed',source:'tmdb',value:offered,stored};
+}

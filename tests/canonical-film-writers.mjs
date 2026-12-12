@@ -259,6 +259,41 @@ if(section('7b')){
   assert.equal((await write({originalTitle:'Wrong',source:'tmdb',titleProof:{field:'original_title',value:'Wrong',anchor:{scheme:'tmdb',value:'999'}}})).written,true);
   assert.deepEqual(Object.keys(carrier()).sort(),['at','source'],'untrusted anchor falls back to legacy rank-only');
  }
+ // AIR-933 P1.1a: same-value owner/dictionary refusals are named skips (never a silent no-op)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eq'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'owner',authority:'owner'},{dimensions:{identity:dim('identity',{status:'reviewed',source:'owner',provenance:{authority:'owner'}})}});
+  const ownerSkip=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(ownerSkip.written,false);
+  assert.ok(ownerSkip.skipped.some(item=>item.field==='originalTitle'&&item.reason==='owner_kept'),'equal-value owner is owner_kept, not silent: '+JSON.stringify(ownerSkip.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'owner');
+ }
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqd'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'dictionary'},{dimensions:{identity:dim('identity',{status:'reviewed',source:'dictionary',provenance:{authority:'dictionary'}})}});
+  const dictSkip=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(dictSkip.written,false);
+  assert.ok(dictSkip.skipped.some(item=>item.field==='originalTitle'&&item.reason==='reviewed_kept'),'equal-value reviewed dictionary is reviewed_kept, not silent: '+JSON.stringify(dictSkip.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'dictionary');
+ }
+ // higher-ranked titleSource without strong identity is still a named lower_precedence skip on equal value
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film)=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eql'+revision,film:{contractVersion:1,...film}});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'dictionary'});
+  const lower=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(lower.written,false);
+  assert.ok(lower.skipped.some(item=>item.field==='originalTitle'&&item.reason==='lower_precedence'),'equal-value lower rank is lower_precedence, not silent');
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'dictionary');
+ }
  const {file,env}=fresh();
  await seed(env);
  let revision=1;

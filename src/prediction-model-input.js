@@ -325,14 +325,18 @@ async function readChunk(env,db,chunk,{creditPage}){
  const proofBefore=await catalogFilmIdentityProofs(env,existing);
  const ready=existing.filter(id=>proofBefore.get(id).state==='ok'),readyBind=JSON.stringify(ready);
  const ownerBefore=await ownerMarkerToken(db);
- let provenanceSchema=true;
+ let provenanceSchema=true,titleSourceSchema=true,titleSourceReadFailed=false;
  const meta=ready.length?await many(db,META_SQL,[readyBind]):[];
- const titleSourceRows=ready.length?await many(db,TITLE_SOURCE_SQL,[readyBind]).catch(error=>{if(noTable(error))return [];throw error;}):[];
+ // AIR-933 P1.2a: titleSource is optional diagnostic only. A missing table means no carrier (null). Any other failure of this read marks diagnostic unreadable without aborting the material Film read.
+ const titleSourceRows=ready.length?await many(db,TITLE_SOURCE_SQL,[readyBind]).catch(error=>{
+  if(noTable(error)){titleSourceSchema=false;return [];}
+  titleSourceReadFailed=true;return [];
+ }):[];
  const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
  const firstCredits=ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
  const titles=await titlesOf(env,ready);
  const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map(),titleSourceBy=new Map();
- for(const row of titleSourceRows)titleSourceBy.set(row.film_id,titleSourceOf(row));
+ if(titleSourceSchema&&!titleSourceReadFailed)for(const row of titleSourceRows)titleSourceBy.set(row.film_id,titleSourceOf(row));
  for(const row of fieldRows){if(!fieldBy.has(row.film_id))fieldBy.set(row.film_id,{});fieldBy.get(row.film_id)[row.field]={valueDigest:row.value_digest,tier:row.tier,source:row.source,observedAt:row.observed_at,updatedAt:row.updated_at};}
  // per Film: the complete credits, the resolved names, and the revisions of the credited Persons (display witness)
  const assembled=new Map(),failed1=new Map();
@@ -368,7 +372,8 @@ async function readChunk(env,db,chunk,{creditPage}){
   const title=titles.get(id);
   const record=buildModelInput({
    filmId:id,view:{originalTitle:filmBy.get(id).original_title??null},
-   titleSource:titleSourceBy.has(id)?titleSourceBy.get(id):null,
+   // missing table / no identity row -> null (unproven). A failed diagnostic read -> 'unreadable' (proof unknown, material present).
+   titleSource:titleSourceReadFailed?'unreadable':(titleSourceBy.has(id)?titleSourceBy.get(id):null),
    metadata:row?{year:row.year??null,runtime:row.runtime??null,genres,url:row.url??null,synopsis:row.synopsis,poster:row.poster,peopleVersion:row.people_version}:null,
    fieldRows:provenanceSchema?(fieldBy.get(id)||{}):null,
    credits:item.credits.map(credit=>{const name=item.names.get(credit.personId);return {personId:credit.personId,role:credit.role,ordinal:credit.ordinal,name:name?.value??null,nameReason:name?.tier==='owner_conflict'?'name_conflict':null};}),

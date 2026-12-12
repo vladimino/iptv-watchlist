@@ -233,15 +233,21 @@ export function planFilmFacts(snapshot,input){
   const currentSource=currentCarrier?.source||titleSourceOf(identityDim);
   const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:snapshot.trustedTmdb||[]}):null;
   const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??null;
+  // Named title refusals (protected / untrusted / lower rank) share one classifier so same-value and replace paths cannot silently diverge.
+  const titleSkipReason=()=>{
+   if(strong(identityDim)&&!incomingOwner)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';
+   if(rank(source)<0)return 'untrusted_source';
+   if(rank(source)<rank(currentSource))return 'lower_precedence';
+   return null;
+  };
   if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;if(titleWritten)titleCarrier=nextCarrier;}
   else if(originalTitle===wanted){
+   // Same stored title: higher rank or a same-rank value-bound attestation may write; protected / lower-rank refusals are named skips (never a silent no-op that callers could misread as attestation).
    if(rank(source)>rank(currentSource)){titleWritten=true;titleCarrier=nextCarrier;}
    else if(rank(source)===rank(currentSource)&&rank(source)>=0&&shouldWriteSameValueTitle(currentCarrier,nextCarrier,wanted,trustedFor(nextCarrier))){titleWritten=true;titleCarrier=nextCarrier;}
+   else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});}
   }
-  else if(strong(identityDim)&&!incomingOwner)skipped.push({field:'originalTitle',reason:identityDim.authority==='owner'?'owner_kept':'reviewed_kept'});
-  else if(rank(source)<0)skipped.push({field:'originalTitle',reason:'untrusted_source'});
-  else if(rank(source)<rank(currentSource))skipped.push({field:'originalTitle',reason:'lower_precedence'});
-  else{originalTitle=wanted;titleWritten=true;titleCarrier=nextCarrier;}
+  else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});else{originalTitle=wanted;titleWritten=true;titleCarrier=nextCarrier;}}
  }else if(filmIn.originalTitle!==undefined)skipped.push({field:'originalTitle',reason:'blank'});
  const filmChanged=!stored||stored.contract_version!==filmIn.contractVersion||(stored.canonical_identity??null)!==canonicalIdentity||(stored.original_title??null)!==originalTitle;
  statements.push(['INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET contract_version=excluded.contract_version,canonical_identity=excluded.canonical_identity,original_title=excluded.original_title,updated_at=excluded.updated_at',[id,filmIn.contractVersion,canonicalIdentity,originalTitle,updatedAt]]);

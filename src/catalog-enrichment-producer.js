@@ -8,6 +8,7 @@ import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
 import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
+import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
 
 export const CODE_VERSION='c1-2';
 export const REPAIR_WAKE_LIMIT=20;
@@ -371,28 +372,18 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const originalTitleValue=tmdbOriginal?.coverage==='verified'&&typeof tmdbOriginal.value==='string'&&tmdbOriginal.value.trim()?tmdbOriginal.value.trim():null;
  const titleAttest=!!originalTitleValue;
  const titleProof=titleAttest&&tmdbAnchor?.value!=null&&String(tmdbAnchor.value)!==''?{field:'original_title',value:originalTitleValue,anchor:{scheme:'tmdb',value:String(tmdbAnchor.value)}}:null;
- // Durable G2 outcome on the core coverage note (and report): observation shape and writer outcome, never equated with six-field settlement alone.
- const g2FromObservation=()=>{
-  if(answers.tmdb?.status!=='ok')return null;
-  if(tmdbOriginal?.coverage==='unreadable')return {outcome:'unreadable',source:'tmdb'};
-  if(tmdbOriginal?.coverage==='absent')return {outcome:'missing',source:'tmdb'};
-  return null;
+ // Durable G2 outcome from a revision-consistent stored title/carrier read (never from unit state or the mere presence of titleProof). Observation-only outcomes when TMDB has no verified original to offer.
+ const readTitleFacts=async()=>{
+  const row=await one(db(env),"SELECT f.original_title AS original_title,d.status AS identity_status,d.authority AS identity_authority,d.provenance_json AS provenance_json FROM film f LEFT JOIN film_dimension d ON d.film_id=f.id AND d.dimension='identity' WHERE f.id=?",[filmId]);
+  if(!row)return null;
+  return {originalTitle:row.original_title??null,identityStatus:row.identity_status??null,identityAuthority:row.identity_authority??null,titleSource:readTitleSource({provenance_json:row.provenance_json})};
  };
- const g2FromWrite=(unit,skipped,changed)=>{
-  const obs=g2FromObservation();
-  if(obs)return obs;
-  if(!titleAttest)return null;
-  const skip=(skipped||[]).find(item=>item.field==='originalTitle');
-  if(skip){
-   if(skip.reason==='owner_kept')return {outcome:'owner_kept',source:'tmdb',value:originalTitleValue,reason:skip.reason};
-   if(skip.reason==='reviewed_kept')return {outcome:'dictionary_kept',source:'tmdb',value:originalTitleValue,reason:skip.reason};
-   if(skip.reason==='lower_precedence')return {outcome:'refused_lower',source:'tmdb',value:originalTitleValue,reason:skip.reason};
-   return {outcome:'refused',source:'tmdb',value:originalTitleValue,reason:skip.reason};
-  }
-  const titleChanges=Array.isArray(changed)?changed.filter(item=>item==='film'||item==='titleSource'||String(item).startsWith('dimension:')):[];
-  if(unit.state==='applied'&&titleChanges.some(item=>item==='film'||item==='titleSource'))return {outcome:'attested',source:'tmdb',value:originalTitleValue,proof:!!titleProof};
-  if(['applied','noop','settled'].includes(unit.state))return {outcome:'attested_idempotent',source:'tmdb',value:originalTitleValue,proof:!!titleProof};
-  return {outcome:'observed',source:'tmdb',value:originalTitleValue,state:unit.state};
+ const g2FromStored=async({wrote=false}={})=>{
+  const observation=answers.tmdb?.status==='ok'?tmdbOriginal:null;
+  if(!titleAttest)return classifyStoredOriginalTitleG2({facts:null,observation,offeredValue:null});
+  const facts=await readTitleFacts();
+  const trustedTmdbId=tmdbAnchor?.value!=null?String(tmdbAnchor.value):null;
+  return classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote});
  };
  if(metadataEligible&&(writeFields.length||titleAttest)){
   const sourceRow=rowOf('core',writeFields.length?core.writes[writeFields[0]].source:'tmdb')||rowOf('core',applicable.find(name=>answers[name]?.status==='ok')||applicable[0]);
@@ -428,7 +419,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    report.written.push(...(Array.isArray(changed)&&context.provenance.mode!=='off'?writeFields.filter(field=>changed.some(item=>['provenance:','replace:'].some(prefix=>String(item)===prefix+field))):unit.state==='applied'?writeFields.filter(field=>!core.writes[field].offer):[]));
    // the typed declarations of what was offered: the one explicit boundary to a provenance writer (AIR-631); each value is bound to the language and basis its observation carried
    report.declarations=writeFields.map(name=>({field:name,...declared[name]}));
-   const g2=g2FromWrite(unit,skipped,changed);
+   const wroteTitle=unit.state==='applied'&&Array.isArray(changed)&&changed.some(item=>item==='film'||item==='titleSource');
+   const g2=await g2FromStored({wrote:wroteTitle});
    if(g2)report.originalTitle=g2;
    if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
    const next=[...byKey.values()].filter(row=>row.part==='core'&&applicable.includes(row.source)&&settles(row.source));
@@ -436,6 +428,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    for(const row of next){
     const complete=core.complete||CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
     entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
+   }
+   // When six-field core cannot settle but G2 is typed, still persist the durable originalTitle outcome on the tmdb core row without inventing a complete settlement.
+   if(!next.some(row=>row.source==='tmdb')&&g2){
+    const tmdbRow=rowOf('core','tmdb');
+    if(tmdbRow&&applicable.includes('tmdb')&&['due','deferred_repair'].includes(tmdbRow.status))
+     entries.push({row:{...tmdbRow,film:{...(tmdbRow.film||{}),coverage:coverageNote('tmdb',g2)}},expectEpoch:tmdbRow.refreshEpoch});
    }
    // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode or revision, a lost lease or a failed batch publishes neither)
    const projection=await filmProjection(skipped,Array.isArray(changed)?changed:[]);
@@ -447,7 +445,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned, and no TMDB original_title attestation owed) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
   // (a verified source change) would stay due for ever and a later equal observation could never be told from a change.
   if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
-  const g2=g2FromObservation()||(titleAttest?{outcome:'attested_idempotent',source:'tmdb',value:originalTitleValue,proof:!!titleProof}:null);
+  const g2=await g2FromStored({wrote:false});
+  if(g2)report.originalTitle=g2;
   const entries=[];
   for(const row of [...byKey.values()].filter(item=>item.part==='core'&&applicable.includes(item.source)&&settles(item.source)&&['due','deferred_repair'].includes(item.status))){
    entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
@@ -457,12 +456,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   await putAtomicGuarded(env,coreCtx,entries);
  }
  // An OK answer whose observation has an unreadable or ambiguous field: the sections that ARE valid may fill (above), but the source's core part is REPAIRABLE (it backs off and counts like any malformed section, with the existing
- // quarantine and recovery), never settled, never given a version and never a reason to clear its counters.
+ // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. A typed G2 observation (missing/unreadable/kept/attested) is retained on the tmdb row even when six-field coverage cannot settle.
  for(const source of ['letterboxd','tmdb']){
   const row=rowOf('core',source);
   if(!row||!answers[source]||answers[source].status!=='ok'||settles(source)||!['due','deferred_repair'].includes(row.status))continue;
   const unresolved=Plan.unresolvedFields(answers[source].observation);
-  await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage'},{expectEpoch:row.refreshEpoch});
+  const g2=source==='tmdb'?(report.originalTitle||await g2FromStored({wrote:false})):null;
+  await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){
