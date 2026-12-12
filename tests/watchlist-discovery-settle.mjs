@@ -112,7 +112,8 @@ for(const lid of ['lb1','lb2','lb4']){assert.equal(state(lid).state,'pending');a
 // Complete coverage with a positive guard result settles, ready first; the others stay pending and never block it.
 const calls=[];
 const later=n=>()=>Date.now()+n;
-const positive=async(key,filmId)=>{calls.push([key,filmId]);return {outcomes:{assigned:1},skipped:[],reason:null};};
+// The stub stands in for the guarded slot insert: like the real one it leaves the showing in the authoritative D1 row, which the terminal write then checks.
+const positive=async(key,filmId)=>{calls.push([key,filmId]);sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','"+filmId+"','c',1,'discovery','"+key+"')");return {outcomes:{assigned:1},skipped:[],reason:null};};
 const withCoverage=(keys,extra={})=>async(filmId)=>({complete:true,keys,...extra});
 const settled=await settle({clock:later(3600000),assign:positive,candidatesFor:withCoverage(['obs-1'])});
 assert.equal(settled.ok,true,JSON.stringify(settled));
@@ -215,6 +216,7 @@ const moved=await settle({clock:later(90000000),assign:positive,candidatesFor:wi
 assert.equal(moved.ok,true,JSON.stringify(moved));
 assert.deepEqual([state('lb13').state,state('lb13').reason,state('lb13').identity],['pending','identity_changed','film:tmdb_13'],'a moved claim stays pending with the stored identity');
 assert.equal(state('lb15').state,'settled','other due work is not poisoned');
+assert.equal(calls.some(([,filmId])=>filmId==='film:tmdb_13'),false,'nothing is assigned for a Film the receipt no longer names');
 // A conflicting duplicate claim is ambiguity at the terminal write too (the guard matches the resolver).
 addFilm(16);
 assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'add16')).ok,true);
@@ -232,6 +234,45 @@ const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',program
 assert.equal(failed.ok,false,JSON.stringify(failed));
 assert.equal(failed.reason,'unavailable');
 assert.equal(typeof failed.pending,'number','the progress so far is reported');
+// Coverage with unresolved candidates, an already held showing, cooldown, and proof that is re-checked at the terminal write.
+const showFor=filmId=>sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','"+filmId+"','c',1,'epg',NULL)");
+const livePlus=extra=>[...live,film(11),film(13),film(15),film(16),...extra];
+const nowAt=n=>later(n);
+addFilm(30);addFilm(31);addFilm(32);addFilm(33);addFilm(34);
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34)]),'add3034')).ok,true);
+await record();
+const coverageFor={
+ 'film:tmdb_30':{complete:true,keys:['k30'],unresolved:1},
+ 'film:tmdb_31':{complete:true,keys:[],unresolved:0,held:true},
+ 'film:tmdb_32':{complete:true,keys:['k32'],unresolved:1,nextDueMs:Date.now()+86400000*3},
+ 'film:tmdb_33':{complete:true,keys:[],unresolved:0},
+};
+showFor('film:tmdb_31');
+await settle({clock:nowAt(130000000),assign:positive,candidatesFor:async filmId=>coverageFor[filmId]||{complete:true,keys:[],unresolved:0},limit:25});
+assert.equal(state('lb30').reason,'showings_unknown','an assigned candidate does not hide an unresolved one');
+assert.equal(state('lb31').state,'settled','a showing the generation already holds is positive evidence');
+assert.equal(state('lb31').serving_state,'ready');
+assert.equal(state('lb32').reason,'showings_unknown');
+assert.equal(Date.parse(state('lb32').due_at)>=Date.now()+86400000*3-1000,true,'an unresolved candidate in cooldown sets the durable due time to its retry time');
+assert.equal(state('lb33').reason,'showings_unknown','no candidate and no held showing is unknown, never absence');
+// The terminal write re-checks the actual serving state: a showing that disappears between the read and the commit refuses it.
+const vanishing=async(key,filmId)=>{const out=await positive(key,filmId);sqlite(file,"DELETE FROM published_epg_show WHERE film_id='"+filmId+"'");return out;};
+await settle({clock:nowAt(140000000),assign:vanishing,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
+assert.equal(state('lb34').state,'pending','a showing that vanished before the commit refuses the terminal write');
+// The core metadata is re-checked the same way.
+sqlite(file,"UPDATE film_metadata SET poster='' WHERE film_id='film:tmdb_34'");
+await settle({clock:nowAt(150000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
+assert.equal(state('lb34').state,'pending','metadata that stopped being usable is not settled');
+sqlite(file,"UPDATE film_metadata SET poster='p' WHERE film_id='film:tmdb_34'");
+// The EPG publication moves between the coverage read and the terminal write: the stale proof settles nothing, and the next pass under the new generation re-pins it.
+sqlite(file,"DELETE FROM published_epg_show WHERE film_id='film:tmdb_34'");
+const staleRun=await settle({clock:nowAt(160000000),assign:positive,candidatesFor:async()=>{sqlite(file,"UPDATE discovery_authority SET published_programme_run_id='prog-x'");return {complete:true,keys:['k34'],unresolved:0};},limit:25});
+sqlite(file,"UPDATE discovery_authority SET published_programme_run_id='prog-1'");
+assert.equal(state('lb34').state,'pending','a proof read under an earlier generation cannot settle');
+assert.equal(staleRun.ok,false,JSON.stringify(staleRun));
+await settle({clock:nowAt(170000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
+assert.equal(state('lb34').state,'settled','the next pass settles it');
+
 // An old-generation pending receipt is cancelled under the current lease: a lawful pending re-pin first, then the terminal write that keeps the stored generation.
 addFilm(20);
 assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16),film(20)],'add20')).ok,true);

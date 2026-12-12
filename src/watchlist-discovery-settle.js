@@ -1,7 +1,7 @@
-// ADR 0232 decisions 4, 6 and 7, AIR-697. The lawful Discovery owner settles due receipts: bounded, ready-first, no deliberate wait.
-// Inert while capture is off or schema is below 59 (the receipt module reports that). No scheduler, no TMDB call, no write to the replay cursor, lap or rest.
-// This slice settles identity, stored metadata and the occurrence rules. It settles SHOWINGS only from a coverage the caller proves: `candidatesFor` is the seam of the next slice (the indexed,
-// bounded candidate path and the existing resolver). Without it every added receipt stays pending (`coverage_pending`), because a title scan is not a bounded path (decision 6) and an empty
+// ADR 0232 decisions 4, 6 and 7, AIR-743 (S13). The lawful Discovery owner settles due receipts: bounded, ready-first, no deliberate wait.
+// Inert while capture is off or the acknowledgement objects are absent (the receipt module reports that). No scheduler, no TMDB call, no write to the replay cursor, lap or rest.
+// Identity, stored metadata and the occurrence rules settle from stored state. SHOWINGS settle only from a coverage the caller proves. The chunk passes `lookupCoverage`;
+// without a caller every added receipt stays pending (`coverage_pending`), because a title scan is not a bounded path (decision 6) and an empty
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
 import {readAckSchema, acknowledgeChange} from './watchlist-discovery-ack.js';
@@ -127,22 +127,28 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
    else{
     const occurrence=await occurrenceOf(db,row);
     const found=occurrence==='live'?await resolveIdentity(db,row.lid):{verdict:'unresolved'};
-    const ready=occurrence==='live'&&found.verdict==='found'?await metadataReady(db,found.filmId):false;
-    let coverage={provided:false},tally=null;
+    // A trusted claim that moved after an identity was bound is detected BEFORE any metadata, coverage or assignment work: nothing is assigned for a Film the receipt no longer names.
+    const moved=occurrence==='live'&&identity!==null&&found.verdict==='found'&&found.filmId!==identity;
+    const ready=!moved&&occurrence==='live'&&found.verdict==='found'?await metadataReady(db,found.filmId):false;
+    let coverage={provided:false},tally=null,nextDueMs=null;
     if(ready&&typeof candidatesFor==='function'){
      let cov=null;
      try{cov=await candidatesFor(found.filmId,{programmeGeneration});}catch{cov=null;}
      if(cov&&cov.complete===true&&Array.isArray(cov.keys)){
       coverage={provided:true,complete:true,absentProven:cov.absentProven===true};
       tally=await resolveShowings(found.filmId,cov.keys,assign);
+      // Candidates the resolver has not verified for this Film are unknown, never absence; a showing the generation already holds is positive evidence (the authoritative D1 rows).
+      tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
+      if(cov.held===true){tally.positive++;tally.resolved++;}
+      if(Number.isFinite(cov.nextDueMs))nextDueMs=cov.nextDueMs;
      }else coverage={provided:true,complete:false};
     }
     let decision=decideSettlement({occurrence,identity:found,metadata:ready?'ready':'pending',coverage,tally});
     // A trusted claim that moved after an identity was bound is never written over the receipt: it stays pending, typed, with the stored identity, until an owner-reviewed path decides.
-    if(decision.state!=='cancelled'&&identity!==null&&decision.identity!==undefined&&decision.identity!==identity)decision={state:'pending',reason:'identity_changed',identity};
+    if(moved)decision={state:'pending',reason:'identity_changed',identity};
     if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
-    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true});}
-    else{expected='pending';result=await write({state:'pending',dueAt:iso(now+SETTLE_RETRY_MS),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
+    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{filmId:decision.identity}:null});}
+    else{expected='pending';result=await write({state:'pending',dueAt:iso(Math.max(now+SETTLE_RETRY_MS,nextDueMs||0)),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
    }
    if(!result.ok){out.refused++;if(result.reason==='conflict')continue;return {...out,ok:false,reason:result.reason};}
    out[expected]++;

@@ -10,6 +10,7 @@ import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import * as AckNs from '../src/watchlist-discovery-ack.js';
 import * as SettleNs from '../src/watchlist-discovery-settle.js';
+import * as CoverageNs from '../src/watchlist-discovery-coverage.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -27,8 +28,9 @@ const migrated=upTo=>{
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
 const RUN='run-chunk',MIN=60000,START=Date.now()+3*3600000;
 const T=new Date().toISOString();
+const wl={key:'film 1|2000',title:'Film 1',normalizedTitle:'film 1',year:2000,durations:[90],shows:[{channelId:'w',channel:'Channel w',start:START+3600000,end:START+3600000+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
 const item={key:'a',title:'Film a',normalizedTitle:'film a',year:2001,durations:[90],shows:[{channelId:'c',channel:'Channel c',start:START,end:START+90*MIN}],seenInLatestSnapshot:true,lastAiring:START};
-async function chunkAgainst(file,{authority=Authority,movieId=101,title='Film a',scopes=true}={}){
+async function chunkAgainst(file,{authority=Authority,movieId=101,title='Film a',scopes=true,coverage=true}={}){
  const assigns=[];
  const wrapped=new Proxy(authority,{
   get(target,prop,receiver){
@@ -41,7 +43,7 @@ async function chunkAgainst(file,{authority=Authority,movieId=101,title='Film a'
  const movie={id:movieId,title,original_title:title,release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
  const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
   fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-  DiscoveryAuthority:wrapped,...(scopes?{WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs}:{}),pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  DiscoveryAuthority:wrapped,...(scopes?{WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,...(coverage?{WatchlistDiscoveryCoverage:CoverageNs}:{})}:{}),pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title,original:title,year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
   saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
@@ -59,18 +61,21 @@ async function setup(upTo,{capture}){
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
- await Authority.ingestLedger(env,{programmeRunId:RUN,handoff:true,lease:taken.lease,items:(async function*(){yield item;})()});
- await Authority.releaseLease(env,taken.lease);
+ await Authority.ingestLedger(env,{programmeRunId:RUN,handoff:true,lease:taken.lease,items:(async function*(){yield item;yield wl;})()});
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','${T}','x','${T}')`);
- sql(file,`INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'member-1')`);
- sql(file,`INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify({runId:RUN,films:[{id:'member-1',tmdbId:'101',shows:[]}]})}')`);
+ sql(file,`INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('${RUN}','programme',0,'film:tmdb_101')`);
+ sql(file,`INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('${RUN}','programme',0,'${JSON.stringify({runId:RUN,films:[{id:'film:tmdb_101',tmdbId:'101',shows:[]}]})}')`);
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
+ env.discoveryLease=taken.lease;
+ await Authority.writeDecisionDelta(env,{[wl.key]:{previous:null,next:{status:'verified',filmId:'film:tmdb_101',tmdbId:'101',canonicalIdentity:'tmdb:101',identitySource:'known_epg_alias',evidenceKey:Authority.evidenceKey(wl)}}});
+ sql(file,`UPDATE discovery_observation SET payload_json='${JSON.stringify({confirmedSlots:[{channelId:'w',start:wl.shows[0].start,tmdbId:'101'}]})}' WHERE observation_key='${wl.key}'`);
+ await Authority.releaseLease(env,taken.lease);
  sql(file,`UPDATE discovery_authority SET programme_run_id='${RUN}', published_programme_run_id='${RUN}'`);
  if(upTo>='0059'){
   sql(file,"UPDATE watchlist_authority SET mode='d1', writes='open', generation=1 WHERE id=1");
   sql(file,`INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'${T}',1,'write')`);
   sql(file,`INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1400','${T}',1,'i',3,'finished','done','r',0,0,NULL,NULL,NULL,'finished','${T}','committed','${T}',NULL,'done','${T}','${T}','${T}',1,'w')`);
-  sql(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_1',1,'tmdb_1','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_1',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
+  sql(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
   if(capture)assert.equal((await AckNs.installWatermark(env,{now:Date.now(),epoch:3})).outcome,'installed');
   const out=await Watchlist.publishSnapshot(d1Standin(file),[{id:'lb1',title:'Film 1',year:2000,url:'https://letterboxd.com/film/film-1/'}],{scanId:'c',observedAt:T,runId:'run-c',slotKey:'2026-12-02T1400'},{now:Date.now(),epoch:3});
   assert.equal(out.ok,true,JSON.stringify(out));
@@ -80,15 +85,30 @@ async function setup(upTo,{capture}){
 const acks=file=>sql(file,"SELECT lid, kind, state, reason FROM watchlist_discovery_ack ORDER BY lid, kind");
 const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
 
-// Capture on: the real chunk records the receipt and settlement runs; with no proven coverage the film stays pending and settlement writes no showing.
+// Capture on, real coverage: the chunk records the receipt, the bounded lookup finds the verified observation of the Film by its title range, the existing guarded insert writes the showing and the receipt settles ready.
 {
  const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
- const before=shows(file);
  const result=await chunkAgainst(file);
  assert.ok(result.status,'the chunk completes');
- assert.deepEqual(acks(file),[{lid:'lb1',kind:'added',state:'pending',reason:'coverage_pending'}],'receipt recorded and settlement attempted, nothing settled without coverage');
- assert.equal(shows(file)-before,0,'settlement assigned no showing without a coverage');
+ assert.deepEqual(acks(file),[{lid:'lb1',kind:'added',state:'settled',reason:null}]);
+ assert.equal(sql(file,"SELECT serving_state, metadata_state, identity FROM watchlist_discovery_ack WHERE lid='lb1'")[0].serving_state,'ready');
+ assert.equal(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE film_id='film:tmdb_101' AND match_reason='film 1|2000'")[0].n,1,'the showing of the verified observation is in the authoritative D1 rows');
  assert.equal(sql(file,"SELECT version FROM watchlist_discovery_watermark")[0].version,0,'the chunk does not advance the handoff');
+}
+// Without the coverage scope the same chunk settles nothing terminally: the receipt stays pending as `coverage_pending`.
+{
+ const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
+ const result=await chunkAgainst(file,{coverage:false});
+ assert.ok(result.status);
+ assert.deepEqual(acks(file),[{lid:'lb1',kind:'added',state:'pending',reason:'coverage_pending'}]);
+}
+// An unverified observation of the same title (an unresolved candidate) keeps the receipt pending: unknown, never absence.
+{
+ const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
+ sql(file,"DELETE FROM discovery_decision WHERE observation_key='film 1|2000'");
+ const result=await chunkAgainst(file);
+ assert.ok(result.status);
+ assert.deepEqual(acks(file),[{lid:'lb1',kind:'added',state:'pending',reason:'showings_unknown'}]);
 }
 // Capture off: the chunk behaves as before and touches no receipt.
 {
