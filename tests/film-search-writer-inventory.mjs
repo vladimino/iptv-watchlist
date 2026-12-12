@@ -69,6 +69,8 @@ const INVENTORY = [
   ['scripts/film-search-parity-profile.mjs', 'film_localization_source', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'owner_review_entry', 'INSERT INTO', 1, SCRIPT],
+  // AIR-899 R2 operator: string literals used only to prove read-only refusal before send; never executed as writers.
+  ['scripts/film-search-r2-harness.mjs', 'film', 'DELETE FROM', 2, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_localization_source', 'INSERT INTO', 1, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
