@@ -895,7 +895,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // Plans one Film's import as statements. It writes nothing. `holders` are the stored facts the comparator decided on and `reconciled` its output (see `historicalImportSetOf`); `expected` is the pointer the caller read.
  // The plan is idempotent (every row that already exists is an exact replay and is not written again; a different row under the same identity is a collision), fail-closed on a stale owner or pointer, a lost fence,
  // an ambiguous mapping, an unprovable fact and a decision that does not match the rows, and it never touches another Film. `body` (everything after `fence`) is what a caller composes with the acknowledgement.
- async function planHistoricalImport({filmId,expected:observed,holders,reconciled,controlRecords=null,identity=null,provider=null,currentOccurrence,fence,now:at=stamp()}){
+ async function planHistoricalImport({filmId,expected:observed,holders,reconciled,controlRecords=null,identity=null,provider=null,sourceObservation=null,currentOccurrence,fence,now:at=stamp()}){
   const g=gate(filmId,observed,fence,null,at,{run:false});
   if(g.refusal)return g.refusal;
   if(fence.lease!==undefined&&fence.lease!==null)return refuse('invalid_input','fence_lease_forbidden');   // an import has no run: a lease would be a fabricated one
@@ -910,7 +910,13 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // The decision is verified at the trusted seam by RECOMPUTING it with the same comparator the caller injects (`provider.recompute`, the P4 `reconcileHolders` with the pinned resolver and assessor): the writer owns no
   // second comparator and trusts no caller-rehashed assertion; a decision that is not exactly the recomputed one (classification, pointer, attribution, completeness) is refused.
   if(typeof provider?.recompute!=='function')return refuse('invalid_input','provider_required');
-  let recomputed;try{recomputed=await provider.recompute({film:filmId,holders});}catch{return refuse('unavailable','recompute_failed');}
+  // The OBSERVATION the holders, spellings and recompute come from must be the one this verified operation pinned: the G3 source pin ({loaderVersion, inventoryDigest}, the loader's `sourcePinOf`: identity, canonical mapping and
+  // comparison context) is required beside the holders AND on the provider, and both must equal the verified token's `source`. A valid operation B can never be planned with the holders/decision of another valid observation A.
+  const pinned=operation.operation.token.source,samePin=pin=>plainObject(pin)&&pin.loaderVersion===pinned.loaderVersion&&pin.inventoryDigest===pinned.inventoryDigest;
+  if(!plainObject(sourceObservation))return refuse('fence_required','source_observation_required');
+  if(!samePin(sourceObservation))return refuse('fence_required','source_observation_mismatch');
+  if(!samePin(provider.sourcePin))return refuse('fence_required','provider_source_mismatch');
+  let recomputed;try{recomputed=await provider.recompute({film:filmId,holders,source:{loaderVersion:pinned.loaderVersion,inventoryDigest:pinned.inventoryDigest}});}catch{return refuse('unavailable','recompute_failed');}
   if(canon(recomputed)===null||canon(recomputed)!==canon(reconciled))return refuse('import_decision_mismatch','recomputed');
   const set=historicalImportSetOf({filmId,holders,reconciled,identity});
   if(!set.ok)return refuse(set.refusal,set.detail);
@@ -966,9 +972,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // ---- the pointer: only the transitions the reconciler owns. Anything else is a typed hold, never a guess.
   const lineage=new Map();   // versionId -> {reason, detail}: the replaced and the non-chosen versions
   for(const v of set.versions)if(v.klass!=='chosen')lineage.set(v.versionId,{reason:v.klass,detail:{comparatorVersion:decision.comparatorVersion,historicalKeys:v.records.map(r=>r.holder).sort(),explanation:v.records.map(r=>r.explanation)}});
-  // The pointer's CURRENT generation is a source fact of its own, modelled separately from the chosen version's immutable bound generation. The candidate is the explicitly named source current occurrence
-  // (`currentOccurrence`, an imported generation of this Film) and otherwise the chosen bound occurrence; never the latest timestamp. A generation is usable only while NO source says it is invalidated: the incoming
-  // row, the stored one (an invalidation already recorded is never undone) AND an invalidation carried by THIS batch. Every generation relied on is guarded below by its exact observed invalidation state.
+  // The pointer's CURRENT generation is a source fact of its own, modelled separately from the chosen version's immutable bound generation: it is the verified observed current (see below), never the bound occurrence by
+  // default and never the latest timestamp. A generation is usable only while NO source says it is invalidated: the incoming row, the stored one (an invalidation already recorded is never undone) AND an invalidation
+  // carried by THIS batch. Every generation relied on is guarded below by its exact observed invalidation state.
   const relied=new Set();
   const invalidNow=id=>(read.generations.get(id)?.invalidated_at??null)!==null||(set.generations.find(gen=>gen.eventId===id)?.row.invalidated_at??null)!==null;
   // The source current is a VERIFIED source fact: the occurrence the loader read as the holder's observed current (`evidenceKind: observed_current`), never one that is only journal-proven history, never the bound one by default

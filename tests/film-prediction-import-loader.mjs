@@ -117,12 +117,15 @@ function relWorld({films=4,options={},repoOptions={}}={}){
  sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1),aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1),recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1`);
  const db=d1Standin(file,options);
- const repo=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
+ const base=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
  // the shadow operation as the P8 token pins it, read from the live control row and both markers (the activation is on, as an authorized shadow phase is)
  const pin=(seed='op',tok={})=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];
   const body={version:SB.SHADOW_BACKFILL_VERSION,passId:'pass-'+seed,activatedSeq:c.a,baselines:{main:c.m,aux:c.x,recovery:c.r},counters:{main:0,aux:0,recovery:0},journalHigh:0,fenceEpoch:c.e,modes:{main:'d1',aux:'d1'},identityDigest:'a'.repeat(64),source:SOURCE_PIN,...tok};
   return opOf({...body,digest:MC.digestOf(body)},seed);};
  const fence=(extra={},operation=pin())=>({control:{journalActive:true,operation:typeof operation==='string'?pin(operation):operation},...extra});
+ // the writer seam's observation is the loader's own source pin (assigned from the real run); a key given explicitly is never defaulted
+ const withSource=x=>({sourceObservation:SOURCE_PIN,...x,provider:x.provider&&!('sourcePin' in x.provider)?{...x.provider,sourcePin:SOURCE_PIN}:x.provider});
+ const repo={...base,planHistoricalImport:x=>base.planHistoricalImport(withSource(x)),importHistorical:x=>base.importHistorical(withSource(x))};
  const current=async film=>R.expectedFromOutcome((await repo.readCurrent([film]))[film]);
  const op=pin();
  return {file,db,repo,fence,pin,current,op};
@@ -181,5 +184,25 @@ assert.equal(results['film:4'].outcome,'unproven');assert.equal(count(rel.file,'
  // a closing observation that failed (the loader's own `withdrawn`) is never a proof
  const withdrawn=await plan({mapped:[],revision:1,complete:false,withdrawn:'mapping_moved',sourceScope:SOURCE_PIN.inventoryDigest});
  assert.equal(withdrawn.recovery.status,'unavailable');assert.equal(withdrawn.recovery.blocker,'recovery_withdrawn');
+}
+// the input observation must be the one the verified operation pinned: a valid operation B (the loader's own pin under ANOTHER canonical mapping, and under another comparison) with the holders, spellings and
+// decision of the real observation A and NO recovery supplied is refused and non-executable, with no statements and nothing written
+{
+ const relD=relWorld({films:6}),item=items.find(i=>i.film==='film:1'),out=reconcileOf(item),o=await options(legacy);
+ const base={filmId:'film:1',expected:{state:'absent'},holders:item.holders,reconciled:out,identity:{spellings:spellingsOf('film:1')},provider:{recompute:async()=>out,sourcePin:SOURCE_PIN},sourceObservation:SOURCE_PIN};
+ const good=await relD.repo.planHistoricalImport({...base,fence:relD.fence()});
+ assert.equal(good.ok,true,JSON.stringify(good));assert.ok(good.statements.length>0);
+ const before=count(relD.file,'film_prediction_pointer','film:1');
+ for(const [label,pin] of [['another canonical mapping',L.sourcePinOf(o.pin.identity,'another-mapping',o.pin.comparison)],['another comparison context',L.sourcePinOf(o.pin.identity,o.pin.mappingDigest,'another-comparison')]]){
+  assert.notEqual(pin.inventoryDigest,SOURCE_PIN.inventoryDigest,label);
+  const opB=relD.pin('opB-'+label,{source:pin});
+  const plan=await relD.repo.planHistoricalImport({...base,fence:relD.fence({},opB)});
+  assert.equal(plan.ok,false,label);assert.equal(plan.refusal,'fence_required',label);assert.match(plan.detail,/source_observation_mismatch/,label);assert.equal(plan.statements,undefined,'no statements are planned ('+label+')');
+  const run=await relD.repo.importHistorical({...base,fence:relD.fence({},opB)});
+  assert.equal(run.ok,false,label);assert.equal(count(relD.file,'film_prediction_pointer','film:1'),before,'nothing is written ('+label+')');
+  // the observation of B beside the holders/provider of A is refused as well (the provider's pin is A's)
+  const mixed=await relD.repo.planHistoricalImport({...base,sourceObservation:pin,fence:relD.fence({},opB)});
+  assert.equal(mixed.ok,false,label);assert.match(mixed.detail,/provider_source_mismatch/,label);
+ }
 }
 console.log('film-prediction-import-loader: ok');

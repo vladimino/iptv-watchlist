@@ -27,13 +27,17 @@ const count=(file,table,where='1=1')=>sql(file,'SELECT COUNT(*) n FROM '+table+'
 const refused=(result,code,detail)=>{assert.equal(result.ok,false,JSON.stringify(result));assert.equal(result.refusal,code,JSON.stringify(result));if(detail!==undefined)assert.match(String(result.detail),detail instanceof RegExp?detail:new RegExp(detail));};
 
 const opOf=(token,seed)=>SB.operationBinding({token,manifestDigest:H('manifest:'+seed),counts:{films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0},limits:{pageLimit:50,maxPages:100}});
+const SOURCE={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
 function world({films=4,options={},repoOptions={}}={}){
  const file=migrated();
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:films},(_,i)=>`('film:${i+1}',1,'Film ${i+1}','${T}')`).join(','));
  sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1),aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1),recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1`);
  const db=d1Standin(file,options);
- const repo=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
+ const base=R.createFilmPredictionRepository(db,{now:clock,...repoOptions});
+ // the fixture world's default observation is the G3 source pin its token carries (sections 11 override it explicitly); a key given explicitly, even `undefined`, is never defaulted
+ const withSource=x=>({sourceObservation:SOURCE,...x,provider:x.provider&&typeof x.provider==='object'&&!('sourcePin' in x.provider)?{...x.provider,sourcePin:SOURCE}:x.provider});
+ const repo={...base,planHistoricalImport:x=>base.planHistoricalImport(withSource(x)),importHistorical:x=>base.importHistorical(withSource(x))};
  // the shadow operation as the P8 token pins it, read from the live control row and both markers (the activation is on, as an authorized shadow phase is)
  const pin=(seed='op',tok={})=>{const c=sql(file,'SELECT activated_seq a,main_gen0 m,aux_gen0 x,recovery_rev0 r,fence_epoch e FROM prediction_migration_control WHERE id=1')[0];
   const body={version:SB.SHADOW_BACKFILL_VERSION,passId:'pass-'+seed,activatedSeq:c.a,baselines:{main:c.m,aux:c.x,recovery:c.r},counters:{main:0,aux:0,recovery:0},journalHigh:0,fenceEpoch:c.e,modes:{main:'d1',aux:'d1'},identityDigest:'a'.repeat(64),source:{loaderVersion:1,inventoryDigest:'b'.repeat(64)},...tok};
@@ -647,7 +651,8 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.ok(again.accounting.readRows>=6&&again.accounting.readBytes>0,JSON.stringify(again.accounting));
  // the envelope is enforced on the returned bytes, not only on the request statement: a smaller allowance is a typed stop, never a truncated read
  const tight=R.createFilmPredictionRepository(wm.db,{now:clock,importReadBytes:200});
- refused(await tight.planHistoricalImport(await input(wm,[big])),'payload_too_large','film_read_bytes');
+ const tightInput=await input(wm,[big]);
+ refused(await tight.planHistoricalImport({...tightInput,sourceObservation:SOURCE,provider:{...tightInput.provider,sourcePin:SOURCE}}),'payload_too_large','film_read_bytes');
  assert.equal(R.IMPORT_READ_BYTES,40*R.STATEMENT_BYTES);
  // every keyed read of the import is a primary-key SEARCH, never a scan of a catalog-sized table
  for(const name of ['versionsByIds','assessmentsByIds','generationsByIds','contentsByHashes','lineageByIds','reconciliationByKeys','retry']){
@@ -701,12 +706,13 @@ const basisRows=file=>count(file,'film_prediction_basis');
   assert.equal(read.current.boundGenerationId,'ev-jp');assert.equal(read.current.currentGenerationId,null,'no verified current: the bound event is not adopted');
  }
  {
-  // two holders of the chosen version that each carry an observed current is ambiguous, never a silent pick
-  const w=world(),a=holder('tmdb_6950',{label:'amb',supported:2}),b=holder('21io',{label:'amb',supported:2,eventId:'ev-amb-2',content:'c-amb'});
-  b.generations[0].evidenceKind='observed_current';
+  // two holders of the SAME chosen version that each carry their own live (observed) current is ambiguous, never a silent pick
+  const w=world(),a=holder('21io',{label:'amb',supported:2}),b=holder('m77',{label:'amb',supported:2});
+  assert.equal(a.versions[0].versionId,b.versions[0].versionId,'both holders carry the identical chosen version');
+  for(const [h,k] of [[a,'a'],[b,'b']]){h.generations[0].evidenceKind='journal_proven';h.generations.push(holder(h.key,{label:'amb-'+k,content:'c-amb-'+k,eventId:'ev-amb-'+k}).generations[0]);}
   const out=reconcile([a,b]);
-  const res=await w.repo.planHistoricalImport({...(await input(w,[a,b],{out}))});
-  assert.ok(res.ok===true||/ambiguous|conflict/.test(JSON.stringify(res)),JSON.stringify(res));
+  assert.equal(out.result.outcome,'chosen');
+  refused(await w.repo.planHistoricalImport(await input(w,[a,b],{out})),'invalid_input','current_occurrence_ambiguous');
  }
  // a conflict pointer that retains a current, then THAT occurrence is invalidated: the same guarded batch clears it (both decisions), and the replay is a no-op
  for(const mode of ['unresolvable','unproven']){
@@ -744,6 +750,30 @@ const basisRows=file=>count(file,'film_prediction_basis');
   const withdrawn=await plan({mapped:[],revision:3,complete:false,withdrawn:'mapping_moved',sourceScope:'b'.repeat(64)});
   assert.equal(withdrawn.recovery.status,'unavailable');assert.equal(withdrawn.recovery.blocker,'recovery_withdrawn');assert.equal(withdrawn.recovery.receipt,false);
  }
+}
+
+// ---- 8d. the input observation is the one the verified operation pinned --------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const w=world(),h=holder('tmdb_6950',{label:'so'}),out=reconcile([h]);
+ const base=await input(w,[h],{out});
+ const planRaw=extra=>w.repo.planHistoricalImport({...base,...extra});
+ refused(await planRaw({sourceObservation:undefined}),'fence_required','source_observation_required');
+ refused(await planRaw({sourceObservation:{loaderVersion:1}}),'fence_required','source_observation_mismatch');
+ refused(await planRaw({sourceObservation:{...SOURCE,inventoryDigest:'c'.repeat(64)}}),'fence_required','source_observation_mismatch');
+ refused(await planRaw({sourceObservation:{...SOURCE,loaderVersion:2}}),'fence_required','source_observation_mismatch');
+ refused(await planRaw({provider:{...base.provider,sourcePin:{...SOURCE,inventoryDigest:'d'.repeat(64)}}}),'fence_required','provider_source_mismatch');
+ refused(await planRaw({provider:{recompute:base.provider.recompute,sourcePin:undefined}}),'fence_required','provider_source_mismatch');
+ // a perfectly valid operation B (another inventory pin) with the valid holders, spellings and decision of observation A, recovery omitted: refused, nothing planned, nothing written
+ const before=snapshot(w.file);
+ const opB=w.pin('opB',{source:{loaderVersion:1,inventoryDigest:'e'.repeat(64)}});
+ refused(await planRaw({fence:w.fence({},opB)}),'fence_required','source_observation_mismatch');
+ refused(await w.repo.importHistorical({...base,fence:w.fence({},opB)}),'fence_required','source_observation_mismatch');
+ assert.equal(snapshot(w.file),before,'nothing was written');
+ // the same operation B with the observation of B on the input but the provider of A is refused too, and the recompute is told the pin it must answer under
+ refused(await planRaw({fence:w.fence({},opB),sourceObservation:{loaderVersion:1,inventoryDigest:'e'.repeat(64)}}),'fence_required','provider_source_mismatch');
+ let told=null;
+ const seen=await planRaw({provider:{recompute:async args=>{told=args.source;return base.provider.recompute(args);},sourcePin:SOURCE}});
+ assert.equal(seen.ok,true,JSON.stringify(seen));assert.deepEqual(told,SOURCE);
 }
 
 // ---- 9. composition with the P8 acknowledgement in ONE batch ----------------------------------------------------------------------------------------------------------------------------------------------------

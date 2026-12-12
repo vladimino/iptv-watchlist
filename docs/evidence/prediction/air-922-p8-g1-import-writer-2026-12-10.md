@@ -40,3 +40,9 @@ Full same-tree test evidence for the corrected head is recorded in the PR commen
 - **P1.4c / P1.2c:** the recovery `sourceScope` must equal the verified operation token's `source.inventoryDigest`; a different digest or a withdrawn mapping is typed `unavailable`. The real loader fixture now builds its P8 operation from the loader's own `sourcePinOf` digest and asserts the same-digest, mismatched-digest and withdrawn cases.
 - **Documented limitation:** the returned-byte envelope is measured after materialization for some projections; G4 meters the whole operation.
 - Not changed: accepted bounds, `claimable: false`, the blocked-plan / `lineage_conflict` boundary, G4 application and the G5 decision (AIR-925).
+
+## Review round 5 (Controller HOLD on head a6287fc): what changed
+
+- **P1.2d:** the writer seam now requires the G3 source pin (`sourcePinOf`) as `sourceObservation` and as `provider.sourcePin`, both equal to the verified P8 token's `source` before anything is planned; `provider.recompute` receives that pin. New negative tests, including the real-loader case: a valid operation B (the loader's pin under another canonical mapping, and under another comparison context) with the holders, spellings and decision of observation A and no recovery is refused, plans no statements and writes nothing; the positive and the recovery-scope cases are kept.
+- **Cleanup:** removed the contradictory old `Current occurrence` paragraph and the stale comment in the repository; the two-observed-currents test now builds a genuine chosen-version case (two holders of the identical chosen version, each with its own live current) and asserts `current_occurrence_ambiguous`.
+- Not changed: no second resolver, signature, schema, production provider, closure receipt or G4 implementation.
