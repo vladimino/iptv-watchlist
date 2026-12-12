@@ -7,7 +7,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
-import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,writeFilmLocalizationProjection} from './film-localization-projection.js';
+import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection} from './film-localization-projection.js';
 import {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin} from './canonical-producer-adapters.js';
 import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization} from './localization-sources.js';
 import {planConflicts,recordLocalizationConflicts} from './canonical-person-state.js';
@@ -277,7 +277,8 @@ function locOperation(operation,{replan,now,plan,write}){
 // replanned and never replayed as a different effect under the old identity.
 export function filmProjectionContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.sources)||!input.sources.length||!plain(input.inputs))throw failed('film_person_invalid');
- return {kind:'film',resolver:PROJECTION_RESOLVER,inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt}))};
+ // AIR-721: a source witness (the committed admission generation of a Discovery observation) is part of the content when present; a historical input has none, so its digest is unchanged.
+ return {kind:'film',resolver:PROJECTION_RESOLVER,inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt})),...(input.witness?{witness:witnessOf(input.witness)}:{})};
 }
 export async function filmProjectionDigest(input){
  return digestOf({operation:FILM_LOCALIZATION_PROJECTION_OPERATION,id:input?.id,content:filmProjectionContent(input)});
