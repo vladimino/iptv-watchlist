@@ -21,6 +21,8 @@ Status: **applied 8 Dec 2026** ([evidence](../evidence/d1-migration/air-794-0070
 - **Mechanical derivation.** Numbered form = predecessor guard (one `schema_contract` row at exactly v69) + the reviewed staged guard/DDL body **verbatim** (staged blob `16b4162deee9d73d6445abb95f40ded039e3acca`; the staged copy is removed) + the downgrade-trigger re-assertion + the version bump to 70. No DDL was changed.
 - **Operator.** The existing `scripts/d1-migration-window-production.mjs` gains `--window v69` (69 to 70) following the v68 pattern, scoped to the Events facts only (authority marker, new-table counts, journal/record samples) plus the full pinned-reference chain check (`scripts/d1-migration-window-v69-reference.json`, generated; the prior accepted AIR-873 `canonical_producer_chain` alternate carried unchanged, nothing broader). Earlier manifests are not rewritten. No new operator framework.
 
+> **AIR-928 precondition.** The importer now fails closed on Catalog Enrichment per-tick objects (`retired_per_tick_cohort`; ambiguous `catalog_enrichment` objects are refused as `catalog_enrichment_ambiguous`). Do not run another import pass until the already-imported per-tick archive cohort has been retired and the R2 cohort removed under a separate exact owner GO. See the [AIR-928 retirement prototype evidence](../evidence/events/air-928-per-tick-retirement-prototype-2026-12-12.md).
+
 | Pin | Value |
 | --- | --- |
 | File | `migrations/0070_event_history_import.sql` |
@@ -58,7 +60,7 @@ Read-only commands (`--pins`, `--status`, `--measure`, `--decisions`, `--parity`
 | Pin | Value |
 | --- | --- |
 | Tool / mapping | `events-history-import/1` / `1` |
-| Operator composite SHA-256 | `69486c3e33e982f9554e347f255d75a32dc6b6def7b5fbef75d3f44b2bdfc4d0` (SHA-256 over the `path:sha256` lines of the pinned files `--pins` lists: this driver, `src/event-history-import.js`, `scripts/events-history-map.mjs`, `scripts/r2-snapshot-export.mjs`, `scripts/d1-adapter.mjs`, `scripts/published-epg-production.mjs`, `scripts/identity-evidence-writer-production.mjs`, `migrations/0070_event_history_import.sql`) |
+| Operator composite SHA-256 | `6d2a4f81a985f85b46d38881f7ce915ed13890930b87a63750b2f4692cb4e98d` (SHA-256 over the `path:sha256` lines of the pinned files `--pins` lists: this driver, `src/event-history-import.js`, `src/events-per-tick-cohort.js` (the per-tick classifier the importer fails closed on, AIR-928), `scripts/events-history-map.mjs`, `scripts/r2-snapshot-export.mjs`, `scripts/d1-adapter.mjs`, `scripts/published-epg-production.mjs`, `scripts/identity-evidence-writer-production.mjs`, `migrations/0070_event_history_import.sql`) |
 | Manifest migration file SHA-256 | `b370b067653c1c5be15b7a5a59066850a8f6b10904e084d33ae69a405e3849fe` (already applied as 0070, see the schema package above) |
 | Target | production D1 `iptv`, UUID `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` (identity re-verified by `--status`/describe at run time; credentials only from the local `D1_BACKFILL_*` / `R2_SNAPSHOT_*` environment, never printed) |
 | Source scope | R2 bucket `iptv`, prefix `events/items/` only (strict listing, conditional reads, zero retries); the one other read is the single removal-queue document `enrichment/removal-rating-lookups.json`, handed to `--legacy-link` as a local file. No `events/pub/`, outbox or other prefix is ever listed, read or written. |
