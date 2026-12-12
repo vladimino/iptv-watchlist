@@ -282,6 +282,35 @@ if(section('7b')){
   assert.ok(dictSkip.skipped.some(item=>item.field==='originalTitle'&&item.reason==='reviewed_kept'),'equal-value reviewed dictionary is reviewed_kept, not silent: '+JSON.stringify(dictSkip.skipped));
   assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'dictionary');
  }
+ // AIR-933 P1.1b: strong reviewed/owner identity with NO high-ranked carrier still refuses equal-value TMDB adoption/attest (blank-fill policy stays separate)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqs'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  // discovery fills the title, then identity is promoted to reviewed with carrier wiped — TMDB must not invent provenance
+  await write({originalTitle:'The Matrix',source:'discovery'});
+  assert.equal(sqlite(file,`UPDATE film_dimension SET status='reviewed',authority='dictionary',source='dictionary',provenance_json='${JSON.stringify({keep:'me'})}' WHERE film_id='${ID}' AND dimension='identity'`).status,0);
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,undefined);
+  const noCarrier=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(noCarrier.written,false);
+  assert.ok(noCarrier.skipped.some(item=>item.field==='originalTitle'&&item.reason==='reviewed_kept'),'strong without high carrier refuses same-value attest: '+JSON.stringify(noCarrier.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,undefined,'carrier stays absent');
+ }
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqo'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  // owner identity with only a lower-ranked discovery carrier — same-value TMDB must not upgrade provenance
+  await write({originalTitle:'The Matrix',source:'discovery'});
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'discovery');
+  assert.equal(sqlite(file,`UPDATE film_dimension SET status='reviewed',authority='owner',source='owner' WHERE film_id='${ID}' AND dimension='identity'`).status,0);
+  const lowCarrier=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(lowCarrier.written,false);
+  assert.ok(lowCarrier.skipped.some(item=>item.field==='originalTitle'&&item.reason==='owner_kept'),'owner with low carrier refuses same-value TMDB upgrade: '+JSON.stringify(lowCarrier.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'discovery');
+ }
  // higher-ranked titleSource without strong identity is still a named lower_precedence skip on equal value
  {
   const {file,env}=fresh();

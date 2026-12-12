@@ -32,6 +32,8 @@ const guardSql=ctx=>{
  if(ctx.provenanceGuard){sql+=` AND ${ctx.provenanceGuard.sql}`;params.push(...ctx.provenanceGuard.params);}
  // AIR-814: the credit-namespace premise of a local settlement (which namespaces the Film's credits are in), re-checked at COMMIT
  if(ctx.creditsGuard){sql+=` AND ${ctx.creditsGuard.sql}`;params.push(...ctx.creditsGuard.params);}
+ // AIR-933: Film revision witness for a durable G2 coverage claim (title/carrier/standing read together with this revision)
+ if(ctx.filmRevisionGuard){sql+=` AND ${ctx.filmRevisionGuard.sql}`;params.push(...ctx.filmRevisionGuard.params);}
  return {sql,params};
 };
 const sha=value=>Plan.digestOf(value);
@@ -372,19 +374,22 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const originalTitleValue=tmdbOriginal?.coverage==='verified'&&typeof tmdbOriginal.value==='string'&&tmdbOriginal.value.trim()?tmdbOriginal.value.trim():null;
  const titleAttest=!!originalTitleValue;
  const titleProof=titleAttest&&tmdbAnchor?.value!=null&&String(tmdbAnchor.value)!==''?{field:'original_title',value:originalTitleValue,anchor:{scheme:'tmdb',value:String(tmdbAnchor.value)}}:null;
- // Durable G2 outcome from a revision-consistent stored title/carrier read (never from unit state or the mere presence of titleProof). Observation-only outcomes when TMDB has no verified original to offer.
+ // Durable G2 outcome from a single revision-bound read of stored title/carrier/standing (never from unit state or the mere presence of titleProof). Observation-only outcomes when TMDB has no verified original to offer.
+ // Publication of every durable G2 coverage note re-asserts this Film revision; if the witness moved, the publish writes nothing and the part stays due for replan.
  const readTitleFacts=async()=>{
-  const row=await one(db(env),"SELECT f.original_title AS original_title,d.status AS identity_status,d.authority AS identity_authority,d.provenance_json AS provenance_json FROM film f LEFT JOIN film_dimension d ON d.film_id=f.id AND d.dimension='identity' WHERE f.id=?",[filmId]);
+  const row=await one(db(env),"SELECT f.original_title AS original_title,d.status AS identity_status,d.authority AS identity_authority,d.provenance_json AS provenance_json,COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=f.id),0) AS revision FROM film f LEFT JOIN film_dimension d ON d.film_id=f.id AND d.dimension='identity' WHERE f.id=?",[filmId]);
   if(!row)return null;
-  return {originalTitle:row.original_title??null,identityStatus:row.identity_status??null,identityAuthority:row.identity_authority??null,titleSource:readTitleSource({provenance_json:row.provenance_json})};
+  return {originalTitle:row.original_title??null,identityStatus:row.identity_status??null,identityAuthority:row.identity_authority??null,titleSource:readTitleSource({provenance_json:row.provenance_json}),revision:Number(row.revision||0)};
  };
+ const filmRevisionGuard=revision=>({sql:`COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=?),0)=?`,params:[filmId,Number(revision)||0]});
  const g2FromStored=async({wrote=false}={})=>{
   const observation=answers.tmdb?.status==='ok'?tmdbOriginal:null;
-  if(!titleAttest)return classifyStoredOriginalTitleG2({facts:null,observation,offeredValue:null});
+  if(!titleAttest)return {g2:classifyStoredOriginalTitleG2({facts:null,observation,offeredValue:null}),facts:null};
   const facts=await readTitleFacts();
   const trustedTmdbId=tmdbAnchor?.value!=null?String(tmdbAnchor.value):null;
-  return classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote});
+  return {g2:classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote}),facts};
  };
+ const g2PublishCtx=(base,facts)=>facts&&Number.isFinite(facts.revision)?{...base,filmRevisionGuard:filmRevisionGuard(facts.revision)}:base;
  if(metadataEligible&&(writeFields.length||titleAttest)){
   const sourceRow=rowOf('core',writeFields.length?core.writes[writeFields[0]].source:'tmdb')||rowOf('core',applicable.find(name=>answers[name]?.status==='ok')||applicable[0]);
   if(!sourceRow){/* a title attestation without a due core row cannot be fenced; leave the part due */}
@@ -420,49 +425,50 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    // the typed declarations of what was offered: the one explicit boundary to a provenance writer (AIR-631); each value is bound to the language and basis its observation carried
    report.declarations=writeFields.map(name=>({field:name,...declared[name]}));
    const wroteTitle=unit.state==='applied'&&Array.isArray(changed)&&changed.some(item=>item==='film'||item==='titleSource');
-   const g2=await g2FromStored({wrote:wroteTitle});
+   const classified=await g2FromStored({wrote:wroteTitle});
+   const g2=classified.g2;
    if(g2)report.originalTitle=g2;
    if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
    const next=[...byKey.values()].filter(row=>row.part==='core'&&applicable.includes(row.source)&&settles(row.source));
    const entries=[];
+   // Settle only when six-field core settles. Incomplete-core G2 is published once below (repairable path), never as a second unguarded due-row write.
    for(const row of next){
     const complete=core.complete||CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
     entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
    }
-   // When six-field core cannot settle but G2 is typed, still persist the durable originalTitle outcome on the tmdb core row without inventing a complete settlement.
-   if(!next.some(row=>row.source==='tmdb')&&g2){
-    const tmdbRow=rowOf('core','tmdb');
-    if(tmdbRow&&applicable.includes('tmdb')&&['due','deferred_repair'].includes(tmdbRow.status))
-     entries.push({row:{...tmdbRow,film:{...(tmdbRow.film||{}),coverage:coverageNote('tmdb',g2)}},expectEpoch:tmdbRow.refreshEpoch});
-   }
-   // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode or revision, a lost lease or a failed batch publishes neither)
+   // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode, Film revision witness for G2, a lost lease or a failed batch publishes neither)
    const projection=await filmProjection(skipped,Array.isArray(changed)?changed:[]);
    if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-   await putAtomicGuarded(env,coreCtx,entries);
+   await putAtomicGuarded(env,g2&&next.some(row=>row.source==='tmdb')?g2PublishCtx(coreCtx,classified.facts):coreCtx,entries);
   }
   }
  }else if(metadataEligible&&core.complete){
   // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned, and no TMDB original_title attestation owed) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
   // (a verified source change) would stay due for ever and a later equal observation could never be told from a change.
   if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
-  const g2=await g2FromStored({wrote:false});
+  const classified=await g2FromStored({wrote:false});
+  const g2=classified.g2;
   if(g2)report.originalTitle=g2;
   const entries=[];
   for(const row of [...byKey.values()].filter(item=>item.part==='core'&&applicable.includes(item.source)&&settles(item.source)&&['due','deferred_repair'].includes(item.status))){
-   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
+   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
   }
   const projection=await filmProjection([],[]);
   if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-  await putAtomicGuarded(env,coreCtx,entries);
+  await putAtomicGuarded(env,g2&&entries.some(item=>item.row.source==='tmdb')?g2PublishCtx(coreCtx,classified.facts):coreCtx,entries);
  }
  // An OK answer whose observation has an unreadable or ambiguous field: the sections that ARE valid may fill (above), but the source's core part is REPAIRABLE (it backs off and counts like any malformed section, with the existing
- // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. A typed G2 observation (missing/unreadable/kept/attested) is retained on the tmdb row even when six-field coverage cannot settle.
+ // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. Durable G2 for tmdb is published here once (revision-bound), not duplicated earlier on a due row.
  for(const source of ['letterboxd','tmdb']){
   const row=rowOf('core',source);
   if(!row||!answers[source]||answers[source].status!=='ok'||settles(source)||!['due','deferred_repair'].includes(row.status))continue;
   const unresolved=Plan.unresolvedFields(answers[source].observation);
-  const g2=source==='tmdb'?(report.originalTitle||await g2FromStored({wrote:false})):null;
-  await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
+  let g2=null,g2Facts=null;
+  if(source==='tmdb'){
+   if(report.originalTitle){g2=report.originalTitle;g2Facts=await readTitleFacts();}
+   else{const classified=await g2FromStored({wrote:false});g2=classified.g2;g2Facts=classified.facts;if(g2)report.originalTitle=g2;}
+  }
+  await putRow(env,g2?g2PublishCtx(coreCtx,g2Facts):ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){

@@ -62,7 +62,7 @@ export const FIELD_SOURCES=Object.freeze({
 // Known gaps recorded for the Enrichment owner (AIR-769) and the cutover (X2). None is closed by inventing a permanent projection here.
 export const KNOWN_GAPS=Object.freeze([
  {id:'G1',text:'No canonical source records proven absence of a metadata field or of credits; an empty value is reported as `missing`, never as `explicit_absent`.'},
- {id:'G2',text:'film.original_title has no film_metadata_field row: its material basis remains the raw text (no change time or tier). Catalog Enrichment core now attests a verified TMDB original_title through writeFilmFacts (source=tmdb, value-bound titleSource with field/value/trusted tmdb anchor; AIR-933). P3 reads titleSource as diagnostic proof (attested | unproven | missing | unknown) without changing basis_version or modelMetadata.original; legacy rank-only titleSource=tmdb stays unproven. X2 residual population of already-processed Films remains a separate observation under a later GO.'},
+ {id:'G2',text:'film.original_title has no film_metadata_field row: its material basis remains the raw text (no change time or tier). Catalog Enrichment core now attests a verified TMDB original_title through writeFilmFacts (source=tmdb, value-bound titleSource with field/value/trusted tmdb anchor; AIR-933). P3 reads titleSource as diagnostic proof (attested | unproven | missing | unknown) without changing basis_version or modelMetadata.original; legacy rank-only titleSource=tmdb stays unproven. film_dimension is expected storage: schema-absent or failed titleSource read is diagnostic unknown (provenance_unreadable), not unproven. X2 residual population of already-processed Films remains a separate observation under a later GO.'},
  {id:'G3',text:'Credits have no per-Film credit version or change time (film_metadata.people_version is a format stamp); the signature is computed from the credit rows of one canonical read.'},
  {id:'G4',text:'film_metadata_field covers year, runtime, synopsis, poster, url and genres only and exists only when migration 0049 is applied; without a row binding the stored value the digest is computed from the stored value (source `value`) and asserts no authoritative provenance.'},
  {id:'G5',text:'Display coherence. The material basis is fenced by the Film revision, the typed identity read-set and the marker. The display parts of a model input (resolved Person names and title) are fenced by the credited Persons\' revisions and the owner-review marker generation (`inputCoherent`); a writer outside the canonical writers is not fenced.'},
@@ -327,9 +327,9 @@ async function readChunk(env,db,chunk,{creditPage}){
  const ownerBefore=await ownerMarkerToken(db);
  let provenanceSchema=true,titleSourceSchema=true,titleSourceReadFailed=false;
  const meta=ready.length?await many(db,META_SQL,[readyBind]):[];
- // AIR-933 P1.2a: titleSource is optional diagnostic only. A missing table means no carrier (null). Any other failure of this read marks diagnostic unreadable without aborting the material Film read.
+ // AIR-933 P1.2a: titleSource is optional diagnostic only. film_dimension is expected storage: a missing table or any other failure of this read marks diagnostic unreadable (proof unknown), never an absent/unproven carrier, and never aborts the material Film read.
  const titleSourceRows=ready.length?await many(db,TITLE_SOURCE_SQL,[readyBind]).catch(error=>{
-  if(noTable(error)){titleSourceSchema=false;return [];}
+  if(noTable(error)){titleSourceSchema=false;titleSourceReadFailed=true;return [];}
   titleSourceReadFailed=true;return [];
  }):[];
  const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
@@ -372,7 +372,7 @@ async function readChunk(env,db,chunk,{creditPage}){
   const title=titles.get(id);
   const record=buildModelInput({
    filmId:id,view:{originalTitle:filmBy.get(id).original_title??null},
-   // missing table / no identity row -> null (unproven). A failed diagnostic read -> 'unreadable' (proof unknown, material present).
+   // Schema-absent or failed diagnostic read -> 'unreadable' (proof unknown, material present). No identity row / empty carrier -> null (unproven).
    titleSource:titleSourceReadFailed?'unreadable':(titleSourceBy.has(id)?titleSourceBy.get(id):null),
    metadata:row?{year:row.year??null,runtime:row.runtime??null,genres,url:row.url??null,synopsis:row.synopsis,poster:row.poster,peopleVersion:row.people_version}:null,
    fieldRows:provenanceSchema?(fieldBy.get(id)||{}):null,

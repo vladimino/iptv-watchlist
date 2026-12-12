@@ -180,6 +180,23 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
   assert.equal(M.compareBasis(M.persistedBasisOf(beforeFail),isolated).status,'same');
   assert.equal(isolated.modelInputDigest,beforeFail.modelInputDigest);
  }
+ // P1.2a schema-absent: film_dimension is expected storage — missing table is diagnostic unknown, not an absent/unproven carrier
+ {
+  const absentId=await w.film(9333,{original:'Schema Absent Title'});
+  const beforeAbsent=await one(w,absentId);
+  assert.equal(beforeAbsent.fields.originalTitle.proof,'unproven');
+  w.state.hook=text=>{if(/FROM film_dimension WHERE dimension='identity'/.test(text)&&/json_each/.test(text))throw Object.assign(new Error('no such table: film_dimension'),{code:'D1_ERROR'});};
+  const absent=await one(w,absentId);
+  w.state.hook=null;
+  assert.equal(absent.state,'ready');
+  assert.equal(absent.fields.originalTitle.state,'present');
+  assert.equal(absent.fields.originalTitle.value,'Schema Absent Title');
+  assert.equal(absent.fields.originalTitle.proof,'unknown','schema-absent titleSource is unknown, not unproven');
+  assert.equal(absent.fields.originalTitle.reason,'provenance_unreadable');
+  assert.deepEqual(absent.coverage.material.unknown,[]);
+  assert.equal(M.compareBasis(M.persistedBasisOf(beforeAbsent),absent).status,'same');
+  assert.equal(absent.modelInputDigest,beforeAbsent.modelInputDigest);
+ }
 }
 
 // ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------

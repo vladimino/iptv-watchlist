@@ -1428,6 +1428,50 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
   assert.equal(coreRow.film?.coverage?.originalTitle?.outcome,'attested','durable G2 retained on repairable incomplete-core row');
   assert.equal(coreRow.sourceVersion,null,'six-field incompleteness still withholds a core version');
  }
+ // P1.1b: concurrent owner change between G2 classification and settlement must not publish an attested coverage note for the stale witness (terminal + incomplete-core)
+ {
+  const bumpOwner=file=>{
+   const prov=JSON.stringify({titleSource:{source:'owner',at:T,field:'original_title',value:'Owner Race'}}).replace(/'/g,"''");
+   const when=at(99);
+   assert.equal(sqlite(file,`UPDATE film SET original_title='Owner Race',updated_at='${when}' WHERE id='${FILM}';INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${prov}',NULL,'owner',NULL,NULL,NULL,0,'none','${when}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',source='owner',provenance_json=excluded.provenance_json,updated_at=excluded.updated_at;INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${FILM}',1,'${when}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at;`).status,0);
+  };
+  // Race after classification: any catalog_enrichment_state publish that carries the Film revision witness sees the owner bump first (guard fails → no durable G2).
+  // putAtomicGuarded uses batch(); putRow uses prepare().run() — hook both.
+  const raceHit=text=>/INSERT INTO catalog_enrichment_state/.test(text)&&/canonical_revision WHERE kind='film'/.test(text);
+  const withRaceDb=file=>d1Standin(file,{
+   onQuery:async text=>{if(raceHit(text))bumpOwner(file);},
+   onBatch:async stmts=>{if(stmts.some(item=>raceHit(item.text)))bumpOwner(file);},
+  });
+  // terminal: scalars settled, blank title reopened — unit may attest, then owner races before G2 publish
+  {
+   const w=await world();
+   const up=upstream({tm:movie({original_title:'The Matrix'})});
+   await step(w,up);await step(w,up,at(11));
+   assert.equal(sqlite(w.file,`UPDATE film SET original_title='',updated_at='${at(12)}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';DELETE FROM canonical_revision WHERE kind='film' AND id='${FILM}';UPDATE catalog_enrichment_state SET film_json=NULL WHERE film_id='${FILM}' AND part='core';`).status,0);
+   reopenCore(w.file);
+   w.env.DB=withRaceDb(w.file);
+   await step(w,up,at(13));
+   assert.equal(titleOf(w.file),'Owner Race','concurrent owner write lands');
+   assert.equal(titleSourceOf(w.file)?.source,'owner');
+   const coreFilm=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+   assert.equal(coreFilm?.coverage?.originalTitle??null,null,'revision-bound G2 publish is guarded out; no new coverage note');
+   const tmdbStatus=rows(w.file,`SELECT status FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]?.status;
+   assert.ok(['due','deferred_repair'].includes(tmdbStatus),'moved Film revision keeps core/tmdb due for replan: '+tmdbStatus);
+  }
+  // incomplete-core: same revision-bound publish path
+  {
+   const w=await world();
+   w.env.DB=withRaceDb(w.file);
+   const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+   await step(w,incomplete);
+   const out=await step(w,incomplete,at(11));
+   assert.equal(titleOf(w.file),'Owner Race');
+   const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+   assert.notEqual(coreRow.film?.coverage?.originalTitle?.outcome,'attested','incomplete-core G2 publication is revision-bound against concurrent owner');
+   assert.notEqual(coreRow.reason,'incomplete_core_coverage','repairable G2 row is not published when the Film revision moved');
+   assert.ok(out.report.originalTitle==null||out.report.originalTitle.outcome!=='attested'||coreRow.status==='due');
+  }
+ }
 }
 
 console.log('catalog enrichment producer: ok');

@@ -234,6 +234,7 @@ export function planFilmFacts(snapshot,input){
   const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:snapshot.trustedTmdb||[]}):null;
   const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??null;
   // Named title refusals (protected / untrusted / lower rank) share one classifier so same-value and replace paths cannot silently diverge.
+  // Strong reviewed/owner identity refuses ANY automatic same-value or replace write (including higher-rank adoption / same-rank attestation); blank fill stays separate below.
   const titleSkipReason=()=>{
    if(strong(identityDim)&&!incomingOwner)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';
    if(rank(source)<0)return 'untrusted_source';
@@ -242,10 +243,11 @@ export function planFilmFacts(snapshot,input){
   };
   if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;if(titleWritten)titleCarrier=nextCarrier;}
   else if(originalTitle===wanted){
-   // Same stored title: higher rank or a same-rank value-bound attestation may write; protected / lower-rank refusals are named skips (never a silent no-op that callers could misread as attestation).
-   if(rank(source)>rank(currentSource)){titleWritten=true;titleCarrier=nextCarrier;}
+   const protectedSkip=titleSkipReason();
+   if(protectedSkip==='owner_kept'||protectedSkip==='reviewed_kept')skipped.push({field:'originalTitle',reason:protectedSkip});
+   else if(rank(source)>rank(currentSource)){titleWritten=true;titleCarrier=nextCarrier;}
    else if(rank(source)===rank(currentSource)&&rank(source)>=0&&shouldWriteSameValueTitle(currentCarrier,nextCarrier,wanted,trustedFor(nextCarrier))){titleWritten=true;titleCarrier=nextCarrier;}
-   else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});}
+   else if(protectedSkip)skipped.push({field:'originalTitle',reason:protectedSkip});
   }
   else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});else{originalTitle=wanted;titleWritten=true;titleCarrier=nextCarrier;}}
  }else if(filmIn.originalTitle!==undefined)skipped.push({field:'originalTitle',reason:'blank'});
