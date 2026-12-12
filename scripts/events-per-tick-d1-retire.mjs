@@ -42,14 +42,19 @@ const finite=(value,fallback,max,name)=>{
 // One accounted transport for EVERY request of this operator (metadata, bookmark, reads, the write): finite budget, a deadline that clamps each request's own timeout,
 // and the real serialized body checked against D1's request limit before dispatch. The write is only sent while the planned read-back still fits.
 export function accountedFetch({fetchImpl=fetch,maxRequests,deadlineAt,now=()=>Date.now(),maxBodyBytes=DEFAULT_MAX_BATCH_BYTES}){
- const state={requests:0,reserve:0};
+ const state={requests:0,reserve:0,reserveMs:0,writeRefused:null};
  const fn=async(url,init={})=>{
   const remainingMs=deadlineAt-now();
-  if(!(remainingMs>0))refuse('duration_exceeded','Duration limit reached before dispatch');
-  const isWrite=init.method==='POST'&&String(url).endsWith('/query');
-  const needed=1+(isWrite?state.reserve:0);
-  if(state.requests+needed>maxRequests)refuse('budget_exceeded',isWrite?'Request budget leaves no room for the read-back after the write':'Request budget exhausted');
-  if(typeof init.body==='string'&&Buffer.byteLength(init.body)>maxBodyBytes)refuse('request_too_large','The serialized request exceeds the batch byte limit');
+  // Only the {sql} form mutates; the adapter's SELECT-only reads are POST /query with a {batch} body and never carry the read-back reservation.
+  let isWrite=false;
+  if(init.method==='POST'&&String(url).endsWith('/query')){try{const parsed=JSON.parse(init.body);isWrite=typeof parsed?.sql==='string'&&parsed.batch===undefined;}catch{isWrite=true;}}
+  // The adapter turns any error of a write fetch into write_uncertain, so a refusal BEFORE dispatch is remembered and re-raised by the caller: nothing was sent.
+  const deny=(code,message)=>{const e=new RetireRefused(code,message);if(isWrite)state.writeRefused=e;throw e;};
+  if(!(remainingMs>0))deny('duration_exceeded','Duration limit reached before dispatch');
+  if(state.requests+1+(isWrite?state.reserve:0)>maxRequests)deny('budget_exceeded',isWrite?'Request budget leaves no room for the read-back after the write':'Request budget exhausted');
+  if(isWrite&&remainingMs<REQUEST_TIMEOUT_MS+state.reserveMs)deny('duration_exceeded','The time limit cannot hold the write and its read-back at dispatch');
+  if(isWrite){state.reserve=0;state.reserveMs=0;} // reserved once for this write, released for the read-back that follows
+  if(typeof init.body==='string'&&Buffer.byteLength(init.body)>maxBodyBytes)deny('request_too_large','The serialized request exceeds the batch byte limit');
   state.requests++;
   const timeoutMs=Math.min(remainingMs,init.timeoutMs??REQUEST_TIMEOUT_MS);
   const {timeoutMs:_ignored,...rest}=init;
@@ -88,6 +93,10 @@ export async function run(argv,{env=process.env,adapterFactory=null,deps=DEFAULT
  }
  const list=Object.values(paths);
  if(new Set(list).size!==list.length)refuse('paths_not_distinct','Cohort, before-image and receipt files must be three distinct files');
+ // The receipt is a FRESH exclusive private file on its own descriptor: an existing file (even a hardlink to the cohort or before-image) is never opened or truncated.
+ let receiptFd;
+ try{receiptFd=fs.openSync(paths['receipt-file'],fs.constants.O_RDWR|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);}
+ catch{refuse('receipt_file_exists','The receipt file already exists or cannot be created exclusively; use a fresh receipt path');}
  const cohort=JSON.parse(fs.readFileSync(paths['cohort-file'],'utf8'));
  cohortJson(cohort);
  if(cohort.length!==Number(o['expect-count']))refuse('count_mismatch','Cohort size differs from --expect-count');
@@ -109,7 +118,7 @@ export async function run(argv,{env=process.env,adapterFactory=null,deps=DEFAULT
  const query=async(sql,params=[])=>(await d1.readBatch([renderSql(sql,params)]))[0];
  const base={tool:TOOL_VERSION,mode:o.apply?'apply':o.reconcile?'reconcile':'dry-run',cohortDigest:digest,cohortCount:cohort.length,maxRequests};
  const report=extra=>({...base,requests:transport.state.requests,...extra});
- const receipt=extra=>fs.writeFileSync(paths['receipt-file'],JSON.stringify(report(extra)),{mode:0o600});
+ const receipt=extra=>{fs.ftruncateSync(receiptFd,0);fs.writeSync(receiptFd,JSON.stringify(report(extra)),0);fs.fsyncSync(receiptFd);};
  const emit=extra=>{receipt(extra);const r=report(extra);out(JSON.stringify(r));return r;};
  const aggregates=state=>({authority:state.authority,schemaVersion:state.schemaVersion,totals:state.totals,cohort:state.cohort,objects:state.objects});
  if(o.reconcile){
@@ -127,8 +136,9 @@ export async function run(argv,{env=process.env,adapterFactory=null,deps=DEFAULT
  if(!o.apply)return emit({state:'dry_run_ok',before:aggregates(before),batch:size});
  // The planned read-back must fit the remaining budget and time, else nothing is written.
  transport.state.reserve=captureRequests;
- if(transport.state.requests+1+captureRequests>maxRequests)refuse('budget_exceeded','The request budget cannot hold the write and its read-back');
- if(deadlineAt-now()<REQUEST_TIMEOUT_MS+captureMs*2)refuse('duration_exceeded','The time limit cannot hold the write and its read-back');
+ if(transport.state.requests+2+captureRequests>maxRequests)refuse('budget_exceeded','The request budget cannot hold the write and its read-back');
+ transport.state.reserveMs=captureMs*2;
+ if(deadlineAt-now()<REQUEST_TIMEOUT_MS+transport.state.reserveMs)refuse('duration_exceeded','The time limit cannot hold the write and its read-back');
  const mark=await (bookmark?bookmark(adapterEnv):readBookmark(target??{endpoint:DEFAULT_ENDPOINT,accountId:PRODUCTION_ACCOUNT_ID,apiToken:adapterEnv.D1_BACKFILL_API_TOKEN},transport.fetch));
  if(!mark)refuse('no_bookmark','No Time Travel bookmark could be read; refusing to write');
  // Exclusive, private creation: an existing file (or a symlink planted there) is never overwritten.
@@ -141,6 +151,7 @@ export async function run(argv,{env=process.env,adapterFactory=null,deps=DEFAULT
  try{
   await d1.transaction(async()=>{for(const s of batch.statements)await d1.run(s.sql,s.params);});
  }catch(e){sendError=e.kind||e.code||e.name||'error';}
+ if(transport.state.writeRefused){receipt({state:'not_sent',error:transport.state.writeRefused.code});throw transport.state.writeRefused;}
  receipt({state:'sent',sendError});
  // Whatever the answer was (success, a statement error or a lost response) the truth is read back; nothing is retried.
  let r;

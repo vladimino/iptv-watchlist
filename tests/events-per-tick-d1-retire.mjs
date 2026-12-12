@@ -63,14 +63,14 @@ const outcome=async p=>{try{await p;return null;}catch(e){return e;}};
  const rc=JSON.parse(fs.readFileSync(a[a.indexOf('--receipt-file')+1],'utf8'));assert.equal(rc.state,'uncertain');assert.equal(rc.verdict,'uncertain_stop');
 }
 { // P1.2: the accounted transport itself
- let t=0;const sent=[];const f=(o={})=>accountedFetch({fetchImpl:async(u,i)=>{sent.push([u,i]);return {ok:true};},maxRequests:3,deadlineAt:1000,now:()=>t,...o});
+ let t=0;const sent=[];const f=(o={})=>accountedFetch({fetchImpl:async(u,i)=>{sent.push([u,i]);return {ok:true};},maxRequests:3,deadlineAt:1e6,now:()=>t,...o});
  let a=f();await a.fetch('https://x/a',{method:'GET'});await a.fetch('https://x/b',{method:'GET'});await a.fetch('https://x/c',{method:'GET'});
  assert.equal(a.state.requests,3);assert.equal((await outcome(a.fetch('https://x/d',{method:'GET'}))).code,'budget_exceeded');assert.equal(sent.length,3);
  a=f();a.state.reserve=2; // the write needs room for its read-back
- await a.fetch('https://x/a',{method:'GET'});assert.equal((await outcome(a.fetch('https://x/query',{method:'POST',body:'{}'}))).code,'budget_exceeded');
- a=f();t=1000;assert.equal((await outcome(a.fetch('https://x/a',{method:'GET'}))).code,'duration_exceeded'); // deadline reached immediately before dispatch
+ await a.fetch('https://x/a',{method:'GET'});assert.equal((await outcome(a.fetch('https://x/query',{method:'POST',body:'{"sql":"x"}'}))).code,'budget_exceeded');
+ a=f();t=1e6;assert.equal((await outcome(a.fetch('https://x/a',{method:'GET'}))).code,'duration_exceeded'); // deadline reached immediately before dispatch
  t=0;a=f({maxBodyBytes:10});assert.equal((await outcome(a.fetch('https://x/query',{method:'POST',body:'x'.repeat(11)}))).code,'request_too_large');
- t=900;sent.length=0;a=f();await a.fetch('https://x/a',{method:'GET'});assert.ok(sent[0][1].signal.aborted===false); // timeout is clamped to the 100 ms left
+ t=1e6-100;sent.length=0;a=f();await a.fetch('https://x/a',{method:'GET'});assert.ok(sent[0][1].signal.aborted===false); // timeout is clamped to the 100 ms left
 }
 { // the real adapter over an offline fetch: every request (describe, reads, bookmark, write) is accounted; sizes are the real body
  const calls=[];const prod=UUID,acct='8d9331889a693d328ef306692adf9d24';
@@ -88,6 +88,29 @@ const outcome=async p=>{try{await p;return null;}catch(e){return e;}};
  const sendBody=calls.filter(c=>c[0]==='POST'&&JSON.parse(c[2]).sql).map(c=>Buffer.byteLength(c[2]))[0];assert.equal(dry.batch.bodyBytes,sendBody); // reported size == what is really sent
  await refused(run(args(),{env:{...env,D1_BACKFILL_ENDPOINT:'http://127.0.0.1:9'},fetchImpl,deps:hn.opts.deps,out:()=>{}}),'endpoint_pin');
  await refused(run(args(),{env:{...env,D1_BACKFILL_ACCOUNT_ID:'1'.repeat(32)},fetchImpl,deps:hn.opts.deps,out:()=>{}}),'account_pin');
+}
+{ // P1.2a: exact-fit budget through the real adapter; {batch} reads never carry the read-back reservation; the time reserve is checked at the actual write dispatch
+ const acct='8d9331889a693d328ef306692adf9d24';let clock=0,skew=0,writes=0;
+ const mkFetch=()=>async(url,init)=>{const json=b=>({ok:true,status:200,json:async()=>b});
+  if(url.endsWith('/time_travel/bookmark')){clock+=skew;return json({success:true,result:{bookmark:'bm'}});}
+  if(init.method==='GET')return json({success:true,result:{uuid:UUID,name:'iptv'}});
+  const body=JSON.parse(init.body);if(body.sql)writes++;
+  const n=body.batch?body.batch.length:body.sql.split('\n').length;
+  return json({success:true,result:Array.from({length:n},()=>({success:true,results:[],meta:{rows_written:0,changes:0}}))});};
+ const env={D1_BACKFILL_ACCOUNT_ID:acct,D1_BACKFILL_API_TOKEN:'tok'};
+ const go2=(extra,o={})=>run(mode(['--apply','--confirm',D,...extra]),{env,fetchImpl:mkFetch(),deps:harness().opts.deps,out:()=>{},now:()=>clock,...o});
+ // describe 1 + capture 1 + bookmark 1 + write 1 + read-back 1 = 5
+ writes=0;const ok=await go2(['--max-requests','5']);assert.equal(ok.state,'applied');assert.equal(ok.requests,5);assert.equal(writes,1);
+ writes=0;await refused(go2(['--max-requests','4']),'budget_exceeded');assert.equal(writes,0);
+ writes=0;skew=15*60000-1000;await refused(go2(['--max-requests','5']),'duration_exceeded');assert.equal(writes,0); // bookmark/evidence preparation ate the time reserved for the read-back
+ skew=0;
+}
+{ // P1.3a: an existing receipt (even a hardlink to the cohort) is never opened or truncated
+ const link=path.join(tmp,'receipt-hardlink.json');fs.linkSync(cf,link);const before=fs.readFileSync(cf,'utf8');
+ const a=['--cohort-file',cf,'--expect-cohort-digest',D,'--expect-count','3','--expect-database-uuid',UUID,'--receipt-file',link];
+ const hn=harness();await refused(go(a,hn),'receipt_file_exists');assert.equal(fs.readFileSync(cf,'utf8'),before);assert.equal(hn.h.txns+hn.h.reads,0);
+ const fresh=path.join(tmp,'fresh-receipt.json');await go(a.slice(0,-1).concat(fresh),harness());assert.equal(fs.statSync(fresh).mode&0o777,0o600);
+ await refused(go(a.slice(0,-1).concat(fresh),harness()),'receipt_file_exists'); // reuse is refused
 }
 { // P1.3: evidence paths must be distinct, private and outside the repository; saved evidence is bound to the cohort and the database
  const mk=(file,o={})=>['--cohort-file',o.cohort??cf,'--expect-cohort-digest',D,'--expect-count','3','--expect-database-uuid',UUID,'--receipt-file',o.receipt??path.join(tmp,'r-'+(n++)+'.json'),...(file?['--before-file',file]:[])];
