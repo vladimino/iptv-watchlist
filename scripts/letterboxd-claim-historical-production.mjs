@@ -238,7 +238,9 @@ export async function trackWrites(adapter,ctx){
  const {trackProductionWrites}=await import('./published-epg-production.mjs');
  const tracked=trackProductionWrites(adapter,ctx);
  const guarded=run=>async(...args)=>{try{return await run(...args);}catch(error){ctx.everUncertain=true;throw error;}};
- return {...tracked,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
+ // AIR-930: the published binding of main may offer `executeEntries` (bound statements, AIR-720). This operator sends rendered statements only, and that path would bypass the uncertainty latch: it is never exposed here.
+ const {executeEntries:_bound,...rest}=tracked;
+ return {...rest,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
 }
 export const writeStateOf=ctx=>ctx?.everUncertain?'unknown':(ctx?.writeState??'none');
 
