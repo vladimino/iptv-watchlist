@@ -90,6 +90,42 @@ async function linkEvidence(env,lid,tmdb){
  return {ok:true,factKey:key};
 }
 
+// ADR 0255: the FILM-SIDE proof of a Letterboxd claim of an existing Film, shared (one text) by this planner and the historical rule: canonical TMDB ownership of the movie id, the Film's own identity, redirect and retirement, and no competing
+// claim of the lid or the Film. -> {refusal:{verdict,reason,filmId?}} | {owner, lids, guards}. `guards` are the write-time conditions of this part of the proof that live in this database. Read-only.
+export async function proveFilmSide(db,l,t){
+ const refuse=(verdict,reason,filmId)=>({refusal:{verdict,reason,...(filmId?{filmId}:{})}});
+ // 3. Canonical TMDB ownership of that movie id.
+ const movie=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[t]);
+ if(!movie.length)return refuse('not_proved','film_absent');
+ const owner=movie.find(isOwn)?.film_id??null;
+ if(!owner||movie.some(row=>!(isOwn(row)&&row.film_id===owner)))return refuse('conflict','tmdb_claim_not_unique_trusted');
+ const film=await one(db,'SELECT id,canonical_identity FROM film WHERE id=?',[owner]);
+ if(!film)return refuse('conflict','film_row_missing',owner);
+ // The Film's own recorded identity must be this movie (or none): another one makes the reader answer `conflict` after the write.
+ if(film.canonical_identity!=null&&film.canonical_identity!=='tmdb:'+t)return refuse('conflict','canonical_identity_mismatch',owner);
+ if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))return refuse('conflict','film_redirected',owner);
+ if(await one(db,RETIRED_SQL,[t]))return refuse('conflict','tmdb_retired',owner);
+ // 4. The lid and the Film hold no competing claim.
+ const lidClaims=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[l]);
+ const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd')",[owner]);
+ if(lidClaims.some(row=>row.film_id!==owner))return refuse('conflict','lid_claimed_elsewhere',owner);
+ if(own.some(row=>!isOwn(row)))return refuse('conflict','film_has_untrusted_claim',owner);
+ if(own.filter(row=>row.scheme==='tmdb').length!==1)return refuse('conflict','film_has_other_tmdb_claim',owner);
+ const lids=own.filter(row=>row.scheme==='letterboxd').map(row=>String(row.value));
+ if(lids.some(value=>value!==l))return refuse('conflict','film_has_other_lid',owner);
+ const guards=[
+  {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
+  {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
+  {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},
+  {sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0)",params:[owner,t]},
+  {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='tmdb')=1",params:[owner]},
+  {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd') AND NOT (trusted=1 AND conflicting=0))",params:[owner]},
+  {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')=0",params:[owner]},
+  {sql:"COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?",params:[owner,'tmdb:'+t,'tmdb:'+t]},
+ ];
+ return {owner,lids,guards};
+}
+
 // Read-only. {verdict:'pass'|'conflict'|'not_proved', reason, lid, tmdb, filmId?, already?, generation?, guards?}. Typed infrastructure failures (a held or unreadable marker, a read error) THROW and are never a verdict.
 // `guards` are the write-time conditions of the proof that live in this database (see `guardsOf` in canonical-mutations.js): the writer asserts them again INSIDE its fenced batch.
 export async function planLetterboxdClaim(env,{lid,tmdb}={}){
@@ -118,37 +154,12 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
   const views=await many(db,'SELECT alias_id,fact_key FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?',[l,'tmdb_'+t,key]);
   if(views.some(row=>(row.alias_id===l||row.alias_id==='tmdb_'+t)&&row.fact_key!==key))return await done(out('conflict','ratings_alias_points_elsewhere'));
   if(views.some(row=>row.fact_key===key&&row.alias_id!==l&&row.alias_id!=='tmdb_'+t))return await done(out('conflict','ratings_alias_ambiguous'));
-  // 3. Canonical TMDB ownership of that movie id.
-  const movie=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[t]);
-  if(!movie.length)return await done(out('not_proved','film_absent'));
-  const owner=movie.find(isOwn)?.film_id??null;
-  if(!owner||movie.some(row=>!(isOwn(row)&&row.film_id===owner)))return await done(out('conflict','tmdb_claim_not_unique_trusted'));
-  const film=await one(db,'SELECT id,canonical_identity FROM film WHERE id=?',[owner]);
-  if(!film)return await done(out('conflict','film_row_missing',{filmId:owner}));
-  // The Film's own recorded identity must be this movie (or none): another one makes the reader answer `conflict` after the write.
-  if(film.canonical_identity!=null&&film.canonical_identity!=='tmdb:'+t)return await done(out('conflict','canonical_identity_mismatch',{filmId:owner}));
-  if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))return await done(out('conflict','film_redirected',{filmId:owner}));
-  if(await one(db,RETIRED_SQL,[t]))return await done(out('conflict','tmdb_retired',{filmId:owner}));
-  // 4. The lid and the Film hold no competing claim.
-  const lidClaims=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[l]);
-  const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd')",[owner]);
-  if(lidClaims.some(row=>row.film_id!==owner))return await done(out('conflict','lid_claimed_elsewhere',{filmId:owner}));
-  if(own.some(row=>!isOwn(row)))return await done(out('conflict','film_has_untrusted_claim',{filmId:owner}));
-  if(own.filter(row=>row.scheme==='tmdb').length!==1)return await done(out('conflict','film_has_other_tmdb_claim',{filmId:owner}));
-  const lids=own.filter(row=>row.scheme==='letterboxd').map(row=>String(row.value));
-  if(lids.some(value=>value!==l))return await done(out('conflict','film_has_other_lid',{filmId:owner}));
+  // 3 and 4. The Film side of the proof, shared with the historical rule (ADR 0255): canonical TMDB ownership of that movie id, and no competing claim of the lid or the Film.
+  const side=await proveFilmSide(db,l,t);
+  if(side.refusal)return await done(out(side.refusal.verdict,side.refusal.reason,side.refusal.filmId?{filmId:side.refusal.filmId}:undefined));
+  const {owner,lids}=side;
+  const guards=[{sql:"EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",params:[ratings.generation]},...side.guards];
   if(lids.length)return await done(out('pass','already',{filmId:owner,already:true,generation:gate.generation}));
-  const guards=[
-   {sql:"EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",params:[ratings.generation]},
-   {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
-   {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
-   {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},
-   {sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0)",params:[owner,t]},
-   {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='tmdb')=1",params:[owner]},
-   {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd') AND NOT (trusted=1 AND conflicting=0))",params:[owner]},
-   {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')=0",params:[owner]},
-   {sql:"COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?",params:[owner,'tmdb:'+t,'tmdb:'+t]},
-  ];
   return await done(out('pass','proved',{filmId:owner,already:false,generation:gate.generation,guards}));
  }catch(error){
   if(error?.code)throw error;

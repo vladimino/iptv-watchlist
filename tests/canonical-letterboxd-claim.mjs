@@ -479,7 +479,7 @@ assert.equal(LETTERBOXD_CLAIM_ACTIVATED,true,'the activation constant ships on')
 {
  const worker=fs.readFileSync(path.join(SRC,'worker.js'),'utf8');
  assert.ok(!/canonical-letterboxd-claim/.test(worker),'src/worker.js does not import the claim module');
- // The owner-only backfill operator (tests/letterboxd-claim-backfill.mjs) is the ONLY module that imports the claim module; no other module reaches it by path.
- for(const file of fs.readdirSync(SRC).filter(name=>name.endsWith('.js')&&name!=='canonical-letterboxd-claim.js'&&name!=='letterboxd-claim-backfill.js'))assert.ok(!/canonical-letterboxd-claim/.test(fs.readFileSync(path.join(SRC,file),'utf8')),file+' does not import the claim module');
+ // The owner-only backfill operator (tests/letterboxd-claim-backfill.mjs) is the ONLY module that imports the claim module; no other module reaches it by path, except the dormant historical-inferred planner of AIR-930 (ADR 0255), which reuses the one exported Film-side proof `proveFilmSide` instead of duplicating it.
+ for(const file of fs.readdirSync(SRC).filter(name=>name.endsWith('.js')&&name!=='canonical-letterboxd-claim.js'&&name!=='letterboxd-claim-backfill.js'&&name!=='historical-inferred-claim.js'))assert.ok(!/canonical-letterboxd-claim/.test(fs.readFileSync(path.join(SRC,file),'utf8')),file+' does not import the claim module');
 }
 console.log('canonical letterboxd claim: ok');

@@ -221,6 +221,9 @@ export const FILES={
  "canonical-film-external-ids-producer.mjs": {
   "suite": "core"
  },
+ "catalog-available-scoped.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-fixtures.mjs": {
   "suite": "support",
   "note": "AIR-605 library: injected Letterboxd, TMDB and Wikidata responses for the Catalog Enrichment producer. Executing this file runs no check; catalog-enrichment-producer.mjs and migration-window-v47-runtime-compat.mjs import it."
@@ -334,6 +337,9 @@ export const FILES={
   "suite": "core"
  },
  "claim-ledger-veto.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim.mjs": {
   "suite": "core"
  },
  "migration-window-v47-runtime-compat.mjs": {
@@ -597,6 +603,9 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "prediction-view-reader.mjs": {
+  "suite": "core"
+ },
  "run-record-event-visibility-d1.mjs": {
   "suite": "core"
  },
@@ -646,6 +655,9 @@ export const FILES={
  "events-per-tick-historical-fixtures.mjs": {
   "suite": "support",
   "note": "AIR-928 library: frozen historical bodies of the retired Catalog Enrichment per-tick Event (provenance in the file). Executing it runs no check; the per-tick cohort, retirement and importer mapper tests import it."
+ },
+ "events-per-tick-r2-cleanup.mjs": {
+  "suite": "core"
  },
  "events-per-tick-retirement.mjs": {
   "suite": "core"
@@ -1798,6 +1810,18 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-footer-facts.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-population-moods.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-consumer-composition.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-view-facts.mjs": {
   "suite": "core"
  },
  "film-retention.mjs": {

@@ -7,6 +7,8 @@ export const POLARITIES=Object.freeze(['asserts','restricts','refutes']);
 export const ROUTES=Object.freeze(['epg_programme','discovery_scan','letterboxd_export_import','letterboxd_rated_archive','ratings_diary','watchlist_admission','ratings_alias_bridge','owner_action','unknown']);
 export const METHODS=Object.freeze(['title_only','title_year','title_year_search','tmdb_detail_check','page_check','alias_bridge','owner_statement','known_alias']);
 export const ORIGINS=Object.freeze(['live','reconstruction']);
+// ADR 0255 decision 3: the literal rule id carried as `source_scope` by the ONE accepted-inference evidence row (live `asserts`, route `letterboxd_export_import`, method `title_year`). The rule is a named, versioned, immutable artifact: a changed predicate is `historical_inferred_v2`, never an edit of this id.
+export const HISTORICAL_INFERRED_RULE='historical_inferred_v1';
 
 const HEX64=/^[0-9a-f]{64}$/;
 // Whether a ledger row READ BACK from D1 (the columns a reducer classifies on) satisfies the stored contract. A row that does not is a damaged projection, never evidence:
