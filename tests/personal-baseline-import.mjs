@@ -638,6 +638,17 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   const r=await planBaselineDelta(plan0,mutated);
   assert.equal(r.safeForCatchUp,false);assert.ok(r.blockers.some(b=>b.reason==='attribution_changed'||b.reason==='superseded_without_evidence'||b.reason==='evidence_removed_since_baseline'));
  }
+ { // ADR 0255 decision 7 / AIR-930: after a wrong historical pair is corrected, the Personal rows follow the pair by the lossless ADR 0246 reassignment: the holder moves, the content never changes, and the delta no longer reports `attribution_changed`
+  const next=clone(plan0);const target=evidenceDispositions(next)[0];const content=JSON.stringify({value:target.payload?.value??null,observationId:target.observationId});target.filmId='film:other';await resign(next);
+  const blocked=await planBaselineDelta(plan0,next);
+  assert.equal(blocked.safeForCatchUp,false);assert.ok(blocked.blockers.some(b=>b.reason==='attribution_changed'||b.reason==='superseded_without_evidence'||b.reason==='evidence_removed_since_baseline'),'before the reassignment the new attribution is a blocker');
+  // the reassignment moves ONLY the holder of that observation in the imported baseline; the later plan is unchanged
+  const moved=clone(plan0);const held=evidenceDispositions(moved)[0];assert.equal(held.observationId,target.observationId);
+  held.filmId='film:other';await resign(moved);
+  assert.equal(JSON.stringify({value:held.payload?.value??null,observationId:held.observationId}),content,'content and observation identity never change');
+  const resolved=await planBaselineDelta(moved,next);
+  assert.ok(!resolved.blockers.some(b=>b.reason==='attribution_changed'),'after the reassignment the attribution is no longer reported as changed: '+JSON.stringify(resolved.blockers).slice(0,200));
+ }
  { // the SAME observation id with a different payload in a fact or floor is an immutable change, whatever the comparator says
   for(const field of ['plannedFacts','plannedFloors']){
    const mutated=clone(plan0);mutated[field][0].value=mutated[field][0].kind==='watched'?!mutated[field][0].value:(mutated[field][0].value===5?4.5:5);await resign(mutated);
@@ -727,7 +738,8 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   assert.equal(refused.status,1);assert.equal(JSON.parse(refused.stderr).error,'manifest_digest_mismatch');
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
  // dormant: no Worker source, bundle script or other module imports the freeze or import modules
- const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
+ // (the dormant AIR-930 historical bundle verifier is the one reader of the freeze bundle contract: it imports `manifestDigest` to verify the ORIGINAL bundle and writes nothing)
+ const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&f!=='historical-inferred-bundle.js'&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
  assert.deepEqual(importers,[]);
  assert.ok(!/personal-baseline-(import|freeze)/.test(fs.readFileSync('build.mjs','utf8')));
 }

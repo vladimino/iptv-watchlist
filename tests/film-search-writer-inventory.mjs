@@ -56,7 +56,10 @@ const INVENTORY = [
   ['src/letterboxd-lid-attach.js', 'film', 'UPDATE', 1, exempt('sets canonical_identity only (WHERE it is NULL); original_title, aliases and every title input are untouched')],
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
+  ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/canonical-person-v1-scale-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-parity-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
@@ -76,6 +79,8 @@ const INVENTORY = [
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
   ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
+  // Offline synthetic measurement (AIR-763): the helper inserts bulk synthetic rows into a scratch sqlite copy of the schema; the tables it reaches are film (plus person, canonical_revision, person_external_id, person_alias and film_person_credit). Never a runtime writer.
+  ['scripts/canonical-person-v1-scale-measure.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
 ];
 
 // Indirect sites (AIR-808 S3.2c review): statements built from a SHARED SQL definition (src/canonical-film-writers.js LOCALIZATION_ROW, PROJECTION_UPSERT) and pushed by a file that holds no table-name literal.
