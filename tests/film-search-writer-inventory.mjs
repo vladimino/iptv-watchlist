@@ -56,6 +56,8 @@ const INVENTORY = [
   ['src/letterboxd-lid-attach.js', 'film', 'UPDATE', 1, exempt('sets canonical_identity only (WHERE it is NULL); original_title, aliases and every title input are untouched')],
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
+  ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],

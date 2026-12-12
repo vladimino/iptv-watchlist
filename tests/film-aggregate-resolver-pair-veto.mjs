@@ -292,8 +292,8 @@ const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base
  const file=database();film(file);
  pageRefutes(file,key('real-veto'));// a REAL active refutation: a damaged projection read as empty would let the Film through
  assert.deepEqual(short(await on(file,'AAA1')),['conflict','identity_evidence_refuted',409],'the veto is real on the undamaged read');
- const real=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence")[0];
- const tupleOf=(o={})=>{const r={...real,...o};return JSON.stringify([r.seq,r.evidence_key,r.polarity,r.route,r.method,r.source_root,r.scope_evidence_key,r.supersedes_key,r.origin,r.lid??'AAA1',r.tmdb??'1']);};
+ const real=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,source_scope FROM film_identity_evidence")[0];
+ const tupleOf=(o={})=>{const r={...real,...o};return JSON.stringify([r.seq,r.evidence_key,r.polarity,r.route,r.method,r.source_root,r.scope_evidence_key,r.supersedes_key,r.origin,r.lid??'AAA1',r.tmdb??'1',r.source_scope??null]);};
  const asArray=(...tuples)=>SQLTEXT('['+tuples.join(',')+']');
  const clean=database();film(clean);
  const resolved=await on(clean,'AAA1');
@@ -417,5 +417,32 @@ const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base
  assert.notEqual(identityDigest(keys,plain),identityDigest(keys,withLedger));
  const legacy=identityDigest({films:new Set(['f']),pairs:new Set(),movies:new Set()},plain);
  assert.equal(identityDigest(keys,plain),legacy,'the extra empty key set does not change a digest without the option');
+}
+
+// 15. ADR 0255 / AIR-930: an ACCEPTED HISTORICAL inference lifts the inference-only restriction for the Availability reader and binder, with no upstream-eligible proof; the scoped
+// withdrawal restores it; a withdrawal (or any veto) landing after the capture fails the fence. Every database access runs at D1's real expression-depth limit (100).
+{
+ const histRow=(file,k,{polarity='asserts',route='letterboxd_export_import',method='title_year',scope=null,order=null}={})=>sqlite(file,`INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,observed_at,origin,request_id,recorded_at,source_order) VALUES (${q(k)},${q(FID)},'letterboxd_lid','AAA1','same_work','tmdb_movie','1',${q(polarity)},${q(route)},${q(method)},${q(sha('root-'+k))},'historical_inferred_v1',${q(scope)},NULL,${q(AT)},'live',${q('req-'+k)},${q(AT)},${order===null?'NULL':order});`);
+ const at100=file=>({DB:d1Standin(file,{exprDepth:100}),R2:noR2});
+ const file=database();film(file);
+ restricts(file,key('legacy'));
+ assert.deepEqual(short(await resolveFilmIdentity(at100(file),'AAA1',{pairVeto:true})),['unverified','identity_evidence_restricted',409],'before: the inference-only restriction holds');
+ const accepted=key('accepted-historical');
+ histRow(file,accepted);
+ const found=await resolveFilmIdentity(at100(file),'AAA1',{pairVeto:true});
+ assert.equal(found.verdict,'found','the accepted historical inference lifts the restriction for the reader');
+ const budget=createStatementBudget();budget.reserve(1);
+ assert.deepEqual(await fenceFilmIdentity(at100(file),found,budget),{ok:true},'the binder fence holds at the provider limit');
+ // ordinary non-historical cases are unchanged: a plain unresolved/refuted ledger answers exactly as before
+ const plain=database();film(plain);pageRefutes(plain,key('x'));
+ assert.deepEqual(short(await resolveFilmIdentity(at100(plain),'AAA1',{pairVeto:true})),['conflict','identity_evidence_refuted',409]);
+ // an unscoped live refutation is a disallowed veto even with the accepted row
+ const vetoed=database();film(vetoed);restricts(vetoed,key('legacy'));histRow(vetoed,accepted);pageRefutes(vetoed,key('live-refute'));
+ assert.equal((await resolveFilmIdentity(at100(vetoed),'AAA1',{pairVeto:true})).verdict,'conflict');
+ // a scoped withdrawal landing between the capture and the fence invalidates the capture; then the restriction answers again
+ const budget2=createStatementBudget();budget2.reserve(1);
+ histRow(file,key('withdrawal'),{polarity:'refutes',route:'owner_action',method:'owner_statement',scope:accepted,order:1});
+ assert.deepEqual(await fenceFilmIdentity(at100(file),found,budget2),{ok:false,reason:'identity_moved'});
+ assert.deepEqual(short(await resolveFilmIdentity(at100(file),'AAA1',{pairVeto:true})),['unverified','identity_evidence_restricted',409]);
 }
 console.log('film-aggregate-resolver-pair-veto ok');

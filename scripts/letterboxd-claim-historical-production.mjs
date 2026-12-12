@@ -505,7 +505,7 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
   return response;
  };
 }
-async function openProductionBinding(env,fetchImpl){
+export async function openProductionBinding(env,fetchImpl){
  const {createD1Adapter}=await import('./d1-adapter.mjs');
  const {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
  const ctx={writeState:'none',transport:{requests:0,rowsRead:0,rowsWritten:0}};

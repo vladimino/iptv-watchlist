@@ -336,6 +336,9 @@ export const FILES={
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
+ "historical-inferred-claim.mjs": {
+  "suite": "core"
+ },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
