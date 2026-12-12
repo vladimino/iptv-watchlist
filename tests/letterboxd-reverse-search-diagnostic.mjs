@@ -140,6 +140,23 @@ const transportOf=(w,over={})=>createReverseTransport({authorized:true,allowImpo
  assert.equal(answer.status,429);assert.equal(w.calls.length,1);assert.deepEqual(coordinator.calls.after,[['letterboxd',429]]);
 }
 
+{
+ // a body cut at the byte cap or unreadable is a typed nonterminal failure, never a captured page: no structure is retained from a partial body
+ const big=page('<div data-component-class="LazyPoster" data-item-link="/film/inception/"></div>'+'x'.repeat(5000));
+ const truncated=await transportOf(world(()=>response(200,big)),{maxBytes:1000}).captureSearch({tmdb:'27205'});
+ assert.deepEqual([truncated.kind,truncated.reason],['failure','body_truncated']);
+ const unreadable=await transportOf(world(()=>({status:200,headers:headersOf({}),body:null,text:async()=>{throw new Error('read');}}))).captureSearch({tmdb:'27205'});
+ assert.deepEqual([unreadable.kind,unreadable.reason],['failure','body_unreadable']);
+ for(const answer of [truncated,unreadable]){
+  const seen=V.observeSearchCapture(answer,'27205');
+  assert.equal(seen.capture,'unavailable');assert.ok(!('structure' in seen),'a failed read keeps no structure');
+ }
+ // through the composition: one send, a captured=false outcome is still a final answer with no retry
+ const w=world(()=>response(200,big));
+ const out=await V.runSearchDiagnostic({env:{DB:rawDb},ids:['27205'],fetchImpl:w.fetchImpl,coordinator:coordinatorStub(),yieldToWatchlist:async()=>false,recheckPins:async()=>({ok:true})});
+ assert.equal(w.calls.length,1);assert.equal(out.requests.transport.total,1);
+}
+
 // ===== 5. the composition: one send at most, no preflight, typed final stops =====
 const compose=(w,over={})=>({env:{DB:rawDb},ids:['27205'],fetchImpl:w.fetchImpl,coordinator:coordinatorStub(),yieldToWatchlist:async()=>false,recheckPins:async()=>({ok:true}),...over});
 {
