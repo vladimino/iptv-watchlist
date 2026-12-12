@@ -53,6 +53,20 @@ Against the earlier identity-resolving reader (6,055 statements, 31.2 MB, 6.7 s 
 
 Still open for the footer: wiring `footerViewIndex`, `canonicalCoverageSummary`, `footerCollection` and `footerNewUnseen` to candidates from the owning domains (canonical Film, availability, Personal) through this reader behind the route seam (AIR-921 wires it into the bundle), the whole-endpoint measurement (Ratings overlay, metadata, serialization, cold and warm, closing fences, heap), the 70 MB `owner-limbo-memory-production-size` regression and the old-route regression.
 
+## `/api/enrichment/view`, health and moods: canonical readers (offline, dormant, 12 Dec 2026)
+
+Direction C at the model level, without a holder-key-set reader and without phantom holder entries. Added to the repository (`src/film-prediction-repository.js`), all by the owning tables and primary keys:
+
+- `readPopulation()` (`POPULATION_STATEMENT`): indexed aggregates over the pointer and generation tables: `pointers`, `conflicts`, `designated`, `generationFilms`. It is the canonical population; health `entries` is replaced by it at wiring (AIR-921) and the visible number is a count of **Films**, not of legacy storage keys. Candidate dimensions of health are computed separately per programme record from `readFooterFacts` (its entries have exactly the `{prediction,fingerprintHash,impactFeatures}` shape `adminHealthDimensions` reads), so no key set is read.
+- `readMoodPage(after,limit)` and `canonicalMoodDiagnostics(readPage)` (`src/enrichment.js`): a keyset traversal over the pointer, each canonical Film visited once, only the mood labels of the current designated generation and the pointed payload. The fold is the old one (`moodDiagnosticsFold`, `canonicalMoodFacet` reused, no second formula, no map); `moodDiagnostics(index)` now uses the same fold, behaviour unchanged (`tests/mood-vocabulary.mjs`).
+- `readViewPage(after,limit)`: one keyset page of Films with their typed facts (the existing `readViewFacts`) and **public projection keys taken only from the Film's own trusted, non-conflicting TMDB and Letterboxd ids** (`tmdb_<n>`, lid). An untrusted, conflicting or malformed id is not a key. Aliases of one Film therefore carry identical canonical facts; Personal facts (`actualRating`, `watched`, Ratings domain) stay independent and are joined at wiring.
+
+Tests: `tests/film-prediction-population-moods.mjs` (450 Films over three pages plus a conflict pointer and a generation-only Film): the page traversal equals the whole-index fold, every pointer is visited once, one statement per page, population counts, and the key rules.
+
+`MODE=view node --expose-gc scripts/prediction-view-scoped-measure.mjs 2000,21000` (synthetic, sqlite stand-in, not Worker CPU): 2,000 Films 61 statements, 2.5 MB total, 0.26 s; **21,000 Films 631 statements, 25.9 MB total in pages of at most 247 KB (the traversal holds one page at a time, the response itself is the public whole-catalog body), 2.3 s**.
+
+Not done here and stated plainly: wiring into the routes (the route seam, Personal join, `stale` through `freshness.indexed` with the canonical overlay and the exclusion rule for Similar) is AIR-921; the before/after fixtures for dual holder, ratings-only, prediction-only admitted Film, no holder, unresolved and alias pairs exist only at the reader level (the key and conflict rules above), not yet as full route fixtures; a ratings-only Film with no prediction row has no pointer and is therefore **not** visited by this traversal, so the `/view` entries for such Films (watched and rating only) must come from the Personal domain at wiring. That is a possible visible change of the `/view` key set and is the item for the owner brief if the Personal join does not reproduce it.
+
 ## What stays open in AIR-919 after this record
 
 - Migration of `/api/enrichment/view`, health and moods to canonical-Film population, with before/after fixtures (dual holder, ratings-only, prediction-only admitted Film, no holder, unresolved or conflict, alias pairs, Similar exclusions).

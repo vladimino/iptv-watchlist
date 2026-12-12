@@ -70,5 +70,19 @@ async function measureFooter(films){
  fs.rmSync(file,{force:true});
  return {mode:'footer-narrow',films,present,statements,rowsRead:rowStats.read,outputBytes:JSON.stringify(out).length,heapPeakMB:+((peak-before)/1048576).toFixed(1),elapsedMs:+elapsedMs.toFixed(0)};
 }
+async function measureTraversal(films){
+ const file=seed(films);
+ const rowStats={read:0,written:0};let statements=0;
+ const db=d1Standin(file,{rowStats,onQuery:()=>{statements++;},onBatch:async list=>{statements+=list.length;}});
+ const repo=R.createFilmPredictionRepository(db);
+ if(global.gc)global.gc();
+ const before=process.memoryUsage().heapUsed;let peak=before;const timer=setInterval(()=>{peak=Math.max(peak,process.memoryUsage().heapUsed);},1);
+ const started=process.hrtime.bigint();
+ let after=null,seen=0,pageBytes=0,maxPage=0;
+ for(;;){const page=await repo.readViewPage(after);seen+=page.items.length;const b=JSON.stringify(page.items).length;pageBytes+=b;maxPage=Math.max(maxPage,b);if(page.next==null)break;after=page.next;}
+ const elapsedMs=Number(process.hrtime.bigint()-started)/1e6;clearInterval(timer);
+ fs.rmSync(file,{force:true});
+ return {mode:'view-traversal',films,visited:seen,statements,rowsRead:rowStats.read,totalBytes:pageBytes,maxPageBytes:maxPage,heapPeakMB:+((peak-before)/1048576).toFixed(1),elapsedMs:+elapsedMs.toFixed(0)};
+}
 const sizes=(process.argv[2]||'200,2000,10000,21000').split(',').map(Number).filter(Boolean),keyCount=Number(process.argv[3]||25);
-for(const films of sizes)console.log(JSON.stringify(process.env.MODE==='footer'?await measureFooter(films):await measure(films,keyCount)));
+for(const films of sizes)console.log(JSON.stringify(process.env.MODE==='footer'?await measureFooter(films):process.env.MODE==='view'?await measureTraversal(films):await measure(films,keyCount)));

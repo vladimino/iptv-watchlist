@@ -1782,6 +1782,9 @@ export const FILES={
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
  },
+ "film-prediction-population-moods.mjs": {
+  "suite": "core"
+ },
  "film-prediction-view-facts.mjs": {
   "suite": "core"
  },
