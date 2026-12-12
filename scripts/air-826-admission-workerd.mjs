@@ -26,10 +26,10 @@ walk(path.join(persist,'d1'));
 fs.copyFileSync(baseline,found[0]);for(const s of ['-wal','-shm'])fs.rmSync(found[0]+s,{force:true});
 mf=make();const RAW=await mf.getD1Database('DB');
 // The DB the code under test sees: a thin view of the workerd binding. It records each prepared statement so that (a) the LEGACY mode can rewrite the veto statement of the commit batch to the
-// pre-fix wrapped shape, and (b) an injection can run ONCE, only on the commit batch (the batch holding `INSERT INTO film (`, as `commitStatement` in tests/film-admission-unified.mjs), never on a reservation batch.
+// pre-fix wrapped shape, and (b) an injection can run ONCE, only on the commit batch (the batch that inserts the Film row, as `commitStatement` in tests/film-admission-unified.mjs), never on a reservation batch.
 const meta=new WeakMap();
 const state={legacy:false,inject:null,injected:0,commitBatches:0,lastBatchError:null,preInjection:null};
-const isCommit=list=>list.some(st=>/^\s*INSERT INTO film \(/i.test(meta.get(st)?.sql||''));
+const isCommit=list=>list.some(st=>/^\s*INSERT\s+INTO\s+film\s\(/i.test(meta.get(st)?.sql||''));
 const DB={
  prepare:sql=>{const p=RAW.prepare(sql);return new Proxy(p,{get:(t,k)=>k==='bind'?(...params)=>{const st=t.bind(...params);meta.set(st,{sql,params});return st;}:(typeof t[k]==='function'?t[k].bind(t):t[k])});},
  async batch(list){
