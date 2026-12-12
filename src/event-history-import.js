@@ -685,6 +685,11 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
 // parity was computed against), then the one UPDATE, then the assertion that it changed exactly one row. A false condition aborts the whole batch and the marker stays `r2`. Nothing here authorizes the switch: it
 // is the statement the owner-approved L3 window runs under the recorded GO, and it is inert until then.
 const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
+// Live `seq` continuity (ADR 0240 decision 6): the D1 live counter (the highest of the AUTOINCREMENT counter and the stored rows) must already be at or above the highest `seq` the legacy publication index ever served (`event_publication`,
+// the `head.seq` of today's merged reader), otherwise the first live Event after the switch would sit at or below an open tab's watermark and its toast would be missed. The switch REFUSES while it is behind; seeding the counter is a separate
+// owner-gated step, never part of this batch.
+const COUNTER="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))";
+export const SEQ_CONTINUITY="coalesce((SELECT max(seq) FROM event_publication),0)<="+COUNTER;
 export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
  +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
@@ -696,7 +701,8 @@ export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 
  +" AND (SELECT count(*) FROM event_import_manifest)=?"
  +" AND (SELECT count(*) FROM event_record WHERE origin='archive')=?"
  +" AND (SELECT count(*) FROM event_import_disposition)=?"
- +" AND (SELECT count(*) FROM event_import_exception)=?";
+ +" AND (SELECT count(*) FROM event_import_exception)=?"
+ +" AND "+SEQ_CONTINUITY;
 export async function switchAuthority(env,{readiness,switchedAt}={}){
  if(!readiness||readiness.accepted!==true||!Number.isInteger(readiness.latestCompletePass))throw switchError('event_switch_not_accepted');
  if(typeof switchedAt!=='string'||switchedAt.length!==24)throw switchError('event_switch_invalid_time');
@@ -707,6 +713,8 @@ export async function switchAuthority(env,{readiness,switchedAt}={}){
  // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
  const counts=readiness.acceptedCounts;
  if(!counts||!['manifest','archive','dispositions','exceptions'].every(key=>Number.isInteger(counts[key])))throw switchError('event_switch_not_accepted','counts_missing');
+ const served=await first(env,"SELECT coalesce((SELECT max(seq) FROM event_publication),0) AS served,"+COUNTER+" AS counter");
+ if(Number(served.served)>Number(served.counter))throw switchError('event_switch_seq_behind',{served:Number(served.served),counter:Number(served.counter)});
  const statements=[
   fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),

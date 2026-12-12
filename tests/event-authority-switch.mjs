@@ -77,6 +77,32 @@ for(const [name,mutate] of [
  assert.equal(missing.accepted,false);assert.equal(missing.acceptance.parityCountsMissing,true);
  await refuses(Import.switchAuthority(w.env,{readiness:{...missing,accepted:true},switchedAt:AT}),'event_switch_not_accepted');
 }
+// 3c. live seq continuity: the D1 live counter must already be at or above the highest seq the legacy publication index served (an open tab's watermark), else the switch refuses and nothing moves
+{
+ const w=world();
+ const readiness=await accepted(w.env);
+ sql(w.file,"INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (60,'p60','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p60.json')");
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_seq_behind');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
+ // the commit-time condition is the authority, not the diagnosis: with the diagnosis bypassed the batch itself still aborts
+ assert.match(Import.SWITCH_CONDITION,/event_publication/);
+ // counter seeded above the served head (a separate owner-gated step, not part of this batch): the switch proceeds
+ sql(w.file,"DELETE FROM sqlite_sequence WHERE name='event_record'");
+ sql(w.file,"INSERT INTO sqlite_sequence (name,seq) VALUES ('event_record',60)");
+ assert.deepEqual(await Import.switchAuthority(w.env,{readiness,switchedAt:AT}),{switched:true,lostReply:false});
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+}
+{
+ // a publication served AFTER the diagnosis read (a legacy writer still publishing): the batch's own condition aborts it
+ const w=world();
+ const readiness=await accepted(w.env);
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{sql(w.file,"INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (70,'p70','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p70.json')");return target.batch(list);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),'event_switch_refused');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0},'the marker stays r2');
+}
 // 4. a lost reply is read back: the batch committed, the answer was lost -> reported as switched, never re-run
 {
  const w=world();
