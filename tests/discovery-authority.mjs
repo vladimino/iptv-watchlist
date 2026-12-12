@@ -1098,7 +1098,7 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),httpContext);
  vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync'),httpContext);
  vm.runInContext(scoped('src/identity-evidence-vocabulary.js','IdentityEvidenceVocabulary'),httpContext);
- vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;'),httpContext);
+ vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;'),httpContext);
  vm.runInContext(scopedImports('src/film-aggregate-resolver.js','FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:corrClasses('src/film-aggregate-resolver.js')}),httpContext);
  vm.runInContext(scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;'),httpContext);
  open(corrDb.db);
