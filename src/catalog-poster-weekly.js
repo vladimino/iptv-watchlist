@@ -158,9 +158,9 @@ async function deliver(env,checkpoint,etag,nowMs,events=null){
  for(const entry of owed){
   try{
    const event={id:entry.id,at:entry.at,...entry.payload,...(Number(entry.pub)===2?{pub:2}:{})};
-   // The legacy effect runs inside the in-flight bracket when the caller supplies it (`events.lease`), else behind the plain precheck.
+   // The legacy effect runs inside the in-flight bracket when the caller supplies it (`events.bracket`), else behind the plain precheck.
    const effect=async()=>{if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')throw Object.assign(new Error('event_publication_unavailable'),{noEffect:true});await commitPublishedPayload(env,event);return;}await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'}});};
-   if(events&&typeof events.lease==='function')await events.lease(env,'poster',effect);
+   if(events&&typeof events.bracket==='function')await events.bracket(env,'poster',effect);
    else{if(events&&typeof events.guard==='function')await events.guard(env);await effect();}
    done.add(entry.id);
   }catch{failed=true;break;}

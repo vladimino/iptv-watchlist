@@ -148,6 +148,6 @@ const fails=async(promise,pattern)=>{try{await promise;}catch(error){assert.matc
  assert.equal(bare,0,'the Worker no longer calls the bare precheck at any journal write');
  for(const name of ['writeEvent','writeDiscoveryEvent','saveJSON'])assert.match(worker,new RegExp('legacyJournalEffect\\(env,[^)]*\\)?.*'+(name==='saveJSON'?'saveJSONUnbracketed':name+'Legacy')),name+' runs in the bracket');
  assert.match(worker,/legacyJournalEffect\(env,'ratings'/);
- for(const file of ['src/canonical-producer-events.js','src/letterboxd-sync.js','src/catalog-poster-weekly.js'])assert.match(fs.readFileSync(file,'utf8'),/withLegacyEventWrite|events\.lease/,file+' uses the bracket');
+ for(const file of ['src/canonical-producer-events.js','src/letterboxd-sync.js','src/catalog-poster-weekly.js'])assert.match(fs.readFileSync(file,'utf8'),/withLegacyEventWrite|events\.bracket/,file+' uses the bracket');
 }
 console.log('event-write-admission: ok');
