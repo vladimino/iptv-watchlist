@@ -126,7 +126,7 @@ async function adminReverseVerificationRoute(request,env,url,seam={}){
     totalMs,endsAt,
    });
    if(!result.ok)return json({error:'execution_not_authorized',reason:result.reason,missing:result.missing??null,committed:false},LRV_REFUSAL_STATUS[result.reason]||409);
-   return json({action:'run',phase,ids,by:access.by,pinDigest:pinsRead.digest,outcome:result.outcome,tmdb:result.tmdb,observation:result.observation,stopped:result.stopped,requests:result.requests});
+   return json({action:'run',phase,ids,by:access.by,pinDigest:pinsRead.digest,outcome:result.outcome,tmdb:result.tmdb,observation:result.observation,stopped:result.stopped,failure:result.failure,requests:result.requests});
   }catch{
    return adminError('unavailable',503);
   }

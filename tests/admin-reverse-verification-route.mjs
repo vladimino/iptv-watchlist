@@ -297,6 +297,29 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImp
  assert.equal(ran.body.observation.structure.lazyPosterTags,1);assert.equal(ran.body.observation.candidateCount,1);
  assert.ok(!JSON.stringify(ran.body).includes('toy-soldiers'),'no slug or page text is returned');
  assert.equal(writes.length,cooldown0,'a read answer writes nothing');
+ // a shape-valid component-class value (a canary) never leaves the route, and a failed capture is a typed `failed` outcome with one request and zero preflight
+ const sent2=world.calls.length;
+ const canary='CANARY-Inception-secret-title';
+ const html=`<html><body><div data-component-class="${canary}"></div><div data-component-class="LazyPoster" data-item-link="/film/toy-soldiers/"></div></body></html>`;
+ const own=async(fetcher)=>post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl:fetcher,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false}});
+ const seen=[];
+ const shaped=await own(async url=>{seen.push(String(url));return http(200,html,{'content-type':'text/html'});});
+ assert.equal(shaped.body.outcome,'captured');assert.equal(shaped.body.failure,null);
+ assert.deepEqual(shaped.body.observation.structure.componentClasses,[{name:'LazyPoster',count:1}]);assert.equal(shaped.body.observation.structure.unknownComponentTags,1);
+ assert.ok(!JSON.stringify(shaped.body).includes(canary),'no raw upstream attribute value in the route answer');
+ assert.deepEqual(seen,[SEARCH_URL]);
+ for(const [label,fetcher,cause,reason] of [
+  ['rejected fetch',async()=>{throw new Error('connection reset');},'network',null],
+  ['unreadable body',async()=>({status:200,headers:headersOf({}),body:null,text:async()=>{throw new Error('read');}}),'network','body_unreadable'],
+  ['over-cap body',async()=>http(200,'<html>'+'x'.repeat(2*1024*1024+10)),'network','body_truncated'],
+ ]){
+  const failedRun=await own(fetcher);
+  assert.equal(failedRun.status,200,label);
+  assert.deepEqual([failedRun.body.outcome,failedRun.body.stopped,failedRun.body.failure],['failed',null,{cause,reason}],label);
+  assert.deepEqual(failedRun.body.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}},label);
+  assert.ok(!('structure' in failedRun.body.observation),label+': no structural result');
+ }
+ assert.equal(world.calls.length,sent2,'the own fetchers never touch the shared world');
  // a signal answer is recorded once and nothing else is sent
  world.statuses['27205']=429;
  const sent1=world.calls.length;

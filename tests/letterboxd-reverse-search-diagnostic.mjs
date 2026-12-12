@@ -52,7 +52,8 @@ for(const [over,reason] of [[{upstreamMode:'observe'},'cooldown_not_enforced'],[
  assert.equal(o.utf8BytesOfDecodedText,Buffer.byteLength(markup,'utf8'));
  assert.equal(o.completeMarkup,true);
  assert.equal(o.lazyPosterTags,1);
- assert.deepEqual(o.componentClasses,[{name:'(other)',count:1},{name:'FilmPoster',count:1},{name:'LazyPoster',count:1}],'a name outside the bounded identifier shape is one bucket');
+ assert.deepEqual(o.componentClasses,[{name:'LazyPoster',count:1},{name:'FilmPoster',count:1}],'only the fixed vocabulary is named, in a fixed order');
+ assert.deepEqual([o.unknownComponentTags,o.unknownComponentDistinct],[1,1],'any other value is only counted');
  assert.equal(o.attributes['data-item-link'],1);assert.equal(o.attributes['data-target-link'],1);assert.equal(o.attributes['data-item-name'],1);assert.equal(o.attributes['data-film-slug'],0);
  assert.equal(o.filmHrefs,1);assert.equal(o.distinctFilmHrefs,1);assert.equal(o.searchResultItems,2);assert.equal(o.reactComponentTags,1);assert.equal(o.scriptTags,1);
  assert.equal(o.candidateCount,0,'the canary link is not a valid film path, so the transport grammar finds none');
@@ -63,8 +64,12 @@ for(const [over,reason] of [[{upstreamMode:'observe'},'cooldown_not_enforced'],[
  assert.equal(V.observeSearchStructure(page('<p>There were no matches for your search</p>')).noResultsPhrase,true);
  assert.deepEqual(V.observeSearchStructure(undefined).componentClasses,[]);
  // counts are capped, and the component list is bounded
- const many=V.observeSearchStructure('<div data-component-class="A"></div>'.repeat(5)+Array.from({length:30},(_,i)=>`<div data-component-class="C${i}"></div>`).join(''));
- assert.equal(many.componentClasses.length,10);assert.equal(many.componentClasses[0].name,'A');
+ const many=V.observeSearchStructure('<div data-component-class="LazyPoster"></div>'.repeat(5)+Array.from({length:30},(_,i)=>`<div data-component-class="C${i}"></div>`).join(''));
+ assert.deepEqual(many.componentClasses,[{name:'LazyPoster',count:5}]);assert.deepEqual([many.unknownComponentTags,many.unknownComponentDistinct],[30,30]);
+ // a value shaped like a valid identifier, a slug or a token is upstream text: it is counted and NEVER retained, in any output shape
+ const shaped=V.observeSearchStructure(`<div data-component-class="${CANARY}"></div><div data-component-class="film-slug-inception"></div><div data-component-class="tok_9f8e7d6c5b4a"></div>`);
+ assert.deepEqual([shaped.unknownComponentTags,shaped.unknownComponentDistinct,shaped.componentClasses],[3,3,[]]);
+ for(const secret of [CANARY,'film-slug-inception','tok_9f8e7d6c5b4a','Inception'])assert.ok(!JSON.stringify(shaped).includes(secret),'no raw attribute value survives: '+secret);
  // a client-rendered shell stays unknown: no result markers at all
  const shell=V.observeSearchStructure(page('<div id="app"></div><script src="/x.js"></script>'));
  assert.equal(shell.lazyPosterTags,0);assert.equal(shell.filmHrefs,0);assert.equal(shell.scriptTags,1);assert.equal(shell.candidateCount,0);
@@ -151,10 +156,37 @@ const transportOf=(w,over={})=>createReverseTransport({authorized:true,allowImpo
   const seen=V.observeSearchCapture(answer,'27205');
   assert.equal(seen.capture,'unavailable');assert.ok(!('structure' in seen),'a failed read keeps no structure');
  }
- // through the composition: one send, a captured=false outcome is still a final answer with no retry
- const w=world(()=>response(200,big));
- const out=await V.runSearchDiagnostic({env:{DB:rawDb},ids:['27205'],fetchImpl:w.fetchImpl,coordinator:coordinatorStub(),yieldToWatchlist:async()=>false,recheckPins:async()=>({ok:true})});
- assert.equal(w.calls.length,1);assert.equal(out.requests.transport.total,1);
+}
+
+// ===== 5a. a failed capture is a typed `failed` outcome through the REAL composition (the production byte cap, a throwing body read, a rejected fetch, a timeout), never `captured` =====
+{
+ const composeReal=w=>({env:{DB:rawDb},ids:['27205'],fetchImpl:w.fetchImpl,coordinator:coordinatorStub(),yieldToWatchlist:async()=>false,recheckPins:async()=>({ok:true})});
+ const failed=async(label,w,cause,reason)=>{
+  const out=await V.runSearchDiagnostic(composeReal(w));
+  assert.equal(out.ok,true,label);assert.equal(out.outcome,'failed',label);assert.equal(out.stopped,null,label);
+  assert.deepEqual(out.failure,{cause,reason},label);
+  assert.equal(w.calls.length,1,label+': one physical request, no retry');
+  assert.deepEqual(out.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}},label);
+  assert.ok(!('structure' in out.observation),label+': no structural result from a failed capture');
+  assert.equal(out.observation.capture,'unavailable',label);
+ };
+ // over the production cap (2 MiB): a body cut at the cap
+ await failed('over-cap',world(()=>response(200,page('<div data-component-class="LazyPoster" data-item-link="/film/inception/"></div>')+'x'.repeat(2*1024*1024+10))),'network','body_truncated');
+ await failed('unreadable',world(()=>({status:200,headers:headersOf({}),body:null,text:async()=>{throw new Error('read');}})),'network','body_unreadable');
+ await failed('rejected fetch',world(()=>{throw new Error('connection reset');}),'network',null);
+ await failed('timeout',world(()=>{throw Object.assign(new Error('timed out'),{name:'TimeoutError'});}),'timeout',null);
+ // a legitimate 3xx is still a capture, and received-but-incomplete markup is a capture whose `capture` says so
+ let w=world(()=>response(302,'',{location:'/film/inception/'}));
+ let out=await V.runSearchDiagnostic(composeReal(w));
+ assert.deepEqual([out.outcome,out.failure,w.calls.length],['captured',null,1]);
+ w=world(()=>response(200,'<html><body><div data-component-class="LazyPoster" data-item-link="/film/inception/"></div>'));
+ out=await V.runSearchDiagnostic(composeReal(w));
+ assert.deepEqual([out.outcome,out.observation.capture,out.observation.why],['captured','incomplete','incomplete_markup']);
+ // a shape-valid component-class value is never retained, through the composition result
+ w=world(()=>response(200,page(`<div data-component-class="${CANARY}"></div><div data-component-class="LazyPoster" data-item-link="/film/inception/"></div>`)));
+ out=await V.runSearchDiagnostic(composeReal(w));
+ assert.equal(out.outcome,'captured');assert.deepEqual(out.observation.structure.componentClasses,[{name:'LazyPoster',count:1}]);assert.equal(out.observation.structure.unknownComponentTags,1);
+ assert.ok(!JSON.stringify(out).includes(CANARY),'the canary copied into a component-class value does not survive the composition result');
 }
 
 // ===== 5. the composition: one send at most, no preflight, typed final stops =====

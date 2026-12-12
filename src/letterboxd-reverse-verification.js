@@ -191,22 +191,28 @@ function observe(answer,tmdb){
  return out;
 }
 // ===== the AIR-825 search diagnostic: bounded structural observation of ONE captured search answer =====
-// Only classes and counts leave this function: never page text, a title, a slug, a URL, a header value or any other substring of the response. Every count is capped, every name is from a fixed vocabulary or a
-// bounded identifier shape (and anything else is the single bucket `(other)`). The two size facts are labelled by what they are: the decoded text length in UTF-16 code units (`html.length`) and the UTF-8 length of that decoded text,
+// Only classes and counts leave this function: never page text, a title, a slug, a URL, a header value or any other substring of the response. Every count is capped and every name is from a fixed vocabulary;
+// any other `data-component-class` value is only counted, never retained. The two size facts are labelled by what they are: the decoded text length in UTF-16 code units (`html.length`) and the UTF-8 length of that decoded text,
 // which is NOT the number of bytes on the wire. The counters are diagnostics, not a recognizer: an unknown markup shape or a client-rendered response may remain unknown, and absence of a detected challenge or of a recognized result
 // is not proof of the underlying page semantics.
 const COUNT_CAP=100000;
 const cap=count=>Math.min(count,COUNT_CAP);
-const COMPONENT_NAME=/^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+// A fixed vocabulary of explicitly recognized structural component classes. `LazyPoster` is the only name proven on a real Letterboxd page in this repository; the others are unproven alternates worth counting. ANY other
+// attribute value is upstream text and is NEVER retained, whatever its spelling (a slug, a title or a token can be shaped like an identifier): it is only counted, as unknown tags and a distinct-unknown count.
+const KNOWN_COMPONENTS=Object.freeze(['LazyPoster','FilmPoster','Poster']);
 const MARKER_ATTRIBUTES=Object.freeze(['data-item-link','data-target-link','data-film-link','data-film-slug','data-film-id','data-item-slug','data-item-id','data-item-name']);
 const NO_RESULTS_PHRASES=Object.freeze([/\bno\s+(?:matches|results)\b/i,/\bcouldn['\u2019]t\s+find\b/i,/\bno\s+films?\s+(?:found|match)/i]);
 const FILM_HREF=/^(?:https:\/\/letterboxd\.com)?\/film\/[a-z0-9-]+\/?$/;
 const attrValues=(text,name)=>[...text.matchAll(new RegExp('\\b'+name+'\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')','gi'))].map(match=>match[1]??match[2]??'');
 export function observeSearchStructure(html){
  const text=typeof html==='string'?html:'';
- const components=new Map();
- for(const name of attrValues(text,'data-component-class')){const key=COMPONENT_NAME.test(name)?name:'(other)';components.set(key,(components.get(key)||0)+1);}
- const componentClasses=[...components].sort((left,right)=>right[1]-left[1]||left[0].localeCompare(right[0])).slice(0,10).map(([name,count])=>({name,count:cap(count)}));
+ const components=new Map(),unknown=new Set();
+ let unknownTags=0;
+ for(const name of attrValues(text,'data-component-class')){
+  if(KNOWN_COMPONENTS.includes(name))components.set(name,(components.get(name)||0)+1);
+  else{unknownTags++;if(unknown.size<COUNT_CAP)unknown.add(name);}
+ }
+ const componentClasses=KNOWN_COMPONENTS.filter(name=>components.has(name)).map(name=>({name,count:cap(components.get(name))}));
  const attributes={};
  for(const name of MARKER_ATTRIBUTES)attributes[name]=cap((text.match(new RegExp('\\b'+name+'\\s*=','gi'))||[]).length);
  const hrefs=attrValues(text,'href').filter(value=>FILM_HREF.test(value));
@@ -218,6 +224,8 @@ export function observeSearchStructure(html){
   candidateCount:searchFilmPaths(text).length,
   lazyPosterTags:cap(components.get('LazyPoster')||0),
   componentClasses,
+  unknownComponentTags:cap(unknownTags),
+  unknownComponentDistinct:cap(unknown.size),
   attributes,
   filmHrefs:cap(hrefs.length),
   distinctFilmHrefs:cap(new Set(hrefs).size),
@@ -353,7 +361,9 @@ export async function runPhase1(deps={}){
 // Composition of ONE search diagnostic (AIR-825). Every dependency is injected; an incomplete composition refuses before the first effect. It performs at most ONE physical send, counted at the physical boundary and refused
 // there a second time regardless of what a caller does: no preflight (so no TMDB request), no known-landing lookup, no recognizer, no `/tmdb/` request, no redirect follow, no retry and no second id. The pins are verified
 // again at the effect boundary and the whole composition is bounded by ONE deadline. A stop (challenge, 403, 429, priority, cooldown, deadline) is typed and final.
-// -> {ok:false, reason} | {ok:true, outcome:'captured'|'stopped', tmdb, observation, stopped:null|{reason}, requests:{preflight:{total:0}, transport:{...}}}
+// -> {ok:false, reason} | {ok:true, outcome:'captured'|'stopped'|'failed', tmdb, observation, stopped:null|{reason}, failure:null|{cause, reason}, requests:{preflight:{total:0}, transport:{...}}}
+// `captured`: a response was received and observed (`observation.capture` says `complete` or `incomplete`; a legitimate 3xx is a capture and is never followed). `stopped`: a typed stop (priority, cooldown, signal, challenge, deadline, changed pins).
+// `failed`: no response could be captured (a body cut at the byte cap, an unreadable body, a thrown or timed-out request): the preserved cause/reason, NO structure, NO retry.
 export async function runSearchDiagnostic(deps={}){
  const required=['env','fetchImpl','coordinator','yieldToWatchlist','recheckPins'];
  const missing=required.filter(name=>deps[name]===undefined||deps[name]===null);
@@ -379,7 +389,7 @@ export async function runSearchDiagnostic(deps={}){
   return fetchImpl(...args);
  };
  const requests=()=>({preflight:{total:0},transport:{...counts.transport}});
- const stop=(reason,observation=null)=>({ok:true,outcome:'stopped',tmdb,observation,stopped:{reason},requests:requests()});
+ const stop=(reason,observation=null)=>({ok:true,outcome:'stopped',tmdb,observation,stopped:{reason},failure:null,requests:requests()});
  let pinCheck;try{pinCheck=await within(()=>recheckPins());}catch{pinCheck={ok:false,reason:'pins_unreadable'};}
  if(pinCheck===STOP)return stop('composition_deadline_exceeded');
  if(!plain(pinCheck)||pinCheck.ok!==true)return stop('pins_changed:'+(plain(pinCheck)&&typeof pinCheck.reason==='string'?pinCheck.reason:'unknown'));
@@ -391,7 +401,10 @@ export async function runSearchDiagnostic(deps={}){
  try{answer=await within(()=>transport.captureSearch({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
  if(answer===STOP)return stop('composition_deadline_exceeded');
  const observation=observeSearchCapture(answer,tmdb);
+ // a transport FAILURE that is not a typed stop (a body cut at the byte cap, an unreadable body, a thrown or timed-out request) is NOT a capture: the outcome is `failed` with the preserved reason/cause, no structure and no retry
+ if(plain(answer)&&answer.kind==='failure'&&answer.stop!==true)return {ok:true,outcome:'failed',tmdb,observation,stopped:null,failure:{cause:typeof answer.cause==='string'?answer.cause:null,reason:typeof answer.reason==='string'?answer.reason:null},requests:requests()};
+ if(!plain(answer)||(answer.kind!=='response'&&answer.kind!=='failure'))return {ok:true,outcome:'failed',tmdb,observation,stopped:null,failure:{cause:null,reason:'no_answer'},requests:requests()};
  if(plain(answer)&&answer.kind==='failure'&&answer.stop===true)return stop(typeof answer.reason==='string'?answer.reason:'transport_stop',observation);
  if(plain(answer)&&answer.kind==='response'&&(observation.capture==='unavailable'||observation.challenge===true))return stop(observation.challenge===true?'challenge':'signal',observation);
- return {ok:true,outcome:'captured',tmdb,observation,stopped:null,requests:requests()};
+ return {ok:true,outcome:'captured',tmdb,observation,stopped:null,failure:null,requests:requests()};
 }
