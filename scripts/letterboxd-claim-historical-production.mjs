@@ -498,6 +498,8 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
  return async(url,init={})=>{
   stats.requests++;
   const response=await fetchImpl(url,init);
+  // An HTTP 429 LATCHES at this boundary, whatever a caller later does with the error: `halted` is never cleared inside a run.
+  if(response?.status===429){stats.halted=true;stats.rateLimited=(stats.rateLimited||0)+1;}
   try{
    const payload=await response.clone().json();
    for(const item of Array.isArray(payload?.result)?payload.result:[]){stats.rowsRead+=Number(item?.meta?.rows_read||0);stats.rowsWritten+=Number(item?.meta?.rows_written||0);}

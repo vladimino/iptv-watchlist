@@ -29,7 +29,7 @@ export const EVENT_AUTHORITY_TRIGGERS=Object.freeze(['event_authority_assert_ins
 const TABLE='event_authority';
 const FENCE_TABLE='event_authority_assert';
 
-const unavailable=(cause,reason)=>{const error=failed('event_authority_unavailable',cause);if(reason)error.reason=reason;return error;};
+const unavailable=(cause,reason)=>{if(cause?.code==='write_uncertain'||cause?.name==='BudgetExceeded')return cause;const error=failed('event_authority_unavailable',cause);if(reason)error.reason=reason;return error;};
 // A D1 path refused while the legacy journal is authoritative (`r2`, or the migration is absent).
 export const eventAuthorityLegacyError=()=>failed('event_authority_legacy');
 // A legacy path refused after the switch (`d1`): the legacy journal is never written again.

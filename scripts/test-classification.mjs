@@ -600,6 +600,15 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-generation-staging.mjs": {
+  "suite": "core"
+ },
+ "events-d1-http-env.mjs": {
+  "suite": "core"
+ },
+ "events-size-bounds.mjs": {
+  "suite": "core"
+ },
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
@@ -657,6 +666,9 @@ export const FILES={
   "note": "AIR-928 library: frozen historical bodies of the retired Catalog Enrichment per-tick Event (provenance in the file). Executing it runs no check; the per-tick cohort, retirement and importer mapper tests import it."
  },
  "events-per-tick-r2-cleanup.mjs": {
+  "suite": "core"
+ },
+ "events-per-tick-d1-retire.mjs": {
   "suite": "core"
  },
  "events-per-tick-retirement.mjs": {
