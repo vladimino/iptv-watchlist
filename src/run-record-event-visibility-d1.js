@@ -17,8 +17,9 @@
 //   historical shape   the mapping is the one the history import applies to the archive (`mapLegacyObject`), including its self-proof that the mapped Event reproduces the legacy object, so a live and an imported Event of one type share a shape;
 //   no overwrite       an `epg` or `ratings` Event is create-only: a different body under the same id is `event_identity_conflict`, an inventory finding, never an overwrite. Only a `watchlist` removed film may be filled once with a
 //                      rating, by the shared publisher's closed lifecycle table (ADR 0240 decision 4); a replay of the frozen body of an enriched Event is a settled no-op;
-//   no silent loss     an Event that does not fit the inline path is REFUSED WHOLE (`event_inline_bound_exceeded`), never truncated and never capped: the mark stays, the legacy path is unchanged, and the sizing gate says why. The uncapped
-//                      EPG watchlist is a product fact, not a limit. The exceptional sealed staging of decision 7 and the real D1 limits stay pre-activation gates of AIR-720 (a separately agreed bounded proof), not decided here.
+//   no silent loss     an Event above the inline bound is NEVER truncated or capped (the uncapped EPG watchlist is a product fact). Its children are staged under the caller's FINITE grant (`stageBudget`, ADR 0240 decision 7) and the
+//                      finalization joins the checkpoint batch like the inline plan; a grant that does not cover it is the typed owed `event_stage_in_progress` (the mark stays), and without the staging carrier it is refused whole
+//                      (`event_inline_bound_exceeded`). The sizing gate (`measureRunRecordEvent`) still reports against the inline bound.
 //
 // NOT HERE: a second publisher, a universal outbox, a scheduler, a new table, column or index, or any Worker wiring. Late ratings and removal references use the delivered AIR-791 module (`settleRemovalRefD1`,
 // `enrichRecentRemovalRatingsD1`, `resolveEventRefs`); this module only reads reference states for a run record (`removalRefStatesD1`).
