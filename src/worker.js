@@ -2142,7 +2142,7 @@ async function* iterateLedgerItems(env,view,holder,reentry,options,active){
  }finally{stopped=true;release();kick();try{await task;}catch{}}
 }
 // AIR-444: the segment writes of one archive commit take the full fence at most this many writes or milliseconds apart (see planDiscoveryLedger).
-const ARCHIVE_SEGMENT_FENCE_EVERY=8,ARCHIVE_SEGMENT_FENCE_MS=20000,ARCHIVE_SEGMENT_CONCURRENCY=2;
+const ARCHIVE_SEGMENT_FENCE_EVERY=8,ARCHIVE_SEGMENT_FENCE_MS=20000,ARCHIVE_SEGMENT_CONCURRENCY=1;
 // Sanitized counters of the archive loop, for its exit and its error marker. The four times do not overlap: `fenceMs` is every full fence of the
 // commit (segments, manifest and pointer), `readMs` the reads of the existing segments, `putMs` the bucket puts of the segments alone; what is left of
 // `elapsedMs` is serialization, hashing and the manifest and pointer puts.
@@ -2247,6 +2247,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   epgBoundary(runId,'seal_stage_archive_begin','enter',{items:departures.length});
   const writeId=crypto.randomUUID(),at=new Date().toISOString(),count=start?.segmentCount||LEDGER_ARCHIVE_SEGMENTS,bySegment=new Map();
   for(const record of departures){const segment=ledgerArchiveSegment(record.key,count);if(!bySegment.has(segment))bySegment.set(segment,[]);bySegment.get(segment).push(record);}
+  epgBoundary(runId,'seal_stage_archive_grouped','exit',{elapsedMs:Date.now()-archiveStarted,items:departures.length,count:bySegment.size});
   const segments=Array.from({length:count},(_,segment)=>start?.segments?.[segment]||{segment,object:null,sha256:null,items:0,bytes:0});
   // AIR-533: the segment read, merge, serialization and create-only put of up to ARCHIVE_SEGMENT_CONCURRENCY segments overlap (on 18 Nov 2026 the 64
   // sequential puts were 86 s and the reads 19 s of a 147 s archive). Every segment of a window is fenced together before the window starts (the
@@ -2265,11 +2266,11 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
    const readAt=Date.now(),segmentItems=await readLedgerSegment(env,start,segment);tally.readMs+=Date.now()-readAt;
    for(const record of records){const payload=JSON.parse(record.json);if(archivedPayloadNewer(payload,segmentItems[payload.key]?.payload))segmentItems[payload.key]={payload,envelope:{archivedAt:at,archivedFromProgrammeRunId:publishedRunId,archiveWriteId:writeId}};}
    const object=ledgerArchiveSegmentKey(segment,writeId),written=await writeLedgerSegment(env,object,{schemaVersion:1,segment,writeId,items:segmentItems},putGuard,tally);
-   tally.segments++;if(tally.segments%16===0)epgBoundary(runId,'seal_stage_archive_segments','exit',{segments:tally.segments,count:bySegment.size,elapsedMs:Date.now()-archiveStarted});tally.bytes+=written.bytes;
+   tally.segments++;if(tally.segments%4===0)epgBoundary(runId,'seal_stage_archive_segments','exit',{segments:tally.segments,count:bySegment.size,elapsedMs:Date.now()-archiveStarted});tally.bytes+=written.bytes;
    segments[segment]={segment,object,sha256:written.sha256,items:Object.keys(segmentItems).length,bytes:written.bytes};
   };
   const archiveGuarded=async entry=>{try{await archiveSegment(entry);}catch(error){windowFailed=windowFailed||error;throw error;}};
-  // A window never crosses a fence boundary (2, 2, 2, 2 writes per fence of 8), so the cadence of AIR-444 is exactly the sequential one.
+  // A window never crosses a fence boundary (one write per window, eight per fence), so the cadence of AIR-444 is exactly the sequential one.
   for(let from=0;from<ordered.length;){
    const due=sinceFence>=ARCHIVE_SEGMENT_FENCE_EVERY||Date.now()-lastFenceAt>=ARCHIVE_SEGMENT_FENCE_MS;
    const size=Math.min(ARCHIVE_SEGMENT_CONCURRENCY,ordered.length-from,due?ARCHIVE_SEGMENT_CONCURRENCY:ARCHIVE_SEGMENT_FENCE_EVERY-sinceFence);
@@ -2836,7 +2837,7 @@ async function withEpgTrace(env,body,work){
 }
 // A closed set of boundaries around the large allocations of the staged publication and the only numeric fields they may carry. The counts
 // are allocation proxies (bytes the code already knows), not heap measurements: workerd offers no heap figure to read.
-const EPG_BOUNDARIES=new Set(['epg_scan_fetch','epg_scan_inputs','epg_scan_parse','epg_programme_read','epg_report_build','epg_pre_seal','seal_stage_plan_locate','seal_stage_plan_view','seal_stage_plan_manifest','seal_stage_plan_reentry','seal_stage_plan_collect','seal_stage_plan_chain','seal_stage_archive_begin','seal_stage_archive_segments','seal_stage_emit_begin','seal_stage_payload_put','seal_ledger_begin','seal_ledger_read','seal_ledger_batches','seal_ledger_archive','seal_payload_get','seal_payload_text','seal_payload_parse']);
+const EPG_BOUNDARIES=new Set(['epg_scan_fetch','epg_scan_inputs','epg_scan_parse','epg_programme_read','epg_report_build','epg_pre_seal','seal_stage_plan_locate','seal_stage_plan_view','seal_stage_plan_manifest','seal_stage_plan_reentry','seal_stage_plan_collect','seal_stage_plan_chain','seal_stage_archive_begin','seal_stage_archive_grouped','seal_stage_archive_segments','seal_stage_emit_begin','seal_stage_payload_put','seal_ledger_begin','seal_ledger_read','seal_ledger_batches','seal_ledger_archive','seal_payload_get','seal_payload_text','seal_payload_parse']);
 const EPG_BOUNDARY_FIELDS=['elapsedMs','bytes','items','batches','cursor','total','count','segments'];
 function epgBoundary(runId,boundary,edge,fields={}){
  try{

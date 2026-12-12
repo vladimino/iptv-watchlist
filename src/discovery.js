@@ -383,13 +383,29 @@ function movieAuthorityTitles(movie){
  const alternates=(movie?.alternative_titles?.titles||[]).filter(item=>['RU','UA','US','GB'].includes(item.iso_3166_1)).map(item=>item.title);
  return [...new Set([movie?.title,movie?.original_title,...localized,...alternates].filter(Boolean))];
 }
+// AIR-721: the language TMDB EXPLICITLY states for the title of this response. The request asks for ru-RU and the same response lists `translations`, each tagged with its own iso_639_1: the title is Russian only when that list holds a
+// `ru` translation whose own title is this very value. Nothing is inferred from Cyrillic letters, the request locale or a difference from the original title; no match is no claim. The result is the provenance the Film
+// admission carries to the canonical localization source (the shape `declaredLanguage` of src/localization-resolution.js reads), or null. An unchanged value keeps its first observation time, so a re-read is not a new observation.
+function movieTitleSource(movie,old=null,now=()=>new Date().toISOString()){
+ const title=typeof movie?.title==='string'?movie.title.trim():'';
+ if(!title)return null;
+ const hit=(movie?.translations?.translations||[]).some(item=>item?.iso_639_1==='ru'&&typeof item?.data?.title==='string'&&item.data.title.trim()===title);
+ if(!hit)return null;
+ const kept=old?.titleSource&&typeof old.titleSource==='object'&&old.titleSource.languageValue===title&&typeof old.titleSource.observedAt==='string'?old.titleSource.observedAt:null;
+ // The verified ORIGINAL title of the same response (never the legacy `candidate.title` fallback of the record's own `original`), so the canonical write never takes a localized or EPG title for it.
+ const original=typeof movie?.original_title==='string'&&movie.original_title.trim()?movie.original_title.trim():null;
+ return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:title,...(original?{originalTitle:original}:{}),observedAt:kept||now()};
+}
 function catalogFilmFromDetail(movie,candidate,old,programmeRunId,id,writeAvailability=true){
  // AIR-746: this record is written back whole; built from a projection it would drop every field the projection does not carry.
  if(isCatalogIndexProjection(old))throw new Error('discovery_catalog_film_not_hydrated');
  const people=(entries,prefix)=>(entries||[]).slice(0,10).map(person=>({id:prefix+'/'+person.id,name:person.name,original:person.name}));
  const localized=(movie.translations?.translations||[]).filter(item=>['ru','uk','en'].includes(item.iso_639_1)).map(item=>item.data?.title);
  const alternates=(movie.alternative_titles?.titles||[]).filter(item=>['RU','UA','US','GB'].includes(item.iso_3166_1)).map(item=>item.title);
- return touchCanonicalFilm({...(old||{}),discoveredAt:old?.discoveredAt||new Date().toISOString(),id,tmdbId:String(movie.id),url:'https://www.themoviedb.org/movie/'+movie.id,title:movie.title||candidate.title,original:movie.original_title||candidate.title,aliases:[...new Set([...(old?.aliases||[]),...movieAuthorityTitles(movie)])],movieTitles:[...new Set([...(old?.movieTitles||[]),...movieAuthorityTitles(movie)])],year:Number(movie.release_date?.slice(0,4))||candidate.year,genres:(movie.genres||[]).map(genre=>genre.name),synopsis:movie.overview||candidate.description||null,runtime:movie.runtime,poster:movie.poster_path?'https://image.tmdb.org/t/p/w342'+movie.poster_path:null,directors:people((movie.credits?.crew||[]).filter(person=>person.job==='Director'),'tmdb_director'),actors:people(movie.credits?.cast,'tmdb_actor')},candidate,programmeRunId,writeAvailability,true);
+ const record={...(old||{}),discoveredAt:old?.discoveredAt||new Date().toISOString(),id,tmdbId:String(movie.id),url:'https://www.themoviedb.org/movie/'+movie.id,title:movie.title||candidate.title,original:movie.original_title||candidate.title,aliases:[...new Set([...(old?.aliases||[]),...movieAuthorityTitles(movie)])],movieTitles:[...new Set([...(old?.movieTitles||[]),...movieAuthorityTitles(movie)])],year:Number(movie.release_date?.slice(0,4))||candidate.year,genres:(movie.genres||[]).map(genre=>genre.name),synopsis:movie.overview||candidate.description||null,runtime:movie.runtime,poster:movie.poster_path?'https://image.tmdb.org/t/p/w342'+movie.poster_path:null,directors:people((movie.credits?.crew||[]).filter(person=>person.job==='Director'),'tmdb_director'),actors:people(movie.credits?.cast,'tmdb_actor')};
+ const titleSource=movieTitleSource(movie,old);
+ if(titleSource)record.titleSource=titleSource;else delete record.titleSource;
+ return touchCanonicalFilm(record,candidate,programmeRunId,writeAvailability,true);
 }
 // AIR-503: an EPG title is evidence of an airing, not a title of the Film. A new normalized title key joins the aliases only when the
 // identity of the observation was confirmed independently (`tmdb_detail`, `owner`). A spelling of a key the Film already has is cosmetic and

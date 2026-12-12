@@ -187,6 +187,16 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-title-source.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-events.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "canonical-epg-person-producer-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -563,6 +573,18 @@ export const FILES={
  "canonical-person-v1-parity.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-reconcile.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-proof.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-diagnostics.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-retention.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -771,6 +793,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-baseline.mjs": {
+  "suite": "core"
+ },
+ "personal-baseline-import.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -1328,6 +1353,9 @@ export const FILES={
  "watchlist-listing-evidence.mjs": {
   "suite": "core"
  },
+ "watchlist-listing-operator.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
@@ -1536,6 +1564,10 @@ export const FILES={
  "event-film-titles-lib.mjs": {
   "suite": "support",
   "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
+ },
+ "event-film-titles-ui-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the real browser renderer and toast code in a vm, fed with a response of the real Events route. Executing this file runs no check; discovery-title-source-events.mjs imports it."
  },
  "event-film-titles-ui.mjs": {
   "suite": "core"
@@ -1752,7 +1784,19 @@ export const FILES={
  "film-person.mjs": {
   "suite": "core"
  },
+ "film-prediction-film-state.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-film-state-callers.mjs": {
+  "suite": "core"
+ },
  "film-prediction-read-facade.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-import-loader.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-import.mjs": {
   "suite": "core"
  },
  "film-prediction-reconciler.mjs": {
@@ -2352,6 +2396,10 @@ export const FILES={
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; counts are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-legacy-holder-loader.mjs": {
+  "suite": "core",
+  "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-p18-s2-journal-writers.mjs": {
   "suite": "core",
