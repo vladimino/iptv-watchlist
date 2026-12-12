@@ -1,10 +1,10 @@
 # Canonical Film search: actual-D1 workload measurement (S5b)
 
-Status: **writer phases Done; reader phases prepared, not executed.** This runbook is the scoped
-measurement procedure for [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md) decisions
-3, 4, 8 and 10. Owner split 09.12.2026: writer readiness W1/W2 is [AIR-878](https://trello.com/c/4GJhyRxo)
-(Done); reader readiness R1/R2 is [AIR-899](https://trello.com/c/dBmAI1Jw) and starts only after Done
-[AIR-877](https://trello.com/c/2VbBwzmE) (index populated to zero parity). The offline kit is
+Status: **writer phases Done; R1 executed; R2 prepared outline only, not executed.** This runbook is the
+scoped measurement procedure for [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md)
+decisions 3, 4, 8 and 10. Owner split 09.12.2026: writer readiness W1/W2 is
+[AIR-878](https://trello.com/c/4GJhyRxo) (Done); reader readiness R1/R2 is
+[AIR-899](https://trello.com/c/dBmAI1Jw) after Done [AIR-877](https://trello.com/c/2VbBwzmE). The offline kit is
 `scripts/film-search-measure.mjs` (emit / verify-step / verify / summarize, the pattern of the
 [Film/Person E6 measurement](film-person-e6-budget-measurement.md)); its statements are pinned by digest
 in `tests/film-search-measure.mjs`. Nothing here authorizes a production read, a write, schema apply,
