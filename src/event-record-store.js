@@ -135,8 +135,25 @@ export function archiveSortKey(id,occurredAt){
  return String(9999999999999-at).padStart(13,'0')+'1'+String(id);
 }
 
-export const validateEvent=event=>validate(event);
-function validate(event,{staged=false}={}){
+// `fit` (AIR-720 P1.4a, Prediction details): the details bound is the EXACT fit of the parent statement (its SQL text plus every bound value, counted as the repository counts bound text) within the one
+// documented D1 statement of 100,000 bytes, instead of the conservative 90,000-byte inline bound. It is an opt-in of the callers whose payload is admitted by a statement budget of its own; the global bound
+// is unchanged, and an Event whose parent statement still does not fit is refused whole (never truncated).
+export const D1_STATEMENT_BYTES=100000;
+const COLUMN_BYTES=2000000;
+export const validateEvent=(event,options)=>validate(event,options);
+// The parent statement as the STRICTEST transport renders it (the operator's literal SQL: a text value is its UTF-8 bytes in quotes, every apostrophe doubled; scripts/d1-adapter.mjs `literal`, the same count as the
+// outbox's `literalBytes`). A Worker prepared statement carries the value as a bound parameter instead, so this is the conservative measure for both.
+const literalBytes=value=>value==null?4:typeof value==='number'?String(value).length:2+bytesOf(value)+(String(value).split("'").length-1);
+export function parentStatementBytes(input,{archive=false}={}){
+ const sql=archive?ARCHIVE_INSERT:RECORD_INSERT;
+ const sortKey=archive?(archiveSortKey(input.id,input.occurred)||''):'';
+ // gen and rev_digest are 64 hex characters each; the counts are numbers of at most 4 digits each; the occurrence is bound once (live) or twice (archive).
+ const binds=[input.id,input.type,input.occurred,...(archive?[input.occurred,sortKey]:[]),'0'.repeat(64),'0'.repeat(64),input.phase??null,input.detailsText,1000,1000];
+ return bytesOf(sql)+binds.reduce((sum,value)=>sum+literalBytes(value),0);
+}
+// The staged admission shape of an oversize Event (ADR 0240 decision 7): the same validation, with the fan-out above the inline bound allowed (it is then staged, never truncated).
+export const validateEventStaged=event=>validate(event,{staged:true});
+function validate(event,{staged=false,fit=false,archive=false,external=false,wide=false}={}){
  const id=String(event?.id??''),type=String(event?.type??'');
  // An archive identity is the legacy id as stored, up to the 160 characters the legacy reference parser accepts (ADR 0240 decision 1); a LIVE
  // first publication stays within 120 (checked where a row would be inserted), so an existing archive Event of 121 to 160 characters can still be
@@ -153,7 +170,10 @@ function validate(event,{staged=false}={}){
  if(typeof detailsText!=='string')throw fault('event_invalid_details');
  // The details travel in the parent row's one statement and are never staged: a value above the bound is refused whole. The reference and source FAN-OUT is the unbounded dimension; above the inline
  // bound it is the exceptional sealed-generation staging of ADR 0240 decision 7 (publishEvent only, and only where the staging schema is installed), never a truncation or a product cap.
- if(bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
+ // `external`: the details are NOT bound into the parent statement (they are selected from a frozen row in the same batch and compared chunk by chunk), so only the 2,000,000-byte column bound applies.
+ // An ARCHIVE row (historical import) is bounded by the 2,000,000-byte column only: the operator transports an oversized parent statement with bound parameters (scripts/published-epg-production.mjs `boundStatements`).
+ if(external||wide){if(bytesOf(detailsText)>COLUMN_BYTES)throw fault('event_inline_bound_exceeded');}
+ else if(!fit&&bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
  const oversize=refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES;
  if(oversize&&!staged)throw fault('event_inline_bound_exceeded');
  const seen=new Set();
@@ -179,7 +199,9 @@ function validate(event,{staged=false}={}){
   if(seenSource.has(key))throw fault('event_invalid_source');
   seenSource.add(key);
  }
- return {id,type,occurred,phase,refs,sources,details,detailsText,oversize};
+ const result={id,type,occurred,phase,refs,sources,details,detailsText,oversize};
+ if(fit&&parentStatementBytes(result,{archive})>D1_STATEMENT_BYTES)throw fault('event_inline_bound_exceeded');
+ return result;
 }
 
 // ---- SQL ------------------------------------------------------------------------------------------------------------------
@@ -313,15 +335,26 @@ function childStatements(env,event,gen,{skipSources=0,skipRefs=0,limit=Infinity}
  flush();
  return {statements,sources:sourceCount,refs:refCount};
 }
-function parentStatement(env,event,gen,archive=null){
+function parentStatement(env,event,gen,archive=null,detailsFrom=null){
  const refs=event.refs,sources=event.sources;
+ // A live parent whose details come from a frozen row in the same batch (`detailsFrom` {sql, binds}: one scalar subquery): the same insert with the details bind replaced by the subquery.
+ if(detailsFrom&&!archive)return env.DB.prepare(RECORD_INSERT.replace("?,0,?,?,?,?,? FROM n","?,0,?,?,("+detailsFrom.sql+"),?,? FROM n")).bind(event.id,event.type,event.occurred,gen,gen,event.phase,...detailsFrom.binds,refs.length,sources.length);
  return archive
   ?env.DB.prepare(ARCHIVE_INSERT).bind(event.id,event.type,event.occurred,event.occurred,archiveSortKey(event.id,event.occurred),gen,gen,event.phase,event.detailsText,refs.length,sources.length)
   :env.DB.prepare(RECORD_INSERT).bind(event.id,event.type,event.occurred,gen,gen,event.phase,event.detailsText,refs.length,sources.length);
 }
 const legacyKeyStatement=(env,event,legacyKey,archive)=>env.DB.prepare("INSERT INTO event_legacy_key (legacy_key,event_id,etag,uploaded_at) VALUES (?,?,?,?)").bind(legacyKey,event.id,archive?.etag??null,archive?.uploadedAt??null);
-function insertStatements(env,event,gen,legacyKey,archive=null){
- const statements=[parentStatement(env,event,gen,archive),...childStatements(env,event,gen).statements];
+// The mapped details a frozen-row parent must hold, proven chunk by chunk AFTER the insert and BEFORE any witness: the stored length in characters and bytes, then every bounded slice equal to the text the digest was computed
+// over. Each slice is its own bounded statement (no one oversized bind); the chunks are taken by code point, the unit of SQLite `substr`/`length`.
+const DETAILS_CHUNK=20000;
+function detailsProof(env,event){
+ const points=Array.from(event.detailsText);
+ const out=[assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND length(details)=? AND length(CAST(details AS BLOB))=?)",[event.id,points.length,bytesOf(event.detailsText)],'incomplete')];
+ for(let at=0;at<points.length;at+=DETAILS_CHUNK)out.push(assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND substr(details,?,?)=?)",[event.id,at+1,Math.min(DETAILS_CHUNK,points.length-at),points.slice(at,at+DETAILS_CHUNK).join('')],'incomplete'));
+ return out;
+}
+function insertStatements(env,event,gen,legacyKey,archive=null,detailsFrom=null){
+ const statements=[parentStatement(env,event,gen,archive,detailsFrom),...(detailsFrom?detailsProof(env,event):[]),...childStatements(env,event,gen).statements];
  if(legacyKey)statements.push(legacyKeyStatement(env,event,legacyKey,archive));
  return statements;
 }
@@ -398,7 +431,8 @@ const COLUMN={rating:'rating',ratingObservedAt:'rating_observed_at',explainedBy:
 // AIR-789: the READ-ONLY classification of a frozen input against the row that is already visible, by the same rules attemptOnce applies inside its batch (digest of the original or of the current revision,
 // then the closed per-type table). It writes nothing and is a plan only: the publish batch re-asserts every premise at commit. -> {kind:'replay'|'settled'|'mutation'|'conflict'}
 export async function classifyAgainstVisible(state,event){
- const input=validate(event);
+ // Classification only (nothing is planned or written here): a WIDE input (decision 7) is classified by the same rules; its writes go through the staged composition.
+ const input=event&&event.detailsText!==undefined?event:validate(event,{staged:true});
  const {row}=state;
  if(row.type!==input.type)return {kind:'conflict'};
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
@@ -612,8 +646,8 @@ export const REAP_CANDIDATE="SELECT event_id,gen,attempt FROM event_stage WHERE 
 // write (a foreign key refuses an unknown one); it is stored apart from the reference as written and never enters the digest. A source
 // reference without a verified film.id leaves it null. An unknown key on a reference is refused: a shape that does not fit has a delivery
 // gate, never a silent loss.
-export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null}={}){
- const input=validate(event,{staged:!archive});
+export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,archive=null,stageBudget=null,fit=false}={}){
+ const input=validate(event,{staged:!archive,fit,archive:!!archive,wide:!!archive});
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  // AIR-796: the ONE Events authority gate of every D1 publication (every type, admission and lifecycle mutation alike). Refuses before any write unless the marker proves `d1`; the
  // batch then asserts `d1` at that generation at commit (src/event-authority.js).
@@ -639,8 +673,8 @@ export async function publishEvent(env,event,{witness=[],registerLegacyKey=true,
 // the same body a no-op (RAISE(IGNORE)) and any other body under the same id a whole-batch abort (`event_identity_conflict`). The schema is
 // probed here and a missing or partial one is refused before anything is planned (fail-closed). No lifecycle mutation is planned: an
 // existing Event of another revision is the publisher's concern (publishEvent), never a slot close's.
-export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
- const input=validate(event);
+export async function planEventInsert(env,event,{registerLegacyKey=true,fit=false,detailsFrom=null}={}){
+ const input=validate(event,{fit:fit&&!detailsFrom,external:!!detailsFrom});
  if(input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
  const verdict=await readEventRecordSchema(env);
  if(verdict!=='active')throw fault('event_record_schema_absent');
@@ -648,7 +682,7 @@ export async function planEventInsert(env,event,{registerLegacyKey=true}={}){
  const authority=await requireD1Route(env);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  const legacyKey=registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;
- const statements=[fenceStatement(env,d1BatchCondition(authority)),...insertStatements(env,input,gen,legacyKey),
+ const statements=[fenceStatement(env,d1BatchCondition(authority)),...insertStatements(env,input,gen,legacyKey,null,detailsFrom),
   assertStatement(env,"EXISTS (SELECT 1 FROM event_record WHERE id=? AND (gen=? OR rev_digest=?)) AND "+COMPLETE,[input.id,gen,gen,input.id],'incomplete')];
  return {id:input.id,gen,statements};
 }
@@ -661,7 +695,7 @@ async function runBatch(env,statements){
 }
 async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive=null){
  const state=await snapshot(env,input.id);
- const fence=fenceStatement(env,archive?legacyBatchCondition(authority):d1BatchCondition(authority));
+ const fence=fenceStatement(env,archive?legacyBatchCondition(authority,{allowClosed:true}):d1BatchCondition(authority));
  const acknowledge=witnessStatements(env,witness);
  if(!state){
   if(!archive&&input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');

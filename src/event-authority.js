@@ -3,8 +3,9 @@
 // unchanged. Its only runtime effect is that the shared D1 publisher (src/event-record-store.js) and the D1 reader (src/event-record-reader.js) of 0059 refuse until the marker is `d1`.
 //
 // Two modes, one transition: `r2` (the legacy journal serves and takes every write; D1 Event rows, archive rows included, are hidden) and `d1` (the D1 tables serve and take every
-// write; the legacy journal is never read or written again). `d1` is terminal (the triggers of 0062 enforce it). There is no `closed` state, no per-type mode and no universal hold:
-// the quiescence of decision 8 uses the existing writer, drain and admission controls, and this marker is only the single switch that follows the final fenced parity pass.
+// write; the legacy journal is never read or written again). `d1` is terminal (the triggers of 0062 enforce it). There is no third routing state and no per-type mode: the marker is only the single
+// switch that follows the final fenced parity pass. The C2 window additionally uses ONE temporary, reversible WRITE-ADMISSION flag (staged carrier migrations/staged/event-write-admission.sql, read below as `authority.admission`),
+// which is deliberately NOT part of the route: readers and routing ignore it, so closing writes never interrupts the legacy feed.
 //
 // Safety invariants (the pattern of src/letterboxd-admission-authority.js, ADR 0207 decision 1):
 // - LEGACY ROUTING NEEDS POSITIVE PROOF. A path may take the legacy route only when (a) a FRESH read proves the marker migration is not installed (schema version below 62 AND no object of
@@ -28,6 +29,9 @@ export const EVENT_AUTHORITY_TABLES=Object.freeze(['event_authority','event_auth
 export const EVENT_AUTHORITY_TRIGGERS=Object.freeze(['event_authority_assert_insert','event_authority_one_way','event_authority_chain','event_authority_no_replace','event_authority_keep']);
 const TABLE='event_authority';
 const FENCE_TABLE='event_authority_assert';
+const ADMISSION_TABLE='event_write_admission';
+const INFLIGHT_TABLE='event_write_inflight';
+export const eventWriteClosedError=()=>failed('event_write_closed');
 
 const unavailable=(cause,reason)=>{if(cause?.code==='write_uncertain'||cause?.name==='BudgetExceeded')return cause;const error=failed('event_authority_unavailable',cause);if(reason)error.reason=reason;return error;};
 // A D1 path refused while the legacy journal is authoritative (`r2`, or the migration is absent).
@@ -63,7 +67,7 @@ const ROW_SQL='SELECT a.mode AS mode,a.generation AS generation,a.switched_at AS
 // Anything that is not one of these three answers throws `event_authority_unavailable`.
 export async function readEventAuthority(env){
  const db=database(env);
- if(!db)return {mode:'r2',proof:'not_installed',generation:0,installed:false,version:null};
+ if(!db)return {mode:'r2',proof:'not_installed',generation:0,installed:false,version:null,admission:{installed:false,closed:false}};
  let head;
  try{head=await one(db,HEAD_SQL);}catch(error){throw unavailable(error,'read_failed');}
  if(!head||Number(head.contract_rows)!==1||head.version_type!=='integer'||!Number.isInteger(Number(head.version)))throw unavailable(new Error('event_authority_contract_invalid'),'contract_invalid');
@@ -71,7 +75,7 @@ export async function readEventAuthority(env){
  if(reserved===0){
   // The only legitimate absence is a schema BELOW the migration AND no object of it at all (trigger-only or index-only residue is a damaged install, never absence). At 62 or later
   // a missing marker is a damaged schema.
-  if(version<EVENT_AUTHORITY_SCHEMA)return {mode:'r2',proof:'not_installed',generation:0,installed:false,version};
+  if(version<EVENT_AUTHORITY_SCHEMA)return {mode:'r2',proof:'not_installed',generation:0,installed:false,version,admission:{installed:false,closed:false}};
   throw unavailable(new Error('event_authority_missing_at_schema_'+version),'table_missing');
  }
  // Something of the marker exists: all of it must, with the integrity contract (tables, the five triggers on their own tables, the named fence abort, the one-way, chain, no-replace
@@ -90,7 +94,20 @@ export async function readEventAuthority(env){
  const generation=Number(row.generation);
  const valid=(row.mode==='r2'&&generation===0&&row.switched_at==null)||(row.mode==='d1'&&generation===1&&typeof row.switched_at==='string');
  if(!valid)throw unavailable(new Error('event_authority_row_invalid'),'invalid_row');
- return {mode:row.mode,proof:row.mode==='r2'?'explicit_r2':'d1',generation,installed:true,version};
+ const admission=await readWriteAdmission(db);
+ return {mode:row.mode,proof:row.mode==='r2'?'explicit_r2':'d1',generation,installed:true,version,admission};
+}
+
+// The TEMPORARY write-admission control of the C2 window (staged carrier migrations/staged/event-write-admission.sql). It is NOT part of the routing contract: `eventRoute` and every reader ignore it, so closing
+// writes never interrupts the legacy feed. -> {installed, closed}. Absent table = {installed:false,closed:false}; an unreadable or invalid row is `event_authority_unavailable` (never "open").
+async function readWriteAdmission(db){
+ let present;
+ try{present=await one(db,"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='"+ADMISSION_TABLE+"') AS n");}catch(error){throw unavailable(error,'read_failed');}
+ if(!present||Number(present.n)===0)return {installed:false,closed:false};
+ let row;
+ try{row=await one(db,'SELECT closed FROM '+ADMISSION_TABLE+' WHERE id=1');}catch(error){throw unavailable(error,'read_failed');}
+ if(!row||(Number(row.closed)!==0&&Number(row.closed)!==1))throw unavailable(new Error('event_write_admission_invalid'),'admission_invalid');
+ return {installed:true,closed:Number(row.closed)===1};
 }
 
 // Pure. The route of a read authority: 'legacy' or 'd1'. An authority that is not one of the proven states throws `event_authority_unavailable`.
@@ -121,6 +138,8 @@ export async function requireD1Route(env){
 export async function guardLegacyEventWrite(env){
  const authority=await readEventAuthority(env);
  if(eventRoute(authority)!=='legacy')throw eventAuthorityD1Error();
+ // The temporary write admission (C2 window): a closed admission refuses the legacy put before it happens. A precheck only (not atomic with the R2 effect); the residual is one in-flight put.
+ if(authority.admission?.closed)throw eventWriteClosedError();
  return authority;
 }
 
@@ -131,15 +150,18 @@ const D1_ROW='EXISTS (SELECT 1 FROM '+TABLE+" WHERE id=1 AND mode='d1' AND gener
 // The condition a LEGACY fenced D1 batch asserts: {sql, params}, one boolean expression. Read as "migration absent": the tables must STILL be absent at commit (a batch prepared before the
 // migration was applied cannot commit after it; the statement never names the missing table, which would fail at prepare time). Read as `r2`: the row must still say `r2` at the same
 // generation. Any other authority has no legacy batch.
-export function legacyBatchCondition(authority){
+export function legacyBatchCondition(authority,{allowClosed=false}={}){
  if(eventRoute(authority)!=='legacy')throw eventAuthorityD1Error();
  if(authority.proof==='not_installed')return {sql:ABSENT,params:[]};
- return {sql:R2_ROW,params:[authority.generation]};
+ return {sql:R2_ROW+admissionClause(authority,allowClosed),params:[authority.generation]};
 }
+// The write-admission clause of a fenced batch: only when the control was INSTALLED at the read. It asserts `closed=0` at commit, atomically with the batch. The history import passes `allowClosed` (its final pass is the one
+// writer that must run while the others are closed).
+const admissionClause=(authority,allowClosed)=>!allowClosed&&authority.admission?.installed?' AND EXISTS (SELECT 1 FROM '+ADMISSION_TABLE+' WHERE id=1 AND closed=0)':'';
 // The condition a D1 fenced batch asserts: mode `d1` at the generation the caller read. Only a `d1` authority has one.
 export function d1BatchCondition(authority){
  if(eventRoute(authority)!=='d1')throw eventAuthorityLegacyError();
- return {sql:D1_ROW,params:[authority.generation]};
+ return {sql:D1_ROW+admissionClause(authority,false),params:[authority.generation]};
 }
 // The fence statement of a condition (the caller prepares it on its own binding): an INSERT of the condition's value into the write-only sink `event_authority_assert`. The INSERT always
 // evaluates (there is no fence row whose absence could turn it into a no-op), a false, NULL or missing-marker condition aborts the WHOLE batch with `event_authority_fence`, and nothing is
@@ -151,3 +173,50 @@ export function fenceStatement(env,condition){
 }
 // The named abort of the sink trigger, or the sink's own CHECK when that trigger is missing: both are a refused (false) assertion.
 export const FENCE_VIOLATION=/event_authority_fence|event_authority_assert_ok/;
+
+// ---- the in-flight bracket of a LEGACY Event effect (C2 window, temporary; retired with the legacy writers) ------------------------------------------------------------------------------------------------
+// ONE shared seam for every legacy R2 journal effect (a put or delete under events/items/ or events/pub/, a publication commit, a legacy mutation). `withLegacyEventWrite(env, writer, effect)`:
+//   1. the marker/closed precheck (`guardLegacyEventWrite`), then REGISTRATION: one batch inserts a token only while the admission row says `closed=0` and asserts that it did, so a registration either
+//      happens before the close (and is counted by the drain) or is refused (`event_write_closed`); there is no third outcome;
+//   2. the effect runs;
+//   3. the token is released ONLY after the effect returned (settled). An effect that threw has an unknown outcome (the put may have landed), so its token stays UNRESOLVED unless the error carries
+//      `noEffect` (a refusal raised before any put). No timer, no TTL and no automatic recovery releases a token: an unresolved token stops the switch and is the owner's to dispose.
+// Without the admission control installed there is no registration (the C2 preflight requires it installed). The effect's result and errors pass through unchanged.
+export async function withLegacyEventWrite(env,writer,effect){
+ const authority=await guardLegacyEventWrite(env);
+ let token=null;
+ if(authority.admission?.installed){
+  token=globalThis.crypto.randomUUID();
+  try{
+   // The registration commits only while the marker STILL proves `r2` at the generation just read AND admission is open (one commit-time condition, `legacyBatchCondition`), then the insert must change one row.
+   await env.DB.batch([
+    fenceStatement(env,legacyBatchCondition(authority)),
+    env.DB.prepare('INSERT INTO '+INFLIGHT_TABLE+' (token,writer,registered_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM '+ADMISSION_TABLE+' WHERE id=1 AND closed=0)').bind(token,String(writer).slice(0,64),new Date().toISOString()),
+    fenceStatement(env,{sql:'changes() = 1',params:[]}),
+   ]);
+  }catch(error){
+   if(FENCE_VIOLATION.test(String(error?.message??error)))throw eventWriteClosedError();
+   throw unavailable(error,'registration_failed');
+  }
+ }
+ let result;
+ try{result=await effect();}
+ catch(error){
+  if(token&&error?.noEffect===true)await releaseLegacyEventWrite(env,token);
+  throw error;
+ }
+ if(token)await releaseLegacyEventWrite(env,token);
+ return result;
+}
+// A failed release leaves the token unresolved (the safe direction: it blocks the drain and the owner reconciles it); it never fails the settled effect.
+async function releaseLegacyEventWrite(env,token){
+ try{await env.DB.prepare('DELETE FROM '+INFLIGHT_TABLE+' WHERE token=?').bind(token).run();return true;}
+ catch{return false;}
+}
+// The drain proof: admission closed AND no unresolved registration. -> {installed, closed, unresolved:[{token,writer,registered_at}], drained}. Read-only.
+export async function legacyEventWritesDrained(env){
+ const authority=await readEventAuthority(env);
+ if(!authority.admission?.installed)return {installed:false,closed:false,unresolved:[],drained:false};
+ const rows=await many(database(env),'SELECT token,writer,registered_at FROM '+INFLIGHT_TABLE+' ORDER BY registered_at');
+ return {installed:true,closed:authority.admission.closed,unresolved:rows,drained:authority.admission.closed&&rows.length===0};
+}
