@@ -91,7 +91,9 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(planned.schemaPin,73);
  assert.ok(planned.lifecycle.includes('index-image-consistency'));
  assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
- assert.ok(planned.lifecycle.includes('assertShadowWritable'));
+ assert.ok(planned.lifecycle.some(step=>/assertShadowWritable/.test(step)));
+ assert.ok(planned.lifecycle.some(step=>/keyset-paged-catalog-reads/.test(step)));
+ assert.ok(planned.lifecycle.some(step=>/retain-sanitized-parity/.test(step)));
  assert.match(planned.productionMigrationOperator,/NOT used/);
  assert.match(planned.orchestrator,/runShadowLifecycle/);
 
@@ -118,6 +120,38 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(proved.lifecycle.indexImage.ok,true);
  assert.ok(proved.lifecycle.tableCounts?.film?.exported>0);
  assert.equal(proved.lifecycle.tableCounts.film.exported,proved.lifecycle.tableCounts.film.loaded);
+ // P1.1c: measurement delivery — per-class parity/work/provider + export/load budget retained.
+ const sample=proved.lifecycle.classes[0];
+ assert.equal(sample.parity?.ok,true,'class parity retained');
+ assert.ok(sample.work?.readerTotals,'class reader work retained');
+ assert.ok(Number.isFinite(sample.work.readerTotals.driverRows));
+ assert.ok(Number.isFinite(sample.work.readerTotals.probeStatements));
+ assert.ok(Number.isFinite(sample.work.readerTotals.hydrationStatements));
+ assert.ok(Number.isFinite(sample.work.readerTotals.latencyMs));
+ assert.ok(sample.work.perPage?.every(p=>typeof p.plan==='string'&&p.plan),'per-page plan retained');
+ assert.ok(sample.provider&&Number.isFinite(sample.provider.rowsReadProvider),'per-class provider delta retained');
+ assert.equal('filmId' in (sample.witness||{}),false,'sanitized witness has no filmId');
+ assert.ok(proved.lifecycle.catalogReadPages?.film_search_term>1,'term table spanned >1 keyset page under pageRows=2');
+ assert.ok(Number.isFinite(proved.lifecycle.budget.exportRowsRead),'export rows_read in budget');
+ assert.ok(Number.isFinite(proved.lifecycle.budget.exportMs),'export duration in budget');
+ assert.ok(Number.isFinite(proved.lifecycle.budget.loadRowsWritten),'load rows_written in budget');
+ assert.ok(proved.lifecycle.phases?.export&&proved.lifecycle.phases?.load);
+}
+
+// Bounded keyset post-load read (no unbounded SELECT).
+{
+ const budget=Harness.createBudget();
+ let pages=0;
+ const rows=Array.from({length:5},(_,i)=>({id:'r'+i,v:i}));
+ const fetched=await Harness.readAllKeyset(async(sql)=>{
+  pages+=1;
+  assert.match(sql,/ORDER BY id LIMIT 2/);
+  if(pages===1){assert.doesNotMatch(sql,/\bWHERE\b/);return rows.slice(0,2);}
+  if(pages===2){assert.match(sql,/WHERE \(id\) > \('r1'\)/);return rows.slice(2,4);}
+  assert.match(sql,/WHERE \(id\) > \('r3'\)/);return rows.slice(4);
+ },{sql:'SELECT id, v FROM t',orderBy:'id',pageRows:2});
+ assert.equal(fetched.pages,3);
+ assert.equal(fetched.rows.length,5);
 }
 
 // Dormancy: operator module only.

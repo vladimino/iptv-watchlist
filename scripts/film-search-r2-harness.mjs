@@ -429,6 +429,87 @@ export function renderKeyset(table,after,pageRows){
  return `${table.sql}${joiner}${clause} ORDER BY ${table.orderBy} LIMIT ${pageRows}`;
 }
 
+// Bounded keyset read of a full table/query through the metered traversal path (no unbounded SELECT).
+// `fetchPage(sql) -> rows[]` is injected (typically travDb.prepare(...).all().results).
+export async function readAllKeyset(fetchPage,{sql,orderBy,pageRows=R2_CAPS.exportPageRows}={}){
+ if(typeof fetchPage!=='function')throw new R2HarnessError('configuration','readAllKeyset requires fetchPage');
+ if(typeof sql!=='string'||!sql)throw new R2HarnessError('configuration','readAllKeyset sql is required');
+ if(typeof orderBy!=='string'||!orderBy)throw new R2HarnessError('configuration','readAllKeyset orderBy is required');
+ const table={sql,orderBy,keyset:true};
+ const rows=[];
+ let pages=0;
+ let after=null;
+ for(;;){
+  const rendered=renderKeyset(table,after,pageRows);
+  const page=await fetchPage(rendered);
+  if(!Array.isArray(page))throw new R2HarnessError('provider_shape','readAllKeyset page must be a rows array');
+  pages+=1;
+  rows.push(...page);
+  if(page.length<pageRows)break;
+  after=keysetCursor(page[page.length-1],orderBy);
+ }
+ return {rows,pages};
+}
+
+export function budgetSnapshot(budget,{requests=null}={}){
+ return {
+  pagesTotal:budget.pagesTotal,
+  rowsReadProvider:budget.rowsReadProvider,
+  providerDuration:budget.providerDuration,
+  exportRowsRead:budget.exportRowsRead,
+  exportMs:budget.exportMs,
+  loadStatements:budget.loadStatements,
+  loadBytes:budget.loadBytes,
+  loadRowsWritten:budget.loadRowsWritten,
+  msWall:Date.now()-budget.startedAt,
+  requests,
+ };
+}
+
+export function budgetDelta(before,after){
+ const num=(a,b)=>typeof a==='number'&&typeof b==='number'?b-a:null;
+ return {
+  pagesTotal:num(before.pagesTotal,after.pagesTotal),
+  rowsReadProvider:num(before.rowsReadProvider,after.rowsReadProvider),
+  providerDuration:num(before.providerDuration,after.providerDuration),
+  requests:num(before.requests,after.requests),
+ };
+}
+
+// Sanitized per-class evidence for the GO result / published file (no titles, raw q, or film ids).
+export function sanitizeClassEvidence(result){
+ const witness=result?.witness&&typeof result.witness==='object'
+  ?Object.fromEntries(Object.entries(result.witness).filter(([key])=>!/^(filmId|name|tokens|q)$/i.test(key)))
+  :null;
+ const work=result?.work||null;
+ return {
+  id:result.id,
+  pages:result.pages,
+  emptyContinuations:result.emptyContinuations,
+  parity:result.parity?{
+   ok:!!result.parity.ok,
+   unique:!!result.parity.unique,
+   actualCount:result.parity.actualCount,
+   expectedCount:result.parity.expectedCount,
+  }:null,
+  work:work?{
+   pages:work.pages,
+   emptyContinuations:work.emptyContinuations,
+   readerTotals:work.readerTotals,
+   perPage:(work.perPage||[]).map(page=>({
+    index:page.index,
+    plan:page.plan,
+    empty:page.empty,
+    workBound:page.workBound,
+    items:page.items,
+    reader:page.reader,
+   })),
+  }:null,
+  provider:result.provider||null,
+  witness,
+ };
+}
+
 export async function exportAll(prodAdapter,budget,{tables=EXPORT_TABLES,pageRows=R2_CAPS.exportPageRows}={}){
  if(!prodAdapter?.readOnly)throw new R2HarnessError('configuration','production exports require readOnly W2 adapter (writes refused before send)');
  const exported={};
@@ -573,6 +654,9 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
  return {id:table.id,mode:'insert',rows:loaded};
 }
 
+// Identity: re-verify GO-bound fresh shadow uuid+name once before the load phase and again before
+// each EXPORT_TABLE begins (not before every insert batch within a table). The immutable uuid from
+// create is bound for the whole run via expectedShadow; wrong/production uuid refuses.
 export async function loadExports(shadowAdapter,exported,budget,{
  tables=EXPORT_TABLES,
  accounting=null,
@@ -997,12 +1081,12 @@ export function emitPlan(){
   orchestrator:'runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name}})',
   lifecycle:[
    'describe-prod','export-all','create-shadow-fresh','describe-shadow','schema-chain-to-pin-'+SCHEMA_PIN,
-   'assertShadowWritable','load-exports','consistency+per-table-counts','index-image-consistency','canonical-displayTitles',
-   'derive-queries','traverse-8-classes','oracle-parity','assert-not-stopped+within-caps','drop-shadow-guarded',
+   'assertShadowWritable-per-EXPORT_TABLE','load-exports','consistency+per-table-counts','keyset-paged-catalog-reads','index-image-consistency','canonical-displayTitles',
+   'derive-queries','traverse-8-classes+retain-sanitized-parity/work/provider','oracle-parity','assert-not-stopped+within-caps','drop-shadow-guarded',
   ],
   operatorCommands:emitOperatorRun().commands,
   collaborators:['ReadModel.displayTitles / canonical displayTitles against shadow','authority open on shadow','identity reads against shadow'],
-  providerAccounting:'every export/load/traversal/collaborator statement records actual numeric meta through adapters; sticky STOP latch; terminal assertWithinCaps; missing meta fails closed',
+  providerAccounting:'every export/load/traversal/collaborator statement records actual numeric meta through adapters; sticky STOP latch; terminal assertWithinCaps; missing meta fails closed; result retains per-class provider deltas and export/load budget',
   executableEntry:'node scripts/film-search-r2-harness.mjs plan|run|prove — prove runs offline mock E2E through runShadowLifecycle (no Cloudflare)',
  };
 }
@@ -1016,12 +1100,14 @@ export function emitOperatorRun(){
   commands:[
    '1. createW2Adapter({readOnly:true, databaseId:PRODUCTION_TARGET.uuid, timeoutMs:120000, target:{...,maxBatchStatements:R2_CAPS.loadBatchStatements,maxBatchBytes:R2_CAPS.loadBatchBytes}, ...creds}) → prodAdapter; verifyIdentity(prod, PRODUCTION_TARGET)',
    '2. Cloudflare D1 create database name=iptv-s5b-r2-shadow (STOP if name exists); record returned uuid; createW2Adapter writable with the same timeoutMs + maxBatch* pins → shadowAdapter; verifyIdentity + assertShadowWritable',
-   '3. Apply migrations/*.sql in order until schema_contract.version === '+SCHEMA_PIN+' on shadow (file-by-file; identity re-check via assertShadowWritable before each write batch); STOP on mismatch; no retries',
-   '4. runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name:SHADOW_NAME}, schemaPin:'+SCHEMA_PIN+', options:DEFAULT_OPTIONS, pageRows:R2_CAPS.exportPageRows}) — ONE adapter-injected orchestrator; every SELECT after load is metered; sticky STOP latch',
+   '3. Apply migrations/*.sql in order until schema_contract.version === '+SCHEMA_PIN+' on shadow (file-by-file; bind the immutable create uuid as expectedShadow for the whole run; STOP on mismatch; no retries). Use the existing W2 manual create/migration/drop procedure under the exact GO — no separate automatic lifecycle CLI',
+   '4. runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name:SHADOW_NAME}, schemaPin:'+SCHEMA_PIN+', options:DEFAULT_OPTIONS, pageRows:R2_CAPS.exportPageRows}) — ONE adapter-injected orchestrator; identity re-check per EXPORT_TABLE (not every insert batch); keyset-paged post-load reads; sanitized per-class parity/work/provider deltas retained in the result',
    '5. On success or failure: dropShadowGuard then drop shadow; describe-gone. Never drop production uuid. Ambiguous create/drop → STOP and reconcile',
   ],
   orchestrator:'runShadowLifecycle',
+  identityFence:'assertShadowWritable before load phase and again before each EXPORT_TABLE; insert batches within a table share the GO-bound uuid without per-batch describe',
   stickyStop:'createReadOnlyTraversalDb serial critical section (holdpoint+send+record+terminal); budget.stop latches first fatal; queued/follow-up refuse before send',
+  measurementDelivery:'result.classes[] keeps sanitized parity + reader work (plan/driver/probe/hydration/latency) + per-class provider deltas; result.budget keeps exportRowsRead/exportMs/loadRowsWritten; result.phases export/load/catalog/traversal',
   offlineProof:'node scripts/film-search-r2-harness.mjs prove',
  };
 }
@@ -1132,6 +1218,7 @@ export async function runShadowLifecycle({
  if(requireMultiPage&&!Object.values(exported).some(pack=>pack.pages>1)){
   throw new R2HarnessError('export_pages','expected at least one export table to span >1 page under pageRows='+pageRows);
  }
+ const phaseExport=budgetSnapshot(runBudget,{requests:prodAdapter.requests?.length??null});
 
  const loadAccounting=[];
  await loadExports(shadowAdapter,exported,runBudget,{
@@ -1139,6 +1226,7 @@ export async function runShadowLifecycle({
   expectedShadow,
   productionUuid:production.uuid,
  });
+ const phaseLoad=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const travDb=traversalDbFromW2Adapter(shadowAdapter,runBudget);
  const env={DB:travDb};
@@ -1148,6 +1236,9 @@ export async function runShadowLifecycle({
  }
  async function qOne(sql,params=[]){
   return (await qAll(sql,params))[0]??null;
+ }
+ async function qPaged(sql,orderBy){
+  return readAllKeyset((rendered)=>qAll(rendered),{sql,orderBy,pageRows});
  }
 
  const counts={};
@@ -1178,16 +1269,28 @@ export async function runShadowLifecycle({
   tableCounts[table.id]={exported:exportedRows,loaded};
  }
 
- const films=await qAll('SELECT id, original_title FROM film ORDER BY id');
- const aliases=await qAll('SELECT film_id, kind, value FROM film_alias');
- const metadata=await qAll('SELECT film_id, year, runtime, genres_json FROM film_metadata');
- const watchlist=await qAll('SELECT film_id FROM watchlist_film');
- const termRows=await qAll('SELECT kind, term, film_id, name_id FROM film_search_term');
- const sortRows=await qAll('SELECT film_id, sort_key, unnamed FROM film_search_sort');
+ // Full post-load catalog/index reads are keyset-paged (R1-sized film_search_term must not be one unbounded SELECT).
+ const filmsPack=await qPaged('SELECT id, original_title FROM film','id');
+ const aliasesPack=await qPaged('SELECT film_id, kind, value FROM film_alias','film_id, kind, value');
+ const metadataPack=await qPaged('SELECT film_id, year, runtime, genres_json FROM film_metadata','film_id');
+ const watchlistPack=await qPaged('SELECT film_id FROM watchlist_film','film_id');
+ const termPack=await qPaged('SELECT kind, term, film_id, name_id FROM film_search_term','kind, term, film_id, name_id');
+ const sortPack=await qPaged('SELECT film_id, sort_key, unnamed FROM film_search_sort','film_id');
+ const catalogReadPages={
+  film:filmsPack.pages,film_alias:aliasesPack.pages,film_metadata:metadataPack.pages,
+  watchlist_film:watchlistPack.pages,film_search_term:termPack.pages,film_search_sort:sortPack.pages,
+ };
+ const films=filmsPack.rows;
+ const aliases=aliasesPack.rows;
+ const metadata=metadataPack.rows;
+ const watchlist=watchlistPack.rows;
+ const termRows=termPack.rows;
+ const sortRows=sortPack.rows;
  const ownerAuth=await qOne('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
  if(!ownerAuth||ownerAuth.mode!=='d1'||Number(ownerAuth.generation)<2){
   throw new R2HarnessError('owner_marker','shadow owner_review_authority must carry the non-default exported marker',{ownerAuth});
  }
+ const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');
  const displayTitles=new Map();
@@ -1212,10 +1315,17 @@ export async function runShadowLifecycle({
  const classResults=[];
  for(const klass of QUERY_CLASSES){
   assertNotStopped(runBudget);
-  classResults.push(await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog}));
+  const before=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
+  const raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+  const after=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
+  classResults.push({
+   ...raw,
+   provider:budgetDelta(before,after),
+  });
  }
  assertNotStopped(runBudget);
  assertWithinCaps(runBudget,{label:'lifecycle'});
+ const phaseDone=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  dropShadowGuard({
   described:{uuid:expectedShadow.uuid,name:expectedShadow.name},
@@ -1232,19 +1342,32 @@ export async function runShadowLifecycle({
   ok:true,
   classesDigest:CLASSES_DIGEST,
   schemaPin,
+  expectedShadow:{uuid:expectedShadow.uuid,name:expectedShadow.name},
   exportPages:Object.fromEntries(Object.entries(exported).map(([id,pack])=>[id,pack.pages])),
   tableCounts,
+  catalogReadPages,
   loadAccounting:loadAccounting.length,
   consistency:counts,
   indexImage:image,
-  ownerMarker:ownerAuth,
-  classes:classResults.map(r=>({id:r.id,pages:r.pages,emptyContinuations:r.emptyContinuations,witness:r.witness})),
+  ownerMarker:{mode:ownerAuth.mode,generation:ownerAuth.generation,writes:ownerAuth.writes},
+  // Sanitized per-class evidence: parity + reader work + provider deltas (no titles/raw q/ids).
+  classes:classResults.map(sanitizeClassEvidence),
+  phases:{
+   export:phaseExport,
+   load:budgetDelta(phaseExport,phaseLoad),
+   catalog:budgetDelta(phaseLoad,phaseCatalog),
+   traversal:budgetDelta(phaseCatalog,phaseDone),
+  },
   budget:{
    pagesTotal:runBudget.pagesTotal,
    rowsReadProvider:runBudget.rowsReadProvider,
    providerDuration:runBudget.providerDuration,
+   exportRowsRead:runBudget.exportRowsRead,
+   exportMs:runBudget.exportMs,
    loadStatements:runBudget.loadStatements,
    loadBytes:runBudget.loadBytes,
+   loadRowsWritten:runBudget.loadRowsWritten,
+   msWall:Date.now()-runBudget.startedAt,
    stop:runBudget.stop?runBudget.stop.code:null,
   },
  };
