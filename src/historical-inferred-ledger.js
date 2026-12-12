@@ -47,3 +47,13 @@ export async function readEvidenceRow(db,key){
 export function acceptedRowStoredGuard(key,filmId,scope){
  return {sql:'EXISTS (SELECT 1 FROM film_identity_evidence WHERE evidence_key=? AND film_id=? AND source_scope=?)',params:[key,filmId,scope]};
 }
+
+// The exact scoped withdrawal of ONE accepted-inference key (not "any retired row"): {evidenceKey} or null. Read only.
+export async function readWithdrawalOf(db,acceptedKey){
+ const row=await one(db,"SELECT evidence_key FROM film_identity_evidence WHERE scope_evidence_key=? AND polarity='refutes' AND route='owner_action' AND method='owner_statement' AND source_scope=? LIMIT 1",[String(acceptedKey),HISTORICAL_INFERRED_RULE]);
+ return row?{evidenceKey:row.evidence_key}:null;
+}
+// A document witness as ONE simple (non-recursive) guard condition: the owned Ratings document still has exactly the parts and etag the plan read. `fence` is {key, parts, etag} of `observeOwned`.
+export function documentWitnessGuard(fence){
+ return {sql:'(SELECT COUNT(*) FROM ratings_document WHERE key=? AND etag=?)=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=?',params:[fence.key,fence.etag,fence.parts,fence.key,fence.parts]};
+}

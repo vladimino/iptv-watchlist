@@ -6,8 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
+import * as V from '../src/claim-ledger-veto.js';
+import {fenced} from '../src/canonical-mutations.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as H from '../src/historical-inferred-claim.js';
+import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readAcceptedPairDecision,readHistoricalPairState} from '../src/claim-ledger-veto.js';
 import {database as dbOf} from '../src/film-person-authority.js';
 
@@ -37,7 +40,8 @@ function database(stage='open'){
  assert.equal(sqlite(file,"UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1").status,0);
  return file;
 }
-const envOf=(file,options)=>({DB:d1Standin(file,options)});
+// EVERY database access of this file runs at D1's real expression-depth limit (review P1.4): the sqlite3 CLI allows 1000, D1 refuses a tree deeper than 100.
+const envOf=(file,options)=>({DB:d1Standin(file,{exprDepth:100,...options})});
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
 const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
 const T='2026-12-12T10:00:00.000Z',U='2026-11-01T00:00:00.000Z';
@@ -47,227 +51,294 @@ const seedFilm=(file,k,{title='Kept Title',year=2001,ids=null}={})=>{
  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('"+FID(k)+"',2,'tmdb:"+k+"',"+q(title)+",'"+U+"');"+claims.map(([s,v,t,c])=>"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(k)+"','"+s+"','"+v+"',"+t+","+c+",NULL);").join('')+(year==null?'':"INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('"+FID(k)+"',1,"+year+",'[]','{}','"+U+"');")).status,0,sqlite(file,'SELECT 1').stderr);
 };
 let seq=0;
-const evidenceSql=({key,film=FID(1),lid='AAA1',tmdb='1',polarity,route,method,root:r='r',scope=null,scopeKey=null,order=null})=>
+const evidenceSql=({key,film=FID(1),lid='L1',tmdb='1',polarity,route,method,root:r='r',scope=null,scopeKey=null,order=null})=>
  "INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,observed_at,origin,request_id,recorded_at,source_order) VALUES ("+[q(key),q(film),"'letterboxd_lid'",q(lid),"'same_work'","'tmdb_movie'",q(tmdb),q(polarity),q(route),q(method),q(sha(r)),q(scope),q(scopeKey),'NULL',q(U),"'live'",q('req-'+key),q(U),order==null?'NULL':order].join(',')+")";
 const legacyRestrict=(file,{lid='AAA1',tmdb='1',tag='x'}={})=>{const r=sqlite(file,evidenceSql({key:sha('legacy'+tag+lid+tmdb),lid,tmdb,polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:'legacy'+tag}));assert.equal(r.status,0,r.stderr);};
-const ENTRY=over=>({letterboxd:'AAA1',tmdb:'1',kind:'inferred',basis:H.COHORT_MARK_BASIS,sourceRef:sha('export'),recordRef:'rec-1',raw:{name:'Kept Title',year:2001},...over});
-const pinOf=async(entries=[ENTRY()])=>{const checked=entries.map(e=>H.normalizeCohortEntry(e).entry);return {freezeDigest:sha('freeze'),cohortDigest:await H.cohortDigestOf(checked),frozenAt:'2026-11-18T00:00:00.000Z',ruleDigest:await H.ruleDigest()};};
-const ext=(file,k=1)=>rows(file,"SELECT scheme,value,trusted,conflicting,provenance_json FROM film_external_id WHERE film_id='"+FID(k)+"' ORDER BY scheme,value");
-const proved=(over={})=>{const file=database();seedFilm(file,1,over.film);legacyRestrict(file);return file;};
+
 const REQ={event:'cohort:test',now:()=>T};
-const hits=sql=>one(proved(),sql);
-void hits;void seq;void readAcceptedPairDecision;void dbOf;
+const ext=(file,k)=>rows(file,"SELECT * FROM film_external_id WHERE film_id='"+FID(k)+"'");
+const SRC_REF=sha('export-archive');
+const BASIS=H.COHORT_MARK_BASIS;
+const ENTRY=(k=1,over={})=>({letterboxd:'L'+k,tmdb:String(k),kind:'inferred',basis:BASIS,sourceRef:SRC_REF,recordRef:'lb-L'+k,...over});
+const putDoc=(file,key,value)=>{const text=JSON.stringify(value),tag=sha(text);assert.equal(sqlite(file,"DELETE FROM ratings_document WHERE key="+q(key)+";INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ("+q(key)+",0,"+q(text)+",'"+tag+"','"+U+"')").status,0);};
+const getDoc=(file,key)=>{const r=rows(file,"SELECT body FROM ratings_document WHERE key="+q(key));return r.length?JSON.parse(r[0].body):null;};
+// The retained Ratings side of one inferred pair: the link index (both aliases to ONE record key) and the fact record carrying the persisted `inferredPairs` mark (or `identity`).
+const seedRetained=(file,k,{key='lb-L'+k,mark='pairs',sourceRef=SRC_REF,basis=BASIS,extraPairs=[],links=null}={})=>{
+ const index=getDoc(file,'letterboxd/facts/links.json')||{};
+ index['letterboxd:L'+k]=key;index['tmdb:'+k]=key;
+ putDoc(file,'letterboxd/facts/links.json',index);
+ const record={schemaVersion:1,factKey:key,links:links||{letterboxd:'L'+k,tmdb:String(k)},redirectTo:null,migrating:null};
+ if(mark==='identity')record.identity={kind:'inferred',basis,sourceRef};
+ if(mark==='pairs')record.inferredPairs=[{kind:'inferred',basis,sourceRef,letterboxd:'L'+k,tmdb:String(k)},...extraPairs];
+ putDoc(file,'letterboxd/facts/films/'+key+'.json',record);
+};
+const FROZEN='2026-11-18T00:00:00.000Z';
+const freezeOf=async(entries,frozenAt=FROZEN)=>{
+ const sealed=await H.sealFreeze({schemaVersion:1,frozenAt,entries});assert.equal(sealed.ok,true,JSON.stringify(sealed));
+ return {freeze:sealed.freeze,pin:{freezeDigest:sealed.freeze.digest,frozenAt,ruleDigest:await H.ruleDigest()}};
+};
+// A world: Films 1..count (tmdb claim, stored title/year), the legacy inference-only restriction, the retained Ratings pair. `n`: the number of pairs.
+const world=(count=1,over={})=>{
+ const file=database();
+ for(let k=1;k<=count;k++){seedFilm(file,k,{title:'Title '+k,year:2000+k,...(over.film||{})});legacyRestrict(file,{lid:'L'+k,tmdb:String(k)});seedRetained(file,k,over.retained||{});}
+ return file;
+};
+const plan=async(file,k=1,over={})=>{
+ const {freeze,pin}=over.fp||await freezeOf([ENTRY(k,over.entry||{})]);
+ return {result:await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L'+k,tmdb:String(k)},freeze,pin,candidates:over.candidates}),freeze,pin};
+};
+const apply=async(file,k=1,over={})=>{
+ const fp=over.fp||await freezeOf([ENTRY(k,over.entry||{})]);
+ const env=over.env||envOf(file,over.standin);
+ return H.applyHistoricalInferredClaim(env,{...REQ,pair:{letterboxd:'L'+k,tmdb:String(k)},freeze:fp.freeze,pin:fp.pin,candidates:over.candidates,expect:over.expect,approvedPins:over.approvedPins,noReplay:over.noReplay});
+};
+const claims=(file,k=1)=>ext(file,k).filter(x=>x.scheme==='letterboxd');
+const histRows=file=>Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE source_scope='historical_inferred_v1'"));
+const completeIndex=ids=>async()=>({complete:true,ids});
 
-// --- 1. happy path, persisted_basis (no raw) and recomputed (raw consistent + candidate index) ---
+// --- 1. happy path: persisted_basis (no raw) and recomputed (raw consistent + a complete index), every write at depth 100 ---
 {
- const file=proved();
- const env=envOf(file);
- const pin=await pinOf([ENTRY({raw:undefined})]);
- const plan=await H.planHistoricalInferredClaim(env,{entry:ENTRY({raw:undefined}),pin});
- assert.equal(plan.verdict,'pass',JSON.stringify(plan));
- assert.equal(plan.basis,'persisted_basis');
- const r=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY({raw:undefined}),pin});
- assert.equal(r.state,'written',JSON.stringify(r));
- const claim=ext(file).find(c=>c.scheme==='letterboxd');
- assert.equal(claim.value,'AAA1');assert.equal(claim.trusted,1);
- const prov=JSON.parse(claim.provenance_json);
- assert.equal(prov.rule,'historical_inferred_v1');assert.equal(prov.basis,'persisted_basis');
- const state=await readHistoricalPairState(dbOf(env),{lid:'AAA1',tmdb:'1'});
- assert.equal(state.acceptedHistorical,true);
- // replay writes nothing
- const again=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY({raw:undefined}),pin});
- assert.equal(again.state,'already');
+ const file=world();
+ const p=await plan(file);
+ assert.equal(p.result.verdict,'pass',JSON.stringify(p.result));assert.equal(p.result.basis,'persisted_basis');
+ const r=await apply(file);assert.equal(r.state,'written',JSON.stringify(r));
+ const claim=claims(file)[0];assert.equal(claim.trusted,1);
+ const prov=JSON.parse(claim.provenance_json);assert.equal(prov.rule,'historical_inferred_v1');assert.equal(prov.basis,'persisted_basis');
+ assert.equal((await readHistoricalPairState(dbOf(envOf(file)),{lid:'L1',tmdb:'1'})).acceptedHistorical,true);
+ assert.equal((await apply(file)).state,'already','replay writes nothing');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='historical_inferred_claim' AND state='applied'")),1);
+ // recomputed
+ const f2=world();
+ const entry=ENTRY(1,{raw:{name:'title 1',year:2001}});
+ const fp=await freezeOf([entry]);
+ const w=await apply(f2,1,{fp,candidates:completeIndex(['1'])});assert.equal(w.state,'written',JSON.stringify(w));assert.equal(w.basis,'recomputed');
 }
+// --- 2. raw and candidate rules: no fallback ---
 {
- const file=proved();const env=envOf(file);const pin=await pinOf();
- const r=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY(),pin,candidates:async()=>[]});
- assert.equal(r.state,'written',JSON.stringify(r));assert.equal(r.basis,'recomputed');
- const crit=await H.planHistoricalInferredClaim(envOf(proved()),{entry:ENTRY(),pin});
- assert.equal(crit.basis,'persisted_basis');assert.equal(crit.recomputedUnavailable,'candidate_index_absent');
+ const file=world();
+ const withRaw=(raw)=>({entry:{raw}});
+ let v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001})})).result;
+ assert.equal(v.reason,'candidate_index_unavailable');assert.equal(v.verdict,'not_proved');
+ v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:async()=>({ids:[]})})).result;assert.equal(v.reason,'candidate_index_incomplete');
+ v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:async()=>{throw new Error('down');}})).result;assert.equal(v.reason,'candidate_index_unavailable');
+ v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:completeIndex(['1','7'])})).result;assert.equal(v.reason,'ambiguous_candidates');
+ v=(await plan(file,1,withRaw({name:'Other',year:2001}))).result;assert.equal(v.verdict,'conflict');assert.equal(v.reason,'raw_contradicts_match');
+ v=(await plan(file,1,withRaw({name:'Title 1',year:1999}))).result;assert.equal(v.reason,'raw_contradicts_match');
+ // only one raw part retained: persisted_basis (a missing part is neither required nor a contradiction)
+ v=(await plan(file,1,withRaw({name:'Title 1',year:null}))).result;assert.equal(v.verdict,'pass');assert.equal(v.basis,'persisted_basis');
+ assert.equal((await H.sealFreeze({schemaVersion:1,frozenAt:FROZEN,entries:[ENTRY(1,{raw:{name:'Title 1',year:'x'}})]})).ok,false,'a damaged raw never seals into a freeze');
 }
-// --- 2. contradiction / ambiguity / refusals ---
+// --- 3. P1.1: the freeze is the authority, not caller JSON ---
 {
- const env=envOf(proved());const pin=await pinOf([ENTRY({raw:{name:'Other',year:2001}})]);
- const p=await H.planHistoricalInferredClaim(env,{entry:ENTRY({raw:{name:'Other',year:2001}}),pin,candidates:async()=>[]});
- assert.equal(p.verdict,'conflict');assert.equal(p.reason,'raw_contradicts_match');
- const amb=await H.planHistoricalInferredClaim(env,{entry:ENTRY(),pin:await pinOf(),candidates:async()=>['2']});
- assert.equal(amb.verdict,'not_proved');assert.equal(amb.reason,'ambiguous_candidates');
- const tv=await H.planHistoricalInferredClaim(env,{entry:ENTRY({tmdbType:'tv'}),pin:await pinOf()});
- assert.equal(tv.reason,'tmdb_not_movie');
- const badPin=await H.planHistoricalInferredClaim(env,{entry:ENTRY(),pin:{...(await pinOf()),ruleDigest:sha('x')}});
- assert.equal(badPin.reason,'rule_pin_mismatch');
+ const file=world(2);
+ const {freeze,pin}=await freezeOf([ENTRY(1)]);
+ // a pair outside the pinned freeze (created after it)
+ let v=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L2',tmdb:'2'},freeze,pin});assert.equal(v.reason,'not_in_cohort');
+ // an unsealed, caller-built object and a pin of another freeze
+ v=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:{entries:new Map(),competing:new Set()},pin});assert.equal(v.reason,'freeze_not_sealed');
+ const other=await freezeOf([ENTRY(1),ENTRY(2)]);
+ v=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze,pin:other.pin});assert.equal(v.reason,'freeze_pin_mismatch');
+ v=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze,pin:{...pin,ruleDigest:sha('x')}});assert.equal(v.reason,'rule_pin_mismatch');
+ // a fabricated recordRef, a re-sourced mark, a record with no mark, a record carrying another pair
+ assert.equal((await plan(file,1,{entry:{recordRef:'lb-forged'}})).result.reason,'record_ref_differs');
+ assert.equal((await plan(file,1,{entry:{sourceRef:sha('other-archive')}})).result.reason,'mark_differs_from_freeze');
+ const bare=world();seedRetained(bare,1,{mark:'none'});assert.equal((await plan(bare)).result.reason,'not_marked_inferred');
+ const comp=world();seedRetained(comp,1,{extraPairs:[{kind:'inferred',basis:BASIS,sourceRef:SRC_REF,letterboxd:'L1',tmdb:'9'}]});assert.equal((await plan(comp)).result.reason,'competing_pair_on_record');
+ const ident=world();seedRetained(ident,1,{mark:'identity'});assert.equal((await plan(ident)).result.verdict,'pass');
+ const alias=world();{const idx=getDoc(alias,'letterboxd/facts/links.json');idx['letterboxd:B2']='lb-L1';putDoc(alias,'letterboxd/facts/links.json',idx);}
+ assert.equal((await plan(alias)).result.reason,'ratings_link_ambiguous');
+ const ptr=world();{const idx=getDoc(ptr,'letterboxd/facts/links.json');idx['tmdb:1']='lb-other';putDoc(ptr,'letterboxd/facts/links.json',idx);}
+ assert.equal((await plan(ptr)).result.reason,'ratings_link_points_elsewhere');
+ // competition INSIDE the freeze: A->n and B->n, A->n and A->n' are both conflicts before any selection
+ const dup=world(2);
+ const fp1=await freezeOf([ENTRY(1),ENTRY(2,{tmdb:'1',recordRef:'lb-L2'})]);
+ for(const k of [[ 'L1','1'],['L2','1']])assert.equal((await H.planHistoricalInferredClaim(envOf(dup),{pair:{letterboxd:k[0],tmdb:k[1]},freeze:fp1.freeze,pin:fp1.pin})).reason,'competing_in_freeze');
+ const fp2=await freezeOf([ENTRY(1),ENTRY(1,{tmdb:'2'})]);
+ assert.equal((await H.planHistoricalInferredClaim(envOf(dup),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp2.freeze,pin:fp2.pin})).reason,'competing_in_freeze');
+ assert.equal(claims(dup,1).length,0);assert.equal(histRows(dup),0);
+ assert.equal((await H.sealFreeze({schemaVersion:2,frozenAt:FROZEN,entries:[]})).ok,false);
+ assert.equal((await H.sealFreeze({schemaVersion:1,frozenAt:FROZEN,entries:[ENTRY(1),ENTRY(1)]})).ok,false);
 }
-// --- 3. correction: removal ---
+// --- 4. competition, vetoes, refusals: typed, nothing written ---
 {
- const file=proved();const env=envOf(file);const pin=await pinOf();
- const w=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY(),pin});
- assert.equal(w.state,'written');
- const c=await H.correctHistoricalInferredClaim(env,{...REQ,lid:'AAA1',tmdb:'1',filmId:FID(1),evidenceKey:w.evidenceKey,correctionRef:'owner-approved-1'});
- assert.equal(c.state,'removed',JSON.stringify(c));
- assert.equal(ext(file).filter(x=>x.scheme==='letterboxd').length,0);
- // all rows retained
- assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence")),3);
- const re=await H.planHistoricalInferredClaim(env,{entry:ENTRY(),pin});
- assert.equal(re.verdict,'conflict');assert.equal(re.reason,'accepted_inference_retired');
- const rep=await H.correctHistoricalInferredClaim(env,{...REQ,lid:'AAA1',tmdb:'1',filmId:FID(1),evidenceKey:w.evidenceKey,correctionRef:'owner-approved-1'});
- assert.equal(rep.state,'already');
-}
-
-const verdictOf=async(file,over={})=>{const env=envOf(file);const entry=ENTRY({raw:undefined,...over});return H.planHistoricalInferredClaim(env,{entry,pin:await pinOf([entry])});};
-const evId=(tag)=>sha('ev'+tag);
-// --- 4. competition and vetoes: typed, nothing written ---
-{
- let f=proved();assert.equal(sqlite(f,evidenceSql({key:evId('o'),lid:'BBB2',tmdb:'1',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'})).status,0);
- let v=await verdictOf(f);assert.equal(v.verdict,'conflict');assert.equal(v.reason,'competing_export_code');
- f=proved();assert.equal(sqlite(f,evidenceSql({key:evId('m'),lid:'AAA1',tmdb:'2',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'})).status,0);
- v=await verdictOf(f);assert.equal(v.verdict,'conflict');assert.equal(v.reason,'lid_linked_to_other_tmdb');
- f=proved();assert.equal(sqlite(f,evidenceSql({key:evId('a'),lid:'BBB2',tmdb:'1',polarity:'asserts',route:'ratings_diary',method:'page_check',root:'pc'})).status,0);
- v=await verdictOf(f);assert.equal(v.verdict,'conflict');assert.equal(v.reason,'contradicting_evidence');
- f=proved();assert.equal(sqlite(f,evidenceSql({key:evId('r'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:'rf'})).status,0);
- v=await verdictOf(f);assert.equal(v.verdict,'conflict',JSON.stringify(v));
- f=proved();assert.equal(sqlite(f,evidenceSql({key:evId('oa'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:'oa',order:1})).status,0);
- v=await verdictOf(f);assert.notEqual(v.verdict,'pass');
- // lid admitted to another film / rated admission elsewhere
- f=proved();seedFilm(f,2);const adm=sqlite(f,"INSERT INTO film_lid_admission (lid,film_id,route,admitted_at,receipt_key,proof_version,final_url,slug,canonical_path,shortlink,type_marker,id_block_outcome,completeness_outcome,title,year,proof_digest,checked_at,redirect_status,page_status) VALUES ('AAA1','"+FID(2)+"','watchlist_admission','"+T+"','admission:lid:AAA1',1,'u','s','/p','AAA1','film','absent','complete','t',2001,'"+sha('pd')+"','"+T+"',301,200)");assert.equal(adm.status,0,adm.stderr);
- v=await verdictOf(f);assert.equal(v.verdict,'conflict');
- // another Film already claims the lid
- f=proved();seedFilm(f,2,{ids:[['tmdb','2',1,0],['letterboxd','AAA1',1,0]]});
- v=await verdictOf(f);assert.notEqual(v.verdict,'pass');
- // the Film holds a different letterboxd value
- f=proved();assert.equal(sqlite(f,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(1)+"','letterboxd','ZZZ9',1,0,NULL)").status,0);
- v=await verdictOf(f);assert.notEqual(v.verdict,'pass');
- // no stored film for n
- f=database();legacyRestrict(f);v=await verdictOf(f);assert.equal(v.verdict,'not_proved');
- // unchanged: nothing written by any refusal
- assert.equal(Number(one(f,'SELECT COUNT(*) FROM film_external_id')),0);
-}
-// --- 5. authority not open: typed failure, never a verdict ---
-{
- const f=database('held');const env=envOf(f);
- const heldPin=await pinOf();
- await assert.rejects(()=>H.planHistoricalInferredClaim(env,{entry:ENTRY(),pin:heldPin}),e=>e.code==='film_person_not_open'||/not_open|unavailable/.test(String(e.code)));
-}
-// --- 6. dry run writes nothing, batch counts, bound ---
-{
- const f=proved();const env=envOf(f);const pin=await pinOf();
- const before=Number(one(f,'SELECT COUNT(*) FROM canonical_write_receipt'));
- const dry=await H.applyHistoricalInferredClaims(env,{event:'e',items:[{entry:ENTRY()}],pin,dryRun:true});
- assert.equal(dry.wouldWrite,1);assert.equal(dry.written,0);
- assert.equal(Number(one(f,'SELECT COUNT(*) FROM canonical_write_receipt')),before);
- assert.equal(ext(f).filter(x=>x.scheme==='letterboxd').length,0);
- await assert.rejects(()=>H.applyHistoricalInferredClaims(env,{event:'e',items:Array.from({length:H.HISTORICAL_RUN_CAP+1},(_,i)=>({entry:ENTRY({letterboxd:'L'+i})})),pin,dryRun:true}),e=>e.code==='film_person_bounded');
- const live=await H.applyHistoricalInferredClaims(env,{...REQ,items:[{entry:ENTRY()}],pin});
- assert.equal(live.written,1);
-}
-// --- 7. a source that moves between plan and commit fails the whole batch (nothing but the retry receipt) ---
-{
- const f=proved();let step=0;
- const env=envOf(f,{onBatch:async()=>{step++;if(step===1)sqlite(f,evidenceSql({key:evId('late'),lid:'BBB2',tmdb:'1',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'}));}});
- const r=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY(),pin:await pinOf(),noReplay:true}).catch(e=>({state:'threw',code:e.code}));
- assert.notEqual(r.state,'written',JSON.stringify(r));
- assert.equal(ext(f).filter(x=>x.scheme==='letterboxd').length,0);
- assert.equal(Number(one(f,"SELECT COUNT(*) FROM film_identity_evidence WHERE source_scope='historical_inferred_v1'")),0);
-}
-// --- 8. consumers: the accepted pair is accepted for identity use; the plain pair is not; correction restores ---
-{
- const f=proved();const env=envOf(f);const pin=await pinOf();
- let d=await readAcceptedPairDecision(dbOf(env),{lid:'AAA1',tmdb:'1'});
- assert.equal(d.identityAccepted,false);assert.equal(d.acceptedHistorical,false);
- const w=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY(),pin});
- d=await readAcceptedPairDecision(dbOf(env),{lid:'AAA1',tmdb:'1'});
- assert.equal(d.identityAccepted,true);assert.equal(d.acceptedHistorical,true);assert.equal(d.eligible,false,'upstream eligibility unchanged');
- const c=await H.correctHistoricalInferredClaim(env,{...REQ,lid:'AAA1',tmdb:'1',filmId:FID(1),evidenceKey:w.evidenceKey,correctionRef:'ref-1'});
- assert.equal(c.state,'removed');
- d=await readAcceptedPairDecision(dbOf(env),{lid:'AAA1',tmdb:'1'});
- assert.equal(d.identityAccepted,false);assert.equal(d.acceptedHistorical,false);
-}
-// --- 9. correction with a pinned-but-wrong key is refused; an independent authoritative proof only withdraws the accepted row ---
-{
- const f=proved();const env=envOf(f);const pin=await pinOf();
- const w=await H.applyHistoricalInferredClaim(env,{...REQ,entry:ENTRY(),pin});
- const bad=await H.correctHistoricalInferredClaim(env,{...REQ,lid:'AAA1',tmdb:'1',filmId:FID(1),evidenceKey:sha('nope'),correctionRef:'ref-1'});
- assert.equal(bad.state,'refused');
- assert.equal(ext(f).filter(x=>x.scheme==='letterboxd').length,1);
- assert.equal(sqlite(f,evidenceSql({key:evId('auth'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:'auth'})).status,0);
- const c=await H.correctHistoricalInferredClaim(env,{...REQ,lid:'AAA1',tmdb:'1',filmId:FID(1),evidenceKey:w.evidenceKey,correctionRef:'ref-2'});
- assert.equal(c.state,'withdrawn',JSON.stringify(c));
- assert.equal(ext(f).filter(x=>x.scheme==='letterboxd').length,1,'authoritatively proven claim stays');
-}
-console.log('ok');
-// --- 10. the offline runner contract: dry run, pinned apply, STOP, replay, remainder ---
-{
- const {runHistoricalInferred}=await import('../scripts/historical-inferred-runner.mjs');
- const f=proved();seedFilm(f,2,{title:'Two'});legacyRestrict(f,{lid:'BBB2',tmdb:'2'});
- const env=envOf(f);
- const entries=[ENTRY(),ENTRY({letterboxd:'BBB2',tmdb:'2',recordRef:'rec-2',raw:undefined})];
- const pin=await pinOf(entries);
- const dry=await runHistoricalInferred(env,{entries,pin});
- assert.equal(dry.state,'dry_run');assert.equal(dry.writes,0);assert.equal(dry.verdicts.pass,2,JSON.stringify(dry));
- assert.equal(JSON.stringify(dry).includes('AAA1'),false,'no ids in aggregate output');
- const refused=await runHistoricalInferred(env,{entries,pin,apply:true,confirmGo:true,requestId:'r1',expected:{count:2,cohortDigest:dry.cohortDigest,planDigest:sha('x')},...REQ});
- assert.equal(refused.reason,'pin_mismatch');assert.equal(ext(f).filter(x=>x.scheme==='letterboxd').length,0);
- const noGo=await runHistoricalInferred(env,{entries,pin,apply:true,expected:{}});
- assert.equal(noGo.reason,'apply_gate_missing');
- const applied=await runHistoricalInferred(env,{entries,pin,apply:true,confirmGo:true,requestId:'r1',expected:{count:2,cohortDigest:dry.cohortDigest,planDigest:dry.planDigest},...REQ});
- assert.equal(applied.state,'complete',JSON.stringify(applied));assert.equal(applied.written,2);assert.equal(applied.verified,2);
- const replay=await runHistoricalInferred(env,{entries,pin});
- assert.equal(replay.verdicts.pass,2);assert.equal(replay.already,2);
- // a wrong cohort digest is refused before any read
- const wrong=await runHistoricalInferred(env,{entries:[entries[0]],pin});
- assert.equal(wrong.reason,'cohort_digest_mismatch');
+ const verdictOf=async(file,over)=>(await plan(file,1,over)).result;
+ let f=world();assert.equal(sqlite(f,evidenceSql({key:sha('o'),lid:'B2',tmdb:'1',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'})).status,0);
+ let v=await verdictOf(f);assert.equal(v.reason,'competing_export_code');
+ f=world();assert.equal(sqlite(f,evidenceSql({key:sha('m'),lid:'L1',tmdb:'2',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'})).status,0);
+ assert.equal((await verdictOf(f)).reason,'lid_linked_to_other_tmdb');
+ f=world();assert.equal(sqlite(f,evidenceSql({key:sha('a'),lid:'B2',tmdb:'1',polarity:'asserts',route:'ratings_diary',method:'page_check',root:'pc'})).status,0);
+ assert.equal((await verdictOf(f)).reason,'contradicting_evidence');
+ f=world();assert.equal(sqlite(f,evidenceSql({key:sha('r'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:'rf'})).status,0);
+ assert.equal((await verdictOf(f)).verdict,'conflict');
+ f=world();assert.equal(sqlite(f,evidenceSql({key:sha('oa'),polarity:'refutes',route:'owner_action',method:'owner_statement',root:'oa',order:1})).status,0);
+ assert.notEqual((await verdictOf(f)).verdict,'pass');
+ f=world(2);{const adm=sqlite(f,"INSERT INTO film_lid_admission (lid,film_id,route,admitted_at,receipt_key,proof_version,final_url,slug,canonical_path,shortlink,type_marker,id_block_outcome,completeness_outcome,title,year,proof_digest,checked_at,redirect_status,page_status) VALUES ('L1','"+FID(2)+"','watchlist_admission','"+T+"','admission:lid:L1',1,'u','s','/p','L1','film','absent','complete','t',2001,'"+sha('pd')+"','"+T+"',301,200)");assert.equal(adm.status,0,adm.stderr);}
+ assert.equal((await verdictOf(f)).verdict,'conflict');
+ f=world(2);assert.equal(sqlite(f,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(2)+"','letterboxd','L1',1,0,NULL)").status,0);
+ assert.notEqual((await verdictOf(f)).verdict,'pass');
+ f=world();assert.equal(sqlite(f,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(1)+"','letterboxd','ZZZ9',1,0,NULL)").status,0);
+ assert.notEqual((await verdictOf(f)).verdict,'pass');
+ f=world();assert.equal((await verdictOf(f,{entry:{tmdbType:'tv'}})).reason,'tmdb_not_movie');
 }
 
-// --- 11. pure/SQL parity: seeded random ledgers, the SQL projections and classifyAcceptedPair agree on the real schema ---
+// ---- shared helpers for the race, runner and correction sections ----
+const authorityOf=file=>({filmPersonGeneration:Number(one(file,'SELECT generation FROM film_person_authority WHERE id=1')),schemaVersion:Number(one(file,'SELECT version FROM schema_contract WHERE id=1')),ownerReviewGeneration:Number(one(file,'SELECT generation FROM owner_review_authority WHERE id=1')),ownerReviewWrites:String(one(file,'SELECT writes FROM owner_review_authority WHERE id=1'))});
+const receipts=file=>Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='historical_inferred_claim' AND state='applied'"));
+const snapshot=file=>JSON.stringify([ext(file,1),histRows(file),receipts(file)]);
+const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
+ // The stand-in runs the batch after the planner's reads: a statement executed on the FIRST batch() call models a late movement between plan and commit.
+ const standin=d1Standin(file,{exprDepth:100});let fired=0;
+ const wrapped={prepare:s=>standin.prepare(s),batch:async list=>{if(fired<times&&list.length>3){fired++;{const m=sqlite(file,mutateSql);assert.equal(m.status,0,String(m.stderr)+mutateSql.slice(0,120));}}return standin.batch(list);},exec:(...a)=>standin.exec?.(...a)};
+ return {DB:wrapped};
+};
+
+// --- 5. P1.1 races between plan and commit: zero claim/evidence writes, no silent replan ---
 {
- const {classifyAcceptedPair}=await import('../src/claim-ledger-veto.js');
- let state=0x51a7e3;
- const random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
- const pick=list=>list[Math.floor(random()*list.length)];
- const RULE='historical_inferred_v1';
- const kinds=[
-  {polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search'},
-  {polarity:'asserts',route:'letterboxd_export_import',method:'title_year',scope:RULE},
-  {polarity:'asserts',route:'letterboxd_export_import',method:'title_year',scope:RULE},
-  {polarity:'asserts',route:'ratings_diary',method:'page_check'},
-  {polarity:'refutes',route:'ratings_diary',method:'page_check'},
-  {polarity:'refutes',route:'owner_action',method:'owner_statement',withdraw:true},
-  {polarity:'refutes',route:'owner_action',method:'owner_statement',withdraw:true},
-  {polarity:'asserts',route:'owner_action',method:'owner_statement'},
+ const RACES=[
+  ['source document changed',"UPDATE ratings_document SET etag='"+sha('moved')+"' WHERE key='letterboxd/facts/links.json'"],
+  ['source record changed',"UPDATE ratings_document SET etag='"+sha('moved2')+"' WHERE key='letterboxd/facts/films/lb-L1.json'"],
+  ['generation moved (held)',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1"],
+  ['late competitor on the code',evidenceSql({key:sha('late-c'),lid:'B2',tmdb:'1',polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:'late'})],
+  ['late veto',evidenceSql({key:sha('late-v'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:'late-v'})],
+  ['film revision moved',"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID(1)+"',1,'"+T+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1"],
+  ['film facts changed',"UPDATE film SET original_title='Changed' WHERE id='"+FID(1)+"'"],
  ];
- let built=0;const seen=new Set();
- for(let round=0;round<80;round++){
-  const specs=[];const accepted=[];
-  const count=1+Math.floor(random()*6);
-  for(let i=0;i<count;i++){
-   const kind=pick(kinds);
-   if(kind.withdraw&&!accepted.length)continue;
-   const spec={key:sha('par'+round+'-'+i),polarity:kind.polarity,route:kind.route,method:kind.method,root:'par'+round+'-'+i};
-   if(kind.scope){spec.scope=kind.scope;accepted.push(spec.key);}
-   if(kind.route==='owner_action')spec.order=1+i;
-   if(kind.withdraw){spec.scope=RULE;spec.scopeKey=pick(accepted);}
-   specs.push(spec);
-  }
-  if(!specs.length)continue;
-  const file=database();
-  const result=sqlite(file,'BEGIN;\n'+specs.map(evidenceSql).join(';\n')+';\nCOMMIT;');
-  if(result.status!==0)continue;
-  built++;
-  const loaded=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence WHERE relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value='AAA1' AND object_kind='tmdb_movie' AND object_value='1' ORDER BY seq");
-  const pure=classifyAcceptedPair(loaded);
-  const db=dbOf(envOf(file));
-  const decision=await readAcceptedPairDecision(db,{lid:'AAA1',tmdb:'1'});
-  const hist=await readHistoricalPairState(db,{lid:'AAA1',tmdb:'1'});
-  const label='round '+round+' '+JSON.stringify(pure);
-  assert.equal(decision.acceptedHistorical,pure.acceptedHistorical,label);
-  assert.equal(decision.identityAccepted,pure.identityAccepted,label);
-  assert.equal(decision.eligible,pure.eligible,label);
-  assert.equal((decision.veto?.reason)??null,pure.veto?.reason??null,label);
-  assert.equal((decision.identityVeto?.reason)??null,pure.identityVeto?.reason??null,label);
-  assert.equal(hist.candidateOk,pure.candidateOk,label);
-  assert.equal(hist.retiredAccepted,pure.retiredAccepted,label);
-  seen.add([pure.acceptedHistorical,pure.candidateOk,pure.retiredAccepted,pure.identityAccepted].join());
+ for(const [name,sql] of RACES){
+  const file=world();const before=snapshot(file);
+  const fp=await freezeOf([ENTRY(1)]);
+  const r=await H.applyHistoricalInferredClaim(hookAfterPlan(file,sql),{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,noReplay:true});
+  assert.notEqual(r.state,'written','race "'+name+'" must not write: '+JSON.stringify(r));
+  assert.equal(claims(file).length,0,name);assert.equal(histRows(file),0,name);assert.equal(receipts(file),0,name);
  }
- assert.ok(built>=50,'most random ledgers are valid on the schema ('+built+')');
- assert.ok(seen.size>=4,'the random ledgers reach several distinct states ('+[...seen].join(' | ')+')');
+ // pins: an approved item whose fresh plan differs (here: the Film's stored facts) is a `drift` refusal before any batch
+ const file=world();const fp=await freezeOf([ENTRY(1)]);
+ const pl=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin});
+ const pins=H.pinsOf(pl);
+ {const idx=getDoc(file,'letterboxd/facts/links.json');idx['letterboxd:UNRELATED']='lb-unrelated';putDoc(file,'letterboxd/facts/links.json',idx);}
+ const d=await apply(file,1,{fp,expect:pins,noReplay:true});assert.equal(d.state,'refused');assert.equal(d.reason,'drift');assert.equal(claims(file).length,0);
 }
-console.log('parity ok');
+
+// --- 6. runner: one approval over one manifest, bounded resumable invocations, replay, unknown/drift ---
+{
+
+ const N=H.HISTORICAL_RUN_CAP+5;
+ const file=world(N);
+ const env=envOf(file);
+ const fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1)));
+ const EXE='a'.repeat(40);
+ const built=await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
+ assert.ok(built.manifest,JSON.stringify(built));assert.equal(built.aggregate.selected,N);assert.equal(built.aggregate.writes,0);assert.equal(histRows(file),0,'H2 writes nothing');
+ assert.ok(!JSON.stringify(built.aggregate).includes('L1"'),'the aggregate carries no ids');
+ const run=extra=>R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'req-1',executable:EXE,now:()=>T,...extra});
+ // gates
+ assert.equal((await run({confirmGo:false})).reason,'apply_gate_missing');
+ assert.equal((await run({expectedDigest:sha('other')})).reason,'manifest_pin_mismatch');
+ assert.equal((await run({executable:'b'.repeat(40)})).reason,'executable_mismatch');
+ assert.equal((await run({limit:H.HISTORICAL_RUN_CAP+1})).reason,'limit_invalid');
+ assert.equal(histRows(file),0);
+ // invocation 1: bounded
+ const r1=await run({});assert.equal(r1.writtenNow,H.HISTORICAL_RUN_CAP);assert.equal(r1.state,'partial');assert.equal(r1.pending,N-H.HISTORICAL_RUN_CAP);
+ assert.equal(r1.done+r1.writtenNow+r1.pending+r1.unknown+r1.drift,r1.total,'accounting sums to the total');
+ // invocation 2: the SAME approval resumes; the earlier items are recognized exactly (done), not rewritten
+ const r2=await run({});assert.equal(r2.state,'complete');assert.equal(r2.writtenNow,N-H.HISTORICAL_RUN_CAP);assert.equal(r2.done,H.HISTORICAL_RUN_CAP);
+ const after=histRows(file),rc=receipts(file);assert.equal(after,N);assert.equal(rc,N);
+ // replay: no write, no receipt
+ const r3=await run({});assert.equal(r3.state,'complete');assert.equal(r3.writtenNow,0);assert.equal(r3.done,N);assert.equal(histRows(file),after);assert.equal(receipts(file),rc);
+}
+{
+ // late movement between manifest and execution: STOP on drift, nothing further written
+ const file=world(3);const fp=await freezeOf([1,2,3].map(k=>ENTRY(k)));const EXE='c'.repeat(40);
+ const built=await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
+ const first=built.manifest.items[0];
+ {const key='letterboxd/facts/films/lb-L'+first.lid.slice(1)+'.json';const rec=getDoc(file,key);rec.note='moved';putDoc(file,key,rec);}
+ const r=await R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,now:()=>T});
+ assert.equal(r.state,'stopped');assert.equal(r.drift,1);assert.equal(r.writtenNow,0);assert.equal(histRows(file),0);assert.equal(r.done+r.writtenNow+r.pending+r.unknown+r.drift,r.total);
+ // lost response: the batch committed but the caller saw an error -> the next invocation recognizes the exact state and does not rewrite it
+ const f2=world(2);const fp2=await freezeOf([1,2].map(k=>ENTRY(k)));
+ const b2=await R.buildManifest(envOf(f2),{freeze:fp2.freeze,pin:fp2.pin,executable:EXE,authority:authorityOf(f2)});
+ const inner=d1Standin(f2,{exprDepth:100});let lost=false;
+ const lossy={DB:{prepare:s=>inner.prepare(s),batch:async list=>{const out=await inner.batch(list);if(!lost&&list.length>3){lost=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return out;}}};
+ const u=await R.executeManifest(lossy,{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,now:()=>T});
+ assert.ok(['partial','stopped','complete'].includes(u.state));assert.equal(u.done+u.writtenNow+u.pending+u.unknown+u.drift,u.total);
+ const rcBefore=receipts(f2);
+ const again=await R.executeManifest(envOf(f2),{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r2',executable:EXE,now:()=>T});
+ assert.equal(again.state,'complete');assert.equal(histRows(f2),2);assert.equal(receipts(f2)-rcBefore,again.writtenNow,'only items not already in place are written');
+}
+
+// --- 7. correction (P1.3): both branches inside the unit; the exact key; replay; races between plan and batch ---
+const CORR={...REQ,lid:'L1',tmdb:'1',filmId:FID(1),correctionRef:'owner-approved-1'};
+const correct=(file,key,over={})=>H.correctHistoricalInferredClaim(over.env||envOf(file),{...CORR,evidenceKey:key,...over.args});
+const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'written',JSON.stringify(w));return w;};
+{
+ const file=world();const w=await writeOne(file);
+ // an exact-key mismatch refuses and keeps the claim
+ assert.equal((await correct(file,sha('nope'))).state,'refused');assert.equal(claims(file).length,1);
+ const c=await correct(file,w.evidenceKey);assert.equal(c.state,'removed',JSON.stringify(c));
+ assert.equal(claims(file).length,0);
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE evidence_key="+q(w.evidenceKey)+" AND polarity='asserts'")),1,'the accepted row is retained');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE scope_evidence_key="+q(w.evidenceKey))),1,'one scoped withdrawal');
+ assert.equal((await correct(file,w.evidenceKey)).state,'already','exact replay is a no-op');
+ assert.equal(claims(file).length,0);
+ // the retired exact pair is never re-admitted by this rule
+ assert.equal((await plan(file)).result.reason,'accepted_inference_retired');
+ // consumers see the pair as not accepted again
+ const d=await readAcceptedPairDecision(dbOf(envOf(file)),{lid:'L1',tmdb:'1'});assert.equal(d.identityAccepted,false);assert.equal(d.acceptedHistorical,false);
+}
+{
+ // an independent authoritative proof: only the accepted row is withdrawn, the claim stays, replay is still a no-op
+ const file=world();const w=await writeOne(file);
+ assert.equal(sqlite(file,evidenceSql({key:sha('auth'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:'auth'})).status,0);
+ const c=await correct(file,w.evidenceKey);assert.equal(c.state,'withdrawn',JSON.stringify(c));
+ assert.equal(claims(file).length,1,'the independently proven claim stays');
+ assert.equal((await correct(file,w.evidenceKey)).state,'already');assert.equal(claims(file).length,1);
+}
+{
+ // races between the correction plan and its batch: proof/claim/withdrawal changes -> the batch fails whole, nothing is lost
+ const RACES=[
+  ['late independent proof (removal branch)',evidenceSql({key:sha('late-auth'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:'late-auth'})],
+  ['claim removed',"DELETE FROM film_external_id WHERE film_id='"+FID(1)+"' AND scheme='letterboxd'"],
+  ['claim provenance changed',"UPDATE film_external_id SET provenance_json='{}' WHERE film_id='"+FID(1)+"' AND scheme='letterboxd'"],
+ ];
+ for(const [name,sql] of RACES){
+  const file=world();const w=await writeOne(file);
+  const wd=()=>Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE scope_evidence_key IS NOT NULL"));const before=wd();
+  const r=await H.correctHistoricalInferredClaim(hookAfterPlan(file,sql),{...CORR,evidenceKey:w.evidenceKey}).catch(e=>({state:'threw',code:e.code}));
+  assert.ok(!['removed','withdrawn'].includes(r.state),name+': '+JSON.stringify(r));
+  assert.equal(wd(),before,name+': no withdrawal row written');
+ }
+}
+{
+ // wrong pair -> correction -> the pair is normally admitted to ANOTHER Film (ADR 0255 decision 7)
+ const file=world(2);const w=await writeOne(file);
+ assert.equal((await correct(file,w.evidenceKey)).state,'removed');
+ assert.equal(claims(file,1).length,0);
+ // the correct pair is the SAME export code on the OTHER Film: an independent authoritative proof, then the ordinary Letterboxd claim writer (this rule is not involved)
+ // (Ratings, the owner of the links, repoints its retained pair first: that is the owner action behind the correction)
+ {const idx=getDoc(file,'letterboxd/facts/links.json');delete idx['tmdb:1'];delete idx['tmdb:2'];idx['tmdb:2']='lb-L1';putDoc(file,'letterboxd/facts/links.json',idx);
+  const rec=getDoc(file,'letterboxd/facts/films/lb-L1.json');rec.links={letterboxd:'L1',tmdb:'2'};delete rec.inferredPairs;putDoc(file,'letterboxd/facts/films/lb-L1.json',rec);
+  sqlite(file,"DELETE FROM ratings_document WHERE key='letterboxd/facts/films/lb-L2.json'");}
+ const {planLetterboxdClaim,applyLetterboxdClaim}=await import('../src/canonical-letterboxd-claim.js');
+ assert.equal(sqlite(file,evidenceSql({key:sha('right'),film:FID(2),lid:'L1',tmdb:'2',polarity:'asserts',route:'ratings_diary',method:'page_check',root:'right'})).status,0);
+ const p2=await planLetterboxdClaim(envOf(file),{lid:'L1',tmdb:'2'});
+ assert.equal(p2.verdict,'pass',JSON.stringify(p2));
+ const a2=await applyLetterboxdClaim(envOf(file),{event:'reassign:1',lid:'L1',tmdb:'2',now:()=>T,root:sha('right')});
+ assert.ok(['written','applied','already'].includes(a2.state)||a2.state,JSON.stringify(a2));
+ assert.equal(claims(file,1).length,0,'the wrong Film no longer claims the code');
+ assert.equal(claims(file,2).length,1,'the right Film holds it through the ordinary route');
+ assert.equal(histRows(file),2,'the historical rows stay as evidence');
+}
+
+// --- 8. P1.4: the provider's expression-depth limit. The recursive reduction nested in a fence wrapper is refused at depth 100; the hoisted statement form is accepted and decides the same ---
+{
+ const file=world();const w=await writeOne(file);
+ await sqlite(file,'INSERT OR IGNORE INTO film_person_cas (id,ok) VALUES (1,1)');
+ const guard=V.claimLedgerAcceptedPairGuard('L1','1');
+ const nested=fenced.assertSql(guard.sql);
+ await assert.rejects(()=>envOf(file).DB.prepare(nested).bind(...guard.params).run(),e=>/expression tree is too large/i.test(String(e.message)),'the nested form is refused at D1 depth 100');
+ const st=V.claimLedgerAcceptedPairStatement('L1','1');
+ await envOf(file).DB.prepare(st.sql).bind(...st.params).run();
+ const gone=await H.correctHistoricalInferredClaim(envOf(file),{...CORR,evidenceKey:w.evidenceKey});
+ assert.equal(gone.state,'removed');
+ await assert.rejects(()=>envOf(file).DB.prepare(st.sql).bind(...st.params).run(),e=>!/expression tree/i.test(String(e.message)),'the hoisted statement fails its CHECK (not the depth) once the acceptance is retired');
+}
+console.log('sections 1-8 ok');

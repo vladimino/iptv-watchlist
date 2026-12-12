@@ -326,14 +326,20 @@ const TRIGGER=/film_identity_evidence_[a-z_]+/;
 
 // The fenced batch of the evidence-only operation: the marker generation (and a bound producer fence), the Film's revision, the Film present and not redirected, the
 // evidence insert (a no-op on an existing key), the revision bump and, with a `receiptMark`, the receipt's atomic tail.
-async function writeEvidence(env,{plan,filmId,expectedRevision,requestId,at,receiptMark}){
+async function writeEvidence(env,{plan,filmId,expectedRevision,requestId,at,receiptMark,extra=null}){
  const id=fenced.filmId(filmId),expected=fenced.revisionOf(expectedRevision);
  const tail=fenced.receiptTail(receiptMark,{kind:'film',id});
  const insert=evidenceInsertStatement(plan,{filmId:id,requestId,at});
- const gate=fenced.bindProducerFence(env,assertWritable(await readAuthority(env)));
+ let gate=fenced.bindProducerFence(env,assertWritable(await readAuthority(env)));
+ // AIR-930 (ADR 0255 decision 7, review P1.3): the scoped historical withdrawal runs under the owner operation's approved pins and its own fenced rechecks (at most 4 caller assertion statements, run before the insert).
+ if(extra?.approvedPins)gate=fenced.bindApprovedPins(gate,extra.approvedPins);
  const entities=[{kind:'film',id,expected}];
  const statements=fenced.head(gate,entities);
  statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
+ if(extra?.statements!==undefined){
+  if(!Array.isArray(extra.statements)||extra.statements.length>4||extra.statements.some(item=>!Array.isArray(item)||typeof item[0]!=='string'||!Array.isArray(item[1])))throw failed('film_person_invalid');
+  statements.push(...extra.statements);
+ }
  statements.push(insert);
  // The Film's revision is not a key-wide guard: another request (another Film's evidence-only call, or an admission batch) can record the same key between this
  // operation's absence read and its batch, and the insert above is then a silent no-op. The batch therefore asserts that the row with the key is ITS OWN before the
@@ -374,7 +380,7 @@ async function planned(replan,receipt,withdrawal=false){
 // - replay: the same fenced batch against the current revision.
 // - revalidate: an unrelated write moved the Film's revision; the evidence-only batch has no precondition on the Film's content, so it proceeds while the Film exists,
 //   is not redirected and the key is still absent.
-export function identityEvidenceOperation({replan=async()=>null,now,withdrawal=false}={}){
+export function identityEvidenceOperation({replan=async()=>null,now,withdrawal=false,extra=null}={}){
  if(typeof replan!=='function')throw failed('film_person_invalid');
  const clock=clockOf(now);
  return defineOperation({
@@ -390,7 +396,7 @@ export function identityEvidenceOperation({replan=async()=>null,now,withdrawal=f
    const found=await planned(replan,receipt,withdrawal);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeEvidence(env,{plan:found.plan,filmId:receipt.target.id,expectedRevision:ctx.currentRevision,requestId:receipt.requestId,at:clock(),
+   return writeEvidence(env,{plan:found.plan,filmId:receipt.target.id,expectedRevision:ctx.currentRevision,requestId:receipt.requestId,at:clock(),extra,
     receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}});
   },
   revalidate:async(env,receipt)=>{
@@ -427,7 +433,8 @@ export async function recordIdentityEvidence(env,input={}){
  const requestId=await identityEvidenceRequestId({evidenceKey:plan.evidenceKey,filmId});
  const digest=await identityEvidenceDigest({evidenceKey:plan.evidenceKey,filmId});
  const clock=clockOf(input.now);
- const spec=identityEvidenceOperation({replan:input.replan||(async()=>({evidence:input.evidence,filmId})),now:clock,withdrawal});
+ const extra=input.extra||null;
+ const spec=identityEvidenceOperation({replan:input.replan||(async()=>({evidence:input.evidence,filmId})),now:clock,withdrawal,extra});
  let outcome;
  try{outcome=await receiptedWrite(env,{requestId,operation:IDENTITY_EVIDENCE_OPERATION,origin:IDENTITY_EVIDENCE_ORIGIN,target:{kind:'film',id:filmId},expectedRevision:Number(film.revision??0),digest,now:clock,policy:input.policy||RETRY_POLICY},{
   atomic:true,readback:spec.readback,revalidate:spec.revalidate,

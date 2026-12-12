@@ -258,6 +258,23 @@ export function claimLedgerAcceptedHistoricalGuard(lid,tmdb){
  return {sql,params:[lid,tmdb]};
 }
 
+// AIR-930 review P1.4 (provider limit): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR; the sqlite3 CLI allows 1000). The reduction nested inside the fence wrapper
+// (`INSERT INTO film_person_cas ... CASE WHEN ... AND (<recursive reduction condition>)`, the `...Guard` forms above) exceeds it. The `...Statement` forms emit the same condition as ONE assertion STATEMENT of the fenced batch with the
+// reduction hoisted to the statement's own `WITH`: a false condition still sets `ok` to 0 and fails the whole batch by the same CHECK (the batch is not split). Same truth value as the matching `...Guard`. 2 binds each.
+const hoisted=condition=>{
+ const sql=REDUCTION+'INSERT INTO film_person_cas (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('+condition+') THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
+ if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
+ return sql;
+};
+export const claimLedgerAcceptedPairStatement=(lid,tmdb)=>({sql:hoisted(IDENTITY_ACCEPTED+'=1'),params:[lid,tmdb]});
+export const claimLedgerAcceptedHistoricalStatement=(lid,tmdb)=>({sql:hoisted(ACCEPTED_HISTORICAL+'=1'),params:[lid,tmdb]});
+// The correction's own assertions (ADR 0255 decision 7): the removal branch runs only while the accepted row is the ONLY proof (acceptedHistorical and no upstream-eligible proof), so a page check or owner statement that arrived after
+// the plan fails the batch and the claim is never erased; the withdrawal-only branch runs only while an independent upstream-eligible proof with no veto still stands.
+export const claimLedgerHistoricalOnlyProofStatement=(lid,tmdb)=>({sql:hoisted(ACCEPTED_HISTORICAL+'=1 AND '+ELIGIBLE_EXISTS+'=0'),params:[lid,tmdb]});
+export const claimLedgerIndependentProofStatement=(lid,tmdb)=>({sql:hoisted(ELIGIBLE_EXISTS+'=1 AND ('+REASON_CASE+') IS NULL'),params:[lid,tmdb]});
+export const claimLedgerRetiredStatement=(lid,tmdb)=>({sql:hoisted(RETIRED_ACCEPTED+'=1 AND '+ACCEPTED_HISTORICAL+'=0'),params:[lid,tmdb]});
+export const claimLedgerHistoricalCandidateStatement=(lid,tmdb)=>({sql:hoisted(CANDIDATE_OK+'=1 AND '+RETIRED_ACCEPTED+'=0'),params:[lid,tmdb]});
+
 const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};
 
 export function verdictOf(reason){

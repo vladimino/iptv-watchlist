@@ -1,88 +1,137 @@
 #!/usr/bin/env node
-// ADR 0255 / AIR-930 (card H1): the OFFLINE, DORMANT operator contract of the `historical_inferred_v1` claims for the later H2 (dry run) and H3 (owner-gated apply). Merging it authorizes NOTHING: it is never run in H1, it holds no
-// production binding and no credential, it calls no upstream and it reads or writes no production data. The H2/H3 executor supplies the live binding in its own authorized session (`--env-module`, a module exporting `createEnv()`),
-// the private cohort file (`--cohort`, the pinned original pre-ADR freeze, kept outside GitHub) and the private pin file (`--pin`).
+// ADR 0255 / AIR-930: the OPERATOR contract of the `historical_inferred_v1` claims for the later H2 (dry run) and H3 (owner-gated apply) STAGES of AIR-930. DORMANT: merging H1 authorizes NOTHING. H1 never runs it on production; the H3 GO is a separate
+// owner decision (not AIR-902's and not H1's). It calls no upstream and embeds no credential: the production binding is the existing strict, bounded, write-tracked D1 REST binding of scripts/letterboxd-claim-historical-production.mjs
+// (`--binding production`, the owner's authorized session credentials per the iptv-credentials convention), or a module exporting `createEnv()` for an offline rehearsal.
 //
-// CONTRACT (docs/runbooks/historical-inferred-claims.md):
-//  * dry_run (default): plans every pair in the file with `planHistoricalInferredClaim`, writes nothing, prints counts by verdict/reason/basis and the digests an apply must pin. Never any lid, movie id or Film id.
-//  * apply (`--apply --confirm-go --request-id <id>` plus `--expected-count`, `--expected-cohort-digest`, `--expected-plan-digest`): derives the plan again, refuses with ZERO writes on any difference, then writes ONE pair after another and
-//    STOPS at the first pair that is not proved (`stopped`), after at most HISTORICAL_RUN_CAP pairs; the unprocessed remainder is reported as `remaining` (never dropped). A strict readback follows (`verifyHistoricalClaim` per written pair);
-//    an unreadable readback is `unverified`, never `complete`.
-//  * replay: a pair already written is `already` (a no-op); the same pinned plan is therefore safe to run again. A pair whose receipt is unsettled is never retried here (`noReplay`).
-//  * the output is aggregate-only; the per-pair detail goes to the PRIVATE `--detail-out` file when given.
+// ONE IMMUTABLE MANIFEST, MANY BOUNDED INVOCATIONS (review P1.2). `build` (H2, read only) plans the whole sealed freeze, selects the `pass` items and writes ONE private manifest: the stable per-item key, the exact item pins (Film, basis, evidence
+// key, source root, the two source-document etags and their record key, the Film revision and facts digest), the rule digest, the executable SHA, the authority pins and the freeze digest/cutoff. Its digest is what the owner approves. `execute` (H3)
+// never re-selects: it re-verifies the manifest digest, the rule, the executable and the live authority pins, then walks the SAME manifest in order. For each item it first reads the EXACT state (this rule's claim with this evidence key, the accepted row
+// in force, an applied receipt): `done` items are counted and never written again; an item that is not done is re-planned and must equal its approved pins exactly (any difference is `drift`, a STOP with zero writes for it) and is written through the
+// one fenced unit. At most --limit (default and maximum 12) items are WRITTEN per invocation; the run is resumable under the original approval because completed items are recognized by their exact state, not by a plan that changed. STOP at the first
+// drift, refusal or unknown outcome. The accounting always sums to the manifest total: done, written now, pending, unknown, drift. Aggregate output only (counts, digests); the per-item detail goes to the private `--detail-out` file (mode 0600).
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {HISTORICAL_RUN_CAP,applyHistoricalInferredClaim,cohortDigestOf,normalizeCohortEntry,normalizePin,planHistoricalInferredClaim,ruleDigest,verifyHistoricalClaim} from '../src/historical-inferred-claim.js';
+import {HISTORICAL_RUN_CAP,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
+import {normTitle} from '../src/letterboxd-match.js';
+import {readAuthority,database,many} from '../src/film-person-authority.js';
 import {digestOf} from '../src/canonical-receipts.js';
 
+const HEX64=/^[0-9a-f]{64}$/;
+const SHA=/^[0-9a-f]{40}$/;
 const tally=(list,key)=>{const out={};for(const item of list){const k=key(item);out[k]=(out[k]||0)+1;}return Object.fromEntries(Object.entries(out).sort());};
-// The digest of a plan: the sorted per-pair (entry digest, verdict, reason, basis, evidence key) lines. An apply pins it, so any movement of a source between the dry run and the apply refuses the run.
-async function planDigestOf(plans){
- const lines=plans.map(p=>[p.entryDigest,p.verdict,p.reason,p.basis||'',p.evidenceKey||''].join('|')).sort();
- return digestOf({v:1,lines});
-}
-async function planAll(env,entries,pin,candidates){
- const plans=[];
- for(const entry of entries){
-  const plan=await planHistoricalInferredClaim(env,{entry,pin,candidates});
-  const {guards:_guards,...rest}=plan;
-  plans.push({...rest,entry,entryDigest:await digestOf({e:entry})});
- }
- return plans;
-}
-const summary=plans=>({count:plans.length,verdicts:tally(plans,p=>p.verdict),reasons:tally(plans,p=>p.reason),already:plans.filter(p=>p.already).length,bases:tally(plans.filter(p=>p.verdict==='pass'&&!p.already),p=>p.basis||'unknown')});
+const AUTHORITY=['filmPersonGeneration','schemaVersion','ownerReviewGeneration','ownerReviewWrites'];
+const authorityOk=value=>!!value&&typeof value==='object'&&AUTHORITY.every(name=>name==='ownerReviewWrites'?typeof value[name]==='string':Number.isInteger(value[name]));
 
-// entries: raw cohort entries (see normalizeCohortEntry). options: {apply, confirmGo, requestId, expected:{count,cohortDigest,planDigest}, candidates, now, event}.
-export async function runHistoricalInferred(env,{entries,pin,candidates,apply=false,confirmGo=false,requestId=null,expected={},now,event}={}){
- const normalized=[];
- for(const raw of entries){const c=normalizeCohortEntry(raw);if(!c.ok)return {state:'refused',reason:'cohort_entry_'+c.reason};normalized.push(c.entry);}
- const pinned=await normalizePin(pin);
- if(!pinned.ok)return {state:'refused',reason:pinned.reason};
- const cohortDigest=await cohortDigestOf(normalized);
- if(cohortDigest!==pinned.pin.cohortDigest)return {state:'refused',reason:'cohort_digest_mismatch'};
- const plans=await planAll(env,normalized,pinned.pin,candidates);
- const planDigest=await planDigestOf(plans);
- const base={cohortDigest,planDigest,ruleDigest:await ruleDigest(),runCap:HISTORICAL_RUN_CAP,...summary(plans)};
- if(!apply)return {state:'dry_run',writes:0,...base};
- if(!confirmGo||typeof requestId!=='string'||!requestId.trim())return {state:'refused',reason:'apply_gate_missing',writes:0};
- if(expected.count!==plans.length||expected.cohortDigest!==cohortDigest||expected.planDigest!==planDigest)return {state:'refused',reason:'pin_mismatch',writes:0,...base};
- const todo=plans.filter(p=>p.verdict==='pass'&&!p.already);
- const batch=todo.slice(0,HISTORICAL_RUN_CAP);
- const out={written:0,already:plans.filter(p=>p.already).length,unknown:0,stopped:null};
+// The COMPLETE candidate index over the catalog the Worker owns: every Film with that stored year, by normalized original title (one bounded read per distinct year, cached). Only a complete answer proves uniqueness.
+export function catalogCandidates(env){
+ const cache=new Map();
+ return async({name,year})=>{
+  if(!cache.has(year)){
+   const rows=await many(database(env),"SELECT e.value AS tmdb,f.original_title AS title FROM film f JOIN film_metadata m ON m.film_id=f.id JOIN film_external_id e ON e.film_id=f.id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE m.year=?",[year]);
+   cache.set(year,rows.filter(row=>typeof row.title==='string'&&normTitle(row.title)).map(row=>({tmdb:String(row.tmdb),title:normTitle(row.title)})));
+  }
+  return {complete:true,ids:cache.get(year).filter(row=>row.title===name).map(row=>row.tmdb)};
+ };
+}
+
+const itemKeyOf=(lid,tmdb)=>digestOf({v:1,lid,tmdb});
+const manifestDigestOf=m=>digestOf({v:1,rule:m.rule,executable:m.executable,authority:m.authority,freezeDigest:m.freezeDigest,frozenAt:m.frozenAt,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
+
+// H2 (read only). -> {manifest (PRIVATE), aggregate}. The manifest holds ids and must stay outside GitHub; the aggregate holds counts and digests only.
+export async function buildManifest(env,{freeze,pin,candidates,executable,authority}={}){
+ if(!SHA.test(String(executable)))return {refused:'executable_invalid'};
+ if(!authorityOk(authority))return {refused:'authority_pins_invalid'};
+ const pinned=await normalizePin(pin,freeze);
+ if(!pinned.ok)return {refused:pinned.reason};
+ const live=await readAuthority(env);
+ if(live.state!=='open'||live.generation!==authority.filmPersonGeneration)return {refused:'authority_pin_mismatch'};
+ const plans=[],items=[];
+ for(const [,entry] of [...freeze.entries].sort((a,b)=>a[0]<b[0]?-1:1)){
+  const plan=await planHistoricalInferredClaim(env,{pair:{letterboxd:entry.letterboxd,tmdb:entry.tmdb},freeze,pin,candidates});
+  plans.push(plan);
+  if(plan.verdict==='pass'&&!plan.already)items.push({key:await itemKeyOf(entry.letterboxd,entry.tmdb),lid:entry.letterboxd,tmdb:entry.tmdb,pins:pinsOf(plan)});
+ }
+ items.sort((a,b)=>a.key<b.key?-1:1);
+ const manifest={v:1,rule:await ruleDigest(),executable,authority,freezeDigest:pinned.pin.freezeDigest,frozenAt:pinned.pin.frozenAt,items};
+ manifest.digest=await manifestDigestOf(manifest);
+ return {manifest,aggregate:{state:'dry_run',writes:0,freezeCount:freeze.count,manifestDigest:manifest.digest,ruleDigest:manifest.rule,freezeDigest:manifest.freezeDigest,selected:items.length,already:plans.filter(p=>p.already).length,
+  verdicts:tally(plans,p=>p.verdict),reasons:tally(plans,p=>p.reason),bases:tally(items,item=>item.pins.basis),runCap:HISTORICAL_RUN_CAP}};
+}
+
+const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.isArray(m.items)&&m.digest===await manifestDigestOf(m)&&m.items.every(item=>HEX64.test(item.key));
+// H3. ONE bounded invocation over the SAME approved manifest. -> {state:'complete'|'partial'|'stopped'|'refused', total, done, writtenNow, pending, unknown, drift, stopped, remaining, detail}. `done` counts items whose exact state is verified (written by an
+// earlier invocation or by this one); the accounting always sums to the total. `limit` bounds the items WRITTEN in this invocation only.
+export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,event}={}){
+ const refuse=reason=>({state:'refused',reason,writes:0});
+ if(!confirmGo||typeof requestId!=='string'||!requestId.trim())return refuse('apply_gate_missing');
+ if(!await validManifest(manifest))return refuse('manifest_invalid');
+ if(expectedDigest!==manifest.digest)return refuse('manifest_pin_mismatch');
+ if(manifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
+ if(executable!==manifest.executable)return refuse('executable_mismatch');
+ const pinned=await normalizePin(pin,freeze);
+ if(!pinned.ok||pinned.pin.freezeDigest!==manifest.freezeDigest||pinned.pin.frozenAt!==manifest.frozenAt)return refuse('freeze_pin_mismatch');
+ if(!Number.isInteger(limit)||limit<1||limit>HISTORICAL_RUN_CAP)return refuse('limit_invalid');
+ const live=await readAuthority(env);
+ if(live.state!=='open'||live.generation!==manifest.authority.filmPersonGeneration)return refuse('authority_pin_mismatch');
+ const out={state:'partial',total:manifest.items.length,done:0,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
  const detail=[];
- for(const plan of batch){
-  const result=await applyHistoricalInferredClaim(env,{event:event||('historical-inferred:'+requestId),entry:plan.entry,pin:pinned.pin,candidates,now,expectedFilmId:plan.filmId,noReplay:true});
-  detail.push({entryDigest:plan.entryDigest,state:result.state,reason:result.reason||null});
-  if(result.state==='written')out.written++;
-  else if(result.state==='already')out.already++;
-  else{if(result.state==='unknown')out.unknown++;out.stopped={entryDigest:plan.entryDigest,state:result.state,reason:result.reason||null};break;}
+ let stop=false,budget=limit;
+ for(const item of manifest.items){
+  const key=item.key;
+  const exact=await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});
+  if(exact.done){out.done++;detail.push({key,outcome:'done'});continue;}
+  if(stop||budget<=0){out.pending++;detail.push({key,outcome:'pending'});continue;}
+  let result;
+  try{
+   result=await applyHistoricalInferredClaim(env,{event:event||('historical-inferred:'+requestId),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
+  }catch(error){
+   // A typed failure of this item: its state is UNKNOWN until read back (the next invocation recognizes the exact state), never retried here.
+   out.unknown++;out.stopped={key,reason:String(error?.code||'error'),state:'unknown'};stop=true;detail.push({key,outcome:'unknown',reason:out.stopped.reason});continue;
+  }
+  if(result.state==='written'){out.writtenNow++;budget--;detail.push({key,outcome:'written'});continue;}
+  const reread=await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});
+  if(reread.done){out.done++;detail.push({key,outcome:'done',recovered:true});continue;}
+  if(result.state==='unknown'||result.state==='deferred'){out.unknown++;out.stopped={key,reason:result.reason||result.outcomeState||result.state,state:'unknown'};}
+  else{out.drift++;out.stopped={key,reason:result.reason||'drift',state:'drift'};}
+  stop=true;detail.push({key,outcome:out.stopped.state,reason:out.stopped.reason});
  }
- // Strict readback of what was written in this run: any unverifiable pair makes the run `unverified`.
- let verified=0,unverified=0;
- for(const item of detail.filter(d=>d.state==='written')){
-  const plan=plans.find(p=>p.entryDigest===item.entryDigest);
-  let back;
-  try{back=await verifyHistoricalClaim(env,{lid:plan.entry.letterboxd,tmdb:plan.entry.tmdb,filmId:plan.filmId,evidenceKey:plan.evidenceKey});}catch{back={ok:false};}
-  if(back.ok)verified++;else unverified++;
- }
- const remaining=todo.length-out.written;
- const complete=!out.stopped&&unverified===0&&out.unknown===0&&remaining===0;
- return {state:complete?'complete':(out.stopped?'stopped':(unverified?'unverified':'partial')),...base,...out,verified,unverified,remaining,detail};
+ out.remaining=out.pending+out.unknown+out.drift;
+ out.state=out.stopped?'stopped':(out.remaining===0?'complete':'partial');
+ return {...out,detail};
 }
 
 async function main(argv){
  const args=new Map();
  for(let i=0;i<argv.length;i++){const a=argv[i];if(!a.startsWith('--'))continue;const next=argv[i+1];if(next&&!next.startsWith('--')){args.set(a,next);i++;}else args.set(a,true);}
  const need=name=>{if(!args.get(name))throw new Error('missing '+name);return args.get(name);};
- const entries=JSON.parse(fs.readFileSync(need('--cohort'),'utf8'));
- const pin=JSON.parse(fs.readFileSync(need('--pin'),'utf8'));
- const mod=await import(pathToFileURL(need('--env-module')).href);
- const env=await mod.createEnv();
- const result=await runHistoricalInferred(env,{entries,pin,candidates:mod.candidates,apply:!!args.get('--apply'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,
-  expected:{count:args.has('--expected-count')?Number(args.get('--expected-count')):undefined,cohortDigest:args.get('--expected-cohort-digest'),planDigest:args.get('--expected-plan-digest')}});
- const {detail,...aggregate}=result;
+ const readJson=name=>JSON.parse(fs.readFileSync(need(name),'utf8'));
+ let env,close=()=>{},candidatesOf=catalogCandidates;
+ if(args.get('--binding')==='production'){
+  const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
+  const opened=await openProductionBinding(process.env,globalThis.fetch);
+  env={DB:opened.binding};
+ }else{
+  const mod=await import(pathToFileURL(need('--env-module')).href);
+  env=await mod.createEnv();if(mod.candidates)candidatesOf=()=>mod.candidates;
+ }
+ const sealed=await sealFreeze(readJson('--freeze'));
+ if(!sealed.ok){console.log(JSON.stringify({state:'refused',reason:sealed.reason}));process.exit(2);}
+ const pin=readJson('--pin'),candidates=candidatesOf(env);
+ const mode=need('--mode');
+ let result,detail=null;
+ if(mode==='build'){
+  const built=await buildManifest(env,{freeze:sealed.freeze,pin,candidates,executable:need('--executable'),authority:readJson('--authority')});
+  if(built.refused){console.log(JSON.stringify({state:'refused',reason:built.refused}));process.exit(2);}
+  fs.writeFileSync(need('--manifest-out'),JSON.stringify(built.manifest,null,1),{mode:0o600});
+  result=built.aggregate;
+ }else if(mode==='execute'){
+  const manifest=readJson('--manifest');
+  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP});
+  ({detail,...result}=run);
+ }else throw new Error('unknown --mode');
  if(detail&&args.get('--detail-out'))fs.writeFileSync(args.get('--detail-out'),JSON.stringify(detail,null,1),{mode:0o600});
- console.log(JSON.stringify(aggregate,null,1));
+ close();
+ console.log(JSON.stringify(result,null,1));
  process.exit(['dry_run','complete'].includes(result.state)?0:2);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main(process.argv.slice(2)).catch(error=>{console.error('error:',error.code||error.message);process.exit(1);});

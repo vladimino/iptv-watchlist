@@ -62,6 +62,8 @@ async function verified({lid='AAA1',tmdb='5',film=F,proof=true}={}){
  if(proof)pairProof(w.file,{film,lid,tmdb});
  return w;
 }
+// The hoisted statements (ADR 0255 / AIR-826: the recursive ledger reduction is never nested in a guard) hold when the batch statement does not fail its CHECK.
+const statementHolds=async(w,statement)=>{sql(w.file,'INSERT OR IGNORE INTO film_person_cas (id,ok) VALUES (1,1)');try{await d1Standin(w.file,{exprDepth:100}).prepare(statement.sql).bind(...statement.params).run();return true;}catch(error){if(/expression tree/i.test(String(error?.message)))throw error;return false;}};
 const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+guard.sql+') AS ok').bind(...guard.params).first();return row.ok===1||row.ok===true;};
 
 // ---- A  the exit itself ----
@@ -81,8 +83,9 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // (`canonical-mutations.js` guardsOf refuses more), with no check dropped.
  assert.equal(proved.guards.length,9);
  assert.ok(proved.guards.length+3<=RELATIONAL_CLAIM_GUARD_CAP&&RELATIONAL_CLAIM_GUARD_CAP===12,'the composed batch fits the real writer cap');
- assert.ok(proved.guards[0].sql.includes('personal_stage')&&proved.guards[0].sql.includes('personal_lineage')&&proved.guards[0].sql.includes('film_identity_evidence'),
-  'the combined guard carries stage, both lineage rows, the eligible pair proof and the veto absence atomically');
+ assert.ok(proved.guards[0].sql.includes('personal_stage')&&proved.guards[0].sql.includes('personal_lineage')&&!proved.guards[0].sql.includes('film_identity_evidence'),
+  'the combined guard carries the stage and both lineage rows; the recursive pair reduction is a hoisted statement');
+ assert.equal(proved.statements.length,1);assert.ok(proved.statements[0].sql.includes('film_identity_evidence'));assert.equal(await statementHolds(w,proved.statements[0]),true);
  for(const guard of proved.guards){
   assert.ok(!/ratings_view|ratings_domain_authority|ratings_document/.test(guard.sql),'no guard pins the legacy store: '+guard.sql);
   assert.equal(await guardHolds(w,guard),true,'every guard holds on the world it was planned from: '+guard.sql.slice(0,60));
@@ -145,6 +148,24 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // The real pair proof (an eligible in-force page_check assert in the ledger) passes — with or without any Personal attribution beside it.
  pairProof(inferred.file,{film:F,lid:'AAA1',tmdb:'5'});
  assert.deepEqual([(await planOf(inferred,'AAA1','5')).verdict,(await planOf(inferred,'AAA1','5')).reason],['pass','proved']);
+ // ADR 0255 / AIR-930: an ACCEPTED HISTORICAL inference (asserts, letterboxd_export_import/title_year, scope historical_inferred_v1) on top of the inference-only restriction is accepted for identity use
+ // WITHOUT any upstream-eligible proof; its recursive reduction travels as a hoisted statement that holds at D1's expression-depth limit; a scoped owner withdrawal makes the planner refuse again.
+ {
+  const hist=await verified({proof:false});
+  ledgerRow(hist.file,{key:sha('legacy-restrict'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('archive')});
+  const acceptedKey=sha('accepted-historical');
+  sql(hist.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("
+   +[q(acceptedKey),q(F),q('letterboxd_lid'),q('AAA1'),q('same_work'),q('tmdb_movie'),q('5'),q('asserts'),q('letterboxd_export_import'),q('title_year'),q(sha('basis-root')),q('historical_inferred_v1'),'NULL','NULL',q(STAMP),q('live'),'NULL,NULL',q('req-hist'),q(STAMP),'NULL'].join(',')+")");
+  const accepted=await planOf(hist,'AAA1','5');
+  assert.deepEqual([accepted.verdict,accepted.reason],['pass','proved'],'an accepted historical inference is accepted for identity use');
+  assert.equal(await statementHolds(hist,accepted.statements[0]),true,'the hoisted statement holds at the provider expression-depth limit');
+  assert.ok(accepted.guards.every(guard=>!guard.sql.includes('film_identity_evidence')),'no guard nests the recursive ledger reduction');
+  sql(hist.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_scope,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at,source_order) VALUES ("
+   +[q(sha('withdrawal')),q(F),q('letterboxd_lid'),q('AAA1'),q('same_work'),q('tmdb_movie'),q('5'),q('refutes'),q('owner_action'),q('owner_statement'),q(sha('wd-root')),q('historical_inferred_v1'),q(acceptedKey),'NULL',q(STAMP),q('live'),'NULL,NULL',q('req-wd'),q(STAMP),'NULL'].join(',')+")");
+  const withdrawnHist=await planOf(hist,'AAA1','5');
+  assert.deepEqual([withdrawnHist.verdict,withdrawnHist.reason],['not_proved','identity_evidence_restricted'],'the scoped withdrawal retires the accepted inference (the inference-only restriction speaks again)');
+  assert.equal(await statementHolds(hist,accepted.statements[0]),false,'a late withdrawal fails the already-planned batch statement');
+ }
  // A scoped page_check refutation withdraws that proof in the same reduction: no eligible proof stands, so the planner refuses fail-closed.
  const withdrawn=await verified();
  ledgerRow(withdrawn.file,{key:sha('withdraw-proof'),polarity:'refutes',root:sha('other-root'),scope:pairProofKey('AAA1','5'),film:F});
@@ -218,7 +239,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
   assert.equal(proved.guards.length,9,'nine conditions: one combined predicate plus the live planner\'s eight');
   for(const guard of proved.guards)assert.equal(await guardHolds(w,guard),true);
   const combined=proved.guards[0];
-  assert.ok(combined.sql.includes('personal_stage')&&combined.sql.includes('personal_lineage')&&combined.sql.includes('film_identity_evidence'));
+  assert.ok(combined.sql.includes('personal_stage')&&combined.sql.includes('personal_lineage'));
   sql(w.file,"UPDATE personal_lineage SET film_id='film:b' WHERE legacy_key='lb-AAA1'");
   assert.equal(await guardHolds(w,combined),false,'a moved lineage row refuses the whole combined predicate');
  }
@@ -233,7 +254,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
   const proved=await planOf(w,'AAA1','5');
   // A scoped refutation landing after planning withdraws the proof inside the same reduction the guard asserts: the batch refuses whole.
   ledgerRow(w.file,{key:sha('withdraw-after-plan'),polarity:'refutes',root:sha('late-root'),scope:pairProofKey('AAA1','5'),film:F});
-  assert.equal(await guardHolds(w,proved.guards[0]),false,'a withdrawn/refuted pair proof refuses the batch');
+  assert.equal(await statementHolds(w,proved.statements[0]),false,'a withdrawn/refuted pair proof refuses the batch');
  }
  {
   const w=await verified();

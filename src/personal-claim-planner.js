@@ -37,7 +37,7 @@
 // own reasons carried verbatim (`identity_evidence_refuted`, `identity_evidence_restricted`, `identity_evidence_unresolved`).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {PersonalFactsError,STAGE_OPEN_SQL,markerState} from './personal-facts.js';
-import {claimLedgerAcceptedPairGuard,readAcceptedPairDecision} from './claim-ledger-veto.js';
+import {claimLedgerAcceptedPairStatement,readAcceptedPairDecision} from './claim-ledger-veto.js';
 
 export const RELATIONAL_CLAIM_VERDICTS=Object.freeze(['pass','conflict','not_proved']);
 // The most conditions one fenced claim batch may carry (`canonical-mutations.js` guardsOf). The planner's own count plus the backfill caller's
@@ -137,10 +137,11 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
   const decision=await readAcceptedPairDecision(db,{lid:l,tmdb:t});
   if(decision.identityVeto)return await done(out(decision.identityVeto.verdict,decision.identityVeto.reason,{...base,filmId:owner}));
   if(!decision.identityAccepted)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
-  const accepted=claimLedgerAcceptedPairGuard(l,t);
+  // The recursive ledger reduction is NOT nested in a guard (D1's expression-depth limit is 100, ADR 0255 / AIR-826): it travels as a hoisted `statements` entry the writer runs in the same batch.
+  const statements=[claimLedgerAcceptedPairStatement(l,t)];
   const guards=[
-   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND "+accepted.sql,
-    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,...accepted.params]},
+   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?)",
+    params:['A',stage.generation,lidKey,owner,tmdbKey,owner]},
    {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},
@@ -150,7 +151,7 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
    {sql:"(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')=0",params:[owner]},
    {sql:"COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?",params:[owner,'tmdb:'+t,'tmdb:'+t]},
   ];
-  return await done(out('pass','proved',{...base,generation:gate.generation,filmId:owner,already:false,lineage:{lidKey,tmdbKey,filmId:owner},guards}));
+  return await done(out('pass','proved',{...base,generation:gate.generation,filmId:owner,already:false,lineage:{lidKey,tmdbKey,filmId:owner},guards,statements}));
  }catch(error){
   if(error instanceof PersonalFactsError)throw error;
   if(error?.code)throw error;
