@@ -16,9 +16,9 @@ const port={planEventInsert:Store.planEventInsert};
 const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
 
-function world({upTo=Infinity,key=KEY}={}){
+function world({upTo=Infinity,key=KEY,d1=true}={}){
  const file=migrated(upTo);
- if(upTo>=62)switchEventsToD1(file);
+ if(upTo>=62&&d1)switchEventsToD1(file);
  sql(file,"INSERT INTO letterboxd_sync_mode (id,mode,epoch,changed_at,revision,write_id) VALUES (1,'cloudflare',1,'2026-12-05T00:00:00.000Z',1,'m0')");
  sql(file,`INSERT INTO letterboxd_slot (slot_key,due_at,series,epoch,status,phase,budget_consecutive,budget_total,updated_at,revision,write_id,started_at) VALUES ('${key}','2026-12-05T18:00:00.000Z',0,1,'running','closing',0,0,'2026-12-05T17:00:00.000Z',1,'w0','2026-12-05T17:00:00.000Z')`);
  return {file,env:{DB:d1Standin(file)}};
@@ -34,7 +34,7 @@ const slotOf=async env=>Sync.readSlot(env,KEY);
 // ---- the legacy path is unchanged without the port ------------------------------------------------------------------------
 let legacyPayloads;
 {
- const {file,env}=world();
+ const {file,env}=world({d1:false});
  const result=await close(env,await slotOf(env));
  assert.equal(result.closed,true);
  const rows=sql(file,'SELECT type,status,attempts,delivered_at,payload_json FROM letterboxd_slot_event ORDER BY type');
@@ -209,7 +209,7 @@ let legacyPayloads;
  const event=contract(run());
  assert.ok(event.details.added.length===2&&event.details.updated.length===2&&event.details.rated.length===1,'the real builder emits the three film lists');
  assert.equal(event.details.more.added,3);assert.equal(event.details.incomplete,true);
- const legacy=world(),d1=world();
+ const legacy=world({d1:false}),d1=world();
  await close(legacy.env,await slotOf(legacy.env),{ratings:{outcome:'finished',at:event.at,event}});
  await close(d1.env,await slotOf(d1.env),{d1Events:port,ratings:{outcome:'finished',at:event.at,event}});
  const pay=(file)=>sql(file,"SELECT payload_json FROM letterboxd_slot_event WHERE type='ratings'")[0].payload_json;

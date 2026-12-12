@@ -609,6 +609,21 @@ export const FILES={
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
+ "event-authority-switch.mjs": {
+  "suite": "core"
+ },
+ "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
+ "events-history-import-bound-transport.mjs": {
+  "suite": "core"
+ },
+ "events-d1-switch-scroll.mjs": {
+  "suite": "core"
+ },
+ "event-write-admission.mjs": {
+  "suite": "core"
+ },
  "events-size-bounds.mjs": {
   "suite": "core"
  },
@@ -712,6 +727,21 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-slot-event-route.mjs": {
+  "suite": "core"
+ },
+ "worker-events-route.mjs": {
+  "suite": "core"
+ },
+ "events-c2-rehearsal.mjs": {
+  "suite": "core"
+ },
+ "events-d1-presentation.mjs": {
+  "suite": "core"
+ },
+ "epg-lifecycle-d1-route.mjs": {
   "suite": "core"
  },
  "started-events-d1.mjs": {

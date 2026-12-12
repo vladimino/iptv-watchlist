@@ -64,10 +64,13 @@ const run=(w,options={})=>A.deliverOwedPosterEvents(w.env,{nowMs:NOW,...options}
 
 // ---- inert: nothing of the runtime reaches the adapter, and the legacy delivery is the unchanged one -----------------------------------------------------------------------------------------------------------------
 {
- for(const file of ['src/worker.js','build.mjs','src/catalog-poster-weekly.js','src/enrichment.js','src/canonical-producer-events.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('catalog-poster-events-d1'),file+' does not reference the adapter');
+ // AIR-720: the Worker bundle scopes the adapter and hands it to the weekly firing; no module imports it.
+ for(const file of ['src/worker.js','src/catalog-poster-weekly.js','src/enrichment.js','src/canonical-producer-events.js'])assert.ok(!/from\s+'[^']*catalog-poster-events-d1/.test(fs.readFileSync(file,'utf8')),file+' does not import the adapter');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes('src/catalog-poster-events-d1.js'),'the bundle scopes the adapter');
+ assert.ok(fs.readFileSync('src/worker.js','utf8').includes('CatalogPosterEventsD1.deliverOwedPosterEvents'),'the weekly firing is handed the adapter');
  const legacy=fs.readFileSync('src/catalog-poster-weekly.js','utf8');
  assert.ok(legacy.includes("await env.BUCKET.put(eventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'}});"),'the legacy put of the journal object is unchanged');
- assert.ok(legacy.includes('const after=await deliver(env,next,saved.etag,now);'),'the firing still delivers through its own `deliver`');
+ assert.ok(legacy.includes('const after=await deliver(env,next,saved.etag,now,events);'),'the firing still delivers through its own `deliver`');
  assert.ok(!/from '\.\/(?:event-record-store|catalog-poster-events-d1)/.test(legacy),'the weekly module still imports nothing');
 }
 
