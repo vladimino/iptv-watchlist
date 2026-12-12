@@ -633,6 +633,9 @@ export const FILES={
  "events-per-tick-cohort.mjs": {
   "suite": "core"
  },
+ "events-per-tick-retirement.mjs": {
+  "suite": "core"
+ },
  "events-history-map.mjs": {
   "suite": "core"
  },
