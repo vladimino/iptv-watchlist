@@ -8,7 +8,6 @@ import {runEventsHistoryImportProduction,operatorSha256 as importSha} from '../s
 import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,pinReport} from '../scripts/events-authority-switch-production.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {listingPass} from '../src/event-history-import.js';
 import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
 
 const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();
@@ -72,8 +71,12 @@ const drive=async(argv,extra={})=>{let printed='';const summary=await runEventsH
 for(const kind of ['baseline','verification'])await drive(importWrite('listing',['--kind',kind]));
 const carry=path.join(tmp,'carry.json');
 for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
-// the final fenced pass belongs to the window (the import driver refuses it); here the library runs it directly
-await listingPass(w.env,w.source,{kind:'final'});
+// H-0: the carrier is installed; H-2: admission CLOSED and drained; H-3: the real, pinned, gated final pass through the import driver (never a direct-library shortcut), then its sweeps.
+const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+await assert.rejects(()=>drive(importWrite('listing',['--kind','final'])),error=>error.reason==='final_pass_requires_drained_admission','admission still open: the final pass is refused');
+w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+await drive(importWrite('listing',['--kind','final']));
+for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
 const paritySummary=await drive(['--parity','--out-file',path.join(tmp,'parity.json')]);
 assert.equal(paritySummary.ok,true,JSON.stringify(paritySummary));
 fs.writeFileSync(path.join(tmp,'link.json'),JSON.stringify({detail:{match:0}}));
@@ -83,8 +86,8 @@ const accepted=JSON.parse(fs.readFileSync(readinessFile,'utf8')).detail;
 assert.equal(accepted.accepted,true,JSON.stringify(accepted.blockers)+JSON.stringify(accepted.acceptance));
 assert.ok(accepted.acceptedCounts);
 
-// install the carrier the way H-0 does; admission open -> the operator refuses and nothing moves
-const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+// admission reopened after the final pass: the operator refuses and nothing moves
+w.sql("UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:40:00.000Z',reason='open' WHERE id=1");
 const mock=restFetch(w.file);
 const sw=()=>runEventsAuthoritySwitchProduction({argv:switchArgs(readinessFile),env:REST_ENV,fetchImpl:mock.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}});
 await assert.rejects(sw,error=>error.reason==='event_switch_admission_open');
@@ -94,7 +97,7 @@ assert.equal(writeBatchesOf(mock.calls).length,0,'a refusal before the batch dis
 const bad=path.join(tmp,'bad.json');fs.writeFileSync(bad,JSON.stringify({detail:{...accepted,accepted:false}}));
 await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:switchArgs(bad),env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}}),error=>error.reason==='event_switch_not_accepted');
 // close admission, then the ONE switch through the production transport
-w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:50:00.000Z',reason='c2' WHERE id=1");
 const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
 assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
 const done=await sw();
@@ -111,11 +114,11 @@ assert.equal(writeBatchesOf(mock.calls).length,1);
  const driveV=argv=>runEventsHistoryImportProduction({argv,binding:v.env,source:v.source,out:()=>{}});
  for(const kind of ['baseline','verification'])await driveV(importWrite('listing',['--kind',kind]));
  await driveV(importWrite('read',['--max-rows','100']));await driveV(importWrite('apply',['--max-rows','100']));
- await listingPass(v.env,v.source,{kind:'final'});
- await runEventsHistoryImportProduction({argv:['--parity','--out-file',path.join(tmp,'vp.json')],binding:v.env,source:v.source,out:()=>{}});
- await runEventsHistoryImportProduction({argv:['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'vp.json'),'--out-file',path.join(tmp,'vr.json')],binding:v.env,out:()=>{}});
  sqliteSync(['-bail',v.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});
  v.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+ await driveV(importWrite('listing',['--kind','final']));await driveV(importWrite('read',['--max-rows','100']));await driveV(importWrite('apply',['--max-rows','100']));
+ await runEventsHistoryImportProduction({argv:['--parity','--out-file',path.join(tmp,'vp.json')],binding:v.env,source:v.source,out:()=>{}});
+ await runEventsHistoryImportProduction({argv:['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'vp.json'),'--out-file',path.join(tmp,'vr.json')],binding:v.env,out:()=>{}});
  const lost=restFetch(v.file,{loseBatchAt:1});
  const out=await runEventsAuthoritySwitchProduction({argv:switchArgs(path.join(tmp,'vr.json')),env:REST_ENV,fetchImpl:lost.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}}).catch(error=>error);
  assert.deepEqual(marker(v),{mode:'d1',generation:1},'the switch committed before the reply was lost');
