@@ -59,6 +59,7 @@ const INVENTORY = [
   ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
   ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/prediction-view-scoped-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
