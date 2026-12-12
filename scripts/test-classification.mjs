@@ -597,6 +597,9 @@ export const FILES={
  "event-generation-staging.mjs": {
   "suite": "core"
  },
+ "events-d1-http-env.mjs": {
+  "suite": "core"
+ },
  "events-size-bounds.mjs": {
   "suite": "core"
  },

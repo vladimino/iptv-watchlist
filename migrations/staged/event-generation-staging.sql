@@ -20,7 +20,7 @@ WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version >= 59)
  AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert')) = 5
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('event_stage', 'event_stage_open_by_age', 'event_stage_insert_guard', 'event_stage_update_guard', 'event_stage_no_delete', 'event_ref_stage_count', 'event_source_stage_count', 'event_record_stage_seal'))
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('event_stage', 'event_stage_open_by_age', 'event_stage_claimed_by_age', 'event_stage_insert_guard', 'event_stage_update_guard', 'event_stage_no_delete', 'event_ref_stage_count', 'event_source_stage_count', 'event_record_stage_seal'))
 );
 
 CREATE TABLE event_stage (
@@ -32,11 +32,23 @@ CREATE TABLE event_stage (
  sources_appended INTEGER NOT NULL DEFAULT 0 CHECK (sources_appended >= 0),
  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'sealed', 'claimed')),
  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+ -- The last durable progress (every real child insert moves it): the reaper tells a LIVE slow attempt from an ABANDONED one by this, never by the creation time.
+ touched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+ -- The INCARNATION of the set: a never-reused random token chosen by the writer that opens it. Every append batch asserts it (and the position below) at commit, so a delayed
+ -- writer of a reaped incarnation can never append into a reopened set of the same (event_id, gen).
+ attempt TEXT NOT NULL CHECK (length(attempt) = 32 AND attempt NOT GLOB '*[^0-9a-f]*'),
+ -- The LAST appended key per child family: the position witness. The counter and the key move together, only by the child insert triggers (the update guard below).
+ last_ref_role TEXT,
+ last_ref_ord INTEGER,
+ last_source_kind TEXT,
+ last_source_ord INTEGER,
  PRIMARY KEY (event_id, gen)
 ) STRICT, WITHOUT ROWID;
 
--- The reaper's index: the oldest ABANDONED (open) set first.
-CREATE INDEX event_stage_open_by_age ON event_stage (created_at, event_id, gen) WHERE state = 'open';
+-- The reaper's index: the least recently progressed (open) set first.
+CREATE INDEX event_stage_open_by_age ON event_stage (touched_at, event_id, gen) WHERE state = 'open';
+-- The reaper's second candidate set: a claimed set whose children are still being removed.
+CREATE INDEX event_stage_claimed_by_age ON event_stage (touched_at, event_id, gen) WHERE state = 'claimed';
 
 -- Opening a set. An existing Event of that id with ANOTHER gen is a conflict and nothing is staged; the same gen already visible, or the same set
 -- already opened (identical expectations), is a replay (ignored, also after sealing); the same key with other expectations is a conflict.
@@ -44,25 +56,45 @@ CREATE TRIGGER event_stage_insert_guard
 BEFORE INSERT ON event_stage
 FOR EACH ROW
 BEGIN
- SELECT RAISE(ABORT, 'event_stage_state') WHERE NEW.state <> 'open' OR NEW.refs_appended <> 0 OR NEW.sources_appended <> 0;
+ SELECT RAISE(ABORT, 'event_stage_state') WHERE NEW.state <> 'open' OR NEW.refs_appended <> 0 OR NEW.sources_appended <> 0
+  OR NEW.last_ref_role IS NOT NULL OR NEW.last_ref_ord IS NOT NULL OR NEW.last_source_kind IS NOT NULL OR NEW.last_source_ord IS NOT NULL;
  SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_record e WHERE e.id = NEW.event_id AND e.gen = NEW.gen);
  SELECT RAISE(ABORT, 'event_identity_conflict') WHERE EXISTS (SELECT 1 FROM event_record e WHERE e.id = NEW.event_id);
  SELECT RAISE(IGNORE) WHERE EXISTS (SELECT 1 FROM event_stage s WHERE s.event_id = NEW.event_id AND s.gen = NEW.gen AND s.expected_refs = NEW.expected_refs AND s.expected_sources = NEW.expected_sources AND s.state <> 'claimed');
  SELECT RAISE(ABORT, 'event_stage_conflict') WHERE EXISTS (SELECT 1 FROM event_stage s WHERE s.event_id = NEW.event_id AND s.gen = NEW.gen);
 END;
 
--- Only the counters (by the child triggers, +1, while open) and the two terminal transitions may change. A seal needs the full counters; a claim
--- needs an open set. Identity, expectations and creation time never change. A sealed or claimed set never moves again.
+-- The set row moves only in four shapes: a REF step (refs_appended + 1 and last_ref_* naming an EXISTING child strictly after the previous last key), a SOURCE step (the same for sources), a
+-- SEAL (needs the parent of this gen, whose declared counts equal the set's counters and expectations) and a CLAIM. Identity, expectations, creation time and the incarnation never change;
+-- a direct counter bump, a jump of more than one, a key that names no child, a key that does not advance and a seal without its parent are all refused, so the counters are a progress witness
+-- only a real, ordered child append can move (the finalization acknowledges on them without rereading the children). A sealed or claimed set never moves again.
 CREATE TRIGGER event_stage_update_guard
 BEFORE UPDATE ON event_stage
 FOR EACH ROW
 BEGIN
  SELECT RAISE(ABORT, 'event_stage_immutable') WHERE NEW.event_id IS NOT OLD.event_id OR NEW.gen IS NOT OLD.gen OR NEW.expected_refs IS NOT OLD.expected_refs
-  OR NEW.expected_sources IS NOT OLD.expected_sources OR NEW.created_at IS NOT OLD.created_at;
+  OR NEW.expected_sources IS NOT OLD.expected_sources OR NEW.created_at IS NOT OLD.created_at OR NEW.attempt IS NOT OLD.attempt;
  SELECT RAISE(ABORT, 'event_stage_closed') WHERE OLD.state <> 'open';
- SELECT RAISE(ABORT, 'event_stage_counter') WHERE NEW.refs_appended < OLD.refs_appended OR NEW.sources_appended < OLD.sources_appended
-  OR NEW.refs_appended > OLD.expected_refs OR NEW.sources_appended > OLD.expected_sources;
- SELECT RAISE(ABORT, 'event_stage_incomplete') WHERE NEW.state = 'sealed' AND (NEW.refs_appended <> OLD.expected_refs OR NEW.sources_appended <> OLD.expected_sources);
+ SELECT RAISE(ABORT, 'event_stage_counter') WHERE NOT (
+  -- a ref step
+  (NEW.state = 'open' AND NEW.refs_appended = OLD.refs_appended + 1 AND NEW.refs_appended <= OLD.expected_refs AND NEW.sources_appended = OLD.sources_appended
+   AND NEW.last_source_kind IS OLD.last_source_kind AND NEW.last_source_ord IS OLD.last_source_ord
+   AND EXISTS (SELECT 1 FROM event_ref r WHERE r.event_id = OLD.event_id AND r.gen = OLD.gen AND r.role = NEW.last_ref_role AND r.ord = NEW.last_ref_ord)
+   AND (OLD.last_ref_role IS NULL OR (NEW.last_ref_role, NEW.last_ref_ord) > (OLD.last_ref_role, OLD.last_ref_ord)))
+  -- a source step
+  OR (NEW.state = 'open' AND NEW.sources_appended = OLD.sources_appended + 1 AND NEW.sources_appended <= OLD.expected_sources AND NEW.refs_appended = OLD.refs_appended
+   AND NEW.last_ref_role IS OLD.last_ref_role AND NEW.last_ref_ord IS OLD.last_ref_ord
+   AND EXISTS (SELECT 1 FROM event_source c WHERE c.event_id = OLD.event_id AND c.gen = OLD.gen AND c.kind = NEW.last_source_kind AND c.ord = NEW.last_source_ord)
+   AND (OLD.last_source_kind IS NULL OR (NEW.last_source_kind, NEW.last_source_ord) > (OLD.last_source_kind, OLD.last_source_ord)))
+  -- the seal: bound to the exact parent of this generation and its declared counts
+  OR (NEW.state = 'sealed' AND NEW.refs_appended = OLD.refs_appended AND NEW.sources_appended = OLD.sources_appended
+   AND NEW.last_ref_role IS OLD.last_ref_role AND NEW.last_ref_ord IS OLD.last_ref_ord AND NEW.last_source_kind IS OLD.last_source_kind AND NEW.last_source_ord IS OLD.last_source_ord
+   AND OLD.refs_appended = OLD.expected_refs AND OLD.sources_appended = OLD.expected_sources
+   AND EXISTS (SELECT 1 FROM event_record e WHERE e.id = OLD.event_id AND e.gen = OLD.gen AND e.child_count = OLD.expected_refs AND e.source_count = OLD.expected_sources))
+  -- the claim
+  OR (NEW.state = 'claimed' AND NEW.refs_appended = OLD.refs_appended AND NEW.sources_appended = OLD.sources_appended
+   AND NEW.last_ref_role IS OLD.last_ref_role AND NEW.last_ref_ord IS OLD.last_ref_ord AND NEW.last_source_kind IS OLD.last_source_kind AND NEW.last_source_ord IS OLD.last_source_ord)
+ );
 END;
 
 -- A set row is removed only after its claim, and only when no child of that generation remains (the reaper deletes the children first, in bounded ranges).
@@ -129,7 +161,7 @@ CREATE TRIGGER event_ref_stage_count
 AFTER INSERT ON event_ref
 FOR EACH ROW
 BEGIN
- UPDATE event_stage SET refs_appended = refs_appended + 1 WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
+ UPDATE event_stage SET refs_appended = refs_appended + 1, last_ref_role = NEW.role, last_ref_ord = NEW.ord, touched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
 END;
 
 DROP TRIGGER event_source_insert_guard;
@@ -151,7 +183,7 @@ CREATE TRIGGER event_source_stage_count
 AFTER INSERT ON event_source
 FOR EACH ROW
 BEGIN
- UPDATE event_stage SET sources_appended = sources_appended + 1 WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
+ UPDATE event_stage SET sources_appended = sources_appended + 1, last_source_kind = NEW.kind, last_source_ord = NEW.ord, touched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE event_id = NEW.event_id AND gen = NEW.gen AND state = 'open';
 END;
 
 -- A child is deleted only for a CLAIMED, never-published generation (no parent carries that gen): the reaper's bounded range delete. A published child
