@@ -630,6 +630,9 @@ export const FILES={
   "suite": "support",
   "note": "AIR-793 library: an in-memory stand-in for the read-only R2 listing and conditional read, and a scratch D1 over every real migration. Executing this file runs no check; the event-history-import tests and tests/events-history-map.mjs import it."
  },
+ "events-per-tick-cohort.mjs": {
+  "suite": "core"
+ },
  "events-history-map.mjs": {
   "suite": "core"
  },
