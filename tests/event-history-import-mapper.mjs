@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {mapLegacyObject,reconstructLegacy,canonicalLegacy,parseLegacyKey,measureCorpus,MAPPING_VERSION} from '../src/event-history-import.js';
 import {admissionDigest,eventBody} from '../src/event-record-store.js';
 import {keyOf,legacy,memorySource,putLegacy} from './event-history-import-lib.mjs';
-import {tickEvent} from '../src/catalog-enrichment-store.js';
+import {historicalTick} from './events-per-tick-historical-fixtures.mjs';
 
 const AT='2026-11-01T10:00:00.000Z';
 const bytes=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value));
@@ -32,7 +32,7 @@ assert.equal(parseLegacyKey(keyOf('a.b:c_d-e',AT)).ok,true,'the id grammar of th
  roundTrip(legacy('n-1','enrichment',AT,{details:{x:[1,2]},snapshot:{y:1},stage:'complete'}),'enrichment');
  // AIR-928: the technical per-tick is retired and fails closed; what the classifier cannot prove is not waved through; the episode report and every other type map as before.
  {
-  const tick=tickEvent({tick_id:'cet-mapper-1',state:'finished',started_at:AT,finished_at:'2026-11-01T10:00:30.000Z',counts_json:JSON.stringify({films:1,bySource:{}}),pub_mode:null});
+  const tick=historicalTick('compact',{id:'cet-mapper-1',at:'2026-11-01T10:00:30.000Z',startedAt:AT});
   const retired=refuse(tick,'unmappable_shape','a per-tick Catalog Enrichment event is never admitted');
   assert.equal(retired.evidence.reason,'retired_per_tick_cohort');assert.deepEqual(Object.keys(retired.evidence),['reason'],'evidence names the reason only, never a field value');
   const unproven=refuse(legacy('c-1','catalog_enrichment',AT,{provenance:{a:1},bySource:{tmdb:2},counts:{n:1}}),'unmappable_shape','an unproven catalog_enrichment object stops, it is not admitted as ordinary');

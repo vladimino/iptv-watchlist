@@ -643,6 +643,10 @@ export const FILES={
  "events-per-tick-cohort.mjs": {
   "suite": "core"
  },
+ "events-per-tick-historical-fixtures.mjs": {
+  "suite": "support",
+  "note": "AIR-928 library: frozen historical bodies of the retired Catalog Enrichment per-tick Event (provenance in the file). Executing it runs no check; the per-tick cohort, retirement and importer mapper tests import it."
+ },
  "events-per-tick-retirement.mjs": {
   "suite": "core"
  },

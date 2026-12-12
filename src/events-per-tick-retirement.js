@@ -16,6 +16,9 @@
 //
 // Scope held on purpose: the per-tick Event carries no refs and no sources (`tickEventInput`), and a clean cohort has no exception or disposition rows, so those tables are asserted EMPTY for the cohort
 // and are not touched. A cohort that has any of them is refused ('incomplete'): the minimal alternative is to extend this plan with that table's guard, with its own review.
+// The bound of THIS operation, not a product limit. Every statement binds the whole cohort as ONE JSON value (D1: 100 bound values and 100 KB per statement); an entry is at most ~700 bytes (id <= 160, key <= 240,
+// etag <= 200, digest 64), so 100 entries stay under 70 KB with headroom. A larger proven cohort is not truncated: it is refused ('cohort_too_large') and either split into separately fenced, separately reviewed
+// batches or this bound is re-derived from a transport check. The dated cohort is 44 rows.
 export const MAX_COHORT=100;
 export const RETIREMENT_GUARDS=Object.freeze(['event_record_no_delete','event_legacy_key_no_delete','event_import_manifest_no_delete']);
 const GUARD_TABLE=Object.freeze({event_record_no_delete:'event_record',event_legacy_key_no_delete:'event_legacy_key',event_import_manifest_no_delete:'event_import_manifest'});
@@ -66,6 +69,12 @@ export function stateStatements(cohort){
    ${count(`event_import_disposition d, ${EACH}`,`d.legacy_key = ${J_KEY}`)} AS dispositions,
    ${count('event_import_manifest m',`m.event_id IN ${IDS}`)} AS manifest_rows`,params:Array(11).fill(json)},
   {sql:`SELECT count(*) AS n FROM event_record WHERE type = 'catalog_enrichment' AND id NOT IN ${IDS}`,params:[json]},
+  // the full image of everything the operation must NOT touch, read outside the batch: the before/after proof and the attribution of a lost response (the in-batch premises stay aggregates)
+  {sql:`SELECT seq, id, type, origin, gen, occurred_at, published_at FROM event_record WHERE id NOT IN ${IDS} ORDER BY seq`,params:[json]},
+  {sql:`SELECT legacy_key, event_id FROM event_legacy_key WHERE event_id NOT IN ${IDS} ORDER BY legacy_key`,params:[json]},
+  {sql:`SELECT legacy_key, event_id, state, etag, read_digest, applied_etag, applied_digest, applied_gen FROM event_import_manifest WHERE legacy_key NOT IN (SELECT json_extract(value,'$.key') FROM json_each(?)) ORDER BY legacy_key`,params:[json]},
+  {sql:`SELECT (SELECT count(*) FROM event_ref) AS refs, (SELECT count(*) FROM event_source) AS sources, (SELECT count(*) FROM event_publication) AS publications, (SELECT count(*) FROM event_import_pass) AS passes,
+   (SELECT count(*) FROM event_import_exception) AS exceptions, (SELECT count(*) FROM event_import_disposition) AS dispositions`,params:[]},
  ];
 }
 // results: one row array per statement, in order. -> the interpreted state, or null parts when a read came back empty (a missing row is never a known value).
@@ -76,7 +85,9 @@ export function interpretState(results){
  const num=value=>value===null||value===undefined?null:Number(value);
  return {authority:authority?{mode:authority.mode,generation:num(authority.generation)}:null,schemaVersion:num(schema?.version),guards,objects:num(objects?.objects),
   totals:totals?{records:num(totals.records),keys:num(totals.keys),manifest:num(totals.manifest),maxSeq:num(totals.max_seq),counter:num(totals.counter)}:null,
-  cohort:cohort?Object.fromEntries(Object.entries(cohort).map(([name,value])=>[name,num(value)])):null,otherCatalogEnrichment:num(other?.n)};
+  cohort:cohort?Object.fromEntries(Object.entries(cohort).map(([name,value])=>[name,num(value)])):null,otherCatalogEnrichment:num(other?.n),
+  retained:results[7]&&results[8]&&results[9]?{records:results[7],keys:results[8],manifest:results[9]}:null,
+  children:results[10]?.[0]?Object.fromEntries(Object.entries(results[10][0]).map(([name,value])=>[name,num(value)])):null};
 }
 
 // ---- the write: one atomic batch ----
@@ -129,17 +140,26 @@ export function retirementBatch({cohort,before}){
 }
 
 // ---- after a lost response or a failed batch: read again and classify. The only legitimate answers are the whole before-image or the whole after-image. ----
+// Attribution of the database after an uncertain response (lost response, timeout, transport error). Three answers only:
+//   'applied'    the cohort and every row of it is gone, every child table total is unchanged, the retained image (every retained Event, key and manifest row, field by field) is identical to the before-image, the totals are
+//                the before totals minus the cohort, the sequence counter and max(seq) are unchanged, and schema/guards/authority are the before values;
+//   'unchanged'  the whole before-image is back, premises included (the cohort intact in every table, the retained image, totals, children, schema, guards, authority);
+//   'uncertain'  anything else: a partial cohort, any drift, an unreadable part. Then the attribution is NOT proven: do not retry, do not repair, stop and take the evidence to the owner.
+// A read that came back empty is a missing value, never a match.
 export function reconcile({before,after,cohort}){
  const n=cohort.length,diffs=[];
- const same=(name,a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))diffs.push(name);};
+ const same=(name,a,b)=>{if(a===null||a===undefined||JSON.stringify(a)!==JSON.stringify(b))diffs.push(name);};
  same('authority',after.authority,before.authority);same('schema_version',after.schemaVersion,before.schemaVersion);same('guards',after.guards,before.guards);same('objects',after.objects,before.objects);
  same('other_catalog_enrichment',after.otherCatalogEnrichment,before.otherCatalogEnrichment);
- const gone=after.cohort&&after.cohort.records===0&&after.cohort.key_rows===0&&after.cohort.manifest_rows===0;
- const intact=after.cohort&&after.cohort.records===n&&after.cohort.keys===n&&after.cohort.manifest===n&&after.cohort.bound===n&&after.cohort.key_rows===n&&after.cohort.manifest_rows===n;
- if(!after.totals)diffs.push('totals');
- else if(gone){same('totals_after_image',after.totals,{records:before.totals.records-n,keys:before.totals.keys-n,manifest:before.totals.manifest-n,maxSeq:before.totals.maxSeq,counter:before.totals.counter});}
+ same('retained_image',after.retained,before.retained);same('children_totals',after.children,before.children);
+ const c=after.cohort;
+ const childless=c&&c.refs===0&&c.sources===0&&c.publications===0&&c.exceptions===0&&c.dispositions===0;
+ const gone=childless&&c.records===0&&c.keys===0&&c.manifest===0&&c.bound===0&&c.key_rows===0&&c.manifest_rows===0;
+ const intact=childless&&c.records===n&&c.keys===n&&c.manifest===n&&c.bound===n&&c.key_rows===n&&c.manifest_rows===n;
+ if(!after.totals||!before.totals)diffs.push('totals');
+ else if(gone)same('totals_after_image',after.totals,{records:before.totals.records-n,keys:before.totals.keys-n,manifest:before.totals.manifest-n,maxSeq:before.totals.maxSeq,counter:before.totals.counter});
  else if(intact)same('totals_before_image',after.totals,before.totals);
  else diffs.push('cohort_partial');
- if(diffs.length)return {state:'fault',diffs};
+ if(diffs.length)return {state:'uncertain',diffs};
  return {state:gone?'applied':'unchanged',diffs:[]};
 }

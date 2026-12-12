@@ -11,7 +11,7 @@ import {pathToFileURL} from 'node:url';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Import from '../src/event-history-import.js';
-import {tickEvent} from '../src/catalog-enrichment-store.js';
+import {historicalTick} from './events-per-tick-historical-fixtures.mjs';
 import {CLASS,classifyObject} from '../src/events-per-tick-cohort.js';
 import {MAX_COHORT,RETIREMENT_GUARDS,RetirementRefused,cohortJson,interpretState,reconcile,retirementBatch,stateStatements} from '../src/events-per-tick-retirement.js';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
@@ -41,8 +41,7 @@ const Old=await import(pathToFileURL(path.join(oldDir,'event-history-import.js')
 
 // ---- the fixture: ordinary Events and per-tick Events, imported by the old importer ----------------------------------------------------------------
 const bytesOf=value=>new TextEncoder().encode(JSON.stringify(value));
-const TICKS=[2,5,8,11].map((minute,index)=>tickEvent({tick_id:'cet-'+(index+1),state:index===3?'stopped':'finished',started_at:T(minute),finished_at:T(minute,30),
- counts_json:JSON.stringify({films:index,signals:1,units:2,steps:3,statements:4,failedStatements:0,errors:0,bySource:{tmdb:{requests:1,transport:1,failed:0,cooldownSkips:0}}}),pub_mode:null}));
+const TICKS=[2,5,8,11].map((minute,index)=>historicalTick(index===3?'stopped':'compact',{id:'cet-'+(index+1),at:T(minute,30),startedAt:T(minute),films:index}));
 function seedSource(source){
  putLegacy(source,legacy('w-1','watchlist',T(1),{outcome:'ok',added:[{id:'lid-a',title:'A',year:2000}],removed:[{id:'lid-b',title:'B',year:1999}]}));
  putLegacy(source,legacy('e-1','epg',T(3),{films:3}));
@@ -81,6 +80,8 @@ const without=(rows,column,values)=>rows.filter(row=>!values.includes(row[column
  const before=await read(w,cohort);
  assert.deepEqual(before.authority,{mode:'r2',generation:0});assert.equal(before.cohort.records,4);assert.equal(before.cohort.bound,4);assert.equal(before.otherCatalogEnrichment,0);
  assert.deepEqual(Object.keys(before.guards).sort(),[...RETIREMENT_GUARDS].sort());
+ // before the cleanup the new importer's parity names every already-imported cohort object: an explained absence is only possible AFTER the retirement, never by masking
+ {const early=await Import.verifyParity(w.env,w.source);assert.equal(early.ok,false,'parity does not wave the cohort through');assert.ok(JSON.stringify(early).includes('unmappable_now'),'the cohort is reported as unmappable now: '+JSON.stringify(early).slice(0,300));}
  const retained=snapshot(w);
  const batch=retirementBatch({cohort,before});
  assert.equal(batch.expected.removed,4);
@@ -202,7 +203,35 @@ for(const [name,rewrite,expected] of [
  // a state that is neither image is a fault
  exec(w.file,'DROP TRIGGER event_record_no_delete;');
  const fault=reconcile({before,after:await read(w,cohort),cohort});
- assert.equal(fault.state,'fault');assert.ok(fault.diffs.includes('guards')&&fault.diffs.includes('objects'));
+ assert.equal(fault.state,'uncertain');assert.ok(fault.diffs.includes('guards')&&fault.diffs.includes('objects'));
+}
+
+// ---- 5b. the attribution proves the WHOLE image, not the totals: any drift in what must not change, or a partial cohort, is 'uncertain' (no retry) ---------------------------
+{
+ const {w,cohort}=await build();
+ const before=await read(w,cohort);
+ assert.ok(before.retained.records.length>0&&before.retained.keys.length>0&&before.retained.manifest.length>0&&before.children&&before.children.refs>0,'the before-image carries the full retained image and the child totals');
+ await send(d1Standin(w.file,{maxBinds:100}),retirementBatch({cohort,before}));
+ const applied=await read(w,cohort);
+ assert.equal(reconcile({before,after:applied,cohort}).state,'applied');
+ const clone=value=>JSON.parse(JSON.stringify(value));
+ const uncertain=(name,mutate,from=applied)=>{const after=clone(from);mutate(after);const result=reconcile({before,after,cohort});assert.equal(result.state,'uncertain',name+': '+JSON.stringify(result));return result;};
+ // the totals are the same everywhere; only one field of one retained row differs
+ assert.ok(uncertain('a retained Event differs in one field',after=>{after.retained.records[0].published_at='2000-01-01T00:00:00.000Z';}).diffs.includes('retained_image'));
+ assert.ok(uncertain('a retained Event was swapped for another with the same count',after=>{after.retained.records[0].id='other-id';}).diffs.includes('retained_image'));
+ assert.ok(uncertain('a retained manifest row differs',after=>{after.retained.manifest[0].applied_gen='f'.repeat(64);}).diffs.includes('retained_image'));
+ assert.ok(uncertain('a retained key points elsewhere',after=>{after.retained.keys[0].event_id='other-id';}).diffs.includes('retained_image'));
+ assert.ok(uncertain('a child table changed',after=>{after.children.refs+=1;}).diffs.includes('children_totals'));
+ assert.ok(uncertain('a child row of the cohort is left behind',after=>{after.cohort.refs=1;}).diffs.includes('cohort_partial'));
+ assert.ok(uncertain('the cohort is partly gone',after=>{after.cohort.records=2;}).diffs.includes('cohort_partial'));
+ assert.ok(uncertain('a part of the image could not be read',after=>{after.retained=null;}).diffs.includes('retained_image'));
+ assert.ok(uncertain('an empty readback is not a match',after=>{after.totals=null;}).diffs.includes('totals'));
+ assert.ok(uncertain('the sequence counter moved',after=>{after.totals.counter+=1;}).diffs.includes('totals_after_image'));
+ // the same holds for the 'unchanged' answer
+ const fresh=await build();const beforeFresh=await read(fresh.w,fresh.cohort);
+ assert.equal(reconcile({before:beforeFresh,after:clone(beforeFresh),cohort:fresh.cohort}).state,'unchanged');
+ const drifted=clone(beforeFresh);drifted.retained.manifest[0].etag='changed';
+ assert.equal(reconcile({before:beforeFresh,after:drifted,cohort:fresh.cohort}).state,'uncertain','an image that is not the before-image is never reported as unchanged');
 }
 
 // ---- 6. refusals before any statement is built ---------------------------------------------------------------------------------------------------

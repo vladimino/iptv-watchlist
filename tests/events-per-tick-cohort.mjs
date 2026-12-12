@@ -1,26 +1,26 @@
 // AIR-928: the pure per-tick classifier (src/events-per-tick-cohort.js) and the READ-ONLY inventory tool (scripts/events-per-tick-inventory.mjs). Offline: a temporary directory and a fake R2 client.
-// The per-tick fixtures are built by the REAL writer (`tickEvent` / `tickEventKey` of src/catalog-enrichment-store.js), so the classifier cannot drift from what production wrote.
+// The per-tick fixtures are the frozen HISTORICAL bodies of tests/events-per-tick-historical-fixtures.mjs (produced by the pre-retirement writer, revision 1a9a710^; the runtime writer is gone, ADR 0254), so the classifier is held to what production actually wrote.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {tickEvent,tickEventKey} from '../src/catalog-enrichment-store.js';
+import {historicalTick,historicalTickKey as tickEventKey} from './events-per-tick-historical-fixtures.mjs';
 import {episodeEventId,finalEventInput,transitionEventInput} from '../src/catalog-enrichment-episode-d1.js';
 import {CLASS,classifyObject,keyFacts} from '../src/events-per-tick-cohort.js';
 import {aggregate,dirSource,inventory,listingDelta,main,r2Source} from '../scripts/events-per-tick-inventory.mjs';
 
-const row=(id,minute,extra={})=>({tick_id:id,state:'finished',started_at:new Date(Date.UTC(2026,10,1,10,minute)).toISOString(),finished_at:new Date(Date.UTC(2026,10,1,10,minute,30)).toISOString(),
- counts_json:JSON.stringify({films:3,signals:2,units:5,steps:7,statements:9,failedStatements:0,errors:0,bySource:{tmdb:{requests:4,transport:4,failed:0,cooldownSkips:0}},provenance:{offered:1}}),pub_mode:null,...extra});
+const T=(minute,second=0)=>new Date(Date.UTC(2026,10,1,10,minute,second)).toISOString();
+const tickAt=(variant,id,minute)=>historicalTick(variant,{id,at:T(minute,30),startedAt:T(minute)});
 const put=(event)=>({key:tickEventKey(event),bytes:JSON.stringify(event)});
 
 // --- per-tick: legacy items layout and the pub_mode=2 layout, both from the real writer
-const legacy=tickEvent(row('cet-legacy-1',1));
+const legacy=tickAt('plain','cet-legacy-1',1);
 assert.equal(classifyObject(put(legacy).key,put(legacy).bytes).class,CLASS.PER_TICK);
-const withPerson=tickEvent(row('cet-person-1',2,{counts_json:JSON.stringify({films:1,personSignals:2,personUnits:1,bySource:{}})}));
+const withPerson=tickAt('person','cet-person-1',2);
 assert.equal(classifyObject(put(withPerson).key,put(withPerson).bytes).class,CLASS.PER_TICK,'the optional person/provenance fields are part of the shape');
-const stopped=tickEvent(row('cet-stopped-1',3,{state:'stopped',counts_json:JSON.stringify({films:0,stop:'budget',bySource:{}})}));
+const stopped=tickAt('stopped','cet-stopped-1',3);
 assert.equal(classifyObject(put(stopped).key,put(stopped).bytes).class,CLASS.PER_TICK);
-const pub=tickEvent(row('cet-pub-1',4,{pub_mode:2}));
+const pub=tickAt('pub','cet-pub-1',4);
 assert.equal(pub.pub,2);assert.match(tickEventKey(pub),/^events\/pub\//);
 // commitPublishedPayload stores {...event,pub:2}: the same body under events/pub/<id>.json
 const pubVerdict=classifyObject(tickEventKey(pub),JSON.stringify({...pub,pub:2}));

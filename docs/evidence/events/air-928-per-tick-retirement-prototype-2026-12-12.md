@@ -10,12 +10,18 @@ Physically clean R2 and the already-imported D1 archive cohort of Catalog Enrich
 
 - `src/events-per-tick-cohort.js`: strict classifier (per_tick, episode_report, other_type, ambiguous, unreadable).
 - `src/event-history-import.js`: per-tick and ambiguous `catalog_enrichment` objects are refused as unmappable (no schema change, no excluded state).
-- `src/events-per-tick-retirement.js`: pure builder of ONE atomic maintenance batch under authority r2/gen 0: fence, exact premises (schema version, object count, guard texts, retained totals/sequence, cohort tuple, admission-generation binding, no other catalog_enrichment rows, no refs/sources/publications/exceptions/dispositions), guard drop, delete with per-statement change counts, byte-equivalent guard restore with a text check, postconditions; `reconcile()` classifies a lost response as applied, unchanged or fault.
+- `src/events-per-tick-retirement.js`: pure builder of ONE atomic maintenance batch under authority r2/gen 0: fence, exact premises (schema version, object count, guard texts, retained totals/sequence, cohort tuple, admission-generation binding, no other catalog_enrichment rows, no refs/sources/publications/exceptions/dispositions), guard drop, delete with per-statement change counts, byte-equivalent guard restore with a text check, postconditions; `reconcile()` attributes a lost response from the whole before/after image: `applied` (cohort and children gone, every retained Event, key and manifest row field-for-field identical, child-table totals, sequence, schema, guards and authority as before), `unchanged` (the whole before-image back) or `uncertain` (anything else, including a partial cohort or an unreadable part: no retry, no repair). The in-batch premises remain aggregates; the field-level image is read outside the batch and is not claimed to be a byte-identical production proof.
+- `tests/events-per-tick-historical-fixtures.mjs`: frozen historical per-tick bodies produced by the pre-retirement writer (revision `1a9a710^`, before the AIR-927 retirement commit); the runtime writer is not reintroduced. The classifier is a pinned operator file (`src/events-per-tick-cohort.js` is in `PINNED_FILES`), so a GO binds the classification to concrete bytes.
+- `MAX_COHORT=100` is the bound of this operation (one JSON value per statement, 100 KB per statement, about 700 bytes per entry), not a product limit; a larger proven cohort is refused and split or re-derived, never truncated.
 - `tests/events-per-tick-retirement.mjs`: runs the batch against the real migrations in a scratch SQLite stand-in.
 
 ## Result
 
 The batch commits or rolls back as a unit in the stand-in, including mid-batch SQL errors, late failure and drift of every premise. Retained rows, `sqlite_master` and the sequence counter are byte-identical after apply.
+
+## Offline acceptance versus the operation envelope
+
+This report and its PR cover offline acceptance only: protection (the importer fails closed), the inert maintenance prototype and the read-only inventory. The operation envelope (fresh exact manifest, the unindexed R2 cohort, then the linked D1 batch) is a separate step with its own review and exact owner GO. No provider experiment, DELETE, DDL or import is part of this change.
 
 ## Not proven
 
@@ -25,4 +31,4 @@ Transactional DDL and transport atomicity of the production D1 are NOT proven by
 
 After AIR-927 cessation of publication: fresh exact manifest; the unindexed R2 cohort separately; then the linked D1 remainder. No import pass between the D1 batch and R2 deletion. Independent review and an exact owner GO precede any destructive apply.
 
-Operator pin composite after this change: `d78f7a5aa7da731e878ae5dbf27908bae9ef755c13f75f971ddfecf395976ea4`.
+Operator pin composite after this change: `6d2a4f81a985f85b46d38881f7ce915ed13890930b87a63750b2f4692cb4e98d`.
