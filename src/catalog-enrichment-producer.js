@@ -390,6 +390,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   return {g2:classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote}),facts};
  };
  const g2PublishCtx=(base,facts)=>facts&&Number.isFinite(facts.revision)?{...base,filmRevisionGuard:filmRevisionGuard(facts.revision)}:base;
+ // Keep the classified {g2,facts} pair together for every later durable publish (never re-read a fresh revision under a stale outcome).
+ let durableG2=null;
  if(metadataEligible&&(writeFields.length||titleAttest)){
   const sourceRow=rowOf('core',writeFields.length?core.writes[writeFields[0]].source:'tmdb')||rowOf('core',applicable.find(name=>answers[name]?.status==='ok')||applicable[0]);
   if(!sourceRow){/* a title attestation without a due core row cannot be fenced; leave the part due */}
@@ -425,8 +427,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    // the typed declarations of what was offered: the one explicit boundary to a provenance writer (AIR-631); each value is bound to the language and basis its observation carried
    report.declarations=writeFields.map(name=>({field:name,...declared[name]}));
    const wroteTitle=unit.state==='applied'&&Array.isArray(changed)&&changed.some(item=>item==='film'||item==='titleSource');
-   const classified=await g2FromStored({wrote:wroteTitle});
-   const g2=classified.g2;
+   durableG2=await g2FromStored({wrote:wroteTitle});
+   const g2=durableG2.g2;
    if(g2)report.originalTitle=g2;
    if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
    const next=[...byKey.values()].filter(row=>row.part==='core'&&applicable.includes(row.source)&&settles(row.source));
@@ -439,15 +441,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode, Film revision witness for G2, a lost lease or a failed batch publishes neither)
    const projection=await filmProjection(skipped,Array.isArray(changed)?changed:[]);
    if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-   await putAtomicGuarded(env,g2&&next.some(row=>row.source==='tmdb')?g2PublishCtx(coreCtx,classified.facts):coreCtx,entries);
+   await putAtomicGuarded(env,g2&&next.some(row=>row.source==='tmdb')?g2PublishCtx(coreCtx,durableG2.facts):coreCtx,entries);
   }
   }
  }else if(metadataEligible&&core.complete){
   // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned, and no TMDB original_title attestation owed) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
   // (a verified source change) would stay due for ever and a later equal observation could never be told from a change.
   if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
-  const classified=await g2FromStored({wrote:false});
-  const g2=classified.g2;
+  durableG2=await g2FromStored({wrote:false});
+  const g2=durableG2.g2;
   if(g2)report.originalTitle=g2;
   const entries=[];
   for(const row of [...byKey.values()].filter(item=>item.part==='core'&&applicable.includes(item.source)&&settles(item.source)&&['due','deferred_repair'].includes(item.status))){
@@ -455,18 +457,18 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
   const projection=await filmProjection([],[]);
   if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-  await putAtomicGuarded(env,g2&&entries.some(item=>item.row.source==='tmdb')?g2PublishCtx(coreCtx,classified.facts):coreCtx,entries);
+  await putAtomicGuarded(env,g2&&entries.some(item=>item.row.source==='tmdb')?g2PublishCtx(coreCtx,durableG2.facts):coreCtx,entries);
  }
  // An OK answer whose observation has an unreadable or ambiguous field: the sections that ARE valid may fill (above), but the source's core part is REPAIRABLE (it backs off and counts like any malformed section, with the existing
- // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. Durable G2 for tmdb is published here once (revision-bound), not duplicated earlier on a due row.
+ // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. Durable G2 for tmdb is published here once from the same {g2,facts} pair (never a stale outcome under a freshly re-read revision).
  for(const source of ['letterboxd','tmdb']){
   const row=rowOf('core',source);
   if(!row||!answers[source]||answers[source].status!=='ok'||settles(source)||!['due','deferred_repair'].includes(row.status))continue;
   const unresolved=Plan.unresolvedFields(answers[source].observation);
   let g2=null,g2Facts=null;
   if(source==='tmdb'){
-   if(report.originalTitle){g2=report.originalTitle;g2Facts=await readTitleFacts();}
-   else{const classified=await g2FromStored({wrote:false});g2=classified.g2;g2Facts=classified.facts;if(g2)report.originalTitle=g2;}
+   if(durableG2){g2=durableG2.g2;g2Facts=durableG2.facts;}
+   else{durableG2=await g2FromStored({wrote:false});g2=durableG2.g2;g2Facts=durableG2.facts;if(g2)report.originalTitle=g2;}
   }
   await putRow(env,g2?g2PublishCtx(coreCtx,g2Facts):ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }

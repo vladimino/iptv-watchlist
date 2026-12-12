@@ -1471,6 +1471,38 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
    assert.notEqual(coreRow.reason,'incomplete_core_coverage','repairable G2 row is not published when the Film revision moved');
    assert.ok(out.report.originalTitle==null||out.report.originalTitle.outcome!=='attested'||coreRow.status==='due');
   }
+  // P1.1c: owner changes after first classification and before repairable publish — must not pair a stale attested outcome with a freshly re-read revision
+  {
+   const w=await world();
+   let titleReads=0,bumped=false;
+   const titleFactsHit=text=>/original_title AS original_title/.test(text)&&/canonical_revision WHERE kind='film'/.test(text);
+   w.env.DB=d1Standin(w.file,{
+    onQuery:async text=>{
+     if(titleFactsHit(text)){
+      titleReads++;
+      // A second title-facts read after classification is the stale-mix window: bump so a fresh witness would disagree with the first outcome.
+      if(titleReads>=2&&!bumped){bumped=true;bumpOwner(w.file);}
+     }
+     // With the pair kept together there is no second read: bump before the revision-guarded repairable publish instead.
+     if(raceHit(text)&&titleReads>=1&&!bumped){bumped=true;bumpOwner(w.file);}
+    },
+    onBatch:async stmts=>{
+     if(stmts.some(item=>raceHit(item.text))&&titleReads>=1&&!bumped){bumped=true;bumpOwner(w.file);}
+    },
+   });
+   const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+   await step(w,incomplete);
+   assert.equal(sqlite(w.file,`UPDATE film SET original_title='Kept',updated_at='${T}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';DELETE FROM canonical_revision WHERE kind='film' AND id='${FILM}';UPDATE catalog_enrichment_state SET film_json=NULL WHERE film_id='${FILM}' AND part='core';`).status,0);
+   reopenCore(w.file);
+   titleReads=0;bumped=false;
+   await step(w,incomplete,at(11));
+   assert.ok(bumped,'owner race landed after classification');
+   assert.equal(titleReads,1,'repairable publish reuses the classified pair — no second title-facts read');
+   assert.equal(titleOf(w.file),'Owner Race');
+   const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+   assert.notEqual(coreRow.film?.coverage?.originalTitle?.outcome,'attested','stale attested must not publish under a moved Film revision');
+   assert.ok(['due','deferred_repair'].includes(coreRow.status),'repairable G2 guarded out when the witness moved after classification: '+coreRow.status);
+  }
  }
 }
 
