@@ -23,7 +23,9 @@ const rangePlan=plan(literal(Coverage.rangeSql(2),['film 1|','film 1}',RUN,'film
 assert.match(rangePlan,/SEARCH o USING (COVERING )?INDEX (discovery_observation_residence \(residence=\? AND observation_key>\? AND observation_key<\?\)|sqlite_autoindex_discovery_observation_1 \(source_key=\? AND observation_key>\? AND observation_key<\?\))/,rangePlan);
 assert.doesNotMatch(rangePlan,/SCAN o/,rangePlan);
 assert.match(rangePlan,/SEARCH d USING INDEX sqlite_autoindex_discovery_decision_1 \(observation_key=\?\)/,'the decision of each candidate is a primary key seek');
-assert.match(plan(literal(Coverage.HELD_SQL,[RUN,'film:tmdb_1'])),/SEARCH published_epg_show USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
+assert.match(plan(literal(Coverage.legacyHeldSql(2),[RUN,'film:tmdb_1','tmdb_1'])),/SEARCH h USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
+assert.match(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1','film:tmdb_1','film:tmdb_1'])),/SEARCH h USING (COVERING )?INDEX published_epg_show_by_film/);
+assert.doesNotMatch(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1','film:tmdb_1','film:tmdb_1'])),/SCAN h|SCAN published_epg_show/);
 
 const film=(n,title)=>sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_${n}',1,'tmdb_${n}','${title}','${T}')`);
 film(1,'Film 1');
@@ -44,14 +46,16 @@ observe('film 10|2000',{status:'verified',film:'film:tmdb_1'});
 observe('film 11|',{year:null});
 const found=await look();
 assert.deepEqual(found.keys,['film 1|2000'],'the verified observation of this Film is a candidate; "film 10" is another title and is not matched');
-assert.equal(found.unresolved,2,'an unverified observation with no year and an unverified one of the same year are unresolved; a different known year is another film');
+assert.equal(found.unresolved,3,'an unverified observation with no year, one of the same year, and one a year away stay unresolved; the resolver admits that exact-title window');
 assert.equal(found.complete,true);
 assert.equal(found.absentProven,false);
 // Verified for another Film: not ours.
 observe('film one|2001',{year:2001});
 sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_2',1,'tmdb_2','Other','${T}'); INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','film 1|2000b','active','${RUN}','film 1','x',2000,1,'{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('film 1|2000b','${RUN}',1,'verified','movie','film:tmdb_2','2','h','{}')`);
 const other=await look();
-assert.equal(other.unresolved,2,'a verified decision for another Film is resolved and not ours');
+assert.equal(other.unresolved,4,'a verified decision for another Film is excluded; the adjacent year stays unresolved');
+observe('film one|1998',{year:1998});
+assert.equal((await look()).unresolved,4,'a known year more than one away is another film and is not a candidate');
 assert.deepEqual(other.keys,['film 1|2000']);
 // Cooldown: an unresolved candidate with a future retry time carries the earliest one as the durable due time.
 const future=new Date(Date.now()+3600000).toISOString(),sooner=new Date(Date.now()+1800000).toISOString();
@@ -82,6 +86,25 @@ sql("INSERT INTO discovery_observation (source_key, observation_key, residence, 
 const batched=await look();
 assert.equal(batched.complete,true);
 assert.equal(batched.unresolved,beforeBatch.unresolved+1,'a title in the last batch is found');
+// Identity of a held showing. The typed path counts only a canonical attachment whose typed references are still this Film's claims. A storage-key coincidence and a NULL attachment are not proof.
+sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','tmdb','1',1,0),('film:tmdb_1','letterboxd','lb1',1,0)`);
+const typedDb={prepare:sqlText=>db.prepare(sqlText),batch:statements=>db.batch(statements),AVAILABILITY_SOURCE_REFS:'on'};
+const typedLook=()=>Coverage.lookupCoverage(typedDb,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize});
+sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason, source_lid, source_tmdb, canonical_film_id) VALUES ('${RUN}','mem1','c',2,'discovery','film 1|2000','lb1','1','film:tmdb_1')`);
+assert.equal((await typedLook()).held,true,'a canonical attachment with authorized references is the assigned side');
+sql(`UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id='mem1'`);
+assert.equal((await typedLook()).held,false,'a NULL attachment is late binding, not positive proof');
+sql(`UPDATE published_epg_show SET film_id='film:tmdb_1', canonical_film_id=NULL, source_lid=NULL, source_tmdb=NULL WHERE channel_id='c' AND start_ms=2`);
+assert.equal((await typedLook()).held,false,'a storage key that equals the canonical id is not canonical proof');
+sql(`UPDATE published_epg_show SET film_id='mem1', source_lid='lb1', source_tmdb='999', canonical_film_id='film:tmdb_1' WHERE channel_id='c' AND start_ms=2`);
+assert.equal((await typedLook()).held,false,'a conflicting typed reference is not positive proof');
+sql(`DELETE FROM published_epg_show WHERE start_ms=2`);
+assert.equal((await look()).held,false);
+sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('${RUN}','tmdb_1','c',3,'discovery',NULL)`);
+assert.equal((await look()).held,true,'the legacy bridge accepts an authorized tmdb storage key');
+sql(`DELETE FROM published_epg_show WHERE film_id='tmdb_1'`);
+const stopped=await Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,shouldStop:()=>true});
+assert.deepEqual(stopped,{complete:false,reason:'stopped'});
 // Shape and read errors are typed and never a settlement input.
 assert.deepEqual(await Coverage.lookupCoverage(db,{filmId:'',programmeGeneration:RUN,normalize}),{complete:false,reason:'shape'});
 const failing={prepare:sqlText=>{if(/FROM discovery_observation/.test(sqlText))throw new Error('d1 read failed');return db.prepare(sqlText);}};

@@ -10,6 +10,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Settle from '../src/watchlist-discovery-settle.js';
+import {anchorDigest, computeAnchors} from '../src/catalog-enrichment-plan.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-'));
 const names=holdNames();
@@ -65,7 +66,8 @@ const publishFresh=(films,id)=>Watchlist.publishSnapshot(db,films,{scanId:id,obs
 const record=()=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1'});
 const settle=(extra={})=>Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock,...extra});
 const state=lid=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
-const addFilm=(n,{ready=true,title='Film '+n,year=2000}={})=>sqlite(file,"INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_"+n+"',1,'tmdb_"+n+"','"+title+"','"+T+"'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_"+n+"','letterboxd','lb"+n+"',1,0);"+(ready?" INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_"+n+"',1,"+year+",100,'s','p','u','[\"Drama\"]','{}','"+T+"');":""));
+const coreRow=id=>" INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('"+id+"','core','tmdb',0,'complete','live',0,0,0,0,0,'"+T+"','"+T+"');";
+const addFilm=(n,{ready=true,title='Film '+n,year=2000,core=ready}={})=>sqlite(file,"INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_"+n+"',1,'tmdb_"+n+"','"+title+"','"+T+"'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_"+n+"','letterboxd','lb"+n+"',1,0);"+(ready?" INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_"+n+"',1,"+year+",100,'s','p','u','[\"Drama\"]','{}','"+T+"');":"")+(core?coreRow('film:tmdb_'+n):''));
 const observe=(key,{title,year=2000,status='verified',film=null,tmdb=null,run='prog-1'}={})=>sqlite(file,"INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','"+key+"','active','"+run+"','"+normalize(title)+"','"+title+"',"+year+",1,'{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('"+key+"','"+run+"',1,'"+status+"',"+(film?"'movie'":'NULL')+","+(film?"'"+film+"'":'NULL')+","+(tmdb?"'"+tmdb+"'":'NULL')+",'h','{}');");
 
 // Pure decision table.
@@ -259,11 +261,12 @@ assert.equal(state('lb33').reason,'showings_unknown','no candidate and no held s
 const vanishing=async(key,filmId)=>{const out=await positive(key,filmId);sqlite(file,"DELETE FROM published_epg_show WHERE film_id='"+filmId+"'");return out;};
 await settle({clock:nowAt(140000000),assign:vanishing,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
 assert.equal(state('lb34').state,'pending','a showing that vanished before the commit refuses the terminal write');
-// The core metadata is re-checked the same way.
-sqlite(file,"UPDATE film_metadata SET poster='' WHERE film_id='film:tmdb_34'");
+// Populated fields without a terminal core part are not ready (ADR 0244 decision 7). The commit is not a success.
+sqlite(file,"UPDATE catalog_enrichment_state SET status='due' WHERE film_id='film:tmdb_34' AND part='core'");
 await settle({clock:nowAt(150000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
-assert.equal(state('lb34').state,'pending','metadata that stopped being usable is not settled');
-sqlite(file,"UPDATE film_metadata SET poster='p' WHERE film_id='film:tmdb_34'");
+assert.equal(state('lb34').reason,'metadata_pending','populated fields without a terminal core stay pending');
+sqlite(file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb_34' AND part='core'");
+sqlite(file,"DELETE FROM published_epg_show WHERE film_id='film:tmdb_34'");
 // The EPG publication moves between the coverage read and the terminal write: the stale proof settles nothing, and the next pass under the new generation re-pins it.
 sqlite(file,"DELETE FROM published_epg_show WHERE film_id='film:tmdb_34'");
 const staleRun=await settle({clock:nowAt(160000000),assign:positive,candidatesFor:async()=>{sqlite(file,"UPDATE discovery_authority SET published_programme_run_id='prog-x'");return {complete:true,keys:['k34'],unresolved:0};},limit:25});
@@ -272,6 +275,55 @@ assert.equal(state('lb34').state,'pending','a proof read under an earlier genera
 assert.equal(staleRun.ok,false,JSON.stringify(staleRun));
 await settle({clock:nowAt(170000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k34'],unresolved:0}),limit:25});
 assert.equal(state('lb34').state,'settled','the next pass settles it');
+// Terminal core with only some usable fields is ready. Typed absence stays distinct. A core-status drift between the read and the commit refuses the write.
+addFilm(40,{year:2000});
+sqlite(file,"UPDATE film_metadata SET synopsis=NULL, poster=NULL, url=NULL, genres_json='[]' WHERE film_id='film:tmdb_40'");
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40)]),'add40')).ok,true);
+await record();
+await settle({clock:nowAt(180000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k40'],unresolved:0}),limit:25});
+assert.equal(state('lb40').state,'settled','a terminal core with a usable partial field is ready');
+addFilm(41,{core:false});
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41)]),'add41')).ok,true);
+await record();
+await settle({clock:nowAt(190000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k41'],unresolved:0}),limit:25});
+assert.equal(state('lb41').reason,'metadata_pending','no core row is not ready, however full the columns are');
+addFilm(42);
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41),film(42)]),'add42')).ok,true);
+await record();
+const drifted=await settle({clock:nowAt(200000000),assign:async(key,filmId)=>{sqlite(file,"UPDATE catalog_enrichment_state SET status='due', updated_at='2026-11-30T01:40:00.000Z' WHERE film_id='"+filmId+"' AND part='core'");return positive(key,filmId);},candidatesFor:async()=>({complete:true,keys:['k42'],unresolved:0}),limit:25});
+assert.equal(drifted.ok,true,JSON.stringify(drifted));
+assert.equal(state('lb42').state,'pending','a core read-set that moved before the commit is not settled');
+sqlite(file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb_42' AND part='core'");
+// Legacy storage key: the showing is `tmdb_<n>`, not the canonical id. A budget stop leaves the receipt pending and does not rewrite it.
+addFilm(43);
+sqlite(file,"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_43','tmdb','43',1,0)");
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41),film(42),film(43)]),'add43')).ok,true);
+await record();
+const due43=state('lb43').due_at;
+await settle({clock:nowAt(210000000),assign:positive,shouldStop:()=>true,limit:25});
+assert.equal(state('lb43').state,'pending');
+assert.equal(state('lb43').due_at,due43,'a stop before the receipt leaves its due time');
+sqlite(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','tmdb_43','c',9,'discovery',NULL)");
+const limited=d1Standin(file,{exprDepth:100,maxBinds:100});
+const bridged=await Settle.settleReadyReceipts(limited,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:nowAt(220000000),candidatesFor:async()=>({complete:true,keys:[],unresolved:0,held:true}),limit:25});
+assert.equal(bridged.ok,true,JSON.stringify(bridged));
+assert.equal(state('lb43').state,'settled','the legacy bridge settles a tmdb storage key, and the terminal statement fits the provider limits');
+// A terminal core whose current anchors report every field absent is typed absence, distinct from ready and from a missing core.
+addFilm(46,{ready:false,core:false});
+const digest46=await anchorDigest(computeAnchors([{scheme:'letterboxd',value:'lb46',trusted:1,conflicting:0,otherOwner:false,retired:false}]));
+sqlite(file,"INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at, film_json) VALUES ('film:tmdb_46','core','letterboxd',0,'complete','live',0,0,0,0,0,'"+T+"','"+T+"','"+JSON.stringify({coverage:{anchorDigest:digest46,absent:['year','runtime','synopsis','poster','url','genres']}}).replaceAll("'","''")+"')");
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41),film(42),film(43),film(46)]),'add46')).ok,true);
+await record();
+await settle({clock:nowAt(230000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k46'],unresolved:0,held:true}),limit:25});
+assert.equal(state('lb46').reason,'typed_absence','a typed source absence is pending and is not treated as ready');
+assert.equal(state('lb46').state,'pending');
+// A held showing plus an unresolved adjacent-year candidate stays pending. The show is only the assigned side.
+addFilm(47);
+assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41),film(42),film(43),film(46),film(47)]),'add47')).ok,true);
+await record();
+await settle({clock:nowAt(240000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k47'],unresolved:1,held:true}),limit:25});
+assert.equal(state('lb47').reason,'showings_unknown','a held showing does not hide an unresolved adjacent-year candidate');
+assert.equal(state('lb47').state,'pending');
 
 // An old-generation pending receipt is cancelled under the current lease: a lawful pending re-pin first, then the terminal write that keeps the stored generation.
 addFilm(20);

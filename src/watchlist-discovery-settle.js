@@ -5,6 +5,8 @@
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
 import {readAckSchema, acknowledgeChange} from './watchlist-discovery-ack.js';
+import {usableCoreField, usableCoreReadiness} from './film-readiness.js';
+import {anchorDigest, applicableSources, computeAnchors} from './catalog-enrichment-plan.js';
 
 // An unresolved receipt keeps a real due time so the ordinary tick retries it. Interim and non-permanent: nothing here waits on it, a ready receipt is settled in the same chunk.
 export const SETTLE_RETRY_MS=60000;
@@ -16,9 +18,6 @@ const iso=ms=>new Date(ms).toISOString();
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
 const one=async(db,sql,params=[])=>db.prepare(sql).bind(...params).first();
 const many=async(db,sql,params=[])=>{const out=await db.prepare(sql).bind(...params).all();return out?.results??[];};
-const nonBlank=value=>typeof value==='string'&&value.trim().length>0;
-const positive=value=>Number.isInteger(value)&&value>0;
-
 const DUE="SELECT a.snapshot_id AS snapshot_id, a.kind AS kind, a.lid AS lid, a.watchlist_version AS version, a.identity AS identity, a.programme_generation AS programme, a.revision AS revision, a.closed_at AS ack_closed_at, a.slot_status AS ack_slot_status, s.closed_at AS slot_closed_at, s.status AS slot_status FROM watchlist_discovery_ack a LEFT JOIN letterboxd_slot s ON s.slot_key=a.slot_key WHERE a.state='pending' AND a.due_at<=? ORDER BY a.due_at, a.watchlist_version, a.kind, a.lid LIMIT ?";
 
 // Pure. The first unknown wins. Showings settle only from positive evidence of a complete coverage: an assigned or already held showing, or an absence the coverage itself proved.
@@ -26,6 +25,7 @@ export function decideSettlement({occurrence,identity,metadata,coverage,tally}){
  if(occurrence!=='live')return {state:'cancelled',reason:occurrence};
  if(identity.verdict==='ambiguous')return {state:'pending',reason:'identity_ambiguous'};
  if(identity.verdict!=='found')return {state:'pending',reason:'identity_unresolved'};
+ if(metadata==='typed_absence')return {state:'pending',reason:'typed_absence',identity:identity.filmId};
  if(metadata!=='ready')return {state:'pending',reason:'metadata_pending',identity:identity.filmId};
  const wait=reason=>({state:'pending',reason,identity:identity.filmId,metadataState:'ready',servingState:'unknown'});
  if(!coverage?.provided)return wait('coverage_pending');
@@ -56,13 +56,52 @@ async function resolveIdentity(db,lid){
  return {verdict:'found',filmId:redirect?.to_film_id||trusted.film_id};
 }
 
-// Core metadata: year, runtime, synopsis, poster, url and genres, each usable by the same rule as the Film readiness contract. Anything else is not ready, never proved absent here.
-async function metadataReady(db,filmId){
- const row=await one(db,'SELECT year, runtime, synopsis, poster, url, genres_json FROM film_metadata WHERE film_id=?',[filmId]);
- if(!row)return false;
- let genres=[];
- try{genres=JSON.parse(row.genres_json);}catch{genres=[];}
- return positive(row.year)&&positive(row.runtime)&&nonBlank(row.synopsis)&&nonBlank(row.poster)&&nonBlank(row.url)&&Array.isArray(genres)&&genres.length>0&&genres.every(nonBlank);
+// Usable core metadata is ADR 0244 decision 7 (`usableCoreReadiness`), not a count of nonempty columns. The facts are the same indexed rows the enrichment drain reads, keyed by `film.id`.
+// A terminal `core` part with one usable field is ready; populated fields without a terminal core are not; a typed source absence is reported as itself. The pin is the exact read-set the commit fence re-checks.
+const CORE_NAMES=['year','runtime','synopsis','poster','url','genres'];
+const PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+async function typedAbsent(rows,anchors){
+ try{
+  const computed=computeAnchors(anchors||[]);
+  const sources=applicableSources(computed).filter(source=>source!=='wikidata');
+  if(!sources.length)return new Set();
+  const digest=await anchorDigest(computed);
+  let common=null;
+  for(const source of sources){
+   const row=rows.find(item=>item.source===source&&(item.status==='complete'||item.status==='complete_with_gaps'));
+   if(!row||row.digest!==digest)return new Set();
+   let absent;try{absent=typeof row.absent==='string'?JSON.parse(row.absent):row.absent;}catch{return new Set();}
+   if(!Array.isArray(absent))return new Set();
+   common=common===null?new Set(absent):new Set([...common].filter(name=>absent.includes(name)));
+  }
+  return common||new Set();
+ }catch{return new Set();}
+}
+function fieldsOf(meta,absent){
+ const out={};
+ const unproved=name=>absent.has(name)?{status:'absent',typedAbsence:true}:{status:'unknown'};
+ for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?unproved(name):{status:'present',value};}
+ let genres;try{genres=meta?JSON.parse(meta.genres_json):null;}catch{genres=undefined;}
+ out.genres=genres===undefined?{status:'unknown'}:genres===null?unproved('genres'):{status:'present',value:genres};
+ return out;
+}
+async function readCore(db,filmId){
+ const [alias,coreRows,meta,anchorRows]=await Promise.all([
+  one(db,"SELECT 1 AS n FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') LIMIT 1",[filmId]),
+  many(db,"SELECT source, slot, status, updated_at, json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest, json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id=?",[filmId]),
+  one(db,'SELECT year, runtime, synopsis, poster, url, genres_json FROM film_metadata WHERE film_id=?',[filmId]),
+  many(db,"SELECT e.scheme AS scheme, e.value AS value, e.trusted AS trusted, e.conflicting AS conflicting, EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner, EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id=? AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1",[filmId]),
+ ]);
+ const rows=coreRows.map(row=>({source:row.source,slot:Number(row.slot),status:row.status,updatedAt:row.updated_at,digest:row.coverage_digest,absent:row.coverage_absent}));
+ const fields=fieldsOf(meta,await typedAbsent(rows,anchorRows.map(row=>({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!row.other_owner,retired:!!row.retired}))));
+ const counted=rows.filter(row=>row.status!=='not_applicable');
+ const terminal=counted.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
+ const typedAll=CORE_NAMES.every(name=>fields[name]?.typedAbsence===true);
+ const usable=CORE_NAMES.some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
+ const state=usableCoreReadiness({stableAlias:!!alias,core:{rows:(usable||typedAll)&&terminal.length?terminal:counted},fields}).state;
+ const pin={year:meta?.year??null,runtime:meta?.runtime??null,synopsis:meta?.synopsis??null,poster:meta?.poster??null,url:meta?.url??null,genresJson:meta?.genres_json??null,coreCount:counted.length,coreJson:JSON.stringify(counted.map(row=>({source:row.source,slot:row.slot,status:row.status,updatedAt:row.updatedAt})))};
+ const storageIds=[...new Set(anchorRows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
+ return {state,pin,storageIds};
 }
 
 // Positive evidence only. `assigned` and `present` are showings of this Film (the guard is bound to the Film the candidate was selected for). `slot_taken` and `evidence_drift` are the guard's own
@@ -77,9 +116,10 @@ export function classifyAssignment(result){
  return result.skipped.length>0?'not_ours':'unknown';
 }
 
-async function resolveShowings(filmId,keys,assign){
+async function resolveShowings(filmId,keys,assign,shouldStop){
  const tally={positive:0,resolved:0,unknown:0};
  for(const key of keys){
+  if(typeof shouldStop==='function'&&shouldStop())return {tally,stopped:true};
   let result;
   try{result=await assign(key,filmId);}catch{tally.unknown++;continue;}
   const kind=classifyAssignment(result);
@@ -87,11 +127,11 @@ async function resolveShowings(filmId,keys,assign){
   else if(kind==='not_ours')tally.resolved++;
   else tally.unknown++;
  }
- return tally;
+ return {tally};
 }
 
 // Settles at most `limit` due receipts. A receipt that is not ready is rescheduled with a durable due time and never blocks a later ready one. Never throws; a failure keeps its reason and the progress so far.
-export async function settleReadyReceipts(source,{leaseId,programmeGeneration,assign,candidatesFor=null,clock=Date.now,limit=SETTLE_SLICE}={}){
+export async function settleReadyReceipts(source,{leaseId,programmeGeneration,assign,candidatesFor=null,clock=Date.now,limit=SETTLE_SLICE,shouldStop=null,beforeUnit=null}={}){
  const db=database(source);
  const out={settled:0,cancelled:0,pending:0,refused:0};
  try{
@@ -102,7 +142,11 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
   const wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
   if(wake?.mode!=='capture')return {...out,ok:true,outcome:'off'};
   const due=await many(db,DUE,[iso(clock()),Math.max(1,Math.min(25,Number(limit)||SETTLE_SLICE))]);
+  const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,PROBE_SQL))?.n)===2;
+  const showMode=typed?'canonical':'legacy';
   for(const row of due){
+   if(typeof shouldStop==='function'&&shouldStop())break;
+   if(typeof beforeUnit==='function')await beforeUnit();
    const now=clock();
    let revision=Number(row.revision),identity=row.identity,programme=row.programme;
    // The immutable receipt contract (migration 0059): a stored identity is never changed or cleared, and a terminal transition keeps the stored programme generation. So a terminal write of a receipt pinned
@@ -129,25 +173,34 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     const found=occurrence==='live'?await resolveIdentity(db,row.lid):{verdict:'unresolved'};
     // A trusted claim that moved after an identity was bound is detected BEFORE any metadata, coverage or assignment work: nothing is assigned for a Film the receipt no longer names.
     const moved=occurrence==='live'&&identity!==null&&found.verdict==='found'&&found.filmId!==identity;
-    const ready=!moved&&occurrence==='live'&&found.verdict==='found'?await metadataReady(db,found.filmId):false;
+    let core=null;
+    if(!moved&&occurrence==='live'&&found.verdict==='found'){
+     if(typeof shouldStop==='function'&&shouldStop())break;
+     try{core=await readCore(db,found.filmId);}catch{core={state:'unsettled',pin:null};}
+    }
+    const metadata=core?.state==='ready'?'ready':core?.state==='typed_absence'?'typed_absence':'pending';
     let coverage={provided:false},tally=null,nextDueMs=null;
-    if(ready&&typeof candidatesFor==='function'){
+    if(metadata==='ready'&&typeof candidatesFor==='function'){
+     if(typeof shouldStop==='function'&&shouldStop())break;
      let cov=null;
      try{cov=await candidatesFor(found.filmId,{programmeGeneration});}catch{cov=null;}
+     if(cov?.reason==='stopped')break;
      if(cov&&cov.complete===true&&Array.isArray(cov.keys)){
       coverage={provided:true,complete:true,absentProven:cov.absentProven===true};
-      tally=await resolveShowings(found.filmId,cov.keys,assign);
-      // Candidates the resolver has not verified for this Film are unknown, never absence; a showing the generation already holds is positive evidence (the authoritative D1 rows).
+      const shown=await resolveShowings(found.filmId,cov.keys,assign,shouldStop);
+      tally=shown.tally;
+      if(shown.stopped)break;
+      // Candidates the resolver has not verified for this Film are unknown, never absence. A showing the generation already holds is the assigned side only: it does not complete coverage.
       tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
       if(cov.held===true){tally.positive++;tally.resolved++;}
       if(Number.isFinite(cov.nextDueMs))nextDueMs=cov.nextDueMs;
      }else coverage={provided:true,complete:false};
     }
-    let decision=decideSettlement({occurrence,identity:found,metadata:ready?'ready':'pending',coverage,tally});
+    let decision=decideSettlement({occurrence,identity:found,metadata,coverage,tally});
     // A trusted claim that moved after an identity was bound is never written over the receipt: it stays pending, typed, with the stored identity, until an owner-reviewed path decides.
     if(moved)decision={state:'pending',reason:'identity_changed',identity};
     if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
-    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{filmId:decision.identity}:null});}
+    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{mode:showMode,filmId:decision.identity,pin:core?.pin??null,storageIds:core?.storageIds||[]}:null});}
     else{expected='pending';result=await write({state:'pending',dueAt:iso(Math.max(now+SETTLE_RETRY_MS,nextDueMs||0)),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
    }
    if(!result.ok){out.refused++;if(result.reason==='conflict')continue;return {...out,ok:false,reason:result.reason};}

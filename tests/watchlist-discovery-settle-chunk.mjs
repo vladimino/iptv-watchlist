@@ -75,7 +75,7 @@ async function setup(upTo,{capture}){
   sql(file,"UPDATE watchlist_authority SET mode='d1', writes='open', generation=1 WHERE id=1");
   sql(file,`INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'${T}',1,'write')`);
   sql(file,`INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1400','${T}',1,'i',3,'finished','done','r',0,0,NULL,NULL,NULL,'finished','${T}','committed','${T}',NULL,'done','${T}','${T}','${T}',1,'w')`);
-  sql(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
+  sql(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}'); INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('film:tmdb_101','core','tmdb',0,'complete','live',0,0,0,0,0,'${T}','${T}')`);
   if(capture)assert.equal((await AckNs.installWatermark(env,{now:Date.now(),epoch:3})).outcome,'installed');
   const out=await Watchlist.publishSnapshot(d1Standin(file),[{id:'lb1',title:'Film 1',year:2000,url:'https://letterboxd.com/film/film-1/'}],{scanId:'c',observedAt:T,runId:'run-c',slotKey:'2026-12-02T1400'},{now:Date.now(),epoch:3});
   assert.equal(out.ok,true,JSON.stringify(out));
@@ -131,5 +131,33 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  const result=await chunkAgainst(file,{scopes:false});
  assert.ok(result.status);
  assert.deepEqual(acks(file),[]);
+}
+// A chunk whose persist deadline is already past still runs the replay slice, then leaves the receipt pending. The replay cursor is whatever that slice wrote; settlement does not replace it.
+{
+ const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
+ const open=await chunkAgainst(file);
+ const stopped=await (async()=>{
+  const file2=(await setup('0059_watchlist_discovery_ack.sql',{capture:true})).file;
+  const assigns=[];
+  const wrapped=new Proxy(Authority,{get(target,prop,receiver){const value=Reflect.get(target,prop,receiver);if(prop!=='assignObservationSlots'||typeof value!=='function')return value;return async(...args)=>{assigns.push(args[1]?.observationKey??null);return value.apply(target,args);};}});
+  const env={DB:d1Standin(file2),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
+  const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
+  const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
+   fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
+   DiscoveryAuthority:wrapped,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
+   saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
+  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
+  const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
+  const lease=await wrapped.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=lease.lease;
+  try{
+   sql(file2,'DELETE FROM discovery_status');
+   const status=await context.resolveDiscoveryChunk(env,report,24,lease.lease,null,null,1);
+   return {status,assigns,file:file2};
+  }finally{await wrapped.releaseLease(env,lease.lease);}
+ })();
+ assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a settlement stop does not move the replay cursor');
+ assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'pending',reason:'pending'}],'the receipt stays pending when the chunk deadline has passed');
+ assert.equal(stopped.assigns.length,0,'no slot assignment starts after the deadline');
 }
 console.log('watchlist discovery settle chunk ok');
