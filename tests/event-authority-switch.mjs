@@ -130,6 +130,29 @@ for(const [name,mutate] of [
  assert.equal((await Import.seqContinuity(w.env)).served,500);
 }
 {
+ // a legacy publication between the H-0 report and the drain: the H-0 target is stale, the commit-time fence refuses it, the post-drain target succeeds and the switch then proceeds
+ const w=world();
+ const pub=seq=>sql(w.file,`INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (${seq},'p${seq}','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p${seq}.json')`);
+ pub(60);
+ const h0=await Import.seqContinuity(w.env);assert.equal(h0.served,60);
+ pub(62); // legacy writer still publishing during H-1/H-2
+ await refuses(Import.seedSeqCounter(w.env,{target:h0.served}),'event_seed_invalid_target');
+ // the same race INSIDE the seed (after its pre-read): the batch's own condition aborts it, the counter is untouched
+ let raced=false;
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{if(!raced){raced=true;pub(70);}return target.batch(list);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(Import.seedSeqCounter({DB:db},{target:62}),'event_seed_refused');
+ assert.equal((await Import.seqContinuity(w.env)).counter,0,'nothing was seeded');
+ // after the drain: a fresh read, the final target, then the switch
+ const drained=await Import.seqContinuity(w.env);assert.equal(drained.served,70);
+ assert.equal((await Import.seedSeqCounter(w.env,{target:drained.served})).seeded,true);
+ const readiness=await accepted(w.env);
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+}
+{
  // never after the switch
  const w=world();const readiness=await accepted(w.env);
  await Import.switchAuthority(w.env,{readiness,switchedAt:AT});

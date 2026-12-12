@@ -688,7 +688,8 @@ const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?
 // Live `seq` continuity (ADR 0240 decision 6): the D1 live counter (the highest of the AUTOINCREMENT counter and the stored rows) must already be at or above the highest `seq` the legacy publication index ever served (`event_publication`,
 // the `head.seq` of today's merged reader), otherwise the first live Event after the switch would sit at or below an open tab's watermark and its toast would be missed. The served high-water is DURABLE: the index is insert-only
 // (no update or delete trigger path), so it is the higher of its AUTOINCREMENT counter and its stored maximum. The switch REFUSES while the counter is behind; seeding it is the separate, exact, owner-reviewed step of the C2 envelope
-// (`seedSeqCounter`, run BEFORE the window from the H-0 report, never inside the switch batch and never by a synthetic Event).
+// (`seedSeqCounter`, run AFTER the positive drain (H-2/H-2a) and BEFORE H-4 inside the same exact C2 envelope, from a fresh `seqContinuity` read after the drain, never inside the switch batch and never by a synthetic Event).
+// H-0 only REPORTS the served high-water: a legacy writer may still publish during H-1/H-2, so the final target is read after the drain, and the seed batch carries a commit-time `served <= target` fence.
 const COUNTER="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))";
 const SERVED="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_publication'),0),coalesce((SELECT max(seq) FROM event_publication),0))";
 export const SEQ_CONTINUITY=SERVED+"<="+COUNTER;
@@ -710,7 +711,7 @@ export async function seedSeqCounter(env,{target}={}){
  const authority=await readEventAuthority(env);
  if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_seed_marker_not_r2');
  const statements=[
-  fenceStatement(env,{sql:"EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0) AND "+COUNTER+"<?",params:[target]}),
+  fenceStatement(env,{sql:"EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0) AND "+COUNTER+"<? AND "+SERVED+"<=?",params:[target,target]}),
   env.DB.prepare("INSERT INTO sqlite_sequence (name,seq) SELECT 'event_record',? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='event_record')").bind(target),
   env.DB.prepare("UPDATE sqlite_sequence SET seq=? WHERE name='event_record' AND seq<?").bind(target,target),
   fenceStatement(env,{sql:COUNTER+">=?",params:[target]}),

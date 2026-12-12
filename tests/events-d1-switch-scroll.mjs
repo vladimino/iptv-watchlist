@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import * as Import from '../src/event-history-import.js';
+import * as Publication from '../src/event-publication.js';
 import * as Store from '../src/event-record-store.js';
 import * as Reader from '../src/event-record-reader.js';
 import * as Authority from '../src/event-authority.js';
@@ -57,15 +58,21 @@ for(let i=1;i<=45;i++){
 }
 await Import.listingPass(w.env,w.source);await Import.readPass(w.env,w.source);
 assert.equal((await Import.applyPass(w.env,w.source)).exceptions,0);
-switchEventsToD1(w.file);
-await Store.publishEvent(w.env,{id:'live-1',type:'epg',occurredAt:T(60),details:{films:1},refs:[],sources:[]});
-expected.push('live-1');
-
+// the REAL legacy merged page and cursor, read through the Worker's own eventPage while the marker is still r2
 const context=loadWorker();
-Object.assign(context,{EventAuthority:Authority,EventRecordReader:Reader,EventLegacyShape:LegacyShape});
+Object.assign(context,{EventAuthority:Authority,EventRecordReader:Reader,EventLegacyShape:LegacyShape,readMergedEventPage:Publication.readMergedEventPage});
 context.CanonicalReadModel={displayTitles:async()=>new Map()};
 context.CanonicalCatalogReader={eventFilmKey:(scheme,value)=>scheme+':'+value,catalogEventFilmTitles:async()=>new Map()};
-context.__env=w.env;
+// The R2-shaped bucket of the legacy reader, over the same memory objects the import read: list({prefix,startAfter,cursor,limit}) and get(key).json().
+const bucket={
+ async list({prefix,startAfter=null,cursor=null,limit=20}){
+  const after=cursor??startAfter;
+  const keys=w.source.objects.keys().filter(key=>key.startsWith(prefix)&&(after===null||key>after));
+  return {objects:keys.slice(0,limit).map(key=>({key})),truncated:keys.length>limit,cursor:keys.length>limit?keys[limit-1]:undefined};
+ },
+ async get(key){const got=await w.source.get(key);return got.status===200?{json:async()=>JSON.parse(Buffer.from(got.body).toString('utf8')),text:async()=>Buffer.from(got.body).toString('utf8')}:null;}
+};
+context.__env={DB:w.env.DB,BUCKET:bucket};
 // The route's own mapping of an unusable cursor (a legacy bucket cursor is no D1 cursor): 400.
 const route=async url=>{
  const parsed=new URL('https://site.example'+url);
@@ -74,27 +81,35 @@ const route=async url=>{
  catch(error){if(error?.code==='invalid_cursor')return {status:400};throw error;}
 };
 
+const legacyFirst=await route('/api/events');
+assert.equal(legacyFirst.events.length>0,true,'the real merged reader answered under r2');
+assert.ok(legacyFirst.cursor,'with a real continuation cursor');
+switchEventsToD1(w.file);
+await Store.publishEvent(w.env,{id:'live-1',type:'epg',occurredAt:T(60),details:{films:1},refs:[],sources:[]});
+expected.push('live-1');
+
 // A tab opened BEFORE the switch: a legacy first page with a bucket cursor; the client holds it, rendered.
-const legacyPage=Array.from({length:3},(_,k)=>({id:'h'+String(45-k).padStart(2,'0'),at:T(45-k),type:'epg',films:45-k,archive:0,future:0,broadcasts:1}));
+const oldCursor=legacyFirst.cursor,legacyIds=legacyFirst.events.map(event=>event.id);
 {
  const {live,list,requests,setResponder}=harness();
- setResponder(url=>url==='/api/events'?{events:legacyPage,cursor:'bk-legacy-1',head:{seq:null}}:null);
+ setResponder(url=>url==='/api/events'?structuredClone(legacyFirst):null);
  assert.equal(await live.loadEvents(false,{quiet:true}),true);
- assert.equal(vm.runInContext('eventCursor',live),'bk-legacy-1');
- assert.deepEqual(ids(list),['h45','h44','h43']);
+ assert.equal(vm.runInContext('eventCursor',live),oldCursor);
+ assert.deepEqual(ids(list),legacyIds);
+ assert.match(list.innerHTML,/Фильм 44/,'the compact Watchlist summary of the legacy page is rendered');
 
  // --- failure first: the recovery's first-page reload fails; the loaded history and the old cursor are kept ---
  setResponder(url=>url.includes('cursor=bk-legacy-1')?{status:400}:null);
  assert.equal(await live.loadEvents(true,{quiet:true}),false);
- assert.equal(vm.runInContext('eventCursor',live),'bk-legacy-1','the old cursor is kept');
- assert.deepEqual([...vm.runInContext('[...loadedEvents.keys()]',live)].sort(),['h43','h44','h45'],'the loaded history is preserved');
- assert.deepEqual(ids(list),['h45','h44','h43'],'the rendered list is unchanged');
+ assert.equal(vm.runInContext('eventCursor',live),oldCursor,'the old cursor is kept');
+ assert.deepEqual([...vm.runInContext('[...loadedEvents.keys()]',live)].sort(),[...legacyIds].sort(),'the loaded history is preserved');
+ assert.deepEqual(ids(list),legacyIds,'the rendered list is unchanged');
 
  // --- the switch happened: the real route serves from D1; the old cursor is a 400, then recovery, then scrolling to exhaustion ---
  setResponder(url=>route(url));
  requests.length=0;
  assert.equal(await live.loadEvents(true,{quiet:true}),true,'the 400 is recovered by reloading the first page');
- assert.equal(requests[0],'/api/events?cursor=bk-legacy-1');assert.equal(requests[1],'/api/events');
+ assert.equal(requests[0],'/api/events?cursor='+encodeURIComponent(oldCursor));assert.equal(requests[1],'/api/events');
  const seenCursors=new Set();
  for(let guard=0;guard<10;guard++){
   const cursor=vm.runInContext('eventCursor',live);
