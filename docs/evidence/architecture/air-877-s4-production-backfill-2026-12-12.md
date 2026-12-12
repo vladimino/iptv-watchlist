@@ -23,7 +23,7 @@ and term orphan walks covered 1,523 rows each at that time (0 orphans).
 
 ## Apply
 
-About 35 bounded `apply_page` calls with `writeCap` 3 to 25 and `limit` 12 to 50, each within the 1,000-query meter (191 to 211 D1
+Bounded `apply_page` calls (the exact count is not reconstructed in this document and is unknown here) with `writeCap` 3 to 25 and `limit` 12 to 50, each within the 1,000-query meter (191 to 211 D1
 queries per page at the tuned settings; about 320 on the slowest settings). The last page answered `ok:true, hasMore:false` at
 cursor `film:zu4c`. Throughput was dominated by the per-write fenced batch, roughly 6 Films per call at the slowest settings; the
 whole apply finished within the owned window.
@@ -49,16 +49,16 @@ every call (single responses answer `zeroDifferences:false` by construction when
 | Sort index walk (to end) | orphans 0 |
 | Term index walk (to end) | orphans 0 |
 
-About 360 parity calls, all HTTP 200, `ok:true`, `failure:null`, 20.4 to 22.1 s each, 162 to 192 D1 queries per Film page.
+Many parity calls (exact count not reconstructed here), all HTTP 200, `ok:true`, `failure:null`, 20.4 to 22.1 s each, 162 to 192 D1 queries per Film page.
 
 ## Checkpoint accounting
 
-Every apply page settled its written intents applied. A sampled `status` page (25 intents) showed all applied with applied
-receipts and unknown/in-flight/resumable 0. A full hash-ordered `status` walk (about 550 pages) was not run: the Controller
-confirmed on the card that the clean apply pages plus the clean parity (every Film exact/noop by its CURRENT D1 classification) are
-sufficient settled accounting.
+A full hash-ordered `status` walk over the run checkpoint (about 550 pages of 25 intents) has NOT been completed. One sampled page
+(25 intents) showed all applied with applied receipts and unknown/in-flight/resumable 0. That sample and the clean apply replies
+do not prove receipt settlement for intents created around lost replies or timeouts; the same-cursor re-presentations described
+above were followed by parity, not by a status walk. Complete checkpoint accounting is open and is not claimed here.
 
 ## Result and limits
 
-The backfill is complete and the index is exact for every admitted Film at walk time, with zero orphans in both index tables. This is
+The apply pages completed and the parity walks show the index exact for every admitted Film at walk time, with zero orphans in both index tables. This is
 not acceptance of AIR-877 as a whole and does not activate readers: AIR-899 stays blocked until the card's full acceptance.
