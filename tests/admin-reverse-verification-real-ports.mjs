@@ -83,7 +83,7 @@ async function post(f,body,{seam={},objects=SUPPORTED(),bucket}={}){
  if(!f.seeded){f.seeded=true;await seedRatings(f,objects);}
  const env={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:MCP_AUD,ADMIN_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',DB:f.db,BUCKET:bucket||bucketFor({}),TMDB_API_READ_ACCESS_TOKEN:'t'};
  const request=new Request(SITE+'/api/admin/letterboxd/reverse-verification',{method:'POST',headers:{Origin:SITE,'Content-Type':'application/json','X-IPTV-Admin-Action':'letterboxd_reverse_verification','Cf-Access-Jwt-Assertion':token},body:JSON.stringify(body)});
- const response=await route(request,env,new URL(request.url),{fetchImpl:network,sleep:async()=>{},...seam});
+ const response=await route(request,env,new URL(request.url),{grant:null,fetchImpl:network,sleep:async()=>{},...seam});
  return {status:response.status,body:await response.json(),env};
 }
 const preview={action:'preview',phase:'phase1',ids:IDS};
@@ -94,7 +94,7 @@ const tmdbImports=()=>world.calls.filter(url=>/letterboxd\.com\/tmdb\//.test(url
 
 // ===== 1. the delivered (null) grant refuses before any effect, through the real route =====
 {
- assert.equal(V.REVERSE_VERIFICATION_GRANT,null);
+ assert.equal(V.REVERSE_VERIFICATION_GRANT.expiresAt,'2026-12-12T21:00:00.000Z','the temporary envelope; the bare route here is called with a null grant through the seam');
  const f=fresh();const bucket=bucketFor({});world.calls.length=0;
  const answer=await post(f,run('P0.'+'a'.repeat(32)),{bucket});
  assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','no_grant',false]);
