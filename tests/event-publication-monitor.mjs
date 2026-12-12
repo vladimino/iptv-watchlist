@@ -89,12 +89,13 @@ for(const version of [57]){
  const file=migrated(version);seed(file);
  const aggregate=await store(file);
  assert.equal(aggregate.configured,true);
- assert.equal(aggregate.delivery.pending,0,'AIR-927: the per-tick obligation is retired, so no terminal run is owed, legacy or new-mode');
+ assert.equal(aggregate.delivery.pending,null,'AIR-927: the per-tick obligation is retired: no number, never a zero that reads as delivered');
  assert.equal(aggregate.delivery.retired,true);assert.equal(aggregate.delivery.oldestAt,null);
- assert.deepEqual(aggregate.delivery.publication,{count:0,oldestAt:null},'the tick carrier is a truthful zero, not an unknown and not a count of retired ticks');
+ assert.deepEqual(aggregate.delivery.publication,{retired:true},'the tick carrier is retired: not a count, not an unknown');
  const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
  assert.deepEqual(facts.head,{seq:2,publishedAt:'2026-12-01T10:06:00.000Z'},version+': head');
- assert.deepEqual(facts.pending.byCarrier,{letterboxd_slot_event:2,canonical_producer_outcome:1,catalog_enrichment_tick:0,prediction_event_outbox:1},version+': per carrier');
+ assert.deepEqual(facts.pending.byCarrier,{letterboxd_slot_event:2,canonical_producer_outcome:1,prediction_event_outbox:1},version+': per carrier, the retired tick carrier is not a number');
+ assert.deepEqual(facts.pending.retired,['catalog_enrichment_tick'],'named as retired');
  assert.equal(facts.pending.known,4,version+': total');
  assert.equal(facts.pending.oldestAt,'2026-12-01T08:00:00.000Z',version+': oldest across carriers (the Producer outcome)');
  assert.deepEqual(facts.pending.unknown,[]);
@@ -106,7 +107,7 @@ for(const version of [57]){
  exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${T}','test');
 INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivered_at,delivery_attempts) VALUES ('t1','2026-12-01T08:00:00.000Z','2026-12-01T08:10:00.000Z','finished','{}',NULL,0);`);
  const aggregate=await store(file);
- assert.equal(aggregate.delivery.pending,0);assert.equal(aggregate.delivery.retired,true,'the retired obligation does not depend on the installed schema');
+ assert.equal(aggregate.delivery.pending,null);assert.equal(aggregate.delivery.retired,true,'the retired obligation does not depend on the installed schema');
 }
 // AIR-927: the tick history is not read at all for the (retired) delivery fact: no scan, no metadata lookup, so a failing lookup cannot change anything either.
 for(const version of [56,57]){
@@ -115,9 +116,9 @@ for(const version of [56,57]){
  const seen=[];
  const aggregate=await store(file,{onQuery:text=>{if(/delivered_at IS NULL/.test(text)&&/FROM catalog_enrichment_tick/.test(text))seen.push(text);if(/name='pub_mode'/.test(text))throw new Error('d1 down');}});
  assert.equal(seen.length,0,version+': no statement scans the tick history for an owed set');
- assert.deepEqual(aggregate.delivery,{pending:0,retired:true,oldestAt:null,publication:{count:0,oldestAt:null}});
+ assert.deepEqual(aggregate.delivery,{pending:null,retired:true,oldestAt:null,publication:{retired:true}});
  if(version===57){const facts=await Publication.readPublicationMonitorFacts({DB:d1Standin(file)},{catalogTicks:aggregate.delivery.publication});
-  assert.deepEqual(facts.pending.unknown,[]);assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,0);}
+  assert.deepEqual(facts.pending.unknown,[]);assert.equal(facts.pending.byCarrier.catalog_enrichment_tick,undefined);assert.deepEqual(facts.pending.retired,['catalog_enrichment_tick']);}
 }
 // Malformed receipts are never a known zero: Number(null) is 0, so only a present non-negative integer counts.
 {

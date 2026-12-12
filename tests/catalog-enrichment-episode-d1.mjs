@@ -219,7 +219,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick")[0].n,41,'no tick row is deleted');
  assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE covered=1")[0].n,40,'coverage is not rewritten');
  const facts=await S.readMonitorFacts(env,{now:iso(T0+10*HOUR)});
- assert.deepEqual([facts.delivery.pending,facts.delivery.retired],[0,true],'the Monitor reports a retired obligation');
+ assert.deepEqual([facts.delivery.pending,facts.delivery.retired],[null,true],'the Monitor reports a retired obligation');
 }
 // ---- publication: a lost reply is settled by the delivered marker; failure backs off per row ----
 {

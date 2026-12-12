@@ -523,8 +523,8 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 // the due and runnable Films, the oldest upstream transport streak per source, and the rows that need attention. D1 stays the authority of every fact here: the Monitor keeps no enrichment clock of its own.
 // A missing schema or a missing control row is NEUTRAL (`configured: false`), never an error. Nothing is written.
 // AIR-927: the per-tick Event obligation is RETIRED (owner decision 2026-12-11 on the card; ADR 0211 decision 5 as amended by ADR 0233/0247, now narrowed). A terminal tick is internal diagnostics only and owes the Events Log nothing, so
-// there is no owed set to count: the answer is a constant, not a scan, and it is labelled `retired` so the Monitor never reads the zero as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
-const deliveryAggregate=async()=>({n:0,oldest:null,retired:true,publication:{count:0,oldestAt:null}});
+// there is no owed set to count: the answer is a constant, not a scan, and it carries no number at all (`pending` null, `retired` true), so the Monitor never shows a zero that reads as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
+const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
@@ -566,9 +566,9 @@ export async function readMonitorFacts(env,{now}){
   transport:Object.fromEntries(transport.map(row=>[row.source,{since:row.since,films:Number(row.films)}])),
   attention:attention.map(row=>({status:row.status,source:row.source,count:Number(row.n)})),
   repair:repair.map(row=>({source:row.source,count:Number(row.n),oldestAt:row.oldest})),
-  // shown, never judged (the same rule as the canonical Producer's outcome delivery): undelivered terminal runs
-  delivery:{pending:0,retired:true,oldestAt:null,
-   // AIR-718: the new-mode subset of the SAME pass, for the Events publication fact (never judged here). Absent when the column is not installed or the read could not provide it.
+  // AIR-927: shown, never judged. The per-tick delivery obligation is RETIRED: `pending` is null and `retired` is true, never a zero that could read as "everything delivered"
+  delivery:{pending:null,retired:true,oldestAt:null,
+   // the Events publication fact receives `{retired:true}` for this carrier (no count, no scan of the tick history)
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 

@@ -44,7 +44,7 @@ for(const name of ['deliverTicks','tickEvent','tickEventKey','tickEventInput','d
  put(file,'ce-00000001-0');put(file,'ce-00000002-0',{end:Tms+120000,pub:2});
  sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner')`);
  const facts=await S.readMonitorFacts({DB:d1Standin(file)},{now:iso(Tms+HOUR)});
- assert.deepEqual(facts.delivery,{pending:0,retired:true,oldestAt:null,publication:{count:0,oldestAt:null}},'a retired obligation: zero owed and labelled, never an unknown and never a count of old ticks');
+ assert.deepEqual(facts.delivery,{pending:null,retired:true,oldestAt:null,publication:{retired:true}},'a retired obligation: no number at all, so never a zero that reads as delivered, never an unknown and never a count of old ticks');
  assert.deepEqual(facts.lastTick,{state:'finished',startedAt:iso(Tms+60000),finishedAt:iso(Tms+120000)},'the tick diagnostics stay readable');
 }
 
