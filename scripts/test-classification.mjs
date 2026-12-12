@@ -609,6 +609,9 @@ export const FILES={
  "events-authority-switch-operator.mjs": {
   "suite": "core"
  },
+ "events-history-import-bound-transport.mjs": {
+  "suite": "core"
+ },
  "event-write-admission.mjs": {
   "suite": "core"
  },

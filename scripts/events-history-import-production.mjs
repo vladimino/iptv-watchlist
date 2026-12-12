@@ -35,13 +35,16 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
+import {ARCHIVE_INSERT} from '../src/event-record-store.js';
 import {r2Source} from './events-history-map.mjs';
 import {TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,parseLegacyKey,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
 
+// The ONE statement that may travel with bound parameters: the archive parent INSERT (see createPublishedBinding).
+export const BOUND_STATEMENTS=Object.freeze(new Set([ARCHIVE_INSERT]));
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes a GO pins: this driver, the library it drives, the read-only source and its client, the strict D1 wiring it reuses, and the applied manifest migration.
-export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-record-store.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
 export const WRITE_COMMANDS=Object.freeze(['listing','read','apply','record-conflict','record-exception','exceptions-apply']);
 export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins']);
 export const LISTING_KINDS=Object.freeze(['baseline','verification']);
@@ -261,7 +264,7 @@ export function latchWriteUncertain(adapter,state={uncertain:false}){
   try{return await adapter[method](...args);}
   catch(error){if(isWriteUncertain(error))state.uncertain=true;throw error;}
  };
- return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
+ return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),...(typeof adapter.executeEntries==='function'?{executeEntries:guarded('executeEntries')}:{}),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
 }
 export function openProductionBinding(env,fetchImpl,ctx){
  const target=productionTarget(env);
@@ -269,7 +272,7 @@ export function openProductionBinding(env,fetchImpl,ctx){
  return {adapter,target,async binding(){
   const described=await adapter.describe();
   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
-  return exactBinding(createPublishedBinding(adapter),adapter);
+  return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
 function openProductionSource(env,fetchImpl){

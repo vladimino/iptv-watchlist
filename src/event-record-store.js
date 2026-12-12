@@ -171,7 +171,8 @@ function validate(event,{staged=false,fit=false,archive=false,external=false}={}
  // The details travel in the parent row's one statement and are never staged: a value above the bound is refused whole. The reference and source FAN-OUT is the unbounded dimension; above the inline
  // bound it is the exceptional sealed-generation staging of ADR 0240 decision 7 (publishEvent only, and only where the staging schema is installed), never a truncation or a product cap.
  // `external`: the details are NOT bound into the parent statement (they are selected from a frozen row in the same batch and compared chunk by chunk), so only the 2,000,000-byte column bound applies.
- if(external){if(bytesOf(detailsText)>COLUMN_BYTES)throw fault('event_inline_bound_exceeded');}
+ // An ARCHIVE row (historical import) is bounded by the 2,000,000-byte column only: the operator transports an oversized parent statement with bound parameters (scripts/published-epg-production.mjs `boundStatements`).
+ if(external||archive){if(bytesOf(detailsText)>COLUMN_BYTES)throw fault('event_inline_bound_exceeded');}
  else if(!fit&&bytesOf(detailsText)>INLINE_MAX_DETAILS_BYTES)throw fault('event_inline_bound_exceeded');
  const oversize=refs.length>INLINE_MAX_REFS||sources.length>INLINE_MAX_SOURCES;
  if(oversize&&!staged)throw fault('event_inline_bound_exceeded');

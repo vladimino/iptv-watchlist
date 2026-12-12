@@ -489,9 +489,8 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  assert.equal(read.row.gen,row.gen);
  const expected={};for(const key of Object.keys(wide))if(!V.TRANSPORT_FIELDS.includes(key))expected[key]=wide[key];
  assert.deepEqual(JSON.parse(read.row.details),expected,'semantic equality with the frozen legacy payload');
- // The ARCHIVE residual, as a measured fact: a legal historical shape whose rendered ARCHIVE statement does not fit one operator statement (the transport renders literal SQL; a statement is limited to 100,000
- // bytes) is NOT lost and NOT truncated: it becomes an open `inline_bound_exceeded` exception with its digest and sizes as evidence, which blocks switch readiness until an owner disposition or a transport that binds
- // the value (a narrow amendment, requested separately). Found within the real caps (authors of 61 characters).
+ // The former ARCHIVE residual: a legal historical shape whose rendered ARCHIVE statement does not fit one operator literal statement (100,000 bytes) is NOT an exception any more: the archive bound is the
+ // 2,000,000-byte column and the operator transports the oversized parent INSERT with bound parameters inside the same atomic batch (tests/events-history-import-bound-transport.mjs proves that transport).
  {
   const mk=k=>terminal('archres',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+('0'.repeat(10)+i).slice(-10),title:'ж'.repeat(200),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['ж'.repeat(k),'ж'.repeat(k),'ж'.repeat(k)]}})),failure:[]}});
   const ev=mk(61);
@@ -499,21 +498,12 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
   const rw=importWorld({source:memorySource({pageSize:5})});
   putLegacy(rw.source,ev);
   await Import.listingPass(rw.env,rw.source);
-  const read=await Import.readPass(rw.env,rw.source);
-  assert.equal(read.exceptions,1);
-  const ex=sql(rw.file,"SELECT code,state,evidence FROM event_import_exception")[0];
-  assert.equal(ex.code,'inline_bound_exceeded');assert.equal(ex.state,'open');
-  assert.equal(JSON.parse(ex.evidence).detailsBytes,probe.detailsBytes,'the evidence carries the exact size');
-  assert.equal(count(rw.file,'event_record'),0,'nothing partial is stored');
-  const readiness=await Import.switchReadiness(rw.env,{legacyLink:{match:0}});
-  assert.ok(readiness.blockers.openExceptions>=1,'the open exception blocks switch readiness (nothing is silently dropped)');
+  await Import.readPass(rw.env,rw.source);
+  const done=await Import.applyPass(rw.env,rw.source);
+  assert.equal(done.imported,1,JSON.stringify(done));
+  assert.equal(count(rw.file,'event_import_exception'),0,'no exception: nothing is parked');
+  assert.equal(Number(sql(rw.file,"SELECT length(CAST(details AS BLOB)) AS b FROM event_record WHERE id='"+ev.id+"'")[0].b),probe.detailsBytes,'stored whole, byte for byte');
  }
- // a non-enrichment type keeps the global bound (no blanket increase)
- const other=importWorld({source:memorySource({pageSize:5})});
- putLegacy(other.source,{id:'watchlist-big',type:'watchlist',at:'2026-12-09T09:30:00.000Z',pad:'ж'.repeat(46000)});
- await Import.listingPass(other.env,other.source);await Import.readPass(other.env,other.source);
- const refused=await Import.applyPass(other.env,other.source);
- assert.equal(refused.imported,0,'only the enrichment type uses the exact fit');
 }
 
 // ---- re-review P1.1: an incomplete stored generation is never acknowledged (the real schema intact) -------------------------------------------------------------------------------------------------
