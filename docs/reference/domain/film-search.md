@@ -151,10 +151,10 @@ read-only statement sets (phase W writer readiness, 10 statements, digest `be852
 workload, 11 statements, digest `fabc7735…`), proved on the sqlite stand-in in
 `tests/film-search-measure.mjs`. W1 and W2 are Done under [AIR-878](https://trello.com/c/4GJhyRxo)
 (dated evidence in the evidence index). AIR-877 populated the index to aggregate zero parity and retired
-the static maintenance gate. Reader phases R1/R2 moved to [AIR-899](https://trello.com/c/dBmAI1Jw): the
-R1 scoped GO envelope is prepared offline
-([air-899-s5b-r1-go-envelope-2026-12-12.md](../../evidence/architecture/air-899-s5b-r1-go-envelope-2026-12-12.md));
-no R1/R2 production statement has been taken. Synthetic SQLite is not production evidence. Phase W1
+the static maintenance gate. Reader phases R1/R2 moved to [AIR-899](https://trello.com/c/dBmAI1Jw): R1 executed under scoped GO
+([measurement](../../evidence/architecture/air-899-s5b-r1-measurement-2026-12-12.md); envelope
+[air-899-s5b-r1-go-envelope-2026-12-12.md](../../evidence/architecture/air-899-s5b-r1-go-envelope-2026-12-12.md));
+R2 remains separately gated and not executed. Synthetic SQLite is not production evidence. Phase W1
 measured the exact owner reclassification drift set of the then-current document — stored versus
 recomputed links under the live `classify` contract — never a histogram of stored held rows. The
 sequence remains writer evidence before enablement, then reader evidence after AIR-877 parity; every
