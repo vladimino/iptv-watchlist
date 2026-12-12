@@ -288,6 +288,9 @@ export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[
 // A counted database's budget refusal is a request-level fact, never a per-Film `unknown`: reads rethrow it so the caller types it.
 export const isBudgetError=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
 const rowsOf=result=>result?.results??[];
+// AIR-919 (P17c part 2 review P1.6): the strict reading of the NEW traversal seams. A missing or malformed D1 result is NOT an empty answer: it throws, so a failed page is never read as a proven end of traversal (the older lenient `rowsOf` stays for the existing readers).
+const strictRowsOf=result=>{if(!result||!Array.isArray(result.results))throw new FilmPredictionError('page_result_missing');return result.results;};
+
 const same=(a,b)=>canonicalJson(a)===canonicalJson(b);
 
 // ---- the repository --------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -382,21 +385,21 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // AIR-919 (P17c part 2): the footer's facts of N canonical Films. Integrity is the contract of `readViewFacts` and is NOT re-implemented or weakened here: each chunk of READ_CHUNK Films is read through it (payload and content digests, identity and outcome agreement, oversize
  // bounds in the statements, typed conflict, redirect, unknown and undesignated states), and only then projected to the fields the freshness, effective-confidence and coverage rules read; the verified bodies are dropped before the next chunk, so no global payload map is held.
  // Per Film: `state` of the PREDICTION (`present|conflict|absent|redirected|unknown_film|unknown` with `reason`), `prediction` (a projection of the verified payload, or null), and independently `fingerprintState` (`current|none|undesignated|unknown`) with `fingerprintHash` and
- // `impactFeatures` (the bound-to-hash facet of the CURRENT generation: plot mechanics and execution of its verified content). An unproved fact is `unknown`, never absent, zero or fresh. An imported payload that names a historical spelling is `unknown` (`payload_film_spelling_unproved`)
+ // `impactFeatures` (the bound-to-hash facet of the CURRENT generation: plot mechanics and execution of its verified content). The EXACT verified ids the canonical recovery/material provider needs ride along, never the bodies: `versionId` and `boundGenerationId` (the occurrence the version is bound to) with the prediction, `currentGenerationId` (the occurrence the pointer designates) with the fingerprint; each is withheld (`null`) with the fact it identifies, independently of the other. An unproved fact is `unknown`, never absent, zero or fresh. An imported payload that names a historical spelling is `unknown` (`payload_film_spelling_unproved`)
  // unless the caller's `proveSpelling(spelling,filmId)` (the shared identity bridge, injected; never a second resolver) answers `true`.
  const FOOTER_PREDICTION_KEYS=['predictedRating','probability4Plus','confidence','confidenceAssessment','tasteProfileVersion','tasteProfileHash','predictionPromptVersion','fingerprintHash','fingerprintSchemaVersion','generatedAt','runId'];
  async function footerFactsOf(id,entry,proveSpelling){
-  const out={state:entry.state,prediction:null,fingerprintState:entry.fingerprintState,fingerprintHash:null,impactFeatures:null};
+  const out={state:entry.state,prediction:null,fingerprintState:entry.fingerprintState,fingerprintHash:null,impactFeatures:null,versionId:null,boundGenerationId:null,currentGenerationId:null};
   if(entry.reason!==undefined)out.reason=entry.reason;
   if(entry.to!==undefined)out.to=entry.to;
   if(entry.fingerprintReason!==undefined)out.fingerprintReason=entry.fingerprintReason;
   if(entry.state==='present'){
    if(entry.payloadFilmSpelling!==undefined&&!(typeof proveSpelling==='function'&&await proveSpelling(entry.payloadFilmSpelling,id)===true)){out.state='unknown';out.reason='payload_film_spelling_unproved';}
-   else{out.prediction={};for(const key of FOOTER_PREDICTION_KEYS)if(Object.hasOwn(entry.prediction,key))out.prediction[key]=entry.prediction[key];}
+   else{out.prediction={};for(const key of FOOTER_PREDICTION_KEYS)if(Object.hasOwn(entry.prediction,key))out.prediction[key]=entry.prediction[key];out.versionId=entry.versionId??null;out.boundGenerationId=entry.boundGenerationId??null;}
   }
   const g=entry.fingerprint;
   if(entry.fingerprintState==='current'&&g){
-   out.fingerprintHash=g.fingerprintHash;
+   out.fingerprintHash=g.fingerprintHash;out.currentGenerationId=g.generationEventId??null;
    out.impactFeatures={fingerprintHash:g.fingerprintHash,fingerprintSchemaVersion:g.schemaVersion,fingerprintPromptVersion:g.promptVersion,invalidatedAt:g.invalidatedAt??null,plotMechanics:g.features?.plotMechanics,execution:g.features?.execution};
   }
   return out;
@@ -409,42 +412,63 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   }
   return out;
  }
- // AIR-919: the canonical POPULATION (see POPULATION_STATEMENT). Counts only, over named sets; a conflicted pointer is counted, never resolved.
+ // AIR-919: the canonical POPULATION (see POPULATION_STATEMENT). Exactly ONE row of four nonnegative integers or the read fails closed: a missing result, no row, several rows or a malformed aggregate is never read as zero.
  async function readPopulation(){
-  const [rows]=await batchRead([[POPULATION_STATEMENT,[]]]);
-  const r=rows[0]||{};
-  return {pointers:Number(r.pointers)||0,conflicts:Number(r.conflicts)||0,designated:Number(r.designated)||0,generationFilms:Number(r.generation_films)||0};
+  const rows=strictRowsOf((await db.batch([db.prepare(POPULATION_STATEMENT).bind()]))?.[0]);
+  if(rows.length!==1)throw new FilmPredictionError('population_unreadable','row_count');
+  const r=rows[0],count=value=>{if(!Number.isSafeInteger(value)||value<0)throw new FilmPredictionError('population_unreadable','not_a_count');return value;};
+  return {pointers:count(r.pointers),conflicts:count(r.conflicts),designated:count(r.designated),generationFilms:count(r.generation_films)};
  }
- // AIR-919: one keyset page (the pointer's primary key order) of the mood facts of canonical Films. The labels come ONLY from verified facts (`readViewFacts`): a prediction or fingerprint that is conflicted, unknown, undesignated, oversize or fails
- // its digest or identity check contributes no labels and marks the Film `unverified` (never silently dropped as "no moods"). `next` is the last film id of a full page, null at the end.
- async function readMoodPage(after=null,limit=READ_CHUNK){
-  const [idRows]=await batchRead([[VIEW_PAGE_IDS_STATEMENT,[after??'',limit]]]);
+ // The page seams take the existing internal allowance as their ceiling (not a cap on the total number of Films, which a traversal covers page by page) and refuse anything else: a negative or zero LIMIT must never reach SQLite (LIMIT -1 is the whole table).
+ const pageLimitOf=limit=>{if(!Number.isInteger(limit)||limit<1||limit>READ_CHUNK)throw new FilmPredictionError('invalid_page_limit',String(limit));return limit;};
+ const pageCursorOf=after=>{if(after==null)return '';if(typeof after!=='string'||!after.startsWith('film:'))throw new FilmPredictionError('invalid_page_cursor');return after;};
+ // AIR-919: one keyset page (the pointer's primary key order) of the mood facts of canonical Films. The labels come ONLY from verified facts (`readViewFacts`): a prediction or fingerprint that is conflicted, unknown, undesignated, oversize or fails its digest or
+ // identity check contributes no labels and marks the Film `unverified` (never silently dropped as "no moods"). An imported payload that names a historical SPELLING is not a permanent loss: its verified labels are withheld as `unproved` until the shared identity bridge
+ // `proveSpelling(spelling,filmId)` (injected, answering exactly `true`) proves the spelling for THIS Film, and the page exposes the `spelling` itself so the consumer can also prove it per page, with its own captures closed by its fence, before folding. The independent verified fingerprint
+ // labels are kept either way. `next` is the last film id of a full page, null only at a proven end (a missing page result throws).
+ async function readMoodPage(after=null,limit=READ_CHUNK,{proveSpelling=null}={}){
+  const size=pageLimitOf(limit),cursor=pageCursorOf(after);
+  const idRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_IDS_STATEMENT).bind(cursor,size)]))?.[0]);
   const ids=idRows.map(r=>r.film_id);
   if(!ids.length)return {items:[],next:null};
   const facts=await readViewFacts(ids);
   const labels=value=>Array.isArray(value)&&value.every(x=>typeof x==='string')?value:undefined;
-  const items=ids.map(id=>{
+  const items=[];
+  for(const id of ids){
    const entry=facts[id];
-   let unverified=!(entry.state==='present'||entry.state==='absent')||entry.fingerprintState==='unknown'||entry.fingerprintState==='undesignated'||(entry.state==='present'&&entry.payloadFilmSpelling!==undefined);
+   let unverified=!(entry.state==='present'||entry.state==='absent')||entry.fingerprintState==='unknown'||entry.fingerprintState==='undesignated';
    const item={filmId:id,state:entry.state,fingerprintState:entry.fingerprintState,fingerprint:null,prediction:null};
-   if(entry.state==='present'&&entry.payloadFilmSpelling===undefined&&Object.hasOwn(entry.prediction,'moodLabels')){const l=labels(entry.prediction.moodLabels);if(l)item.prediction={moodLabels:l};else unverified=true;}
+   if(entry.state==='present'&&Object.hasOwn(entry.prediction,'moodLabels')){
+    const l=labels(entry.prediction.moodLabels);
+    if(!l)unverified=true;
+    else if(entry.payloadFilmSpelling===undefined)item.prediction={moodLabels:l};
+    else{
+     item.spelling=entry.payloadFilmSpelling;
+     if(typeof proveSpelling==='function'&&await proveSpelling(entry.payloadFilmSpelling,id)===true)item.prediction={moodLabels:l};
+     else{item.unproved=true;unverified=true;}
+    }
+   }
+   else if(entry.state==='present'&&entry.payloadFilmSpelling!==undefined){item.spelling=entry.payloadFilmSpelling;if(!(typeof proveSpelling==='function'&&await proveSpelling(entry.payloadFilmSpelling,id)===true)){item.unproved=true;unverified=true;}}
    if(entry.fingerprintState==='current'&&Object.hasOwn(entry.fingerprint.features,'moodLabels')){const l=labels(entry.fingerprint.features.moodLabels);if(l)item.fingerprint={moodLabels:l};else unverified=true;}
    item.unverified=unverified;
-   return item;
-  });
-  return {items,next:ids.length===limit?ids[ids.length-1]:null};
+   items.push(item);
+  }
+  return {items,next:ids.length===size?ids[ids.length-1]:null};
  }
 
- // AIR-919: one page of the canonical view traversal after `after`. `next` is the last film id of a full page, null at the end. Each item: `{filmId,facts,keys:{tmdb:[..],lid:[..]}}`.
+ // AIR-919: one page of the canonical view traversal after `after`. `next` is the last film id of a full page, null only at a proven end. Each item: `{filmId,facts,candidateKeys:{tmdb:[..],lid:[..]}}`.
+ // `candidateKeys` are CANDIDATES, not proved public aliases: they are the Film's own trusted, non-conflicting external-id rows. The shared identity contract (`resolveFilmIdentityBatch`: retirement, competing claims, redirects, grammar, fences) is the proof,
+ // and the consumer (P17e) must run it for each candidate before projecting it as a public key; nothing here is a verified alias.
  async function readViewPage(after=null,limit=READ_CHUNK){
-  const [idRows]=await batchRead([[VIEW_PAGE_IDS_STATEMENT,[after??'',limit]]]);
+  const size=pageLimitOf(limit),cursor=pageCursorOf(after);
+  const idRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_IDS_STATEMENT).bind(cursor,size)]))?.[0]);
   const ids=idRows.map(r=>r.film_id);
   if(!ids.length)return {items:[],next:null};
-  const [keyRows]=await batchRead([[VIEW_PAGE_KEYS_STATEMENT,[JSON.stringify(ids)]]]);
+  const keyRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_KEYS_STATEMENT).bind(JSON.stringify(ids))]))?.[0]);
   const keys=new Map(ids.map(id=>[id,{tmdb:[],lid:[]}]));
   for(const r of keyRows){const k=keys.get(r.film_id);if(!k)continue;if(r.scheme==='tmdb'&&/^[1-9]\d{0,11}$/.test(String(r.value)))k.tmdb.push('tmdb_'+r.value);else if(r.scheme==='letterboxd'&&text(String(r.value)))k.lid.push(String(r.value));}
   const facts=await readViewFacts(ids);
-  return {items:ids.map(id=>({filmId:id,facts:facts[id],keys:keys.get(id)})),next:ids.length===limit?ids[ids.length-1]:null};
+  return {items:ids.map(id=>({filmId:id,facts:facts[id],candidateKeys:keys.get(id)})),next:ids.length===size?ids[ids.length-1]:null};
  }
 
  // The whole current picture of one Film: pointer, the exact version, the generation it is bound to AND the independent current usable generation, assessment, both bases of each owner,

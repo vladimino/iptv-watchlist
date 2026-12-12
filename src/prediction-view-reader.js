@@ -149,7 +149,10 @@ const recoveryProblem=provider=>{
  for(const name of ['deniesPrediction','deniesFingerprint','materiallyStale','observe'])if(typeof provider[name]!=='function')return 'missing_'+name;
  return null;
 };
-function canonicalRecoveryAdapter(provider,ownersOf,refuse){
+// The proved-owner record the adapter keys on: the canonical Film and the exact version, bound generation, designated generation and fingerprint hash of ITS facts. The one construction is shared by `read` and by the
+// bounded footer facts of the repository (`readFooterFacts` carries exactly these ids, each withheld with the fact it identifies), so a footer composed offline is checked against the same adapter.
+export const ownerRecordOf=(filmId,facts)=>({filmId,versionId:facts.versionId??null,boundGenerationId:facts.boundGenerationId??null,currentGenerationId:facts.currentGenerationId??null,fingerprintHash:facts.fingerprintHash??null});
+export function canonicalRecoveryAdapter(provider,ownersOf,refuse){
  const owner=key=>{
   const fact=ownersOf.get(String(key));
   if(!fact||!text(fact.filmId))throw refuse('prediction_view_recovery_unproven','no proved owner for '+String(key));
@@ -192,7 +195,7 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
      const answer=await readViewEntries({env,facade,keys,moodFacet});
      if(answer.route!==null&&(answer.route!==pinned.route||answer.token!==pinned.token))throw refuse('prediction_view_route_moved');
      for(const capture of answer.captures)captures.set(capture.digest,capture);
-     for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,{filmId:state.filmId,versionId:state.versionId??null,boundGenerationId:state.boundGenerationId??null,currentGenerationId:state.currentGenerationId??null,fingerprintHash:state.fingerprintHash??null});
+     for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,ownerRecordOf(state.filmId,state));
      return answer;
     },
     async recovery(){
