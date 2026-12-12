@@ -292,8 +292,8 @@ const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base
  const file=database();film(file);
  pageRefutes(file,key('real-veto'));// a REAL active refutation: a damaged projection read as empty would let the Film through
  assert.deepEqual(short(await on(file,'AAA1')),['conflict','identity_evidence_refuted',409],'the veto is real on the undamaged read');
- const real=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin FROM film_identity_evidence")[0];
- const tupleOf=(o={})=>{const r={...real,...o};return JSON.stringify([r.seq,r.evidence_key,r.polarity,r.route,r.method,r.source_root,r.scope_evidence_key,r.supersedes_key,r.origin,r.lid??'AAA1',r.tmdb??'1']);};
+ const real=rows(file,"SELECT seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,source_scope FROM film_identity_evidence")[0];
+ const tupleOf=(o={})=>{const r={...real,...o};return JSON.stringify([r.seq,r.evidence_key,r.polarity,r.route,r.method,r.source_root,r.scope_evidence_key,r.supersedes_key,r.origin,r.lid??'AAA1',r.tmdb??'1',r.source_scope??null]);};
  const asArray=(...tuples)=>SQLTEXT('['+tuples.join(',')+']');
  const clean=database();film(clean);
  const resolved=await on(clean,'AAA1');

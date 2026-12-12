@@ -13,7 +13,8 @@
 // required: lineage + the verified TMDB claim establish WHICH Film the pair names, and the Film-domain pair proof — read through the ONE existing
 // ledger reduction (`readClaimLedgerDecision`: an eligible in-force positive proof of `same_work(lid, tmdb)` with no veto) — establishes that the
 // pair itself was verified. A historical inferred pair has the lineage and the TMDB claim but no eligible pair proof, so it fails closed
-// (`lid_pair_unverified`; a ledger veto keeps its own typed verdict: refuted is `conflict`, restricted/unresolved is `not_proved`) and never becomes
+// unless the Film domain accepted it by the versioned rule `historical_inferred_v1` (ADR 0255 decision 4: `acceptedHistorical`, read through the one combined `identityAccepted`
+// expression and asserted by the one combined guard); otherwise it stays `lid_pair_unverified` (`lid_pair_unverified`; a ledger veto keeps its own typed verdict: refuted is `conflict`, restricted/unresolved is `not_proved`) and never becomes
 // a trusted claim; its lineage and its facts stay preserved history, and its Personal attribution stays history too — it is not an additional proof
 // requirement when the pair is positively verified in the ledger. An already-trusted lid claim on the Film is its own evidence (`already`, as in
 // the live planner). There is no resolver: nothing here derives a Film from an alias spelling or a title, and no upstream call is made.
@@ -36,7 +37,7 @@
 // own reasons carried verbatim (`identity_evidence_refuted`, `identity_evidence_restricted`, `identity_evidence_unresolved`).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {PersonalFactsError,STAGE_OPEN_SQL,markerState} from './personal-facts.js';
-import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {claimLedgerAcceptedPairGuard,readAcceptedPairDecision} from './claim-ledger-veto.js';
 
 export const RELATIONAL_CLAIM_VERDICTS=Object.freeze(['pass','conflict','not_proved']);
 // The most conditions one fenced claim batch may carry (`canonical-mutations.js` guardsOf). The planner's own count plus the backfill caller's
@@ -129,18 +130,17 @@ export async function planRelationalLetterboxdClaim(env,{lid,tmdb}={}){
   if(lids.some(value=>value!==l))return await done(out('conflict','film_has_other_lid',{...base,filmId:owner}));
   // An existing trusted lid claim on this Film is the verified evidence itself (`already`, no write — and still behind both gates above).
   if(lids.length)return await done(out('pass','already',{...base,generation:gate.generation,filmId:owner,already:true}));
-  // 4. Verified-pair evidence (the P1.2 invariant, re-review residual): the Film-domain ledger reduction for this exact pair — ONE statement
-  // returning the veto and the eligible proof together, so no append between two reads can split the verdict. A veto keeps its typed verdict
-  // (refuted is a conflict; restricted/unresolved is not proved); no eligible in-force proof (absent, withdrawn or never verified) fails closed.
-  // Personal attribution is deliberately NOT consulted here: it is data ownership, not pair proof, and is neither required nor sufficient.
-  const decision=await readClaimLedgerDecision(db,{lid:l,tmdb:t});
-  if(decision.veto)return await done(out(decision.veto.verdict,decision.veto.reason,{...base,filmId:owner}));
-  if(!decision.eligible)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
-  const standing=claimLedgerEligibleProofGuard(l,t);
-  const vetoGuard=claimLedgerGuard(l,t);
+  // 4. Accepted-pair evidence (the P1.2 invariant, amended by ADR 0255 decision 4): the Film-domain ledger reduction for this exact pair — ONE statement returning the default veto, the identity-mode veto, the eligible
+  // upstream proof, acceptedHistorical and the ONE combined identity expression, so no append between two reads can split the verdict. The pair is accepted when `identityAccepted`:
+  // (eligible AND no veto) OR (acceptedHistorical AND no disallowed veto). A disallowed veto keeps its typed verdict (refuted is a conflict; restricted/unresolved is not proved); a pair accepted by neither stays
+  // `lid_pair_unverified`. Personal attribution is deliberately NOT consulted here: it is data ownership, not pair proof, and is neither required nor sufficient. Admission completion is NOT this reader (it keeps upstream `eligible`).
+  const decision=await readAcceptedPairDecision(db,{lid:l,tmdb:t});
+  if(decision.identityVeto)return await done(out(decision.identityVeto.verdict,decision.identityVeto.reason,{...base,filmId:owner}));
+  if(!decision.identityAccepted)return await done(out('not_proved','lid_pair_unverified',{...base,filmId:owner}));
+  const accepted=claimLedgerAcceptedPairGuard(l,t);
   const guards=[
-   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND "+standing.sql+" AND "+vetoGuard.sql,
-    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,...standing.params,...vetoGuard.params]},
+   {sql:STAGE_OPEN_SQL+" AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND EXISTS (SELECT 1 FROM personal_lineage WHERE legacy_key=? AND film_id=?) AND "+accepted.sql,
+    params:['A',stage.generation,lidKey,owner,tmdbKey,owner,...accepted.params]},
    {sql:"NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",params:[t]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id<>?)",params:[l,owner]},
    {sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[t,owner]},

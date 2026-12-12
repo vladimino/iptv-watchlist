@@ -25,9 +25,9 @@
 import {assertWritable,database,failed,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,defineOperation,digestOf,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {POLARITIES,ROUTES,METHODS,ORIGINS} from './identity-evidence-vocabulary.js';
+import {POLARITIES,ROUTES,METHODS,ORIGINS,HISTORICAL_INFERRED_RULE} from './identity-evidence-vocabulary.js';
 // AIR-847: the closed vocabulary lives in one pure module the readers share; this writer re-exports it unchanged.
-export {POLARITIES,ROUTES,METHODS,ORIGINS};
+export {POLARITIES,ROUTES,METHODS,ORIGINS,HISTORICAL_INFERRED_RULE};
 
 export const IDENTITY_EVIDENCE_SCHEMA=41;
 export const IDENTITY_EVIDENCE_TABLE='film_identity_evidence';
@@ -220,6 +220,8 @@ export function initialSliceShape(row){
  // Canonical order puts the Letterboxd entity first (`letterboxd_*` sorts before `tmdb_movie`).
  if(!LETTERBOXD.has(row.subjectKind)||row.objectKind!=='tmdb_movie')return false;
  if(row.polarity==='restricts')return row.route==='letterboxd_export_import'&&row.method==='title_year_search';
+ // ADR 0255 decision 3: the ONE accepted-inference shape of the historical rule, exactly and nothing wider: live `asserts`, route `letterboxd_export_import`, method `title_year`, scope the literal rule id, a 64-hex root. It is never `page_check`.
+ if(row.polarity==='asserts'&&row.method==='title_year')return row.route==='letterboxd_export_import'&&row.sourceScope===HISTORICAL_INFERRED_RULE&&row.sourceOrder===null&&typeof row.sourceRoot==='string'&&HEX64.test(row.sourceRoot);
  // ADR 0213 decisions 2 and 4 (scenarios 6 and 8): an archive check is per archive, so the rated-archive route names its archive in `source_scope`; without it two archives
  // checking the same root would collapse into one key. The general model keeps the scope optional for other routes and for reconstruction.
  if(row.polarity==='asserts')return row.method==='page_check'&&PAGE_CHECK_ROUTES.includes(row.route)&&(row.route!=='letterboxd_rated_archive'||row.sourceScope!==null);
@@ -227,9 +229,10 @@ export function initialSliceShape(row){
 }
 
 // The live writers' plan: the normalized row of the initial slice and its key. Anything else is refused before any statement.
-export async function planIdentityEvidence(input){
+// `{withdrawal: true}` (ADR 0255 decision 7) selects the ONE other shape a live writer here accepts: the scoped withdrawal of the historical accepted-inference row (`historicalWithdrawalShape`). Without it the plan is the initial slice only, as before.
+export async function planIdentityEvidence(input,{withdrawal=false}={}){
  const row=normalizeEvidence(input);
- if(!initialSliceShape(row))throw failed('identity_evidence_out_of_slice');
+ if(!(withdrawal?historicalWithdrawalShape(row):initialSliceShape(row)))throw failed('identity_evidence_out_of_slice');
  return Object.freeze({row,evidenceKey:await evidenceKeyOf(row)});
 }
 
@@ -237,13 +240,27 @@ const INSERT='INSERT INTO film_identity_evidence (evidence_key,film_id,subject_k
 // The one statement a caller appends to ITS OWN fenced batch (before its revision bump) so the evidence commits with its canonical effect or not at all. A replay of the
 // same key inserts nothing. `filmId` is the batch's receipted target (the admitted or existing Film), `requestId` the batch's receipt request id, `at` the batch clock.
 export function evidenceInsertStatement(plan,{filmId,requestId,at}={}){
- if(!plan||!plain(plan.row)||!HEX64.test(plan.evidenceKey||'')||!initialSliceShape(plan.row))throw failed('identity_evidence_out_of_slice');
+ if(!plan||!plain(plan.row)||!HEX64.test(plan.evidenceKey||'')||!(initialSliceShape(plan.row)||historicalWithdrawalShape(plan.row)))throw failed('identity_evidence_out_of_slice');
  const r=plan.row;
  if(typeof requestId!=='string'||!REQUEST.test(requestId))throw invalid('request_id');
  // A `film_has_id` row names the Film it is about: it must be the very Film this batch writes (the survivor, not a spelling taken blindly).
  if(r.relation==='film_has_id'&&r.subjectValue!==fenced.filmId(filmId))throw failed('identity_evidence_out_of_slice');
  return [INSERT,[plan.evidenceKey,fenced.filmId(filmId),r.subjectKind,r.subjectValue,r.relation,r.objectKind,r.objectValue,r.polarity,r.route,r.method,r.sourceRoot,r.sourceRef,r.sourceScope,
   r.scopeEvidenceKey,r.supersedesKey,r.observedAt,r.origin,r.reconstructionRun,r.reconstructedFrom,requestId,instant(at,'at')]];
+}
+
+// ADR 0255 decision 7 (correction): the ONE scoped withdrawal row of the historical class. A `refutes` row by `owner_statement` (route `owner_action`) on the exact proposition `same_work(letterboxd_lid, tmdb_movie)` whose `scope_evidence_key` names the
+// accepted-inference row it withdraws. It is a SCOPED refutation (never a proposition-level veto: a row with a scope is not in force as a veto) and is out of `initialSliceShape` on purpose: only the historical correction writes it, through this helper.
+// Nothing else of the ledger is deleted, rewritten or withdrawn: the accepted row, the old `restricts` row and every independent verified row are retained.
+export function historicalWithdrawalShape(row){
+ return !!row&&row.origin==='live'&&row.relation==='same_work'&&row.polarity==='refutes'&&row.route==='owner_action'&&row.method==='owner_statement'&&row.subjectKind==='letterboxd_lid'&&row.objectKind==='tmdb_movie'
+  &&typeof row.scopeEvidenceKey==='string'&&HEX64.test(row.scopeEvidenceKey)&&row.supersedesKey===null&&row.sourceScope===HISTORICAL_INFERRED_RULE&&typeof row.sourceRoot==='string'&&HEX64.test(row.sourceRoot)&&row.sourceOrder===null;
+}
+// `input`: the normalized-row input of the withdrawal (see `historicalWithdrawalShape`). Anything else is refused before any statement.
+export async function planHistoricalWithdrawal(input){
+ const row=normalizeEvidence(input);
+ if(!historicalWithdrawalShape(row))throw failed('identity_evidence_out_of_slice');
+ return Object.freeze({row,evidenceKey:await evidenceKeyOf(row)});
 }
 
 // AIR-675: the assertion a batch makes about the row it just inserted (a silent no-op of the insert, or a row of another request under the same key, fails the batch): {sql, params} for the caller's own assertion
@@ -340,12 +357,12 @@ async function writeEvidence(env,{plan,filmId,expectedRevision,requestId,at,rece
 
 // What the operation re-plans from: the caller's `replan(receipt)` answers {evidence, filmId} (the receipt stores no payload). `ok` is true only when that input gives
 // the receipt's own key, Film and digest.
-async function planned(replan,receipt){
+async function planned(replan,receipt,withdrawal=false){
  let input=null;
  try{input=await replan(receipt);}catch(error){if(['film_person_unavailable','film_person_held','film_person_not_open'].includes(error?.code))throw error;input=null;}
  if(!input)return null;
  try{
-  const plan=await planIdentityEvidence(input.evidence);
+  const plan=await planIdentityEvidence(input.evidence,{withdrawal});
   const ok=input.filmId===receipt.target.id&&(await identityEvidenceDigest({evidenceKey:plan.evidenceKey,filmId:input.filmId}))===receipt.contentDigest;
   return {input,plan,ok};
  }catch{return {input,plan:null,ok:false};}
@@ -357,27 +374,27 @@ async function planned(replan,receipt){
 // - replay: the same fenced batch against the current revision.
 // - revalidate: an unrelated write moved the Film's revision; the evidence-only batch has no precondition on the Film's content, so it proceeds while the Film exists,
 //   is not redirected and the key is still absent.
-export function identityEvidenceOperation({replan=async()=>null,now}={}){
+export function identityEvidenceOperation({replan=async()=>null,now,withdrawal=false}={}){
  if(typeof replan!=='function')throw failed('film_person_invalid');
  const clock=clockOf(now);
  return defineOperation({
   operation:IDENTITY_EVIDENCE_OPERATION,atomic:true,
   readback:async(env,target,receipt)=>{
    const db=database(env);
-   const found=await planned(replan,receipt);
+   const found=await planned(replan,receipt,withdrawal);
    if(found&&!found.ok)return {disposition:'abandon',errorClass:SOURCE_CHANGED};
    if(found&&await readEvidence(env,found.plan.evidenceKey))return {disposition:'abandon',errorClass:EVIDENCE_PRESENT};
    return {digest:null,revision:await revisionOf(db,target.id)};
   },
   replay:async(env,receipt,ctx)=>{
-   const found=await planned(replan,receipt);
+   const found=await planned(replan,receipt,withdrawal);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
    return writeEvidence(env,{plan:found.plan,filmId:receipt.target.id,expectedRevision:ctx.currentRevision,requestId:receipt.requestId,at:clock(),
     receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}});
   },
   revalidate:async(env,receipt)=>{
-   const found=await planned(replan,receipt);
+   const found=await planned(replan,receipt,withdrawal);
    if(!found||!found.ok)return 'stale';
    const db=database(env);
    const read=await one(db,'SELECT (SELECT id FROM film WHERE id=?) AS film,(SELECT 1 FROM film_redirect WHERE from_id=?) AS redirected',[receipt.target.id,receipt.target.id]);
@@ -395,7 +412,8 @@ export function identityEvidenceOperation({replan=async()=>null,now}={}){
 // Refused before any write: a shape outside the initial slice, an unchecked row (no root or time), a missing or redirected Film, the schema absent, the marker not `open`
 // or the receipt table not ready.
 export async function recordIdentityEvidence(env,input={}){
- const plan=await planIdentityEvidence(input.evidence);
+ const withdrawal=input.historicalWithdrawal===true;
+ const plan=await planIdentityEvidence(input.evidence,{withdrawal});
  const filmId=fenced.filmId(input.filmId);
  const status=await identityEvidenceStatus(env);
  if(status!=='ready')throw failed('identity_evidence_unavailable');
@@ -409,7 +427,7 @@ export async function recordIdentityEvidence(env,input={}){
  const requestId=await identityEvidenceRequestId({evidenceKey:plan.evidenceKey,filmId});
  const digest=await identityEvidenceDigest({evidenceKey:plan.evidenceKey,filmId});
  const clock=clockOf(input.now);
- const spec=identityEvidenceOperation({replan:input.replan||(async()=>({evidence:input.evidence,filmId})),now:clock});
+ const spec=identityEvidenceOperation({replan:input.replan||(async()=>({evidence:input.evidence,filmId})),now:clock,withdrawal});
  let outcome;
  try{outcome=await receiptedWrite(env,{requestId,operation:IDENTITY_EVIDENCE_OPERATION,origin:IDENTITY_EVIDENCE_ORIGIN,target:{kind:'film',id:filmId},expectedRevision:Number(film.revision??0),digest,now:clock,policy:input.policy||RETRY_POLICY},{
   atomic:true,readback:spec.readback,revalidate:spec.revalidate,
