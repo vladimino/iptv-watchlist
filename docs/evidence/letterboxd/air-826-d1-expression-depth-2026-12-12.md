@@ -20,7 +20,14 @@ Last known good: applied admission receipts of 28-30 November, before the unifie
 
 ## Reproduction
 
-A disposable local workerd D1 (Miniflare) with the production schema (contract 73), `film_person_authority` `d1` generation 2, and synthetic pairs. The commit batch was captured and each statement run alone: only the veto assertion fails, for both pairs, with the error above. The same condition with the reduction hoisted into the statement's own `WITH` compiles and runs.
+Two levels, kept distinct:
+
+1. Statement level (diagnosis). On a disposable local workerd D1 (Miniflare) with the production schema, the captured commit batch was run statement by statement: only the veto assertion fails, for both pairs, with the error above. This pinpoints the defect; it does not prove the corrected batch.
+2. Full-batch provider proof. `node scripts/air-826-admission-workerd.mjs [--history N]` builds a disposable Miniflare D1 from the current migration chain (authority markers pinned to `d1`, receipt baseline sealed) and runs the real `admitUnified` -> `commitUnifiedAdmission` -> `fenced.commit` -> `DB.batch` (about 47 statements: producer fence, index unit, triggers, both receipt tails) for synthetic equivalents of the two retained pairs. Synthetic data only; aggregate counts only.
+   - Legacy shape (the pre-fix veto wrapped in the assertion, rewritten at the `DB.batch` boundary): every attempt fails with `D1_ERROR: Expression tree is too large (maximum depth 100): SQLITE_ERROR` -> `film_person_unavailable`; after 105 attempts per pair, 210 non-applied receipts (two keys each), no Film row, no evidence, no applied receipt.
+   - Shipped statement, same database after that history: both pairs `admitted`; per pair 1 Film row, 1 asserting evidence row and 2 applied receipts (both keys); the 210 older receipts are untouched.
+   - A refuting ledger row landing after the plan: typed refusal `ledger_refuted`, batch rolled back (no Film, evidence or applied receipt).
+   - A moved authority fence before the commit: the batch fails by the authority trigger and rolls back whole.
 
 ## Fix
 
@@ -30,7 +37,7 @@ A disposable local workerd D1 (Miniflare) with the production schema (contract 7
 
 - `tests/d1-standin.mjs` gains the test-only option `exprDepth`, setting the CLI's `expr_depth` limit.
 - `tests/film-admission-unified.mjs` runs on `exprDepth: 100`. It fails before the change and passes after.
-- `tests/claim-ledger-veto.mjs` proves, at depth 100, that the statement passes a clean ledger, fails the batch on a refuting one, and that the old wrapped shape is refused.
+- `tests/claim-ledger-veto.mjs` proves, at depth 100, that the statement passes a clean ledger, fails the batch by the CHECK on `ok` for a refuting ledger and for a missing fence row, and that the old wrapped shape is refused.
 
 ## Limits
 

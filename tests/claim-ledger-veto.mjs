@@ -409,7 +409,11 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
  const refuted=database();seed(refuted);
  evidence(refuted,{key:key('ref'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('ref')});
  sqlite(refuted,"INSERT INTO film_person_cas (id,ok) VALUES (1,1) ON CONFLICT(id) DO UPDATE SET ok=1");
- await assert.rejects(()=>run(refuted,statement.sql,statement.params),'a refuting ledger fails the batch (ok=0 violates the CHECK)');
+ await assert.rejects(()=>run(refuted,statement.sql,statement.params),/CHECK|constraint/i,'a refuting ledger fails the batch specifically by the CHECK on ok (not any other error)');
+ const noRow=database();seed(noRow);
+ assert.equal(sqlite(noRow,'DROP TRIGGER film_person_cas_no_delete;DELETE FROM film_person_cas').status,0);
+ assert.equal(one(noRow,'SELECT count(*) FROM film_person_cas'),0,'the fence row is gone');
+ await assert.rejects(()=>run(noRow,statement.sql,statement.params),/CHECK|constraint/i,'a missing fence row fails the batch by the same CHECK');
  const wrapped=claimLedgerGuard('AAA1','1');
  await assert.rejects(()=>run(clean,"INSERT INTO film_person_cas (id,ok) VALUES (1,(SELECT CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ("+wrapped.sql+") THEN 1 ELSE 0 END)) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok",wrapped.params),/too large|expr/i,'the wrapped shape is over the D1 depth limit (this is why production never committed)');
 }
