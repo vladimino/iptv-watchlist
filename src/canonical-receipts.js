@@ -245,10 +245,7 @@ export async function receiptsAvailable(env){return (await receiptsStatus(env))!
 // request id, target or digest. The protocol that reads, settles and reserves under a key is src/receipt-operation-key.js; this module only writes the key with the receipt it inserts, under an
 // assertion of the key's observed history. A receipt written WITHOUT a key is exactly what it was before schema 39 (no statement, column or check of a keyed write applies to it).
 export const OPERATION_KEY_MIN_VERSION=39;
-// The most receipts one key may hold. A reservation is refused BEFORE it would exceed it (`operation_key_history_exhausted`, no row, no writer run), so every accepted reservation stays readable
-// by the protocol's history read, which accepts exactly this many and refuses more (`operation_key_history_oversized`). At the cap, reconciliation, applied validation and a terminal outcome
-// that reserves nothing still work; only a new attempt is refused, for a person to look at the item.
-export const OPERATION_KEY_HISTORY_CAP=100;
+// ADR 0252: a key has NO lifetime capacity (the former cap of 100 and its refusal `operation_key_history_exhausted` are removed). Growth is bounded by the callers' retry cadence, and reads are bounded by the protocol, never by the total.
 // Whether the receipt table has the operation key column (schema 39). An unreadable catalog throws (the caller's own query would fail the same way).
 async function keyedColumn(db){
  return Number((await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1;
@@ -587,8 +584,6 @@ export async function receiptedWrite(env,input,hooks){
  const keyed=keyedOf(input);
  const reserveExtra=reserveExtraOf(input);
  if(reserveExtra.length&&!keyed)throw failed('film_person_invalid');
- // A reservation at the history cap would make the key's own history unreadable: refused before anything is read or written.
- if(keyed&&keyed.history.count>=OPERATION_KEY_HISTORY_CAP)throw failed('operation_key_history_exhausted');
  // Atomic mode is the only mode unless the hooks carry an approved named exception (see APPROVED_EXCEPTIONS); this is checked before anything is read or written.
  const atomic=hooks?.atomic===true;
  if(!atomic)exceptionOf({exception:hooks?.exception},hooks?.approvedExceptions||APPROVED_EXCEPTIONS);

@@ -25,7 +25,7 @@ const MUTANTS=[
  ["the receipt plans revision zero", "canonical-discovery-admission-producer.js", "expectedRevision:plan.revision,digest", "expectedRevision:0,digest"],
  ["an entry without the verified identity is admitted", "canonical-discovery-admission-producer.js", "||entry.canonicalIdentity!=='tmdb:'+match[1]", ""],
  ["a tv entry is admitted", "canonical-discovery-admission-producer.js", "||entry.mediaType==='tv'||entry.kind==='tv')return null", "){return null;}"],
- ["the per-call cap is ignored", "canonical-discovery-admission-producer.js", "||out.applied+out.noop+out.refused+out.failed>=admitLimit", ""],
+ ["the per-call cap is ignored", "canonical-discovery-admission-producer.js", "||attempts>=admitLimit", ""],
  ["the deadline is ignored", "canonical-discovery-admission-producer.js", "const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;", "const late=()=>false;"],
  ["the sweep takes superseded admissions", "canonical-discovery-admission-producer.js", "WHERE a.state='current' AND a.media_kind='movie'", "WHERE a.media_kind='movie'"],
  ["the sweep takes tv admissions", "canonical-discovery-admission-producer.js", "WHERE a.state='current' AND a.media_kind='movie'", "WHERE a.state='current'"],

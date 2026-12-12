@@ -61,7 +61,7 @@ The planner (`Plan.planReplacements`, pure) only decides what to **offer** the o
 | credits | one `film_credits` chunk of at most 50 | `enrich:<film>:credits:<source>:<slot>` |
 | Person | one `person_mutation` per missing Person | `enrich:person:<person id>` |
 
-A replan keeps the key and changes the digest, so the protocol abandons an unresolved receipt of the old plan before it reserves a new one. A key that reaches the receipt history cap advances the durable generation of its logical unit and continues under `<key>:g<k+1>`; the old receipts are kept.
+A replan keeps the key and changes the digest, so the protocol abandons an unresolved receipt of the old plan before it reserves a new one. A key has no lifetime receipt cap ([ADR 0252](../../adr/0252-operation-key-history-has-no-lifetime-cap.md)): `runUnit` never rolls the generation for new exhaustion (the stored generation and the `<key>:g<k>` identity of [ADR 0219](../../adr/0219-catalog-enrichment-producer-cycle-continuation.md) stay, their rollover code is unreachable and is retired by a separate card). An applied receipt settles a unit only through the unit's own plan and digest, found authority-first: the request-independent plan is read once; the newest same-digest receipt and the receipts named by the Film's stored localization-source rows (primary-key lookups) are the only applied rows read.
 
 Every unit asserts, inside its own batch, the lease, the control generation and its guards. The core batch carries one blank guard per written field, the anchor-set guard, the epoch guard and the metadata lock guard. A guarded-out unit is a stale plan: the Film is replanned and nothing is written.
 
