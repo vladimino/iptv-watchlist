@@ -668,6 +668,9 @@ export const FILES={
  "events-per-tick-r2-cleanup.mjs": {
   "suite": "core"
  },
+ "events-per-tick-d1-retire.mjs": {
+  "suite": "core"
+ },
  "events-per-tick-retirement.mjs": {
   "suite": "core"
  },
