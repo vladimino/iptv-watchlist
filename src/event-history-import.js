@@ -669,8 +669,14 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
  // Acceptance binds to the latest ATTEMPTED pass: an abandoned or still open listing newer than the last complete one (a final attempt that failed before reaching new keys, for instance) voids it
  // until a fresh complete `final` pass and its parity exist.
  const newerAttempt=latest!==null&&await count("SELECT count(*) AS n FROM event_import_pass WHERE pass_id>?",latest)>0;
- const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
- return {ready,accepted:ready&&!Object.values(acceptance).some(Boolean),latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance};
+ // The counts the ACCEPTED parity was computed over (`checked` manifest objects, `order.feed` archive rows) are the baseline the switch binds to; they must equal the rows that exist at this moment, and the same call samples the
+ // disposition and exception rows of the accepted state. They are carried in the result, never re-sampled later.
+ const live={manifest:await count("SELECT count(*) AS n FROM event_import_manifest"),archive:await count("SELECT count(*) AS n FROM event_record WHERE origin='archive'"),dispositions:await count("SELECT count(*) AS n FROM event_import_disposition"),exceptions:await count("SELECT count(*) AS n FROM event_import_exception")};
+ const parityCounts=parity!==undefined&&Number.isInteger(parity.checked)&&Number.isInteger(parity.order?.feed)?{manifest:parity.checked,archive:parity.order.feed}:null;
+ const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest,
+  parityCountsMissing:parity!==undefined&&parityCounts===null,parityCountsMoved:parityCounts!==null&&(parityCounts.manifest!==live.manifest||parityCounts.archive!==live.archive)};
+ const accepted=ready&&!Object.values(acceptance).some(Boolean);
+ return {ready,accepted,latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance,...(accepted?{acceptedCounts:{...live}}:{})};
 }
 // ---- the guarded marker switch (H-4) -------------------------------------------------------------------------------------------------
 // ONE batch, committed atomically: the commit-time condition binds the switch to the facts that make it safe (the marker still `r2` at generation 0, the temporary write admission CLOSED, ZERO unresolved legacy
@@ -687,7 +693,9 @@ export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 
  +" AND NOT EXISTS (SELECT 1 FROM event_import_exception WHERE state='open')"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_manifest WHERE state IN ('listed','changed','held') OR last_pass<?)"
  +" AND (SELECT count(*) FROM event_import_manifest)=?"
- +" AND (SELECT count(*) FROM event_record WHERE origin='archive')=?";
+ +" AND (SELECT count(*) FROM event_record WHERE origin='archive')=?"
+ +" AND (SELECT count(*) FROM event_import_disposition)=?"
+ +" AND (SELECT count(*) FROM event_import_exception)=?";
 export async function switchAuthority(env,{readiness,switchedAt}={}){
  if(!readiness||readiness.accepted!==true||!Number.isInteger(readiness.latestCompletePass))throw switchError('event_switch_not_accepted');
  if(typeof switchedAt!=='string'||switchedAt.length!==24)throw switchError('event_switch_invalid_time');
@@ -695,9 +703,11 @@ export async function switchAuthority(env,{readiness,switchedAt}={}){
  if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_switch_marker_not_r2');
  if(!authority.admission?.installed||authority.admission.closed!==true)throw switchError('event_switch_admission_open');
  const pass=readiness.latestCompletePass;
- const manifest=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest")).n),archive=Number((await first(env,"SELECT count(*) AS n FROM event_record WHERE origin='archive'")).n);
+ // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
+ const counts=readiness.acceptedCounts;
+ if(!counts||!['manifest','archive','dispositions','exceptions'].every(key=>Number.isInteger(counts[key])))throw switchError('event_switch_not_accepted','counts_missing');
  const statements=[
-  fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,manifest,archive]}),
+  fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
   fenceStatement(env,{sql:'changes() = 1',params:[]}),
  ];

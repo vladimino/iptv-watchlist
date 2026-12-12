@@ -19,7 +19,7 @@ const world=({closed=true,pass=true}={})=>{
  return {file,env:{DB:d1Standin(file)}};
 };
 const marker=file=>sql(file,'SELECT mode,generation FROM event_authority WHERE id=1')[0];
-const accepted=async env=>{const readiness=await Import.switchReadiness(env,{legacyLink:{match:0},parity:{ok:true,pass:1}});assert.equal(readiness.accepted,true,JSON.stringify(readiness.blockers)+JSON.stringify(readiness.acceptance));return readiness;};
+const accepted=async env=>{const readiness=await Import.switchReadiness(env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:0,order:{feed:0}}});assert.equal(readiness.accepted,true,JSON.stringify(readiness.blockers)+JSON.stringify(readiness.acceptance));return readiness;};
 const refuses=async(promise,code)=>{try{await promise;}catch(error){assert.equal(error.code,code,String(error.code)+' '+String(error.detail));return;}assert.fail('expected '+code);};
 
 // 1. the accepted, drained, closed window switches exactly once; a re-run is refused and changes nothing
@@ -57,6 +57,26 @@ await raced(file=>sql(file,"INSERT INTO event_write_inflight (token,writer,regis
 await raced(file=>sql(file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='open' WHERE id=1`));                    // admission was reopened
 await raced(file=>sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,started_at) VALUES ('final','listing','t','${AT}')`)); // a newer attempt exists
 await raced(file=>sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('verification','complete','t',1,0,1,0,0,0,'${AT}','${AT}')`)); // a newer complete pass
+// 3b. the baseline is the ACCEPTED state carried by the readiness, never a fresh sample: a change AFTER readiness (an importer, disposition or cleanup operator that ran in between) refuses the switch
+for(const [name,mutate] of [
+ ['a manifest exception row',file=>{sql(file,`INSERT INTO event_import_manifest (legacy_key,event_id,etag,size,first_pass,last_pass,state) VALUES ('events/items/0000000000001-a.json','a','e',1,1,1,'exception')`);}],
+ ['a manifest evidence row',file=>{sql(file,`INSERT INTO event_import_manifest (legacy_key,event_id,etag,size,first_pass,last_pass,state) VALUES ('events/items/0000000000002-b.json','b','e',1,1,1,'evidence')`);}],
+]){
+ const w=world();
+ const readiness=await accepted(w.env);
+ mutate(w.file);
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_refused');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0},name+': the marker stays r2');
+}
+{
+ // the accepted counts must be those of the parity itself: a parity computed over other counts is not acceptance
+ const w=world();
+ const moved=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:5,order:{feed:0}}});
+ assert.equal(moved.accepted,false);assert.equal(moved.acceptance.parityCountsMoved,true);
+ const missing=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1}});
+ assert.equal(missing.accepted,false);assert.equal(missing.acceptance.parityCountsMissing,true);
+ await refuses(Import.switchAuthority(w.env,{readiness:{...missing,accepted:true},switchedAt:AT}),'event_switch_not_accepted');
+}
 // 4. a lost reply is read back: the batch committed, the answer was lost -> reported as switched, never re-run
 {
  const w=world();
