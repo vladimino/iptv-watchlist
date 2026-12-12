@@ -416,4 +416,44 @@ const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'writ
  const r2=await R.executeManifest(envOf(f2),{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,candidates:R.catalogCandidates(envOf(f2)),expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'q',executable:EXE,actualExecutable:EXE,now:()=>T});
  assert.equal(claims(f2,2).length,0,'the item with a late same-title competitor is never written');
 }
+
+// --- 10. P1.1b: the cohort is extracted from the ORIGINAL AIR-902 bundle, verified against its section pins and canonical manifest digest ---
+{
+ const {freezeFromBundle}=await import('../src/historical-inferred-bundle.js');
+ const {sectionDigest}=await import('../src/personal-baseline.js');
+ const {manifestDigest}=await import('../src/personal-baseline-freeze.js');
+ const mkBundle=async({pairs=[1,2],links=null,records=null}={})=>{
+  const recs=records||pairs.map(k=>({factKey:'lb-L'+k,record:{factKey:'lb-L'+k,links:{letterboxd:'L'+k,tmdb:String(k)},inferredPairs:[{kind:'inferred',basis:BASIS,sourceRef:SRC_REF,letterboxd:'L'+k,tmdb:String(k)}]}}));
+  const idx=links||Object.fromEntries(pairs.flatMap(k=>[['letterboxd:L'+k,'lb-L'+k],['tmdb:'+k,'lb-L'+k]]));
+  const documents={links:idx,records:recs,claims:[],conflicts:null};
+  const sections=[];for(const key of Object.keys(documents).sort())sections.push({key,sha256:await sectionDigest(documents[key]??null)});
+  const bundle={manifest:{id:'m1',complete:true,frozenAt:FROZEN,documents:sections,freeze:{version:1}},documents};
+  return {bundle,digest:await manifestDigest(bundle)};
+ };
+ const {bundle,digest}=await mkBundle();
+ const ok=await freezeFromBundle(bundle,{expectedManifestDigest:digest});assert.equal(ok.ok,true,JSON.stringify(ok));assert.equal(ok.freeze.count,2);assert.equal(ok.freeze.bundleDigest,digest);
+ const pin={freezeDigest:ok.freeze.digest,frozenAt:FROZEN,ruleDigest:await H.ruleDigest(),bundleDigest:digest};
+ const file=world(3);
+ // the pin carries the bundle digest; a pin without it is refused
+ assert.equal((await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:ok.freeze,pin:{...pin,bundleDigest:undefined}})).reason,'bundle_pin_mismatch');
+ assert.equal((await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:ok.freeze,pin})).verdict,'pass');
+ // a valid-shaped pair that exists NOW in Ratings but is absent from the bundle at the cutoff is not in the cohort
+ assert.equal((await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L3',tmdb:'3'},freeze:ok.freeze,pin})).reason,'not_in_cohort');
+ // altered section pins / contents / digest
+ assert.equal((await freezeFromBundle(bundle,{expectedManifestDigest:sha('other')})).reason,'bundle_manifest_digest_mismatch');
+ const tampered=structuredClone(bundle);tampered.documents.records.push({factKey:'lb-L9',record:{links:{letterboxd:'L9',tmdb:'9'},inferredPairs:[{kind:'inferred',basis:BASIS,sourceRef:SRC_REF,letterboxd:'L9',tmdb:'9'}]}});
+ assert.equal((await freezeFromBundle(tampered,{expectedManifestDigest:digest})).reason,'bundle_section_pin_mismatch');
+ const repinned=structuredClone(bundle);repinned.manifest.documents[0].sha256=sha('x');
+ assert.equal((await freezeFromBundle(repinned,{expectedManifestDigest:digest})).reason,'bundle_section_pin_mismatch');
+ const dropped=structuredClone(bundle);dropped.manifest.documents.pop();
+ assert.equal((await freezeFromBundle(dropped,{expectedManifestDigest:digest})).reason,'bundle_sections_differ_from_pins');
+ const incomplete=structuredClone(bundle);incomplete.manifest.complete=false;
+ assert.equal((await freezeFromBundle(incomplete,{expectedManifestDigest:digest})).reason,'bundle_malformed');
+ // a pinned link index that does not tie the aliases to the record
+ const bad=await mkBundle({links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-other'},pairs:[1]});
+ assert.equal((await freezeFromBundle(bad.bundle,{expectedManifestDigest:bad.digest})).reason,'bundle_link_index_disagrees');
+ // another basis is not in the cohort
+ const other=await mkBundle({records:[{factKey:'lb-L1',record:{links:{letterboxd:'L1',tmdb:'1'},inferredPairs:[{kind:'inferred',basis:'other_basis',sourceRef:SRC_REF,letterboxd:'L1',tmdb:'1'}]}}],links:{'letterboxd:L1':'lb-L1','tmdb:1':'lb-L1'}});
+ assert.equal((await freezeFromBundle(other.bundle,{expectedManifestDigest:other.digest})).freeze.count,0);
+}
 console.log('sections 1-8 ok');

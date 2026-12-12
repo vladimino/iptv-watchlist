@@ -127,7 +127,9 @@ export async function sealFreeze(raw){
  }
  digests.sort();
  const competing=new Set([...entries.values()].filter(e=>byLid.get(e.letterboxd).size>1||byTmdb.get(e.tmdb).size>1).map(e=>pairKeyOf(e.letterboxd,e.tmdb)));
- const freeze=Object.freeze({frozenAt:raw.frozenAt,entries:new ReadonlyMap(entries),competing:new ReadonlySet(competing),count:entries.size,digest:await digestOf({v:1,rule:HISTORICAL_INFERRED_RULE,frozenAt:raw.frozenAt,entries:digests})});
+ if(raw.bundleDigest!==undefined&&(typeof raw.bundleDigest!=='string'||!HEX64.test(raw.bundleDigest)))return {ok:false,reason:'freeze_bundle_digest_invalid'};
+ const bundleDigest=raw.bundleDigest??null;
+ const freeze=Object.freeze({frozenAt:raw.frozenAt,entries:new ReadonlyMap(entries),competing:new ReadonlySet(competing),count:entries.size,bundleDigest,digest:await digestOf({v:1,rule:HISTORICAL_INFERRED_RULE,frozenAt:raw.frozenAt,bundleDigest,entries:digests})});
  SEALED.add(freeze);
  return {ok:true,freeze};
 }
@@ -138,7 +140,9 @@ export async function normalizePin(pin,freeze){
  if(pin.ruleDigest!==rule)return {ok:false,reason:'rule_pin_mismatch'};
  if(!freeze||!SEALED.has(freeze))return {ok:false,reason:'freeze_not_sealed'};
  if(freeze.digest!==pin.freezeDigest||freeze.frozenAt!==pin.frozenAt)return {ok:false,reason:'freeze_pin_mismatch'};
- return {ok:true,pin:Object.freeze({freezeDigest:pin.freezeDigest,frozenAt:pin.frozenAt,ruleDigest:rule})};
+ // a freeze extracted from the original bundle is pinned by the bundle's manifest digest as well
+ if((freeze.bundleDigest??null)!==(pin.bundleDigest??null))return {ok:false,reason:'bundle_pin_mismatch'};
+ return {ok:true,pin:Object.freeze({freezeDigest:pin.freezeDigest,frozenAt:pin.frozenAt,ruleDigest:rule,bundleDigest:freeze.bundleDigest})};
 }
 
 // ---- the evidence row and the provenance (decision 3) ----

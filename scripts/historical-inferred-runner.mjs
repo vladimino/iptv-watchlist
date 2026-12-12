@@ -136,8 +136,10 @@ async function main(argv){
   const mod=await import(pathToFileURL(need('--env-module')).href);
   env=await mod.createEnv();if(mod.candidates)candidatesOf=()=>mod.candidates;
  }
- const sealed=await sealFreeze(readJson('--freeze'));
- if(!sealed.ok){console.log(JSON.stringify({state:'refused',reason:sealed.reason}));process.exit(2);}
+ // The cohort is extracted from the ORIGINAL AIR-902 Personal baseline bundle (private file), verified against its section pins and the canonical manifest digest the owner-reviewed H2 pinned.
+ const {freezeFromBundle}=await import('../src/historical-inferred-bundle.js');
+ const sealed=await freezeFromBundle(readJson('--bundle'),{expectedManifestDigest:need('--expected-bundle-digest'),rawByRecord:args.get('--raw-by-record')?readJson('--raw-by-record'):null});
+ if(!sealed.ok){console.log(JSON.stringify({state:'refused',reason:sealed.reason,section:sealed.section}));process.exit(2);}
  const pin=readJson('--pin'),candidates=candidatesOf(env);
  const mode=need('--mode');
  let result,detail=null;
