@@ -68,7 +68,7 @@ const env={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:MCP_AUD,ADMIN_ACCESS_AUD:A
 const good=await jwt();
 async function post(payload,{headers={},environment=env,token=good,method='POST',seam}={}){
  const request=new Request(SITE+'/api/admin/letterboxd/reverse-verification',{method,headers:{Origin:SITE,'Content-Type':'application/json','X-IPTV-Admin-Action':'letterboxd_reverse_verification',...(token?{'Cf-Access-Jwt-Assertion':token}:{}),...headers},...(method==='POST'?{body:typeof payload==='string'?payload:JSON.stringify(payload)}:{})});
- const response=await route(request,environment,new URL(request.url),seam===undefined?{grant:null}:seam);
+ const response=seam===undefined?await route(request,environment,new URL(request.url)):await route(request,environment,new URL(request.url),seam);
  return {status:response.status,body:await response.json()};
 }
 const IDS=[...REVERSE.REVERSE_PHASE1_IDS];
@@ -100,7 +100,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
 
 // ===== 2. DELIVERED INACTIVE: a run is refused before its first effect =====
 {
- assert.equal(REVERSE.REVERSE_VERIFICATION_GRANT.pinDigest,'P0.515d4c82e7d6d35e9f95961b56b5647b','the temporary envelope (owner GO 2026-12-12); the no-grant refusals below pass a null grant through the seam');
+ assert.equal(REVERSE.REVERSE_VERIFICATION_GRANT,null);
  const before=effects();
  for(const body of [run,{...run,pinDigest:'P0.'+'a'.repeat(32)},{...run,ids:['27205']}]){
   const answer=await post(body);
@@ -121,13 +121,13 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  assert.ok(worker.includes("if(url.pathname==='/api/admin/letterboxd/reverse-verification')return await adminReverseVerificationRoute(request,env,url);"));
  assert.equal(worker.split('adminReverseVerificationRoute(').length-1,1,'one call site');
  const built=fs.existsSync('dist/server/index.js')?fs.readFileSync('dist/server/index.js','utf8'):'';
- if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=Object\.freeze\(\{phase:'phase1',ids:Object\.freeze\(\['27205','603','128876'\]\),pinDigest:'P0\.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-12T21:00:00\.000Z'\}\);/,'the built Worker carries exactly the approved temporary envelope');
+ if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=null;/,'the built Worker carries the null grant');
 }
 
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
 {
  const before=effects();
- const answer=await post(preview,{seam:{grant:null,readAdmission:ADMISSION,readRatings:RATINGS}});
+ const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
  assert.equal(answer.status,200,JSON.stringify(answer));
  assert.deepEqual([answer.body.executable,answer.body.refusal,answer.body.committed,answer.body.by],[false,'no_grant',false,'owner@example.test']);
  assert.deepEqual(answer.body.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'cloudflare',syncEpoch:1,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:2,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}});
@@ -140,7 +140,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  const noAdmission=await post(preview);
  assert.deepEqual([noAdmission.status,noAdmission.body.unreadable,noAdmission.body.pins],[200,['admission_marker','ratings_pipeline'],null]);
  state.fail=/upstream_cooldown/;
- const broken=await post(preview,{seam:{grant:null,readAdmission:ADMISSION,readRatings:RATINGS}});
+ const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
  assert.deepEqual([broken.status,broken.body.unreadable,broken.body.pins],[200,['cooldown'],null]);
  state.fail=null;
  // with a matching grant the preview is executable: no intent store exists for Phase 1

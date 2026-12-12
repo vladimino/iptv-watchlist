@@ -1,7 +1,7 @@
 // AIR-825 / ADR 0241 slice S4b, INACTIVE Admin composition (owner decision 2026-12-09: implementation and ordinary delivery of an inactive composition, AIR-825 only). The pure composition behind
 // `POST /api/admin/letterboxd/reverse-verification` (src/admin/letterboxd-reverse-verification.js): it binds a future, separately recorded Phase 1 GO to the exact approved scope and the live Phase 0
-// pins, and composes the dormant transport (src/letterboxd-reverse-transport.js) with the dormant adapter's classifier. It is DEPLOYED INACTIVE while `REVERSE_VERIFICATION_GRANT` is `null` (every
-// execution request is refused BEFORE its first effect: no pin read, no fetch, no coordinator, no write); the temporary grant below is the single owner-approved exception.
+// pins, and composes the dormant transport (src/letterboxd-reverse-transport.js) with the dormant adapter's classifier. It is DEPLOYED INACTIVE: `REVERSE_VERIFICATION_GRANT` is `null`, so every
+// execution request is refused BEFORE its first effect (no pin read, no fetch, no coordinator, no write) and a deploy authorizes nothing.
 //
 // PHASE 1 ONLY, READ/CLASSIFY ONLY. The transport is composed with `allowImport:false` and no zero-result recognizer: `resolveOrImport` refuses without fetching and `not_imported` is unreachable. No `acquire`,
 // no route member, no Film, claim, evidence, refusal, receipt or Discovery write is ever made here. The only writes this composition can cause are the existing shared-cooldown rows the coordinator writes for a SENT
@@ -28,9 +28,8 @@ export const REVERSE_SPACING_MS=60000;
 // The whole composition (pin re-reads, preflight, spacing waits, the transport reads and the classification) is bounded by ONE deadline: two spacing waits, three transport operations (each bounded by the transport's own
 // 60 s) and a margin for the pin re-reads and preflights. Exhausting it is a typed stop; nothing is sent after it.
 export const REVERSE_TOTAL_MS=2*REVERSE_SPACING_MS+3*60000+60000;
-// TEMPORARY GRANT (owner GO 2026-12-12 19:25 Madrid, https://trello.com/c/K4S88IeS#comment-6b1d91f57df53793480f40b9): the exact reviewed Phase 1 envelope for ONE operator submission. It expires at `expiresAt` and is returned to
-// `null` by a cleanup PR whatever the outcome; it is never extended or re-pinned without a new GO. Filling it authorizes nothing beyond the bound scope: the pins read at execution time must still equal `pinDigest`.
-export const REVERSE_VERIFICATION_GRANT=Object.freeze({phase:'phase1',ids:Object.freeze(['27205','603','128876']),pinDigest:'P0.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-12T21:00:00.000Z'});
+// Nothing is authorized by delivery. A later reviewed delivery fills this, for the pins read at execution time.
+export const REVERSE_VERIFICATION_GRANT=null;
 
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const iso=ms=>new Date(ms).toISOString();

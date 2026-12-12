@@ -16,8 +16,7 @@ const searchHtml=paths=>`<html><body>${paths.map(p=>`<div data-component-class="
 const NOW=Date.parse('2026-12-09T10:00:00.000Z');
 
 // ===== 1. delivery authorizes nothing =====
-assert.deepEqual(V.REVERSE_VERIFICATION_GRANT,{phase:'phase1',ids:['27205','603','128876'],pinDigest:'P0.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-12T21:00:00.000Z'},'the temporary owner-approved envelope, exactly (owner GO 2026-12-12); a cleanup delivery returns it to null');
-assert.equal(Object.isFrozen(V.REVERSE_VERIFICATION_GRANT)&&Object.isFrozen(V.REVERSE_VERIFICATION_GRANT.ids),true);
+assert.equal(V.REVERSE_VERIFICATION_GRANT,null,'no grant exists at delivery');
 assert.deepEqual(V.REVERSE_PHASE1_IDS,['27205','603','128876']);
 assert.equal(V.REVERSE_SPACING_MS,60000);
 assert.equal(V.REVERSE_TOTAL_MS,360000,'the default budget is two spacings, three 60 s operations and a 60 s margin: the documented 360 s');
@@ -95,8 +94,7 @@ const grant={phase:'phase1',ids:[...V.REVERSE_PHASE1_IDS],pinDigest:pinsRead.dig
 const request={phase:'phase1',ids:[...V.REVERSE_PHASE1_IDS],pinDigest:pinsRead.digest};
 const decide=(over={})=>V.evaluateAuthorization({grant,request,pinsRead,now:NOW,...over});
 assert.deepEqual(decide(),{ok:true});
-assert.equal(V.evaluateAuthorization({grant:null,request,pinsRead,now:NOW}).reason,'no_grant','a null grant is a refusal, with nothing else read');
-assert.equal(V.evaluateAuthorization({request:{phase:'phase1',ids:[...V.REVERSE_PHASE1_IDS],pinDigest:V.REVERSE_VERIFICATION_GRANT.pinDigest},pinsRead,now:Date.parse('2026-12-12T21:00:00.001Z')}).reason,'grant_expired','the delivered default grant is expired after its expiry');
+assert.equal(V.evaluateAuthorization({request,pinsRead,now:NOW}).reason,'no_grant','the delivered default is a refusal, with nothing else read');
 assert.equal(decide({grant:null}).reason,'no_grant');
 for(const [name,bad,reason] of [
  ['phase 2 grant',{...grant,phase:'phase2'},'grant_invalid'],
