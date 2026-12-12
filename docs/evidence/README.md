@@ -488,5 +488,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-901 Watchlist listing evidence seed, catch-up and seal: operator package and offline proof on the real chain (no production operation) | [d1-migration/air-901-listing-evidence-offline-2026-12-10.md](d1-migration/air-901-listing-evidence-offline-2026-12-10.md) |
 | AIR-721 current film titles in Events: offline proof (no production operation) | [events/air-721-event-film-titles-2026-12-09.md](events/air-721-event-film-titles-2026-12-09.md) |
 | AIR-721 follow-up: Discovery Russian title into canonical localization (offline proof, no production operation) | [events/air-721-discovery-localization-source-2026-12-09.md](events/air-721-discovery-localization-source-2026-12-09.md) |
+| AIR-930 historical inferred claim: writer, correction and Personal consumer on a local workerd D1 (offline proof, no production operation) | [d1-migration/air-930-historical-provider-proof-2026-12-12.md](d1-migration/air-930-historical-provider-proof-2026-12-12.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
