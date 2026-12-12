@@ -187,4 +187,30 @@ for(const [name,runObject] of [['absent run record',undefined],['finished run',t
  assert.ok(['pin_mismatch','upstream_cooldown'].includes(afterSignal.body.reason),'a cooling source refuses before any request: '+afterSignal.body.reason);
 }
 
+
+// ===== 5. the AIR-825 search diagnostic over the REAL ports: its own grant, ONE physical GET of the exact search URL, no TMDB request =====
+{
+ assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT,null);
+ const diag=pin=>({action:'run',phase:'search_diagnostic',ids:['27205'],...(pin?{pinDigest:pin}:{})});
+ const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:digest,expiresAt:'2099-01-01T00:00:00.000Z'};
+ // delivered: refused before any effect, and a Phase 1 grant never authorizes it
+ let f=fresh();const bucket=bucketFor({});world.calls.length=0;
+ const none=await post(f,diag(digest),{bucket,seam:{grant:grantOf(digest)}});
+ assert.deepEqual([none.status,none.body.reason,none.body.committed,world.calls.length,bucket.puts],[409,'no_grant',false,0,0]);
+ const pv=await post(f,{...diag(digest),action:'preview'},{bucket});
+ assert.deepEqual([pv.status,pv.body.executable,pv.body.refusal,pv.body.pinDigest===digest],[200,false,'no_grant',true],'the same live pins as Phase 1');
+ // authorized by a (test) diagnostic grant bound to the live digest: exactly one request, the exact search URL, no TMDB host, no import, no film landing
+ f=fresh();world.calls.length=0;
+ const ran=await post(f,diag(digest),{seam:{diagnosticGrant:diagGrant}});
+ assert.equal(ran.status,200,JSON.stringify(ran.body));
+ assert.equal(ran.body.outcome,'captured');
+ assert.deepEqual(world.calls,['https://letterboxd.com/search/tmdb%3A27205/'],'one physical request: no TMDB preflight, no known-landing read, no candidate follow');
+ assert.deepEqual(ran.body.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}});
+ assert.equal(tmdbImports(),0);
+ // a changed pin refuses (the same digest check as Phase 1)
+ f=fresh();world.calls.length=0;
+ const moved=await post(f,diag('P0.'+'e'.repeat(32)),{seam:{diagnosticGrant:diagGrant}});
+ assert.deepEqual([moved.status,moved.body.reason,world.calls.length],[409,'pin_mismatch',0]);
+}
+
 console.log('admin-reverse-verification-real-ports: ok');

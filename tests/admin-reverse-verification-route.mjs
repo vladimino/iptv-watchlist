@@ -122,6 +122,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  assert.equal(worker.split('adminReverseVerificationRoute(').length-1,1,'one call site');
  const built=fs.existsSync('dist/server/index.js')?fs.readFileSync('dist/server/index.js','utf8'):'';
  if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=null;/,'the built Worker carries the null grant');
+ if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=null;/,'the built Worker carries the null diagnostic grant');
 }
 
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
@@ -249,6 +250,60 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImp
  const sent=world.calls.length;
  assert.equal(uncertain.body.stopped.reason,'preflight_uncertain:tmdb_unavailable');
  assert.equal(world.calls.length,sent);
+}
+
+
+// ===== 6. the AIR-825 search diagnostic: the same route, its OWN grant, exactly one id, at most one physical GET =====
+{
+ const DIAG={action:'run',phase:'search_diagnostic',ids:['27205']};
+ const SEARCH_URL='https://letterboxd.com/search/tmdb%3A27205/';
+ assert.equal(REVERSE.REVERSE_SEARCH_DIAGNOSTIC_GRANT,null,'delivered inactive');
+ // a run without a diagnostic grant refuses before its first effect, a Phase 1 grant does not authorize it, and the id set must be exactly one id
+ let before=effects();
+ for(const body of [DIAG,{...DIAG,pinDigest:live.digest}]){
+  const answer=await post(body);
+  assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','no_grant',false],JSON.stringify(body));
+ }
+ const withPhase1=await post({...DIAG,pinDigest:live.digest},{seam:seamFor()});
+ assert.deepEqual([withPhase1.status,withPhase1.body.reason],[409,'no_grant'],'a Phase 1 grant never authorizes the diagnostic');
+ quiet(before);
+ for(const ids of [[],['27205','603'],IDS])assert.deepEqual(await post({...DIAG,ids}),{status:400,body:{error:'invalid_ids'}},JSON.stringify(ids));
+ assert.deepEqual(await post({...DIAG,phase:'phase3'}),{status:400,body:{error:'invalid_phase'}});
+ quiet(before);
+ // preview is read-only and names the refusal
+ const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:live.digest,expiresAt:new Date(Date.now()+3600000).toISOString()};
+ const calls0=world.calls.length;
+ const pv=await post({...DIAG,action:'preview'},{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
+ assert.deepEqual([pv.status,pv.body.executable,pv.body.refusal,pv.body.committed],[200,false,'no_grant',false]);
+ const pvOpen=await post({...DIAG,action:'preview',pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS}});
+ assert.deepEqual([pvOpen.body.executable,pvOpen.body.refusal],[true,null]);
+ assert.equal(world.calls.length,calls0,'a preview sends nothing');
+ // scope, expiry and pins never widen
+ const refusedRun=async(body,reason,seam)=>{const answer=await post(body,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false,...seam}});assert.deepEqual([answer.status,answer.body.reason],[409,reason],reason);};
+ const sent0=world.calls.length;
+ await refusedRun({...DIAG,ids:['603'],pinDigest:live.digest},'ids_not_authorized',{diagnosticGrant:diagGrant});
+ await refusedRun({...DIAG,pinDigest:'P0.'+'d'.repeat(32)},'pin_mismatch',{diagnosticGrant:diagGrant});
+ await refusedRun({...DIAG,pinDigest:live.digest},'grant_expired',{diagnosticGrant:{...diagGrant,expiresAt:new Date(Date.now()-1000).toISOString()}});
+ await refusedRun({...DIAG,pinDigest:live.digest},'grant_invalid',{diagnosticGrant:{...diagGrant,ids:['27205','603']}});
+ assert.equal(world.calls.length,sent0,'every refusal sends nothing');
+ // the authorized run: ONE physical GET of the exact search URL, the candidate is NOT followed, no preflight (no TMDB request), bounded counts only
+ const cooldown0=writes.length;
+ const coordinator=coordinatorFor();
+ const ran=await post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator,yieldToWatchlist:async()=>false}});
+ assert.equal(ran.status,200,JSON.stringify(ran.body));
+ assert.deepEqual(world.calls.slice(sent0),[SEARCH_URL],'exactly one request, the exact search URL');
+ assert.deepEqual([ran.body.action,ran.body.phase,ran.body.outcome,ran.body.tmdb,ran.body.stopped],['run','search_diagnostic','captured','27205',null]);
+ assert.deepEqual(ran.body.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}});
+ assert.equal(ran.body.observation.structure.lazyPosterTags,1);assert.equal(ran.body.observation.candidateCount,1);
+ assert.ok(!JSON.stringify(ran.body).includes('toy-soldiers'),'no slug or page text is returned');
+ assert.equal(writes.length,cooldown0,'a read answer writes nothing');
+ // a signal answer is recorded once and nothing else is sent
+ world.statuses['27205']=429;
+ const sent1=world.calls.length;
+ const limited=await post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false}});
+ delete world.statuses['27205'];
+ assert.deepEqual([limited.status,limited.body.outcome,limited.body.stopped],[200,'stopped',{reason:'signal'}]);
+ assert.deepEqual(world.calls.slice(sent1),[SEARCH_URL]);
 }
 
 console.log('admin-reverse-verification-route: ok');

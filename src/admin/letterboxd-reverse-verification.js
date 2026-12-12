@@ -5,7 +5,10 @@
 // DEPLOYED INACTIVE. `preview` is read-only: it re-reads the Phase 0 pins (indexed D1 SELECTs) and reports them with their digest and why execution is refused; no external request, no write. `run` is refused with
 // `execution_not_authorized` BEFORE its first effect (no pin read, no fetch, no coordinator, no write) while `LetterboxdReverseVerification.REVERSE_VERIFICATION_GRANT` is null, which it is at delivery; with a grant it
 // still refuses on a changed phase, id set, pin digest, expired grant or any moved/unknown live pin. There is NO durable intent store for Phase 1 (owner decision A, 2026-12-09): repeated submissions within the grant term are not exactly-once, they can only read again (no import is reachable). Phase 2 (an import), the zero-result recognizer, Discovery/S7 and every other route are not reachable here. The fourth parameter of the route function is a TEST
-// SEAM (grant, admission reader, ratings reader, fetch, coordinator, sleep, preflight); the Worker calls the route with three arguments and never supplies one.
+// SEARCH DIAGNOSTIC (AIR-825): the same route also accepts `phase:'search_diagnostic'` with EXACTLY ONE id, under its OWN grant (`REVERSE_SEARCH_DIAGNOSTIC_GRANT`, null as delivered) and the same live pins. It performs at most ONE
+// physical GET of the exact search URL of that id (no TMDB preflight, no redirect follow, no `/tmdb/` request, no retry) and returns bounded structural counts only. Phase 1 is unchanged and is never widened by it.
+// SEAM (grant, admission reader
+// (`diagnosticGrant` replaces the diagnostic grant, `grant` the Phase 1 grant)., ratings reader, fetch, coordinator, sleep, preflight); the Worker calls the route with three arguments and never supplies one.
 // Contracts: docs/runbooks/letterboxd-reverse-resolve.md (the proposal and its gates), docs/reference/api/admin.md (the route).
 const LRV_BODY_LIMIT=1024;
 const LRV_PIN=/^P0\.[0-9a-f]{32}$/;
@@ -21,8 +24,10 @@ async function lrvBody(request){
  const keys=Object.keys(value).sort().join(',');
  if(!['action,ids,phase','action,ids,phase,pinDigest'].includes(keys))return {error:'invalid_body'};
  if(value.action!=='preview'&&value.action!=='run')return {error:'invalid_action'};
- if(value.phase!=='phase1')return {error:'invalid_phase'};
+ if(value.phase!=='phase1'&&value.phase!=='search_diagnostic')return {error:'invalid_phase'};
  if(!Array.isArray(value.ids)||value.ids.length>8||value.ids.some(id=>typeof id!=='string'||!/^[1-9]\d{0,11}$/.test(id)))return {error:'invalid_ids'};
+ // the search diagnostic names exactly ONE id
+ if(value.phase==='search_diagnostic'&&value.ids.length!==1)return {error:'invalid_ids'};
  if(Object.hasOwn(value,'pinDigest')&&(typeof value.pinDigest!=='string'||!LRV_PIN.test(value.pinDigest)))return {error:'invalid_pin_digest'};
  return {value};
 }
@@ -69,7 +74,10 @@ async function adminReverseVerificationRoute(request,env,url,seam={}){
  if(typeof LetterboxdReverseVerification==='undefined')return adminError('reader_unavailable',503);
  const V=LetterboxdReverseVerification;
  const {action,phase,ids,pinDigest}=parsed.value;
- const grant=Object.hasOwn(seam,'grant')?seam.grant:V.REVERSE_VERIFICATION_GRANT;
+ // the search diagnostic has its OWN grant and decision: a Phase 1 grant never authorizes it, and it never widens Phase 1
+ const diagnostic=phase==='search_diagnostic';
+ const grant=diagnostic?(Object.hasOwn(seam,'diagnosticGrant')?seam.diagnosticGrant:V.REVERSE_SEARCH_DIAGNOSTIC_GRANT):(Object.hasOwn(seam,'grant')?seam.grant:V.REVERSE_VERIFICATION_GRANT);
+ const evaluate=diagnostic?V.evaluateDiagnosticAuthorization:V.evaluateAuthorization;
  // the REAL production ports: the admission marker (`readAdmissionAuthority`, which throws when the row is unreadable or invalid) and the raw Ratings storage state and run record. Strict, never coerced.
  const readAdmission=typeof seam.readAdmission==='function'?seam.readAdmission:typeof LetterboxdAdmissionAuthority!=='undefined'?async()=>{
   const authority=await LetterboxdAdmissionAuthority.readAdmissionAuthority(env);
@@ -91,25 +99,38 @@ async function adminReverseVerificationRoute(request,env,url,seam={}){
  if(action==='preview'){
   // read-only: the pins and the reason execution is (not) possible now; no external request and no write
   const pinsRead=await V.readPhase0Pins(env,pinReaders);
-  const decision=V.evaluateAuthorization({grant,request:request1,pinsRead});
+  const decision=evaluate({grant,request:request1,pinsRead});
   return json({action:'preview',phase,ids,by:access.by,pins:pinsRead.pins,pinDigest:pinsRead.digest,unreadable:pinsRead.unreadable,executable:decision.ok===true,refusal:decision.ok?null:decision.reason,committed:false});
  }
  // run: nothing is read, fetched or written while no grant exists
  if(grant===null||grant===undefined)return json({error:'execution_not_authorized',reason:'no_grant',committed:false},409);
- const totalMs=Number.isFinite(seam.totalMs)&&seam.totalMs>0?seam.totalMs:V.REVERSE_TOTAL_MS;
+ const totalMs=Number.isFinite(seam.totalMs)&&seam.totalMs>0?seam.totalMs:diagnostic?V.REVERSE_DIAGNOSTIC_TOTAL_MS:V.REVERSE_TOTAL_MS;
  const endsAt=Date.now()+totalMs;
  const firstRead=await V.withinDeadline(endsAt,()=>V.readPhase0Pins(env,pinReaders));
  if(firstRead.expired)return json({error:'execution_not_authorized',reason:'composition_deadline_exceeded',committed:false},503);
  const pinsRead=firstRead.value;
- const decision=V.evaluateAuthorization({grant,request:request1,pinsRead});
+ const decision=evaluate({grant,request:request1,pinsRead});
  if(!decision.ok)return json({error:'execution_not_authorized',reason:decision.reason,committed:false,...(decision.until!==undefined?{until:decision.until}:{}),...(decision.unreadable?{unreadable:decision.unreadable}:{})},LRV_REFUSAL_STATUS[decision.reason]||409);
  const fetchImpl=seam.fetchImpl||fetch;
  const coordinator=seam.coordinator||(typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'reverse-verification'}));
  const recheckPins=async()=>{
   const again=await V.readPhase0Pins(env,pinReaders);
-  const result=V.evaluateAuthorization({grant,request:request1,pinsRead:again});
+  const result=evaluate({grant,request:request1,pinsRead:again});
   return result.ok?{ok:true}:{ok:false,reason:result.reason};
  };
+ if(diagnostic){
+  try{
+   const result=await V.runSearchDiagnostic({
+    env,ids,fetchImpl,coordinator,recheckPins,
+    yieldToWatchlist:seam.yieldToWatchlist||lrvYield(env),
+    totalMs,endsAt,
+   });
+   if(!result.ok)return json({error:'execution_not_authorized',reason:result.reason,missing:result.missing??null,committed:false},LRV_REFUSAL_STATUS[result.reason]||409);
+   return json({action:'run',phase,ids,by:access.by,pinDigest:pinsRead.digest,outcome:result.outcome,tmdb:result.tmdb,observation:result.observation,stopped:result.stopped,requests:result.requests});
+  }catch{
+   return adminError('unavailable',503);
+  }
+ }
  try{
   const result=await V.runPhase1({
    env,ids,fetchImpl,coordinator,tools:letterboxdPageTools(),recheckPins,
