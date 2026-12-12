@@ -504,5 +504,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-721 follow-up: Discovery Russian title into canonical localization (offline proof, no production operation) | [events/air-721-discovery-localization-source-2026-12-09.md](events/air-721-discovery-localization-source-2026-12-09.md) |
 | AIR-826 unified admission commit refused by D1 expression-depth limit (offline reproduction and fix) | [letterboxd/air-826-d1-expression-depth-2026-12-12.md](letterboxd/air-826-d1-expression-depth-2026-12-12.md) |
 | AIR-930 historical inferred claim: writer, correction and Personal consumer on a local workerd D1 (offline proof, no production operation) | [d1-migration/air-930-historical-provider-proof-2026-12-12.md](d1-migration/air-930-historical-provider-proof-2026-12-12.md) |
+| AIR-930 H2 aggregate (read-only cohort manifest) and bounded H3 execution proof (synthetic, no production write) | [d1-migration/air-930-h2-aggregate-2026-12-12.md](d1-migration/air-930-h2-aggregate-2026-12-12.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
