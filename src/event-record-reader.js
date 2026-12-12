@@ -25,7 +25,7 @@
 //  - "Events of a Film" is the DISTINCT (event_id, gen) set of the covering index event_ref_by_film joined to the parent; its order is a sort
 //    of that film's references (a temp B-tree over one film, never over the feed). That is a measurement gate, not a proven bound, and no per-Film
 //    projection is added speculatively (ADR 0240 decision 6).
-import {eventRecordSchemaVerdict,PROBE_SQL} from './event-record-store.js';
+import {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS} from './event-record-store.js';
 import {requireD1Route} from './event-authority.js';
 
 export const PAGE_SIZE=20;
@@ -125,14 +125,15 @@ function eventOf(row,refs,more){
 }
 const positionOf=ref=>ref?{role:ref.role,ord:ref.ord}:{role:'',ord:-1};
 
-// The first CHILD_PAGE references of EVERY parent (a declared-zero one included, so damage there is found too): one batch of primary-key range
-// reads with one probe row each (one query for the per-invocation limit). The parent row (its immutable generation and declared count) was read
-// in the preceding batch; a child set of one generation cannot change after the parent is visible, so the separate fetch is consistent.
+// The first CHILD_PAGE references of EVERY parent (a declared-zero one included, so damage there is found too): one batch of primary-key range reads with one probe row each (one query for the per-invocation
+// limit) and, per parent, the CURRENT revision read in the SAME transaction. The parent row was read in the preceding batch; a fill-once mutation (a revision bump that changes child data in place under the same
+// generation) between the two reads would serve a small Event with children of another revision and no continuation to refuse it, so a moved revision is refused here too (`event_record_moved`).
 async function readChildren(db,parents){
- const sets=parents.length?await batch(db,()=>parents.map(row=>db.prepare(REFS_SQL).bind(String(row.id),String(row.gen)))):[];
+ const sets=parents.length?await batch(db,()=>parents.flatMap(row=>[db.prepare(REFS_SQL).bind(String(row.id),String(row.gen)),db.prepare("SELECT rev FROM event_record WHERE id=?").bind(String(row.id))])):[];
  const byId=new Map();
  parents.forEach((row,index)=>{
-  const rows=sets[index],count=Number(row.child_count);
+  const rows=sets[index*2],count=Number(row.child_count);
+  if(Number(sets[index*2+1][0]?.rev)!==Number(row.rev))throw fault('event_record_moved');
   // Complete or a fault: a count of at most one page must match exactly (a short set, an extra row, damage under a declared zero), and a larger
   // one must fill the page and the probe. A set is never served as if it were whole.
   if(count<=CHILD_PAGE?rows.length!==count:rows.length!==CHILD_PAGE+1)throw fault('event_record_inconsistent');
@@ -238,22 +239,33 @@ export async function readFilmEvents(env,{filmId,cursor=null,limit=null,titles=n
 // ---- child continuation -------------------------------------------------------------------------------------------------------
 // readEventRefs(env, {id, role, ord, titles}) -> {refs, more}: the references of the CURRENT generation of one Event strictly after the primary-key
 // position (role, ord) a page returned as `refsMore`; `more` is the next position or null. Start with {role:'', ord:-1}.
-export async function readEventRefs(env,{id,role='',ord=-1,titles=null}={}){
+export async function readEventRefs(env,{id,role='',ord=-1,titles=null,expectRev=null}={}){
  if(!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id??''))||(role!==''&&!ROLE.test(String(role)))||!Number.isInteger(ord)||ord<-1)throw fault('invalid_cursor');
  await requireD1Route(env);
  const db=sessionOf(env);
- const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,child_count FROM event_record WHERE id=?").bind(String(id))]);
+ const [probe,parent]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare("SELECT id,gen,rev,child_count FROM event_record WHERE id=?").bind(String(id))]);
  requireActive(probe);
  if(!parent.length)return null;
- // The parent (immutable generation and declared count) is read first; the count before the position and the page are then read in ONE batch. The count before is a
- // primary-key range inside one generation, bounded by the inline bound (INLINE_MAX_REFS); a staged generation (deferred, ADR 0240 decision 7)
- // would verify against the sealed set's `expected` counter instead. A generation that does not add up to the declared cardinality is a fault.
- const gen=String(parent[0].gen),declared=Number(parent[0].child_count);
- const [before,rows]=await batch(db,()=>[db.prepare(REFS_BEFORE_SQL).bind(String(id),gen,String(role),Number(ord)),db.prepare(REFS_AFTER_SQL).bind(String(id),gen,String(role),Number(ord))]);
+ // AIR-720 (second review, P1.1a): a caller that pinned the revision of the page it holds refuses a MOVED revision (a fill-once mutation changed child data in place under the same generation) instead of joining pages of two revisions.
+ if(expectRev!==null&&Number(parent[0].rev)!==Number(expectRev))throw fault('event_record_moved');
+ // The parent is read first; its revision is the pin when the caller supplied none. The page, the revision and the completeness evidence are then read in ONE batch (one transaction), so a fill-once mutation
+ // between the parent read and the child read can never mix two revisions.
+ // Completeness: an inline set (declared within the inline bound) is verified by the count before the position, a primary-key range inside one generation bounded by that bound. A STAGED set (declared above
+ // the bound) is verified by the sealed set's own counters (the parent's insertion sealed it with every declared child appended), so a deep page costs the page, never the prefix.
+ const gen=String(parent[0].gen),declared=Number(parent[0].child_count),pin=expectRev!==null?Number(expectRev):Number(parent[0].rev),stagedSet=declared>INLINE_MAX_REFS;
+ const [before,rows,fence,seal]=await batch(db,()=>[
+  stagedSet?db.prepare("SELECT 0 AS n").bind():db.prepare(REFS_BEFORE_SQL).bind(String(id),gen,String(role),Number(ord)),
+  db.prepare(REFS_AFTER_SQL).bind(String(id),gen,String(role),Number(ord)),
+  db.prepare("SELECT rev FROM event_record WHERE id=?").bind(String(id)),
+  stagedSet?db.prepare("SELECT refs_appended,state FROM event_stage WHERE event_id=? AND gen=?").bind(String(id),gen):db.prepare("SELECT 1 AS skip WHERE 0").bind()]);
+ if(Number(fence[0]?.rev)!==pin)throw fault('event_record_moved');
+ if(stagedSet){
+  if(!seal.length||seal[0].state!=='sealed'||Number(seal[0].refs_appended)!==declared)throw fault('event_record_inconsistent');
+ }
  const prior=Number(before[0]?.n);
  if(!Number.isInteger(prior))throw unavailable();
  const total=prior+rows.length;
- if(rows.length>CHILD_PAGE?total>declared:total!==declared)throw fault('event_record_inconsistent');
+ if(!stagedSet&&(rows.length>CHILD_PAGE?total>declared:total!==declared))throw fault('event_record_inconsistent');
  const page=rows.slice(0,CHILD_PAGE),refs=page.map(refOf);
  const more=rows.length>CHILD_PAGE?positionOf(refs[refs.length-1]):null;
  const holder=[{refs}];
