@@ -210,7 +210,7 @@ export async function readStage(db){
 }
 // Deletes the staged rows a caller OBSERVED, by exact film, digest and holder, never by film id alone: a replacement hold of the same film (another digest or holder) stays. The head is recomputed from the
 // rows in the same batch, so count and aggregate bytes are exact whatever else changed.
-export async function dropStageRows(db,authority,rows,{guard=null,writer=null,now=Date.now}={}){
+export async function dropStageRows(db,authority,rows,{guard=null,writer=null,now=Date.now,pre=[]}={}){
  const list=(rows||[]).filter(row=>row&&typeof row.filmId==='string'&&typeof row.itemDigest==='string'&&row.itemDigest);
  if(!list.length)return 0;
  // Review P1.1: only rows actually present with the exact (film, digest, holder) triple may be journalled as drained;
@@ -227,7 +227,7 @@ export async function dropStageRows(db,authority,rows,{guard=null,writer=null,no
  }
  const events=matched.map(row=>({family:'stage',kind:'removed',evidence:{filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.heldByRunId??null,drained:true}}));
  const group=journalGroup(authority,'prediction-aux-d1:dropStageRows',events,now);
- const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...group.bump];
+ const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...pre,...group.bump];
  // Review residual P1.1a: a matched row's delete is followed immediately by its changes() fence, so the drain event
  // is claimed only when this batch's DELETE actually removed that exact triple.
  for(const row of list){
@@ -243,7 +243,7 @@ const stageHeadRecompute=(now)=>[['UPDATE prediction_batch_stage_head SET item_c
 export const stageDocBytes=(sizes)=>sizes.length?2+sizes.reduce((sum,n)=>sum+n,0)+sizes.length-1:0;
 // A compare-and-swap merge like mergeStoredJSON: `apply` gets a copy of {items}, returns the next document or null (no change). `measure(item)` is the serialized byte size of the item's
 // held body (what the stage cap counts). Contention retries a bounded number of times, then throws the message the hold path already maps to hold_contention.
-export async function mergeStage(db,authority,apply,{measure,guard=null,writer=null,now=Date.now}={}){
+export async function mergeStage(db,authority,apply,{measure,guard=null,writer=null,now=Date.now,pre=[]}={}){
  for(let attempt=0;attempt<AUX_LIMITS.stageAttempts;attempt++){
   const current=await readStage(db);
   const next=await apply({items:structuredClone(current.items),updatedAt:current.updatedAt});
@@ -261,7 +261,7 @@ export async function mergeStage(db,authority,apply,{measure,guard=null,writer=n
   for(const item of items){const held=byId.get(item.filmId);if(!held)events.push(stageEvent(item,false,'added'));else if(JSON.stringify(held.item)!==JSON.stringify(item))events.push(stageEvent(item,false,'changed'));}
   for(const [filmId,held] of byId)if(!ids.has(filmId))events.push(stageEvent(held.item,true,'removed'));
   const group=journalGroup(authority,'prediction-aux-d1:mergeStage',events,now);
-  const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...group.bump,['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_batch_stage_head WHERE id=1 AND revision=?) WHERE id=1',[current.revision]]];
+  const statements=[...group.head,...guardsFor(authority,guard,{fence:'run',writer}),...pre,...group.bump,['UPDATE prediction_aux_cas SET ok=(SELECT count(*) FROM prediction_batch_stage_head WHERE id=1 AND revision=?) WHERE id=1',[current.revision]]];
   for(const [filmId] of byId)if(!ids.has(filmId))statements.push(['DELETE FROM prediction_batch_stage WHERE film_id=?',[filmId]]);
   let position=current.positions.length?Math.max(...current.positions)+1:0;
   items.forEach((item,index)=>{
@@ -403,9 +403,9 @@ export function manifestStatements(record,stamp){
 export async function existingManifestDigest(db,runId){return (await one(db,'SELECT payload_digest AS digest, manifest_hash AS manifestHash FROM prediction_run_manifest WHERE run_id=?',[runId]))??null;}
 // Create-only: the same digest is a no-op (a replay), another digest is a conflict, never an overwrite. `extra` statements (the readiness edit of a deferred start) commit in the SAME batch,
 // after the manifest rows and under the same guards, so "ready" is never declared before a durable manifest.
-export async function writeManifest(db,authority,runId,answer,{guard=null,writer=null,now=Date.now,extra=[],prep=false}={}){
+export async function writeManifest(db,authority,runId,answer,{guard=null,writer=null,now=Date.now,extra=[],prep=false,runRow=true}={}){
  const record=await buildManifestRecord(runId,answer);
- const guards=()=>guardsFor(authority,guard,{fence:'run',run:true,writer,prep});
+ const guards=()=>guardsFor(authority,guard,{fence:'run',run:runRow,writer,prep});
  const events=[{family:'manifest',kind:'added',evidence:{runId,ref:'d1:prediction_run_manifest/'+runId,contentSha256:record.payloadDigest}}];
  const group=journalGroup(authority,'prediction-aux-d1:writeManifest',events,now);
  // Insert first: the primary key refuses a second manifest of the run, so the common case costs one batch; only a refusal reads the stored digest to tell a replay (same bytes: a no-op, the

@@ -156,6 +156,8 @@ function verifiedOperationPin(operation){
 const operationGuard=op=>cas('SELECT COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\' AND journal_active=1 AND activated_seq=? AND main_gen0=? AND aux_gen0=? AND recovery_rev0=? AND fence_epoch=? AND new_commits=0 AND (SELECT mode FROM prediction_domain_authority WHERE id=1)=? AND (SELECT mode FROM prediction_aux_authority WHERE id=1)=?',
  [op.activatedSeq,op.baselines.main,op.baselines.aux,op.baselines.recovery,op.fenceEpoch,op.modes.main,op.modes.aux]);
 const ownerCas=filmId=>cas('SELECT COUNT(*) FROM film f WHERE f.id=? AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)',[filmId]);
+const intentGuard=(runId,filmId,versionId)=>cas("SELECT COUNT(*) FROM prediction_run r, json_each(r.document_json,'$.pending') p WHERE r.run_id=? AND json_extract(r.document_json,'$.status')='running' AND json_extract(r.document_json,'$.recoveredByRunId') IS NULL AND p.key=? AND json_extract(p.value,'$.versionId')=?",[runId,filmId,versionId]);
+const runOpenGuard=runId=>cas("SELECT COUNT(*) FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.status')='running' AND json_extract(document_json,'$.recoveredByRunId') IS NULL",[runId]);
 function pointerCas(filmId,expected){
  if(expected.state==='absent')return cas('SELECT COUNT(*) FROM (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM film_prediction_pointer WHERE film_id=?)',[filmId]);
  if(expected.state==='conflict')return cas("SELECT COUNT(*) FROM film_prediction_pointer WHERE film_id=? AND state='conflict' AND reason IS ? AND current_fingerprint_generation_id IS ?",[filmId,expected.reason,expected.currentGenerationId]);
@@ -165,16 +167,19 @@ function pointerCas(filmId,expected){
 //   control    required by every write: the migration-control row is `open`, and `journalActive` (when given) pins the activation bit the writer observed
 //   lease      required by every run-bound write (version, generation, retry state): the runner lease of that run, its epoch and its submit-gate token, unexpired
 //   authority  optional: the auxiliary prediction authority generation the writer observed (the existing marker guard)
+//   runOpen    optional ({runId}): the run record of the lease is still `running` and has not been recovered by a successor, checked INSIDE the batch (a terminal write that raced the commit refuses it)
 // Separate operation-specific migration and cutover authorization is untouched: this adds no second control mechanism, it only refuses a write that omits the existing ones.
 function fenceOf(fence,{run}){
  if(!fence||typeof fence!=='object'||Array.isArray(fence))return {problem:'fence_required',detail:'fence'};
- const {control=null,lease=null,authority=null}=fence;
+ const {control=null,lease=null,authority=null,runOpen=null,gate=null}=fence;
  if(!control||typeof control!=='object')return {problem:'fence_required',detail:'control'};
  if(control.journalActive!==undefined&&typeof control.journalActive!=='boolean')return {problem:'invalid_input',detail:'fence_control'};
  if(run&&!lease)return {problem:'fence_required',detail:'lease'};
  if(lease!==null&&(typeof lease!=='object'||!text(lease.runId)||!Number.isInteger(lease.epoch)||!text(lease.token)))return {problem:'invalid_input',detail:'fence_lease'};
  if(authority!==null&&(typeof authority!=='object'||!Number.isInteger(authority.generation)))return {problem:'invalid_input',detail:'fence_authority'};
- return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[])]};
+ if(runOpen!==null&&(typeof runOpen!=='object'||!text(runOpen.runId)||(lease&&runOpen.runId!==lease.runId)||(runOpen.intent!==undefined&&(!text(runOpen.intent?.filmId)||!text(runOpen.intent?.versionId)))))return {problem:'invalid_input',detail:'fence_run_open'};
+ if(gate!==null&&(typeof gate!=='object'||typeof gate.condition!=='string'||!/^SELECT /.test(gate.condition)||gate.condition.includes(';')||!Array.isArray(gate.binds)||gate.binds.some(b=>!['string','number'].includes(typeof b))))return {problem:'invalid_input',detail:'fence_gate'};
+ return {runId:lease?lease.runId:null,statements:[writerGuardStatement(control.journalActive),...(lease?[leaseGuardStatement(lease)]:[]),...(authority?[markerGuard(authority)]:[]),...(runOpen?[runOpenGuard(runOpen.runId),...(runOpen.intent?[intentGuard(runOpen.runId,runOpen.intent.filmId,runOpen.intent.versionId)]:[])]:[]),...(gate?[cas(gate.condition,gate.binds)]:[])]};
 }
 // The staged row a commit settles, as structured input: {authority:{generation}, itemDigest, heldByRunId}. The Film is the commit's own Film.
 function stageOf(filmId,stage,at){
@@ -749,13 +754,17 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
 
  // Retry or hold control state (ADR 0152): the only mutable per-Film settle state. Saved under the fence; a successful commitVersion deletes it in its own batch.
- async function saveRetry({filmId,attempts,retryAt=null,failedAt,kind,lastRunId=null,validationSummary=null,fence,now:at=stamp()}){
+ async function saveRetry({filmId,attempts,retryAt=null,failedAt,kind,lastRunId=null,validationSummary=null,expected:observed=null,observedRetry=null,fence,now:at=stamp()}){
   if(!text(filmId)||!filmId.startsWith('film:')||!integer(attempts,1)||(retryAt!=null&&!iso(retryAt))||!iso(failedAt)||!text(kind)||kind.length>80||(lastRunId!=null&&(!text(lastRunId)||lastRunId.length>100)))return refuse('invalid_input','retry');
   const built=fenceOf(fence,{run:true});if(built.problem)return refuse(built.problem,built.detail);
   let summary=null;if(validationSummary!=null){try{summary=typeof validationSummary==='string'?validationSummary:JSON.stringify(validationSummary);JSON.parse(summary);}catch{return refuse('invalid_input','retry_summary');}}
   let read;try{read=await preRead(filmId,{});}catch{return refuse('unavailable','pre_read_failed');}
   const stale=ownerRefusal(read,null);if(stale)return stale;
-  const refusal=await commit([...built.statements,ownerCas(filmId),['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,failed_at=excluded.failed_at,kind=excluded.kind,last_run_id=excluded.last_run_id,validation_summary_json=excluded.validation_summary_json,updated_at=excluded.updated_at',[filmId,attempts,retryAt,failedAt,kind,lastRunId,summary,at]]],{filmId});
+  // an optional pointer observation: a retry that is healed late must not outlive a success that moved the pointer meanwhile (the commit deletes the retry row in its own batch)
+  let expected=null;
+  if(observed!==null){const bad=expectedProblem(observed);if(bad)return refuse('invalid_input',bad);expected=normalizeExpected(observed);}
+  const retryCas=observedRetry===null?[]:[observedRetry.state==='absent'?cas('SELECT NOT EXISTS (SELECT 1 FROM film_prediction_retry WHERE film_id=?)',[filmId]):cas('SELECT COUNT(*) FROM film_prediction_retry WHERE film_id=? AND attempts=? AND last_run_id IS ? AND updated_at=? AND retry_at IS ? AND kind=? AND failed_at=? AND validation_summary_json IS ?',[filmId,observedRetry.attempts,observedRetry.lastRunId??null,observedRetry.updatedAt,observedRetry.retryAt??null,observedRetry.kind,observedRetry.failedAt,observedRetry.validationSummary??null])];
+  const refusal=await commit([...built.statements,ownerCas(filmId),...(expected?[pointerCas(filmId,expected)]:[]),...retryCas,['INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,failed_at=excluded.failed_at,kind=excluded.kind,last_run_id=excluded.last_run_id,validation_summary_json=excluded.validation_summary_json,updated_at=excluded.updated_at',[filmId,attempts,retryAt,failedAt,kind,lastRunId,summary,at]]],{filmId,expected});
   return refusal??{ok:true,outcome:'committed',wrote:true,filmId};
  }
  async function clearRetry({filmId,fence}){
@@ -1097,7 +1106,13 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return null;
  }
 
- return {readCurrent,readState,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ // Bounded, key-addressed evidence of a run's own commits: the (film, version) pairs the run's durable settlement intents name, read through the primary key, and the in-batch guard that exactly `count` of them exist.
+ async function readVersionPairs(pairs){
+  if(!Array.isArray(pairs)||!pairs.length)return [];
+  return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
+ }
+ const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readState,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 

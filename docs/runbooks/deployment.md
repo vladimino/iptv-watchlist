@@ -206,4 +206,6 @@ A deploy of this code is inert on every database that has not applied the staged
 
 ## Catalog Enrichment episode schema (AIR-735)
 
-`migrations/on-hold/0061_catalog_enrichment_episode.sql` (AIR-770: on hold, outside the active chain, no number reserved) is in the repository and is **not applied by a deploy**; the active chain and the migration window end at 0057. The drain does not call it. `reporting_baseline_gen` stays NULL, so the gate is off and publication stays one event per terminal tick. Applying the file, turning the gate on, and publishing episode reports are separate owner authorizations. Code rollback does not remove the columns once the file has been applied; the version never goes down.
+> **Historical as a whole (written at the AIR-735 delivery):** the chain and migration-window statements below (for example "ends at 0057") and the per-tick publication statement are not current; read the migration registry and the AIR-927 section above for present state.
+
+`migrations/on-hold/0061_catalog_enrichment_episode.sql` (AIR-770: on hold, outside the active chain, no number reserved) is in the repository and is **not applied by a deploy**; the active chain and the migration window end at 0057. The drain does not call it. `reporting_baseline_gen` stays NULL, so the gate is off. Applying the file, turning the gate on, and publishing episode reports are separate owner authorizations. Code rollback does not remove the columns once the file has been applied; the version never goes down.

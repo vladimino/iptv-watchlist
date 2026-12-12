@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {mapLegacyObject,reconstructLegacy,canonicalLegacy,parseLegacyKey,measureCorpus,MAPPING_VERSION} from '../src/event-history-import.js';
 import {admissionDigest,eventBody} from '../src/event-record-store.js';
 import {keyOf,legacy,memorySource,putLegacy} from './event-history-import-lib.mjs';
+import {historicalTick} from './events-per-tick-historical-fixtures.mjs';
 
 const AT='2026-11-01T10:00:00.000Z';
 const bytes=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value));
@@ -29,7 +30,15 @@ assert.equal(parseLegacyKey(keyOf('a.b:c_d-e',AT)).ok,true,'the id grammar of th
  assert.equal(roundTrip(legacy('d-start','discovery',AT,{kind:'resumed'}),'resumed').event.phase,null);
  roundTrip(legacy('e-1','epg',AT,{films:3,channels:{a:1},policy:{b:2}}),'epg');
  roundTrip(legacy('n-1','enrichment',AT,{details:{x:[1,2]},snapshot:{y:1},stage:'complete'}),'enrichment');
- roundTrip(legacy('c-1','catalog_enrichment',AT,{provenance:{a:1},bySource:{tmdb:2},counts:{n:1}}),'catalog_enrichment');
+ // AIR-928: the technical per-tick is retired and fails closed; what the classifier cannot prove is not waved through; the episode report and every other type map as before.
+ {
+  const tick=historicalTick('compact',{id:'cet-mapper-1',at:'2026-11-01T10:00:30.000Z',startedAt:AT});
+  const retired=refuse(tick,'unmappable_shape','a per-tick Catalog Enrichment event is never admitted');
+  assert.equal(retired.evidence.reason,'retired_per_tick_cohort');assert.deepEqual(Object.keys(retired.evidence),['reason'],'evidence names the reason only, never a field value');
+  const unproven=refuse(legacy('c-1','catalog_enrichment',AT,{provenance:{a:1},bySource:{tmdb:2},counts:{n:1}}),'unmappable_shape','an unproven catalog_enrichment object stops, it is not admitted as ordinary');
+  assert.equal(unproven.evidence.reason,'catalog_enrichment_ambiguous');assert.equal(unproven.evidence.classifier,'missing_tick_field');
+  roundTrip(legacy('ceep-7-final','catalog_enrichment',AT,{details:{report:'final',episode:{lowerGen:7}}}),'an episode report is kept');
+ }
  roundTrip(legacy('p-1','canonical_producer',AT,{chain:{a:1}}),'canonical_producer');
  roundTrip(legacy('q-1','catalog_posters',AT,{n:2}),'catalog_posters');
 }
