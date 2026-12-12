@@ -436,9 +436,9 @@ export async function recordIdentityEvidence(env,input={}){
  const extra=input.extra||null;
  const spec=identityEvidenceOperation({replan:input.replan||(async()=>({evidence:input.evidence,filmId})),now:clock,withdrawal,extra});
  let outcome;
- try{outcome=await receiptedWrite(env,{requestId,operation:IDENTITY_EVIDENCE_OPERATION,origin:IDENTITY_EVIDENCE_ORIGIN,target:{kind:'film',id:filmId},expectedRevision:Number(film.revision??0),digest,now:clock,policy:input.policy||RETRY_POLICY},{
+ try{outcome=await receiptedWrite(env,{requestId,operation:IDENTITY_EVIDENCE_OPERATION,origin:IDENTITY_EVIDENCE_ORIGIN,target:{kind:'film',id:filmId},expectedRevision:Number(film.revision??0),digest,now:clock,policy:input.policy||RETRY_POLICY,...(extra?.approvedPins?{approvedPins:extra.approvedPins}:{}),...(input.noReplay===true?{noReplay:true}:{})},{
   atomic:true,readback:spec.readback,revalidate:spec.revalidate,
-  run:ctx=>writeEvidence(env,{plan,filmId,expectedRevision:ctx.currentRevision,requestId,at:clock(),receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}}),
+  run:ctx=>writeEvidence(env,{plan,filmId,expectedRevision:ctx.currentRevision,requestId,at:clock(),extra,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}}),
  });}
  catch(error){
   // The lost race: another request recorded the key first. This receipt was settled `abandoned` with that class by its own attempt; nothing of it landed.

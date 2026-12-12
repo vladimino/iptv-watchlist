@@ -10,6 +10,7 @@ import * as V from '../src/claim-ledger-veto.js';
 import {fenced} from '../src/canonical-mutations.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as H from '../src/historical-inferred-claim.js';
+import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readAcceptedPairDecision,readHistoricalPairState} from '../src/claim-ledger-veto.js';
 import {database as dbOf} from '../src/film-person-authority.js';
@@ -94,7 +95,7 @@ const apply=async(file,k=1,over={})=>{
 };
 const claims=(file,k=1)=>ext(file,k).filter(x=>x.scheme==='letterboxd');
 const histRows=file=>Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE source_scope='historical_inferred_v1'"));
-const completeIndex=ids=>async()=>({complete:true,ids});
+const completeIndex=(ids,file)=>async({year})=>({complete:true,ids,witness:await readYearWitness(dbOf(envOf(file)),year)});
 
 // --- 1. happy path: persisted_basis (no raw) and recomputed (raw consistent + a complete index), every write at depth 100 ---
 {
@@ -111,7 +112,7 @@ const completeIndex=ids=>async()=>({complete:true,ids});
  const f2=world();
  const entry=ENTRY(1,{raw:{name:'title 1',year:2001}});
  const fp=await freezeOf([entry]);
- const w=await apply(f2,1,{fp,candidates:completeIndex(['1'])});assert.equal(w.state,'written',JSON.stringify(w));assert.equal(w.basis,'recomputed');
+ const w=await apply(f2,1,{fp,candidates:completeIndex(['1'],f2)});assert.equal(w.state,'written',JSON.stringify(w));assert.equal(w.basis,'recomputed');
 }
 // --- 2. raw and candidate rules: no fallback ---
 {
@@ -121,7 +122,7 @@ const completeIndex=ids=>async()=>({complete:true,ids});
  assert.equal(v.reason,'candidate_index_unavailable');assert.equal(v.verdict,'not_proved');
  v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:async()=>({ids:[]})})).result;assert.equal(v.reason,'candidate_index_incomplete');
  v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:async()=>{throw new Error('down');}})).result;assert.equal(v.reason,'candidate_index_unavailable');
- v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:completeIndex(['1','7'])})).result;assert.equal(v.reason,'ambiguous_candidates');
+ v=(await plan(file,1,{...withRaw({name:'Title 1',year:2001}),candidates:completeIndex(['1','7'],file)})).result;assert.equal(v.reason,'ambiguous_candidates');
  v=(await plan(file,1,withRaw({name:'Other',year:2001}))).result;assert.equal(v.verdict,'conflict');assert.equal(v.reason,'raw_contradicts_match');
  v=(await plan(file,1,withRaw({name:'Title 1',year:1999}))).result;assert.equal(v.reason,'raw_contradicts_match');
  // only one raw part retained: persisted_basis (a missing part is neither required nor a contradiction)
@@ -156,6 +157,7 @@ const completeIndex=ids=>async()=>({complete:true,ids});
  const fp2=await freezeOf([ENTRY(1),ENTRY(1,{tmdb:'2'})]);
  assert.equal((await H.planHistoricalInferredClaim(envOf(dup),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp2.freeze,pin:fp2.pin})).reason,'competing_in_freeze');
  assert.equal(claims(dup,1).length,0);assert.equal(histRows(dup),0);
+ {const {freeze}=await freezeOf([ENTRY(1)]);assert.throws(()=>freeze.entries.set('x',1));assert.throws(()=>freeze.entries.delete('L1|1'));assert.throws(()=>freeze.competing.add('x'));assert.throws(()=>freeze.entries.clear(),'a sealed freeze cannot be mutated');}
  assert.equal((await H.sealFreeze({schemaVersion:2,frozenAt:FROZEN,entries:[]})).ok,false);
  assert.equal((await H.sealFreeze({schemaVersion:1,frozenAt:FROZEN,entries:[ENTRY(1),ENTRY(1)]})).ok,false);
 }
@@ -218,6 +220,21 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  const d=await apply(file,1,{fp,expect:pins,noReplay:true});assert.equal(d.state,'refused');assert.equal(d.reason,'drift');assert.equal(claims(file).length,0);
 }
 
+// P1.1a: the uniqueness answer carries the witness it was read under, and the write asserts it
+{
+ const raw={name:'Title 1',year:2001};
+ const file=world();
+ let v=(await plan(file,1,{entry:{raw},candidates:async()=>({complete:true,ids:['1']})})).result;assert.equal(v.reason,'candidate_index_incomplete');
+ // stale: the cached answer predates a same-title/year Film that arrived afterwards
+ const cached=await completeIndex(['1'],file)({year:2001});
+ seedFilm(file,9,{title:'Title 1',year:2001});
+ v=(await plan(file,1,{entry:{raw},candidates:async()=>cached})).result;assert.equal(v.reason,'candidate_index_stale');
+ // late: the answer is current at plan time, a competing Film lands between the plan and the batch -> the batch fails whole
+ const f2=world();const fp=await freezeOf([ENTRY(1,{raw})]);
+ const st=hookAfterPlan(f2,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:77',2,'tmdb:77','Title 1','"+U+"');INSERT INTO film_metadata (film_id,schema_version,genres_json,payload_json,year,updated_at) VALUES ('film:tmdb:77',1,'[]','{}',2001,'"+U+"');");
+ const r=await H.applyHistoricalInferredClaim(st,{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,candidates:completeIndex(['1'],f2),noReplay:true});
+ assert.notEqual(r.state,'written',JSON.stringify(r));assert.equal(claims(f2).length,0);assert.equal(histRows(f2),0);
+}
 // --- 6. runner: one approval over one manifest, bounded resumable invocations, replay, unknown/drift ---
 {
 
@@ -229,11 +246,14 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  const built=await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
  assert.ok(built.manifest,JSON.stringify(built));assert.equal(built.aggregate.selected,N);assert.equal(built.aggregate.writes,0);assert.equal(histRows(file),0,'H2 writes nothing');
  assert.ok(!JSON.stringify(built.aggregate).includes('L1"'),'the aggregate carries no ids');
- const run=extra=>R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'req-1',executable:EXE,now:()=>T,...extra});
+ const run=extra=>R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'req-1',executable:EXE,actualExecutable:EXE,now:()=>T,...extra});
  // gates
  assert.equal((await run({confirmGo:false})).reason,'apply_gate_missing');
  assert.equal((await run({expectedDigest:sha('other')})).reason,'manifest_pin_mismatch');
  assert.equal((await run({executable:'b'.repeat(40)})).reason,'executable_mismatch');
+ assert.equal((await run({actualExecutable:'b'.repeat(40)})).reason,'executable_mismatch','the checked-out executable, not the CLI string, is pinned');
+ assert.equal((await R.buildManifest(env,{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:{...authorityOf(file),ownerReviewGeneration:99}})).refused,'authority_pin_mismatch','every authority pin is compared with the live stores');
+ assert.equal(built.manifest.dispositions.length,N,'private per-pair dispositions are retained');
  assert.equal((await run({limit:H.HISTORICAL_RUN_CAP+1})).reason,'limit_invalid');
  assert.equal(histRows(file),0);
  // invocation 1: bounded
@@ -251,17 +271,28 @@ const hookAfterPlan=(file,mutateSql,{times=1}={})=>{
  const built=await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,executable:EXE,authority:authorityOf(file)});
  const first=built.manifest.items[0];
  {const key='letterboxd/facts/films/lb-L'+first.lid.slice(1)+'.json';const rec=getDoc(file,key);rec.note='moved';putDoc(file,key,rec);}
- const r=await R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,now:()=>T});
+ const r=await R.executeManifest(envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,actualExecutable:EXE,now:()=>T});
  assert.equal(r.state,'stopped');assert.equal(r.drift,1);assert.equal(r.writtenNow,0);assert.equal(histRows(file),0);assert.equal(r.done+r.writtenNow+r.pending+r.unknown+r.drift,r.total);
+ // loss BEFORE the commit: the receipt is reserved but the batch never ran; the next invocation meets the SAME exact receipt (stable per-item event) and STOPS, it never reserves a new one
+ const f3=world(2);const fp3=await freezeOf([1,2].map(k=>ENTRY(k)));
+ const b3=await R.buildManifest(envOf(f3),{freeze:fp3.freeze,pin:fp3.pin,executable:EXE,authority:authorityOf(f3)});
+ const in3=d1Standin(f3,{exprDepth:100});let dropped=false;
+ const dropping={DB:{prepare:s=>in3.prepare(s),batch:async list=>{if(!dropped&&list.length>10){dropped=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return in3.batch(list);}}};
+ const run3=env=>R.executeManifest(env,{manifest:b3.manifest,freeze:fp3.freeze,pin:fp3.pin,expectedDigest:b3.manifest.digest,confirmGo:true,requestId:'any-'+Math.random(),executable:EXE,actualExecutable:EXE,now:()=>T});
+ const l1=await run3(dropping);assert.equal(histRows(f3),0);assert.ok(l1.unknown>=1||l1.state==='stopped',JSON.stringify(l1));
+ const pendingBefore=Number(one(f3,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='historical_inferred_claim'"));
+ const l2=await run3(envOf(f3));
+ assert.equal(Number(one(f3,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='historical_inferred_claim'")),pendingBefore,'a different invocation request id reserves NO new receipt');
+ assert.equal(l2.state,'stopped');assert.equal(histRows(f3),0);assert.equal(l2.done+l2.writtenNow+l2.pending+l2.unknown+l2.drift,l2.total);
  // lost response: the batch committed but the caller saw an error -> the next invocation recognizes the exact state and does not rewrite it
  const f2=world(2);const fp2=await freezeOf([1,2].map(k=>ENTRY(k)));
  const b2=await R.buildManifest(envOf(f2),{freeze:fp2.freeze,pin:fp2.pin,executable:EXE,authority:authorityOf(f2)});
  const inner=d1Standin(f2,{exprDepth:100});let lost=false;
- const lossy={DB:{prepare:s=>inner.prepare(s),batch:async list=>{const out=await inner.batch(list);if(!lost&&list.length>3){lost=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return out;}}};
- const u=await R.executeManifest(lossy,{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,now:()=>T});
+ const lossy={DB:{prepare:s=>inner.prepare(s),batch:async list=>{const out=await inner.batch(list);if(!lost&&list.length>10){lost=true;throw Object.assign(new Error('lost'),{code:'d1_lost'});}return out;}}};
+ const u=await R.executeManifest(lossy,{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r',executable:EXE,actualExecutable:EXE,now:()=>T});
  assert.ok(['partial','stopped','complete'].includes(u.state));assert.equal(u.done+u.writtenNow+u.pending+u.unknown+u.drift,u.total);
  const rcBefore=receipts(f2);
- const again=await R.executeManifest(envOf(f2),{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r2',executable:EXE,now:()=>T});
+ const again=await R.executeManifest(envOf(f2),{manifest:b2.manifest,freeze:fp2.freeze,pin:fp2.pin,expectedDigest:b2.manifest.digest,confirmGo:true,requestId:'r2',executable:EXE,actualExecutable:EXE,now:()=>T});
  assert.equal(again.state,'complete');assert.equal(histRows(f2),2);assert.equal(receipts(f2)-rcBefore,again.writtenNow,'only items not already in place are written');
 }
 
@@ -305,6 +336,23 @@ const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'writ
   const r=await H.correctHistoricalInferredClaim(hookAfterPlan(file,sql),{...CORR,evidenceKey:w.evidenceKey}).catch(e=>({state:'threw',code:e.code}));
   assert.ok(!['removed','withdrawn'].includes(r.state),name+': '+JSON.stringify(r));
   assert.equal(wd(),before,name+': no withdrawal row written');
+ }
+}
+{
+ // the evidence-only (independent proof) branch: P1.3a — the guards, the approved pins and noReplay are on the FIRST write, so each late movement fails the batch whole
+ const RACES=[
+  ['independent proof withdrawn late',evidenceSql({key:sha('wd-auth'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:'wd-auth',scopeKey:sha('auth'),scope:null})],
+  ['claim provenance changed',"UPDATE film_external_id SET provenance_json='{\"moved\":1}' WHERE film_id='"+FID(1)+"' AND scheme='letterboxd'"],
+  ['claim removed',"DELETE FROM film_external_id WHERE film_id='"+FID(1)+"' AND scheme='letterboxd'"],
+  ['authority moved (held)',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1"],
+ ];
+ for(const [name,sql] of RACES){
+  const file=world();const w=await writeOne(file);
+  assert.equal(sqlite(file,evidenceSql({key:sha('auth'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:'auth'})).status,0);
+  const wd=()=>Number(one(file,"SELECT COUNT(*) FROM film_identity_evidence WHERE scope_evidence_key="+q(w.evidenceKey)));
+  const r=await H.correctHistoricalInferredClaim(hookAfterPlan(file,sql),{...CORR,evidenceKey:w.evidenceKey,approvedPins:authorityOf(file)}).catch(e=>({state:'threw',code:e.code}));
+  assert.ok(!['removed','withdrawn'].includes(r.state),name+': '+JSON.stringify(r));
+  assert.equal(wd(),0,name+': no withdrawal row written');
  }
 }
 {

@@ -23,11 +23,11 @@
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {digestOf} from './canonical-receipts.js';
 import {fenced} from './canonical-mutations.js';
-import {applyFilmExternalIds} from './canonical-film-external-ids-producer.js';
+import {FILM_EXTERNAL_IDS_OPERATION,applyFilmExternalIds,filmExternalIdsDigest} from './canonical-film-external-ids-producer.js';
 import {proveFilmSide} from './canonical-letterboxd-claim.js';
 import {HISTORICAL_INFERRED_RULE,claimLedgerAcceptedHistoricalStatement,claimLedgerHistoricalCandidateStatement,claimLedgerHistoricalOnlyProofStatement,claimLedgerIndependentProofStatement,claimLedgerRetiredStatement,readAcceptedPairDecision,readHistoricalPairState} from './claim-ledger-veto.js';
 import {evidenceInsertStatement,evidencePropositionCondition,planHistoricalWithdrawal,planIdentityEvidence,recordIdentityEvidence} from './identity-evidence.js';
-import {acceptedRowStoredGuard,documentWitnessGuard,historicalCompetitionGuard,readEvidenceRow,readHistoricalCompetition,readWithdrawalOf} from './historical-inferred-ledger.js';
+import {acceptedRowStoredGuard,documentWitnessGuard,historicalCompetitionGuard,readEvidenceRow,readHistoricalCompetition,readWithdrawalOf,readYearWitness,yearWitnessGuard} from './historical-inferred-ledger.js';
 import {COHORT_MARK_BASIS,readRetainedPair} from './historical-inferred-source.js';
 import {normTitle} from './letterboxd-match.js';
 
@@ -106,6 +106,9 @@ export const pairKeyOf=(lid,tmdb)=>lid+'|'+tmdb;
 // (one code with two movies, one movie with two codes) are flagged and are conflicts, never decided by whichever writes first. The manifest content comes from the AIR-902 executor's private frozen inputs; it is never committed.
 const SEALED=new WeakSet();
 export const FREEZE_ENTRY_CAP=5000;
+// Object.freeze does not freeze a Map or a Set: the sealed collections refuse every mutation after the seal.
+class ReadonlyMap extends Map{constructor(entries){super(entries);this.locked=true;}set(k,v){if(this.locked)throw failed('film_person_invalid');return super.set(k,v);}delete(){throw failed('film_person_invalid');}clear(){throw failed('film_person_invalid');}}
+class ReadonlySet extends Set{constructor(values){super(values);this.locked=true;}add(v){if(this.locked)throw failed('film_person_invalid');return super.add(v);}delete(){throw failed('film_person_invalid');}clear(){throw failed('film_person_invalid');}}
 export async function sealFreeze(raw){
  if(!plain(raw)||raw.schemaVersion!==1||typeof raw.frozenAt!=='string'||!ISO.test(raw.frozenAt)||!Number.isFinite(Date.parse(raw.frozenAt))||!Array.isArray(raw.entries))return {ok:false,reason:'freeze_malformed'};
  if(raw.entries.length>FREEZE_ENTRY_CAP)return {ok:false,reason:'freeze_too_large'};
@@ -124,7 +127,7 @@ export async function sealFreeze(raw){
  }
  digests.sort();
  const competing=new Set([...entries.values()].filter(e=>byLid.get(e.letterboxd).size>1||byTmdb.get(e.tmdb).size>1).map(e=>pairKeyOf(e.letterboxd,e.tmdb)));
- const freeze=Object.freeze({frozenAt:raw.frozenAt,entries,competing,count:entries.size,digest:await digestOf({v:1,rule:HISTORICAL_INFERRED_RULE,frozenAt:raw.frozenAt,entries:digests})});
+ const freeze=Object.freeze({frozenAt:raw.frozenAt,entries:new ReadonlyMap(entries),competing:new ReadonlySet(competing),count:entries.size,digest:await digestOf({v:1,rule:HISTORICAL_INFERRED_RULE,frozenAt:raw.frozenAt,entries:digests})});
  SEALED.add(freeze);
  return {ok:true,freeze};
 }
@@ -163,8 +166,8 @@ async function filmFacts(db,filmId){
  return {originalTitle:title,year,revision:Number(row?.revision??0)};
 }
 // The exact pins of one planned item: what an approval freezes and what a write, a replan and a replay must still equal (review P1.1/P1.2).
-export const pinsOf=plan=>({filmId:plan.filmId,basis:plan.basis,evidenceKey:plan.evidenceKey,sourceRoot:plan.sourceRoot,linksEtag:plan.source.links.etag,recordEtag:plan.source.record.etag,recordKey:plan.source.recordKey,filmRevision:plan.facts.revision,factsDigest:plan.factsDigest});
-const PIN_FIELDS=['filmId','basis','evidenceKey','sourceRoot','linksEtag','recordEtag','recordKey','filmRevision','factsDigest'];
+export const pinsOf=plan=>({filmId:plan.filmId,basis:plan.basis,evidenceKey:plan.evidenceKey,sourceRoot:plan.sourceRoot,linksEtag:plan.source.links.etag,recordEtag:plan.source.record.etag,recordKey:plan.source.recordKey,filmRevision:plan.facts.revision,factsDigest:plan.factsDigest,yearWitness:plan.yearWitness?plan.yearWitness.count+':'+plan.yearWitness.revisionSum:null});
+const PIN_FIELDS=['filmId','basis','evidenceKey','sourceRoot','linksEtag','recordEtag','recordKey','filmRevision','factsDigest','yearWitness'];
 const samePins=(a,b)=>!!a&&!!b&&PIN_FIELDS.every(field=>a[field]===b[field]);
 
 // ---- the planner ----
@@ -228,6 +231,7 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
   const nameKnown=raw.name!==null&&facts.originalTitle!==null,yearKnown=raw.year!==null&&facts.year!==null;
   if(nameKnown&&normTitle(raw.name)!==normTitle(facts.originalTitle))return await done(out('conflict','raw_contradicts_match',{filmId:owner,detail:'title'}));
   if(yearKnown&&raw.year!==facts.year)return await done(out('conflict','raw_contradicts_match',{filmId:owner,detail:'year'}));
+  let yearWitness=null;
   let basis='persisted_basis',recomputedUnavailable=entry.raw?'raw_or_film_input_missing':'raw_absent';
   if(nameKnown&&yearKnown){
    // Raw inputs are available AND consistent: uniqueness must be PROVEN by a complete candidate answer; anything less is not_proved, never persisted_basis.
@@ -236,6 +240,11 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
    try{answer=await candidates({name:normTitle(raw.name),year:raw.year});}catch{return await done(out('not_proved','candidate_index_unavailable',{filmId:owner}));}
    if(!plain(answer)||answer.complete!==true||!Array.isArray(answer.ids))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner}));
    if(answer.ids.map(String).some(id=>id!==entry.tmdb))return await done(out('not_proved','ambiguous_candidates',{filmId:owner}));
+   // The answer must carry the witness it was read under; the CURRENT witness must equal it (a Film that arrived since the read fails closed) and travels as a pin and a batch guard.
+   const claimed=answer.witness;
+   if(!plain(claimed)||!Number.isInteger(claimed.count)||!Number.isInteger(claimed.revisionSum))return await done(out('not_proved','candidate_index_incomplete',{filmId:owner,detail:'witness_missing'}));
+   yearWitness=await readYearWitness(db,raw.year);
+   if(yearWitness.count!==claimed.count||yearWitness.revisionSum!==claimed.revisionSum)return await done(out('not_proved','candidate_index_stale',{filmId:owner}));
    basis='recomputed';recomputedUnavailable=null;
   }
   // 5. The ledger of the pair itself: still a legal candidate (no non-inference restriction, no refutation, no owner action, nothing unresolved), the exact pair not retired, and no accepted row of another basis.
@@ -259,11 +268,11 @@ export async function planHistoricalInferredClaim(env,{pair,freeze,pin:rawPin,ca
   // ONE combined NON-recursive guard (the unit's 12-condition cap keeps three places for the operator's pins): no competing export code or other movie in the ledger, the lid admitted to or rated on no other Film, the retained source documents unchanged
   // (the exact witness the plan read), the Film's stored title and year and revision unchanged. The recursive ledger conditions are separate hoisted statements of the batch (provider expression-depth limit, `claimLedger...Statement`).
   const guards=[...side.guards,
-   {sql:competitionGuard.sql+' AND NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE (source_code=? AND film_id<>?) OR (film_id=? AND (source_code<>? OR tmdb<>?))) AND '+links.sql+' AND '+record.sql
+   {sql:competitionGuard.sql+' AND NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE (source_code=? AND film_id<>?) OR (film_id=? AND (source_code<>? OR tmdb<>?))) AND '+links.sql+' AND '+record.sql+(yearWitness?' AND '+yearWitnessGuard(raw.year,yearWitness).sql:'')
      +" AND EXISTS (SELECT 1 FROM film f WHERE f.id=? AND f.original_title IS ? AND (SELECT year FROM film_metadata WHERE film_id=f.id) IS ?) AND COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=?),0)=?",
-    params:[...competitionGuard.params,entry.letterboxd,owner,entry.letterboxd,owner,owner,entry.letterboxd,entry.tmdb,...links.params,...record.params,owner,facts.originalTitle,facts.year,owner,facts.revision]},
+    params:[...competitionGuard.params,entry.letterboxd,owner,entry.letterboxd,owner,owner,entry.letterboxd,entry.tmdb,...links.params,...record.params,...(yearWitness?yearWitnessGuard(raw.year,yearWitness).params:[]),owner,facts.originalTitle,facts.year,owner,facts.revision]},
   ];
-  return await done(out('pass','proved',{filmId:owner,already:false,basis,recomputedUnavailable,generation:gate.generation,evidenceKey:evidence.evidenceKey,sourceRoot:root,sourceRef:ref,guards,source:{recordKey:source.recordKey,links:source.witness.links,record:source.witness.record},facts,factsDigest}));
+  return await done(out('pass','proved',{filmId:owner,already:false,basis,recomputedUnavailable,generation:gate.generation,evidenceKey:evidence.evidenceKey,sourceRoot:root,sourceRef:ref,guards,yearWitness,source:{recordKey:source.recordKey,links:source.witness.links,record:source.witness.record},facts,factsDigest}));
  }catch(error){
   if(error?.code)throw error;
   throw failed('film_person_unavailable',error);
@@ -290,7 +299,13 @@ function unitInputOf(plan,entry,at,extraGuards){
   },
   externalIds:claimExternalIdsOf({entry,basis:plan.basis,evidenceKey:plan.evidenceKey})};
 }
-const receiptCount=async(db,filmId)=>Number((await one(db,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE target_id=? AND origin=? AND state='applied'",[filmId,HISTORICAL_INFERRED_ORIGIN]))?.n??0);
+// The receipt that OWNS this evidence row (review P1.2a): the applied `film_external_ids` receipt of this origin whose request id is the one the accepted row was inserted under, for this Film and with the digest of the exact stored claim.
+// Another applied receipt of the origin for the Film proves nothing.
+const owningReceipt=async(db,{filmId,lid,provenance,row})=>{
+ if(!row?.requestId)return false;
+ const digest=await filmExternalIdsDigest({id:filmId,schemes:['letterboxd'],addOnly:true,externalIds:[{scheme:'letterboxd',value:lid,trusted:true,conflicting:false,provenance}]});
+ return !!await one(db,"SELECT 1 AS ok FROM canonical_write_receipt WHERE request_id=? AND operation=? AND origin=? AND target_kind='film' AND target_id=? AND content_digest=? AND state='applied'",[row.requestId,FILM_EXTERNAL_IDS_OPERATION,HISTORICAL_INFERRED_ORIGIN,filmId,digest]);
+};
 
 // The accepted state of a written claim, read back from the stores: the trusted claim with this rule's provenance, the pair reading `acceptedHistorical`, the evidence row recorded for the Film and an APPLIED receipt of the unit. -> {ok, reason?}
 export async function verifyHistoricalClaim(env,{lid,tmdb,filmId,evidenceKey}){
@@ -304,7 +319,7 @@ export async function verifyHistoricalClaim(env,{lid,tmdb,filmId,evidenceKey}){
  if(!state.acceptedHistorical)return {ok:false,reason:'accepted_row_not_in_force'};
  const row=await readEvidenceRow(db,provenance.evidenceKey);
  if(!row||row.filmId!==filmId)return {ok:false,reason:'evidence_row_missing'};
- if(await receiptCount(db,filmId)<1)return {ok:false,reason:'receipt_not_applied'};
+ if(!await owningReceipt(db,{filmId,lid,provenance,row}))return {ok:false,reason:'receipt_not_applied'};
  return {ok:true};
 }
 
@@ -364,6 +379,10 @@ export async function readExactItem(env,{lid,tmdb,filmId,evidenceKey}){
 //    fails the batch and the claim is never erased); afterwards that the exact proposition is stored and the pair reads retired.
 //  * `withdrawn`: an independent authoritative proof of the same pair stands: ONLY the accepted-inference row is withdrawn (the evidence-only writer under the same approved pins and rechecks: the claim still stands and the independent proof still stands).
 //  * `already`: the EXACT accepted key is already withdrawn and the claim either is gone or stands on an independent proof: a replay writes nothing.
+// A failed CHECK rolls the WHOLE batch back: a precondition that moved between the plan and the commit is a typed refusal (nothing written), never a silent retry.
+const MOVED=new Set(['film_person_precondition','film_person_fence','film_person_revision_conflict']);
+async function moved(run){try{return await run();}catch(error){if(error&&MOVED.has(error.code))return {refusedMoved:true};throw error;}}
+
 export async function correctHistoricalInferredClaim(env,{event,lid,tmdb,filmId,evidenceKey,correctionRef,now,approvedPins=null,extraGuards=[]}={}){
  if(typeof event!=='string'||!event.trim()||!LID.test(String(lid))||!TMDB.test(String(tmdb))||typeof filmId!=='string'||!filmId.startsWith('film:')||typeof evidenceKey!=='string'||!HEX64.test(evidenceKey)||typeof correctionRef!=='string'||!REF.test(correctionRef))throw failed('film_person_invalid');
  if(!Array.isArray(extraGuards)||extraGuards.length>HISTORICAL_EXTRA_GUARD_CAP)throw failed('film_person_invalid');
@@ -403,9 +422,12 @@ export async function correctHistoricalInferredClaim(env,{event,lid,tmdb,filmId,
  if(independent){
   // The claim stays: assert (inside the evidence-only batch, under the approved pins) that the claim still stands, the accepted row is still stored and the independent proof still stands.
   const proof=claimLedgerIndependentProofStatement(lid,tmdb);
-  const standing={sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=? AND trusted=1 AND conflicting=0)",params:[filmId,lid]};
-  const outcome=await recordIdentityEvidence(env,{evidence:{...rowInput(clock())},filmId,now:clock,historicalWithdrawal:true,
-   extra:{...(approvedPins?{approvedPins}:{}),statements:[[fenced.assertSql(standing.sql),standing.params],[fenced.assertSql(stored.sql),stored.params],[proof.sql,proof.params],[fenced.assertSql(revisionGuard.sql),revisionGuard.params]]}});
+  // the claim as it stands NOW (exact provenance text) or its absence: a claim that changed between the plan and the batch fails the batch
+  const standing=claim?{sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=? AND trusted=? AND conflicting=? AND provenance_json IS ?)",params:[filmId,lid,Number(claim.trusted),Number(claim.conflicting),claim.provenance_json??null]}
+   :{sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=?)",params:[filmId,lid]};
+  const outcome=await moved(()=>recordIdentityEvidence(env,{evidence:{...rowInput(clock())},filmId,now:clock,historicalWithdrawal:true,noReplay:true,
+   extra:{...(approvedPins?{approvedPins}:{}),statements:[[fenced.assertSql(standing.sql),standing.params],[fenced.assertSql(stored.sql),stored.params],[proof.sql,proof.params],[fenced.assertSql(revisionGuard.sql),revisionGuard.params]]}}));
+  if(outcome.refusedMoved)return refuse('moved_during_commit');
   const back=await readHistoricalPairState(db,{lid,tmdb});
   const exact=await readWithdrawalOf(db,evidenceKey);
   if(exact&&!back.acceptedHistorical)return {state:outcome.state==='present'?'already':'withdrawn',lid,tmdb,filmId,independentProof:true,withdrawalKey:exact.evidenceKey,requestId:outcome.requestId??null};
@@ -421,7 +443,8 @@ export async function correctHistoricalInferredClaim(env,{event,lid,tmdb,filmId,
    const retired=claimLedgerRetiredStatement(lid,tmdb);
    return {before:[[only.sql,only.params]],after:[evidenceInsertStatement(plan,{filmId,requestId,at}),[fenced.assertSql(proposition.sql),proposition.params],[retired.sql,retired.params]]};
   }};
- const outcome=await applyFilmExternalIds(env,{origin:HISTORICAL_CORRECTION_ORIGIN,event,input,now:clock,...(approvedPins?{approvedPins}:{}),noReplay:true});
+ const outcome=await moved(()=>applyFilmExternalIds(env,{origin:HISTORICAL_CORRECTION_ORIGIN,event,input,now:clock,...(approvedPins?{approvedPins}:{}),noReplay:true}));
+ if(outcome.refusedMoved)return refuse('moved_during_commit');
  if(outcome.state==='absent'||outcome.state==='skipped')return refuse(outcome.state==='absent'?'film_absent':'film_person_route_not_open',{outcomeState:outcome.state});
  if(outcome.state==='applied'||outcome.state==='already'||outcome.state==='noop'){
   const after=await one(db,"SELECT 1 AS hit FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=?",[filmId,lid]);

@@ -40,8 +40,8 @@ export function historicalCompetitionGuard(lid,tmdb){
 
 // The ledger row of ONE evidence key as the historical writer needs it (the table is named only in ledger modules, ADR 0213 decision 8). null when absent.
 export async function readEvidenceRow(db,key){
- const row=await one(db,'SELECT film_id,subject_value,object_value,source_scope,polarity,route,method FROM film_identity_evidence WHERE evidence_key=?',[String(key)]);
- return row?{filmId:row.film_id,subject:row.subject_value,object:row.object_value,scope:row.source_scope,polarity:row.polarity,route:row.route,method:row.method}:null;
+ const row=await one(db,'SELECT film_id,subject_value,object_value,source_scope,polarity,route,method,request_id FROM film_identity_evidence WHERE evidence_key=?',[String(key)]);
+ return row?{filmId:row.film_id,subject:row.subject_value,object:row.object_value,scope:row.source_scope,polarity:row.polarity,route:row.route,method:row.method,requestId:row.request_id}:null;
 }
 // The guard (positive) that the accepted-inference row of `key` is still stored for `filmId` under the rule scope. 3 binds.
 export function acceptedRowStoredGuard(key,filmId,scope){
@@ -56,4 +56,14 @@ export async function readWithdrawalOf(db,acceptedKey){
 // A document witness as ONE simple (non-recursive) guard condition: the owned Ratings document still has exactly the parts and etag the plan read. `fence` is {key, parts, etag} of `observeOwned`.
 export function documentWitnessGuard(fence){
  return {sql:'(SELECT COUNT(*) FROM ratings_document WHERE key=? AND etag=?)=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=?',params:[fence.key,fence.etag,fence.parts,fence.key,fence.parts]};
+}
+
+// The bounded CURRENT WITNESS of the recomputed uniqueness (review P1.1a): how many Films hold that stored year and the sum of their revisions. A Film that arrives (or a title that changes, which bumps the revision) in that year after the candidate
+// answer was read moves it. The candidate index must return the witness it was read under; the planner re-reads it and the batch asserts it.
+export async function readYearWitness(db,year){
+ const row=await one(db,"SELECT COUNT(*) AS n,COALESCE(SUM(r.revision),0) AS rev FROM film_metadata m LEFT JOIN canonical_revision r ON r.kind='film' AND r.id=m.film_id WHERE m.year=?",[year]);
+ return {count:Number(row?.n??0),revisionSum:Number(row?.rev??0)};
+}
+export function yearWitnessGuard(year,witness){
+ return {sql:"(SELECT COUNT(*) FROM film_metadata WHERE year=?)=? AND (SELECT COALESCE(SUM(r.revision),0) FROM film_metadata m LEFT JOIN canonical_revision r ON r.kind='film' AND r.id=m.film_id WHERE m.year=?)=?",params:[year,witness.count,year,witness.revisionSum]};
 }
