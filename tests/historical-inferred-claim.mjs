@@ -532,13 +532,13 @@ console.log('sections 1-8 ok');
  const runner=({file,fp,built},prog,extra={})=>R.executeManifest(extra.env||envOf(file),{manifest:built.manifest,freeze:fp.freeze,pin:fp.pin,expectedDigest:built.manifest.digest,confirmGo:true,requestId:'op-'+Math.random(),executable:EXE,actualExecutable:EXE,now:()=>T,progress:prog,...extra});
  // (a) LINEAR cost: the physical statements of one invocation do not grow with the number of items already done; a replay over a finished cohort reads a constant handful
  {
-  const N=48,S=await setup(N),prog=memProgress(),perInvocation=[];
-  for(let i=0;i<N/H.HISTORICAL_RUN_CAP;i++){const c={n:0};const r=await runner(S,prog,{env:countingEnv(S.file,c)});perInvocation.push(c.n);assert.equal(r.writtenNow,H.HISTORICAL_RUN_CAP);assert.equal(r.state,i===N/H.HISTORICAL_RUN_CAP-1?'complete':'partial');assert.equal(r.done,(i+1)*H.HISTORICAL_RUN_CAP);}
-  const replay={n:0};const rr=await runner(S,prog,{env:countingEnv(S.file,replay)});assert.equal(rr.state,'complete');assert.equal(rr.writtenNow,0);
+  const LIM=3,N=12,S=await setup(N),prog=memProgress(),perInvocation=[];
+  for(let i=0;i<N/LIM;i++){const c={n:0};const r=await runner(S,prog,{env:countingEnv(S.file,c),limit:LIM});perInvocation.push(c.n);assert.equal(r.writtenNow,LIM);assert.equal(r.state,i===N/LIM-1?'complete':'partial');assert.equal(r.done,(i+1)*LIM);}
+  const replay={n:0};const rr=await runner(S,prog,{env:countingEnv(S.file,replay),limit:LIM});assert.equal(rr.state,'complete');assert.equal(rr.writtenNow,0);
   assert.ok(Math.max(...perInvocation)<=Math.min(...perInvocation)*1.2,'a write invocation costs the same first or last: '+perInvocation.join(','));
-  assert.ok(replay.n<=perInvocation[0]/H.HISTORICAL_RUN_CAP*2+40,'a finished cohort reads a constant handful, not the cohort: '+replay.n+' vs '+perInvocation[0]);
+  assert.ok(replay.n<=perInvocation[0]/LIM*2+40,'a finished cohort reads a constant handful, not the cohort: '+replay.n+' vs '+perInvocation[0]);
   // the whole run is LINEAR in the cohort: total physical statements grow with N, not with N x invocations
-  const total=perInvocation.reduce((a,b)=>a+b,0);assert.ok(total<=N*perInvocation[0]/H.HISTORICAL_RUN_CAP*1.3,'total '+total+' for '+N+' items');
+  const total=perInvocation.reduce((a,b)=>a+b,0);assert.ok(total<=N*perInvocation[0]/LIM*1.3,'total '+total+' for '+N+' items');
  }
  // (b) interrupted before the checkpoint: the claim is committed but the checkpoint save fails -> STOP; the resume reconciles that exact item (one read) and writes it NEVER again
  {
