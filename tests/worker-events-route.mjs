@@ -92,4 +92,31 @@ const guard=async env=>{context.__env=env;try{await call("legacyJournalEffect(__
  calls.length=0;
  assert.equal(await persist(world({broken:true})),'event_publication_unavailable');assert.deepEqual(calls,[]);
 }
+// ---- AIR-720 review 6313670491 P1.3a: the ACTUAL Discovery writer with an injected UNKNOWN publication outcome keeps its in-flight registration (the drain proof never reports zero over it), while the caller still sees 'failed' ----
+{
+ const fs=await import('node:fs');
+ const {sqliteSync}=await import('./sqlite-session.mjs');
+ const file=migrated(Infinity);
+ const carrier=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
+ const installed=sqliteSync(['-bail',file],{input:carrier,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+ const env={DB:d1Standin(file),BUCKET:bucket()};
+ const saved={commit:context.commitPublishedPayload,mode:context.discoveryNewMode};
+ context.discoveryNewMode=()=>true;
+ const event={id:'discovery-x',type:'discovery',kind:'hour',at:'2026-12-09T10:00:00.000Z'};
+ const write=async()=>{context.__env=env;context.__event=event;return call('writeDiscoveryEvent(__env,__event)');};
+ // an exception of the commit (R2 put / index commit of unknown outcome): the caller-facing result is unchanged, the registration stays
+ context.commitPublishedPayload=async()=>{throw new Error('r2_put_outcome_unknown');};
+ assert.equal(await write(),'failed','the caller-facing failed result is preserved');
+ let rows=sql(file,'SELECT writer FROM event_write_inflight');assert.deepEqual(rows.map(row=>row.writer),['discovery'],'the unknown outcome leaves its registration unresolved');
+ sql(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-09T10:01:00.000Z',reason='c2' WHERE id=1");
+ const drained=await EventAuthority.legacyEventWritesDrained(env);
+ assert.equal(drained.closed,true);assert.equal(drained.drained,false,'closed, but NOT drained: the unknown outcome is unresolved');
+ assert.equal(drained.unresolved.length,1);
+ // a KNOWN settled commit releases its own registration only
+ sql(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-09T10:02:00.000Z',reason='open' WHERE id=1");
+ context.commitPublishedPayload=async()=>'written';
+ assert.equal(await write(),'written');
+ rows=sql(file,'SELECT writer FROM event_write_inflight');assert.equal(rows.length,1,'only the unresolved one remains; the settled write released its own token');
+ context.commitPublishedPayload=saved.commit;context.discoveryNewMode=saved.mode;
+}
 console.log('worker events route: ok');

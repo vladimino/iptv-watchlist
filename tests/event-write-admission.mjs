@@ -95,6 +95,20 @@ const fails=async(promise,pattern)=>{try{await promise;}catch(error){assert.matc
  let during=null;
  const out=await Authority.withLegacyEventWrite(w.env,'journal',async()=>{during=inflight();return 'put';});
  assert.equal(out,'put');assert.equal(during.length,1,'the effect runs inside a registration');assert.equal(during[0].writer,'journal');assert.equal(inflight().length,0,'released after the effect');
+ // 7a'. the registration asserts the marker itself (r2 at the generation read) as well as closed=0: a marker that moves between the precheck and the registration refuses the writer and never runs its effect
+ {
+  const race=world({route:'r2'});
+  let flipped=false;
+  const real=race.env.DB;
+  const db=new Proxy(real,{get(target,key){
+   if(key==='batch')return async list=>{if(!flipped){flipped=true;switchEventsToD1(race.file);}return target.batch(list);};
+   const value=target[key];return typeof value==='function'?value.bind(target):value;
+  }});
+  let ran=false;
+  await fails(Authority.withLegacyEventWrite({DB:db},'journal',async()=>{ran=true;}),/event_write_closed|event_authority_stale|event_authority_fence|event_authority_assert_ok|event_write_unavailable/);
+  assert.equal(ran,false,'the effect never started');
+  assert.equal(count(race.file,'event_write_inflight'),0,'no registration survives the refused writer');
+ }
  // 7b. close while an effect is in flight: the in-flight one is COUNTED and not drained; new registrations are refused and never run
  let release;const gate=new Promise(resolve=>{release=resolve;});
  const running=Authority.withLegacyEventWrite(w.env,'producer',()=>gate);

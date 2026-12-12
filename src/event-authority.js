@@ -188,7 +188,9 @@ export async function withLegacyEventWrite(env,writer,effect){
  if(authority.admission?.installed){
   token=globalThis.crypto.randomUUID();
   try{
+   // The registration commits only while the marker STILL proves `r2` at the generation just read AND admission is open (one commit-time condition, `legacyBatchCondition`), then the insert must change one row.
    await env.DB.batch([
+    fenceStatement(env,legacyBatchCondition(authority)),
     env.DB.prepare('INSERT INTO '+INFLIGHT_TABLE+' (token,writer,registered_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM '+ADMISSION_TABLE+' WHERE id=1 AND closed=0)').bind(token,String(writer).slice(0,64),new Date().toISOString()),
     fenceStatement(env,{sql:'changes() = 1',params:[]}),
    ]);

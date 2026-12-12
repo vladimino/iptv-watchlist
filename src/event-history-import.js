@@ -672,6 +672,47 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
  const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
  return {ready,accepted:ready&&!Object.values(acceptance).some(Boolean),latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance};
 }
+// ---- the guarded marker switch (H-4) -------------------------------------------------------------------------------------------------
+// ONE batch, committed atomically: the commit-time condition binds the switch to the facts that make it safe (the marker still `r2` at generation 0, the temporary write admission CLOSED, ZERO unresolved legacy
+// registrations, the accepted latest complete `final` pass still the latest and stable with nothing newer, no open exception, no unread, held or absent object, and the manifest and archive row counts the
+// parity was computed against), then the one UPDATE, then the assertion that it changed exactly one row. A false condition aborts the whole batch and the marker stays `r2`. Nothing here authorizes the switch: it
+// is the statement the owner-approved L3 window runs under the recorded GO, and it is inert until then.
+const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
+export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
+ +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
+ +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
+ +" AND (SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1)=?"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id>?)"
+ +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0)"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_exception WHERE state='open')"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_manifest WHERE state IN ('listed','changed','held') OR last_pass<?)"
+ +" AND (SELECT count(*) FROM event_import_manifest)=?"
+ +" AND (SELECT count(*) FROM event_record WHERE origin='archive')=?";
+export async function switchAuthority(env,{readiness,switchedAt}={}){
+ if(!readiness||readiness.accepted!==true||!Number.isInteger(readiness.latestCompletePass))throw switchError('event_switch_not_accepted');
+ if(typeof switchedAt!=='string'||switchedAt.length!==24)throw switchError('event_switch_invalid_time');
+ const authority=await readEventAuthority(env);
+ if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_switch_marker_not_r2');
+ if(!authority.admission?.installed||authority.admission.closed!==true)throw switchError('event_switch_admission_open');
+ const pass=readiness.latestCompletePass;
+ const manifest=Number((await first(env,"SELECT count(*) AS n FROM event_import_manifest")).n),archive=Number((await first(env,"SELECT count(*) AS n FROM event_record WHERE origin='archive'")).n);
+ const statements=[
+  fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,manifest,archive]}),
+  env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
+  fenceStatement(env,{sql:'changes() = 1',params:[]}),
+ ];
+ try{await env.DB.batch(statements);}
+ catch(error){
+  // A lost reply is read back, never re-run: the marker at `d1` generation 1 means the switch happened.
+  const after=await readEventAuthority(env).catch(()=>null);
+  if(after&&eventRoute(after)==='d1'&&after.generation===1)return {switched:true,lostReply:true};
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_switch_refused','condition_false');
+  throw switchError('event_switch_unavailable');
+ }
+ const after=await readEventAuthority(env);
+ if(!(eventRoute(after)==='d1'&&after.generation===1))throw switchError('event_switch_unavailable','not_read_back');
+ return {switched:true,lostReply:false};
+}
 export async function manifestCounts(env){
  const states=await rows(env,"SELECT state,count(*) AS n FROM event_import_manifest GROUP BY state ORDER BY state");
  return Object.fromEntries(states.map(row=>[row.state,Number(row.n)]));

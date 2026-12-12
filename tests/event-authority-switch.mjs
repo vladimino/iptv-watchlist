@@ -1,0 +1,77 @@
+// AIR-720 review P1.3a (H-4): the marker switch is ONE guarded batch. Its commit-time condition binds the switch to a CLOSED write admission, ZERO unresolved legacy registrations, the accepted latest complete `final`
+// pass (still the latest, nothing newer), no open exception or unread object, and the manifest and archive counts the parity was computed against; the UPDATE must change exactly one row; a lost reply is read back,
+// never re-run. Offline scratch sqlite only: nothing here applies a migration or touches production.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Import from '../src/event-history-import.js';
+import * as Authority from '../src/event-authority.js';
+
+const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
+const AT='2026-12-12T10:00:00.000Z';
+const world=({closed=true,pass=true}={})=>{
+ const file=migrated();
+ const r=sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);
+ if(closed)sql(file,`UPDATE event_write_admission SET closed=1,changed_at='${AT}',reason='c2' WHERE id=1`);
+ if(pass)sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('final','complete','t',1,0,0,0,0,0,'${AT}','${AT}')`);
+ return {file,env:{DB:d1Standin(file)}};
+};
+const marker=file=>sql(file,'SELECT mode,generation FROM event_authority WHERE id=1')[0];
+const accepted=async env=>{const readiness=await Import.switchReadiness(env,{legacyLink:{match:0},parity:{ok:true,pass:1}});assert.equal(readiness.accepted,true,JSON.stringify(readiness.blockers)+JSON.stringify(readiness.acceptance));return readiness;};
+const refuses=async(promise,code)=>{try{await promise;}catch(error){assert.equal(error.code,code,String(error.code)+' '+String(error.detail));return;}assert.fail('expected '+code);};
+
+// 1. the accepted, drained, closed window switches exactly once; a re-run is refused and changes nothing
+{
+ const w=world();
+ const readiness=await accepted(w.env);
+ const out=await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ assert.deepEqual(out,{switched:true,lostReply:false});
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_marker_not_r2');
+}
+// 2. refusals before any write: not accepted, admission open, wrong time
+{
+ const w=world();
+ await refuses(Import.switchAuthority(w.env,{readiness:{accepted:false},switchedAt:AT}),'event_switch_not_accepted');
+ const readiness=await accepted(w.env);
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:'bad'}),'event_switch_invalid_time');
+ sql(w.file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='open' WHERE id=1`);
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_admission_open');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
+}
+// 3. COMMIT-TIME binding: a state that moves AFTER the preconditions were read aborts the whole batch and leaves the marker `r2`
+const raced=async(mutate,expectCode='event_switch_refused')=>{
+ const w=world();
+ const readiness=await accepted(w.env);
+ let moved=false;
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{if(!moved){moved=true;mutate(w.file);}return target.batch(list);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),expectCode);
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0},'the marker stays r2');
+};
+await raced(file=>sql(file,"INSERT INTO event_write_inflight (token,writer,registered_at) VALUES ('t1','journal','"+AT+"')"));           // an unresolved legacy write appeared
+await raced(file=>sql(file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='open' WHERE id=1`));                    // admission was reopened
+await raced(file=>sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,started_at) VALUES ('final','listing','t','${AT}')`)); // a newer attempt exists
+await raced(file=>sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('verification','complete','t',1,0,1,0,0,0,'${AT}','${AT}')`)); // a newer complete pass
+// 4. a lost reply is read back: the batch committed, the answer was lost -> reported as switched, never re-run
+{
+ const w=world();
+ const readiness=await accepted(w.env);
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await target.batch(list);throw new Error('network lost the reply');};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ assert.deepEqual(await Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),{switched:true,lostReply:true});
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+}
+// 5. the unbound statement of the old runbook (an unconditional UPDATE by id) is gone from the plan: the only switch statement of the runbook is the guarded batch
+{
+ const runbook=fs.readFileSync(new URL('../docs/runbooks/events-c2-switch.md',import.meta.url),'utf8');
+ assert.match(runbook,/switchAuthority/);
+ assert.doesNotMatch(runbook,/Exactly one statement under the recorded GO: `UPDATE event_authority/);
+}
+console.log('event-authority-switch: ok');

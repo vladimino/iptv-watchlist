@@ -1205,14 +1205,19 @@ async function writeRatingsEvent(env,event){
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
-async function writeDiscoveryEvent(env,event){return legacyJournalEffect(env,'discovery',()=>writeDiscoveryEventLegacy(env,event));}
+// The caller-facing result of a failed publication commit is 'failed', normalized OUTSIDE the bracket: an exception of the commit has an UNKNOWN outcome, so it must leave the in-flight registration unresolved
+// (the drain proof never reports zero over it) and only then become the result the caller always saw.
+async function writeDiscoveryEvent(env,event){
+ try{return await legacyJournalEffect(env,'discovery',()=>writeDiscoveryEventLegacy(env,event));}
+ catch(error){if(error&&error.discoveryCommitFailed===true)return 'failed';throw error;}
+}
 async function writeDiscoveryEventLegacy(env,event){
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
  if(Number(event?.pub)===2){
   if(typeof commitPublishedPayload!=='function')return 'failed';
-  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch{return 'failed';}
+  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch(error){const failure=error&&typeof error==='object'?error:new Error(String(error));failure.discoveryCommitFailed=true;throw failure;}
  }
  const key=removalEventKey(event),httpMetadata={contentType:'application/json'};
  const saved=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagDoesNotMatch:'*'}});
