@@ -113,25 +113,25 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.equal(wrangler.split(W.CRON).length-1,1,'the reconcile cron (AIR-607) is declared exactly once, beside the four existing triggers, which stay');
 }
 
-// ---- the run reaches the Events Log with per-source counts; the reconcile delivers what a crashed instance left ----
+// ---- AIR-927: the run records per-source counts in its tick DIAGNOSTICS and publishes no per-tick Event; the reconcile delivers nothing for a tick a crashed instance left ----
 {
  const e=world({films:2});
  await W.run(e.env,{instance:'ce-00000001'},mockStep(),deps(upstream()));
- const events=[...e.bucket.objects.values()].map(body=>JSON.parse(body));
- assert.ok(events.length>=1,'the terminal outbox entry of the run was delivered');
- const total=events.reduce((sum,event)=>sum+(event.counts.films||0),0);
- assert.equal(total,2);
- const bySource=events.reduce((acc,event)=>{for(const [source,entry] of Object.entries(event.bySource))acc[source]=(acc[source]||0)+entry.requests;return acc;},{});
+ assert.equal(e.bucket.objects.size,0,'no per-tick Event object reaches the Events Log');
+ const ticks=rows(e.file,"SELECT counts_json,delivered_at FROM catalog_enrichment_tick WHERE state IN ('finished','stopped')");
+ assert.ok(ticks.length>=1,'the terminal tick of the run is recorded as diagnostics');
+ const parsed=ticks.map(row=>JSON.parse(row.counts_json));
+ assert.equal(parsed.reduce((sum,counts)=>sum+(counts.films||0),0),2);
+ const bySource=parsed.reduce((acc,counts)=>{for(const [source,entry] of Object.entries(counts.bySource||{}))acc[source]=(acc[source]||0)+entry.requests;return acc;},{});
  assert.deepEqual(bySource,{tmdb:2,wikidata:2},'source-specific request counts: one TMDB and one Wikidata request per Film, nothing for an inapplicable source');
- assert.ok(events.every(event=>event.type==='catalog_enrichment'&&!JSON.stringify(event).match(/film:tmdb/)),'counts only');
- assert.equal(rows(e.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL")[0].n,0,'every terminal entry is marked delivered');
- // a crashed instance leaves a terminal entry undelivered: the reconcile (the safety net) delivers it, once
+ assert.ok(ticks.every(row=>row.delivered_at===null),'a tick is not marked delivered: it owes nothing, and nothing is simulated');
+ // a crashed instance leaves a terminal entry: the reconcile (the safety net) publishes nothing for it, now or later
  const c=world({films:0});
  sqlite(c.file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('ce-00000009-0','${T}','${new Date(Date.parse(T)+60000).toISOString()}','stopped','{"films":1,"stop":"lease_lost","bySource":{}}');`);
  await W.reconcile(c.env,{clock:()=> '2026-11-26T14:00:00.000Z'});
- assert.equal(c.bucket.objects.size,1,'delivered by the reconcile');
  await W.reconcile(c.env,{clock:()=> '2026-11-26T15:00:00.000Z'});
- assert.equal(c.bucket.objects.size,1,'never duplicated');
+ assert.equal(c.bucket.objects.size,0,'nothing is published for the crashed tick');
+ assert.equal(rows(c.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE tick_id='ce-00000009-0' AND delivered_at IS NULL AND delivery_attempts=0")[0].n,1,'the row is untouched');
 }
 
 // ---- a yield and an error backoff are deliberate holds: the instance parks (one wait) and the held work is NOT mistaken for runnable work ----

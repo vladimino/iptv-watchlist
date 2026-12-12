@@ -309,14 +309,14 @@ await run(db,params(57,56));
  // the legacy Producer outcome drain and the legacy Catalog tick delivery on the migrated schema (publication gate off: no pub_mode is written or read as 2)
  const r2=bucket(),env={DB:db,BUCKET:r2};
  assert.deepEqual(await ProducerEvents.drainOutcomes(env,{nowMs:NOW0+3600000}),{taken:1,delivered:1,failed:0,conflicts:0});
- assert.deepEqual(await CatalogStore.deliverTicks(env,{nowMs:NOW0+3600000}),{taken:1,delivered:1,failed:0,conflicts:0});
- assert.equal(r2.objects.size,2);
+ assert.equal(CatalogStore.deliverTicks,undefined,'AIR-927: no per-tick delivery exists any more');
+ assert.equal(r2.objects.size,1,'only the Producer outcome reached R2; the tick published nothing');
  const outcome=sql(file,"SELECT * FROM canonical_producer_outcome WHERE id='canonical_producer-kept-e1-passed'")[0];
  assert.equal(outcome.state,'delivered');
  for(const key of Object.keys(before.canonical_producer_outcome[0]))if(!['state','attempts','delivered_at'].includes(key))assert.equal(outcome[key],before.canonical_producer_outcome[0][key],'outcome column '+key);
  assert.equal(outcome.pub_mode,null);
  const tick=sql(file,"SELECT * FROM catalog_enrichment_tick WHERE tick_id='ce-tick-kept'")[0];
- assert.ok(tick.delivered_at);assert.equal(tick.emission,undefined,'no emission column on hold');assert.equal(tick.pub_mode,null);
+ assert.equal(tick.delivered_at,null,'AIR-927: the tick is not marked delivered, it simply owes nothing');assert.equal(tick.emission,undefined,'no emission column on hold');assert.equal(tick.pub_mode,null);
  assert.equal(tick.counts_json,before.catalog_enrichment_tick[0].counts_json);
  assert.equal(sql(file,'SELECT COUNT(*) n FROM event_publication')[0].n,0);
  assert.deepEqual(sql(file,'SELECT * FROM canonical_producer_unit_result')[0].attempts,2);

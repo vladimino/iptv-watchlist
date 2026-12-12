@@ -63,7 +63,6 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(await E.admissionOpen(env),false,'the legacy period is not admission mode');
  assert.deepEqual(await E.sealEpisode(env,{now:NOW}),{sealed:false,reason:'absent'});
  assert.deepEqual(await E.deliverEpisodes(env,{nowMs:T0+HOUR}),{taken:0,delivered:0,failed:0,skipped:'absent'});
- assert.equal(await S.tickCoverageSchema(d1Standin(file)),'absent');
 }
 
 // ---- reportTick: coverage fixed at the terminal write, pointers only from a persisted tick ----
@@ -204,42 +203,24 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(episodes(file).length,0);
 }
 
-// ---- owed ticks: covered ticks leave the pending index for good; uncovered and legacy ticks still owe ----
+// ---- AIR-927: no tick owes a per-tick Event: covered, uncovered and legacy ticks alike publish nothing and are not counted as pending ----
 {
  const file=migratedEpisodeD1();const env=run(file);
  sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('legacy-null','2026-12-06T09:00:00.000Z','2026-12-06T09:00:01.000Z','finished','{}')");
  setRun(file,1);await E.openAdmission(env,{now:NOW});    // lower_gen 2
- // a growing covered history: every one of these is terminal, undelivered and covered
- for(let gen=2;gen<302;gen++){
+ for(let gen=2;gen<42;gen++){
   sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen,covered) VALUES ('c-g${gen}','2026-12-06T09:00:00.000Z','2026-12-06T09:00:02.000Z','finished','{}',${gen},1)`);
  }
- assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_pending_due WHERE state IN ('finished','stopped') AND delivered_at IS NULL AND finished_at IS NOT NULL AND covered IS NULL")[0].n,1,'the pending index holds only the uncovered tick; 300 covered diagnostics are not in it');
- const planQuery=S.dueQuery('tick_id','active').replace('<=?','<=9999999999999').replace('LIMIT ?','LIMIT 8');
- const plan=String(sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+planQuery+';',encoding:'utf8'}).stdout).replace(/\s+/g,' ');
- assert.match(plan,/catalog_enrichment_tick_pending_due/,'the owed read uses the pending index: '+plan);
- assert.doesNotMatch(plan,/SCAN catalog_enrichment_tick(?! USING)/,'no table scan: '+plan);
  control(file,'active');
- const stats=await S.deliverTicks(env,{nowMs:T0+9*HOUR});
- assert.deepEqual([stats.taken,stats.delivered],[1,1],'only the uncovered legacy tick is delivered per tick');
- assert.deepEqual(events(file).map(e=>e.id),['legacy-null']);
- assert.equal((await S.readMonitorFacts(env,{now:iso(T0+10*HOUR)})).delivery.pending,0,'the aggregate follows the same predicate: covered ticks are not pending');
+ assert.equal(S.deliverTicks,undefined);
+ await W.reconcile(env,{clock:()=>iso(T0+9*HOUR)});
+ assert.deepEqual(events(file).map(e=>e.id),[],'the uncovered legacy tick is not published per tick either');
+ assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE delivered_at IS NOT NULL")[0].n,0,'no delivered_at is simulated');
+ assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick")[0].n,41,'no tick row is deleted');
+ assert.equal(sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE covered=1")[0].n,40,'coverage is not rewritten');
+ const facts=await S.readMonitorFacts(env,{now:iso(T0+10*HOUR)});
+ assert.deepEqual([facts.delivery.pending,facts.delivery.retired],[0,true],'the Monitor reports a retired obligation');
 }
-// ---- a partial or unreadable coverage schema is never read as the legacy one ----
-{
- const file=migratedEpisodeD1();
- sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen,covered) VALUES ('c-g1','2026-12-06T09:00:00.000Z','2026-12-06T09:00:02.000Z','finished','{}',1,1)");
- control(file,'active');
- const real=d1Standin(file);
- const broken=new Proxy(real,{get(target,key){
-  if(key==='prepare')return sqlText=>{if(/pragma_table_info\('catalog_enrichment_tick'\)/.test(sqlText))throw new Error('catalog unreadable');return target.prepare(sqlText);};
-  const value=target[key];return typeof value==='function'?value.bind(target):value;}});
- assert.equal(await S.tickCoverageSchema(broken),'invalid');
- assert.deepEqual(await S.deliverTicks({DB:broken},{nowMs:T0+9*HOUR}),{taken:0,delivered:0,failed:0,conflicts:0,skipped:'schema_invalid'},'an unreadable membership probe publishes nothing');
- assert.equal(events(file).length,0);
- const facts=await S.readMonitorFacts({DB:broken},{now:iso(T0+10*HOUR)});
- assert.deepEqual([facts.delivery.pending,facts.delivery.unknown],[null,true],'the Monitor reports unknown, never zero');
-}
-
 // ---- publication: a lost reply is settled by the delivered marker; failure backs off per row ----
 {
  const file=migratedEpisodeD1();const real=d1Standin(file);
@@ -308,9 +289,8 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(episodes(file)[0].closed_through,1,'a retired (idle) instance: sealed');
 }
 
-// ---- ONE capability contract; the report refuses on an invalid capability and never leaves a covered-generation tick terminal with covered NULL ----
+// ---- the episode capability probe; the report refuses on an invalid capability and never leaves a covered-generation tick terminal with covered NULL ----
 {
- assert.equal(S.EPISODE_CAPABILITY_PROBE,E.EPISODE_PROBE,'store, report, delivery and Monitor use one probe');
  const file=migratedEpisodeD1();const real=d1Standin(file);let failProbe=false;
  const env={DB:{prepare:text=>{if(failProbe&&/pragma_table_info/.test(String(text)))throw new Error('probe down');return real.prepare(text);},batch:real.batch.bind(real)}};
  await E.openAdmission({DB:real},{now:NOW});
@@ -319,8 +299,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(await E.reportTick(env,{tickId:'p-g1',attemptGen:1,state:'finished',finishedAt:iso(T0+1000),counts:{units:1,steps:1,errors:0,failedStatements:0,bySource:SOURCE},stop:'idle',budget:{}}),false,'an invalid capability refuses the terminal report');
  failProbe=false;
  assert.deepEqual(sql(file,"SELECT state,finished_at,covered FROM catalog_enrichment_tick WHERE tick_id='p-g1'"),[{state:'started',finished_at:null,covered:null}],'an honest partial observation: no terminal write');
- const stats=await S.deliverTicks({DB:real},{nowMs:T0+HOUR});
- assert.equal(stats.delivered,0,'after recovery the unreported tick is never published per tick');
+ await W.reconcile({DB:real},{clock:()=>iso(T0+HOUR)});
  assert.equal(events(file).length,0);
 }
 console.log('catalog-enrichment-episode-d1: ok');
