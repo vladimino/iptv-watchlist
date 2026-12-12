@@ -2372,9 +2372,13 @@ export const FILES={
   "suite": "core",
   "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-shadow-ack-candidate.mjs": {
+  "suite": "core",
+  "note": "AIR-924 (ADR 0245 P8/G2 numbered-package preparation): the generator of the numbered shadow acknowledgement candidate is deterministic, pinned and verbatim; the predecessor guard and monotonic bump mechanics are proven on the real v73 chain with a parameterized number (not the final v74 to v75 chain, which needs the actual 0074). No wall-clock or ceiling."
+ },
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
-  "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; counts are asserted as relations, no wall-clock or ceiling."
+  "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-legacy-holder-loader.mjs": {
   "suite": "core",
