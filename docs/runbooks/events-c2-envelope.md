@@ -1,0 +1,63 @@
+# Events C2: the exact live envelope on the delivered checkout (AIR-720, prepared, not executed)
+
+Prepared by [AIR-720](https://trello.com/c/yO6f8omz) on the Controller's assignment after the inert delivery of [#1434](https://github.com/vladimino/iptv-watchlist/pull/1434) (merge `40a29733aebda8204c9f05be9b101dfa5b8af36f`). **This page grants nothing.** Every row below that writes needs its own operation-specific owner GO that names the pins and the checkout commit, and the whole window is an owner-approved L3 plan ([authorization](../process/authorization-and-escalation.md)). Code delivery is not activation. Read every present state live at the step that needs it: the values here are contracts and pins, not current facts.
+
+It does not repeat what is already accepted. The mechanics live in [the C2 switch runbook](events-c2-switch.md) (holdpoints H-0 to H-5, controls, drain proof, switch condition), [the path matrix](events-c2-path-matrix.md), [the history import runbook](events-history-import.md) (online import plan, transport limits, stop conditions) and [the staging apply runbook](events-staging-apply.md). This page orders them into one envelope, names the pins and the remaining prerequisites, and marks the real gaps.
+
+## Pins on the delivered checkout
+
+Recompute with `--pins` at the checkout named in the GO; a changed pinned file is a new digest and a fresh GO. Both `--pins` calls need no credential and no network.
+
+| Operator | Command | Composite SHA-256 at `40a2973` |
+| --- | --- | --- |
+| History import | `node scripts/events-history-import-production.mjs --pins` | `86f050fb5ef41038bf79f38b0b0578af1e2786c622be1aad3581a3cfa8ca6de2` |
+| Authority switch | `node scripts/events-authority-switch-production.mjs --pins` | `abae8193b004b68f846b0a9580e29edbc421d3fcfb4342a0919fef1b9e742b03` |
+
+Target for every step: production D1 `iptv`, UUID `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` (identity re-verified by each operator's `--status`; a name or an environment variable is never an identity). Credentials only from the local `D1_BACKFILL_*` / `R2_SNAPSHOT_*` environment, never printed. The deployed Worker version is read live and pinned for the whole window (H-2 leg 3); it is not recorded here.
+
+## Remaining prerequisites (what is not delivered or not done)
+
+| # | Prerequisite | State on the delivered checkout | Needs |
+| --- | --- | --- | --- |
+| P1 | AIR-928 linked per-tick cleanup complete | Live only. The importer fails closed on the per-tick cohort (`retired_per_tick_cohort`) and refuses ambiguous Catalog Enrichment objects, so no further import pass runs before it. A separate owner GO is recorded; completion is read from its published result | Confirmed completion; the retained set and the additions count are the check ([import runbook](events-history-import.md)) |
+| P2 | Staging schema, owner-assigned number 0074 | Unnumbered carrier [`migrations/staged/event-generation-staging.sql`](../../migrations/staged/event-generation-staging.sql). No numbered file, no `v74` window manifest entry and no regenerated reference exist yet; they are created at numbering time in the owner-approved PR ([staging apply](events-staging-apply.md#apply-owner-gated-the-existing-operator-a-new-manifest-entry-at-numbering-time)) | Owner's exact apply approval under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068); the applied schema must precede the switch, because without it an Event above the inline bound (an EPG Watchlist diff over 1,000 references or 90,000 bytes) is refused whole after the switch |
+| P3 | Write-admission carrier | Unnumbered carrier [`migrations/staged/event-write-admission.sql`](../../migrations/staged/event-write-admission.sql), **no number reserved**. H-2a needs it installed with `closed=0` and an empty registry before the window, and installed before the pinned version is deployed where the schedule allows | An owner-assigned number (the next free after 0074 is the owner's call), the exact apply approval and the same delivery gate. Offline proof `tests/event-write-admission.mjs` |
+| P4 | Operator for the admission row | **Gap.** The row is closed and reopened only by raw SQL in the tests. No delivered operator closes it (H-1), reads its readback with `changed_at` (H-2a) or reopens it (H-5); `--status` of the switch operator only reads it | A decision between a minimal guarded `--admission close|open` command in the switch operator (same GO, pin, confirm and zero-retry gates, read-back, lost reply read back) and a one-statement owner-run change under the GO. Either is part of the same envelope, not a new design; the first needs a small PR and a recomputed switch pin |
+| P5 | Provider measurement of staging | Offline harness only. The provider scratch preflight (exact scratch account and database identity, expected schema and authority pins, provider metadata check) is **not implemented**; every setup publication now stops on a committed-but-unconfirmed read-back | Either implement that preflight and run under an owner-approved scratch database, or an owner decision that the offline accounting is sufficient for the first activation. Not a precondition of the import or the switch; it bounds the first live Event above the inline bound ([staging apply](events-staging-apply.md#provider-measurement-separately-gated-not-executed)) |
+| P6 | Named live evidence, not gates | (a) Provider acceptance of the mixed bound/rendered atomic batch. It is exercised only when the measure step finds a row whose rendered parent INSERT exceeds 100 KB; the [AIR-792 inventory](../evidence/events/air-792-events-items-inventory-2026-12-05.md) (2,102 objects, 3,127 B raw maximum, a dated planning input) suggests none, re-measured at E3.2. (b) Provider acceptance of the `sqlite_sequence` write of the seed. Needed only if the post-drain `--status` reports `behind: true` | Recorded at the step that first needs it, with the abort the owner names; never a retry |
+
+## The envelope, in order
+
+Each row stops at the first failed readback. "GO" means a separate owner GO naming the pins above, the checkout commit and the holdpoint; "read" needs none. Window times are Europe/Madrid with UTC where it matters for logs; plan the window by the quantified model in [H-0 to H-5](events-c2-switch.md).
+
+| Step | Operation | Tool and exact form | Authority | Readback and holdpoint | Stop |
+| --- | --- | --- | --- | --- | --- |
+| E0.1 | Pins and checkout | both `--pins` calls on a clean checkout at the GO commit | read | digests equal the table; `git status` clean | any difference |
+| E0.2 | Live state | `events-history-import-production.mjs --status`; `events-authority-switch-production.mjs --status` (reports marker, admission and `seq {served, counter, behind}`); read-only IPTV MCP reads of lease, flag and Task state | read | schema at least 70; marker `r2` generation 0; `explicit_r2`; AIR-928 complete (P1); import manifest counts as the GO expects | mismatch |
+| E1.1 | Staging schema (P2) | owner-approved numbered window operator, `--status` then `--apply` with exact pins (shape as the [0068](prediction-migration-control-0068-apply.md) and v69 applies) | GO, schema delivery gate | version bump, nine staging objects, five re-created guards, `eventRecordSchemaVerdict` `active`, `stagingSchemaInstalled` true, zero `event_stage` rows | partial presence or an unmoved version with present objects |
+| E1.2 | Admission carrier (P3) | same operator and gate, own number | GO, schema delivery gate | table present, `closed=0`, registry empty, the carrier install time recorded (H-2 leg 3) | as E1.1 |
+| E2 | Optional provider measurement (P5) | `events-staging-measure.mjs --provider` | GO, owner-approved scratch database | per the staging apply runbook | hard budget or an uncertain write: `incomplete` |
+| E3 | Online import | the nine steps of the [online import plan](events-history-import.md#online-import-plan-air-795-prepared-8-dec-2026-not-executed): `--measure`, `--listing --kind baseline`, `--read`, `--apply`, `--decisions` and the owner's exact-etag dispositions, verification passes, `--legacy-link`, `--parity`, `--readiness` | GO | verification pass `new = changed = absent = 0`, both sweeps `done`, `openExceptions = 0`, parity `ok`, readiness `ready: true` (`accepted: false` is expected before the final pass) | any stop condition of that plan |
+| E4.0 | H-0 preflight | `--status` of both operators; the controls' present modes recorded | read | carrier installed and open; pinned version recorded; `seq.behind` noted but **not** used as a seed target; no obligation that no step can drain | any open obligation |
+| E4.1 | H-1 drain, then controls | the per-path controls and readbacks of the [H-1 table](events-c2-switch.md); drain before closing where a close blocks its own drain | GO | every readback as listed | any readback missing |
+| E4.2 | H-2 / H-2a drain proof; close admission | close the row (P4); then `legacyEventWritesDrained`: closed and zero unresolved registrations, plus the four legs of H-2 | GO | `closed=1` with `changed_at`; zero unresolved tokens; an unresolved token is never released by a timer | token left, unknown outcome |
+| E4.3 | H-3 final fenced pass | `events-history-import-production.mjs --listing --kind final` (refused unless closed and drained), then `--read`, `--apply` to `done`, `--legacy-link --queue-file`, `--parity`, `--readiness --legacy-link-file --parity-file --out-file` | GO | `final` pass new, changed and absent all zero; `readiness.accepted: true`; no other importer, disposition, exception or cleanup operator runs from here to E4.5 | any key appears: a new `final` pass is required |
+| E4.4 | Seed, only if needed | read `--status` again after the drain; if `behind: true`: `events-authority-switch-production.mjs --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <link>` with N at or above the fresh `served` | GO | counter at or above `served` read back; a refusal `event_seed_refused` means a publication landed after the read: re-read and run again under the same GO, never automatically. Provider acceptance is P6(b) | provider refuses the `sqlite_sequence` write: abort before E4.5 (admission reopens, nothing switched) |
+| E4.5 | H-4 the one switch | `events-authority-switch-production.mjs --switch --readiness-file <E4.3 out-file> --target iptv --confirm switch --operator-sha256 <digest> --go <link>`, then the tail check | GO | marker `d1` generation 1 read back (a lost reply is read back by the library, never re-run); tail listing equals the final pass; a tail key is an R1 evidence exception for an owner forward fix | `event_switch_refused`, `event_switch_seq_behind`, `event_switch_admission_open`: the marker stays `r2`, abort or resume as H-3 says |
+| E4.6 | H-5 verify and resume | reopen the admission row (P4) **after** the marker is `d1`; read-only `GET /api/events` checks against the pre-switch listing; legacy writers refuse; no synthetic publication | GO for the reopen | first live `seq` above the highest legacy head, obtained only by a natural publication; every control restored to its recorded mode | any mismatch: forward fix on the D1 route, the marker is terminal |
+| E5 | Acceptance | natural runs of each writer family; owner product check | read | the [Verification queue](../process/trello-card-conventions.md#board-state-верификация) handoff, not a Done claim | — |
+
+## Boundaries that hold for every row
+
+- One operator invocation does one bounded step with zero write retries; a write of unknown outcome latches the invocation and is reconciled with the operator's `--status`, never blind-retried.
+- Before E4.5 the window is abortable: set `closed=0`, restore each prior control, nothing user-visible changed. After E4.5 there is no way back; code rollback does not revert D1 data or the marker.
+- The legacy R2 retirement (`events/items/`, `events/pub/` writers, `bootstrapEvents`, the legacy reader) is the next owner-approved step (ADR 0240 decision 10), outside this envelope.
+- Not authorized by this page: any schema apply, provider request, listing, import pass, control change, drain, switch, flag, Task, Access change, deletion or backfill.
+
+## What the owner decides to start (three inputs, no design question)
+
+1. The number for the admission carrier (P3) and the exact apply approvals for E1.
+2. The admission-row operator form (P4).
+3. Whether E2 (P5) runs or the offline accounting is accepted.
+
+AIR-928 completion (P1) and the GO for each live row are given separately by the owner through the Controller.
