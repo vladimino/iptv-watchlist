@@ -101,11 +101,26 @@ function limboFilmsComputed(base,overlay){
  }
  return films;
 }
+function limboRetry(fact){
+ if(!fact||(fact.kind==null&&fact.retryAt==null&&!(Number.isInteger(fact.attempts)&&fact.attempts>0)))return null;
+ return {attempts:Number.isInteger(fact.attempts)?fact.attempts:null,retryAt:fact.retryAt??null,failedAt:fact.failedAt??null,kind:fact.kind??null,lastRunId:fact.lastRunId??null,scope:null};
+}
 function limboComputedQueue(base,overlay,now){
- const membership={};
- for(const record of base.records.films){const fact=overlay.byStoredId?.[record.storedId];membership[record.id]=fact?fact.outstanding:null;}
- for(const extra of overlay.extras||[]){const id=canonicalFilmId(extra.filmId);if(id)membership[id]=true;}
- return {computed:true,membership,retries:{},counts:overlay.counts,sample:[],sampleDeferred:[],sampleExhausted:[],programmeRunId:null,observedAt:now,lastCheckAt:null,lastBatch:null,refreshedAt:null,hotPending:[],coldPending:[],pending:[]};
+ const membership={},retries={};
+ for(const record of base.records.films){
+  const fact=overlay.byStoredId?.[record.storedId];
+  membership[record.id]=fact?fact.outstanding:null;
+  const retry=limboRetry(fact);
+  if(retry)retries[record.id]=retry;
+ }
+ for(const extra of overlay.extras||[]){
+  const id=canonicalFilmId(extra.filmId);
+  if(!id)continue;
+  membership[id]=true;
+  const retry=limboRetry(extra);
+  if(retry)retries[id]=retry;
+ }
+ return {computed:true,membership,retries,counts:overlay.counts,sample:overlay.sample||[],sampleFrontier:overlay.sampleFrontier||[],sampleDeferred:[],sampleExhausted:[],programmeRunId:null,observedAt:now,lastCheckAt:null,lastBatch:null,refreshedAt:null,frontier:overlay.frontier??null,hotPending:[],coldPending:[],pending:[]};
 }
 async function adminLimboLoadComputed(env,base,overlay){
  const cache=ADMIN_LIMBO_CACHE;

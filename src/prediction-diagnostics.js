@@ -268,15 +268,8 @@ async function loadPredictionQueueSnapshot(env){
  if(typeof PredictionComputedDiagnostics!=='undefined'){
   const reader=PredictionComputedDiagnostics.readerFor(env);
   if(!reader)return {queue:null,queueStatus:'unavailable',cause:'reader_unavailable'};
-  try{
-   return await reader.operation({
-    legacy:()=>loadPredictionQueueSnapshotLegacy(env),
-    filmId:async()=>({queue:null,queueStatus:'computed',pending:(query,now)=>reader.pending(query,now)}),
-   });
-  }catch(error){
-   if(error?.name==='ComputedDiagnosticsError')return {queue:null,queueStatus:'unavailable',cause:error.code};
-   throw error;
-  }
+  // The page itself opens the pin. A route read here would close before the planner and retry reads.
+  return {queue:null,queueStatus:'computed',reader,env};
  }
  return loadPredictionQueueSnapshotLegacy(env);
 }
@@ -637,12 +630,26 @@ function predictionPendingPage(snapshot,query,now){
  const nextCursor=cursor.offset+items.length<rows.length?predictionDiagnosticEncodeCursor({...identity,offset:cursor.offset+items.length}):null;
  return {atomic:false,status:'recorded',filter:parsed.filter,snapshot:identity,items,nextCursor};
 }
-function predictionPendingPageComputed(snapshot,query,now){
+async function predictionPendingPageComputed(snapshot,query,now){
  const parsed=predictionPendingQuery(query);
  if(parsed.error)return parsed;
- if(parsed.cursor&&parsed.cursor.startsWith('pd1.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
- if(typeof snapshot.pending!=='function')return {atomic:false,status:'unavailable',cause:snapshot.cause||'queue_unavailable',filter:parsed.filter,items:[],nextCursor:null};
- return snapshot.pending(parsed,now);
+ const reader=snapshot.reader;
+ if(!reader||typeof reader.operation!=='function'||typeof reader.pending!=='function')return {atomic:false,status:'unavailable',cause:snapshot.cause||'reader_unavailable',filter:parsed.filter,items:[],nextCursor:null};
+ try{
+  return await reader.operation({
+   legacy:async()=>{
+    if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd2.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
+    return predictionPendingPage(await loadPredictionQueueSnapshotLegacy(snapshot.env),query,now);
+   },
+   filmId:async()=>{
+    if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd1.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
+    return reader.pending(parsed,now);
+   },
+  });
+ }catch(error){
+  if(error?.name==='ComputedDiagnosticsError')return {atomic:false,status:'unavailable',cause:error.code,filter:parsed.filter,items:[],nextCursor:null};
+  throw error;
+ }
 }
 
 // Read-only parity of the actual hot outstanding work against the persisted hot queue (AIR-536).

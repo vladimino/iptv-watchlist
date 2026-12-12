@@ -64,7 +64,7 @@ function filmSql(id,{hot=false,pointer=null,need=true}={}){
  if(pointer)out.push(...pointerSql(id,pointer));
  return out;
 }
-function world(routeMode='film_id'){
+function world(routeMode='film_id',contextValue=CONTEXT){
  const file=path.join(dir,'p17d-'+process.pid+'-'+Math.random().toString(16).slice(2)+'.sqlite');
  fs.copyFileSync(template,file);
  const rows=[
@@ -84,9 +84,9 @@ function world(routeMode='film_id'){
  const verdictOf=async facts=>new Map(facts.map(fact=>[fact.filmId,fact.filmId==='film:frontier'?{verdict:'unknown',migration:false}:{verdict:'compatible',migration:false}]));
  const planner=S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf});
  let mode=routeMode,token='t1',reads=0;
- const facade={route:async()=>{reads++;if(mode==='move'&&reads>1)return {route:'legacy',token:'t2'};if(mode==='unreadable')return {problem:'marker_down'};return {route:mode==='move'?'film_id':mode,token};}};
- const reader=D.createComputedDiagnostics({db,facade,planner,context:async()=>CONTEXT,resolveFilmId:async storedId=>storedId==='stored-hot'?{state:'ok',filmId:'film:hot'}:storedId==='stored-unknown'?{state:'absent'}:typeof storedId==='string'&&storedId.startsWith('film:')?{state:'ok',filmId:storedId}:null});
- return {reader,texts,facade,setRoute:value=>{mode=value;token='t1';reads=0;}};
+ const facade={route:async()=>{reads++;if(mode==='move'&&reads>1)return {route:'legacy',token:'t2'};if(mode==='retoken'&&reads>1)return {route:'film_id',token:'t2'};if(mode==='unread'&&reads>1)return {problem:'marker_down'};if(mode==='unreadable')return {problem:'marker_down'};return {route:mode==='move'||mode==='retoken'||mode==='unread'?'film_id':mode,token};}};
+ const reader=D.createComputedDiagnostics({db,facade,planner,context:async()=>contextValue,resolveFilmId:async storedId=>storedId==='stored-hot'?{state:'ok',filmId:'film:hot'}:storedId==='stored-unknown'?{state:'absent'}:typeof storedId==='string'&&storedId.startsWith('film:')?{state:'ok',filmId:storedId}:null});
+ return {reader,texts,file,facade,setRoute:value=>{mode=value;token='t1';reads=0;}};
 }
 
 {
@@ -180,6 +180,33 @@ function world(routeMode='film_id'){
  assert.equal(stale.status,'snapshot_changed');
  const bad=await reader.pending({filter:'all',limit:1,cursor:'pd2.not-json'},NOW);
  assert.match(bad.error,/cursor/);
+ const first=await reader.pending({filter:'all',limit:1},NOW);
+ assert.ok(first.nextCursor&&first.nextCursor.length<=500,first.nextCursor);
+ const crossed=await reader.pending({filter:'eligible',limit:1,cursor:first.nextCursor},NOW);
+ assert.equal(crossed.status,'snapshot_changed');
+ const badTuple='pd2.'+encodeURIComponent(JSON.stringify({v:2,stream:'eligible',tuple:[1],filmId:null,filter:'all',ctx:'x'}));
+ const shaped=await reader.pending({filter:'all',limit:1,cursor:badTuple},NOW);
+ assert.match(shaped.error,/cursor/);
+}
+{
+ const holder={...CONTEXT};
+ const bound=world('film_id',holder);
+ const opened=await bound.reader.pending({filter:'all',limit:1},NOW);
+ const before=bound.texts.length;
+ holder.profileHash=hx('other-profile');
+ const staleContext=await bound.reader.pending({filter:'all',limit:1,cursor:opened.nextCursor},NOW);
+ assert.equal(staleContext.status,'snapshot_changed');
+ assert.equal(bound.texts.length,before,'a cursor from another context reads no table');
+}
+{
+ const during=world('move');
+ const loads=[];
+ await assert.rejects(()=>during.reader.operation({legacy:async()=>{loads.push('queue');},filmId:()=>during.reader.pending({filter:'all',limit:1},NOW)}),error=>error instanceof D.ComputedDiagnosticsError&&error.code==='route_moved');
+ assert.deepEqual(loads,[]);
+ assert.equal(during.texts.some(text=>/prediction-queue/.test(text)),false);
+ const retoken=world('retoken');
+ await assert.rejects(()=>retoken.reader.operation({legacy:async()=>{loads.push('queue');},filmId:()=>retoken.reader.pending({filter:'all',limit:1},NOW)}),error=>error.code==='route_moved');
+ assert.deepEqual(loads,[]);
 }
 
 {
@@ -214,6 +241,31 @@ function world(routeMode='film_id'){
  const frontier=health.issues.find(item=>item.subject.id==='prediction_frontier');
  assert.equal(frontier.evidence.completeness,'partial');
  assert.equal(frontier.affected.count,1);
+ assert.deepEqual(frontier.affected.sample,['film:frontier']);
+ const eligibleIssue=health.issues.find(item=>item.reason==='eligible_work_without_runs');
+ assert.equal(eligibleIssue.affected.sample.includes('film:frontier'),false);
+ assert.ok(eligibleIssue.affected.sample.includes('film:hot'));
+ const queued=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
+  predictionQueue:{...overlay,lastCheckAt:iso(NOW-3600000),lastBatch:{finishedAt:iso(NOW-3600000),stage:'complete',reason:'time_budget'}},
+ });
+ assert.equal(queued.issues.find(item=>item.subject.id==='prediction').reason,'work_pending');
+ const recoveryOnly=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
+  predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:0,exhausted:0,recoveryWaiting:1,staged:0},frontier:{hot:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestAgeIsLowerBound:false},cold:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestAgeIsLowerBound:false}}},
+ });
+ assert.equal(recoveryOnly.issues.find(item=>item.subject.id==='prediction_recovery').reason,'progress_unknown');
+ assert.equal(recoveryOnly.issues.some(item=>item.reason==='eligible_work_without_runs'),false);
+ const heldOnly=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
+  predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:0,exhausted:0,recoveryWaiting:0,staged:2}},
+ });
+ assert.equal(heldOnly.issues.find(item=>item.subject.id==='prediction_held').reason,'progress_unknown');
+ const retryOnly=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
+  predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:1,exhausted:0,recoveryWaiting:0,staged:0,nextRetryAt:iso(NOW+7*DAY)},sampleDeferred:['film:backoff']},
+ });
+ assert.equal(retryOnly.issues.find(item=>item.subject.id==='prediction').reason,'backoff_beyond_policy');
 }
 
 {
@@ -245,6 +297,174 @@ function world(routeMode='film_id'){
  const legacy=await context.adminLimboLoad({BUCKET:bucket},false);
  assert.ok(gets.some(key=>String(key).includes('prediction-queue.json')));
  assert.equal(legacy.queue.present,true);
+}
+
+{
+ const base=world();
+ const gets=[];
+ const tuple={programmeRunId:'run-1',generationEtag:'g',programmeEtag:'p',titlesVersion:'t',peopleVersion:'u',reviewsVersion:'r'};
+ const context=vm.createContext({
+  canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
+  adminSameTuple(left,right){return !!left&&!!right&&left.programmeRunId===right.programmeRunId&&left.generationEtag===right.generationEtag&&left.programmeEtag===right.programmeEtag&&left.titlesVersion===right.titlesVersion&&left.peopleVersion===right.peopleVersion&&left.reviewsVersion===right.reviewsVersion;},
+  adminEncodePin(value){return ['2',value.programmeRunId,value.generationEtag,value.programmeEtag,value.titlesVersion??'',value.peopleVersion??'',value.reviewsVersion??''].map(part=>encodeURIComponent(part)).join('|');},
+  adminDecodePin(raw){if(typeof raw!=='string'||!raw||raw.length>2000)return null;const parts=raw.split('|');if(parts.length!==7||parts[0]!=='2')return null;let decoded;try{decoded=parts.map(part=>decodeURIComponent(part));}catch{return null;}if(!decoded[1]||!decoded[2]||!decoded[3])return null;return {programmeRunId:decoded[1],generationEtag:decoded[2],programmeEtag:decoded[3],titlesVersion:decoded[4]||null,peopleVersion:decoded[5]||null,reviewsVersion:decoded[6]||null};},
+  ADMIN_PIN_MAX:2000,
+  ENRICHMENT_KEY:'enrichment/',
+  adminLoadSnapshot:async()=>({error:null,tuple:{...tuple},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  adminReadObject:async(_bucket,key)=>{gets.push('read:'+key);return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
+  derivedViewIndex:async()=>{gets.push('index');return {};},
+  viewIndexD1Version:async()=>'token',
+  discoveryIndexRead:async()=>({state:'unavailable',reasons:['index_unavailable'],programmeRunId:null,manifest:null,records:[]}),
+  PredictionComputedDiagnostics:{readerFor:()=>base.reader},
+ });
+ vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
+ const env={BUCKET:{get:async key=>{gets.push(key);return {text:async()=>'x'.repeat(2_000_000)};}}};
+ const first=await context.adminLimboLoad(env,false);
+ const second=await context.adminLimboLoad(env,false);
+ assert.equal(gets.length,0);
+ assert.equal(first.films,second.films,'an unchanged projection reuses the cached films');
+ assert.equal(first.tuple.queueVersion,second.tuple.queueVersion);
+ assert.match(first.tuple.queueVersion,/^c1\.[0-9a-f]{64}$/);
+ const pin=context.limboDecodePin(context.limboEncodePin(first.tuple));
+ assert.equal(context.limboSameTuple(pin,second.tuple),true);
+ const backoff=first.films.find(film=>film.id==='film:backoff');
+ assert.equal(backoff.prediction.attempts,2);
+ assert.equal(backoff.prediction.failureReason,'validation_error');
+ assert.equal(first.queueBody.retries['film:backoff'].retryAt,iso(NOW+DAY));
+ assert.equal(first.queueBody.retries['film:backoff'].lastRunId,'run-b');
+ const filmHealth=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},
+  films:[{id:'film:backoff',observedAt:iso(NOW),prediction:{status:'missing',updatedAt:null,attempts:2}}],
+  predictionQueue:first.queueBody,
+ });
+ const filmReason=filmHealth.issues.find(item=>item.subject.id==='film:backoff'&&item.subsystem==='prediction').reason;
+ assert.notEqual(filmReason,'work_queued');
+ assert.equal(filmReason,'backoff_beyond_policy');
+ const waiting=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},
+  films:[{id:'film:soon',observedAt:iso(NOW),prediction:{status:'missing',updatedAt:null,attempts:2}}],
+  predictionQueue:{computed:true,observedAt:iso(NOW),membership:{'film:soon':true},retries:{'film:soon':{attempts:2,retryAt:iso(NOW+3600000),failedAt:iso(NOW-3600000),kind:'validation_error',lastRunId:'run-b'}},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:1,exhausted:0,recoveryWaiting:0,staged:0,nextRetryAt:iso(NOW+3600000)}},
+ });
+ assert.equal(waiting.issues.find(item=>item.subject.id==='film:soon'&&item.subsystem==='prediction').reason,'retry_waiting');
+ const countsOf=body=>[body.counts.provenEligible,body.counts.eligible,body.counts.unclassified,body.counts.deferred,body.counts.exhausted,body.counts.recoveryWaiting,body.counts.staged].join(',');
+ const beforeCounts=countsOf(first.queueBody);
+ sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:cold';\n${filmSql('film:swap').join(';\n')}`);
+ const swapped=await context.adminLimboLoad(env,false);
+ assert.equal(countsOf(swapped.queueBody),beforeCounts,'the replacement keeps the aggregate counts');
+ assert.notEqual(swapped.tuple.queueVersion,first.tuple.queueVersion);
+ assert.notEqual(swapped.films,first.films);
+ assert.equal(swapped.films.some(film=>film.id==='film:cold'),false);
+ assert.equal(swapped.films.some(film=>film.id==='film:swap'),true);
+ assert.equal(context.limboSameTuple(pin,swapped.tuple),false,'the pin minted for the previous identities is stale');
+ sql(base.file,`UPDATE film_prediction_retry SET kind='parse_error', attempts=3 WHERE film_id='film:backoff'`);
+ const retried=await context.adminLimboLoad(env,false);
+ assert.equal(countsOf(retried.queueBody),beforeCounts);
+ assert.notEqual(retried.tuple.queueVersion,swapped.tuple.queueVersion);
+ assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.failureReason,'parse_error');
+ assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.attempts,3);
+ assert.equal(context.limboSameTuple(pin,retried.tuple),false);
+ assert.equal(gets.length,0,'a changed projection still does not GET the queue object');
+}
+
+{
+ const bulk=world();
+ const statements=[];
+ for(let i=0;i<400;i++)statements.push(...filmSql('film:bulk-'+i));
+ sql(bulk.file,statements.join(';\n'));
+ const gets=[];
+ const context=vm.createContext({
+  canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
+  adminSameTuple:()=>false,
+  ENRICHMENT_KEY:'enrichment/',
+  adminLoadSnapshot:async()=>({error:null,tuple:{programmeRunId:'run-1'},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  adminReadObject:async()=>{gets.push('read');return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
+  derivedViewIndex:async()=>{gets.push('index');return {};},
+  viewIndexD1Version:async()=>'token',
+  discoveryIndexRead:async()=>({state:'unavailable',reasons:['index_unavailable'],programmeRunId:null,manifest:null,records:[]}),
+  PredictionComputedDiagnostics:{readerFor:()=>bulk.reader},
+ });
+ vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
+ const before=process.memoryUsage().heapUsed;
+ const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},false);
+ const grown=process.memoryUsage().heapUsed-before;
+ assert.equal(gets.length,0);
+ assert.ok(snapshot.films.length>400,String(snapshot.films.length));
+ assert.ok(grown<48*1024*1024,'new-path limbo heap delta '+grown);
+}
+
+{
+ const caller=vm.createContext({Date,Map,Set,JSON,encodeURIComponent,decodeURIComponent,Math,Number,String,Array,Object,Error,Promise});
+ vm.runInContext(fs.readFileSync('src/prediction-diagnostics.js','utf8'),caller,{filename:'src/prediction-diagnostics.js'});
+ const loads=[];
+ caller.loadJSON=async()=>{loads.push('queue');return null;};
+ const ask=async(routeMode,query)=>{
+  loads.length=0;
+  const opened=world(routeMode);
+  caller.PredictionComputedDiagnostics={readerFor:()=>opened.reader};
+  const page=await caller.predictionPendingPage(await caller.loadPredictionQueueSnapshot({}),query,NOW);
+  return {page,loads:[...loads]};
+ };
+ const opened=await ask('film_id',{filter:'all',limit:1});
+ assert.equal(opened.page.status,'recorded');
+ assert.equal(opened.page.items[0].filmId,'film:hot');
+ assert.deepEqual(opened.loads,[]);
+ for(const mode of ['move','retoken','unread']){
+  const refused=await ask(mode,{filter:'all',limit:1});
+  assert.equal(refused.page.status,'unavailable',mode);
+  assert.equal(refused.page.cause,'route_moved',mode);
+  assert.deepEqual(refused.loads,[],mode);
+ }
+ const marker=await ask('unreadable',{filter:'all',limit:1});
+ assert.equal(marker.page.cause,'route_unreadable');
+ assert.deepEqual(marker.loads,[]);
+ const foreign=await ask('legacy',{filter:'all',limit:1,cursor:'pd2.'+encodeURIComponent('{"v":2}')});
+ assert.equal(foreign.page.status,'snapshot_changed');
+ assert.deepEqual(foreign.loads,[],'a pd2 cursor on the legacy route does not read the queue');
+}
+
+{
+ const footer=vm.createContext({Date,Map,Set,JSON,encodeURIComponent,decodeURIComponent,Math,Number,String,Array,Object,Error,Promise});
+ for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js'])vm.runInContext(fs.readFileSync(file,'utf8'),footer,{filename:file});
+ const keys=[];
+ const nowMs=Date.now();
+ const programme={runId:'run-1',films:[1,2,3,4].map(n=>({id:'tmdb_'+n,tmdbId:String(n),shows:[{start:nowMs}]})).concat([{id:'tmdb_5',tmdbId:'5',shows:[]}]),stats:{}};
+ footer.loadJSON=async(_env,key)=>{keys.push(String(key));if(String(key).includes('profile/current.json'))return {version:1,profileHash:'h',updatedAt:iso(nowMs)};if(String(key)==='programme.json')return programme;if(String(key)==='watchlist.json')return {films:[]};if(String(key).includes('prediction-queue.json'))return null;return {};};
+ footer.pinEpg=async env=>env;
+ footer.derivedViewIndex=async()=>({});
+ footer.PredictionD1={readPredictionAuthority:async()=>({mode:'d1'})};
+ footer.RatingsD1={readRatingsAuthority:async()=>({ready:true})};
+ footer.predictionFreshness=async()=>({indexed:()=>false});
+ footer.readDiscoveryQueue=async()=>null;
+ footer.diagnosticHistory=async()=>({runs:[]});
+ footer.ledgerStatusAggregates=async()=>null;
+ const live=world();
+ footer.PredictionComputedDiagnostics={readerFor:()=>live.reader};
+ keys.length=0;
+ const success=await footer.footerStatus({});
+ assert.equal(success.predictions.pendingHot,1);
+ assert.equal(success.predictions.pendingCold,null);
+ assert.equal(success.predictions.nextBatchSize,null);
+ assert.equal(keys.some(key=>key.includes('prediction-queue.json')),false);
+ footer.PredictionComputedDiagnostics={readerFor:()=>null};
+ const missing=await footer.footerStatus({});
+ assert.equal(missing.predictions.pendingHot,null);
+ assert.equal(missing.predictions.pendingCold,null);
+ assert.equal(missing.predictions.nextBatchSize,null);
+ assert.ok(missing.degraded.includes('queue'));
+ const moved=world('move');
+ footer.PredictionComputedDiagnostics={readerFor:()=>moved.reader};
+ const refused=await footer.footerStatus({});
+ assert.equal(refused.predictions.pendingHot,null);
+ assert.equal(refused.predictions.pendingCold,null);
+ assert.equal(refused.predictions.nextBatchSize,null);
+ assert.equal(keys.some(key=>key.includes('prediction-queue.json')),false);
+ delete footer.PredictionComputedDiagnostics;
+ keys.length=0;
+ const unwired=await footer.footerStatus({});
+ assert.equal(unwired.predictions.pendingHot,4);
+ assert.equal(unwired.predictions.pendingCold,1);
+ assert.equal(unwired.predictions.nextBatchSize,0);
+ assert.ok(keys.some(key=>key.includes('prediction-queue.json')));
 }
 
 {
