@@ -160,4 +160,36 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'pending',reason:'pending'}],'the receipt stays pending when the chunk deadline has passed');
  assert.equal(stopped.assigns.length,0,'no slot assignment starts after the deadline');
 }
+// The deadline moves when coverage starts, after the replay slice has run. The receipt stays pending and the replay cursor is the one that slice wrote.
+{
+ const open=await chunkAgainst((await setup('0059_watchlist_discovery_ack.sql',{capture:true})).file);
+ const moved=await (async()=>{
+  const file=(await setup('0059_watchlist_discovery_ack.sql',{capture:true})).file;
+  let jump=false,settlementAssigns=0;
+  const RealDate=Date;
+  function Clock(...args){return new RealDate(...args);}
+  Clock.now=()=>jump?RealDate.now()+30*60*1000:RealDate.now();
+  Clock.parse=RealDate.parse.bind(RealDate);Clock.UTC=RealDate.UTC.bind(RealDate);
+  const wrapped=new Proxy(Authority,{get(target,prop,receiver){const value=Reflect.get(target,prop,receiver);if(prop!=='assignObservationSlots'||typeof value!=='function')return value;return async(...args)=>{if(args[1]?.expectedFilmId)settlementAssigns++;return value.apply(target,args);};}});
+  const coverage={...CoverageNs,lookupCoverage:(...args)=>{jump=true;return CoverageNs.lookupCoverage(...args);}};
+  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
+  const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
+  const context=vm.createContext({console,Date:Clock,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
+   fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
+   DiscoveryAuthority:wrapped,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:coverage,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
+   saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
+  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
+  const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
+  const lease=await wrapped.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=lease.lease;
+  try{
+   sql(file,'DELETE FROM discovery_status');
+   const status=await context.resolveDiscoveryChunk(env,report,24,lease.lease,null,null);
+   return {status,settlementAssigns,file};
+  }finally{await wrapped.releaseLease(env,lease.lease);}
+ })();
+ assert.equal(moved.status.replayAfter,open.status.replayAfter,'a deadline during coverage does not move the replay cursor');
+ assert.deepEqual(acks(moved.file),[{lid:'lb1',kind:'added',state:'pending',reason:'pending'}],'the receipt stays pending when coverage crosses the deadline');
+ assert.equal(moved.settlementAssigns,0,'no settlement assignment starts after coverage crosses the deadline');
+}
 console.log('watchlist discovery settle chunk ok');

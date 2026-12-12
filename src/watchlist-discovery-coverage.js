@@ -17,8 +17,10 @@ const YEAR_WINDOW=1;
 // The same column probe the Discovery assignment uses. Both tables carry the typed-reference columns, or the legacy storage key is still the showing's identity.
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 // Positive held evidence. A known show is the assigned side only: it never completes coverage and never proves absence.
-// Typed path: the canonical attachment, with every present typed reference still an authorized claim of that Film. NULL, stale and conflicting references are not proof, and a storage-key string that happens to equal the canonical id is not proof.
-export const HELD_CANONICAL_SQL="SELECT 1 AS n FROM published_epg_show h WHERE h.programme_run_id=? AND h.canonical_film_id=? AND h.canonical_film_id IS NOT NULL AND (h.source_lid IS NOT NULL OR h.source_tmdb IS NOT NULL) AND (h.source_lid IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme='letterboxd' AND e.value=h.source_lid AND e.trusted=1 AND e.conflicting=0)) AND (h.source_tmdb IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND e.value=h.source_tmdb AND e.trusted=1 AND e.conflicting=0)) LIMIT 1";
+// Typed path: the rows whose canonical attachment is this Film and that still carry a typed reference. Whether that attachment is current is the existing binder's verdict (`resolveAttachments`), not a raw claim row. NULL and reference-less rows are not in this seek.
+export const HELD_CANONICAL_SQL="SELECT DISTINCT h.source_lid AS source_lid, h.source_tmdb AS source_tmdb FROM published_epg_show h WHERE h.programme_run_id=? AND h.canonical_film_id=? AND h.canonical_film_id IS NOT NULL AND (h.source_lid IS NOT NULL OR h.source_tmdb IS NOT NULL)";
+// An active owner retirement of a TMDB movie. The legacy storage bridge must not treat that alias as a current showing.
+const RETIRED_SQL="SELECT r.movie_id AS movie_id FROM tmdb_retirement_decision r WHERE r.film_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)";
 // Legacy path (setting off or columns absent): one primary-key seek for the canonical id the legacy writer stored and for each authorized storage id (member lid or `tmdb_<n>`).
 export const legacyHeldSql=count=>{const n=Math.max(1,count|0);return "SELECT 1 AS n FROM published_epg_show h WHERE h.programme_run_id=? AND h.film_id IN ("+Array.from({length:n},()=>'?').join(',')+") LIMIT 1";};
 export const HELD_LEGACY_SQL=legacyHeldSql(1);
@@ -46,7 +48,7 @@ async function filmTitles(db,filmId){
 
 // {complete, keys, unresolved, held, nextDueMs, absentProven}. `keys` are the verified observations of this Film (they go through the existing guarded slot assignment). `unresolved` counts the
 // year-compatible candidates the resolver has not verified for this Film; each is unknown, never absence. `held` is true when the generation already holds a showing of the Film.
-export async function lookupCoverage(source,{filmId,programmeGeneration,normalize,shouldStop}={}){
+export async function lookupCoverage(source,{filmId,programmeGeneration,normalize,shouldStop,binding=null}={}){
  const db=database(source);
  if(!db||typeof filmId!=='string'||!filmId||typeof programmeGeneration!=='string'||!programmeGeneration||typeof normalize!=='function')return {complete:false,reason:'shape'};
  try{
@@ -56,10 +58,22 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
   const titles=[...new Set((await filmTitles(db,filmId)).map(value=>normalize(value)).filter(nonBlank))];
   if(titles.length>TITLES_MAX)return {complete:false,reason:'titles_cap',titles:titles.length};
   const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
-  const claims=await many(db,"SELECT scheme, value FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[filmId]);
-  const storageIds=[...new Set(claims.map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
-  const legacyIds=[filmId,...storageIds];
-  const held=Boolean(await one(db,typed?HELD_CANONICAL_SQL:legacyHeldSql(legacyIds.length),typed?[programmeGeneration,filmId,filmId,filmId]:[programmeGeneration,...legacyIds]));
+  let held=false,plan=null,validitySql=null;
+  if(typed){
+   const tuples=await many(db,HELD_CANONICAL_SQL,[programmeGeneration,filmId]);
+   if(binding&&tuples.length){
+    const {attached}=await binding.resolveAttachments(source,tuples.map(row=>({lid:row.source_lid??null,tmdb:row.source_tmdb??null})));
+    const mine=(attached||[]).filter(item=>item.survivor===filmId);
+    const plans=mine.length&&typeof binding.buildPlans==='function'?binding.buildPlans(mine):[];
+    if(plans.length===1&&typeof binding.singlePlanValiditySql==='function'){held=true;plan=plans[0];validitySql=binding.singlePlanValiditySql('?');}
+   }
+  }else{
+   const claims=await many(db,"SELECT scheme, value FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[filmId]);
+   const retired=new Set((await many(db,RETIRED_SQL,[filmId])).map(row=>String(row.movie_id)));
+   const storageIds=[...new Set(claims.filter(row=>!(row.scheme==='tmdb'&&retired.has(String(row.value)))).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
+   const legacyIds=[filmId,...storageIds];
+   held=Boolean(await one(db,legacyHeldSql(legacyIds.length),[programmeGeneration,...legacyIds]));
+  }
   const keys=[];
   let unresolved=0,nextDueMs=null;
   const seen=new Set();
@@ -79,6 +93,6 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
     if(Number.isFinite(due)&&(nextDueMs===null||due<nextDueMs))nextDueMs=due;
    }
   }
-  return {complete:true,keys:keys.sort(),unresolved,held,nextDueMs,absentProven:false};
+  return {complete:true,keys:keys.sort(),unresolved,held,plan,validitySql,nextDueMs,absentProven:false};
  }catch{return {complete:false,reason:'unavailable'};}
 }

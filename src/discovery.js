@@ -1024,8 +1024,9 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
   const settleStop=()=>Date.now()+cappedWriteMs()>=persistLimit();
   const normalize=text=>epgTitleParts(text).normalizedTitle;
-  const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop}):null;
-  try{await inPhase('watchlist_settlement',()=>WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,beforeUnit:heartbeat,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId},{lease})}));}catch{}
+  const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+  const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
+  try{await inPhase('watchlist_settlement',()=>WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,beforeUnit:heartbeat,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop,beforeBatch:heartbeat,timedCommit:timedWrite},{lease})}));}catch{}
  }
  const nextReplayLapAt=!replayRun.skipped&&source.programmeRunId&&replayRun.complete===true&&!replayRun.stale&&!replayRun.refused?new Date().toISOString():replayLapAt;
  timings.replayMs=Date.now()-replayStarted;

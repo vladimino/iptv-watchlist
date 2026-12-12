@@ -100,7 +100,7 @@ async function readCore(db,filmId){
  const usable=CORE_NAMES.some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
  const state=usableCoreReadiness({stableAlias:!!alias,core:{rows:(usable||typedAll)&&terminal.length?terminal:counted},fields}).state;
  const pin={year:meta?.year??null,runtime:meta?.runtime??null,synopsis:meta?.synopsis??null,poster:meta?.poster??null,url:meta?.url??null,genresJson:meta?.genres_json??null,coreCount:counted.length,coreJson:JSON.stringify(counted.map(row=>({source:row.source,slot:row.slot,status:row.status,updatedAt:row.updatedAt})))};
- const storageIds=[...new Set(anchorRows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
+ const storageIds=[...new Set(anchorRows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0&&!row.retired).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
  return {state,pin,storageIds};
 }
 
@@ -122,11 +122,13 @@ async function resolveShowings(filmId,keys,assign,shouldStop){
   if(typeof shouldStop==='function'&&shouldStop())return {tally,stopped:true};
   let result;
   try{result=await assign(key,filmId);}catch{tally.unknown++;continue;}
+  if(result?.reason==='stopped')return {tally,stopped:true};
   const kind=classifyAssignment(result);
   if(kind==='positive'){tally.positive++;tally.resolved++;}
   else if(kind==='not_ours')tally.resolved++;
   else tally.unknown++;
  }
+ if(typeof shouldStop==='function'&&shouldStop())return {tally,stopped:true};
  return {tally};
 }
 
@@ -156,11 +158,15 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     if(result.ok){revision+=1;identity=fields.identity??identity;programme=programmeGeneration;}
     return result;
    };
+   const halted=()=>typeof shouldStop==='function'&&shouldStop();
    const write=async fields=>{
+    if(halted())return {ok:false,reason:'stopped'};
     if(fields.state!=='pending'&&programme!==programmeGeneration){
      const pinned=await send({state:'pending',dueAt:iso(clock()),reason:'repinned',identity});
      if(!pinned.ok)return pinned;
+     if(halted())return {ok:false,reason:'stopped'};
     }
+    if(halted())return {ok:false,reason:'stopped'};
     return send({...fields,identity:identity??fields.identity??null});
    };
    const closedAt=row.ack_closed_at||row.slot_closed_at||null;
@@ -179,17 +185,16 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
      try{core=await readCore(db,found.filmId);}catch{core={state:'unsettled',pin:null};}
     }
     const metadata=core?.state==='ready'?'ready':core?.state==='typed_absence'?'typed_absence':'pending';
-    let coverage={provided:false},tally=null,nextDueMs=null;
+    let coverage={provided:false},tally=null,nextDueMs=null,cov=null;
     if(metadata==='ready'&&typeof candidatesFor==='function'){
      if(typeof shouldStop==='function'&&shouldStop())break;
-     let cov=null;
      try{cov=await candidatesFor(found.filmId,{programmeGeneration});}catch{cov=null;}
-     if(cov?.reason==='stopped')break;
+     if(cov?.reason==='stopped'||halted())break;
      if(cov&&cov.complete===true&&Array.isArray(cov.keys)){
       coverage={provided:true,complete:true,absentProven:cov.absentProven===true};
       const shown=await resolveShowings(found.filmId,cov.keys,assign,shouldStop);
       tally=shown.tally;
-      if(shown.stopped)break;
+      if(shown.stopped||halted())break;
       // Candidates the resolver has not verified for this Film are unknown, never absence. A showing the generation already holds is the assigned side only: it does not complete coverage.
       tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
       if(cov.held===true){tally.positive++;tally.resolved++;}
@@ -199,10 +204,14 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     let decision=decideSettlement({occurrence,identity:found,metadata,coverage,tally});
     // A trusted claim that moved after an identity was bound is never written over the receipt: it stays pending, typed, with the stored identity, until an owner-reviewed path decides.
     if(moved)decision={state:'pending',reason:'identity_changed',identity};
+    const canonicalProof=showMode==='canonical'&&typeof cov?.plan==='string'&&cov.plan&&typeof cov?.validitySql==='string'&&cov.validitySql;
+    if(decision.state==='settled'&&decision.servingState==='ready'&&showMode==='canonical'&&!canonicalProof)decision={state:'pending',reason:'showings_unknown',identity:decision.identity,metadataState:'ready',servingState:'unknown'};
+    if(halted())break;
     if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
-    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{mode:showMode,filmId:decision.identity,pin:core?.pin??null,storageIds:core?.storageIds||[]}:null});}
+    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?(showMode==='canonical'?{mode:'canonical',filmId:decision.identity,pin:core?.pin??null,plan:cov.plan,validitySql:cov.validitySql}:{mode:'legacy',filmId:decision.identity,pin:core?.pin??null,storageIds:core?.storageIds||[]}):null});}
     else{expected='pending';result=await write({state:'pending',dueAt:iso(Math.max(now+SETTLE_RETRY_MS,nextDueMs||0)),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
    }
+   if(result.reason==='stopped')break;
    if(!result.ok){out.refused++;if(result.reason==='conflict')continue;return {...out,ok:false,reason:result.reason};}
    out[expected]++;
   }

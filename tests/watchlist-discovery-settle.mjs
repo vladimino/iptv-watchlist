@@ -10,6 +10,8 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Settle from '../src/watchlist-discovery-settle.js';
+import * as Authority from '../src/discovery-authority.js';
+import * as Binding from '../src/availability-binding.js';
 import {anchorDigest, computeAnchors} from '../src/catalog-enrichment-plan.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-'));
@@ -324,6 +326,38 @@ await record();
 await settle({clock:nowAt(240000000),assign:positive,candidatesFor:async()=>({complete:true,keys:['k47'],unresolved:1,held:true}),limit:25});
 assert.equal(state('lb47').reason,'showings_unknown','a held showing does not hide an unresolved adjacent-year candidate');
 assert.equal(state('lb47').state,'pending');
+const prior=[30,31,32,33,34,40,41,42,43,46,47].map(film);
+// The deadline moves during coverage, after the lookup has started. No assignment and no acknowledgement batch.
+addFilm(48);
+assert.equal((await publishFresh(livePlus([...prior,film(48)]),'add48')).ok,true);
+await record();
+const due48=state('lb48').due_at;
+let covered=false,assigned48=0;
+await settle({clock:nowAt(250000000),limit:25,shouldStop:()=>covered,candidatesFor:async()=>{covered=true;return {complete:true,keys:['k48'],unresolved:0,held:true};},assign:async()=>{assigned48++;return positive();}});
+assert.equal(assigned48,0,'coverage crossing the deadline starts no assignment');
+assert.equal(state('lb48').state,'pending');
+assert.equal(state('lb48').due_at,due48,'a coverage stop writes no acknowledgement');
+// The deadline moves during the last assignment. The receipt stays pending; the assignment is not a terminal ack.
+addFilm(49);
+assert.equal((await publishFresh(livePlus([...prior,film(48),film(49)]),'add49')).ok,true);
+await record();
+const due49=state('lb49').due_at;
+let ran49=false;
+await settle({clock:nowAt(260000000),limit:25,shouldStop:()=>ran49,candidatesFor:async()=>({complete:true,keys:['k49'],unresolved:0,held:false}),assign:async()=>{ran49=true;return {outcomes:{assigned:1},skipped:[],reason:null};}});
+assert.equal(ran49,true);
+assert.equal(state('lb49').state,'pending');
+assert.equal(state('lb49').due_at,due49,'an assignment that crosses the deadline does not start an acknowledgement');
+// A re-pin that fits is kept; the terminal transition after it does not start once the deadline has moved.
+addFilm(50);
+assert.equal((await publishFresh(livePlus([...prior,film(48),film(49),film(50)]),'add50')).ok,true);
+await record();
+sqlite(file,"UPDATE watchlist_discovery_ack SET programme_generation='prog-old', revision=revision+1, updated_at='"+T+"' WHERE lid='lb50' AND kind='added'; UPDATE watchlist_discovery_ack SET due_at='2099-01-01T00:00:00.000Z', revision=revision+1, updated_at='"+T+"' WHERE state='pending' AND lid<>'lb50'");
+let batches50=0;
+const counting={prepare:text=>db.prepare(text),batch:statements=>{batches50++;return db.batch(statements);}};
+await Settle.settleReadyReceipts(counting,{leaseId:'lease-1',programmeGeneration:'prog-1',clock:nowAt(270000000),limit:25,shouldStop:()=>batches50>=1,assign:positive,candidatesFor:async()=>({complete:true,keys:[],unresolved:0,held:true})});
+assert.equal(batches50,1,'the terminal transition does not start a second batch after the re-pin');
+assert.equal(state('lb50').state,'pending');
+assert.equal(state('lb50').reason,'repinned');
 
 // An old-generation pending receipt is cancelled under the current lease: a lawful pending re-pin first, then the terminal write that keeps the stored generation.
 addFilm(20);
@@ -341,4 +375,35 @@ assert.equal(repinned.ok,true,JSON.stringify(repinned));
 const after20=rows(file,"SELECT state, reason, identity, programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20' AND kind='added'")[0];
 assert.deepEqual([after20.state,after20.reason,after20.identity,after20.programme],['cancelled','superseded','film:tmdb_20','prog-2'],'cancelled under the current generation, identity kept');
 assert.equal(after20.revision,before20.revision+2,'one pending re-pin and one terminal transition');
+// Typed references are on. A real assignment writes the legacy storage key and the canonical Film as different ids. Settlement is positive only while the binder still authorizes that tuple, and the terminal statement stays inside the provider limits.
+sqlite(file,"ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_show ADD COLUMN source_tmdb TEXT; ALTER TABLE published_epg_show ADD COLUMN canonical_film_id TEXT; ALTER TABLE published_epg_stage_row ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_stage_row ADD COLUMN source_tmdb TEXT");
+sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+const typedEnv=Object.assign(d1Standin(file,{exprDepth:100,maxBinds:100}),{AVAILABILITY_SOURCE_REFS:'on',discoveryLease:{id:'lease-1'}});
+const prove=(filmId)=>CoverageLookup(filmId);
+async function CoverageLookup(filmId){return (await import('../src/watchlist-discovery-coverage.js')).lookupCoverage(typedEnv,{filmId,programmeGeneration:'prog-2',normalize,binding:Binding});}
+const arm=async n=>{
+ addFilm(n);
+ sqlite(file,"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_"+n+"','tmdb','"+n+"',1,0); INSERT INTO canonical_revision (kind, id, revision, updated_at) VALUES ('film','film:tmdb_"+n+"',1,'"+T+"')");
+ const key='typed '+n+'|2000';
+ sqlite(file,"INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, confirmed_tmdb_id, payload_json) VALUES ('active','"+key+"','active','prog-2','typed "+n+"','Typed "+n+"',2000,1,'"+n+"','{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('"+key+"','prog-2',1,'verified','movie','film:tmdb_"+n+"','"+n+"','h','{\"status\":\"verified\",\"tmdbId\":\""+n+"\"}'); INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES ('active','"+key+"',0,'c','C',"+(n*100000)+","+(n*100000+5400000)+")");
+ assert.equal((await publishFresh([film(n)],'typed'+n)).ok,true);
+ assert.equal((await Ack.recordPendingReceipts(typedEnv,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+ const assigned=await Authority.assignObservationSlots(typedEnv,{observationKey:key,programmeRunId:'prog-2',expectedFilmId:'film:tmdb_'+n,},{lease:{id:'lease-1'},availabilityBinding:Binding});
+ return {key,assigned};
+};
+const armed=await arm(51);
+assert.equal(armed.assigned.outcomes.assigned,1,'the real binder assigns the observation');
+assert.deepEqual(rows(file,"SELECT film_id, canonical_film_id, source_tmdb FROM published_epg_show WHERE match_reason='typed 51|2000'"),[{film_id:'tmdb_51',canonical_film_id:'film:tmdb_51',source_tmdb:'51'}],'the storage key and the canonical Film are different ids');
+const settled51=await Settle.settleReadyReceipts(typedEnv,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(130000000),candidatesFor:prove,limit:25});
+assert.equal(settled51.ok,true,JSON.stringify(settled51));
+assert.equal(state('lb51').state,'settled','the terminal fence accepts the binder plan and fits the provider limits');
+const armed52=await arm(52);
+assert.equal(armed52.assigned.outcomes.assigned,1);
+sqlite(file,"INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-52','film:tmdb_52','retire','lb52','52','7','{}','{\"by\":\"owner\",\"at\":\""+T+"\",\"source\":\"t\"}','owner_request','{}','"+T+"')");
+const refused52=await Settle.settleReadyReceipts(typedEnv,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(140000000),candidatesFor:prove,limit:25});
+assert.equal(refused52.ok,true,JSON.stringify(refused52));
+assert.equal(state('lb52').state,'pending','a later retirement is not a terminal acknowledgement');
+assert.notEqual(state('lb52').state,'settled');
+sqlite(file,"UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id='tmdb_52'");
+assert.equal((await prove('film:tmdb_52')).held,false,'a NULL attachment is not positive proof');
 console.log('watchlist discovery settle ok');

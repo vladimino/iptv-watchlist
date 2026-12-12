@@ -6,6 +6,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Coverage from '../src/watchlist-discovery-coverage.js';
+import * as Binding from '../src/availability-binding.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-coverage-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -24,8 +25,8 @@ assert.match(rangePlan,/SEARCH o USING (COVERING )?INDEX (discovery_observation_
 assert.doesNotMatch(rangePlan,/SCAN o/,rangePlan);
 assert.match(rangePlan,/SEARCH d USING INDEX sqlite_autoindex_discovery_decision_1 \(observation_key=\?\)/,'the decision of each candidate is a primary key seek');
 assert.match(plan(literal(Coverage.legacyHeldSql(2),[RUN,'film:tmdb_1','tmdb_1'])),/SEARCH h USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
-assert.match(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1','film:tmdb_1','film:tmdb_1'])),/SEARCH h USING (COVERING )?INDEX published_epg_show_by_film/);
-assert.doesNotMatch(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1','film:tmdb_1','film:tmdb_1'])),/SCAN h|SCAN published_epg_show/);
+assert.match(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1'])),/SEARCH h USING (COVERING )?INDEX published_epg_show_by_film/);
+assert.doesNotMatch(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1'])),/SCAN h|SCAN published_epg_show/);
 
 const film=(n,title)=>sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_${n}',1,'tmdb_${n}','${title}','${T}')`);
 film(1,'Film 1');
@@ -36,7 +37,7 @@ const look=(extra={})=>Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programm
 
 // Nothing found: complete, no candidate, no showing, and never a claim of absence.
 const empty=await look();
-assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,nextDueMs:null,absentProven:false});
+assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,plan:null,validitySql:null,nextDueMs:null,absentProven:false});
 // Title ranges: every year of a title, every alias; a longer title that merely starts with the same letters is NOT matched.
 observe('film 1|2000',{status:'verified',film:'film:tmdb_1'});
 observe('film 1|',{year:null});
@@ -88,10 +89,17 @@ assert.equal(batched.complete,true);
 assert.equal(batched.unresolved,beforeBatch.unresolved+1,'a title in the last batch is found');
 // Identity of a held showing. The typed path counts only a canonical attachment whose typed references are still this Film's claims. A storage-key coincidence and a NULL attachment are not proof.
 sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','tmdb','1',1,0),('film:tmdb_1','letterboxd','lb1',1,0)`);
+sql(`INSERT INTO canonical_revision (kind, id, revision, updated_at) VALUES ('film','film:tmdb_1',1,'${T}')`);
+sql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
 const typedDb={prepare:sqlText=>db.prepare(sqlText),batch:statements=>db.batch(statements),AVAILABILITY_SOURCE_REFS:'on'};
-const typedLook=()=>Coverage.lookupCoverage(typedDb,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize});
+const typedLook=()=>Coverage.lookupCoverage(typedDb,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,binding:Binding});
 sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason, source_lid, source_tmdb, canonical_film_id) VALUES ('${RUN}','mem1','c',2,'discovery','film 1|2000','lb1','1','film:tmdb_1')`);
-assert.equal((await typedLook()).held,true,'a canonical attachment with authorized references is the assigned side');
+const attached=await typedLook();
+assert.equal(attached.held,true,'a canonical attachment the binder still authorizes is the assigned side');
+assert.equal(typeof attached.plan,'string');
+sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-cov','film:tmdb_1','retire','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
+assert.equal((await typedLook()).held,false,'an active retirement leaves the stored attachment unauthorized');
+sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,supersedes_seq,payload_json,recorded_at) VALUES ('restore-cov','film:tmdb_1','restore','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request',(SELECT seq FROM tmdb_retirement_decision WHERE request_id='ret-cov'),'{}','${T}')`);
 sql(`UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id='mem1'`);
 assert.equal((await typedLook()).held,false,'a NULL attachment is late binding, not positive proof');
 sql(`UPDATE published_epg_show SET film_id='film:tmdb_1', canonical_film_id=NULL, source_lid=NULL, source_tmdb=NULL WHERE channel_id='c' AND start_ms=2`);
@@ -102,6 +110,8 @@ sql(`DELETE FROM published_epg_show WHERE start_ms=2`);
 assert.equal((await look()).held,false);
 sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('${RUN}','tmdb_1','c',3,'discovery',NULL)`);
 assert.equal((await look()).held,true,'the legacy bridge accepts an authorized tmdb storage key');
+sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-legacy','film:tmdb_1','retire','lb1','1','8','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
+assert.equal((await look()).held,false,'the legacy bridge does not treat a retired tmdb alias as a current showing');
 sql(`DELETE FROM published_epg_show WHERE film_id='tmdb_1'`);
 const stopped=await Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,shouldStop:()=>true});
 assert.deepEqual(stopped,{complete:false,reason:'stopped'});
