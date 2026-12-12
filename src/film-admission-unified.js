@@ -36,7 +36,7 @@ import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable,placeIndex} from './film-admission.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
-import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {claimLedgerEligibleProofGuard,claimLedgerGuardStatement,readClaimLedgerDecision} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -285,8 +285,9 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
  statements.push([A(RETIRED_GUARD),[t]]);
  // the ledger veto (AIR-624), through the ledger's own guard: a pair is admitted only with the ledger present
- const guard=claimLedgerGuard(l,t);
- statements.push([A(guard.sql),guard.params]);
+ // AIR-826: a statement of its own (the reduction hoisted to its `WITH`), never wrapped in the assertion's nested SELECT: D1 refuses an expression tree deeper than 100.
+ const guard=claimLedgerGuardStatement(l,t);
+ statements.push([guard.sql,guard.params]);
  // the dormant lid-only Film: never beside a TMDB-proved admission
  statements.push(plan.lidTable?[A('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?)'),[l]]:[A("NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_lid_admission')"),[]]);
  // keep-first of the admission row (the existing d1 writer's predicates)

@@ -33,7 +33,8 @@ const fresh=(mode='d1',options)=>{
  const file=path.join(root,'u-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
  if(mode==='closed')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1");
  if(mode==='d1')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");
- const db=d1Standin(file,options);
+ // AIR-826: D1 refuses an expression tree deeper than 100; the stand-in enforces the same limit, so no statement of the commit batch can pass here and fail in production.
+ const db=d1Standin(file,{exprDepth:100,...options});
  return {file,db,env:{DB:db}};
 };
 // The attempt window of a receipt is two minutes from the injected clock, and every batch also asserts the owned attempt against the clock of the database: the tests use the real time.

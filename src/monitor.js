@@ -157,7 +157,7 @@ const Monitor=(()=>{
  });
  // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
  // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
- // The catalog tick carrier has no pending index, so its count is the new-mode subset of the catalog read's own single pass (`delivery.publication`), never a second scan.
+ // The catalog tick carrier is RETIRED (AIR-927): the catalog read hands `delivery.publication` as `{retired:true}`, which the fact lists in `pending.retired`; nothing is counted or scanned for it.
  const eventPublicationFacts=(env,catalogEnrichment)=>guarded(async()=>{
   if(typeof readPublicationMonitorFacts!=='function')return null;
   try{return await readPublicationMonitorFacts(env,{catalogTicks:catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment.delivery?.publication:undefined});}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}

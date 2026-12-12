@@ -946,7 +946,8 @@ async function saveRun(env,run,authority,elect){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...(elect?[]:extraRunPre(env,runId)),
+  // legacy elect writes ignore the compare-and-swap statements; an opt-in `electPre` (the film_id runner's create-only election) makes them part of the election batch
+  ...(elect?(env?.[COMMIT_EXTRA]?.electPre===true?extraRunPre(env,runId):[]):extraRunPre(env,runId)),
  ];
  if(elect){
   statements.push(['UPDATE prediction_run SET latest=0 WHERE latest=1',[]]);
