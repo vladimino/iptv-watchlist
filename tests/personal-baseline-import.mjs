@@ -5,6 +5,7 @@
 //  C scratch D1: apply, floor parity zero, replay, stale pins, conflicting rows, partial state, lost reply, atomic abort, stage guard, dormant reader
 //  D delta: concurrent legacy updates, regressions, removals, settlement
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -729,6 +730,340 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
  assert.deepEqual(importers,[]);
  assert.ok(!/personal-baseline-(import|freeze)/.test(fs.readFileSync('build.mjs','utf8')));
+}
+
+// ================= F operator seam (scratch D1; an injected binding, and the REAL shared adapter over a fake HTTP endpoint) =================
+{
+ const op=await import('../scripts/personal-baseline-production.mjs');
+ const {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID}=await import('../scripts/published-epg-production.mjs');
+ const PIN=op.manifestSha256();
+ const argv=(...a)=>['node','op',...a];
+ const exec=(deps,...a)=>op.runPersonalBaselineProduction({argv:argv(...a),deps,env:{}});
+ const sha=text=>createHash('sha256').update(text).digest('hex');
+ const at73=x=>{sql(x.file,'UPDATE schema_contract SET version=73 WHERE id=1');return x;};
+ const legacy=await rawLegacy();
+ const store=()=>{const x=at73(scratch());loadLegacy(x.file,legacy);return x;};
+ // offline pins: the operator's own bytes and the closure of its imports, including the shared adapter and the Personal modules
+ const pins=await exec(null);
+ assert.equal(pins.exit,0);assert.equal(pins.result.offline,true);assert.equal(pins.result.manifestSha256,PIN);
+ for(const dep of ['scripts/personal-baseline-production.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','src/personal-baseline-import.js','src/personal-baseline-freeze.js','src/personal-baseline.js'])assert.ok(pins.result.dependencies.some(l=>l.startsWith(dep+' ')),'pinned '+dep);
+ // arguments: exact shapes only
+ const FREEZE=['--freeze','--target','iptv','--out','x','--id','m1','--at',AT,'--confirm','freeze','--manifest-sha256',PIN];
+ const without=(list,flag)=>{const i=list.indexOf(flag);return [...list.slice(0,i),...list.slice(i+2)];};
+ const APPLY=['--import-apply','--target','iptv','--bundle','b','--package','p','--package-digest',hex('1'),'--manifest-sha256',PIN,'--confirm','apply','--receipts','r'];
+ const stops=[['--status'],['--status','--target','other'],without(FREEZE,'--confirm'),without(FREEZE,'--id'),without(FREEZE,'--at'),[...without(FREEZE,'--at'),'--at','yesterday'],
+  [...without(FREEZE,'--confirm'),'--confirm','apply'],without(FREEZE,'--manifest-sha256'),[...without(FREEZE,'--manifest-sha256'),'--manifest-sha256','abc'],
+  without(APPLY,'--receipts'),without(APPLY,'--confirm'),without(APPLY,'--package-digest'),[...APPLY,'--stop-after','0'],[...APPLY,'--stop-after','99999999999999999999'],[...APPLY,'--stop-after','1.5'],
+  ['--import-check',...APPLY.slice(1,10),'--manifest-sha256',PIN,'--confirm','apply'],['--status','--freeze'],['--bogus','1']];
+ for(const list of stops){const r=await exec(null,...list);assert.equal(r.exit,2,'refused: '+list.join(' ')+' -> '+r.result.reason);assert.equal(r.result.writes,false);}
+ // local checks precede any remote request: a wrong closure pin, unreadable or inconsistent inputs and an existing output never reach the network or the credentials
+ let requests=0;const noNetwork=async()=>{requests++;throw new Error('no request expected');};
+ const local=(...a)=>op.runPersonalBaselineProduction({argv:argv(...a),env:{},fetchImpl:noNetwork});
+ assert.equal((await local(...FREEZE.slice(0,-1),hex('0'))).result.reason,'pin_mismatch');
+ assert.equal((await local(...APPLY.slice(0,APPLY.indexOf('--manifest-sha256')+1),hex('0'),...APPLY.slice(APPLY.indexOf('--manifest-sha256')+2))).result.reason,'pin_mismatch');
+ assert.equal((await local(...APPLY)).result.reason,'input_unreadable');
+ assert.equal(requests,0);
+ assert.equal((await exec(null,'--status','--target','iptv')).result.reason,'configuration','a status run without credentials refuses');
+
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'personal-op-'));
+ try{
+  const mode=file=>fs.statSync(file).mode&0o777;
+  // ---- status: scoped facts, no indiscriminate reads ----
+  {
+   const w=store();const seen=[];
+   const spy={prepare:q=>{seen.push(q);return w.db.prepare(q);},batch:l=>w.db.batch(l)};
+   const status=await exec({binding:spy},'--status','--target','iptv');
+   assert.equal(status.exit,0);assert.ok(status.result.facts.schemaVersion>=73);assert.equal(status.result.facts.counts.personal_fact,0);
+   assert.equal(status.result.facts.ratings.open,true);assert.equal(status.result.facts.ratings.generation,0);assert.equal(status.result.writeState,'none');
+   assert.ok(!seen.some(q=>/SELECT\s+\*/i.test(q)),'no SELECT * over authority tables');
+  }
+  // ---- the read-only binding ----
+  {
+   const w=store();
+   const ro=op.guardedBinding(w.db,{writable:false});
+   assert.throws(()=>ro.prepare("INSERT INTO personal_guard (id,ok) VALUES (1,1)"),e=>e.reason==='not_read_only');
+   await assert.rejects(ro.batch([]),e=>e.reason==='not_read_only');
+   await assert.rejects(ro.batch([{text:"INSERT INTO personal_guard (id,ok) VALUES (1,1)"}]),e=>e.reason==='not_read_only');
+   assert.throws(()=>ro.prepare('SELECT 1; DROP TABLE personal_fact'),e=>e.reason==='not_read_only');
+   await assert.rejects(op.guardedBinding({prepare:()=>({bind:()=>({all:async()=>({}),first:async()=>null})}),batch:async()=>{}},{writable:false}).prepare('SELECT 1').bind().all(),e=>e.reason==='unknown_state');
+  }
+  // ---- freeze: validated by the accepted assembler, private and create-only ----
+  const freezeArgs=out=>['--freeze','--target','iptv','--out',out,'--id','freeze-902','--at',T(7),'--confirm','freeze','--manifest-sha256',PIN];
+  {
+   const w=store();let batches=0;
+   const counting={prepare:q=>w.db.prepare(q),batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text)))batches++;return w.db.batch(l);}};
+   const out=path.join(dir,'raw.json');
+   const frozen=await exec({binding:counting},...freezeArgs(out));
+   assert.equal(frozen.exit,0,JSON.stringify(frozen.result));assert.equal(frozen.result.validated,true);assert.equal(frozen.result.readOnly,true);assert.equal(batches,0);
+   assert.equal(mode(out),0o600,'raw freeze is private');assert.equal(frozen.result.rawSha256,sha(fs.readFileSync(out)));
+   const offline=await assembleFreezeBundle(JSON.parse(fs.readFileSync(out,'utf8')),{manifestId:'freeze-902',frozenAt:T(7)});
+   assert.equal(frozen.result.manifestDigest,await manifestDigest(offline),'the validated digest equals the offline assembly with the same id and instant');
+   assert.ok(!JSON.stringify(frozen.result).includes('letterboxd/facts'),'no payload in the result');
+   const again=await exec({binding:counting},...freezeArgs(out));assert.equal(again.result.reason,'out_exists');
+   // detected drift between the two passes: refused, typed and nonzero; the raw is kept privately for diagnosis
+   const d=store();let fired=false;
+   const drift={prepare:q=>{if(!fired&&/FROM film_external_id/.test(q)&&/ORDER BY/.test(q)){fired=true;sql(d.file,"INSERT INTO film_external_id VALUES ('film:a','tmdb','999',1,0,NULL)");}return d.db.prepare(q);},batch:l=>d.db.batch(l)};
+   const out2=path.join(dir,'raw-drift.json');
+   const drifted=await exec({binding:drift},...freezeArgs(out2));
+   assert.equal(drifted.exit,3);assert.equal(drifted.result.reason,'freeze_unstable');assert.ok(!fs.existsSync(out2));
+   assert.equal(mode(out2+'.rejected'),0o600);assert.equal(drifted.result.details.rawSha256,sha(fs.readFileSync(out2+'.rejected')));
+   assert.equal((await exec({binding:drift},...freezeArgs(out2))).result.reason,'out_exists','a rejected raw is never overwritten');
+   // a missing required document
+   const m=store();sql(m.file,`DELETE FROM ratings_document WHERE key='${DOCUMENT_KEYS.links}'`);
+   const out3=path.join(dir,'raw-missing.json');
+   const missing=await exec({binding:m.db},...freezeArgs(out3));
+   assert.equal(missing.exit,3);assert.match(missing.result.reason,/^freeze_/);assert.ok(!fs.existsSync(out3));assert.ok(fs.existsSync(out3+'.rejected'));
+   // a malformed result
+   const bad={prepare:q=>/FROM film_external_id/.test(q)&&/ORDER BY/.test(q)?{bind:()=>({all:async()=>({}),first:async()=>null})}:w.db.prepare(q),batch:l=>w.db.batch(l)};
+   const out4=path.join(dir,'raw-bad.json');
+   const malformed=await exec({binding:bad},...freezeArgs(out4));
+   assert.equal(malformed.exit,3);assert.equal(malformed.result.reason,'unknown_state');assert.ok(!fs.existsSync(out4));
+  }
+  // ---- freeze -> bundle -> package, as the offline tools do ----
+  const frozenStore=store();
+  const rawFile=path.join(dir,'raw-main.json');
+  assert.equal((await exec({binding:frozenStore.db},...freezeArgs(rawFile))).exit,0);
+  const bundle=await assembleFreezeBundle(JSON.parse(fs.readFileSync(rawFile,'utf8')),{manifestId:'freeze-902',frozenAt:T(7)});
+  const plan=await planPersonalBaseline(bundle);
+  const pkg=await buildImportPackage(plan,{at:AT,chunkStatements:12,manifestDigest:await manifestDigest(bundle)});
+  assert.ok(pkg.chunks.length>=4,'several chunks');
+  const bundleFile=path.join(dir,'bundle.json'),pkgFile=path.join(dir,'package.json');
+  fs.writeFileSync(bundleFile,JSON.stringify(bundle));fs.writeFileSync(pkgFile,JSON.stringify(pkg));
+  const base=['--target','iptv','--bundle',bundleFile,'--package',pkgFile,'--package-digest',pkg.packageDigest,'--manifest-sha256',PIN];
+  let seq=0;const rc=()=>path.join(dir,'receipts-'+(seq++)+'.jsonl');
+  const apply=(deps,...extra)=>{const file=rc();return exec(deps,'--import-apply',...base,'--confirm','apply','--receipts',file,...extra).then(r=>({...r,file}));};
+  const check=deps=>exec(deps,'--import-check',...base);
+  const countOfTable=(w,t)=>countOf(w.file,t);
+  const receiptsOf=file=>fs.readFileSync(file,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
+  // refusals before any write
+  {
+   const w=store();let writes=0;const c={prepare:q=>w.db.prepare(q),batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text)))writes++;return w.db.batch(l);}};
+   const wrongDigest=[...base];wrongDigest[wrongDigest.indexOf('--package-digest')+1]=hex('0');
+   assert.equal((await exec({binding:c},'--import-apply',...wrongDigest,'--confirm','apply','--receipts',rc())).result.reason,'package_digest_mismatch');
+   const otherBundle=path.join(dir,'other-bundle.json');{const b=JSON.parse(JSON.stringify(bundle));b.manifest.id='other';fs.writeFileSync(otherBundle,JSON.stringify(b));}
+   const wrongBundle=[...base];wrongBundle[wrongBundle.indexOf('--bundle')+1]=otherBundle;
+   assert.equal((await exec({binding:c},'--import-apply',...wrongBundle,'--confirm','apply','--receipts',rc())).result.reason,'manifest_digest_mismatch');
+   assert.equal(writes,0);
+   // a schema below 73
+   const old=scratch();loadLegacy(old.file,legacy);assert.equal((await check({binding:old.db})).result.reason,'schema_not_ready');
+   // a Stage A row that is not closed
+   const open=store();sql(open.file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')");
+   const refused=await apply({binding:open.db});
+   assert.equal(refused.result.reason,'stage_not_closed');assert.equal(refused.result.writeState,'none');assert.equal(countOfTable(open,'personal_fact'),0);
+   // the legacy ratings authority: missing singleton, not d1, not open
+   for(const [label,mutate] of [['singleton missing','DELETE FROM ratings_domain_authority'],['not open',"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1"]]){
+    const a=store();sql(a.file,mutate);
+    const r=await apply({binding:a.db});
+    assert.equal(r.result.reason,'ratings_authority_not_open',label);assert.equal(r.exit,3);assert.equal(r.result.writeState,'none');assert.equal(countOfTable(a,'personal_fact'),0);
+    assert.equal((await check({binding:a.db})).result.reason,'ratings_authority_not_open',label+' (check)');
+   }
+  }
+  // check verdicts: ready, resumable, applied, and typed refusals with a nonzero exit
+  {
+   const w=store();
+   const ready=await check({binding:w.db});assert.equal(ready.exit,0);assert.equal(ready.result.verdict,'ready');assert.equal(ready.result.absent,pkg.chunks.length);
+   const first=await apply({binding:w.db},'--stop-after','1');
+   assert.equal(first.exit,0,JSON.stringify(first.result));assert.equal(first.result.verdict,'bounded_partial');assert.equal(first.result.complete,false);assert.deepEqual(first.result.bound,{chunks:pkg.chunks.length,stopAfter:1});
+   assert.equal(first.result.writeState,'committed');assert.equal(first.result.committedChunks,1);assert.equal(first.result.stageUnchanged??first.result.stageUnchanged,true);
+   const rec=receiptsOf(first.file);assert.equal(rec.length,1);assert.equal(rec[0].outcome,'applied');assert.equal(mode(first.file),0o600);assert.ok(!('statements' in rec[0])&&!('items' in rec[0]),'receipts carry no payload');
+   const resumable=await check({binding:w.db});assert.equal(resumable.exit,0);assert.equal(resumable.result.verdict,'resumable');assert.equal(resumable.result.applied,1);
+   const rest=await apply({binding:w.db});
+   assert.equal(rest.exit,0,JSON.stringify(rest.result));assert.equal(rest.result.verdict,'applied');assert.equal(rest.result.complete,true);assert.equal(rest.result.acceptance.complete,true);assert.deepEqual(rest.result.acceptance.extraRows,{});
+   assert.equal(rest.result.acceptance.parity.checked,plan.plannedFloors.length);assert.equal(rest.result.results.filter(r=>r.outcome==='already_applied').length,1);
+   assert.equal(receiptsOf(rest.file).length,pkg.chunks.length-1);
+   assert.equal(countOfTable(w,'personal_stage'),0);assert.equal(rows(w.file,'SELECT generation FROM ratings_domain_authority')[0].generation,0);
+   const replay=await apply({binding:w.db});assert.equal(replay.exit,0);assert.equal(replay.result.writeState,'none');assert.equal(receiptsOf(replay.file).length,0);assert.ok(replay.result.results.every(r=>r.outcome==='already_applied'));
+   const done=await check({binding:w.db});assert.equal(done.exit,0);assert.equal(done.result.verdict,'applied');assert.equal(done.result.acceptance.complete,true);
+   // an extra row after a complete import: the check refuses, with a typed nonzero verdict
+   sql(w.file,"INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-extra','film:a','x','2026-12-10T00:00:00.000Z')");
+   const extra=await check({binding:w.db});assert.equal(extra.exit,3);assert.equal(extra.result.reason,'acceptance_failed');assert.equal(extra.result.details.acceptance.extraRows.personal_lineage,1);
+  }
+  {
+   // the whole-package shape: an applied chunk behind an absent one, a partial and a conflicting chunk all refuse with zero writes
+   const w=store();assert.equal((await apply({binding:w.db})).exit,0);
+   // history rows are append-only (the schema forbids deleting them), so the gaps are made in a source-observation chunk that a lineage chunk follows
+   const midNo=pkg.chunks.findIndex(c=>c.kind==='source_observations');
+   assert.ok(midNo>=0&&midNo<pkg.chunks.length-1,'a deletable chunk with a later one');
+   const where=item=>Object.entries(item.key).map(([k,v])=>k+"='"+v+"'").join(' AND ');
+   const item0=pkg.chunks[midNo].items[0];
+   const before=countOfTable(w,item0.table);
+   sql(w.file,'DELETE FROM '+item0.table+' WHERE '+where(item0));
+   // one row of the chunk missing: partial
+   const partial=await check({binding:w.db});assert.equal(partial.exit,3);assert.equal(partial.result.reason,'chunk_partial');
+   const noWrite=await apply({binding:w.db});assert.equal(noWrite.exit,3);assert.equal(noWrite.result.writeState,'none');assert.equal(countOfTable(w,item0.table),before-1);
+   // every row of the chunk absent while the later chunks stay applied: out of order
+   for(const item of pkg.chunks[midNo].items)sql(w.file,'DELETE FROM '+item.table+' WHERE '+where(item));
+   const gap=await check({binding:w.db});
+   assert.equal(gap.exit,3);assert.equal(gap.result.reason,'out_of_order');
+   const gapApply=await apply({binding:w.db});assert.equal(gapApply.exit,3);assert.equal(gapApply.result.writeState,'none');assert.equal(gapApply.result.reason,'chunk_out_of_order'.replace('chunk_',''));
+   // a conflicting row
+   const c=store();assert.equal((await apply({binding:c.db})).exit,0);
+   const fact=pkg.chunks[0].items.find(i=>i.table==='personal_fact');
+   sql(c.file,"UPDATE personal_fact SET source_ref='tampered' WHERE film_id='"+fact.key.film_id+"' AND kind='"+fact.key.kind+"'");
+   const conflict=await check({binding:c.db});assert.equal(conflict.exit,3);assert.equal(conflict.result.reason,'chunk_conflict');
+  }
+  // a final acceptance that fails is a nonzero reconciliation outcome even though every chunk was written
+  {
+   const w=store();sql(w.file,"INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-extra','film:a','x','2026-12-10T00:00:00.000Z')");
+   const r=await apply({binding:w.db});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'acceptance_failed');assert.equal(r.result.writeState,'committed');assert.equal(r.result.writes,true);assert.equal(r.result.retry,false);assert.equal(r.result.committedChunks,pkg.chunks.length);
+   assert.equal(r.result.details.acceptance.extraRows.personal_lineage,1);assert.equal(receiptsOf(r.file).length,pkg.chunks.length);
+  }
+  // ---- authority and stage movement ----
+  {
+   // after the preflight, before the first write: the per-write check refuses; nothing is sent
+   const a=store();let moved=false,writes=0;
+   const racing={prepare:q=>{if(!moved&&/FROM film WHERE id IN/.test(q)){moved=true;sql(a.file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");}return a.db.prepare(q);},batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text)))writes++;return a.db.batch(l);}};
+   const r=await apply({binding:racing});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'ratings_authority_not_open');assert.equal(writes,0);assert.equal(countOfTable(a,'personal_fact'),0);assert.equal(r.result.writeState,'none');
+   // a Stage A row that appears after the preflight
+   const s=store();let staged=false;
+   const racingStage={prepare:q=>{if(!staged&&/FROM film WHERE id IN/.test(q)){staged=true;sql(s.file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')");}return s.db.prepare(q);},batch:l=>s.db.batch(l)};
+   const rs=await apply({binding:racingStage});assert.equal(rs.result.reason,'stage_not_closed');assert.equal(countOfTable(s,'personal_fact'),0);
+   // movement INSIDE the window between the check and the atomic batch: the in-batch guard aborts the batch whole
+   const g=store();let armed=true;
+   const inside={prepare:q=>g.db.prepare(q),batch:async l=>{if(armed&&l.some(x=>!/^\s*SELECT/i.test(x.text))){armed=false;sql(g.file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");}return g.db.batch(l);}};
+   const rg=await apply({binding:inside});
+   assert.equal(rg.exit,3);assert.equal(rg.result.reason,'chunk_failed');assert.equal(rg.result.writeState,'none');assert.equal(countOfTable(g,'personal_fact'),0);
+   assert.equal(receiptsOf(rg.file)[0].outcome,'chunk_failed');
+   // the legacy generation is NOT pinned: ordinary legacy updates between chunks do not stop the run
+   const gen=store();let bumped=0;
+   const moving={prepare:q=>gen.db.prepare(q),batch:async l=>{if(l.some(x=>!/^\s*SELECT/i.test(x.text))){bumped++;sql(gen.file,'UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1');}return gen.db.batch(l);}};
+   const rm=await apply({binding:moving});assert.equal(rm.exit,0,JSON.stringify(rm.result));assert.equal(rm.result.verdict,'applied');assert.ok(bumped>=pkg.chunks.length);assert.ok(rm.result.ratingsAuthority.after.generation>rm.result.ratingsAuthority.before.generation);
+  }
+  { // authority or stage movement DURING the final acceptance is never reported as success (apply and the applied check)
+   const during=(w,mutation)=>{let seen=0;return {prepare:q=>{/* the first count is the precondition's; the second belongs to the whole-package acceptance */if(/^SELECT COUNT\(\*\) AS n FROM personal_lineage$/.test(q)&&++seen===2)sql(w.file,mutation);return w.db.prepare(q);},batch:l=>w.db.batch(l)};};
+   const held="UPDATE ratings_domain_authority SET cutover='held' WHERE id=1";
+   const stageRow="INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')";
+   for(const [mutation,reason] of [[held,'ratings_authority_changed'],[stageRow,'stage_row_changed']]){
+    const a=store();const r=await apply({binding:during(a,mutation)});
+    assert.equal(r.exit,3,reason);assert.equal(r.result.reason,reason);assert.equal(r.result.writeState,'committed');assert.equal(r.result.committedChunks,pkg.chunks.length);assert.equal(r.result.retry,false);
+    const b=store();assert.equal((await apply({binding:b.db})).exit,0);
+    const c=await check({binding:during(b,mutation)});
+    assert.equal(c.exit,3,'check '+reason);assert.equal(c.result.reason,reason==='stage_row_changed'?'stage_not_closed':reason);
+   }
+   // the generation alone moving during acceptance is not a refusal
+   const g=store();const gr=await apply({binding:during(g,'UPDATE ratings_domain_authority SET generation=generation+5 WHERE id=1')});assert.equal(gr.exit,0,JSON.stringify(gr.result));assert.equal(gr.result.verdict,'applied');
+  }
+  // ---- the REAL shared adapter over a fake HTTP endpoint: atomic {batch} writes, no retry, receipts, bookmarks ----
+  const env={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'tok-secret'};
+  const fakeD1=(w,{identity={uuid:PRODUCTION_DATABASE_ID,name:'iptv'},failWrite=null,bookmarkFail=null,readFail=null}={})=>{
+   const log={writes:0,reads:0,bookmarks:0,requests:0,bodies:[],selectOnly:true};
+   const reply=(body,status=200)=>({ok:status<400,status,json:async()=>body});
+   const fetchImpl=async(url,init)=>{
+    log.requests++;
+    const u=new URL(url),method=init.method||'GET';
+    if(u.pathname.endsWith('/time_travel/bookmark')){log.bookmarks++;return bookmarkFail&&bookmarkFail(log.bookmarks)?reply({},500):reply({success:true,result:{bookmark:'bm'+log.bookmarks}});}
+    if(method==='GET')return reply({success:true,result:identity});
+    const body=JSON.parse(init.body);
+    if(body.batch){
+     const items=body.batch.map(x=>x.sql.replace(/;\s*$/,''));
+     if(items.every(t=>/^\s*SELECT/i.test(t))){log.reads++;if(readFail&&readFail(log))return reply({},500);return reply({success:true,result:items.map(t=>({success:true,results:w.db.sql(t),meta:{rows_written:0}}))});}
+     log.writes++;log.bodies.push(items);
+     const fault=failWrite&&failWrite(log.writes,items);
+     if(fault==='refuse')return reply({success:false,errors:[{message:'D1_ERROR: statement refused'}]},400);
+     if(fault==='drop')throw new Error('request timed out');
+     if(fault==='unapplied502')return reply({},502);
+     try{await w.db.batch(items.map(text=>({text})));}catch(error){return reply({success:false,errors:[{message:'D1_ERROR: '+String(error.message).slice(0,80)}]},400);}
+     if(fault==='lost')return reply({},502);
+     return reply({success:true,result:items.map(()=>({success:true}))});
+    }
+    log.selectOnly=log.selectOnly&&/^\s*SELECT/i.test(body.sql);
+    log.reads++;if(readFail&&readFail(log))return reply({},500);
+    return reply({success:true,result:[{success:true,results:w.db.sql(body.sql.replace(/;\s*$/,'')),meta:{rows_written:0}}]});
+   };
+   return {fetchImpl,log};
+  };
+  const prod=(w,opts,...extra)=>{const fake=fakeD1(w,opts);const file=rc();return op.runPersonalBaselineProduction({argv:argv('--import-apply',...base,'--confirm','apply','--receipts',file,...extra),env,fetchImpl:fake.fetchImpl}).then(r=>({...r,file,log:fake.log}));};
+  {
+   const w=store();
+   const identity=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env,fetchImpl:fakeD1(w,{identity:{uuid:PRODUCTION_DATABASE_ID,name:'scratch'}}).fetchImpl});
+   assert.equal(identity.result.reason,'target_identity_mismatch');
+   const account=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env:{...env,D1_BACKFILL_ACCOUNT_ID:'0'.repeat(32)},fetchImpl:fakeD1(w).fetchImpl});
+   assert.equal(account.result.reason,'account_mismatch');
+   const st=await op.runPersonalBaselineProduction({argv:argv('--status','--target','iptv'),env,fetchImpl:fakeD1(w).fetchImpl});
+   assert.equal(st.exit,0);assert.ok(!JSON.stringify(st).includes('tok-secret'));
+  }
+  { // success: bounded, then the rest; atomic INSERT-only batches; both bookmarks
+   const w=store();
+   const first=await prod(w,{},'--stop-after','2');
+   assert.equal(first.exit,0,JSON.stringify(first.result));assert.equal(first.result.verdict,'bounded_partial');assert.equal(first.result.committedChunks,2);assert.equal(first.log.writes,2);
+   assert.equal(first.result.bookmarkBefore,'bm1');assert.ok(first.result.bookmarkAfter);
+   const rest=await prod(w,{});
+   assert.equal(rest.exit,0,JSON.stringify(rest.result));assert.equal(rest.result.verdict,'applied');assert.equal(rest.result.writeState,'committed');assert.equal(rest.log.writes,pkg.chunks.length-2);
+   for(const batch of [...first.log.bodies,...rest.log.bodies])assert.ok(batch.every(t=>/^INSERT INTO /.test(t)),'only plain INSERTs are written');
+   assert.ok(first.log.selectOnly&&rest.log.selectOnly);assert.equal(receiptsOf(rest.file).length,pkg.chunks.length-2);assert.ok(!JSON.stringify([first,rest]).includes('tok-secret'));
+   assert.equal(countOfTable(w,'personal_stage'),0);
+  }
+  { // a statement refusal on the first write: proven not applied, nothing committed
+   const w=store();const r=await prod(w,{failWrite:n=>n===1?'refuse':null});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_failed');assert.equal(r.result.writeState,'none');assert.equal(r.result.committedChunks,0);assert.equal(r.log.writes,1,'never retried');
+   assert.equal(countOfTable(w,'personal_fact'),0);assert.equal(receiptsOf(r.file)[0].outcome,'chunk_failed');
+  }
+  { // a committed lost reply: proven applied after the error, recorded, and the run STOPS
+   const w=store();const r=await prod(w,{failWrite:n=>n===1?'lost':null});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'lost_reply_applied_after_error');assert.equal(r.result.writeState,'partial');assert.equal(r.result.appliedAfterError,1);assert.equal(r.result.committedChunks,1);
+   assert.equal(r.log.writes,1,'never retried');assert.equal(receiptsOf(r.file)[0].outcome,'applied_after_error');assert.ok(countOfTable(w,'personal_fact')>0);
+   // reconciliation: the check sees a resumable package and the next run continues
+   const fake=fakeD1(w);
+   const re=await op.runPersonalBaselineProduction({argv:argv('--import-check',...base),env,fetchImpl:fake.fetchImpl});assert.equal(re.result.verdict,'resumable');
+   const cont=await prod(w,{});assert.equal(cont.exit,0);assert.equal(cont.result.verdict,'applied');
+  }
+  { // an unreadable post-write readback: the chunk outcome is UNKNOWN, never retried
+   const w=store();const r=await prod(w,{readFail:log=>log.writes>=1});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.retry,false);assert.equal(r.log.writes,1);
+   assert.equal(receiptsOf(r.file).at(-1).outcome,'chunk_outcome_unknown');
+  }
+  { // a later failure after a committed prefix: the prefix keeps its own receipts
+   const w=store();const r=await prod(w,{failWrite:n=>n===3?'refuse':null});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_failed');assert.equal(r.result.writeState,'partial');assert.equal(r.result.committedChunks,2);
+   assert.deepEqual(receiptsOf(r.file).map(x=>x.outcome),['applied','applied','chunk_failed']);assert.equal(r.log.writes,3);
+   assert.ok(r.result.bookmarkAfter,'recovery evidence is read after a failure that follows committed writes');
+  }
+  { // a transport failure (timeout, 502) with NO rows visible is NOT a proven rollback: the request may still be in flight
+   for(const fault of ['drop','unapplied502']){
+    const w=store();const r=await prod(w,{failWrite:n=>n===1?fault:null});
+    assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown',fault);assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.retry,false);
+    assert.equal(r.result.committedChunks,0);assert.equal(r.log.writes,1,'never retried');assert.equal(countOfTable(w,'personal_fact'),0);
+    assert.ok(r.result.bookmarkAfter&&r.log.bookmarks===2,'recovery evidence is read after a possible write');assert.ok(!r.result.recovery_evidence_incomplete);
+    assert.equal(receiptsOf(r.file).at(-1).outcome,'chunk_outcome_unknown');
+   }
+   // after a committed prefix: the prefix keeps its receipts and the current chunk stays unknown, never a rollback
+   const w=store();const r=await prod(w,{failWrite:n=>n===3?'unapplied502':null});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'chunk_outcome_unknown');assert.equal(r.result.writeState,'unknown');assert.equal(r.result.writes,null);assert.equal(r.result.committedChunks,2);assert.equal(r.result.retry,false);
+   assert.deepEqual(receiptsOf(r.file).map(x=>x.outcome),['applied','applied','chunk_outcome_unknown']);
+   // a proven statement rejection is still a proven rollback
+   const rej=await prod(store(),{failWrite:n=>n===1?'refuse':null});assert.equal(rej.result.reason,'chunk_failed');assert.equal(rej.result.writes,false);assert.equal(rej.result.retry,false,'a write was attempted');
+   // a possible write whose after-bookmark cannot be read: the unknown state stays unknown and the missing evidence is typed, never retried
+   const nb=await prod(store(),{failWrite:n=>n===1?'unapplied502':null,bookmarkFail:n=>n>=2});
+   assert.equal(nb.result.reason,'chunk_outcome_unknown');assert.equal(nb.result.writeState,'unknown');assert.equal(nb.result.writes,null);assert.equal(nb.result.recovery_evidence_incomplete,true);assert.equal(nb.result.retry,false);
+   // a refusal before any write attempt carries neither retry nor an after-bookmark
+   const pre=store();sql(pre.file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-10T00:00:00.000Z')");
+   const preFake=fakeD1(pre);const preRun=await op.runPersonalBaselineProduction({argv:argv('--import-apply',...base,'--confirm','apply','--receipts',rc()),env,fetchImpl:preFake.fetchImpl});
+   assert.equal(preRun.result.reason,'stage_not_closed');assert.ok(!('retry' in preRun.result));assert.equal(preFake.log.bookmarks,1,'only the before-bookmark');assert.ok(!preRun.result.bookmarkAfter);
+  }
+  { // a missing after-bookmark: the writes are reported, with the missing evidence typed separately; nothing is retried
+   const w=store();const r=await prod(w,{bookmarkFail:n=>n>=2});
+   assert.equal(r.exit,3);assert.equal(r.result.reason,'recovery_evidence_incomplete');assert.equal(r.result.recovery_evidence_incomplete,true);assert.equal(r.result.writeState,'committed');assert.equal(r.result.retry,false);
+   assert.equal(r.result.verdict,'applied');assert.equal(r.log.writes,pkg.chunks.length);
+  }
+  { // a wrong closure pin reaches no endpoint
+   const w=store();const fake=fakeD1(w);
+   const r=await op.runPersonalBaselineProduction({argv:argv('--import-apply',...base.slice(0,-1),hex('0'),'--confirm','apply','--receipts',rc()),env,fetchImpl:fake.fetchImpl});
+   assert.equal(r.result.reason,'pin_mismatch');assert.equal(fake.log.requests,0);
+  }
+  // ---- process level: exit codes of the real script ----
+  const proc=(...a)=>spawnSync(process.execPath,['scripts/personal-baseline-production.mjs',...a],{encoding:'utf8',env:{PATH:process.env.PATH}});
+  {
+   const pr=proc();assert.equal(pr.status,0);assert.equal(JSON.parse(pr.stdout).manifestSha256,PIN);
+   assert.equal(proc('--status').status,2);
+   const badPin=proc(...FREEZE.slice(0,-1),hex('0'));assert.equal(badPin.status,3);assert.equal(badPin.stderr.trim(),'pin_mismatch');
+   const noCreds=proc('--status','--target','iptv');assert.equal(noCreds.status,2);
+  }
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ // dormancy: only the CLI scripts reference the operator; no Worker source, build or other operator imports it
+ const refs=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-production/.test(fs.readFileSync('src/'+f,'utf8')));
+ assert.deepEqual(refs,[]);assert.ok(!/personal-baseline-production/.test(fs.readFileSync('build.mjs','utf8')));
 }
 
 console.log('personal-baseline-import: ok');
