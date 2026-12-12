@@ -1655,6 +1655,10 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
+ "film-search-r2-harness.mjs": {
+  "suite": "core",
+  "note": "The offline R2 harness helpers (scripts/film-search-r2-harness.mjs): pinned query-class registry, drain-to-exhaustion, work accounting and ordered-parity compare against the oracle pattern on the sqlite stand-in. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+ },
  "film-search-w2-adapter.mjs": {
   "suite": "core",
   "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."

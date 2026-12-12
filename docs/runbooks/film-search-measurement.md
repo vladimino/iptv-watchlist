@@ -1,16 +1,18 @@
 # Canonical Film search: actual-D1 workload measurement (S5b)
 
-Status: **writer phases Done; R1 executed; R2 prepared outline only, not executed.** This runbook is the
+Status: **writer phases Done; R1 executed; R2 harness prepared offline, not executed.** This runbook is the
 scoped measurement procedure for [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md)
 decisions 3, 4, 8 and 10. Owner split 09.12.2026: writer readiness W1/W2 is
 [AIR-878](https://trello.com/c/4GJhyRxo) (Done); reader readiness R1/R2 is
 [AIR-899](https://trello.com/c/dBmAI1Jw) after Done [AIR-877](https://trello.com/c/2VbBwzmE). The offline kit is
 `scripts/film-search-measure.mjs` (emit / verify-step / verify / summarize, the pattern of the
 [Film/Person E6 measurement](film-person-e6-budget-measurement.md)); its statements are pinned by digest
-in `tests/film-search-measure.mjs`. Nothing here authorizes a production read, a write, schema apply,
-backfill, maintenance enablement, a flag, a Task or a route: each phase below needs its own scoped owner
-GO, presented with that phase's digest and caps. Offline SQLite evidence is never production evidence.
-Historical W1/W2 capture files are frozen; this page only tracks current phase ownership and procedure.
+in `tests/film-search-measure.mjs`. R2 reuses the dark reader via
+`scripts/film-search-r2-harness.mjs` ([R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md)).
+Nothing here authorizes a production read, a write, schema apply, backfill, maintenance enablement, a
+flag, a Task or a route: each phase below needs its own scoped owner GO, presented with that phase's
+digest and caps. Offline SQLite evidence is never production evidence. Historical W1/W2/R1 capture files
+are frozen; this page only tracks current phase ownership and procedure.
 
 ## What is measured, and in what order
 
@@ -29,7 +31,7 @@ preparation.
 | W1 | Before writer maintenance is enabled (schema 0060 applied; index may still be empty); card [AIR-878](https://trello.com/c/4GJhyRxo) **Done** | one scoped GO for the W bundle | Where do the heaviest real Films sit on the measured unit curve (aliases count/chars, redirect fan-in), and what is the exact owner reclassification drift set of the current document — stored versus recomputed links, both affected sides resolved film-first to survivors (below)? |
 | W2 | After W1, before maintenance enablement; **mandatory**; AIR-878 **Done** | its own scoped GO (shadow-database write experiment, below) | The complete atomic batches of the heaviest real units and of an ordinary owner commit, on the real provider path: statements, binds, SQL and bound bytes, elapsed, rows_written, any refusal |
 | R1 | After Done AIR-877; card [AIR-899](https://trello.com/c/dBmAI1Jw); [R1 GO envelope](../evidence/architecture/air-899-s5b-r1-go-envelope-2026-12-12.md); **executed** [R1 evidence](../evidence/architecture/air-899-s5b-r1-measurement-2026-12-12.md) | one scoped GO for the R bundle | Do the reader's driver shapes use their indexes on D1, what are the per-class candidate counts (exact, prefix, hottest/rarest gram, token, browse, watchlist browse), and what do rows_read/duration say per statement? Candidate-count agreement is not ordered parity |
-| R2 | After R1, under a follow-up GO on AIR-899 | scoped GO naming the harness | End-to-end traversal work of the dark reader itself against D1: pages to exhaustion (including empty continuations) per query class, exact ordered parity against the oracle, latency (outline below) |
+| R2 | After R1; card AIR-899; [R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md) prepared offline (**recommended binding: throwaway shadow**) | scoped GO naming the harness | End-to-end traversal work of the dark reader itself against D1: pages to exhaustion (including empty continuations) per query class, exact ordered parity against the oracle, latency (outline below) |
 
 Phase W1 is pure reads over `film`, `film_alias`, `film_redirect`, `watchlist_film`, `film_external_id`
 and `owner_review_entry`. Phase R1 reads the populated `film_search_term` / `film_search_sort` plus the
@@ -193,17 +195,19 @@ the standing procedure it parameterizes:
 
 R1 proves plans and candidate counts; it does not prove traversal. R2 reuses the delivered dark reader
 unchanged — `searchFilms`/`filmSearchResponse` in `src/film-search-reader.js` with its real injected
-collaborators (`ReadModel.displayTitles`, the authority and identity reads) — bound to a read-only D1
-database handle for the populated catalog (the same shadow database loaded from the post-backfill index,
-or a production read binding if the R2 GO names one; the choice is presented with the R1 evidence, and
-no route is activated either way). Per representative query class (exact name, prefix, selective and
-dense substring, short tokens, browse, alphabetical with text, selective filter): walk cursors to
-exhaustion and record pages, empty intermediate pages, the reader `work` object per page (statements by
-bucket, driver rows vs probe/hydration rows separately, plan, latency) and the provider `meta` per
-statement; compare the concatenated sequence, in order and deduplicated, against the brute-force oracle
-over the same name sets (the `tests/film-search-reader.mjs` oracle pattern, run over the exported or
-shadow catalog). Equality of candidate counts in R1 is never presented as this proof. R2 needs no second
-reader and no new runtime surface; it is a harness GO, presented after R1.
+collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline helpers in
+`scripts/film-search-r2-harness.mjs`. The exact scoped GO parameters, binding comparison and
+**recommended throwaway-shadow binding** (production read-only cannot prove same-dataset ordered parity
+under live index maintenance) are frozen in the
+[R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md); this section remains
+the standing procedure it parameterizes. Per representative query class (exact name, prefix, selective
+and dense substring, short tokens, browse, alphabetical with text, selective watchlist filter): walk
+cursors to exhaustion and record pages, empty intermediate pages, the reader `work` object per page
+(statements by bucket, driver rows vs probe/hydration rows separately, plan, latency) and the provider
+`meta` per statement; compare the concatenated sequence, in order and deduplicated, against the
+brute-force oracle over the same frozen name sets (the `tests/film-search-reader.mjs` oracle pattern).
+Equality of candidate counts in R1 is never presented as this proof. R2 needs no second reader and no
+new runtime surface; nothing here executes the harness against production or a shadow.
 
 ## Decisions this evidence feeds (no new gate)
 
