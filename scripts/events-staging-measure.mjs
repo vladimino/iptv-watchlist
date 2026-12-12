@@ -101,7 +101,9 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={}}){
   },{expect:value=>value.total===widthOf});
   for(const fills of fillCounts){
    const mid=`run-${n}-fill-${fills}-watchlist`;
-   await Store.publishEvent(env,producerEvent({added,removed,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
+   // A setup publication whose commit is not confirmed by its read-back is NOT a usable seed for the mutation measured next: the harness stops here with the typed committed-but-unconfirmed result, exactly as a measured case does.
+   const seeded=await Store.publishEvent(env,producerEvent({added,removed,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
+   if(seeded?.readbackUnconfirmed){stoppedAt=`setup seed ${mid}`;report.push({case:`setup seed ${mid} (outside a measured case)`,complete:false,committedUnconfirmed:true});throw new MeasurementStopped(stoppedAt);}
    await run(`${n} refs: ${fills} removed films rated in one atomic mutation (one revision)`,async()=>{
     const result=await Store.publishEvent(env,producerEvent({added,removed,fills,id:mid}),{stageBudget:Number.MAX_SAFE_INTEGER});
     return {outcome:result.outcome,rev:result.rev,...(result.readbackUnconfirmed?{readbackUnconfirmed:true}:{})};

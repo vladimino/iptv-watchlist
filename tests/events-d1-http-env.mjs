@@ -159,6 +159,19 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM event_record")[0].n),1,'the finalization really committed');
   assert.ok(!out.report.some(item=>/visible replay|reader|mutation/.test(item.case)),'no dependent case after the stop');
  }
+  // a committed SETUP seed (the mutation's own seed publication) whose read-back is lost stops with the same typed committed-but-unconfirmed result; the mutation is never measured on an unconfirmed seed
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const real=fake.fetchImpl;
+  let lost=0;
+  const wrapped=async(url,init)=>{const body=JSON.parse(init.body);if(body.sql&&/^SELECT seq,id,type,origin/.test(body.sql)&&JSON.stringify(body).includes('fill-5-watchlist')){lost++;throw new Error('seed read-back lost');}return real(url,init);};
+  const {env,stats}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:wrapped,budget:{}});
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.ok(lost>=1);
+  const last=out.report.at(-1);
+  assert.equal(last.committedUnconfirmed,true);assert.equal(last.complete,false);assert.match(last.case,/setup seed/);
+  assert.ok(!out.report.some(item=>/atomic mutation/.test(item.case)),'the mutation is not measured on an unconfirmed seed');
+ }
  // the NEGATIVE interruption predicate: an inline-sized Event cannot be interrupted, so the intentional-interruption case is an unmet expectation, not a completed measurement
  {
   const {env,stats}=sized({});

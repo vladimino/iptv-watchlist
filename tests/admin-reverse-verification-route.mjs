@@ -127,7 +127,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
 {
  const before=effects();
- const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
+ const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.equal(answer.status,200,JSON.stringify(answer));
  assert.deepEqual([answer.body.executable,answer.body.refusal,answer.body.committed,answer.body.by],[false,'no_grant',false,'owner@example.test']);
  assert.deepEqual(answer.body.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'cloudflare',syncEpoch:1,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:2,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}});
@@ -140,7 +140,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  const noAdmission=await post(preview);
  assert.deepEqual([noAdmission.status,noAdmission.body.unreadable,noAdmission.body.pins],[200,['admission_marker','ratings_pipeline'],null]);
  state.fail=/upstream_cooldown/;
- const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
+ const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.deepEqual([broken.status,broken.body.unreadable,broken.body.pins],[200,['cooldown'],null]);
  state.fail=null;
  // with a matching grant the preview is executable: no intent store exists for Phase 1
