@@ -122,6 +122,13 @@ export function loadContext({net,clock,FakeDate,crypto,root='.',files=SERVER_FIL
  // AIR-558: the facts pipeline projects into the D1-derived view only. Unless a test passes a real RatingsD1 (extra), this stand-in owns the projection and keeps the
  // projected ratings facts in the plain fixture object (what ratings_view rows are for the seam's reader); it is not an R2 write (no log entry, no hook). Other RatingsD1 calls answer not owned.
  if(!extra.RatingsD1)installProjectionStandin(context);
+ // The production bundle scopes the real canonical title module. A partial Worker vm does not, and a missing module
+ // refuses the diary plan. This stand-in stores no title, so a fixture keeps planning and the identity label can still
+ // fill a verified film. It does not read a title dictionary.
+ if(typeof context.RatingsFilmLabels==='undefined')context.RatingsFilmLabels={
+  async ratingsFilmLabels(_env,ids){const out=new Map();for(const id of [...new Set((ids||[]).map(item=>String(item??'')).filter(Boolean))])out.set(id,{title:null,year:null,tmdb:null,titleState:'unresolved'});return out;},
+  ratingsPresentedTitle(label,receiptTitle){if(label?.titleState==='title_conflict'||label?.titleState==='title_missing')return null;const own=typeof label?.title==='string'&&label.title.trim()?label.title.trim():null;if(own)return own;return typeof receiptTitle==='string'&&receiptTitle.trim()?receiptTitle.trim():null;},
+ };
  return context;
 }
 // ADR 0162: these envs have no D1 binding, so they opt in to the explicit local metadata-cache stand-in.

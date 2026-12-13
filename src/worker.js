@@ -1113,30 +1113,12 @@ function eventTmdb(film){
 }
 const eventFilm=(film,titles=new Map())=>{const tmdb=eventTmdb(film);return {id:String(film.id),title:(film.titleAuthority==='owner'&&(film.titleRu||film.title))||reviewedTitle(film)?.title||titles.get(String(film.id))||film.title||film.original,year:film.year,...(tmdb?{tmdb}:{})};};
 function eventRemovedFilm(film,titles=new Map()){const rating=removalRating(film);return {...eventFilm(film,titles),...(rating||{})};}
-// AIR-393: titles of the films a Ratings run changed, from what is already stored (the metadata cache and the title dictionary): no
-// external lookup. An id the stores do not know has no label. A TMDB link is given only where every stored id agrees (`catalogLidTmdb`).
+// Titles of the films a Ratings run changed. The title is the canonical display title of the Film the typed identity
+// resolver confirms (src/ratings-film-labels.js): no title dictionary, no title taken from the metadata row, no external
+// lookup and no new Film. A bundle that has not scoped the module fails closed rather than inventing a label.
 async function ratingsFilmLabels(env,ids){
- const wanted=[...new Set((ids||[]).map(String).filter(Boolean))],out=new Map();
- if(!wanted.length)return out;
- const {gate,records:meta}=await catalogMetadataRead(env,wanted);
- let names={};
- try{
-  if(gate)names=gate.mode==='d1'?await CanonicalCatalogReader.catalogTitlesFromD1(env,wanted.map(id=>({id,tmdbId:meta[id]?.tmdbId})),gate):(await loadJSON(env,'titles.json').catch(()=>null))||{};
-  else names=(await loadJSON(env,'titles.json').catch(()=>null))||{};
- }catch(error){if(TITLE_READ_REFUSALS.includes(error?.code))throw error;names={};}
- const namesObj=names&&typeof names==='object'&&!Array.isArray(names)?names:{};
- const byLid=(!gate||gate.mode!=='d1')?catalogLidTmdb({metadata:meta}):null;
- for(const id of wanted){
-  const film=meta[id],cached=namesObj[id];
-  const named=film&&typeof film==='object'?eventFilm({...film,id}):null;
-  const title=(named&&typeof named.title==='string'&&named.title.trim())||(cached&&typeof cached.title==='string'&&cached.title.trim())||null;
-  const bridged=byLid?byLid.get(id):null;
-  const direct=film&&film.tmdbId!=null&&/^[1-9]\d*$/.test(String(film.tmdbId))?String(film.tmdbId):null;
-  const tmdb=byLid?bridged||null:direct;
-  out.set(id,{title,year:named&&Number.isInteger(named.year)?named.year:null,tmdb});
- }
- await catalogMetadataFinish(env,gate);
- return out;
+ if(typeof RatingsFilmLabels==='undefined'||typeof RatingsFilmLabels.ratingsFilmLabels!=='function'){const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;}
+ return RatingsFilmLabels.ratingsFilmLabels(env,ids);
 }
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
 function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
@@ -1331,10 +1313,11 @@ async function presentRatingsEvents(env,events){
   if(!tmdbs.size)return;
   const ids=[...new Set([...tmdbs.values()].map(tmdb=>'tmdb_'+tmdb))],labels=await ratingsFilmLabels(env,ids);
   let admitted=new Map();
-  if(ids.some(id=>!labels.get(id)?.title)&&typeof CanonicalCatalogReader!=='undefined')try{admitted=await CanonicalCatalogReader.readAdmissions(env,ids.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
+  const needsReceipt=id=>{const label=labels.get(id);if(!label)return true;if(label.titleState==='title_conflict'||label.titleState==='title_missing')return false;return !label.title;};
+  if(ids.some(needsReceipt)&&typeof CanonicalCatalogReader!=='undefined')try{admitted=await CanonicalCatalogReader.readAdmissions(env,ids.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
   for(const film of capped){
    const tmdb=tmdbs.get(film.id);if(!tmdb)continue;
-   const label=labels.get('tmdb_'+tmdb),receipt=admitted.get?.('film:tmdb:'+tmdb)?.ratedAdmission||null,title=(label&&label.title)||(receipt&&receipt.title)||null;
+   const label=labels.get('tmdb_'+tmdb),receipt=admitted.get?.('film:tmdb:'+tmdb)?.ratedAdmission||null,title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(label,receipt&&receipt.title):(label&&label.title)||(receipt&&receipt.title)||null;
    if(!film.tmdb)film.tmdb=tmdb;
    if(title){film.title=title;if(!Number.isInteger(film.year))film.year=(label&&Number.isInteger(label.year)?label.year:null)??(receipt&&Number.isInteger(receipt.year)?receipt.year:null);}
   }
