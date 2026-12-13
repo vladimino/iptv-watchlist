@@ -1773,9 +1773,9 @@ export async function proveWithLifecycle(){
   const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
   if(r.status!==0)throw new Error(r.stderr);
  };
- const sourceFile=migrated();
+ const sourceFile=migrated(SCHEMA_PIN);
  seedR2LifecycleSource((text)=>exec(sourceFile,text));
- const shadowFile=migrated();
+ const shadowFile=migrated(SCHEMA_PIN);
  // Fresh shadow: migration-seeded singletons only; identity fencing before load.
  const sourceDb=d1Standin(sourceFile);
  const shadowDb=d1Standin(shadowFile);

@@ -1,3 +1,23 @@
+-- Schema v74 (the owner-assigned number 0074, AIR-720): the exceptional sealed-generation staging of an Event above the inline bound (ADR 0240 decision 7).
+-- This file is the staged carrier migrations/staged/event-generation-staging.sql fdb8517f3bf2ad8ef2e975bc63af614f384ada72 VERBATIM (section below), behind ONE exact predecessor guard
+-- and followed by ONE monotonic schema_contract bump 73 -> 74. No carrier statement is rewritten. It is prepared in the exact apply package; it is NOT applied:
+-- the apply is a separate owner-approved operation (docs/runbooks/events-staging-apply.md), and a deploy never applies a migration.
+-- It follows a complete version 73 and refuses anything else before it creates an object: the first statement inserts a schema_contract row with id 0, which the id check
+-- rejects, and so aborts the file (the carrier's own looser guard, version >= 59, follows it and is redundant here). The version becomes 74 and never goes down.
+-- Inert: every table is created EMPTY, no row is read or written, the five 0059 tables keep their columns. The shared publisher uses the staging only when it is installed and an
+-- Event exceeds the inline bound; below the bound no stage row is ever written.
+
+INSERT INTO schema_contract (id, version, note)
+SELECT 0, 0, 'refused'
+WHERE NOT (
+ (SELECT COUNT(*) FROM schema_contract) = 1
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 73)
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('event_record', 'event_ref', 'event_source', 'event_legacy_key', 'event_assert')) = 5
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('event_stage', 'event_stage_open_by_age', 'event_stage_claimed_by_age', 'event_stage_insert_guard', 'event_stage_update_guard', 'event_stage_no_delete', 'event_ref_stage_count', 'event_source_stage_count', 'event_record_stage_seal'))
+);
+
+-- ==== carrier migrations/staged/event-generation-staging.sql fdb8517f3bf2ad8ef2e975bc63af614f384ada72 (AIR-720, ADR 0240 decision 7) ====
 -- STAGED, UNNUMBERED, INERT (AIR-720, ADR 0240 decision 7, review P1.4). The sealed generation staging of an Event above the inline bound.
 -- Owner-assigned admission number: 0074 (the next free number after the applied 0073); it is written into the numbered file only at admission,
 -- in the exact owner-approved apply operation (schema delivery gate, docs/process/agent-workflow.md). This file is NOT part of the active chain:
@@ -203,3 +223,8 @@ BEGIN
  SELECT RAISE(ABORT, 'event_source_no_delete') WHERE NOT EXISTS (SELECT 1 FROM event_stage s WHERE s.event_id = OLD.event_id AND s.gen = OLD.gen AND s.state = 'claimed')
   OR EXISTS (SELECT 1 FROM event_record e WHERE e.id = OLD.event_id AND e.gen = OLD.gen);
 END;
+
+UPDATE schema_contract
+SET version = 74,
+    note = 'Schema v74: event_stage sealed-generation staging of an Event above the inline bound (ADR 0240 decision 7); inert, no row written. Version 74 follows a complete version 73.'
+WHERE id = 1 AND version = 73;

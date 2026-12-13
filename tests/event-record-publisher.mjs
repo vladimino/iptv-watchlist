@@ -8,7 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};
-const world=()=>{const file=migratedD1();return {file,env:{DB:d1Standin(file)}};};
+const world=()=>{const file=migratedD1(73);return {file,env:{DB:d1Standin(file)}};};
 const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
 const code=async(promise)=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const AT='2026-12-05T10:00:00.000Z';
