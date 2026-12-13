@@ -458,9 +458,9 @@ for(const [got,want] of [
  const runWith=async chunk=>{
   const calls=[];
   const ReadModel={...Model,CANONICAL_READ_CHUNK:chunk,async displayTitles(env,list){calls.push(list.length);return Model.displayTitles(env,list);}};
-  const sourceFile=migrated();
+  const sourceFile=migrated(Harness.SCHEMA_PIN);
   Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
-  const result=await Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated()),pageRows:2,ReadModel});
+  const result=await Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated(Harness.SCHEMA_PIN)),pageRows:2,ReadModel});
   const strip=r=>JSON.stringify({classes:r.classes.map(({provider,work,...rest})=>rest),indexImage:r.indexImage,tableCounts:r.tableCounts});
   return {calls,key:strip(result.lifecycle??result)};
  };
