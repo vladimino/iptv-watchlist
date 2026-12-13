@@ -136,7 +136,7 @@ async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={scopeConditions,scopeForeignParams,scopeForeignSql,schemaScopeOf,assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
+export const fenced={scopeConditions,schemaScopeOf,assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
@@ -172,13 +172,13 @@ function approvedPinsOf(pins){
 }
 function bindApprovedPins(gate,pins){gate.approvedPins=approvedPinsOf(pins);return gate;}
 // AIR-930 (owner decision 13.12): an OPT-IN scoped schema compatibility contract for ONE operation, in place of the exact global schema version. A DDL elsewhere in the database must not stop an unrelated operation, but a change to anything this operation reads or
-// writes must. The scope is the full set of schema objects (tables, indexes, triggers, views) whose `tbl_name` is one of the operation's tables, each with its exact SQL, plus the count of triggers on OTHER tables that write one of those tables. It is asserted in
-// the SAME batch as the reservation and as the domain write (both go through approvedPinStatements), so a relevant change between the preflight, the reservation and the commit fails the whole batch. `schemaVersion` then only acts as a floor (a prerequisite,
+// writes must. The scope is the full set of schema objects (tables, indexes, triggers, views) whose `tbl_name` is one of the scope tables, each with its exact SQL, where the scope tables are the operation's tables CLOSED over what their own triggers and foreign keys reach (a trigger fires only when ITS table is written, so the dependencies of a write are exactly the tables its triggers and cascades touch; the closure is computed by src/schema-scope.js). It is asserted in
+// the SAME batch as the reservation and as the domain write (both go through approvedPinStatements), so a relevant change between the preflight, the reservation and the commit fails the domain batch whole (no claim, no evidence; a reservation made BEFORE the change stays and is reconciled by the operator's STOP and readback protocol). `schemaVersion` then only acts as a floor (a prerequisite,
 // never the only check). Callers that pass no `schemaScope` keep the exact global equality unchanged.
-const SCOPE_NAME=/^[a-z][a-z0-9_]{0,63}$/,SCOPE_KINDS=['table','index','trigger','view'],SCOPE_MAX_TABLES=40,SCOPE_MAX_OBJECTS=240,SCOPE_MAX_BYTES=262144;
+const SCOPE_NAME=/^[a-z][a-z0-9_]{0,63}$/,SCOPE_KINDS=['table','index','trigger','view'],SCOPE_MAX_TABLES=80,SCOPE_MAX_OBJECTS=500,SCOPE_MAX_BYTES=393216;
 function schemaScopeOf(scope){
  const bad=()=>failed('film_person_invalid');
- if(!scope||typeof scope!=='object'||Array.isArray(scope)||!Array.isArray(scope.tables)||!Array.isArray(scope.objects)||!Number.isInteger(scope.foreignWrites)||scope.foreignWrites<0||scope.foreignWrites>SCOPE_MAX_OBJECTS)throw bad();
+ if(!scope||typeof scope!=='object'||Array.isArray(scope)||!Array.isArray(scope.tables)||!Array.isArray(scope.objects))throw bad();
  if(scope.tables.length<1||scope.tables.length>SCOPE_MAX_TABLES||scope.tables.some(name=>typeof name!=='string'||!SCOPE_NAME.test(name))||new Set(scope.tables).size!==scope.tables.length||scope.tables.some((name,i)=>i&&scope.tables[i-1]>=name))throw bad();
  if(scope.objects.length<1||scope.objects.length>SCOPE_MAX_OBJECTS)throw bad();
  const seen=new Set();
@@ -187,16 +187,11 @@ function schemaScopeOf(scope){
   const id=entry[0]+'\u0000'+entry[1];if(seen.has(id))throw bad();seen.add(id);
  }
  if(JSON.stringify(scope.objects).length>SCOPE_MAX_BYTES)throw bad();
- return Object.freeze({tables:Object.freeze([...scope.tables]),objects:Object.freeze(scope.objects.map(entry=>Object.freeze([...entry]))),foreignWrites:scope.foreignWrites});
+ return Object.freeze({tables:Object.freeze([...scope.tables]),objects:Object.freeze(scope.objects.map(entry=>Object.freeze([...entry])))});
 }
-// The write patterns of a trigger on ANOTHER table that would touch one of the scope tables (lower-cased text with newlines flattened).
-function scopeWritePatterns(tables){return tables.flatMap(name=>['into '+name,'update '+name,'delete from '+name]);}
-function scopeForeignSql(){return "(SELECT COUNT(*) FROM sqlite_master m WHERE m.type='trigger' AND m.tbl_name NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM json_each(?) p WHERE instr(replace(lower(m.sql),char(10),' '),p.value)>0))";}
-function scopeForeignParams(tables){return [JSON.stringify(tables),JSON.stringify(scopeWritePatterns(tables))];}
 function scopeConditions(scope){return [
  ['(SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(scope.tables),scope.objects.length]],
  ["(SELECT COUNT(*) FROM json_each(?) j JOIN sqlite_master m ON m.type=json_extract(j.value,'$[0]') AND m.name=json_extract(j.value,'$[1]') AND m.tbl_name=json_extract(j.value,'$[2]') AND m.sql IS json_extract(j.value,'$[3]'))=?",[JSON.stringify(scope.objects),scope.objects.length]],
- [scopeForeignSql()+'=?',[...scopeForeignParams(scope.tables),scope.foreignWrites]],
 ];}
 const approvedPinStatements=pins=>[
  [assertSql("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)"),[pins.filmPersonGeneration]],

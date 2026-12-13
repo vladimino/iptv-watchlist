@@ -237,25 +237,35 @@ export async function rebaseManifest(manifest,{executable,attempt}={}){
  return {manifest:next,aggregate:{state:'rebased',writes:0,items:next.items.length,itemsDigest:await itemsOf(next),previousManifestDigest:manifest.digest,manifestDigest:next.digest,previousExecutable:manifest.executable,executable,...(next.attempt!==undefined?{attempt:next.attempt}:{}),ruleDigest:next.rule,freezeDigest:next.freezeDigest,equalItemsAndPins:true}};
 }
 const canonical=value=>JSON.stringify(value,Object.keys(value).sort());
-// AIR-930 (owner decision 13.12): continue the SAME approved cohort under a scoped schema compatibility contract instead of the exact global schema version. Pure: the old manifest with `authority.schemaScope` added (the version stays as the FLOOR), every item, pin, rule, freeze and the
-// executable unchanged, the new digest derived by the existing `manifestDigestOf` (the authority is part of it). The old manifest is never modified.
-export async function scopeManifest(manifest,scope){
+// AIR-930 (owner decision 13.12): continue the SAME approved cohort, on a NEW delivered executable, under a scoped schema compatibility contract instead of the exact global schema version. Pure and composed from the existing primitives: `rebaseManifest` re-issues the
+// approved manifest for the new executable (items, pins, rule, freeze, attempt and the original authority pins copied; the old digest kept as `rebasedFrom`), then the scoped authority is added and the digest derived once more by `manifestDigestOf`. The old manifest is
+// never modified and the full ordered item set is proven equal.
+export async function scopeManifest(manifest,scope,{executable}={}){
  if(!await validManifest(manifest))return {refused:'manifest_invalid'};
  if(manifest.authority.schemaScope!==undefined)return {refused:'already_scoped'};
  let checked;try{checked=fenced.schemaScopeOf(scope);}catch{return {refused:'scope_invalid'};}
- const next={...manifest,authority:{...manifest.authority,schemaScope:{tables:[...checked.tables],objects:checked.objects.map(entry=>[...entry]),foreignWrites:checked.foreignWrites}}};
- delete next.rebasedFrom;delete next.scopedFrom;
+ const rebased=await rebaseManifest(manifest,{executable});
+ if(rebased.refused)return {refused:rebased.refused};
+ const next={...rebased.manifest,authority:{...manifest.authority,schemaScope:{tables:[...checked.tables],objects:checked.objects.map(entry=>[...entry])}}};
+ delete next.scopedFrom;
  next.digest=await manifestDigestOf(next);next.scopedFrom=manifest.digest;
  const itemsOf=m=>digestOf({v:1,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
- if(await itemsOf(next)!==await itemsOf(manifest)||next.items.length!==manifest.items.length||next.rule!==manifest.rule||next.executable!==manifest.executable||next.freezeDigest!==manifest.freezeDigest||next.frozenAt!==manifest.frozenAt||next.digest===manifest.digest)return {refused:'scope_not_equal'};
- return {manifest:next,aggregate:{previousManifestDigest:manifest.digest,manifestDigest:next.digest,executable:next.executable,items:next.items.length,itemsDigest:await itemsOf(next),schemaFloor:next.authority.schemaVersion,scopeTables:checked.tables.length,scopeObjects:checked.objects.length,foreignWrites:checked.foreignWrites,equalItemsAndPins:true}};
+ if(await itemsOf(next)!==await itemsOf(manifest)||JSON.stringify(next.items)!==JSON.stringify(manifest.items)||next.rule!==manifest.rule||next.freezeDigest!==manifest.freezeDigest||next.frozenAt!==manifest.frozenAt||next.attempt!==manifest.attempt||next.digest===manifest.digest)return {refused:'scope_not_equal'};
+ return {manifest:next,aggregate:{previousManifestDigest:manifest.digest,manifestDigest:next.digest,previousExecutable:manifest.executable,executable:next.executable,items:next.items.length,itemsDigest:await itemsOf(next),schemaFloor:next.authority.schemaVersion,scopeTables:checked.tables.length,scopeObjects:checked.objects.length,equalItemsAndPins:true}};
 }
-// The proof and the new private progress. READ ONLY against the store (the caller passes a SELECT-only binding or the production one, no write is attempted): the old progress belongs to the old manifest and names the stopped item or none; the last confirmed item reads
-// back, the next one has NO effect and NO receipt, and the origin's accounting is exact (applied == the confirmed prefix, every other row an orphan proven by an earlier recovery). Only then is the new progress written (atomic, 0600), last, with done kept, no in-flight item and the
-// whole lineage; an existing different new progress is refused.
-export async function scopeContinuation(env,{oldManifest,oldProgress,newProgress,executable,actualExecutable,witnesses='fresh',tables}={}){
+// The proof and the new private progress. READ ONLY against the store. The OLD manifest and OLD private progress are validated against THEIR OWN executable and digest; the NEW executable is pinned separately to the binary actually running. The original bundle freeze and
+// rule are bound to the manifest. For the item that stopped: the last confirmed item reads back; NO effect (the exact claim read must say `claim_absent`, any other reason is a partial or contradictory state; no evidence row under its key or for the Film under this rule;
+// no letterboxd claim of this provenance) and NO receipt (any state, for the Film); a fresh FULL plan passes with `already=false` and equal immutable pins; the origin accounting is exact. Only then is the new progress built (done kept, no in-flight item, the whole
+// lineage); an existing different new progress is refused. Everything else fails closed with zero writes.
+export async function scopeContinuation(env,{oldManifest,oldProgress,newProgress,freeze,pin,candidates,executable,actualExecutable,witnesses='fresh',tables}={}){
  const refuse=(reason,extra={})=>({state:'refused',reason,writes:0,...extra});
- if(executable!==oldManifest?.executable||actualExecutable!==executable)return refuse('executable_mismatch');
+ if(!await validManifest(oldManifest))return refuse('manifest_invalid');
+ if(!SHA.test(String(executable))||actualExecutable!==executable)return refuse('executable_mismatch');
+ if(executable===oldManifest.executable)return refuse('executable_unchanged');
+ {const reason=witnessAdmission(oldManifest,witnesses);if(reason)return refuse(reason);}
+ if(oldManifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
+ const pinned=await normalizePin(pin,freeze);
+ if(!pinned.ok||pinned.pin.freezeDigest!==oldManifest.freezeDigest||pinned.pin.frozenAt!==oldManifest.frozenAt)return refuse('freeze_pin_mismatch');
  const old=await oldProgress.load();
  if(!old||old.v!==PROGRESS_V||old.manifestDigest!==oldManifest.digest||old.executable!==oldManifest.executable||old.rule!==oldManifest.rule||(old.witnesses??'pinned')!==witnesses)return refuse('progress_mismatch');
  const D=old.done,total=oldManifest.items.length;
@@ -271,22 +281,31 @@ export async function scopeContinuation(env,{oldManifest,oldProgress,newProgress
  const item=oldManifest.items[D],back=await read(item);
  if(back.unreadable)return refuse(back.unreadable);
  if(back.done)return refuse('effect_exists');
+ if(back.reason!=='claim_absent')return refuse('partial_or_contradictory_effect',{observed:String(back.reason||'unknown').slice(0,40)});
  const db=database(env),settled=new Set(settledBefore);
+ // the absence of EVERY trace of the item: the accepted evidence row (by its key and by the Film under this rule), the claim of this provenance, and any receipt of the Film
+ const trace=await one(db,"SELECT (SELECT COUNT(*) FROM film_identity_evidence WHERE evidence_key=? OR (film_id=? AND source_scope=?)) AS ev,(SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd' AND value=? AND provenance_json LIKE ?) AS claim",[item.pins.evidenceKey,item.pins.filmId,'historical_inferred_v1',item.lid,'%'+item.pins.evidenceKey+'%']);
+ if(Number(trace?.ev)!==0||Number(trace?.claim)!==0)return refuse('partial_effect');
  const rows=await many(db,'SELECT request_id AS requestId,state,error_class AS errorClass,target_id AS targetId FROM canonical_write_receipt WHERE origin=?',[HISTORICAL_INFERRED_ORIGIN]);
  if(rows.some(row=>row.targetId===item.pins.filmId&&!settled.has(row.requestId)))return refuse('receipt_exists');
  if(rows.filter(row=>row.state==='applied').length!==D)return refuse('accounting_mismatch');
  for(const row of rows.filter(r=>r.state!=='applied')){if(!settled.has(row.requestId)||row.state!=='abandoned'||row.errorClass!=='operator_orphan_attempt')return refuse('unresolved_receipt');}
  if(settledBefore.some(id=>!rows.some(row=>row.requestId===id)))return refuse('settled_receipt_missing');
+ // a fresh FULL plan of the stopped item: it passes, nothing is stored yet, and its immutable pins are the approved ones
+ let plan;
+ try{plan=await planHistoricalInferredClaim(env,{pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates:candidates||catalogCandidates(env)});}catch(error){return refuse(reasonOf(error));}
+ if(plan.verdict!=='pass'||plan.already)return refuse('plan_not_pass',{verdict:plan.verdict});
+ const now=pinsOf(plan);
+ if(!IMMUTABLE_PINS.every(name=>now[name]===item.pins[name]))return refuse('immutable_pin_mismatch');
  const read2=await readSchemaScope(env,tables);
  if(read2.refused)return refuse(read2.refused);
- const scoped=await scopeManifest(oldManifest,read2.scope);
+ const scoped=await scopeManifest(oldManifest,read2.scope,{executable});
  if(scoped.refused)return refuse(scoped.refused);
  const record={v:PROGRESS_V,manifestDigest:scoped.manifest.digest,executable:scoped.manifest.executable,rule:scoped.manifest.rule,witnesses,done:D,inFlight:null,...(old.lineage?{lineage:old.lineage}:{})};
  const existing=await newProgress.load();
  if(existing!=null&&JSON.stringify(existing)!==JSON.stringify(record))return refuse('new_progress_contradicts');
  return {state:'scoped',total,done:D,writes:0,manifest:scoped.manifest,aggregate:scoped.aggregate,progress:record,write:async()=>{if(existing==null)await newProgress.save(record);}};
 }
-
 // AIR-930 (Controller decision B1): exact-item RECOVERY of the one attempt a killed operator left in flight, and the continuation of the SAME ordered cohort under a rebased manifest. Reviewed offline code; it runs only inside a separately
 // approved owner envelope and never by the ordinary loop. It is neither a sweep nor a replay.
 // Admission (`recoverAdmission`, pure, run BEFORE the production binding is opened): both manifests valid, the new one EXACTLY the offline rebase of the old (a new executable and/or a strictly newer `attempt`), the approved digest, the approved executable equal to
@@ -453,7 +472,7 @@ async function main(argv){
 }else if(mode==='scope'){
   // AIR-930: read-only proof, then the scoped manifest (private, 0600) and its new private progress; the old files are never modified.
   const oldManifest=readJson('--manifest');
-  const out=await scopeContinuation(env,{oldManifest,oldProgress:fileProgress(need('--progress')),newProgress:fileProgress(need('--progress-new')),executable:need('--executable'),actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),witnesses:args.get('--witnesses')||'pinned'});
+  const out=await scopeContinuation(env,{oldManifest,oldProgress:fileProgress(need('--progress')),newProgress:fileProgress(need('--progress-new')),freeze:sealed.freeze,pin,candidates,executable:need('--executable'),actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),witnesses:args.get('--witnesses')||'pinned'});
   if(out.state==='scoped'){
    const target=need('--manifest-out');
    if(fs.existsSync(target)&&fs.readFileSync(target,'utf8')!==JSON.stringify(out.manifest,null,1)){result={state:'refused',reason:'manifest_out_exists',writes:0};}

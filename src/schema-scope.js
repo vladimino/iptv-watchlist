@@ -9,13 +9,34 @@ export const HISTORICAL_INFERRED_SCOPE_TABLES=Object.freeze([
  'film_rated_admission','film_redirect','owner_review_authority','owner_review_entry','ratings_document','ratings_domain_authority','tmdb_retirement_decision',
 ]);
 
+// Identifier tokens of a SQL text, lower-cased, for dependency discovery. Comments and string literals are removed (a name inside them is not a reference); quoting (`"x"`, backticks, `[x]`), whitespace and punctuation only separate tokens, so every spelling of a
+// table reference yields the same token. Over-approximate on purpose: a token that merely equals a table name adds that table, which can only widen the scope, never hide a dependency.
+export function sqlTokens(sql){
+ const text=String(sql??'').replace(/\/\*[\s\S]*?\*\//g,' ').replace(/--[^\n]*/g,' ').replace(/'(?:[^']|'')*'/g,' ');
+ return new Set(text.toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean));
+}
+export const SCOPE_CLOSURE_ROUNDS=8;
+// The scope tables CLOSED over their dependencies. A trigger on a scope table can write (and so fire the triggers of) any table its SQL names; a foreign key of a scope table reaches its parent. The scope grows until it is stable; a closure that does not settle or
+// exceeds the bounds of the contract is a refusal (never a partial scope).
 export async function readSchemaScope(env,tables=HISTORICAL_INFERRED_SCOPE_TABLES){
- const db=database(env),list=[...tables].sort();
- const rows=await many(db,'SELECT type,name,tbl_name AS tbl,sql FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)) ORDER BY type,name',[JSON.stringify(list)]);
- const found=new Set(rows.filter(row=>row.type==='table').map(row=>row.tbl));
- if(list.some(name=>!found.has(name)))return {refused:'scope_table_missing'};
- const foreign=await one(db,'SELECT '+fenced.scopeForeignSql()+' AS n',fenced.scopeForeignParams(list));
- return {scope:fenced.schemaScopeOf({tables:list,objects:rows.map(row=>[row.type,row.name,row.tbl,row.sql??null]),foreignWrites:Number(foreign.n)})};
+ const db=database(env);
+ const known=new Set((await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",[])).map(row=>row.name));
+ let list=[...tables].sort();
+ if(list.some(name=>!known.has(name)))return {refused:'scope_table_missing'};
+ let rows=[];
+ for(let round=0;;round++){
+  if(round>SCOPE_CLOSURE_ROUNDS)return {refused:'scope_closure_unsettled'};
+  rows=await many(db,'SELECT type,name,tbl_name AS tbl,sql FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)) ORDER BY type,name',[JSON.stringify(list)]);
+  const inScope=new Set(list),next=new Set(list);
+  for(const row of rows){
+   if(row.type==='trigger'&&typeof row.sql!=='string')return {refused:'scope_trigger_unclassifiable'};
+   if(row.type==='trigger'){for(const token of sqlTokens(row.sql))if(known.has(token))next.add(token);}
+   else if(row.type==='table'){for(const match of String(row.sql??'').matchAll(/references\s+(?:["`\[]\s*)?([A-Za-z0-9_]+)/gi))if(known.has(match[1].toLowerCase()))next.add(match[1].toLowerCase());}
+  }
+  if(next.size===inScope.size)break;
+  list=[...next].sort();
+ }
+ try{return {scope:fenced.schemaScopeOf({tables:list,objects:rows.map(row=>[row.type,row.name,row.tbl,row.sql??null])})};}catch{return {refused:'scope_out_of_bounds'};}
 }
 // The same conditions the writer batches assert, as plain reads. Never throws on a mismatch: {holds,failed} names the failing condition indices only.
 export async function schemaScopeHolds(env,scope){
