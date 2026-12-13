@@ -154,7 +154,11 @@ workload, 11 statements, digest `fabc7735…`), proved on the sqlite stand-in in
 the static maintenance gate. Reader phases R1/R2 moved to [AIR-899](https://trello.com/c/dBmAI1Jw): R1 executed under scoped GO
 ([measurement](../../evidence/architecture/air-899-s5b-r1-measurement-2026-12-12.md); envelope
 [air-899-s5b-r1-go-envelope-2026-12-12.md](../../evidence/architecture/air-899-s5b-r1-go-envelope-2026-12-12.md));
-R2 remains separately gated and not executed. Synthetic SQLite is not production evidence. Phase W1
+R2 operator package prepared offline
+([R2 GO envelope](../../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md),
+`scripts/film-search-r2-harness.mjs` reusing the W2 adapter) with **recommended throwaway-shadow binding**
+for same-dataset ordered parity; actual R2 remains separately gated and not executed. Synthetic SQLite is not production
+evidence. Phase W1
 measured the exact owner reclassification drift set of the then-current document — stored versus
 recomputed links under the live `classify` contract — never a histogram of stored held rows. The
 sequence remains writer evidence before enablement, then reader evidence after AIR-877 parity; every
