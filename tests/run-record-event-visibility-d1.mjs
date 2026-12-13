@@ -34,7 +34,7 @@ const LEASE="INSERT INTO epg_orchestration_document (key,body,revision,updated_a
 const ctx=(extra={})=>({step:{holder:'h1',modeRevision:1},fence:{revision:1},leaseBound:new Date(NOW+15000).toISOString(),now:NOW,...extra});
 // A scratch D1 with the REAL migrations, the Events authority at d1 (or r2) and the EPG checkpoint authority at d1 with a live step lease.
 function world({events='d1',file:given=null}={}){
- const file=given||migrated();
+ const file=given||migrated(73);
  if(events==='d1')switchEventsToD1(file);
  sql(file,"UPDATE epg_checkpoint_authority SET mode='d1',generation=1 WHERE id=1");
  for(const statement of LEASE.split(';').filter(Boolean))sql(file,statement);
@@ -679,7 +679,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
 // ---- AIR-720 P1.4a: the WIDE watchlist through the staged contract, composed with the REAL checkpoint save -------------------------------------------------------------------------------------------------
 // ADR 0240 decision 7 over the real carrier: the uncapped diff is staged under the caller's FINITE grant, and its finalization joins the checkpoint batch (so the pending mark clears or rolls back WITH the Event).
 {
- const CARRIER=fs.readFileSync('migrations/staged/event-generation-staging.sql','utf8');
+ const CARRIER=fs.readFileSync('migrations/0074_event_generation_staging.sql','utf8');
  const wide=(n=1100)=>[epgEvent(),watchlistEvent({added:Array.from({length:n},(_,i)=>film(100+i)),removed:[]})];
  const staged=async(n=1100)=>{
   const w=world();
