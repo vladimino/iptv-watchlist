@@ -2441,38 +2441,83 @@ export function chainReportV74(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
-// The window facts: counts and codes only. The P18 migration control row and the three authority singletons are the preserved facts (the file never writes them); the carrier objects and the carrier rows are the inert facts.
+// The window facts: counts and codes only. Three classes of state are separated (the Controller review of AIR-924):
+//  - the P18 CONTROL row and the three authority MARKERS are migration-owned state: any movement of them is an unauthorized change for this window (control: every column; markers: the domain mode, writes,
+//    queue_generation and profile_generation, the aux mode and activated_at);
+//  - the authority generation counters and the recovery revision are NATURAL monotonic counters: ordinary writers advance them at any time, an increase is never a problem here, a decrease is;
+//  - the carrier objects and rows are the inert facts.
+// The window enforces ONE agreed safe state, in the atomic in-batch guard as well as the pre and post reads: the control row is open, the journal inactive, not fenced, and the domain writes are open (a held domain is a
+// cutover in progress). Any valid mode is accepted because the carrier does not depend on it; the observed markers are reported by `status` so the GO names them, and the guard pins exactly the observed ones.
 const PREDECESSOR_TABLES_V74=['prediction_migration_control','prediction_change_commit','prediction_change_journal','prediction_domain_authority','prediction_aux_authority','prediction_recovery_revision'];
 const CARRIER_OBJECTS_V74=['prediction_shadow_ack','prediction_shadow_ack_no_delete','prediction_shadow_ack_no_replace','prediction_shadow_ack_initial_state','prediction_shadow_ack_identity_fixed','prediction_shadow_ack_transition'];
 async function windowFactsV74(binding,state){
  const tables=new Set(state.tables);
- const facts={predecessorTables:PREDECESSOR_TABLES_V74.filter(name=>tables.has(name)).length,control:null,carrierObjects:null,carrierRows:null};
- if(tables.has('prediction_migration_control')&&tables.has('prediction_domain_authority')&&tables.has('prediction_aux_authority')&&tables.has('prediction_recovery_revision')){
-  const rows=await rowsOf(binding,'SELECT state, journal_active, activated_seq, main_gen0, aux_gen0, recovery_rev0, fence_epoch, new_commits FROM prediction_migration_control WHERE id = 1');
-  const main=await rowsOf(binding,'SELECT generation FROM prediction_domain_authority WHERE id = 1'),aux=await rowsOf(binding,'SELECT generation FROM prediction_aux_authority WHERE id = 1'),recovery=await rowsOf(binding,'SELECT revision FROM prediction_recovery_revision WHERE id = 1');
-  facts.control=rows.length===1&&main.length===1&&aux.length===1&&recovery.length===1?{state:String(rows[0].state),journalActive:num(rows[0].journal_active),activatedSeq:num(rows[0].activated_seq),gen0:[num(rows[0].main_gen0),num(rows[0].aux_gen0),num(rows[0].recovery_rev0)],fenceEpoch:num(rows[0].fence_epoch),newCommits:num(rows[0].new_commits),authority:[num(main[0].generation),num(aux[0].generation),num(recovery[0].revision)]}:null;
+ const facts={predecessorTables:PREDECESSOR_TABLES_V74.filter(name=>tables.has(name)).length,control:null,markers:null,counters:null,carrierObjects:null,carrierRows:null};
+ if(PREDECESSOR_TABLES_V74.every(name=>tables.has(name))){
+  const rows=await rowsOf(binding,'SELECT state, journal_active, activated_seq, main_gen0, aux_gen0, recovery_rev0, fence_epoch, new_commits, fenced_domain_mode, fenced_aux_mode FROM prediction_migration_control WHERE id = 1');
+  const main=await rowsOf(binding,'SELECT mode, writes, generation, queue_generation, profile_generation FROM prediction_domain_authority WHERE id = 1'),aux=await rowsOf(binding,'SELECT mode, generation, activated_at FROM prediction_aux_authority WHERE id = 1'),recovery=await rowsOf(binding,'SELECT revision FROM prediction_recovery_revision WHERE id = 1');
+  const nullable=value=>value===null||value===undefined?null:String(value);
+  if(rows.length===1)facts.control={state:String(rows[0].state),journalActive:num(rows[0].journal_active),activatedSeq:num(rows[0].activated_seq),gen0:[num(rows[0].main_gen0),num(rows[0].aux_gen0),num(rows[0].recovery_rev0)],fenceEpoch:num(rows[0].fence_epoch),newCommits:num(rows[0].new_commits),fencedDomainMode:nullable(rows[0].fenced_domain_mode),fencedAuxMode:nullable(rows[0].fenced_aux_mode)};
+  if(main.length===1&&aux.length===1)facts.markers={domain:{mode:String(main[0].mode),writes:String(main[0].writes),queueGeneration:num(main[0].queue_generation),profileGeneration:num(main[0].profile_generation)},aux:{mode:String(aux[0].mode),activatedAt:nullable(aux[0].activated_at)}};
+  if(main.length===1&&aux.length===1&&recovery.length===1)facts.counters={main:num(main[0].generation),aux:num(aux[0].generation),recovery:num(recovery[0].revision)};
  }
  facts.carrierObjects=(await factOf(binding,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ("+CARRIER_OBJECTS_V74.map(name=>"'"+name+"'").join(', ')+")",'n')).n;
  facts.carrierRows=tables.has('prediction_shadow_ack')?(await factOf(binding,'SELECT COUNT(*) AS n FROM prediction_shadow_ack','n')).n:null;
  return facts;
 }
-const preservedProblemsV74=(before,after)=>{
- const problems=[];
- if(stable(before.windowFacts?.control||null)!==stable(after.windowFacts?.control||null))problems.push('control');
+// Unauthorized movement between two observations: the control row or a marker moved, or a natural counter went DOWN. A counter that went up is ordinary writer activity and never a problem.
+export const preservedProblemsV74=(before,after)=>{
+ const problems=[],b=before.windowFacts,a=after.windowFacts;
+ if(!b||!a)return ['facts_unreadable'];
+ if(stable(b.control||null)!==stable(a.control||null))problems.push('control');
+ if(stable(b.markers||null)!==stable(a.markers||null))problems.push('markers');
+ if(b.counters&&a.counters){for(const key of ['main','aux','recovery'])if(a.counters[key]<b.counters[key])problems.push('counter_regressed:'+key);}
+ else if(stable(b.counters||null)!==stable(a.counters||null))problems.push('counters_unreadable');
  return problems;
 };
-// Inert: before the file no carrier object exists; after it all six exist and the table is empty (the carrier is written only by the shadow consumer, never by the file). The control row is a single row with the journal inactive at the apply (a live activation point is not a state to change a schema under).
+// Inert and safe: before the file no carrier object exists; after it all six exist and the table is empty (the carrier is written only by the shadow consumer, never by the file). The control row is a single open,
+// unfenced row with the journal inactive and the domain writes are open (a live activation point or a cutover in progress is not a state to change a schema under).
 export function inertProblemsV74(state){
  const problems=[],facts=state.windowFacts,version=state.schemaVersion;
  if(!facts)return ['facts_unreadable'];
  if(facts.predecessorTables!==PREDECESSOR_TABLES_V74.length)problems.push('predecessor_tables:incomplete');
  if(!facts.control)problems.push('control:not_single_row');
- else if(facts.control.journalActive!==0)problems.push('control:journal_active');
+ else{
+  if(facts.control.state!=='open')problems.push('control:not_open');
+  if(facts.control.journalActive!==0)problems.push('control:journal_active');
+  if(facts.control.fencedDomainMode!==null||facts.control.fencedAuxMode!==null)problems.push('control:fenced');
+ }
+ if(!facts.markers||!facts.counters)problems.push('markers:not_single_row');
+ else if(facts.markers.domain.writes!=='open')problems.push('markers:domain_writes_held');
  if(version>=V74_END){
   if(facts.carrierObjects!==CARRIER_OBJECTS_V74.length)problems.push('carrier_objects:incomplete');
   if(facts.carrierRows!==0)problems.push('carrier_rows:not_empty');
  }else if(facts.carrierObjects!==0)problems.push('carrier_objects:present_early');
  return problems;
+}
+// The atomic in-batch guard: ONE statement placed before the file in the SAME batch (so one transaction). Like the file's own guard it inserts a schema_contract row with id 0, which the id CHECK rejects, and the
+// whole batch aborts with zero carrier objects unless the control row and the markers still read exactly as observed immediately before the send AND still satisfy the agreed safe state. Natural counters are not pinned.
+export function guardStatementV74(binding,facts){
+ const c=facts.control,m=facts.markers;
+ const sql="INSERT INTO schema_contract (id, version, note) SELECT 0, 0, 'refused' WHERE NOT ("
+  +"(SELECT COUNT(*) FROM prediction_migration_control) = 1"
+  +" AND EXISTS (SELECT 1 FROM prediction_migration_control WHERE id = 1 AND state = 'open' AND journal_active = 0 AND fenced_domain_mode IS NULL AND fenced_aux_mode IS NULL AND activated_seq = ? AND main_gen0 = ? AND aux_gen0 = ? AND recovery_rev0 = ? AND fence_epoch = ? AND new_commits = ?)"
+  +" AND (SELECT COUNT(*) FROM prediction_domain_authority) = 1"
+  +" AND EXISTS (SELECT 1 FROM prediction_domain_authority WHERE id = 1 AND mode = ? AND writes = 'open' AND queue_generation = ? AND profile_generation = ?)"
+  +" AND (SELECT COUNT(*) FROM prediction_aux_authority) = 1"
+  +" AND EXISTS (SELECT 1 FROM prediction_aux_authority WHERE id = 1 AND mode = ? AND activated_at IS ?))";
+ return binding.prepare(sql).bind(c.activatedSeq,c.gen0[0],c.gen0[1],c.gen0[2],c.fenceEpoch,c.newCommits,m.domain.mode,m.domain.queueGeneration,m.domain.profileGeneration,m.aux.mode,m.aux.activatedAt);
+}
+// Transport outcome, proven schema landing and the invariants are three separate facts. `landing` is proven only by a full readback (the exact version, the verified chain and all six carrier objects with no row for
+// `landed`; the exact predecessor and no carrier object for `not_landed`); `invariants` is `hold` only when the control row and the markers did not move, no counter regressed and the inert/safe state holds.
+export function classifyV74(before,after,item){
+ if(!after)return {landing:'unknown',invariants:'unknown',problems:['readback_unreadable']};
+ const facts=after.windowFacts;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&facts&&facts.carrierObjects===CARRIER_OBJECTS_V74.length&&facts.carrierRows===0;
+ const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&facts&&facts.carrierObjects===0;
+ if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const problems=[...preservedProblemsV74(before,after),...inertProblemsV74(after).map(name=>'inert:'+name)];
+ return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
 }
 export function decideV74(state,{through,start=null,apply=false}={}){
  if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
@@ -2510,7 +2555,7 @@ async function readV74(binding,opts){
  state.chain=chainReportV74(state,{root:opts.root||ROOT,alternateDecision:opts.alternateDecision});
  return state;
 }
-const imageOfV74=state=>({control:state.windowFacts?state.windowFacts.control:null,facts:state.windowFacts?{predecessorTables:state.windowFacts.predecessorTables,carrierObjects:state.windowFacts.carrierObjects,carrierRows:state.windowFacts.carrierRows}:null,schemaVersion:state.schemaVersion});
+const imageOfV74=state=>({control:state.windowFacts?state.windowFacts.control:null,markers:state.windowFacts?state.windowFacts.markers:null,counters:state.windowFacts?state.windowFacts.counters:null,facts:state.windowFacts?{predecessorTables:state.windowFacts.predecessorTables,carrierObjects:state.windowFacts.carrierObjects,carrierRows:state.windowFacts.carrierRows}:null,schemaVersion:state.schemaVersion});
 const v74View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v74',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV74(state).length===0,problems:inertProblemsV74(state)},beforeImage:imageOfV74(state)}:null;
 async function executeV74(command,{binding,ctx,params,clock,root}){
  ctx.window='v74';
@@ -2538,7 +2583,7 @@ async function executeV74(command,{binding,ctx,params,clock,root}){
  const verdict=decideV74(current,{through,start,apply:true});
  if(verdict.decision==='already_at_target')return {operation:'apply',window:'v74',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v74View(current)};
  if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v74View(current)});
- const statements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const fileStatements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
  const boundaryMs=clock();
  if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
  const freshStartMs=clock();
@@ -2552,30 +2597,37 @@ async function executeV74(command,{binding,ctx,params,clock,root}){
  if(preservedProblemsV74(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v74View(fresh),beforeImage:imageOfV74(current)});
  current=fresh;
  ctx.beforeImage=imageOfV74(current);
+ // the atomic guard comes first in the SAME batch: a control or marker change after the last read above aborts the whole batch before any DDL
+ const statements=[guardStatementV74(binding,current.windowFacts),...fileStatements];
  ctx.submitted={version:item.version,file:path.basename(item.file)};
  ctx.track('unknown');
+ const finish=(after,transport,verdict)=>{
+  const base={file:item.file,transport,landing:verdict.landing,invariants:verdict.invariants,applied:[],state:v74View(after),beforeImage:ctx.beforeImage||null};
+  // the exact full readback is kept in `state`; the operator never retries or restores anything
+  if(verdict.landing==='landed'&&verdict.invariants==='hold'&&transport!=='rejected'){
+   ctx.track('committed');
+   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+   ctx.submitted=null;
+   return {operation:'apply',window:'v74',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],after:v74View(after)};
+  }
+  if(verdict.landing==='landed'&&verdict.invariants==='failed'){ctx.track('committed');throw new OperatorStop('landed_invariant_failed',3,{...base,fileOutcome:'landed',problems:verdict.problems});}
+  if(verdict.landing==='not_landed'){
+   ctx.track('none');
+   throw new OperatorStop(transport==='rejected'?'statement_failed':'lost_response_not_landed',3,{...base,fileOutcome:'not_applied',...(verdict.problems.length?{problems:verdict.problems}:{})});
+  }
+  ctx.track('unknown');
+  throw new OperatorStop('write_uncertain',3,{...base,fileOutcome:'unknown',reason:verdict.problems[0]==='readback_unreadable'?'readback_unreadable':'readback_mismatch',problems:verdict.problems});
+ };
  try{await binding.batch(statements);}
  catch(error){
   if(error instanceof OperatorStop){ctx.track('none');throw error;}
   let after=null;try{after=await readV74(binding,{clock,root});}catch{after=null;}
-  // Only a PROVEN statement rejection whose readback equals the before-state may end as "not applied". Everything else is unknown; nothing is retried or restored.
-  const clean=error instanceof D1Error&&error.kind==='statement'&&Boolean(after)&&after.schemaVersion===item.from&&after.chain.verified&&preservedProblemsV74(current,after).length===0&&inertProblemsV74(after).length===0;
-  ctx.track(clean?'none':'unknown');
-  throw new OperatorStop(clean?'statement_failed':'write_uncertain',3,{file:item.file,fileOutcome:clean?'not_applied':'unknown',applied:[],state:v74View(after),beforeImage:ctx.beforeImage||null});
+  // `rejected` is a PROVEN statement rejection by the database (the guard or the file's own guard); anything else is a lost response, whose outcome only the readback can classify.
+  return finish(after,error instanceof D1Error&&error.kind==='statement'?'rejected':'lost_response',classifyV74(current,after,item));
  }
- let after;
- try{after=await readV74(binding,{clock,root});}
- catch{ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_unreadable',applied:[]});}
- const problems=[];
- if(after.schemaVersion!==item.to||after.contract.length!==1)problems.push('schema_version');
- if(!after.chain.verified)problems.push('chain');
- problems.push(...preservedProblemsV74(current,after));
- problems.push(...inertProblemsV74(after).map(name=>'inert:'+name));
- if(problems.length){ctx.track('unknown');throw new OperatorStop('write_uncertain',3,{file:item.file,fileOutcome:'unknown',reason:'readback_mismatch',problems,applied:[],state:v74View(after)});}
- ctx.track('committed');
- done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
- ctx.submitted=null;
- return {operation:'apply',window:'v74',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,applied:[...done],after:v74View(after)};
+ let after=null;
+ try{after=await readV74(binding,{clock,root});}catch{after=null;}
+ return finish(after,'ok',classifyV74(current,after,item));
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

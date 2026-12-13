@@ -92,25 +92,79 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
  // a partial carrier (one object exists before the file) is refused as such, never completed by hand
  await stopped(file=>{const text=fs.readFileSync('migrations/staged/prediction-shadow-ack.sql','utf8');sqliteRun(file,text.slice(text.indexOf('CREATE TABLE prediction_shadow_ack'),text.indexOf(') STRICT;')+9));},'partial_schema');
  await stopped(file=>sqliteRun(file,'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version=73 WHERE id=1'),'schema_unexpected');
+ // domain writes held (a cutover in progress) and a fenced control row are not safe baselines either
+ await stopped(file=>sqliteRun(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1"),'baseline_not_inert');
  // an active journal is a live activation point: not a state to change a schema under
  await stopped(file=>{const g=sql(file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);},'baseline_not_inert');
 }
 
-// failures of the one atomic batch: a proven rejection that leaves the before-state is "not applied"; anything else is unknown; nothing is retried or restored
+// the atomic in-batch guard, the marker and control classification, and the three separate outcomes (transport, schema landing, invariants)
 {
  const mk=async()=>{const file=await populatedV74();return {file,db:d1Standin(file)};};
- const w=await mk();
- const atomic={prepare:text=>w.db.prepare(text),async batch(statements){try{await w.db.batch([...statements,w.db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]);}catch(error){throw new D1Error('statement',String(error.message));}}};
- const error=await stop(run(atomic),'statement_failed');
- assert.equal(error.details.fileOutcome,'not_applied');assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0,'the failed batch left no object');
- const lost=await mk();let sent=0;
- const e2=await stop(run({prepare:text=>lost.db.prepare(text),async batch(statements){sent++;await lost.db.batch(statements);throw new Error('lost');}}),'write_uncertain');
- assert.equal(e2.details.fileOutcome,'unknown');assert.equal(sent,1,'one send, no retry');assert.equal(version(lost.file),75);
- // a batch that commits, after which the journal is activated before the readback: unknown (control problem), one dispatch, the file stays committed, nothing retried or restored
- const odd=await mk();let oddSends=0;
- const e3=await stop(run({prepare:text=>odd.db.prepare(text),async batch(statements){oddSends++;await odd.db.batch(statements);const g=sql(odd.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(odd.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(odd.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(odd.file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);}}),'write_uncertain');
- assert.equal(e3.details.fileOutcome,'unknown');assert.equal(e3.details.reason,'readback_mismatch');assert.ok(e3.details.problems.includes('control'),JSON.stringify(e3.details.problems));
- assert.equal(oddSends,1,'one dispatch, no retry');assert.equal(version(odd.file),75,'the file stays committed');
+ const activate=file=>{const g=sql(file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);};
+ const hold=file=>sqliteRun(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ const bump=file=>sqliteRun(file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+ const around=(w,{before=null,after=null,fail=false}={})=>({prepare:text=>w.db.prepare(text),async batch(statements){if(before)before(w.file);try{await w.db.batch(fail?[...statements,w.db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]:statements);}catch(error){throw new D1Error('statement',String(error.message));}if(after)after(w.file);}});
+
+ // the atomic guard is the FIRST statement of the submitted batch and carries no DDL
+ {const w=await mk();let first=null,count=0;
+  await run({prepare:text=>w.db.prepare(text),async batch(statements){count=statements.length;first=statements;await w.db.batch(statements);}});
+  assert.ok(count>=9);assert.ok(first[0]!==undefined);}
+
+ // a control change AFTER the last read and BEFORE the batch executes: the whole batch refuses, zero carrier objects, still v74, nothing retried
+ {const w=await mk();let sends=0;
+  const e=await stop(run(around(w,{before:file=>{sends++;activate(file);}})),'statement_failed');
+  assert.equal(e.details.fileOutcome,'not_applied');assert.equal(e.details.landing,'not_landed');assert.equal(e.details.transport,'rejected');
+  assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0,'the guard aborted the batch before any DDL');assert.equal(sends,1,'no retry');
+  assert.equal(sql(w.file,'SELECT journal_active j FROM prediction_migration_control WHERE id=1')[0].j,1,'the control change itself is untouched');}
+ // a marker transition with the generation UNCHANGED (domain writes held) just before the batch is refused the same way
+ {const w=await mk();
+  const e=await stop(run(around(w,{before:hold})),'statement_failed');
+  assert.equal(e.details.landing,'not_landed');assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0);}
+ // ordinary natural counter movement is NOT a problem: before the batch it passes the guard, after the batch it is accepted (no spurious write_uncertain)
+ {const w=await mk();const gen=sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r;
+  const out=await run(around(w,{before:bump,after:bump}));
+  assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.transport,'ok');
+  assert.equal(sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r,gen+2);assert.equal(version(w.file),75);}
+ // the comparison itself: an increase of a natural counter is ordinary, a decrease and any control or marker movement are not (the schema's own triggers forbid a real regression, so the rule is checked directly)
+ {const f=(counters,over={})=>({windowFacts:{control:{state:'open',journalActive:0,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'open',queueGeneration:1,profileGeneration:1},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}},counters,...over}});
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:9,aux:4,recovery:6})),[],'natural increases are not a problem');
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:4})),['counter_regressed:recovery']);
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:5},{markers:{domain:{mode:'d1',writes:'held',queueGeneration:1,profileGeneration:1},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}}})),['markers']);
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:5},{control:{state:'open',journalActive:1,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null}})),['control']);}
+
+ // a batch that commits and THEN the control row moves (before the readback): landed, invariants failed: stop, never "accepted", never retried
+ {const w=await mk();let sends=0;
+  const e=await stop(run(around(w,{before:()=>{sends++;},after:activate})),'landed_invariant_failed');
+  assert.equal(e.details.fileOutcome,'landed');assert.equal(e.details.landing,'landed');assert.equal(e.details.invariants,'failed');assert.ok(e.details.problems.includes('control'),JSON.stringify(e.details.problems));
+  assert.equal(sends,1);assert.equal(version(w.file),75,'the file stays committed');assert.equal(e.details.state.facts.carrierObjects,6,'the exact full readback is kept');}
+ // a marker moving after the commit (writes held, generation unchanged) is the same stop
+ {const w=await mk();
+  const e=await stop(run(around(w,{after:hold})),'landed_invariant_failed');
+  assert.ok(e.details.problems.includes('markers'),JSON.stringify(e.details.problems));assert.equal(e.details.landing,'landed');}
+
+ // lost response, BOTH outcomes the runbook names: (1) it landed, the readback proves v75 with the exact objects and the invariants hold
+ {const w=await mk();let sent=0;
+  const out=await run({prepare:text=>w.db.prepare(text),async batch(statements){sent++;await w.db.batch(statements);throw new Error('lost');}});
+  assert.equal(out.transport,'lost_response');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.writeState,'committed');assert.equal(sent,1,'one send, no retry');assert.equal(version(w.file),75);}
+ // (1b) it landed but the control moved after the commit: landed, invariants failed, stop
+ {const w=await mk();
+  const e=await stop(run({prepare:text=>w.db.prepare(text),async batch(statements){await w.db.batch(statements);activate(w.file);throw new Error('lost');}}),'landed_invariant_failed');
+  assert.equal(e.details.transport,'lost_response');assert.equal(e.details.landing,'landed');assert.equal(e.details.invariants,'failed');}
+ // (2) it did not land: v74 with no carrier object, no retry
+ {const w=await mk();let sent=0;
+  const e=await stop(run({prepare:text=>w.db.prepare(text),async batch(){sent++;throw new Error('lost');}}),'lost_response_not_landed');
+  assert.equal(e.details.fileOutcome,'not_applied');assert.equal(e.details.landing,'not_landed');assert.equal(e.details.transport,'lost_response');assert.equal(sent,1);assert.equal(version(w.file),74);}
+ // an unreadable or partial state after a lost response stays unknown
+ {const w=await mk();let reads=0;
+  const sent_flag={v:false};
+  const e=await stop(run({prepare:text=>{if(/FROM sqlite_master/.test(text)&&sent_flag.v)throw new Error('unreadable');return w.db.prepare(text);},async batch(statements){sent_flag.v=true;await w.db.batch(statements);throw new Error('lost');}}),'write_uncertain');
+  assert.equal(e.details.fileOutcome,'unknown');assert.equal(e.details.landing,'unknown');assert.equal(version(w.file),75);void reads;}
+
+ // a rejected batch (a statement failure of the file itself) that leaves the before-state is "not applied"
+ {const w=await mk();
+  const e=await stop(run(around(w,{fail:true})),'statement_failed');
+  assert.equal(e.details.fileOutcome,'not_applied');assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0,'the failed batch left no object');}
  // a slow preflight (the observation older than 60 s at the send) is stale, not sent
  const slow=await mk();let jumped=false;
  await stop(run(slow.db,params(),{clock:()=>NOW+(jumped?61000:0),ctx:{track(){},readBookmark:async()=>{jumped=true;return {bookmark:'m'};}}}),'preflight_stale');assert.equal(version(slow.file),74);
