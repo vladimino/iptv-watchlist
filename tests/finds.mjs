@@ -147,6 +147,8 @@ assert.equal((card.match(/<a /g)||[]).length,2,'the internal title link and the 
   assert.doesNotMatch(html,/evil|javascript|onmouseover|themoviedb\.org/,'the untrusted value is not shown');
  }
  // Identity matrix: only canonicalIdentity exactly `tmdb:<n>` agreeing with a positive-integer tmdbId earns the redirect.
+ // A Film admitted on the TMDB movie alone has that identity and no stored Letterboxd URL; the icon is still the browser redirect and nothing is persisted.
+ assert.deepEqual(target({id:'tmdb_71',tmdbId:'71',title:'Only TMDB',canonicalIdentity:'tmdb:71'},{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'});
  assert.deepEqual(target(rich,{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'});
  assert.deepEqual(target({...rich,tmdbId:71},{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'},'an integer tmdbId is the same id');
  assert.equal(target(rich),null,'the redirect is for catalog-only cards only: no fallback by default');

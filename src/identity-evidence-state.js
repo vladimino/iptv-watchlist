@@ -18,7 +18,7 @@
 // itself is `identity-evidence-refusal.js`. Where the family is not installed both answer an explicit `unavailable`; `none_recorded` is answered ONLY by an installed family that holds no in-force observation.
 // A recorded refusal is evidence of what upstream answered, never current without a proven validity (`current: false`, `validity: 'unproven'`), never a negative cache, a claim, a mint or a proof of absence.
 // `proven_absent` is a type WITHOUT a rule: `PROVEN_ABSENT_RULES` is empty, `provenAbsentOf` refuses every rule, and `absenceValidity` fails closed.
-import {database,failed} from './film-person-authority.js';
+import {database,failed,many} from './film-person-authority.js';
 import {identityEvidenceStatus} from './identity-evidence.js';
 import {readClaimLedgerDecision,readClaimLedgerLookup} from './claim-ledger-veto.js';
 import {planUnifiedAdmission} from './film-admission-unified.js';
@@ -168,4 +168,19 @@ export async function readClaimState(env,{lid,tmdb}={}){
   case 'redirect':return Object.freeze({...base,state:'unresolved',reason:'redirect_unresolved'});
   default:throw failed('film_person_unavailable');
  }
+}
+
+const PRESENCE_SCHEMES=new Set(['tmdb','letterboxd']);
+// Read-only. The typed state of ONE external-id scheme on one Film. `missing` means no row of that scheme: it is not persisted, it is not `proven_absent`,
+// and it creates no work item. `verified` is the one trusted non-conflicting value. Anything else stored (untrusted, conflicting, or more than one row) is `conflict`.
+export async function readSchemePresence(env,{filmId,scheme}={}){
+ if(typeof filmId!=='string'||!filmId||!PRESENCE_SCHEMES.has(scheme))return Object.freeze({kind:'scheme_presence',state:'invalid',reason:'scheme_or_film'});
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const rows=await many(db,'SELECT value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,scheme]);
+ const base={kind:'scheme_presence',scheme,filmId};
+ if(!rows.length)return Object.freeze({...base,state:'missing',persisted:false});
+ const trusted=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
+ if(trusted.length===1&&rows.length===1)return Object.freeze({...base,state:'verified',value:trusted[0].value,persisted:true});
+ return Object.freeze({...base,state:'conflict',persisted:true});
 }
