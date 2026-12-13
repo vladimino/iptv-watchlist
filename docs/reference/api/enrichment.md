@@ -68,14 +68,16 @@ Use `rating:null` to clear one. The film's actual rating never enters the `/next
 
 ## Predictions route seam (AIR-921, dormant)
 
-The Worker bundle has one Predictions route seam (ADR 0245 P17e, [evidence](../../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)). Until P11 it answers `legacy`, and every route on this page answers what it answered before. Under a non-`legacy` route, which today only a test seam produces, the readers on this page never read the old authority:
+The Worker bundle has one Predictions route seam (ADR 0245 P17e, [evidence](../../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)). Until P11 it answers `legacy`, and every route on this page answers what it answered before. Under `film_id`, which today only a test seam produces, the readers on this page never read the old authority:
 
 - `GET /api/enrichment/history` reads the canonical Film's relational predictions (P17a).
-- `/queue/status`, `/status`, `/pipeline/status` and `/discovery/status` answer `502 selection_context_unavailable` until P11 supplies the planner providers and the selection context. `/pipeline/status` takes its queue counts and next hot ids from the same pinned operation.
-- `/view` and `/moods/diagnostics` answer `502 prediction_legacy_route_closed`: their whole-catalog `film_id` design is still open.
-- The footer answers `200`, with its view-dependent blocks `unknown` and `degraded`.
+- `/view` lists the Personal (Ratings) keys plus every public key of a Film with a relational prediction or fingerprint, resolved to `film.id` by the one identity contract. A key with neither fact nor Personal facts is not listed (no phantom holder); a conflicting prediction is not served. Freshness comes from the canonical recovery provider.
+- `/moods/diagnostics` folds the canonical mood pages; an unproved historical spelling is counted as unverified.
+- The footer computes its view blocks from the same canonical index and its queue blocks from the P5 planner.
+- `/queue/status`, `/status`, `/pipeline/status` and `/discovery/status` compute from the P5 planner. `/pipeline/status` takes its queue counts and next hot ids from the same pinned operation, and an unclassified count stays `null`, never `0`.
+- Without the P11 inputs (planner providers, selection context, recovery provider) the queue routes answer `502 selection_context_unavailable`, `/view` answers `503 storage_unavailable` with reason `prediction_view_recovery_unproven`, and the footer marks the blocks `degraded`.
 
-A route that moves during a request refuses the answer (`prediction_view_route_moved`); an unreadable route answers `prediction_route_unreadable`.
+The route, identity and recovery are read again before the answer is returned. A moved route or token refuses with `prediction_view_route_moved` (`503` on `/view`), and an unreadable route with `prediction_route_unreadable`.
 
 ## Compact footer read model
 

@@ -1,6 +1,6 @@
 # AIR-921: D1-native Predictions P17e, inert reader integration in the real Worker bundle (offline evidence, 13 Dec 2026)
 
-Captured 13 Dec 2026 (UTC) on a branch from `main` `a40745af`. Level L0: repository files, the built Worker bundle and migrated sqlite D1 stand-ins with synthetic rows. No production read or write, no schema number, no marker, flag, Task or Access change, no model, TMDB or Discovery call. The runtime default is unchanged: the bundle's one route seam answers `legacy`, and the legacy route answers what the pre-P17e bundle answers.
+Captured 13 Dec 2026 (UTC) on a branch from `main` `a40745af`, refreshed from `main` `189ed2d4` for the review fixes. Level L0: repository files, the built Worker bundle and migrated sqlite D1 stand-ins with synthetic rows. No production read or write, no schema number, no marker, flag, Task or Access change, no model, TMDB or Discovery call. The runtime default is unchanged: the bundle's one route seam answers `legacy`, and the legacy route answers what the pre-P17e bundle answers.
 
 Scope: node P17e of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), card [AIR-921](https://trello.com/c/q4zkqt7e). It integrates the dormant deliveries of P17a ([PR #1421](https://github.com/vladimino/iptv-watchlist/pull/1421), [evidence](air-887-p17-reader-inventory-2026-12-09.md)), P17b ([PR #1439](https://github.com/vladimino/iptv-watchlist/pull/1439), [evidence](air-918-p17b-readfilmstate-2026-12-10.md)), P17c part 1 ([PR #1454](https://github.com/vladimino/iptv-watchlist/pull/1454), [evidence](air-919-p17c-scoped-view-reads-2026-12-11.md), [part 2 inventory](air-919-p17c-part2-consumer-inventory-2026-12-12.md)) and P17d ([PR #1478](https://github.com/vladimino/iptv-watchlist/pull/1478), [evidence](air-920-p17d-computed-diagnostics-2026-12-12.md)). Out of scope and untouched: P6 writer wiring, the P11 marker and flip, the P11 X1–X4 planner providers, P12 retirement.
 
@@ -13,9 +13,9 @@ Scope: node P17e of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-owne
 | Reader globals | `PredictionFilmState`, `PredictionComputedDiagnostics`, `PredictionViewRead` (three lines of `PREDICTION_READER_GLOBALS`) | The consumers delivered in P17b/c/d already check `typeof … !== 'undefined'`, pin the route, run the legacy branch only when the pinned route IS `legacy`, and read the route again after. Defining the globals is the whole integration for them. |
 | Scoped modules | `scopedPredictionReaders()` in `scripts/bundle-scope.mjs`, inserted by `build.mjs` after the Prediction auxiliaries | Model input, shadow backfill (for its pure helpers), reconciler (as `Rec` of the repository), repository, facade, film state, selection planner, computed diagnostics, view reader, wiring. |
 | P17a consumers | `src/worker.js` `predictionReadOf(env)`; the internal Film aggregate route, `catalogFilmPage` readiness and `GET /api/enrichment/history` (`createFilmHistorySources(env,{predictionRead})`) | The factory is injected; the routed legacy branch is the old read. |
-| Readiness | `src/film-readiness-composition.js` | The legacy prediction evidence (`beginPredictionEvidence`) is read only when the facade route is `legacy`; any other route or a route problem gives no legacy evidence. |
-| Legacy whole-catalog readers | `legacyPredictionRoute(env,pin)` in `src/enrichment.js`: `derivedViewIndex` (view, catalog, moods, health, limbo index) and `predictionRecoveryOverlay` | Pinned before, re-read after. Not `legacy`: `prediction_legacy_route_closed`; moved: `prediction_view_route_moved`; unreadable: `prediction_route_unreadable`. The `ratingsOnly` index (letterboxd-facts, rated admission) reads no prediction fact and is not routed. |
-| Pipeline status | `pipelineQueueRead(env,pinned)` in `src/enrichment.js`, used by `discoveryPipelineStatus` | The queue counts and the next hot ids come from one pinned operation; the old parallel read of the queue document (the one bypass the sweep found) is gone. |
+| Readiness | `src/film-readiness-composition.js`, `PredictionWiring.readinessVerdictFor` | One route pin before the evidence and one after it fence the WHOLE evidence operation; a moved or re-tokened route at any point, or an unreadable closing pin, drops the evidence. `legacy`: the legacy capture as before. `film_id`: the canonical Film's designated relational fingerprint (one read by `film.id`, covering every authorized spelling), the P5 planner's `inspect` verdict under the seam's selection context (`compatible` only for proven no-work, `incompatible` for a proven refresh, otherwise `unknown`), and the coverage of the canonical recovery provider (`complete` only when canonical, ready and not denying the Film). A healthy relational Film reaches P6. |
+| Whole-catalog readers | `src/enrichment.js` (`canonicalEnrichmentView`, `canonicalFooterIndex`, `moodDiagnosticsRead`), `src/admin/health.js` | `legacy`: `legacyPredictionRoute` pins the old index as before. `film_id`: `PredictionViewRead.select` scopes the read; `/view` reads the Personal keys plus `readViewPage` candidate keys and joins Personal facts (no phantom holder, conflicts not served); the footer reads the canonical identity ids, Personal keys and catalog TMDB keys; moods fold `readMoodPage` pages; health reads its record ids plus `readPopulation`. Freshness comes from the canonical recovery provider; `still()` closes identity, recovery and route before the answer. No cap on the key set. |
+| Pipeline status | `pipelineQueueRead(env,pinned)` and `queueCount` in `src/discovery.js` / `src/enrichment.js` | The queue counts and the next hot ids come from one pinned operation; the old parallel read of the queue document (the one bypass the sweep found) is gone. A computed count that is unknown stays `null` (typed unknown), never `0`. |
 | Latent defect fixed | `catalogAvailableRoute` (`src/worker.js`) | The Watchlist read is started before the view route is pinned; a refused route returned before awaiting it and left an unhandled rejection. It now has a handler; `others` still awaits and propagates it. |
 
 ## Proof
@@ -35,48 +35,49 @@ Scope: node P17e of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-owne
 
 `GET /api/admin/prediction-recovery-intent/cohort?id=…` reads the receipt of an owner-confirmed recovery cohort by its id (`prediction_recovery_cohort`). It holds no Film prediction fact and stays on the old authority until P12; it is the only entry of the sweep's allowlist. The other legacy-only paths (identity observations, parity, recovery assessment, schema probes; inventory row 11) are diagnostics of the historical holders under ADR 0245 decision 1.3 and are not reached by an ordinary route under `film_id` (the sweep).
 
-### Consumers whose `film_id` answer needs P11 or an open decision
+### `film_id` answers with and without the P11 inputs
 
-Under the simulated `film_id` route these answer a **typed refusal or a typed `unknown`**, and read neither authority:
+With synthetic P11 inputs (X1 admission relation for the real P5 planner, a selection context, a canonical recovery provider) the bundle tests prove positive `film_id` answers from the 0064 tables, with no legacy statement or R2 object, for: pipeline status (populated `nextHotPredictions` and counts, unknown counts `null`), moods (success, unverified conflict, moved route refused), `/view` (Personal-only, dual holder, prediction-only, no-holder orphan not listed, conflict not served, re-token and missing recovery refused), the full footer (coverage from relational currency, the same collection as legacy, re-token degrades `index`), admin health (`200`, canonical population, re-token `503`) and readiness (P6 for a healthy Film, P5 `false` for a refresh, `unknown` for an unclassified verdict, a recovery denial, a recovery that is not ready, a missing verdict or context and a re-token). `tests/prediction-p17e-bundle.mjs`, `tests/film-aggregate.mjs` (fence points).
 
-| Consumer | `film_id` answer before P11 | Missing piece |
-| --- | --- | --- |
-| `GET /api/enrichment/queue/status`, `/api/enrichment/status`, `/api/enrichment/pipeline/status`, MCP `enrichment_status`, `enrichment_queue`, `epg_pipeline_status` | `502 selection_context_unavailable` | the P11 selection context and X1–X4 planner providers (with them the computed answer is proven, §6) |
-| `GET /api/enrichment/view`, `/api/enrichment/moods/diagnostics`, the view index of `/api/catalog/available` (scoped part delivered in P17c) | `502 prediction_legacy_route_closed` | the whole-catalog consumers of the [P17c part 2 inventory](air-919-p17c-part2-consumer-inventory-2026-12-12.md) (`/view` key set, moods aggregate, health `entries`) have no scoped equivalent yet; their `film_id` design is an open decision, not chosen silently here |
-| Footer coverage, collection and new-unseen blocks | `200` with those blocks `unknown` and `degraded` `index`, `freshness`, `queue` | same; the prediction counters come from the computed reader once the providers exist |
-| `GET /api/admin/limbo` (and the shared load of `/api/admin/identity-work`) | `503 storage_unavailable`; identity-work answers with its coverage `unavailable` | computed Limbo overlay needs the P11 planner providers |
-| Admin recovery preview | refuses `recovery_film_id_route_not_ready` (P17b contract) | recovery writer on `film.id` |
-| Film readiness prediction evidence | no legacy evidence (the readiness answer is `unknown` for that part) | the relational verdict is the P5 compatibility logic (P11) |
+Without those inputs the planner-backed consumers answer a typed refusal (`502 selection_context_unavailable`, Limbo `503 storage_unavailable`, `/view` `503` with `prediction_view_recovery_unproven`, footer blocks `degraded`) and read neither authority. The admin recovery preview keeps refusing `recovery_film_id_route_not_ready` (P17b contract).
 
-These are not visible today (the route is `legacy`). They are prerequisites of the P11 flip: flipping before they answer would turn visible footer, view, moods and Limbo answers into refusals.
+### Open P11 prerequisites found by the profiles
+
+The `film_id` readers are correct at production size but not yet cutover-ready:
+
+- **D1 query limit.** D1 allows 1,000 queries per Worker invocation on Workers Paid ([limits](https://developers.cloudflare.com/d1/platform/limits/); a `db.batch()` counts as one). The `film_id` footer at ~21,000 candidates issues ~5,000 queries and the `film_id` Limbo pair ~11,000, against 236 and 281 on legacy. Most are per-key identity resolution and per-Film historical spelling proofs (`spellingProof`, the film-state `proveSpelling`), each its own query, re-proving keys the view read has already resolved to `film.id`.
+- **Memory and latency.** The `film_id` Limbo pair needs ~93 MB live heap and does not fit the 70 MB owner scenario; its Limbo body is ~772 KB against ~137 KB. Admin health takes ~13.7 s against ~0.4 s on the same fixtures.
+- **Bounds that are not P17e's.** Above 20,000 Discovery rows the catalog read (`READ_CAP`) and the canonical title read (`TITLE_READ_MAX_FILMS`) bound the footer on both routes equally.
+
+The fix is a batched identity and spelling proof (prove each distinct spelling once per request inside the identity batch, re-use proven `film.id`). That is a material design change of the shared identity read path, so it is raised to the owner as a brief before P11, not done silently here. Flipping the marker before it lands would make the footer, health and Limbo fail in production.
 
 ## Profiles
 
-Synthetic production-shaped fixtures of `scripts/footer-memory-profile.mjs` (new option `--route film_id`: the same bundle with the seam line replaced; Buffer replacement, so the bundle text adds nothing to the measured heap). Node 22, `--max-semi-space-size=1`, one isolate, frozen clock. `livePeakMB` is the deterministic live heap after a full GC at every read (`--expose-gc --phases`); `peakMB` is the 1 ms sampled heap and depends on GC timing. Warm is the second request in the same isolate. Recorded by `tests/prediction-p17e-profile.mjs` (non-functional).
+Synthetic production-shaped fixtures of `scripts/footer-memory-profile.mjs`, built with `RELATIONAL=1`: the same current predictions exist on both authorities, the relational rows committed through the real P2 writer. `--route film_id` replaces the seam line with a test seam carrying synthetic P11 inputs (X1 admission relation, selection context, canonical recovery provider). Node 22, `--max-semi-space-size=1`, one isolate, frozen clock. `livePeakMB` is the live heap after a full GC at every read (`--expose-gc --phases`); the sampled peak depends on GC timing. Warm is the second request in the same isolate. Queries counts every statement; invocations counts as D1's per-invocation limit does (a batch = one). Footer candidates = Discovery rows + 1,100 Watchlist films + 1,500 Personal lids. Recorded by `tests/prediction-p17e-profile.mjs` (non-functional, passing on this tree).
 
-`GET /api/enrichment/footer/status`:
+`GET /api/enrichment/footer/status`, every block computed (no `degraded`) on both routes:
 
-| Candidates, route | Cold statements / rows / body bytes | Cold wall / CPU | Warm statements / rows / wall | Sampled peak | Live peak | Legacy prediction statements | Degraded |
+| Discovery rows (candidates), route | Cold queries / invocations / rows / body bytes | Cold wall / CPU | Warm queries / wall | Sampled peak | Live peak | Legacy prediction statements | Coverage confirmed / current |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 9,300, legacy | 226 / 69,376 / 3,030 | 778 / 1,145 ms | 222 / 69,360 / 657 ms | 80.4 MB | 62.6 MB | 31 | none |
-| 9,300, `film_id` | 165 / 56,707 / 3,045 | 427 / 635 ms | 161 / 56,691 / 353 ms | 55.4 MB | 53.3 MB | 0 | index, freshness, queue |
-| 21,000, legacy | 207 / 69,198 / 3,066 | 511 / 748 ms | 203 / 69,182 / 402 ms | 58.8 MB | 54.6 MB | 31 | catalog |
-| 21,000, `film_id` | 127 / 39,343 / 3,055 | 287 / 381 ms | 123 / 39,327 / 217 ms | 84.0 MB | 39.2 MB | 0 | index, catalog, freshness, queue |
+| 9,300 (~11,000), legacy | 226 / 200 / 69,377 / 3,030 | 759 / 1,146 ms | 222 / 656 ms | 79.1 MB | 63.1 MB | 31 | 9,800 / 4,061 |
+| 9,300 (~11,000), `film_id` | 3,992 / 3,826 / 88,260 / 2,984 | 4,200 / 5,141 ms | 3,988 / 4,013 ms | 83.4 MB | 73.5 MB | 0 | 9,800 / 4,051 |
+| 18,800 (~21,000), legacy | 262 / 236 / 83,030 / 3,036 | 1,002 / 1,484 ms | 258 / 892 ms | 74.1 MB | 63.7 MB | 31 | 19,206 / 4,061 |
+| 18,800 (~21,000), `film_id` | 5,222 / 5,032 / 106,367 / 2,990 | 5,105 / 6,185 ms | 5,218 / 4,896 ms | 83.7 MB | 76.8 MB | 0 | 19,206 / 4,051 |
 
-The legacy footer at 21,000 already degrades `catalog` (its existing catalog cap); that is today's behaviour, not a P17e change. The `film_id` footer is cheaper because its view-dependent blocks refuse (above); the figures are not a measurement of a future scoped footer. Serialization is the body size; both routes serialize about 3 KB.
+The collection block is identical on both routes. The 10 fewer current predictions under `film_id` are fixture Films whose TMDB claim conflicts, which the relational authority does not serve. `newUnseen` differs because the relational seed rounds ratings to half steps. With 21,000 Discovery rows both routes answer `200` with only `catalog` degraded (the existing Discovery `READ_CAP`). The `film_id` query counts exceed D1's limit (open P11 prerequisite above).
 
-70 MB owner Limbo pair (`/api/admin/limbo?limit=25&attention=now` then `/api/admin/identity-work?limit=25`, sequential, `--max-old-space-size=70`, 9,300 fixtures):
+Owner Limbo pair (`/api/admin/limbo?limit=25&attention=now` then `/api/admin/identity-work?limit=25`, sequential, 9,300 fixtures):
 
-| Route | Statuses | Statements / rows | Body bytes | Wall | Sampled peak | Legacy prediction statements |
+| Route, heap cap | Statuses | Queries / invocations / rows | Body bytes | Wall | Sampled peak | Legacy prediction statements |
 | --- | --- | --- | --- | --- | --- | --- |
-| legacy (the bundle as built) | 200, 200 | 291 / 42,839 | 137,367 / 78,639 | 955 ms | 70.1 MB | 28 |
-| `film_id` | 503, 200 | 62 / 1,557 | 31 / 1,528 | 155 ms | 53.5 MB | 0 |
+| legacy, 70 MB | 200, 200 | 291 / 281 / 42,839 | 137,367 / 78,639 | 923 ms | 70.6 MB | 28 |
+| `film_id`, 128 MB | 200, 200 | 11,195 / 11,195 / 92,046 | 772,416 / 78,781 | 28.2 s | 82.5 MB | 0 |
 
-Neither route runs out of memory under the 70 MB cap with the larger bundle (10.36 MB, was 9.93 MB). The nightly `owner-limbo-memory-production-size` scenario keeps its assertion.
+`film_id` runs out of memory at 70 MB (live peak ~93 MB measured separately with `--phases`); open P11 prerequisite above. The nightly `owner-limbo-memory-production-size` scenario (legacy) keeps its assertion.
 
 ## Visual QA
 
-Local Worker (`npm run dev`, wrangler 4.86.0, local fixture store), headless Chromium, desktop 1280×800 and mobile 390×844. Checked: the main page with its film cards, the footer (Коллекция 3 фильма, Прогнозы 0/1 с актуальным прогнозом, Новые 4.0+, EPG, Автоматизация), a Film detail page opened from a card and scrolled. No horizontal overflow (0 px at both widths on both pages), no page or console error, no `/api` 5xx. The fixture store is small (14 objects, 25 rows): partial states with real catalog volume are not exercised. The bundle under test is the dormant one, so this is a regression check of the visible UI; the `film_id` states are covered by the bundle tests above, not rendered. No screenshots.
+Both route states rendered by the built bundle over the 18,800-row production-size fixtures (~21,000 candidates), served by a local Node harness around `scripts/footer-memory-profile.mjs` (legacy = the bundle as built, `film_id` = the test seam with synthetic P11 inputs). Headless Chromium at 1280×800 and 390×844. Checked: the main page (581 film cards), the footer scrolled into view and hovered, a film card opened (in-page detail) and scrolled. Results, at both widths on both routes: no horizontal overflow (0 px), no page or console error, no `/api` 5xx. Footer legacy: «Коллекция 19 281 фильм · Прогнозы 4 061/19 206 с актуальным прогнозом · 21,1% · Новые 4.0+ 127 · 4.5+: 120»; `film_id`: «Прогнозы 4 051/19 206 · 21,1% · Новые 4.0+ 307 · 4.5+: 116», the same layout. The same harness answered `200` on `/api/enrichment/view` (4.6 MB legacy, 0.9 s / `film_id` 3.7 s), `/moods/diagnostics`, `/api/catalog/available` and `/api/admin/health` (0.36 s / 13.7 s) on both routes. No screenshots.
 
 ## P17a–d regressions
 
