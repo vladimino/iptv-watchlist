@@ -1,7 +1,7 @@
 # ADR 0237: D1-native target architecture: one cross-domain contract for identity, ownership, derivation and retirement
 
 **Status:** Accepted  
-**Proposed amendment (not in effect):** [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) (Proposed 2026-12-13, AIR-825) would amend INV-2 so that one verified, eligible TMDB movie admits a Film and an unverified Letterboxd id needs no proof of absence; it takes effect only if Accepted by the Product Owner.  
+**Amended by ADR 0256:** [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) (Accepted 2026-12-13, option B; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1506#issuecomment-7676601959)) amends INV-2 so that one verified, eligible TMDB movie admits a Film and an unverified Letterboxd id needs no proof of absence; the amendment takes effect through its gated delivery (S7), the current-runtime descriptions below stand until then.  
 **Amended by ADR 0255:** [ADR 0255](0255-historical-inferred-letterboxd-tmdb-pairs-are-accepted-by-a-versioned-rule-as-inferred-trusted-claims.md) (Accepted 2026-12-12, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551)): INV-2 wording: a trusted claim has two closed proof classes, authoritative upstream and accepted historical inference. The original decision and its unaffected scope remain historical and binding; the amendment takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `e4daf7d`)  
 **Recorded at:** 2026-12-04, from `main` `e91c8b8` (the audit baseline); revised 2026-12-05 with the accepted audit, `main` at `02515ef`  
@@ -110,7 +110,7 @@ flowchart TD
 
 ### 3. Identity-first admission
 
-- Admission resolves identity before anything else is related to the Film. It obtains and verifies the TMDB id and the Letterboxd id wherever they exist, and records each scheme's typed state (INV-2).
+- Admission resolves identity before anything else is related to the Film. It obtains and verifies the identities the source can verify (one verified, eligible TMDB movie suffices; a Letterboxd id is added when a Letterboxd-first proof supplies it, per ADR 0256), and records each scheme's typed state (INV-2).
 - A `proven_absent` state needs positive proof by the rules already Accepted (ADR 0217 decision 3 for TMDB; page-check proof for a lid). A timeout, a rate limit, an unreadable or truncated answer or a missing coverage is `unresolved`: it defers admission or leaves the Film as it is and never mints a second `film.id`.
 - A `conflict` (two Films claim one id, a verified id reassigned) is recorded with its evidence under ADR 0213, 0215 and 0228 and resolved by the existing explicit, owner-gated paths. No automatic merge or guess.
 - Pending admission lives in work state keyed by the source reference. It carries no `film.id`, appears in no catalog, search or lifecycle process, and ends either in admission to an existing or new Film or in a recorded refusal.
