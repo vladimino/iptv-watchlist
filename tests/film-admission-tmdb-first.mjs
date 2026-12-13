@@ -459,6 +459,36 @@ function storeAdmission(file,{tmdb='603',title='The Matrix',generation=1,state='
  assert.equal(JSON.parse(claims(f.file).find(item=>item.scheme==='tmdb').provenance_json).proofDigest,undefined,'a straggler claim is not rewritten');
 }
 {
+ // The historical unit commits the input it captured after the row is no longer a current eligible movie. It takes no admission:tmdb reservation. present and the sweep leave the claim, and a later pair attaches to that holder.
+ const f=fresh();
+ storeAdmission(f.file,{state:'superseded',title:'The Matrix'});
+ const old=await applyDiscoveryAdmission(f.env,{event:'discovery:admission',input:{tmdbId:'603',title:'The Matrix',at:STAMP},now:()=>STAMP});
+ assert.equal(old.state,'applied');
+ assert.equal(receipts(f.file).some(item=>item.operation_key==='admission:tmdb:603'),false);
+ const swept=await admitDiscoveryFilms(f.env,{films:{},written:[],sweepLimit:5,localizationLimit:0});
+ assert.equal(swept.applied,0,JSON.stringify(swept));
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:603']);
+ assert.equal(JSON.parse(claims(f.file).find(item=>item.scheme==='tmdb').provenance_json).proofDigest,undefined);
+ const digest=sha('b');
+ const attached=await admitUnified(f.env,{pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:digest,title:'The Matrix',year:1999},evidence:await evidenceOf({digest})});
+ assert.equal(attached.outcome,'attached',JSON.stringify(attached));
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:603']);
+ assert.deepEqual(claims(f.file).map(item=>item.scheme).sort(),['letterboxd','tmdb']);
+}
+{
+ const f=fresh();
+ storeAdmission(f.file,{title:'The Matrix',extra:{genres:['Documentary'],genreIds:[99]}});
+ const old=await applyDiscoveryAdmission(f.env,{event:'discovery:admission',input:{tmdbId:'603',title:'The Matrix',at:STAMP},now:()=>STAMP});
+ assert.equal(old.state,'applied');
+ const entry={id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'The Matrix',genres:['Documentary'],genreIds:[99]};
+ const next=await admitDiscoveryFilms(f.env,{films:{tmdb_603:entry},written:['tmdb_603'],sweepLimit:5,localizationLimit:0});
+ assert.equal(next.refused,1,JSON.stringify(next));
+ assert.equal(next.applied,0);
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:603']);
+ assert.equal(JSON.parse(claims(f.file).find(item=>item.scheme==='tmdb').provenance_json).proofDigest,undefined);
+ assert.equal(receipts(f.file).some(item=>item.operation_key==='admission:tmdb:603'&&item.state==='applied'),false);
+}
+{
  const f=fresh();
  storeAdmission(f.file);
  const created=await admitDiscoveryFilms(f.env,{films:{tmdb_603:{id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'The Matrix'}},written:['tmdb_603'],sweepLimit:0,localizationLimit:0});

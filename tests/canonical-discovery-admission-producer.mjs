@@ -297,6 +297,72 @@ for(const stage of ['legacy','r2','prepared']){
  assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
 }
 {
+ // The same redirect after the target revision moved, which is what mergeFilms does together with the redirect. revalidate must let replay run; the receipt stays retryable, then settles once the redirect is gone, and is never marked applied.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ seedFilm(file,'film:lb:z',{});
+ assert.equal(sqlite(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FID(603)+"','film:lb:z','"+U+"')").status,0);
+ assert.equal(sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID(603)+"',1,'"+U+"')").status,0);
+ assert.equal(rows(file,"SELECT planned_revision FROM canonical_write_receipt")[0].planned_revision,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'failed');
+ assert.equal(open.error_class,'film_person_precondition');
+ assert.notEqual(open.error_class,'stale_revision_needs_repair');
+ assert.equal(receipts(file).some(row=>row.state==='applied'||row.state==='abandoned'),false);
+ assert.equal(film(file,FID(603)),undefined);
+ sqlite(file,"DELETE FROM film_redirect WHERE from_id='"+FID(603)+"'");
+ assert.equal(sqlite(file,"UPDATE canonical_revision SET revision=2, updated_at='"+U+"' WHERE kind='film' AND id='"+FID(603)+"'").status,0);
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ const unified=stored.find(row=>row.operation==='film_admission');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.notEqual(legacy.state,'applied');
+ assert.equal(unified.state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
+}
+{
+ // A missing source after the revision moved stays due. Restoring the row then settles it. A digest mismatch is still abandoned before replay.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ assert.equal(sqlite(file,"UPDATE discovery_admission SET state='superseded' WHERE tmdb_id='603'").status,0);
+ assert.equal(sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID(603)+"',1,'"+U+"')").status,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'unknown');
+ assert.equal(open.error_class,'producer_replan_unavailable');
+ assert.notEqual(open.state,'abandoned');
+ assert.notEqual(open.error_class,'stale_revision_needs_repair');
+ assert.equal(film(file,FID(603)),undefined);
+ assert.equal(sqlite(file,"UPDATE discovery_admission SET state='current' WHERE tmdb_id='603'").status,0);
+ assert.equal(sqlite(file,"UPDATE canonical_revision SET revision=2 WHERE kind='film' AND id='"+FID(603)+"'").status,0);
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.equal(stored.find(row=>row.operation==='film_admission').state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
+}
+{
  // the admission moved on (another title): the digest differs, the receipt is abandoned, nothing is written
  const file=database();
  admit(file,603,{title:'Changed Title'});
@@ -320,7 +386,7 @@ for(const stage of ['legacy','r2','prepared']){
  assert.notEqual(receipts(file)[0].state,'applied');
 }
 
-// 7b. The registry spec called directly (the hooks `reconcileReceipts` uses): readback abandons a moved source, replay refuses it, revalidate supersedes a no-op and proceeds while work remains, a refusal or a missing re-plan is `stale`, and a
+// 7b. The registry spec called directly (the hooks `reconcileReceipts` uses): readback abandons a moved source, replay refuses it, revalidate supersedes a no-op and proceeds while work remains, a missing re-plan stays `proceed`, an identity refusal is `stale`, and a
 // D1 read failure PROPAGATES (the receipt stays due instead of being abandoned as stale).
 {
  const file=database();
@@ -344,7 +410,7 @@ for(const stage of ['legacy','r2','prepared']){
  // revalidate
  assert.equal(await same.revalidate(env,receipt),'proceed','work remains');
  assert.equal(await moved.revalidate(env,receipt),'stale','a moved source');
- assert.equal(await none.revalidate(env,receipt),'stale','no re-plan');
+ assert.equal(await none.revalidate(env,receipt),'proceed','a missing source stays retryable');
  seedFilm(file,FID(603),{title:'Kept',ids:[['tmdb','603']]});
  assert.equal(await same.revalidate(env,receipt),'superseded','the Film already holds everything');
  assert.deepEqual(await same.readback(env,receipt.target,receipt),{digest,revision:0},'readback finds the applied content (a no-op plan)');

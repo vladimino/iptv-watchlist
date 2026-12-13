@@ -1,6 +1,6 @@
 // AIR-374 P3c, the `film_mutation` unit of the DISCOVERY ADMISSION producer (ADR 0126 decision 2: the kind `film_mutation` belongs to the Discovery admission; ADR 0119 receipts). A verified movie id (a `tmdb_<n>` key) of a Discovery catalog
 // admission becomes a canonical Film that carries the trusted `tmdb` external id (and the title when the Film has none), or lands on the Film that already holds that id. The unit never merges, never removes and never rewrites what is stored.
-// The live call site and the `film_mutation` replay admit through the unified TMDB-only commit (src/discovery-unified-admission.js). `applyDiscoveryAdmission` remains the historical `mutateFilm` unit: the chunk, the authority hook and receipt replay do not call it. An open `film_mutation` receipt is abandoned after a terminal unified settlement and is never marked applied. A non-terminal `redirect`, and `source_unavailable`, leave that receipt retryable. Nothing in this module changes a canonical table by SQL.
+// The live call site and the `film_mutation` replay admit through the unified TMDB-only commit (src/discovery-unified-admission.js). `applyDiscoveryAdmission` remains the historical `mutateFilm` unit: the chunk, the authority hook and receipt replay do not call it. An open `film_mutation` receipt is abandoned after a terminal unified settlement and is never marked applied. A non-terminal `redirect`, and a missing source, leave that receipt retryable even when the target revision moved. `source_unavailable` stays retryable. A digest mismatch and an identity refusal stay terminal. Nothing in this module changes a canonical table by SQL.
 // Route gate: the marker is read ONCE through `writerRoute` (src/canonical-writer-route.js). Unless it is `open` (writer `canonical`) the unit returns `skipped` before any other statement (the projector stays the only canonical writer at `legacy`,
 // `r2` and `prepared`); `held` and an unreadable marker throw, a producer defers and never falls back to R2.
 // Identity safety (typed refusals BEFORE any receipt, never a silent remap):
@@ -106,10 +106,20 @@ export function discoveryAdmissionOperation({replan,now=()=>new Date().toISOStri
   },
   revalidate:async(env,receipt)=>{
    const found=await planned(receipt);
-   if(!found||!found.ok)return 'stale';
-   const plan=await planOf(env,found.input);
+   // A digest that no longer matches is a terminal source change. A missing source is not: replay classifies it and the receipt stays due.
+   if(found&&!found.ok)return 'stale';
+   if(!found)return 'proceed';
+   let refusal=null,plan=null;
+   try{plan=await planAdmissionFilm(env,found.input);}
+   catch(error){
+    if(!DISCOVERY_ADMISSION_REFUSALS.has(error?.code))throw error;
+    refusal=error.code;
+   }
+   if(plan?.noop)return 'superseded';
+   // An unresolved redirect is non-terminal. Replay must run, including after the target revision moved, so the receipt is not abandoned as a stale revision.
+   if(refusal==='film_person_redirect')return 'proceed';
    if(!plan)return 'stale';
-   return plan.noop?'superseded':'proceed';
+   return 'proceed';
   },
  });
 }
