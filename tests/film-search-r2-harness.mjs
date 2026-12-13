@@ -532,7 +532,7 @@ for(const [got,want] of [
   assert.equal(JSON.stringify(ev).includes('raw provider text'),false,'no raw message in the hand-off');
  }
  // End-to-end on the offline v73 rehearsal: typed reader failure, later-class STOP and load refusal hand-off.
- const runInjected=async({trap,batchTrap})=>{
+ const runInjected=async({trap,batchTrap,indexMode='captured'})=>{
   const budget=Harness.createBudget();
   const sourceFile=migrated(Harness.SCHEMA_PIN);
   Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
@@ -553,7 +553,7 @@ for(const [got,want] of [
     return real.batch(...a);
    },
   };
-  await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:failing,pageRows:2,budget}));
+  await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:failing,pageRows:2,budget,indexMode}));
   return Harness.extractStopEvidence(budget);
  };
  {
@@ -589,6 +589,12 @@ for(const [got,want] of [
   assert.ok(ev.load.attemptedStatements>0&&ev.load.attemptedBytes>0&&typeof ev.load.table==='string');
   assert.equal(JSON.stringify(ev).includes('overloaded'),false);
  }
+ {
+  const ev=await runInjected({indexMode:'rebuild',trap:(b,sql)=>b.phase==='traversal'&&/sqlite_master/i.test(sql)});
+  assert.equal(ev.context.phase,'traversal');
+  assert.equal(ev.context.readerReason,'film_search_unavailable');
+  assert.equal(ev.writerIntegrity.status,'captured_match');
+ }
 }
 
 // termSetDifference: same cardinality but different sets, both directions, overlapping Films, Film absent from the catalog.
@@ -623,5 +629,27 @@ for(const [got,want] of [
  assert.equal(JSON.stringify(ev).includes('zqx'),false);
  assert.equal(/film:/.test(JSON.stringify(ev)),false);
 }
+
+// Rebuild mode: a captured index mismatch is reported and does not stop ordered parity.
+{
+ const budget=Harness.createBudget();
+ const sourceFile=migrated(Harness.SCHEMA_PIN);
+ Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+ exec(sourceFile,"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) SELECT 'gram','zqx',film_id,name_id,src_mask FROM film_search_term WHERE kind='gram' ORDER BY film_id LIMIT 1;");
+ const result=await Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated(Harness.SCHEMA_PIN)),pageRows:2,budget,indexMode:'rebuild'});
+ assert.equal(result.ok,true);
+ assert.equal(result.indexMode,'rebuild');
+ assert.equal(result.indexImage.ok,true);
+ assert.equal(result.writerIntegrity.status,'inconclusive');
+ assert.equal(result.writerIntegrity.capture,'not_a_production_snapshot');
+ assert.equal(result.writerIntegrity.terms.actualOnly.byKind.gram,1);
+ assert.equal(result.classes.length,8);
+ assert.ok(result.classes.every(item=>item.parity&&item.parity.ok));
+ assert.equal(/zqx|film:/.test(JSON.stringify(result.writerIntegrity)),false);
+}
+assert.deepEqual(Harness.classifyIndexFollowUp({affectedFilms:3,followUpDiffers:true}),{classification:'writer_drift',bounded:true,films:3});
+assert.deepEqual(Harness.classifyIndexFollowUp({affectedFilms:3,followUpDiffers:false}),{classification:'torn_capture',bounded:true,films:3});
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:51,followUpDiffers:true}).classification,'inconclusive');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no_mismatch');
 
 console.log('ok film-search-r2-harness');
