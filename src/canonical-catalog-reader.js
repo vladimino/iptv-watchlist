@@ -112,7 +112,7 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  const credits=[];let creditsPartial=false;
  for(const role of ['director','actor']){
   const rows=read.filter(item=>item.role===role);
-  if(rows.length>CREDIT_READ_CAP)creditsPartial=true;
+  if(rows.length>CREDIT_READ_CAP||rows.some(item=>Number(item.probe_rows)>CREDIT_READ_CAP))creditsPartial=true;
   credits.push(...rows.slice(0,CREDIT_READ_CAP));
  }
  let genres=[];

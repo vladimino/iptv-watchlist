@@ -417,6 +417,9 @@ export const FILES={
  "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
+ "canonical-person-credit-reader-mode.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
