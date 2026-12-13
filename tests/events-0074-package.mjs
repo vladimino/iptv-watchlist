@@ -26,9 +26,9 @@ const objects=file=>sql(file,"SELECT name FROM sqlite_master WHERE name LIKE 'ev
  assert.ok(!fs.existsSync('migrations/staged/event-generation-staging.sql'),'the staged carrier is retired');
 }
 
-// 2. the full chain: 0074 is the head, the contract is 74, the staging objects exist and are EMPTY
+// 2. the chain through 0074 (0075 follows it): the contract is 74, the staging objects exist and are EMPTY
 {
- const file=migrated();
+ const file=migrated(74);
  assert.equal(version(file),74);
  assert.equal(objects(file).length,9);
  assert.equal(Number(sql(file,'SELECT COUNT(*) AS n FROM event_stage')[0].n),0);

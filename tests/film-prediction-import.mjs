@@ -781,7 +781,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const w=world();
  // both authority markers in D1 mode, exactly as the P8 snapshot readiness requires (the same statements the flow library issues)
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
- sql(w.file,SB.PROPOSED_ACK_DDL);
+ // the full chain includes the 0075 carrier
  const SRC={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
  const token=SB.snapshotToken(await MC.readControl(w.db),{source:SRC});
  const counts={films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0};
@@ -809,9 +809,10 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(composed.statements.length,plans[0].fence.length+plans[0].body.length+plans[1].body.length,'the shared fence appears once');
  assert.equal(composed.accounting.statements,composed.statements.length);
  // a stale acknowledgement (the previous state does not match) refuses the whole batch: the Films roll back WITH it
- const ack0={passId:operation.token.passId,appliedSeq:operation.token.activatedSeq,lastCommitId:null};
+ const ack0={passId:operation.token.passId,appliedSeq:operation.token.activatedSeq,lastCommitId:null,applied:{...operation.token.baselines}};
  const first=SB.ackStatements({previous:null,next:ack0,operation,baselineReceipt:receipt.digest,coverage:null,at:T});
- const stale=SB.ackStatements({previous:{...ack0,appliedSeq:99,bindingDigest:operation.digest,baselineReceipt:receipt.digest,coverage:null},next:{...ack0,appliedSeq:100},operation,baselineReceipt:receipt.digest,coverage:null,at:T});
+ const cov1={passId:operation.token.passId,verified:{main:1,aux:0,recovery:0},stamp:'s1'},cov2={passId:operation.token.passId,verified:{main:2,aux:0,recovery:0},stamp:'s2'};
+ const stale=SB.ackStatements({previous:{...ack0,bindingDigest:operation.digest,baselineReceipt:receipt.digest,coverage:cov1},next:ack0,operation,baselineReceipt:receipt.digest,coverage:cov2,at:T});
  const empty=snapshot(w.file);
  await assert.rejects(()=>w.db.batch([...composed.statements,...stale].map(([text,params])=>w.db.prepare(text).bind(...params))),/ok = 1|CHECK/);
  assert.equal(snapshot(w.file),empty,'the Films did not land without their acknowledgement');assert.equal(count(w.file,'prediction_shadow_ack'),0);
