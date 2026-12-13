@@ -271,4 +271,30 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal((await call(retoken,file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_route_moved');
  assert.equal((await call(L.loadBundle('seam',{seam:routeOf('film_id')}),file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_recovery_unproven');
 }
+// The footer under `film_id`, successful and complete: the view blocks from the canonical index (proven public keys, Personal from Ratings), the queue blocks from the real P5 planner, currency from the canonical recovery provider.
+{
+ const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
+ const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+ const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
+ const seam={route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,
+  planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'})};
+ const soon=Date.now()+3600e3,pf=(id,tmdb)=>({id,tmdbId:tmdb,title:'F'+tmdb,original:'F',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[{startMs:soon,endMs:soon+3600e3,channelId:'c1',channel:'C'}]});
+ const base=await L.baseWorld();L.film(base,'film:tmdb:6',[['tmdb','6']]);await L.relational(base,'film:tmdb:6',{rating:5,content:'c6'});L.film(base,'film:tmdb:7',[['tmdb','7']]);
+ const file=await L.publishWorld(base,{films:[pf('l5','5'),pf('tmdb_6','6'),pf('tmdb_7','7')]}),objects=L.activeProfile(file);
+ const run=async(bundle)=>{const e=L.envOf(file,{objects});const out=L.plain(await bundle.footerStatus(e.env));return {out,legacy:legacyOf(e.texts),relational:relationalOf(e.texts),legacyR2:e.gets.filter(key=>LEGACY_R2.test(key))};};
+ const now=await run(L.loadBundle('seam',{seam})),old=await run(L.loadBundle('dormant'));
+ for(const name of ['index','queue','freshness','index_still','index_route'])assert.ok(!(now.out.degraded||[]).includes(name),name+' is read, not degraded: '+JSON.stringify(now.out.degraded));
+ assert.equal(now.out.coverage.confirmedFilmsTotal,3);assert.equal(now.out.coverage.currentPredictionsTotal,2,'l5 (alias of film:tmdb:5) and tmdb_6 are current relational predictions; tmdb_7 has none');
+ assert.equal(now.out.coverage.pendingOffWindowTotal,1);assert.equal(now.out.coverage.localPercent,66.7);
+ assert.equal(old.out.coverage.currentPredictionsTotal,0,'the legacy route: the l5 legacy row is stale under the active profile');
+ assert.deepEqual(now.out.collection,old.out.collection,'collection is Personal and catalog only: the same on both routes');
+ assert.equal(now.out.collection.total,3);assert.equal(now.out.collection.rated,1);
+ assert.equal(now.out.predictions.pendingHot,0);assert.equal(now.out.predictions.pendingCold,null,'unclassified Cold Films: unknown, not zero');
+ assert.deepEqual(now.legacy,[]);assert.deepEqual(now.legacyR2,[]);assert.ok(now.relational.length>0);assert.deepEqual(old.relational,[]);
+ // A re-token while the footer is composed leaves the index unknown (degraded), never counted.
+ let reads=0;await run(L.loadBundle('seam',{seam:{...seam,route:async()=>{reads++;return {route:'film_id',token:'t1'};}}}));
+ const moved=await run(L.loadBundle('seam',{seam:{...seam,route:(()=>{let n=0;return async()=>({route:'film_id',token:++n>=reads?'t2':'t1'});})()}}));
+ assert.ok((moved.out.degraded||[]).includes('index'),JSON.stringify(moved.out.degraded)+JSON.stringify(moved.out.coverage));assert.equal(moved.out.coverage.currentPredictionsTotal,null);
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');

@@ -2738,6 +2738,22 @@ async function footerViewIndex(env){
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
 }
+// AIR-921 (ADR 0245 P17e): the footer's view index at the `film_id` route. The candidates are the published programme, catalog and watchlist ids (with each catalog Film's TMDB key) and every Personal key;
+// their prediction facts are read through the view scope (the shared identity proof, the 0064 tables by canonical film.id, one route observation) and the Personal facts come from the Ratings domain. A key with
+// neither fact is not listed. The projection is the legacy footer projection, so every block reads the same fields on both routes.
+async function canonicalFooterIndex(env,scope,documents){
+ const personal=await derivedViewIndex(env,{ratingsOnly:true});
+ const keys=new Set([...canonicalIdentityIds(documents),...Object.keys(personal||{})]);
+ for(const doc of documents)if(doc&&typeof doc==='object'&&!Array.isArray(doc.films))for(const item of Object.values(doc))if(/^[1-9]\d{0,11}$/.test(String(item?.tmdbId??'')))keys.add('tmdb_'+item.tmdbId);
+ for(const doc of documents)if(Array.isArray(doc?.films))for(const film of doc.films)if(/^[1-9]\d{0,11}$/.test(String(film?.tmdbId??'')))keys.add('tmdb_'+film.tmdbId);
+ const answer=await scope.read([...keys],null);
+ const index={};
+ for(const key of keys){
+  const entry=answer.byKey[key]?.entry??null,own=personal?.[key];
+  if(entry||own)index[key]=footerPick({...(entry||{}),...(own||{})},FOOTER_INDEX_FIELDS);
+ }
+ return footerIndexProjection(index);
+}
 // A block computed from sources that were read: a malformed stored record (a queue without `pending`, a run without `selectedIds`) leaves that block
 // unknown and names it in `degraded`; it does not turn the whole footer into a 502.
 function footerCompute(degraded,name,compute,fallback){
@@ -2766,15 +2782,21 @@ async function footerStatus(env){
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
  const completedOnly=pinned?.epgPin?.authority==='d1';
- const index=await guard('index',()=>footerViewIndex(env));
+ const viewScope=typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(env));
+ const canonicalIndex=!!viewScope&&!viewScope.legacy;
+ let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env));
+ if(!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.
  const catalog=await guard('catalog',async()=>footerCatalogProjection(await loadJSON(pinned,'epg/discovered-films.json',{project:film=>footerFilmProjection(film,!completedOnly)}),!completedOnly));
  const report=await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
+ if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=metadataR2;
  if(filmPersonGate?.mode==='d1')metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,canonicalIdentityIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));
- const freshness=await guard('freshness',()=>predictionFreshness(env,profile));
+ const freshness=await guard('freshness',async()=>canonicalIndex?predictionFreshnessWith(await viewScope.recovery(),profile):predictionFreshness(env,profile));
+ // The route, identity and recovery observations of the index close before any block is computed from it: movement leaves the index unknown, never counted.
+ if(viewScope&&!degraded.includes('index')&&!(await guard('index_still',()=>viewScope.still()))){index=null;degraded.push('index');}
  // One read of monitor/state.json, shared by the poster markers and the Producer clock (AIR-593), one of the B1 checkpoint; no write, no TMDB.
  let monitorStateRead=null;
  const readMonitorState=()=>monitorStateRead||(monitorStateRead=loadJSON(env,'monitor/state.json'));
@@ -4595,7 +4617,7 @@ async function enrichmentView(env){
  const films=await viewGenreFilms(pinned,freshness);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
- const body=enrichmentViewBody(index,profile,freshness,films,holders);
+ const body=enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id));
  if(alias.box)await watchlistStill(pinned,alias.box);
  if(scope?.legacy)await scope.still();
  return body;
@@ -4605,8 +4627,8 @@ async function viewGenreFilms(pinned,freshness){
  const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);
  return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));
 }
-function enrichmentViewBody(index,profile,freshness,films,holders){
-return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,filmContext(films,holders,id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
+function enrichmentViewBody(index,profile,freshness,contextOf){
+return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,contextOf(id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
 }
 // AIR-921 (ADR 0245 P17e): `/api/enrichment/view` at the `film_id` route. Ownership is canonical: the Personal facts (watched, actual rating, watchlist) come from the Ratings domain and the prediction facts from the 0064
 // tables by canonical `film.id`; neither needs the other. The public key set is the Personal keys plus the Film's own trusted TMDB / Letterboxd candidates of every Film in the canonical traversal (`readViewPage`), and a
@@ -4630,7 +4652,9 @@ async function canonicalEnrichmentView(env,scope){
   if(entry||own)index[key]={...(entry||{}),...(own||{})};
  }
  const freshness=await predictionFreshnessWith(await scope.recovery(),profile);
- const body=enrichmentViewBody(index,profile,freshness,await viewGenreFilms(pinned,freshness),new Map());
+ const films=await viewGenreFilms(pinned,freshness);
+ // The recovery adapter is keyed by the public key the scope proved, so the context always names it, with the genres where the published documents carry the Film.
+ const body=enrichmentViewBody(index,profile,freshness,id=>({...(films?.get(id)||{}),id}));
  await scope.still();
  return body;
 }

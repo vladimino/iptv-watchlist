@@ -119,15 +119,16 @@ export async function baseWorld({relationalRow=true,legacyRow=true}={}){
 // Statement classification: the legacy prediction authority versus the 0064 relational tables.
 export const LEGACY_TABLES=/(?<!film_)\bprediction_(pointer|fingerprint|queue|current|history|lineage|recovery_intent|recovery_cohort|recovery_revision)\b/;
 export const RELATIONAL_TABLES=/\bfilm_prediction_[a-z_]+\b/;
-export function recordingR2(){
+export function recordingR2(objects=new Map()){
  const gets=[];
- const bucket={gets,async get(key){gets.push(key);return null;},async head(key){gets.push('head:'+key);return null;},async list(){return {objects:[],truncated:false};},async put(){throw new Error('R2 write in a read');},async delete(){throw new Error('R2 delete in a read');}};
+ const body=key=>{const text=objects.get(key);return text==null?null:{key,size:text.length,etag:'e',httpEtag:'"e"',customMetadata:{},async text(){return text;},async json(){return JSON.parse(text);},async arrayBuffer(){return new TextEncoder().encode(text).buffer;},get body(){return new Response(text).body;}};};
+ const bucket={gets,async get(key){gets.push(key);return body(key);},async head(key){gets.push('head:'+key);return body(key);},async list(){return {objects:[],truncated:false};},async put(){throw new Error('R2 write in a read');},async delete(){throw new Error('R2 delete in a read');}};
  return bucket;
 }
-export function envOf(file){
+export function envOf(file,{objects}={}){
  const texts=[];
  const DB=d1Standin(file,{onBatch:async list=>{for(const item of list)texts.push(item.text);},onQuery:async text=>{texts.push(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text))throw new Error('write in a read: '+text.slice(0,120));}});
- const BUCKET=recordingR2();
+ const BUCKET=recordingR2(objects);
  return {env:{DB,BUCKET,R2:BUCKET},texts,gets:BUCKET.gets};
 }
 
@@ -139,5 +140,12 @@ export async function publishWorld(file,{films=[]}={}){
  const result=await PublishedEpg.publishGeneration({DB:d1Standin(file),BUCKET:new MemoryBucket()},{programmeRunId:'run-2',phase:'published',expectedProgrammeRunId:RUN,programme:{runId:'run-2',updatedAt:AT,watchlistCount:0,films,stats:{}},watchlist:{updatedAt:AT,films:[]}},{now:Date.parse(AT)});
  if(!result.pointed)throw new Error('publish refused: '+JSON.stringify(result));
  return file;
+}
+
+// The active taste profile of the relational fixtures (version 1, hash HX('profile')): its D1 row and the R2 body the loader checks against the row's digest. Returns the R2 objects for envOf.
+export function activeProfile(file){
+ const key='enrichment/profile/versions/1.json',body={version:1,profileHash:HX('profile'),updatedAt:AT,profile:{}};
+ sqlite(file,`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,${q(HX('profile'))},1,${q(AT)},${q(key)},${q(sha256(canonicalJson(body)))},NULL);`);
+ return new Map([[key,JSON.stringify(body)]]);
 }
 
