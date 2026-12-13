@@ -233,6 +233,32 @@ puts=[];await call('GET');await ctx.worker.fetch(new Request('https://site.examp
  assert.ok(titleReads>0);
  puts=[];assert.equal((await call('POST',{id:'tmdb_15',started:true},{},lagEnv)).status,410,'a redirect source stays retired and gains no title');
  assert.deepEqual(puts,[],'a retired redirect writes nothing');
+ const outage=database('open',SEED+film('film:tmdb:41',41,'Original outage')+claim('film:tmdb:41','tmdb','41')+claim('film:tmdb:41','letterboxd','outage')+meta('film:tmdb:41',2015)+openOwner);
+ assert.equal((await call('POST',{id:'outage',started:true},{},{BUCKET:bucket,DB:outage.db})).status,200);
+ const storedOutage=JSON.stringify(records.get('started/outage.json'));
+ let ancestorReads=0;
+ const blind={BUCKET:bucket,DB:d1Standin(outage.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ puts=[];assert.equal((await call('POST',{id:'outage',started:true},{},blind)).status,200);
+ assert.equal(JSON.stringify(records.get('started/outage.json')),storedOutage,'a title-reader outage does not block replay or recompute the stored event');
+ assert.equal(ancestorReads,0,'replay does not ask the title reader for redirect ancestors');
+ puts=[];const cancelled=await call('POST',{id:'outage',started:false},{},blind);
+ assert.equal(cancelled.status,200);assert.equal((await cancelled.json()).started,false,'a title-only fault does not block cancellation');
+ assert.ok(ancestorReads>0,'the cancellation did reach the title reader');
+ assert.equal(records.get('started/outage.json').started,false);
+ assert.equal(records.get('started/outage.json').lastEvent.film.title,null,'the cancellation stores no invented label');
+ const moved=database('open',SEED+film('film:tmdb:42',42,'Original move')+claim('film:tmdb:42','tmdb','42')+claim('film:tmdb:42','letterboxd','move')+film('film:tmdb:43',43,'Original other')+claim('film:tmdb:43','tmdb','43')+meta('film:tmdb:42',2016)+openOwner);
+ assert.equal((await call('POST',{id:'move',started:true},{},{BUCKET:bucket,DB:moved.db})).status,200);
+ const kept=records.get('started/move.json').lastEvent.film;
+ sqlite(moved.file,"DELETE FROM film_external_id WHERE film_id='film:tmdb:42' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:43','letterboxd','move',1,0);");
+ ancestorReads=0;
+ const movedBlind={BUCKET:bucket,DB:d1Standin(moved.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ assert.equal((await call('POST',{id:'move',started:false},{},movedBlind)).status,200);
+ assert.equal(ancestorReads,0,'a reassigned cancellation does not read the title');
+ assert.deepEqual(records.get('started/move.json').lastEvent.film,kept,'cancelling keeps the mark film when the movie id changed');
+ const freshBlind=database('open',SEED+film('film:tmdb:44',44,'Original fresh')+claim('film:tmdb:44','tmdb','44')+claim('film:tmdb:44','letterboxd','fresh')+meta('film:tmdb:44',2017)+openOwner,{onQuery:async text=>{if(/to_film_id IN \(/.test(text))throw new Error('redirect ancestors down');}});
+ const fresh=await call('POST',{id:'fresh',started:true},{},{BUCKET:bucket,DB:freshBlind.db});
+ assert.equal(fresh.status,200);assert.equal((await fresh.json()).started,true,'a retiredIds failure is a title fault, not an unknown Film and not a storage refusal');
+ assert.equal(records.get('started/fresh.json').lastEvent.film.title,null);
 }
 
 // Validation, origin and storage errors keep their answers.

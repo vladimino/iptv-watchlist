@@ -72,6 +72,17 @@ assert.equal(ctx.api.toastQueue.length,0);
 assert.deepEqual([...ctx.loadedEvents.keys()].sort(),localized.events.map(e=>e.id).sort(),'the journal holds the same events, by the same ids');
 assert.equal(eventToastDetail(by(localized,'st')),'Эпидемия (1995)','the toast line shows the current title');
 assert.equal(eventToastDetail(by(plain,'st')),'Outcast (1995)');
+const blank={id:'blank-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:1999,tmdb:'11'}};
+const blankCard=card(blank);
+assert.match(blankCard,/Название недоступно \(1999\)/,'a started event with no stored title says so and keeps the year');
+assert.match(blankCard,/href="[^"]*tmdb_11/,'and still links the existing film page');
+assert.equal(eventToastDetail(blank),'Название недоступно (1999)');
+const clash={id:'clash-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:2012,tmdb:'32',titleState:'title_conflict'}};
+const clashCard=card(clash);
+assert.match(clashCard,/Названия расходятся \(2012\)/);
+assert.doesNotMatch(clashCard,/Название недоступно|Фильм/);
+assert.match(clashCard,/href="[^"]*tmdb_32/);
+assert.equal(eventToastDetail(clash),'Названия расходятся (2012)');
 // a genuinely new event with a current title is still announced once
 const fresh={...localized,events:[{id:'new1',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'21io',title:'Эпидемия',year:1995,tmdb:'6950'}},...localized.events]};
 await refresh(fresh);

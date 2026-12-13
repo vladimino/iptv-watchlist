@@ -425,4 +425,22 @@ fs.writeFileSync(exportFile,JSON.stringify(EXPORT));
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);assert.equal(journal().map(e=>e.id).join(),'e1','the repeat delivers the imported event under its original id');
  assert.equal((await call('POST',{id:'one',started:false},env)).status,200);assert.equal(marks(file).find(m=>m.id==='one').rev,2);
 }
+{
+ const db=d1Db();
+ const env={BUCKET:bucket,DB:db.db};
+ assert.equal((await call('POST',{id:'two',started:true},env)).status,200);
+ const before=JSON.stringify(marks(db.file));
+ let ancestorReads=0;
+ const blind={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ assert.equal((await call('POST',{id:'two',started:true},blind)).status,200);
+ assert.equal(JSON.stringify(marks(db.file)),before,'a D1 replay does not recompute the title when the title reader cannot read redirect ancestors');
+ assert.equal(ancestorReads,0);
+ assert.equal((await call('POST',{id:'two',started:false},blind)).status,200,'a D1 cancellation is not blocked by that title-only fault');
+ assert.equal(marks(db.file).find(row=>row.id==='two').started,0);
+ assert.equal(JSON.parse(marks(db.file).find(row=>row.id==='two').last_event_json).film.title,null);
+ const fresh=d1Db('open',{onQuery:async text=>{if(/to_film_id IN \(/.test(text))throw new Error('redirect ancestors down');}});
+ const response=await call('POST',{id:'solo',started:true},{BUCKET:bucket,DB:fresh.db});
+ assert.equal(response.status,200);assert.equal((await response.json()).started,true);
+ assert.equal(JSON.parse(marks(fresh.file).find(row=>row.id==='solo').last_event_json).film.title,null);
+}
 console.log('Started marks in D1: schema v29 migration, dormant r2/legacy serving, closed states 503 without R2 fallback, d1 set/unset/repeat/tombstone, key-order listing, identity refusals with zero writes, event identity and redelivery after a crash, row-level compare-and-swap under concurrency, lost-reply handling, Events bootstrap from D1, marker re-read before R2 writes, and the guarded offline import and activation generator passed');

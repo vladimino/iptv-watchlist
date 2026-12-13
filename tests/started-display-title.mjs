@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {catalogStartedFilm} from '../src/canonical-catalog-reader.js';
+import {catalogEventFilmTitles,catalogStartedFilm,eventFilmKey} from '../src/canonical-catalog-reader.js';
 import {displayTitles} from '../src/canonical-read-model.js';
 import {filmDetailVerdict} from '../src/film-detail-route.js';
 
@@ -85,6 +85,9 @@ assert.equal(startedSql.includes('localization'),false);
  assert.deepEqual(found.film.titleConflict.candidates.map(item=>item.value).sort(),['Название А','Название Б']);
  assert.equal(detail.display.state,'title_conflict');
  assert.deepEqual(detail.display.conflict.candidates.map(item=>item.value).sort(),found.film.titleConflict.candidates.map(item=>item.value).sort());
+ const shown=await catalogEventFilmTitles(envOf(file),[{scheme:'tmdb',value:'32'}],ids=>displayTitles(envOf(file),ids));
+ assert.equal(shown.get(eventFilmKey('tmdb','32')),undefined,'a conflict is not given a title string');
+ assert.equal(shown.states.get(eventFilmKey('tmdb','32')),'title_conflict');
 }
 
 {
@@ -117,7 +120,11 @@ assert.equal(startedSql.includes('localization'),false);
  const held=new Error('held');held.code='film_person_held';
  await assert.rejects(()=>read(file,'down',async()=>{throw held;}),error=>error.code==='film_person_held');
  const unavailable=new Error('unavailable');unavailable.code='canonical_read_unavailable';
- await assert.rejects(()=>read(file,'down',async()=>{throw unavailable;}),error=>error.code==='canonical_read_unavailable');
+ const faulted=await read(file,'down',async()=>{throw unavailable;});
+ assert.equal(faulted.state,'found');
+ assert.equal(faulted.film.titleState,'unavailable');
+ assert.equal(faulted.film.title,null);
+ assert.equal(faulted.film.titleReason,'canonical_read_unavailable');
  const absent=await read(file,'unknown',async()=>{throw new Error('must not run');});
  assert.equal(absent.state,'absent');
  film(file,'film:tmdb:15',[['tmdb','15']]);

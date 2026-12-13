@@ -212,6 +212,7 @@ const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extra
 export async function catalogEventFilmTitles(env,refs,titleReader){
  if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
  const out=new Map(),wanted=new Map();
+ out.states=new Map();
  for(const ref of Array.isArray(refs)?refs:[]){
   const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
   if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
@@ -252,10 +253,11 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
   if(!titles)throw failed('canonical_read_invalid');
   for(const film of films.slice(at,at+EVENT_FILM_CHUNK)){
    const resolved=titles.get(film),value=typeof resolved?.value==='string'?resolved.value.trim():'';
-   if(value&&resolved.tier!=='owner_conflict')names.set(film,value);
+   if(resolved?.tier==='owner_conflict')out.states.set(film,'title_conflict');
+   else if(value)names.set(film,value);
   }
  }
- for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);}
+ for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);else if(out.states.get(film)==='title_conflict')out.states.set(key,'title_conflict');}
  await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
  return out;
 }
@@ -317,11 +319,10 @@ export async function catalogFilmIdentityProofs(env,filmIds){
 // The identity is the verified bridge above (never a title, a year or a slug), so a Film with a trusted Letterboxd id and no TMDB claim is found with `tmdb:null`; `tmdb` is the Film's one
 // trusted, non-conflicting movie claim and nothing else. The TITLE is not chosen here: once the Film is found, `titleReader(filmIds)` is the shared responsibility (`displayTitles`: current
 // owner evidence, `owner_conflict` as a typed outcome with no lower tier and no original-title fallback, then the shared localization policy). `title_missing` may carry the original title as
-// a labelled fallback. A title read that fails without an authority-fence code leaves `titleState:'unavailable'` and the identity verdict intact; a fence code (held, unreadable, not open, a
-// generation that moved, an unreadable catalog) is rethrown and is never reported as absent. Without a reader the identity answer stands and the title is only that labelled original-title
+// a labelled fallback. A title read that fails without an authority-fence code leaves `titleState:'unavailable'` and the identity verdict intact, including an ordinary SELECT failure inside the title reader (`canonical_read_unavailable`). A fence code (held, the marker not open, a generation that moved, or the catalog not authoritative) is rethrown and is never reported as absent. An unreadable identity row still throws `canonical_read_unavailable` from this function before the title reader. Without a reader the identity answer stands and the title is only that labelled original-title
 // fallback, never a private localization tier. The year is the stored metadata year. Called only at `open`: held, an unreadable marker and any other state throw before a statement, and a
 // generation that moved during the reads, including the title read, is refused. Reads only; the caller writes nothing before this answers.
-const STARTED_TITLE_FENCE=new Set(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative']);
+const STARTED_TITLE_FENCE=new Set(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_not_authoritative']);
 function startedDisplay(entry,original){
  const text=value=>typeof value==='string'&&value.trim()?value.trim():null;
  if(entry&&entry.tier==='owner_conflict'){

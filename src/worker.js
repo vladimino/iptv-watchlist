@@ -1344,13 +1344,13 @@ async function presentRatingsEvents(env,events){
 // is shown with the Film's CURRENT localized title when its identity is proven (one trusted owner of its TMDB or Letterboxd claim, bulk identity proof, no retirement or conflict, same claim as the reference). Anything else keeps
 // the stored text. Nothing is written and the stored event, its id, key, cursor and order are untouched; a later localization changes only the next read. One batched read per page, no per-film statement, no external call.
 function eventFilmRefs(events){
- const refs=[],take=(film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey]});};
+ const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event.film,'id');
-  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(film,'id');}
-  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'id');}
-  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'filmId');}
+  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
+  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
+  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
  }
  return refs;
 }
@@ -1374,7 +1374,11 @@ async function presentEventFilmTitles(env,events){
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
   const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
-  for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
+  for(const ref of refs){
+   const title=titles.get(ref.key);
+   if(typeof title==='string'&&title)ref.film.title=title;
+   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map&&titles.states.get(ref.key)==='title_conflict')ref.film.titleState='title_conflict';
+  }
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
@@ -1481,21 +1485,34 @@ async function setStarted(env,body){
  let lookup;
  try{
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
-  lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id,ids=>canonicalDisplayTitles(env,ids));
+  // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
+  lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
-  // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the identity is not judged.
+  // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
   if(body.started&&lookup.state==='conflict')return json({error:'Conflicting film identity'},409);
   if(body.started&&lookup.state==='retired')return json({error:'Film retired'},410);
   if(body.started&&lookup.state!=='found')return json({error:'Unknown film'},404);
-  const found=lookup.state==='found'?lookup.film:null,last=previous?.lastEvent?.film;
+  let found=lookup.state==='found'?lookup.film:null;const last=previous?.lastEvent?.film;
   // `unstarted` keeps the film of the mark's own last event when the identity no longer resolves, or now resolves to another verified TMDB movie than the one the mark was made for
   // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only the current canonical title and the
   // stored year; a missing title is the original-title fallback or the neutral placeholder, a conflict or an unreadable title stores no label, and none of them is taken from an earlier event.
   const reassigned=!body.started&&found&&last&&last.id===body.id&&last.tmdb!=null&&String(last.tmdb)!==String(found.tmdb);
+  // The title read is a new transition only, and never for a reassigned cancellation (that event keeps the stored film). A title-only fault, including an ordinary SELECT failure inside the title reader, leaves the identity found and stores no label. A held, unreadable or moved marker still refuses the transition.
+  if(found&&!reassigned){
+   try{
+    const titled=await CanonicalCatalogReader.catalogStartedFilm(env,body.id,ids=>canonicalDisplayTitles(env,ids));
+    if(titled.state!=='found'){
+     if(body.started&&titled.state==='conflict')return json({error:'Conflicting film identity'},409);
+     if(body.started&&titled.state==='retired')return json({error:'Film retired'},410);
+     if(body.started)return json({error:'Unknown film'},404);
+     found=null;
+    }else found=titled.film;
+   }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+  }
   // A resolved title is the canonical value. A missing title keeps the labelled original-title fallback, or the neutral placeholder when there is none.
   // An owner conflict and a title read that could not answer store no label: neither becomes the placeholder nor a lower tier. The mark decision does not depend on the title.
   const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'?null:(found.title||'Фильм')):null;
