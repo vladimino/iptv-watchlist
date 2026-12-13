@@ -10,7 +10,7 @@ Actor of both boundaries: the Executor of the responsible Events stream (AIR-720
 
 ### What the harness actually checks (`scripts/events-staging-measure.mjs`)
 
-`providerTarget` refuses a target whose account id **equals the production account**, whose database id or name equals production, or whose name does not match `/scratch/i`; it requires `--confirm-scratch` to repeat the name, `--approved-account` and `--approved-database-id` to repeat the approved identity, `--expect-schema`, and every `--max-*` limit as an explicit positive integer. The preflight then makes one unretried, write-free read of the provider's own record (uuid and name must equal the approved identity) and `requireSchema` checks only: `schema_contract.version` equals `--expect-schema`, the staging schema is installed (`stagingSchemaInstalled`), `event_authority` is `d1` at generation 1, and `event_record` and `event_stage` are empty. It checks presence, version and an empty namespace; it is **not** a full schema fingerprint comparison, so the provisioning readback below carries that.
+`providerTarget` refuses a target whose database uuid or name equals production (unconditionally, whatever else is passed), whose name does not match `/scratch/i`, or whose account id **equals the production account** unless `--same-account-scratch` repeats the exact scratch name (the owner-approved same-account exception, implemented by the reviewed harness change that follows [the owner decision](https://github.com/vladimino/iptv-watchlist/pull/1517#issuecomment-7680000400)); it requires `--confirm-scratch` to repeat the name, `--approved-account` and `--approved-database-id` to repeat the approved identity, `--expect-schema`, and every `--max-*` limit as an explicit positive integer. The preflight then makes one unretried, write-free read of the provider's own record (uuid and name must equal the approved identity) and `requireSchema` checks only: `schema_contract.version` equals `--expect-schema`, the staging schema is installed (`stagingSchemaInstalled`), `event_authority` is `d1` at generation 1, and `event_record` and `event_stage` are empty. It checks presence, version and an empty namespace; it is **not** a full schema fingerprint comparison, so the provisioning readback below carries that.
 
 ### Target: no compatible existing candidate in the records
 
@@ -18,21 +18,24 @@ Searched the repository records for an isolated database (evidence of AIR-178, A
 
 | Record | State | Compatible with `--provider`? |
 | --- | --- | --- |
-| `iptv-air703-scratch` (AIR-703, 29 Nov 2026; AIR-928 DDL proof, 12 Dec 2026, namespace `air928_ddlproof_*`) | exists per the last record, in the production Cloudflare account; chain 0001 to 0056 (`schema_contract` 56) and the AIR-928 proof namespace; uuid not recorded in the repository | **No as it stands**: same account as production, which the harness refuses; schema 56, not 74; not at authority `d1`/1; not verified empty |
+| `iptv-air703-scratch` (AIR-703, 29 Nov 2026; AIR-928 DDL proof, 12 Dec 2026, namespace `air928_ddlproof_*`) | exists per the last record, in the production Cloudflare account; chain 0001 to 0056 (`schema_contract` 56) and the AIR-928 proof namespace; uuid not recorded in the repository | **Reuse-first candidate, not verified**: the same-account scratch exception makes its account acceptable; it is at schema 56, not 74, not recorded at authority `d1`/1 and not verified empty, so identity and state are read once under the E2 GO before anything is written |
 | `air603-atomicity-scratch` (AIR-603) | deleted after the measurement | no |
 | `iptv-aux-p3-benchmark-20261123` (AIR-554) | deleted | no |
 | AIR-178 scratch | historical v2 schema, not recorded as retained | no |
 
-Every recorded scratch database lived in the one Cloudflare account the connector sees (the production account), each under a per-resource owner permission. **No database that satisfies the harness exists in the available records, and the delivered harness cannot target any database in the only recorded account.** Nothing was contacted to establish this (no listing, no read).
+Every recorded scratch database lived in the one Cloudflare account the connector sees (the production account), each under a per-resource owner permission. **No database in the available records is known to satisfy the harness as it stands**; the only candidate is the one above, whose present identity and state are unknown. Nothing was contacted to establish this (no listing, no read).
 
-### The minimal decision for the owner
+### Owner decision (13 Dec 2026): same-account scratch, reuse first
 
-1. **Which account hosts the scratch database.** Recommended: keep the one recorded account, as AIR-554, AIR-603 and AIR-703 did, and make one small reviewed harness change that keeps the cross-account default and **does not remove the account check**: a database in the production account is accepted only for an explicitly approved scratch account + UUID + name tuple, while the actual production database UUID and name are refused independently, and every other guard stays (the `/scratch/i` name rule, the repeated approved identity, the provider's own record read, schema and empty-namespace checks, finite budgets, no retry). Its negative tests are reviewed separately after the owner decision. It is a narrow code PR with tests before E2, not part of this documentation PR. The alternative is a second Cloudflare account, which is new infrastructure and a new credential for one measurement. E2 implementation and its GO do **not** gate E3. The risk of the recommendation is that the token is account-scoped (Cloudflare cannot restrict a D1 token to one database), so the guard is application-level, as in the precedent evidence; it is bounded by the preflight, the budgets and revocation after the run.
-2. **Reuse or fresh.** Reuse `iptv-air703-scratch` if it still exists (its uuid is read from the provider once, under the GO) only if it is brought to the exact state below and verified empty; otherwise create one fresh scratch database. Reuse is preferred if the existing proof namespace can be left untouched, because the harness measures its own tables and a leftover `air928_ddlproof_*` namespace does not affect the empty-Events check.
+The Product Owner chose **option B** ([decision](https://github.com/vladimino/iptv-watchlist/pull/1517#issuecomment-7680000400)): the one recorded Cloudflare account hosts the scratch database through a narrowly scoped exception; no second account. The harness keeps the cross-account default and accepts the production account only with `--same-account-scratch <exact scratch name>` together with the repeated approved account, database uuid and schema pins; the production database uuid and name are refused unconditionally; the provider's own record, schema, d1/1, empty Events namespace, finite limits, no redirects and no retries are required as before. Because a Cloudflare D1 token cannot be restricted to one database, the guard is application-level, bounded by the preflight, the budgets and revocation after the run. The decision authorizes engineering and delivery only: no provider contact, provisioning, measurement or other live operation, and E2 does not gate E3.
+
+**Reuse first.** `iptv-air703-scratch`, if it still exists, is reused only after its identity and state are read once under the E2 GO and it is brought to the exact state below and verified empty; its current identity and state are **not** assumed. Otherwise one fresh scratch database is created. A leftover `air928_ddlproof_*` namespace does not affect the empty-Events check.
 
 ### Provisioning and verification path (separate bound from the measurement)
 
 Under the GO, by the named actor, one phase, finite and unretried:
+
+**Target identification precedes every write.** The exact provisioning and measurement authorization identifies the target before any write: if the reused candidate's uuid is not yet known, the first step is the single scoped provider read of step 1 and the operation **stops at that holdpoint** for the owner to confirm the identity read back; if it does not exist or is not compatible, one fresh scratch database is created under the same authorization. This adds no new infrastructure requirement.
 
 1. Read the provider record of the chosen database once (name, uuid, account): equals the identity the GO names.
 2. Bring it to **version 74 by the real chain at the GO checkout**: the repository migrations `0001` to `0074` in order (for a reused database at 56, the remaining files `0057` to `0074`), applied the way the AIR-703 scratch pass applied them, through the D1 REST `query` endpoint one file at a time, each followed by its `schema_contract` readback. The pins are the checkout commit and the SHA-256 of each applied migration file, named in the GO.
@@ -43,17 +46,17 @@ A provisioning step with an unknown outcome is read back, never re-sent; the own
 
 ### Measurement (own bound)
 
-Explicit sizes and budgets, the same on the offline rehearsal and the provider run:
+Explicit sizes and budgets, the same on the offline rehearsal and the provider run. The offline rehearsal (E2.0) is the same command **without** `--provider` and without any identity flag; the provider run is:
 
 ```bash
 node scripts/events-staging-measure.mjs --provider \
-  --confirm-scratch <scratch-database-name> \
+  --confirm-scratch <scratch-database-name> --same-account-scratch <scratch-database-name> \
   --approved-account <scratch-account-id> --approved-database-id <scratch-database-uuid> --expect-schema 74 \
   --refs 1001,5000,20000 --fills 1,50,200,450 \
   --max-requests 3000 --max-statements 45000 --max-bound-values 3700000 --max-request-bytes 75000000 --max-seconds 2700
 ```
 
-Credentials `EVENTS_STAGING_SCRATCH_ACCOUNT_ID`, `_API_TOKEN`, `_DATABASE_ID` and `_DATABASE_NAME` come from the operation approval, never printed, and the token is revoked after the run.
+`--same-account-scratch` is required because the approved account is the production account (the owner decision above) and must repeat the exact scratch name; the production database uuid and name are refused whatever is passed. Credentials `EVENTS_STAGING_SCRATCH_ACCOUNT_ID`, `_API_TOKEN`, `_DATABASE_ID` and `_DATABASE_NAME` come from the operation approval, never printed, and the token is revoked after the run.
 
 **Basis of the limits (offline rehearsal, 13 Dec 2026, checkout `b1b3ff55` of this branch on merged `main`, not a provider measurement).** `node scripts/events-staging-measure.mjs --refs 1001,5000,20000 --fills 1,50,200,450` completed 28 of 28 cases. The harness counts everything it sends, setup writes included: **1,457 requests, 21,400 statements, 1,835,316 bound values and 36,443,331 request bytes**; observed maxima per request or statement are 56 statements in a request, 98 bound values in a statement and 96,839 request bytes (`accounting` `offline-sqlite`: no index writes, no provider meta). The proposed provider budget is about twice those totals, with metadata and readback overhead included; the seconds limit allows 2,700 s because each request pays provider latency the offline run does not. A budget refusal is a typed `incomplete`, not unsafe. The same command with exactly the proposed finite budgets ran offline on 13 Dec 2026 and completed 28 of 28 cases with the budget unexhausted; it is run again at the GO checkout first. (An earlier figure of this page summed only the reported cases and omitted setup; the totals above replace it, and a rehearsal with the earlier proposed limits ended `incomplete`, which is how the gap was found.)
 
@@ -117,4 +120,4 @@ All out-files live in one private directory outside the repository, are never co
 
 ## What the owner decides
 
-(1) The scratch account decision and reuse versus fresh, as stated in E2; (2) the two exact operation approvals, E2 and E3, each naming the clean checkout commit, the pins printed there and the limits above (the owner may lower the proposed budgets; a lower budget ends a run `incomplete` rather than unsafe). The E2 harness change in (1), if the recommended option is chosen, is ordinary engineering delivered by its own reviewed PR. This page grants no schema apply, provider request, provisioning, listing, import pass, drain, switch, flag, Task, Access change, deletion or backfill, and adds no dependency on 0075 or any new number.
+(1) The reuse-or-fresh choice of the scratch database, as stated in E2 (the account question is decided); (2) the two exact operation approvals, E2 and E3, each naming the clean checkout commit, the pins printed there and the limits above (the owner may lower the proposed budgets; a lower budget ends a run `incomplete` rather than unsafe). The same-account harness change is ordinary engineering delivered by its own reviewed PR. This page grants no schema apply, provider request, provisioning, listing, import pass, drain, switch, flag, Task, Access change, deletion or backfill, and adds no dependency on 0075 or any new number.
