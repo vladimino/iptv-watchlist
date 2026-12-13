@@ -12,7 +12,7 @@ Offline and synthetic only: no production read, write, rebase or H2 rerun. Owner
 | Unchanged | fresh full plan PASS per item, atomic batch with the current revision/title/year/document witnesses, in-call replan with full comparison, `noReplay`, exact receipts, stable event, one-by-one bounded progress, at most 12 writes per invocation, final independent verify |
 | Transport | `trackWrites` no longer exposes the `executeEntries` path added to the published binding on main (bound statements), which would bypass the uncertainty latch; this operator sends rendered statements only |
 
-## Regressions (tests/historical-inferred-claim.mjs, section 12)
+## Regressions (tests/historical-inferred-claim-fresh-witness.mjs, section 12; split out of tests/historical-inferred-claim.mjs by the AIR-930 CI recovery)
 
 - Revision and facts moved: pinned stops with `drift`, fresh writes the same claim, evidence key and receipt; witness movement is aggregate field counts only.
 - Document ETags moved with the mark unchanged pass; a removed pair, a changed mark, a late competitor and a late veto write nothing.
