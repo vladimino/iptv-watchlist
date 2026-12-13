@@ -13,6 +13,7 @@ import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
 import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit} from './film-search-index-unit.js';
+import {discoveryOrderMergeStatement} from './film-discovery-order.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -433,6 +434,9 @@ export async function mergeFilms(env,input){
   }else s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE film_id=?)'),[from]]);
  }
  const discarded=[];
+ // Discovery order is a column of the Film row, so the survivor must adopt the earlier proven fact before the retired row is deleted. No statement while the columns are absent; a partial set refuses the merge.
+ const discoveryOrder=await discoveryOrderMergeStatement(db,from,to);
+ if(discoveryOrder)s.push(discoveryOrder);
  // ADR 0214 (AIR-631): with the provenance control row at enforce or hold the metadata of the two Films is merged FIELD-WISE (six values plus their field rows, pins kept, history for every discarded value, release rows around it); the control row is asserted in the batch.
  const control=await readControl(db);
  const meta=control&&control.mode!=='off'?await reconcileMetadata(db,from,to,input?.resolve||{},at):null;
@@ -475,9 +479,9 @@ export async function mergeFilms(env,input){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
   // original single copy above is the whole behavior (no unapproved change of the legacy path).
   s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);}
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));}
   catch(error){throw await mergeIndexRefusal(error,index);}
- }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);
+ }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 

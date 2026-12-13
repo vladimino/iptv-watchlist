@@ -569,6 +569,8 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     'canonical-person-state.js': {tables: ['localization_conflict', 'person_alias', 'person_dimension'], guard: 'revision'},
     'film-admission-unified.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
     'film-admission.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
+    // The discovery-order columns are written here. The live write is fenced by the discovery authority generation and the programme lease; the historical write requires a proven attribution. Neither holds the film compare-and-swap, so neither bumps canonical_revision. The merge statement is executed by mergeFilms, which bumps.
+    'film-discovery-order.js': {tables: ['film'], guard: 'discovery'},
     'letterboxd-lid-attach.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
     'person-enrichment-writer.js': {tables: ['person_localization_source', 'person_record_alias'], guard: 'revision'},
     // writes through a dynamic table name (`${spec.table}`), so the scan below cannot see it; pinned by name
@@ -591,6 +593,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     assert.ok(fs.existsSync(file), name + ' exists');
     const text = fs.readFileSync(file, 'utf8');
     if (entry.guard === 'revision') assert.ok(bump.test(text) || /\bBUMP\b|bumpFor|bumpStatement|WITNESS_BUMP/.test(text), name + ' bumps canonical_revision in the writing batch');
+    else if (entry.guard === 'discovery') assert.ok(/discovery_authority/.test(text) && /discovery_lease/.test(text) && /film_discovery_unproven/.test(text), name + ' is fenced by the discovery authority and by a proven historical attribution, not by the film revision');
     else assert.ok(/owner_review_authority/.test(text) && /generation/.test(text), name + ' is fenced by the owner-review marker generation');
   }
 }
