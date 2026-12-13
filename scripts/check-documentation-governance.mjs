@@ -5,16 +5,31 @@ const flagNames = ['LIFECYCLE_LOCALIZATION', 'DISCOVERY_LEDGER_MODE', 'RATINGS_R
 
 // The value must sit on the label's own line: a label left empty by the PR template must not pick
 // up the next line as its value, so the whitespace after the colon excludes line breaks.
+function entries(body, label) {
+  const re = new RegExp('^[ \\t]*' + label + '[ \\t]*:[ \\t]*(.+)$', 'gim');
+  return [...String(body || '').matchAll(re)].map(match => match[1].trim()).filter(Boolean);
+}
+
 function entry(body, label) {
-  const m = String(body || '').match(new RegExp('^[ \\t]*' + label + '[ \\t]*:[ \\t]*(.+)$', 'im'));
-  return m?.[1]?.trim() || '';
+  return entries(body, label)[0] || '';
+}
+
+// A description can carry a stale `none` line above a later well-formed declaration.
+// A well-formed line is the one that counts. `changed` still wins over `none`, so a
+// later `none` cannot hide a real architecture change. A lone malformed `none` still fails.
+function architectureEntry(body) {
+  const all = entries(body, 'Architecture impact');
+  const changed = all.find(value => /^changed\b/i.test(value));
+  if (changed) return changed;
+  const reasoned = all.find(value => /^none\s*[-–:]\s*\S.{8,}/i.test(value));
+  return reasoned || all[0] || '';
 }
 
 export function checkDocumentation({ files, patches = {}, body }) {
   const errors = [];
   const changed = new Set(files);
   const impact = entry(body, 'Documentation impact');
-  const architecture = entry(body, 'Architecture impact');
+  const architecture = architectureEntry(body);
   const evidence = entry(body, 'Research evidence');
   if (!impact) errors.push('PR body must contain "Documentation impact: <paths or none with reason>".');
   if (/^none\b/i.test(impact) && !/^none\s*[-–:]\s*\S.{8,}/i.test(impact)) {

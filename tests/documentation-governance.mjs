@@ -11,6 +11,11 @@ assert.match(verify([], {}, 'Documentation impact: none\nArchitecture impact: no
 assert.match(verify([], {}, 'Documentation impact:\nArchitecture impact: none - no contracts changed\nResearch evidence: no').join(' '), /must contain "Documentation impact/);
 assert.match(verify([], {}, 'Documentation impact: docs/reference/api/mcp.md\nArchitecture impact:\nResearch evidence: no').join(' '), /must declare "Architecture impact/);
 assert.match(verify([], {}, 'Documentation impact: docs/reference/api/mcp.md\nArchitecture impact: none - no contracts changed\nResearch evidence:').join(' '), /must declare "Research evidence/);
+// A stale unreasoned `none` above a later well-formed declaration does not hide that declaration.
+const staleNone = 'Documentation impact: docs/runbooks/diary-bridge-unified-admission.md\nArchitecture impact: none (acceptance-only disposition, no runtime or topology changes).\nArchitecture impact: none - acceptance-only disposition of an already accepted record\nResearch evidence: no';
+assert.deepEqual(verify(['docs/runbooks/diary-bridge-unified-admission.md'], {}, staleNone), []);
+const staleThenChanged = 'Documentation impact: docs/adr/0020.md\nArchitecture impact: none (no reason form)\nArchitecture impact: changed\nResearch evidence: no';
+assert.match(verify(['src/worker.js'], {}, staleThenChanged).join(' '), /docs\/adr/);
 // The template's guidance comment mentions the labels mid-line; only standalone lines count.
 assert.match(verify([], {}, '<!-- fill Documentation impact: paths -->\n- Architecture impact: `changed` or `none - reason`\nResearch evidence: no').join(' '), /must contain "Documentation impact/);
 assert.match(verify(['src/discovery.js'], {'src/discovery.js': '+const mode = env.LIFECYCLE_LOCALIZATION;'}).join(' '), /feature-flags/);
