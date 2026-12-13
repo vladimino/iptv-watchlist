@@ -1727,6 +1727,9 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admission-tmdb-first.mjs": {
+  "suite": "core"
+ },
  "film-admission-unified.mjs": {
   "suite": "core"
  },

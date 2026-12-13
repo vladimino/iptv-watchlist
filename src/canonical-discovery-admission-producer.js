@@ -1,6 +1,7 @@
 // AIR-374 P3c, the `film_mutation` unit of the DISCOVERY ADMISSION producer (ADR 0126 decision 2: the kind `film_mutation` belongs to the Discovery admission; ADR 0119 receipts). A verified movie id (a `tmdb_<n>` key) of a Discovery catalog
 // admission becomes a canonical Film that carries the trusted `tmdb` external id (and the title when the Film has none), or lands on the Film that already holds that id. The unit never merges, never removes and never rewrites what is stored.
 // ONE write path: the existing fenced writer `mutateFilm` (src/canonical-mutations.js) with `receiptMark`, so the mutation and its applied receipt are ONE fenced batch (atomic). Nothing in this module changes a canonical table by SQL.
+// The TMDB-only unified commit (src/discovery-unified-admission.js) is dormant and is not called here. Replacing this write is a separately gated activation.
 // Route gate: the marker is read ONCE through `writerRoute` (src/canonical-writer-route.js). Unless it is `open` (writer `canonical`) the unit returns `skipped` before any other statement (the projector stays the only canonical writer at `legacy`,
 // `r2` and `prepared`); `held` and an unreadable marker throw, a producer defers and never falls back to R2.
 // Identity safety (typed refusals BEFORE any receipt, never a silent remap):
