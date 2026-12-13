@@ -10,8 +10,8 @@ Recompute with `--pins` at the checkout named in the GO; a changed pinned file i
 
 | Operator | Command | Composite SHA-256 at merged `main` `c6b8e58c` (carries the admission operator of #1485) |
 | --- | --- | --- |
-| History import | `node scripts/events-history-import-production.mjs --pins` | `a733833d0c9491a2378d9aaf78b335f4df4f710c5bdfbf4c6c1eadc4053eda37` (recomputed after #1485 merged; recomputed again at the checkout a GO names and after the carrier is numbered, because a changed pinned file is a new digest) |
-| Authority switch | `node scripts/events-authority-switch-production.mjs --pins` | `226e9d5bb08585b6246924b7718af28a1ecd667efb709fcdc2d76f761dce0d9c` (recomputed after #1485 merged; not the final execution pin: it changes again if the carrier is numbered, and a GO names the value printed at its own checkout) |
+| History import | `node scripts/events-history-import-production.mjs --pins` | `a733833d0c9491a2378d9aaf78b335f4df4f710c5bdfbf4c6c1eadc4053eda37` (**intermediate pin**, recomputed after #1485 merged; recomputed again at the checkout a GO names and after the carrier is numbered, because a changed pinned file is a new digest) |
+| Authority switch | `node scripts/events-authority-switch-production.mjs --pins` | `226e9d5bb08585b6246924b7718af28a1ecd667efb709fcdc2d76f761dce0d9c` (**intermediate pin**, recomputed after #1485 merged; not the final execution pin: it changes again if the carrier is numbered, and a GO names the value printed at its own checkout) |
 
 Target for every step: production D1 `iptv`, UUID `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` (identity re-verified by each operator's `--status`; a name or an environment variable is never an identity). Credentials only from the local `D1_BACKFILL_*` / `R2_SNAPSHOT_*` environment, never printed. The deployed Worker version is read live and pinned for the whole window (H-2 leg 3); it is not recorded here.
 
