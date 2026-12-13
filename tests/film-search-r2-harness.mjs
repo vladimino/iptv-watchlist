@@ -196,7 +196,7 @@ add('film:raregram',{displayTitle:'Beta qzzunique gamma'});
 add('film:short',{displayTitle:'Ax By Cd'});
 add('film:ab',{displayTitle:'Onlyexact'});
 
-const file=migrated();
+const file=migrated(Harness.SCHEMA_PIN);
 let script='';
 for(const [id,film] of films){
  script+=`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${lit(id)},1,${lit(film.originalTitle)},'${T}');\n`;
