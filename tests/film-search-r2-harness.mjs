@@ -469,4 +469,126 @@ for(const [got,want] of [
  assert.ok(at80.calls.every(n=>n<=80)&&at80.calls.length<at20.calls.length,'fewer, bounded title calls');
 }
 
+// STOP observability: shape fingerprint without values; in-flight location, elapsed and error code survive the STOP.
+{
+ const a=Harness.sqlFingerprint("SELECT film_id FROM film_search_term WHERE term = 'secret title' AND kind = 2 LIMIT 501");
+ const b=Harness.sqlFingerprint("select film_id  from film_search_term where term='other' and kind=7 limit 26");
+ assert.equal(a,b,'same statement shape, different literals -> same fingerprint');
+ assert.match(a,/^[0-9a-f]{16}$/);
+ assert.notEqual(a,Harness.sqlFingerprint('SELECT id FROM film WHERE id = ?'));
+ const budget=Harness.createBudget();
+ budget.phase='traversal';budget.currentClass='exact_name';budget.currentPage=0;
+ const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){throw Object.assign(new Error('D1 request failed in transit; not retried'),{code:'provider_network'});}});
+ await assert.rejects(()=>db.prepare("SELECT film_id FROM film_search_term WHERE term = 'secret title'").bind().all());
+ const ctx=budget.stopContext;
+ assert.deepEqual({phase:ctx.phase,classId:ctx.classId,page:ctx.page,binds:ctx.binds,errorCode:ctx.errorCode,fingerprint:ctx.fingerprint},
+  {phase:'traversal',classId:'exact_name',page:0,binds:0,errorCode:'provider_network',fingerprint:Harness.sqlFingerprint("SELECT film_id FROM film_search_term WHERE term = 'x'")});
+ assert.ok(Number.isFinite(ctx.elapsedMs)&&ctx.elapsedMs>=0);
+ assert.equal(JSON.stringify(ctx).includes('secret'),false,'no literal values in the STOP context');
+ assert.equal(budget.inFlight,null);
+ assert.ok(budget.stop);
+ await assert.rejects(()=>db.prepare('SELECT 1').bind().all());
+ assert.equal(budget.stopContext,ctx,'first STOP context is kept');
+}
+
+// STOP context on internally-latched paths, controlled codes, operation labels and the sanitized hand-off.
+{
+ assert.equal(Harness.sqlOperation("SELECT name FROM sqlite_master WHERE type='table' AND name='x'"),'select:sqlite_master');
+ assert.equal(Harness.sqlOperation('SELECT t.film_id FROM film_search_term t JOIN film_search_sort s ON s.film_id=t.film_id'),'select:film_search_term+film_search_sort');
+ assert.equal(Harness.controlledCode('provider_meta_invalid'),'provider_meta_invalid');
+ assert.equal(Harness.controlledCode('D1 DB is overloaded. secret'),'other');
+ // Missing provider meta: recordProviderMeta latches internally; context is still the first, typed as response validation.
+ {
+  const budget=Harness.createBudget();budget.phase='traversal';budget.currentClass='browse';budget.currentPage=3;
+  const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){return {results:[],meta:{rows_read:1}};}});
+  await assert.rejects(()=>db.prepare('SELECT id FROM film WHERE id = ?').bind('film:x').all(),e=>e.code==='provider_meta_invalid');
+  assert.deepEqual({kind:budget.stopContext.kind,operation:budget.stopContext.operation,errorCode:budget.stopContext.errorCode,classId:budget.stopContext.classId,page:budget.stopContext.page,binds:budget.stopContext.binds},
+   {kind:'response_validation',operation:'select:film',errorCode:'provider_meta_invalid',classId:'browse',page:3,binds:1});
+  assert.equal(JSON.stringify(budget.stopContext).includes('film:x'),false);
+ }
+ // Cap refusal before send (holdpoint latches internally) -> pre_send_refusal; a queued refusal does not overwrite it.
+ {
+  const budget=Harness.createBudget({...Harness.R2_CAPS,rowsReadProviderTotal:1});
+  budget.rowsReadProvider=1;budget.phase='titles';
+  let sends=0;
+  const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){sends+=1;return {results:[],meta:{rows_read:0,rows_written:0,duration:1}};}});
+  await assert.rejects(()=>db.prepare('SELECT id FROM film').bind().all());
+  const first=budget.stopContext;
+  assert.equal(first.kind,'pre_send_refusal');
+  assert.equal(first.phase,'titles');
+  assert.equal(sends,0);
+  await assert.rejects(()=>db.prepare('SELECT 1 FROM film_alias').bind().all());
+  assert.equal(budget.stopContext,first,'queued refusal keeps the first context');
+ }
+ // Phase-only fallback with no SQL to fingerprint, and the sanitized extraction.
+ {
+  const budget=Harness.createBudget();budget.phase='load';
+  Harness.captureStopContext(budget,{kind:'phase_failure',errorCode:'load_refused'});
+  Harness.latchStop(budget,Object.assign(new Error('raw provider text with values'),{code:'load_refused'}));
+  const ev=Harness.extractStopEvidence(budget);
+  assert.equal(ev.context.kind,'phase_failure');
+  assert.equal(ev.context.phase,'load');
+  assert.equal(ev.context.fingerprint,undefined);
+  assert.equal(JSON.stringify(ev).includes('raw provider text'),false,'no raw message in the hand-off');
+ }
+ // End-to-end on the offline v73 rehearsal: typed reader failure, later-class STOP and load refusal hand-off.
+ const runInjected=async({trap,batchTrap})=>{
+  const budget=Harness.createBudget();
+  const sourceFile=migrated(Harness.SCHEMA_PIN);
+  Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+  const real=d1Standin(migrated(Harness.SCHEMA_PIN));
+  const failing={
+   ...real,
+   prepare(sql){
+    const prepared=real.prepare(sql);
+    return {...prepared,bind(...params){
+     const bound=prepared.bind(...params);
+     const fail=()=>{throw new Error('D1_ERROR: storage operation exceeded timeout');};
+     const hit=()=>trap(budget,sql);
+     return {...bound,first:async(...a)=>{if(hit())fail();return bound.first(...a);},all:async(...a)=>{if(hit())fail();return bound.all(...a);},run:(...a)=>bound.run(...a)};
+    }};
+   },
+   batch:async(...a)=>{
+    if(batchTrap?.(budget))throw Object.assign(new Error('D1 DB is overloaded. Too many resources queued.'),{details:{status:429}});
+    return real.batch(...a);
+   },
+  };
+  await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:failing,pageRows:2,budget}));
+  return Harness.extractStopEvidence(budget);
+ };
+ {
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&/sqlite_master/i.test(sql)});
+  assert.deepEqual({phase:ev.context.phase,classId:ev.context.classId,page:ev.context.page,operation:ev.context.operation,kind:ev.context.kind,readerReason:ev.context.readerReason},
+   {phase:'traversal',classId:'exact_name',page:0,operation:'select:sqlite_master',kind:'in_flight',readerReason:'film_search_unavailable'});
+  assert.deepEqual(ev.completedClasses,[]);
+  assert.equal(ev.load,null);
+  assert.equal(ev.titleResolution.ids,ev.titleResolution.total);
+ }
+ {
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&b.completedClasses?.length>=1&&b.currentPage>=1&&/sqlite_master/i.test(sql)});
+  assert.equal(ev.completedClasses.length>=1,true);
+  const done=ev.completedClasses[0];
+  assert.equal(done.id,'exact_name');
+  assert.ok(done.work&&Array.isArray(done.work.perPage),'completed class keeps sanitized work');
+  assert.ok(done.provider&&Number.isFinite(done.provider.requests),'completed class keeps provider deltas');
+  assert.ok(Number.isFinite(done.firstPageMs));
+  assert.equal(ev.context.readerReason,'film_search_unavailable');
+  assert.ok(ev.context.page>=1,'later-page STOP');
+  assert.equal(ev.current.classId,ev.context.classId);
+  assert.ok(Number.isFinite(ev.current.firstPageMs),'current class keeps its first-page time');
+  assert.equal(JSON.stringify(ev.completedClasses).includes('film:'),false);
+ }
+ {
+  let batches=0;
+  const ev=await runInjected({trap:()=>false,batchTrap:b=>b.phase==='load'&&++batches===2});
+  assert.equal(ev.stop.code,'load_refused');
+  assert.equal(ev.context.phase,'load');
+  assert.deepEqual({reason:ev.load.reason,providerStatus:ev.load.providerStatus},{reason:'provider_429_resource_window',providerStatus:429});
+  assert.ok(Number.isInteger(ev.load.batchIndex)&&ev.load.batchIndex===ev.load.acceptedBatches);
+  assert.ok(Number.isInteger(ev.load.acceptedStatements)&&ev.load.tableStatements>=ev.load.attemptedStatements);
+  assert.ok(ev.load.attemptedStatements>0&&ev.load.attemptedBytes>0&&typeof ev.load.table==='string');
+  assert.equal(JSON.stringify(ev).includes('overloaded'),false);
+ }
+}
+
 console.log('ok film-search-r2-harness');
