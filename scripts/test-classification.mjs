@@ -363,6 +363,9 @@ export const FILES={
  "historical-inferred-claim-runner-bounds.mjs": {
   "suite": "core"
  },
+ "historical-inferred-claim-recovery.mjs": {
+  "suite": "core"
+ },
  "historical-inferred-claim-support.mjs": {
   "suite": "support",
   "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
