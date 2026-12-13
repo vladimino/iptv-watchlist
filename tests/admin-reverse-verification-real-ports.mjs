@@ -190,14 +190,14 @@ for(const [name,runObject] of [['absent run record',undefined],['finished run',t
 
 // ===== 5. the AIR-825 search diagnostic over the REAL ports: its own grant, ONE physical GET of the exact search URL, no TMDB request =====
 {
- assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT,null);
+ assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT.expiresAt,'2026-12-13T10:45:00.000Z','the temporary envelope; the bare route here is called with seam grants')
  const diag=pin=>({action:'run',phase:'search_diagnostic',ids:['27205'],...(pin?{pinDigest:pin}:{})});
  const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:digest,expiresAt:'2099-01-01T00:00:00.000Z'};
  // delivered: refused before any effect, and a Phase 1 grant never authorizes it
  let f=fresh();const bucket=bucketFor({});world.calls.length=0;
- const none=await post(f,diag(digest),{bucket,seam:{grant:grantOf(digest)}});
+ const none=await post(f,diag(digest),{bucket,seam:{grant:grantOf(digest),diagnosticGrant:null}});
  assert.deepEqual([none.status,none.body.reason,none.body.committed,world.calls.length,bucket.puts],[409,'no_grant',false,0,0]);
- const pv=await post(f,{...diag(digest),action:'preview'},{bucket});
+ const pv=await post(f,{...diag(digest),action:'preview'},{bucket,seam:{diagnosticGrant:null}});
  assert.deepEqual([pv.status,pv.body.executable,pv.body.refusal,pv.body.pinDigest===digest],[200,false,'no_grant',true],'the same live pins as Phase 1');
  // authorized by a (test) diagnostic grant bound to the live digest: exactly one request, the exact search URL, no TMDB host, no import, no film landing
  f=fresh();world.calls.length=0;

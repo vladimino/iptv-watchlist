@@ -122,7 +122,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  assert.equal(worker.split('adminReverseVerificationRoute(').length-1,1,'one call site');
  const built=fs.existsSync('dist/server/index.js')?fs.readFileSync('dist/server/index.js','utf8'):'';
  if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=null;/,'the built Worker carries the null grant');
- if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=null;/,'the built Worker carries the null diagnostic grant');
+ if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object\.freeze\(\{phase:'search_diagnostic',ids:Object\.freeze\(\['27205'\]\),pinDigest:'P0\.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T10:45:00\.000Z'\}\);/,'the built Worker carries the temporary diagnostic envelope');
 }
 
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
@@ -257,14 +257,14 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImp
 {
  const DIAG={action:'run',phase:'search_diagnostic',ids:['27205']};
  const SEARCH_URL='https://letterboxd.com/search/tmdb%3A27205/';
- assert.equal(REVERSE.REVERSE_SEARCH_DIAGNOSTIC_GRANT,null,'delivered inactive');
+ assert.equal(REVERSE.REVERSE_SEARCH_DIAGNOSTIC_GRANT.pinDigest,'P0.515d4c82e7d6d35e9f95961b56b5647b','the temporary envelope (owner GO 2026-12-13); the no-grant refusals below pass a null grant through the seam');
  // a run without a diagnostic grant refuses before its first effect, a Phase 1 grant does not authorize it, and the id set must be exactly one id
  let before=effects();
  for(const body of [DIAG,{...DIAG,pinDigest:live.digest}]){
-  const answer=await post(body);
+  const answer=await post(body,{seam:{diagnosticGrant:null}});
   assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','no_grant',false],JSON.stringify(body));
  }
- const withPhase1=await post({...DIAG,pinDigest:live.digest},{seam:seamFor()});
+ const withPhase1=await post({...DIAG,pinDigest:live.digest},{seam:{...seamFor(),diagnosticGrant:null}});
  assert.deepEqual([withPhase1.status,withPhase1.body.reason],[409,'no_grant'],'a Phase 1 grant never authorizes the diagnostic');
  quiet(before);
  for(const ids of [[],['27205','603'],IDS])assert.deepEqual(await post({...DIAG,ids}),{status:400,body:{error:'invalid_ids'}},JSON.stringify(ids));
@@ -273,7 +273,7 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImp
  // preview is read-only and names the refusal
  const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:live.digest,expiresAt:new Date(Date.now()+3600000).toISOString()};
  const calls0=world.calls.length;
- const pv=await post({...DIAG,action:'preview'},{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
+ const pv=await post({...DIAG,action:'preview'},{seam:{diagnosticGrant:null,readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.deepEqual([pv.status,pv.body.executable,pv.body.refusal,pv.body.committed],[200,false,'no_grant',false]);
  const pvOpen=await post({...DIAG,action:'preview',pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.deepEqual([pvOpen.body.executable,pvOpen.body.refusal],[true,null]);

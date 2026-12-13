@@ -15,10 +15,12 @@ const CANARY='CANARY-Inception-secret-title';
 const page=inner=>`<html><head><title>${CANARY}</title></head><body>${inner}</body></html>`;
 
 // ===== 1. delivery authorizes nothing, and the two grants are separate =====
-assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT,null);
+assert.deepEqual(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT,{phase:'search_diagnostic',ids:['27205'],pinDigest:'P0.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T10:45:00.000Z'},'the temporary owner-approved envelope, exactly (owner GO 2026-12-13)');
+assert.equal(Object.isFrozen(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT)&&Object.isFrozen(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT.ids),true);
 assert.equal(V.REVERSE_VERIFICATION_GRANT,null);
 assert.equal(V.REVERSE_DIAGNOSTIC_PHASE,'search_diagnostic');
-assert.deepEqual(V.evaluateDiagnosticAuthorization({request:{phase:'search_diagnostic',ids:['27205']},now:NOW}),{ok:false,reason:'no_grant'});
+assert.deepEqual(V.evaluateDiagnosticAuthorization({grant:null,request:{phase:'search_diagnostic',ids:['27205']},now:NOW}),{ok:false,reason:'no_grant'});
+assert.equal(V.evaluateDiagnosticAuthorization({request:{phase:'search_diagnostic',ids:['27205'],pinDigest:V.REVERSE_SEARCH_DIAGNOSTIC_GRANT.pinDigest},pinsRead:null,now:Date.parse('2026-12-13T10:45:00.001Z')}).reason,'grant_expired','the delivered envelope expires at its stated instant');
 
 // ===== 2. the pure decision: its own scope (exactly one id), then the same live pins =====
 const PINS={schemaVersion:73,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'cloudflare',syncEpoch:1,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:3,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}};
