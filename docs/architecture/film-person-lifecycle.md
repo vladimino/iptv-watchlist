@@ -232,7 +232,21 @@ This subsection adds no diagram: the owner write is the same one fenced D1 batch
 
 ## Discovery admission producer (P3c, [ADR 0134](../adr/0134-discovery-admission-producer-wiring.md))
 
-`upsertAdmissions` (the D1 Discovery admission writer) now hands the films it just wrote to the canonical Discovery admission unit. Below the marker `open` that is one marker read, cached per database binding for 60 s, and nothing is written. At `open` the unit admits at most 10 written films per call through one atomic fenced `mutateFilm` batch with the applied receipt, settles the origin's own due receipts and sweeps at most 5 current movie admissions that have no trusted canonical Film, and it never throws into the Discovery chunk. This section is prose only: the Mermaid diagrams above are unchanged. **Current:** the marker is `open`, so this path is the live Discovery admission writer. **Historical:** dormant until `open`.
+`upsertAdmissions` (the D1 Discovery admission writer) now hands the films it just wrote to the canonical Discovery admission unit. Below the marker `open` that is one marker read, cached per database binding for 60 s, and nothing is written. At `open` the unit admits at most 10 written films per call through one atomic fenced `mutateFilm` batch with the applied receipt, settles the origin's own due receipts and sweeps at most 5 current movie admissions that have no trusted canonical Film, and it never throws into the Discovery chunk. The diagrams above are unchanged. **Current:** the marker is `open`, so this `mutateFilm` path is the live Discovery admission writer. **Historical:** dormant until `open`.
+
+**Target, not the current writer** ([ADR 0256](../adr/0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md)). A verified eligible movie admission is enough to mint or reuse one Film. The Letterboxd id stays unknown until a Letterboxd-first proof attaches it to that same `film.id`. The dormant entry reads the committed admission row (no new upstream fetch) and commits through the unified coordinator under the single `admission:tmdb:<n>` reservation. The direct entry re-derives eligibility and the original title from that row, and the batch asserts the exact stored payload, so a caller-supplied title or a payload that changed under the same generation writes nothing. The dormant sweep samples with `ORDER BY random()` and stops on the same per-call deadline the live sweep uses, so a refused prefix cannot occupy every later page. Activation replaces the live `mutateFilm` branch; until that separate gate, production still uses the writer described above.
+
+```mermaid
+flowchart TD
+    row["Committed current movie admission"] --> proof["Source-bound TMDB proof"]
+    proof --> adm["Unified admission, one tmdb key"]
+    adm --> own{"Owner of the TMDB claim"}
+    own -->|"none"| mint["Mint film tmdb n, lid unknown"]
+    own -->|"one Film"| present["Present, or attach a later verified lid"]
+    own -->|"conflict, retired, TV or excluded"| stop["Nothing written"]
+    mint --> film["One Film"]
+    present --> film
+```
 
 ## Canonical Watchlist membership projection (AIR-582, [ADR 0203](../adr/0203-watchlist-membership-letterboxd-single-writer-projection.md), Accepted)
 

@@ -680,7 +680,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const count=(file,re)=>(strip(file).match(re)||[]).length;
  const sites={
   'src/catalog-enrichment-units.js':{run:1,reconcile:0,nullWitness:0},
-  'src/film-admission-unified.js':{run:1,reconcile:0,nullWitness:0,underKey:4},
+  'src/film-admission-unified.js':{run:1,reconcile:0,nullWitness:0,underKey:5},
   'src/letterboxd-admission-d1.js':{run:2,reconcile:1,nullWitness:1},
   'src/letterboxd-lid-attach.js':{run:1,reconcile:0,nullWitness:1},
   'src/letterboxd-rated-candidates.js':{run:1,reconcile:0,nullWitness:1},
@@ -689,7 +689,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
   assert.equal(count(file,/\brunOperationKey\(/g),want.run,file+': runOperationKey call sites');
   assert.equal(count(file,/\breconcileOperationKey\(/g),want.reconcile,file+': reconcileOperationKey call sites');
   assert.equal(count(file,/witness\s*[:=]\s*(?:async\s*)?\(\)\s*=>\s*null/g),want.nullWitness,file+': registered null witnesses (an unvalidated history, caller-level reason required)');
-  if(want.underKey!==undefined)assert.equal(count(file,/\bunderKey\(env,/g),want.underKey,file+': underKey definition and its three callers');
+  if(want.underKey!==undefined)assert.equal(count(file,/\bunderKey\(env,/g),want.underKey,file+': underKey definition and its callers');
  }
  // no unregistered file calls the protocol
  const callers=[];

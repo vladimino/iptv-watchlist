@@ -43,8 +43,9 @@ const INVENTORY = [
   ['src/film-admission.js', 'film', 'INSERT INTO', 3, coveredBy('tests/film-search-index-admission-writers.mjs')],
   ['src/film-admission.js', 'film_alias', 'INSERT INTO', 2, coveredBy('tests/film-search-index-admission-writers.mjs')],
   // src/film-admission-unified.js (AIR-807, ADR 0241 S2, dormant): the one admission commit that mints or reuses a Film and adds the short-code alias; the parallel interface AIR-775 names.
-  ['src/film-admission-unified.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
-  ['src/film-admission-unified.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
+ ['src/film-admission-unified.js', 'film', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
+ ['src/film-admission-unified.js', 'film', 'UPDATE', 1, coveredBy('tests/film-admission-tmdb-first.mjs')],
+ ['src/film-admission-unified.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-search-index-admission-writers.mjs')],
   // Owner title authority: whole-set replace of owner_review_entry.
   ['src/owner-review-d1.js', 'owner_review_entry', 'DELETE FROM', 1, coveredBy('tests/film-search-index-owner-writer.mjs')],
   ['src/owner-review-d1.js', 'owner_review_entry', 'INSERT INTO', 1, coveredBy('tests/film-search-index-owner-writer.mjs')],
