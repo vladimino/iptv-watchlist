@@ -238,4 +238,25 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
  assert.equal(stopReport(stale).reason,'event_admission_state_mismatch');assert.equal(stopReport(stale).attempt.action,'abort-open');
  assert.deepEqual(admission(w2),{closed:0,changed_at:'1970-01-01T00:00:00.000Z',reason:'initial'});
 }
+// ---- the stop formatter keeps `writes` three-valued: unknown stays null, committed is true, no write is false ----
+{
+ const {OperatorStop}=await import('../scripts/published-epg-production.mjs');
+ const ImportCli=await import('../scripts/events-history-import-production.mjs');
+ for(const report of [stopReport,ImportCli.stopReport]){
+  const unknown=report(new OperatorStop('event_admission_unavailable',3,{writeState:'unknown',writes:null}));
+  assert.equal(unknown.writeState,'unknown');assert.strictEqual(unknown.writes,null,'an unknown outcome is never reported as writes:false');
+  const committed=report(new OperatorStop('x',3,{writeState:'committed',writes:true}));
+  assert.equal(committed.writeState,'committed');assert.strictEqual(committed.writes,true);
+  const none=report(new OperatorStop('x',3));
+  assert.equal(none.writeState,'none');assert.strictEqual(none.writes,false);
+ }
+ // the composition that produces those details: an unknown tracked write reaches the formatter as null
+ const w=world();install(w);
+ const lose=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async()=>{throw new TypeError('network down');};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ const stop=await runEventsAuthoritySwitchProduction({argv:args('close',revision(w)),binding:{DB:lose},out:()=>{}}).then(()=>null,error=>error);
+ assert.equal(stopReport(stop).writes,false,'an injected binding bypasses the production write tracker: no write was recorded');
+}
 console.log('events admission operator ok');

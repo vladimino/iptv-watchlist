@@ -112,7 +112,9 @@ const stopFor=error=>{
  return stop;
 };
 // The one report the CLI prints on a stop: reason, write state and, for an admission command, the exact attempted transition (action, expected preceding revision, proposed changedAt and reason).
-export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details?.writes??false,...(stop.details?.attempt?{attempt:stop.details.attempt}:{})});
+// `writes` is three-valued and never rounded: true (committed), null (unknown outcome) or false (no write). An absent value is `false` only when nothing was written; an explicit null stays null.
+const writesOf=stop=>stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false;
+export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:writesOf(stop),...(stop.details?.attempt?{attempt:stop.details.attempt}:{})});
 export async function runEventsAuthoritySwitchProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,now,out=text=>process.stdout.write(text+'\n')}={}){
  const args=parseArgs(argv);
  const ctx={writeState:'none'};
