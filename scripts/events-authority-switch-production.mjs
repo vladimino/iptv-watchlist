@@ -8,6 +8,7 @@
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
 //   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
 //   --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <https link>   the optional monotonic counter seed (only upward, only before the switch), run from the H-0 `--status` seq report.
+//   --admission-close | --admission-abort-open | --admission-resume-open --reason R --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
 //   --switch --readiness-file F --target iptv --confirm switch --operator-sha256 <digest> --go <https link>   the one switch.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -16,7 +17,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {checkoutCommit,openProductionBinding} from './events-history-import-production.mjs';
 import {readEventAuthority,eventRoute} from '../src/event-authority.js';
-import {seedSeqCounter,seqContinuity,switchAuthority} from '../src/event-history-import.js';
+import {seedSeqCounter,seqContinuity,setWriteAdmission,switchAuthority} from '../src/event-history-import.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
@@ -25,8 +26,9 @@ const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
 export const pinReport=()=>({operatorSha256:operatorSha256(),files:fileDigests(),checkout:checkoutCommit(),target:{database:PRODUCTION_DATABASE_NAME,id:PRODUCTION_DATABASE_ID}});
-const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch','--seed-seq':'seed-seq'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget'});
+const ADMISSION_COMMANDS=Object.freeze({'--admission-close':'close','--admission-abort-open':'abort-open','--admission-resume-open':'resume-open'});
+const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch','--seed-seq':'seed-seq',...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason'});
 const usage=()=>new OperatorStop('usage',2);
 const httpsLink=value=>typeof value==='string'&&/^https:\/\/\S+$/.test(value);
 export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=operatorSha256()}={}){
@@ -44,20 +46,25 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  }
  if(command===null)command='status';
  if(seen.target!==undefined&&seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const isWrite=command==='switch'||command==='seed-seq';
+ const isAdmission=command.startsWith('admission-');
+ const isWrite=command==='switch'||command==='seed-seq'||isAdmission;
  if(isWrite){
   if(seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_required',2);
   if(seen.confirm!==command)throw new OperatorStop('confirm_required',2);
   if(!seen.operatorSha256||seen.operatorSha256!==expectedOperatorSha256)throw new OperatorStop('operator_sha256_mismatch',3);
   if(!httpsLink(seen.go))throw new OperatorStop('go_required',2);
  }
+ if(isAdmission){
+  if(!seen.reason)throw new OperatorStop('reason_required',2);
+  if(seen.readinessFile!==undefined||seen.seqTarget!==undefined)throw usage();
+ }else if(seen.reason!==undefined)throw usage();
  if(command==='switch'){
   if(!seen.readinessFile)throw new OperatorStop('readiness_file_required',2);
   if(seen.seqTarget!==undefined)throw usage();
  }else if(command==='seed-seq'){
   if(!/^\d{1,15}$/.test(seen.seqTarget??''))throw new OperatorStop('seq_target_invalid',2);
   if(seen.readinessFile!==undefined)throw usage();
- }else if(seen.confirm!==undefined||seen.operatorSha256!==undefined||seen.go!==undefined||seen.readinessFile!==undefined||seen.seqTarget!==undefined)throw usage();
+ }else if(!isAdmission&&(seen.confirm!==undefined||seen.operatorSha256!==undefined||seen.go!==undefined||seen.readinessFile!==undefined||seen.seqTarget!==undefined))throw usage();
  return {command,...seen};
 }
 function readinessOf(file){
@@ -79,6 +86,10 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
   case 'seed-seq':{
    const done=await seedSeqCounter(env,{target:Number(args.seqTarget)});
    return {summary:{command:'seed-seq',...done}};
+  }
+  case 'admission-close':case 'admission-abort-open':case 'admission-resume-open':{
+   const done=await setWriteAdmission(env,{action:args.command.slice('admission-'.length),reason:args.reason,changedAt:now()});
+   return {summary:{command:args.command,...done}};
   }
   case 'switch':{
    const done=await switchAuthority(env,{readiness,switchedAt:now()});

@@ -727,6 +727,51 @@ export async function seedSeqCounter(env,{target}={}){
  if(after.counter<target)throw switchError('event_seed_unavailable','not_read_back');
  return {seeded:true,lostReply:false,counter:after.counter,served:after.served};
 }
+// ---- the temporary write admission of the C2 window: close (H-2a), abort-open (before H-4) and resume-open (after H-4) ----
+// One guarded batch per action, never a raw UPDATE: the commit-time condition asserts the marker mode and generation the action is bound to AND the admission row's previous state, the UPDATE names that previous state,
+// and the batch asserts it changed exactly one row. The three actions differ by the marker they are bound to, so a pre-switch abort can never run after the switch and a post-switch resume can never run before it:
+//   close        marker r2 generation 0, previous closed=0 -> closed=1   (H-2a; drain is read after it, never assumed)
+//   abort-open   marker r2 generation 0, previous closed=1 -> closed=0   (the safe abort before H-4)
+//   resume-open  marker d1 generation 1, previous closed=1 -> closed=0   (H-5, only after the marker is `d1`)
+// A stale state (the admission is not in the previous state the action expects) is refused with the actual state, never silently accepted and never retried. The read-back reports the state, `changed_at`, the reason and the
+// number of unresolved legacy registrations (the drain proof input); a lost reply is recognised by that read-back (state, our `changed_at` and reason) and reported, never re-run.
+export const ADMISSION_ACTIONS=Object.freeze({
+ 'close':{mode:'r2',generation:0,from:0,to:1},
+ 'abort-open':{mode:'r2',generation:0,from:1,to:0},
+ 'resume-open':{mode:'d1',generation:1,from:1,to:0},
+});
+const ADMISSION_REASON=/^[a-z0-9][a-z0-9 ._:-]{0,63}$/;
+async function admissionReadback(env){
+ const row=await first(env,"SELECT closed,changed_at,reason FROM event_write_admission WHERE id=1");
+ const registrations=await first(env,"SELECT count(*) AS unresolved FROM event_write_inflight");
+ return {closed:Number(row?.closed)===1,changedAt:row?.changed_at??null,reason:row?.reason??null,unresolved:Number(registrations?.unresolved??0)};
+}
+export async function setWriteAdmission(env,{action,reason,changedAt}={}){
+ const spec=Object.prototype.hasOwnProperty.call(ADMISSION_ACTIONS,action)?ADMISSION_ACTIONS[action]:null;
+ if(!spec)throw switchError('event_admission_invalid_action');
+ if(typeof reason!=='string'||!ADMISSION_REASON.test(reason))throw switchError('event_admission_invalid_reason');
+ if(typeof changedAt!=='string'||changedAt.length!==24)throw switchError('event_admission_invalid_time');
+ const authority=await readEventAuthority(env);
+ if(!authority.admission?.installed)throw switchError('event_admission_not_installed');
+ if(authority.mode!==spec.mode||authority.generation!==spec.generation)throw switchError('event_admission_marker_mismatch',{mode:authority.mode,generation:authority.generation,expected:{mode:spec.mode,generation:spec.generation}});
+ const before=await admissionReadback(env);
+ if(before.closed!==(spec.from===1))throw switchError('event_admission_state_mismatch',{closed:before.closed,expectedClosed:spec.from===1});
+ const statements=[
+  fenceStatement(env,{sql:"EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode=? AND generation=?) AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=?)",params:[spec.mode,spec.generation,spec.from]}),
+  env.DB.prepare("UPDATE event_write_admission SET closed=?,changed_at=?,reason=? WHERE id=1 AND closed=?").bind(spec.to,changedAt,reason,spec.from),
+  fenceStatement(env,{sql:'changes() = 1',params:[]}),
+ ];
+ try{await env.DB.batch(statements);}
+ catch(error){
+  const after=await admissionReadback(env).catch(()=>null);
+  if(after&&after.closed===(spec.to===1)&&after.changedAt===changedAt&&after.reason===reason)return {action,applied:true,lostReply:true,...after,drained:after.closed&&after.unresolved===0};
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_admission_refused','condition_false');
+  throw switchError('event_admission_unavailable');
+ }
+ const after=await admissionReadback(env);
+ if(after.closed!==(spec.to===1)||after.changedAt!==changedAt||after.reason!==reason)throw switchError('event_admission_unavailable','not_read_back');
+ return {action,applied:true,lostReply:false,...after,drained:after.closed&&after.unresolved===0};
+}
 export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
  +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
