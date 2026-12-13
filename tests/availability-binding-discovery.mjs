@@ -391,4 +391,21 @@ for (const setting of [null, 'off', 'ON']) {
   assert.equal((await Authority.assignObservationSlots(ok.env, {observationKey: 'a'}, withBinding(ok))).outcomes.assigned, 2);
 }
 
+// A deadline that arrives between assignment batches writes the batch already started and does not start the next one. Callers that pass no stop keep every batch.
+{
+  const shows = Array.from({length: Authority.STATEMENT_CAP - 1}, (_, i) => ({channelId: 'c' + i, channel: 'C', start: START + i * 2 * 3600000, end: START + i * 2 * 3600000 + 90 * MIN}));
+  const item = obs('wide', {shows});
+  const w = await discoveryWorld([item], {seed: seedA});
+  await decide(w, item);
+  let commits = 0, beats = 0;
+  const out = await Authority.assignObservationSlots(w.env, {observationKey: 'wide', shouldStop: () => commits >= 1, beforeBatch: async () => { beats++; }, timedCommit: async write => { const result = await write(); commits++; return result; }}, withBinding(w));
+  assert.equal(out.reason, 'stopped');
+  assert.equal(commits, 1, 'one batch is committed');
+  assert.equal(beats, 1, 'the heartbeat runs on the batch that starts');
+  assert.equal(refRows(w.file).length, Authority.STATEMENT_CAP - 2, 'the next batch does not start after the deadline');
+  const plain = await discoveryWorld([memberItem], {seed: seedA});
+  await decide(plain, memberItem);
+  assert.equal((await Authority.assignObservationSlots(plain.env, {observationKey: 'a'}, withBinding(plain))).outcomes.assigned, 2, 'a caller without a deadline still assigns every batch');
+}
+
 console.log('availability binding discovery (AIR-848): assignment and replay under the guard, widened eligibility, same Film from every admission source, refusals and identity movement, off and absent-schema inert, binder NULL-to-survivor with keyset restart, bounded plans');
