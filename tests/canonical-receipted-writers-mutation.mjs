@@ -13,6 +13,7 @@ const COMMIT="await fenced.commit(env,gate,statements,entities,tail);";
 const PLAIN="await fenced.commit(env,gate,statements,entities);";
 const writerCommit=(file,name,hint,from=COMMIT,to=PLAIN)=>['the receipt tail of '+name+' is not appended',file,from,to,hint];
 // [name, file, text, replacement, whether it must occur once]
+// AIR-727 D3: writeFilmFacts now validates the mark against the target up front (the measured path builds its own tail), so the former tail-argument mutant was equivalent; the rule is mutated where it lives.
 const MUTANTS=[
  ['commit ignores the receipt tail',MUT,"db.batch([...placed,...tail].map(","db.batch([...placed].map("],
  ['the tail comes before the writer statements',MUT,"db.batch([...placed,...tail].map(","db.batch([...tail,...placed].map("],
@@ -47,7 +48,8 @@ const MUTANTS=[
  ['mutateFilm validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'film',id});","const tail=[];"],
  ['mutatePerson validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'person',id});","const tail=[];"],
  writerCommit('canonical-film-writers.js','writeFilmFacts','x',"await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);\n return {id,revision:expected+1,written:true","await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);\n return {id,revision:expected+1,written:true"),
- ['writeFilmFacts checks the mark against another entity','canonical-film-writers.js',"fenced.receiptTail(input.receiptMark,{kind:'film',id})","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"],
+ // Two edits (from/to as arrays): the entity check lives in the up-front validation AND in the legacy tail; either alone is redundant, so the mutant removes both.
+ ['writeFilmFacts checks the mark against another entity','canonical-film-writers.js',["&&mark.target&&mark.target.kind==='film'&&mark.target.id===id;\n  if(!ok)throw failed('film_person_invalid');","fenced.receiptTail(input.receiptMark,{kind:'film',id})"],["&&mark.target&&mark.target.kind==='film';\n  if(!ok)throw failed('film_person_invalid');","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"]],
  ['recordPersonState drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);","statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,[],[],fenced.MUTATION_STATEMENT_CAP+shadow.length);"],
  ['recordLocalizationConflicts drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities,tail);","statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities);"],
  ['recordLocalizationSources drops the tail','localization-sources.js',"await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);","await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);"],
@@ -105,7 +107,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'receipted-writers-mutants-'));
 try{
  const sources=new Map();
  const text=file=>{if(!sources.has(file))sources.set(file,fs.readFileSync(path.join('src',file),'utf8'));return sources.get(file);};
- for(const [name,file,from] of MUTANTS)assert.equal(text(file).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
+ for(const [name,file,from] of MUTANTS)for(const piece of [].concat(from))assert.equal(text(file).split(piece).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
  // One shared template database (the whole migration chain), built once.
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
@@ -129,7 +131,7 @@ try{
  const queue=MUTANTS.map(([name,file,from,to],index)=>{
   const copy=path.join(dir,'src'+index);
   fs.cpSync('src',copy,{recursive:true});
-  fs.writeFileSync(path.join(copy,file),text(file).replace(from,()=>to));
+  fs.writeFileSync(path.join(copy,file),[].concat(from).reduce((acc,piece,at)=>acc.replace(piece,()=>[].concat(to)[at]),text(file)));
   return {name,env:{RECEIPTED_SRC:copy},hint:LEARN?null:HINTS[name]};
  });
  const survivors=[];let fallbacks=0;

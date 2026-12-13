@@ -62,6 +62,22 @@ export function createS3Store({credentials,fetchImpl=fetch,allowedWrites=null,al
    do{calls.list++;const response=await send('GET',null,{'list-type':'2','max-keys':'1000',...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});const page=parseListing(await response.text());objects.push(...page.objects);cursor=page.truncated?page.nextCursor:null;}while(cursor);
    return {objects:objects.map(o=>({key:o.key,size:o.size,etag:o.etag})),truncated:false};
   },
+  // AIR-928: a STRICT, bounded full listing: every page is validated against the bucket, prefix and cursor it was requested with (parseListing strict),
+  // a repeated continuation token or more than `maxPages` pages refuses, and the page count is returned so a caller can meter its requests.
+  async listStrict({prefix='',maxPages=50}={}){
+   const objects=[],seen=new Set();let cursor=null,pages=0;
+   do{
+    if(pages>=maxPages)throw new InstallError('Listing exceeded its page bound');
+    calls.list++;pages++;
+    const response=await send('GET',null,{'list-type':'2','max-keys':'1000',...(prefix?{prefix}:{}),...(cursor?{'continuation-token':cursor}:{})});
+    const page=parseListing(await response.text(),{strict:true,expect:{name:credentials.bucket,prefix,cursor}});
+    objects.push(...page.objects.map(o=>({key:o.key,size:o.size,etag:o.etag})));
+    cursor=page.truncated?page.nextCursor:null;
+    if(cursor&&seen.has(cursor))throw new InstallError('Listing repeated a continuation token');
+    if(cursor)seen.add(cursor);
+   }while(cursor);
+   return {objects,pages};
+  },
   // ONE page of a listing (AIR-608): the caller follows the continuation itself, so it can bound the page count and refuse a truncated page that carries no (or a repeated) continuation token.
   async listPage({prefix='',cursor=null,limit=1000}={}){
    calls.list++;

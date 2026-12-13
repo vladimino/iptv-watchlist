@@ -133,8 +133,8 @@ function record(state){
  context.releaseDiscoveryLease=async(...args)=>{clock.releasedAt=performance.now();return realRelease(...args);};
  try{await assert.rejects(stage(state,{latest:latestFew()}),/injected read failure/);}
  finally{context.readLedgerSegment=realRead;state.bkt.onPut=priorOnPut;context.releaseDiscoveryLease=realRelease;}
- assert.equal(clock.reads,2,'one window of two reads started: '+clock.reads);
- assert.equal(clock.readsDone,2,'the sibling finished before the error left the window and the lease was released');
+ assert.equal(clock.reads,1,'one window of one read started (ARCHIVE_SEGMENT_CONCURRENCY=1, AIR-917): '+clock.reads);
+ assert.equal(clock.readsDone,clock.reads,'every started read finished before the error left the window and the lease was released');
  assert.equal(clock.puts,0,'no segment put started after a sibling failed');
  assert.ok(clock.releasedAt!==null&&clock.releasedAt>=clock.lastOpAt,'the lease is released after the last archive operation');
  assert.equal(state.bkt.objects.get(POINTER)?.etag??null,null,'the pointer did not move');

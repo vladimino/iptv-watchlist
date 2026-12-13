@@ -7,8 +7,6 @@
 //     the effect), and the acknowledgement is the last statement with the same full guard. A guard that fails applies nothing and the newest version stays pending; a replay finds acked_version >= v and writes nothing.
 import {database,failed,many,one} from './film-person-authority.js';
 import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
-import {publishEvent} from './event-record-store.js';
-import {readEventAuthority,eventRoute,guardLegacyEventWrite} from './event-authority.js';
 
 export const LEASE_PROJECTION='catalog_enrichment';
 export const LEASE_TTL_MS=5*60000;
@@ -103,6 +101,58 @@ export async function changeControl(env,{action,expectedRevision,by,at,allowActi
 export const pauseControl=(env,input)=>changeControl(env,{...input,action:'pause'});
 export const resumeControl=(env,input)=>changeControl(env,{...input,action:'resume'});
 export const activateControl=(env,input)=>changeControl(env,{...input,action:'activate',allowActivate:true});
+// The universal flag flip (AIR-814 D6 preparation; ADR 0244 decision 9). The ONLY writer of
+// `catalog_enrichment_control.universal_enabled`: no runtime path calls it (the drain reads the flag per pick),
+// so flipping it is an owner operation executed through the thin production operator, never a side effect of a
+// deploy or a route. It is the `changeControl` CAS shape with the flag as the changed fact: the control must be
+// present at exactly `expectedRevision`, the flip bumps generation AND revision (the 0047 transition trigger
+// refuses anything else, fencing every in-flight batch of the older generation), and the result is proved.
+// The STORED flag (raw column) and the EFFECTIVE eligibility (`readUniversal`: active AND flag) are different
+// facts and are reported apart: every decision and every proof here reads the raw column through `readRawFlag`,
+// never the effective predicate. Enabling requires an `active` control (an enable under a pause would be a stored
+// promise nobody approved, and a paused control with the flag already on is not an operational success);
+// clearing is allowed from `active` or `paused` (the rollback stays available while paused).
+// -> {outcome:'applied'|'noop'|'rejected'|'uncertain', reason?, control, stored, universal}.
+//   applied   the exact flip is proved: raw flag = requested, revision and generation exactly +1, actor = `by`.
+//   noop      raw flag already = requested (and, for an enable, the control is active). Nothing was written.
+//   rejected  only a PROVEN no-effect refusal: the control row is unchanged after the refusal.
+//   uncertain the write was sent and its result cannot be proved (readback failed, or the control moved on).
+const readRawFlag=async env=>{
+ const row=await one(db(env),'SELECT state,generation,revision,updated_by,universal_enabled FROM catalog_enrichment_control WHERE id=1');
+ return row?{present:true,state:row.state,generation:Number(row.generation),revision:Number(row.revision),updatedBy:row.updated_by,stored:Number(row.universal_enabled)}:{present:false};
+};
+export async function setUniversalEnabled(env,{enabled,expectedRevision,by,at}){
+ if(typeof enabled!=='boolean'||!Number.isInteger(expectedRevision)||expectedRevision<0||typeof by!=='string'||!by||by.length>200)throw failed('film_person_invalid');
+ instant(at);
+ const universal=await readUniversal(env);
+ if(universal.schema!=='present')return {outcome:'rejected',reason:'universal_schema_'+universal.schema,control:null,stored:null,universal};
+ const current=await readRawFlag(env);
+ if(!current.present)return {outcome:'rejected',reason:'control_absent',control:current,stored:null,universal};
+ const want=enabled?1:0;
+ if(current.stored===want){
+  if(enabled&&current.state!=='active')return {outcome:'rejected',reason:'control_not_active',control:current,stored:current.stored,universal};
+  return {outcome:'noop',control:current,stored:current.stored,universal};
+ }
+ if(enabled&&current.state!=='active')return {outcome:'rejected',reason:'control_not_active',control:current,stored:current.stored,universal};
+ if(current.revision!==expectedRevision)return {outcome:'rejected',reason:'revision_moved',control:current,stored:current.stored,universal};
+ const statements=[["UPDATE catalog_enrichment_control SET universal_enabled=?,generation=generation+1,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND state IN ('active','paused') AND revision=? AND universal_enabled<>?",[want,at,by,expectedRevision,want]]];
+ let refused=false;
+ try{await batch(env,statements);}catch(error){
+  if(!/catalog_enrichment_control_transition/.test(String(error?.cause?.message||error?.message)))throw error;
+  refused=true;
+ }
+ let after;
+ try{after=await readRawFlag(env);}catch{return {outcome:'uncertain',control:null,stored:null,universal:null};}
+ const unchanged=after.present&&after.revision===current.revision&&after.generation===current.generation&&after.stored===current.stored;
+ if(refused||unchanged){
+  // A proven no-effect refusal: the row is exactly what the refusal found. (A batch that returned without a refusal but left the row unchanged lost its CAS: the same proof.)
+  if(unchanged)return {outcome:'rejected',reason:refused?'transition_refused':'revision_moved',control:after,stored:after.stored,universal:await readUniversal(env).catch(()=>null)};
+  return {outcome:'uncertain',control:after,stored:after.present?after.stored:null,universal:null};
+ }
+ const exact=after.present&&after.stored===want&&after.revision===current.revision+1&&after.generation===current.generation+1&&after.updatedBy===by;
+ const afterUniversal=await readUniversal(env).catch(()=>null);
+ return {outcome:exact?'applied':'uncertain',control:after,stored:after.present?after.stored:null,universal:afterUniversal};
+}
 
 // ---- lease (one `projection_run` row, a fresh random lease id per acquisition) ----
 // -> {acquired:true, leaseId, until} or {acquired:false}. The row is taken only when free or expired, by one conditional upsert, and read back to prove it is ours.
@@ -374,21 +424,43 @@ export async function catchupResidual(env){
   return {noFilmRow,marked,missingPart,held,total:noFilmRow+marked+missingPart+held};
  }catch{return {unavailable:true};}
 }
-// Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness. An owner operation (D6): nothing in
-// the runtime calls it. -> {outcome:'opened'|'reopened'|'already_open'|'trigger_absent'|'schema_missing'|'rejected', catchup}
-export async function openCatchup(env,{now}){
+// Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness, AND the universal control
+// predicate (active control, flag on) in the SAME statement: a flag clear or pause between a caller's read and the batch writes nothing. An owner operation (D6): nothing in the runtime calls it.
+// `predecessor` binds the open to the state the owner approved: `{state:'absent'}` (the first pass) or `{state:'closed',pass,revision}` (a deliberate reopen of exactly that closed pass). The durable row proves the rest:
+// a row that is no longer the predecessor is either the approved opening already done (`already_applied`, nothing written, natural progress or closure included) or something else (`predecessor_mismatch`, nothing written).
+// Without a predecessor the legacy shape stays (`already_open` for an open row). A failed readback is never a safe retry: a changed row is `opened`/`reopened`, an unchanged row is a proven `rejected`, anything else is `uncertain`.
+// -> {outcome:'opened'|'reopened'|'already_open'|'already_applied'|'predecessor_mismatch'|'trigger_absent'|'schema_missing'|'rejected'|'uncertain', reason?, catchup}
+export async function openCatchup(env,{now,predecessor=null}){
  instant(now);
  const before=await readCatchup(env);
  if(before.tables===false)return {outcome:'schema_missing',catchup:before};
  if(before.state==='unavailable')throw failed('film_person_unavailable');
- if(before.state==='open')return {outcome:'already_open',catchup:before};
+ if(predecessor){
+  const absent=predecessor.state==='absent';
+  if(!absent&&(predecessor.state!=='closed'||!Number.isInteger(predecessor.pass)||!Number.isInteger(predecessor.revision)))throw failed('film_person_invalid');
+  if(absent?before.state!=='absent':!(before.state==='closed'&&before.pass===predecessor.pass&&before.revision===predecessor.revision)){
+   const done=absent?before.state!=='absent':before.pass>predecessor.pass;
+   return {outcome:done?'already_applied':'predecessor_mismatch',catchup:before};
+  }
+ }else if(before.state==='open')return {outcome:'already_open',catchup:before};
  const statement=before.state==='absent'
-  ?[`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) SELECT 1,'',1,?,?,NULL,NULL,NULL,1,? WHERE ${CATCHUP_TRIGGER} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1)`,[now,now,now]]
-  :[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,trigger_witness_at=?,last_residual=NULL,next_at=NULL,closed_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND closed_at IS NOT NULL AND ${CATCHUP_TRIGGER}`,[now,now,now,before.revision]];
+  ?[`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,last_residual,next_at,closed_at,revision,updated_at) SELECT 1,'',1,?,?,NULL,NULL,NULL,1,? WHERE ${CATCHUP_TRIGGER} AND ${UNIVERSAL_SQL} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1)`,[now,now,now]]
+  :[`UPDATE catalog_enrichment_catchup SET cursor='',pass=pass+1,pass_started_at=?,trigger_witness_at=?,last_residual=NULL,next_at=NULL,closed_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND closed_at IS NOT NULL AND ${CATCHUP_TRIGGER} AND ${UNIVERSAL_SQL}`,[now,now,now,before.revision]];
  await batch(env,[statement]);
- const after=await readCatchup(env);
- if(after.state==='open'&&(before.state==='absent'||after.pass>before.pass))return {outcome:before.state==='absent'?'opened':'reopened',catchup:after};
- return {outcome:before.state==='absent'?'trigger_absent':'rejected',catchup:after};
+ let after;
+ try{after=await readCatchup(env);}catch{return {outcome:'uncertain',reason:'readback_failed',catchup:null};}
+ if(before.state==='absent'){
+  // The first pass is number 1 and only this statement creates the row: a row that exists now is ours, whether the drain has already progressed or closed it.
+  if(after.state==='open'||after.state==='closed')return {outcome:'opened',catchup:after};
+  if(after.state==='absent'){
+   const trigger=await one(db(env),`SELECT ${CATCHUP_TRIGGER} AS present`).then(row=>Number(row?.present)===1,()=>null);
+   return trigger===false?{outcome:'trigger_absent',catchup:after}:{outcome:'rejected',reason:'not_opened_flag_or_control',catchup:after};
+  }
+  return {outcome:'uncertain',reason:'readback_unavailable',catchup:after};
+ }
+ if(after.state==='open'||after.pass>before.pass)return after.pass>before.pass?{outcome:'reopened',catchup:after}:{outcome:'uncertain',reason:'moved_without_pass',catchup:after};
+ if(after.state==='closed'&&after.revision===before.revision&&after.pass===before.pass)return {outcome:'rejected',reason:'not_reopened_trigger_or_flag',catchup:after};
+ return {outcome:'uncertain',reason:'readback_unavailable',catchup:after};
 }
 // The shared guard of every catch-up statement. `row` is the catch-up row the page was read at.
 function catchupGuard({generation,leaseId,now,row}){
@@ -450,32 +522,9 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 // BOUNDED, READ-ONLY D1 reads that the Monitor judges with `MonitorPolicy.evaluateCatalogEnrichment`: the control, the enabled scopes, the newest run and the run record, the drainer lease, the newest run that committed units,
 // the due and runnable Films, the oldest upstream transport streak per source, and the rows that need attention. D1 stays the authority of every fact here: the Monitor keeps no enrichment clock of its own.
 // A missing schema or a missing control row is NEUTRAL (`configured: false`), never an error. Nothing is written.
-// The undelivered terminal runs, ONE pass over the retained tick history in steady state (there is no pending index and the history is never deleted). AIR-718 reuses this pass for the
-// new-mode subset (`pub_mode = 2`) instead of adding a second scan: the extra aggregates are added only when the `pub_mode` column exists (a metadata lookup, not a table read). The optional
-// subset must never change the existing catalog read: a failing metadata lookup, or a refusal of the enhanced statement alone, runs the ORIGINAL statement once and leaves `publication` out
-// (the publication carrier is then `unknown`). That fallback is the only exception to one scan, and only after a failure; if the original statement also fails its failure is the existing one.
-const countOf=value=>{
- if(typeof value==='number')return Number.isInteger(value)&&value>=0?value:null;
- if(typeof value==='string'&&/^\d+$/.test(value.trim()))return Number(value.trim());
- return null;
-};
-async function deliveryAggregate(handle){
- const base="SELECT COUNT(*) AS n,MIN(finished_at) AS oldest";
- const coverage=await tickCoverageSchema(handle);
- if(coverage==='invalid')return {n:null,oldest:null,unknown:true}; // reported as unknown, never as zero
- const where=" FROM catalog_enrichment_tick WHERE "+owedWhere(coverage);
- let withMode=false;
- try{withMode=!!(await one(handle,"SELECT 1 AS present FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'",[]));}catch{withMode=false;}
- if(withMode){
-  try{
-   const row=await one(handle,base+",COUNT(CASE WHEN pub_mode=2 THEN 1 END) AS pub_n,MIN(CASE WHEN pub_mode=2 THEN finished_at END) AS pub_oldest"+where,[]);
-   const count=countOf(row?.pub_n);
-   if(row&&count!==null)row.publication={count,oldestAt:typeof row.pub_oldest==='string'?row.pub_oldest:null};
-   return row;
-  }catch{/* the optional subset failed: the original aggregate below decides the existing outcome */}
- }
- return one(handle,base+where,[]);
-}
+// AIR-927: the per-tick Event obligation is RETIRED (owner decision 2026-12-11 on the card; ADR 0211 decision 5 as amended by ADR 0233/0247, now narrowed). A terminal tick is internal diagnostics only and owes the Events Log nothing, so
+// there is no owed set to count: the answer is a constant, not a scan, and it carries no number at all (`pending` null, `retired` true), so the Monitor never shows a zero that reads as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
+const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
@@ -498,7 +547,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,MIN(pending_since) AS since,COUNT(DISTINCT film_id) AS films FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair') AND pending_since IS NOT NULL GROUP BY source"),
   many(handle,"SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') GROUP BY status,source"),
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
-  deliveryAggregate(handle),
+  deliveryAggregate(),
   readCatchup(env),
  ]);
  let run=null;
@@ -517,148 +566,13 @@ export async function readMonitorFacts(env,{now}){
   transport:Object.fromEntries(transport.map(row=>[row.source,{since:row.since,films:Number(row.films)}])),
   attention:attention.map(row=>({status:row.status,source:row.source,count:Number(row.n)})),
   repair:repair.map(row=>({source:row.source,count:Number(row.n),oldestAt:row.oldest})),
-  // shown, never judged (the same rule as the canonical Producer's outcome delivery): undelivered terminal runs
-  delivery:{pending:delivery?.unknown?null:Number(delivery?.n??0),...(delivery?.unknown?{unknown:true}:{}),oldestAt:delivery?.oldest??null,
-   // AIR-718: the new-mode subset of the SAME pass, for the Events publication fact (never judged here). Absent when the column is not installed or the read could not provide it.
+  // AIR-927: shown, never judged. The per-tick delivery obligation is RETIRED: `pending` is null and `retired` is true, never a zero that could read as "everything delivered"
+  delivery:{pending:null,retired:true,oldestAt:null,
+   // the Events publication fact receives `{retired:true}` for this carrier (no count, no scan of the tick history)
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
-// ---- the run outbox and its delivery to the Events Log (ADR 0211 decision 5 as amended by ADR 0219) ----
-// One row of `catalog_enrichment_tick` per run: `started`, then `finished` or `stopped` with its counts. A terminal row is delivered to the user Events Log as ONE event of type `catalog_enrichment`, create-only under a key that
-// is a pure function of the run id and its end time (the same key layout as the canonical Producer's outcomes): a put that finds the key counts as delivered, so a retry never duplicates. A failed put moves the row one hour
-// back (the attempt counter is the compare-and-swap and the schedule); a row that keeps failing cannot starve the others, nothing is ever deleted and delivery never blocks a run.
-export const EVENT_TYPE='catalog_enrichment';
-export const DELIVERY_MAX=8;
-export const DELIVERY_RETRY_MS=3600000;
-const isTime=value=>typeof value==='string'&&value.length>=20&&value.length<=40&&Number.isFinite(Date.parse(value));
-const whole=value=>{const n=Number(value);return Number.isInteger(n)&&n>=0?n:null;};
-const SOURCES=['letterboxd','tmdb','wikidata'];
-export const tickEventKey=event=>Number(event?.pub)===2&&event?.id?'events/pub/'+event.id+'.json':'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
-// ADR 0214 decision 13 (AIR-633): the per-field outcome counts of a run, whole numbers only. Counts, never a value, a Film id or a field text.
-const PROVENANCE_KEYS=['offered','fills','adoptions','replacements','agreed','source_absent','superseded_kept','same_rank_conflict','agreement_stale','provenance_mismatch','history','owner_actions','upgrades_waiting'];
-export function provenanceCounts(value){
- if(!value||typeof value!=='object')return null;
- const out={};
- for(const key of PROVENANCE_KEYS)out[key]=whole(value[key])??0;
- out.refusals={};
- for(const key of ['owner_kept','stored_differs','disagreement','anchor_changed','attributed_kept','hold','language_kept'])out.refusals[key]=whole(value.refusals?.[key])??0;
- return out;
-}
-// PURE. The event of one terminal outbox row, or null when the row is not deliverable. Counts only: no Film id, title, name or payload.
-export function tickEvent(row){
- if(!row||typeof row.tick_id!=='string'||!['finished','stopped'].includes(row.state)||!isTime(row.finished_at))return null;
- let counts=null;
- try{counts=JSON.parse(row.counts_json);}catch{counts=null;}
- if(!counts||typeof counts!=='object')return null;
- const bySource={};
- for(const source of SOURCES){
-  const entry=counts.bySource?.[source];
-  if(entry&&typeof entry==='object')bySource[source]={requests:whole(entry.requests)??0,transport:whole(entry.transport)??0,failed:whole(entry.failed)??0,cooldownSkips:whole(entry.cooldownSkips)??0};
- }
- const stop=/^[a-z][a-z_0-9]{0,39}$/.test(String(counts.stop||''))?counts.stop:null;
- const startedMs=Date.parse(row.started_at),endedMs=Date.parse(row.finished_at);
- return {id:row.tick_id,type:EVENT_TYPE,at:new Date(endedMs).toISOString(),outcome:row.state,stop,
-  startedAt:isTime(row.started_at)?new Date(startedMs).toISOString():null,durationMs:isTime(row.started_at)&&endedMs>=startedMs?endedMs-startedMs:null,
-  counts:{films:whole(counts.films),signals:whole(counts.signals),units:whole(counts.units),steps:whole(counts.steps),statements:whole(counts.statements),failedStatements:whole(counts.failedStatements),
-   committedLive:whole(counts.committedLive),committedBackground:whole(counts.committedBackground),yields:whole(counts.yields),deferred:whole(counts.deferred),errors:whole(counts.errors),disagreements:whole(counts.disagreements)},
-  ...(provenanceCounts(counts.provenance)?{provenance:provenanceCounts(counts.provenance)}:{}),
-  // AIR-756: the Person lane's own counters, present only when the lane did something (scope off: the event is byte-identical to before)
-  ...(personCounts(counts)?{person:personCounts(counts)}:{}),
-  ...(Number(row.pub_mode)===2?{pub:2}:{}),
-  bySource};
-}
-function personCounts(counts){
- const out={signals:whole(counts.personSignals)??0,units:whole(counts.personUnits)??0,rearmed:whole(counts.personRearmed)??0,settled:whole(counts.personSettled)??0,ai:whole(counts.personAi)??0,errors:whole(counts.personErrors)??0};
- const ai={tokens:whole(counts.personAiTokens)??0,microUsd:whole(counts.personAiMicroUsd)??0,unknownUsage:whole(counts.personAiUnknown)??0};
- // the coverage of the Person state as read once at the start of the run (the existing `metrics` read): finished units, backlog and recorded retries; a run that did not measure reports none of it
- const state=whole(counts.personTotal)===null?null:{total:whole(counts.personTotal)??0,complete:whole(counts.personComplete)??0,backlog:whole(counts.personBacklog)??0,retries:whole(counts.personRetries)??0};
- if(!Object.values(out).some(value=>value>0)&&!Object.values(ai).some(value=>value>0)&&!(state&&state.total>0))return null;
- return {...out,...(Object.values(ai).some(value=>value>0)?{aiUsage:ai}:{}),...(state&&state.total>0?{state}:{})};
-}
-async function putTickEvent(env,event){
- if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
- for(let attempt=0;attempt<2;attempt++){
-  try{await env.BUCKET.put(tickEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});}
-  catch(error){
-   // R2 reports an existing key on a create-only put as a failed precondition: the event is already there, which is delivery
-   if(!/precondition|412|already exists/i.test(String(error?.message||error)))continue;
-  }
-  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
-  return true;
- }
- return false;
-}
-// AIR-737 slice (a): the per-tick event on the D1 route (Events authority `d1`, ADR 0240). The Event body is the same pure `tickEvent`; `pub` is the legacy transport marker and is not part of it. The Event insert and the
-// compare-and-swap on the attempt counter are ONE D1 batch (the publisher's witness): visibility and `delivered_at` cannot disagree, and no R2 object is written or required. A lost reply is an exact replay of the same id.
-export const tickEventInput=event=>{
- const {id,type,at,pub,...details}=event;
- void pub;
- return {id,type,occurredAt:at,details,refs:[],sources:[]};
-};
-const TICK_DELIVERED="SELECT delivered_at IS NOT NULL FROM catalog_enrichment_tick WHERE tick_id=?";
-async function publishTickEventD1(env,event,row,now){
- const ack=env.DB.prepare("UPDATE catalog_enrichment_tick SET delivered_at=?,delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=?").bind(now,row.tick_id,row.delivery_attempts);
- try{await publishEvent(env,tickEventInput(event),{witness:[{statement:ack,settled:{sql:TICK_DELIVERED,binds:[row.tick_id]}}]});return true;}
- catch{
-  // An ambiguous result (the batch may have committed and only its reply been lost): the durable marker is the truth. Delivered means the Event and the marker are both there; anything else is a failure that backs off.
-  try{const marked=await many(db(env),TICK_DELIVERED,[row.tick_id]);return Object.values(marked[0]||{})[0]===1;}catch{return false;}
- }
-}
-// The retry schedule as SQL, so the oldest DUE row is read first: a row is due one hour after its end for each failed attempt. A row that keeps failing sits behind its own due time and can neither starve nor hide a newer due row
-// (the read used to take the oldest cap*4 rows by end time and filter due afterwards, so more than that many backed-off old rows closed the path). With migration 0066 applied the read is an index SEARCH of the pending set; without it, one pass over the retained history (see above).
-const DUE_MS="(CAST(strftime('%s',finished_at) AS INTEGER)*1000+CAST(substr(finished_at,21,3) AS INTEGER)+delivery_attempts*"+DELIVERY_RETRY_MS+")";
-// The owed-tick read. Migration 0066 (inert until applied) is a partial expression index on exactly this predicate and this due expression, so the read is a SEARCH of the pending set instead of a scan and a sort of the retained tick table; without the index the same rows come back in the same order, only slower.
-// ADR 0247 decision 7: ONE owed predicate for delivery, the aggregate and the Monitor. A terminal tick owes a per-tick Event when it is undelivered and was NOT covered by an episode. Coverage is fixed at the tick's own terminal
-// write (reportTick sets `covered` in the same batch from the episode interval of its generation) and can never change afterwards, because an episode starts above every existing generation; so a covered diagnostic tick leaves the
-// pending index at once and the owed read stays bounded however long the covered history grows. A tick without a generation is never covered.
-export const owedWhere=coverage=>"state IN ('finished','stopped') AND delivered_at IS NULL"+(coverage==='active'?" AND covered IS NULL":"");
-// -> 'active' (the tick has attempt_gen and covered), 'absent' (neither), 'invalid' (one of them, or the probe failed: an unreadable or partial schema is never read as the legacy one).
-// ONE capability contract with the episode writer (`EPISODE_PROBE` in src/catalog-enrichment-episode-d1.js, pinned equal by tests): all four objects, the generation on projection_run and on the tick, `covered` and the episode table.
-export const EPISODE_CAPABILITY_PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('projection_run') WHERE name='attempt_gen') AS run_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='attempt_gen') AS tick_gen,(SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_tick') WHERE name='covered') AS covered,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_episode') AS episode";
-export async function tickCoverageSchema(handle){
- try{
-  const row=await one(handle,EPISODE_CAPABILITY_PROBE,[]);
-  const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
-  return parts.every(Boolean)?'active':parts.some(Boolean)?'invalid':'absent';
- }catch{return 'invalid';}
-}
-export const dueQuery=(columns,coverage='absent')=>"SELECT "+columns+" FROM catalog_enrichment_tick WHERE "+owedWhere(coverage)+" AND finished_at IS NOT NULL AND "+DUE_MS+"<=? ORDER BY "+DUE_MS+",tick_id LIMIT ?";
-export const DUE_QUERY=dueQuery("tick_id,started_at,finished_at,state,counts_json,delivery_attempts");
-// -> {taken, delivered, failed, conflicts}. Only the delivery of terminal rows; a `started` row is never delivered. `skipped` names a refusal that delivered nothing: `bucket_unavailable` (legacy route without R2),
-// `schema_missing`, `authority_unavailable` (the Events marker cannot be proven: fail closed, never a guess), `authority_d1` (the switch landed while a legacy delivery was running).
-export async function deliverTicks(env,{nowMs=Date.now(),limit=DELIVERY_MAX}={}){
- const stats={taken:0,delivered:0,failed:0,conflicts:0};
- let route;
- try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:'authority_unavailable'};}
- if(route==='legacy'&&typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
- const handle=db(env);
- const now=new Date(nowMs).toISOString(),cap=Math.max(1,Math.min(DELIVERY_MAX,Number(limit)||DELIVERY_MAX));
- let rows;
- const columns="tick_id,started_at,finished_at,state,counts_json,delivery_attempts"+(route==='legacy'&&typeof readPublicationSchema==='function'&&await readPublicationSchema(env)==='active'?",pub_mode":"");
- const coverage=await tickCoverageSchema(handle);
- if(coverage==='invalid')return {...stats,skipped:'schema_invalid'}; // a partial or unreadable coverage schema never publishes a covered tick as a per-tick Event
- try{rows=await many(handle,dueQuery(columns,coverage),[nowMs,cap]);}
- catch(error){if(absentTable(error))return {...stats,skipped:'schema_missing'};throw failed('film_person_unavailable',error);}
- for(const row of rows.filter(row=>isTime(row.finished_at))){
-  stats.taken++;
-  const event=tickEvent(row);
-  let ok=false;
-  if(event){
-   if(route==='d1')ok=await publishTickEventD1(env,event,row,now);
-   else{
-    // the legacy effect is an R2 put: a FRESH precheck right before it, so a switch that landed during this pass stops the pass (the cross-store guarantee is the C2 quiescence proof, not this check)
-    try{await guardLegacyEventWrite(env);}catch{stats.failed++;return {...stats,skipped:'authority_d1'};}
-    ok=await putTickEvent(env,event);
-   }
-  }
-  if(route==='d1'&&ok){stats.delivered++;continue;}
-  const statement=ok
-   ?["UPDATE catalog_enrichment_tick SET delivered_at=?,delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=? RETURNING tick_id",[now,row.tick_id,row.delivery_attempts]]
-   :["UPDATE catalog_enrichment_tick SET delivery_attempts=delivery_attempts+1 WHERE tick_id=? AND delivered_at IS NULL AND delivery_attempts=? RETURNING tick_id",[row.tick_id,row.delivery_attempts]];
-  let moved=false;
-  try{moved=!!await handle.prepare(statement[0]).bind(...statement[1]).first();}catch{moved=false;}
-  if(ok)stats.delivered++;else stats.failed++;
-  if(!moved)stats.conflicts++;
- }
- return stats;
-}
+// ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----
+// One row of `catalog_enrichment_tick` per run: `started`, then `finished` or `stopped` with its counts. The row is INTERNAL DIAGNOSTICS and the input of the episode report. Since AIR-927 it is no longer a journal obligation: nothing
+// publishes a per-tick Event, nothing retries one, and a tick that was undelivered or outside every episode is not owed either. Only the episode report (src/catalog-enrichment-episode-d1.js) reaches the Events Log as type
+// `catalog_enrichment`. The tick rows, their `delivered_at`, `covered` and receipts are never rewritten or deleted here; a pinned Workflow instance of an OLDER version can still run its own delivery until it ends (see the deployment runbook).

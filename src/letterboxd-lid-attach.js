@@ -342,7 +342,7 @@ export async function lidRecheck(env,input={}){
   const done=await settleTerminal(env,{requestId,revision:fresh.revision,outcome,at:clock(),extraWhere:' AND ('+guard.sql+')',extraParams:guard.params});
   return done?result(outcome,{requestId,...extra}):{refused:true};
  }});
- const validate=async()=>'historical';
+ const witness=async()=>null;
  const decide=async ctx=>{
   intent=await readIntent(env,requestId);
   if(!intent)throw failed('film_person_unavailable');
@@ -394,7 +394,7 @@ export async function lidRecheck(env,input={}){
    }};
  };
  let ran;
- try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{validate,decide});}
+ try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{witness,decide});}
  catch(error){
   // A refusal of the attach writer: the intent is settled with its typed outcome (nothing canonical was written), for owner review.
   if(error?.code==='admission_conflict')return settle(error.outcome||'admission_conflict',{reason:error.reason??null});
@@ -408,7 +408,6 @@ export async function lidRecheck(env,input={}){
   case 'none':return {...ran.result,...base};
   case 'finalized':return {...ran.result,...base};
   case 'refused':return result('deferred',{...base,reason:'finalize_refused'});
-  case 'exhausted':return result('history_exhausted',{...base,terminal:true});
   case 'settled':return result('deferred',{...base,reason:'settled_unexpected'});
   case 'reserved':{
    const o=ran.outcome||{};

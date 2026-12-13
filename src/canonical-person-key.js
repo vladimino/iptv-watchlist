@@ -1,7 +1,7 @@
 // AIR-755 / ADR 0236 (Accepted), shared by cards S1, S2 and S4: the LEAF of the Canonical Person shadow: the key forms, the native-key function of a record id, the schema probe, the claim SQL and the statement builder of a shadow write. It imports only
 // the authority helpers, so the Worker bundle can carry it (the fenced writers of src/canonical-mutations.js append its statements to their own batches, see src/canonical-person-shadow.js). src/canonical-person-store.js (S1) imports and re-exports it:
 // there is ONE definition of every function here. The caller supplies `assertSql` (the fenced writers' assertion), so this module needs nothing from them.
-import {database,failed,many,one} from './film-person-authority.js';
+import {database,failed,many,one,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
 
 // Canonical JSON of stored events and digests (keys sorted at every depth). This is the one definition; the domain module re-exports it.
 export function stableJson(value) {
@@ -28,6 +28,8 @@ export const PERSON_ID=/^person:.+/;
 // The supported forms of each identity scheme. A value outside its form is never a key: null, undefined and objects are not stringified into 'null', 'undefined' or '[object Object]'.
 export const KEY_FORMS=Object.freeze({tmdb_person:/^[1-9][0-9]{0,11}$/,imdb_nm:/^nm[0-9]{7,10}$/,wikidata:/^Q[1-9][0-9]{0,11}$/,letterboxd_person:/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/});
 export const validKey=(scheme,value)=>SCHEMES.includes(scheme)&&typeof value==='string'&&KEY_FORMS[scheme].test(value);
+// KEY_FORMS as a SQL predicate over alias `k` (D1 has no REGEXP). Must accept exactly what validKey accepts; tests/canonical-person-membership.mjs pins the two against each other.
+export const validKeySql=k=>{const v=k+'.value';return "(typeof("+v+")='text' AND instr("+v+",char(0))=0 AND (("+k+".scheme='tmdb_person' AND length("+v+") BETWEEN 1 AND 12 AND "+v+" GLOB '[1-9]*' AND "+v+" NOT GLOB '*[^0-9]*') OR ("+k+".scheme='imdb_nm' AND length("+v+") BETWEEN 9 AND 12 AND "+v+" GLOB 'nm*' AND substr("+v+",3) NOT GLOB '*[^0-9]*') OR ("+k+".scheme='wikidata' AND length("+v+") BETWEEN 2 AND 13 AND "+v+" GLOB 'Q[1-9]*' AND substr("+v+",2) NOT GLOB '*[^0-9]*') OR ("+k+".scheme='letterboxd_person' AND length("+v+") BETWEEN 1 AND 100 AND "+v+" GLOB '[A-Za-z0-9]*' AND "+v+" NOT GLOB '*[^A-Za-z0-9._-]*')))";};
 // The typed mapping of the schemes the LEGACY person_external_id actually carries (the standing producers write `tmdb`, `imdb`, `letterboxd` and `wikidata`) to the typed shadow schemes. A legacy key whose mapped (scheme, value) is not a valid typed key is NOT mirrored
 // and is not discarded either: it stays in the legacy table, which is authority before O3 and which the baseline reads.
 const LEGACY_SCHEMES=Object.freeze({tmdb:'tmdb_person',tmdb_person:'tmdb_person',imdb:'imdb_nm',imdb_nm:'imdb_nm',wikidata:'wikidata',letterboxd:'letterboxd_person',letterboxd_person:'letterboxd_person'});
@@ -59,11 +61,16 @@ export const json=value=>value===undefined||value===null?null:JSON.stringify(val
 export async function readPersonSchema(env){
  try{
   const db=database(env);
-  const found=await many(db,'SELECT type,name FROM sqlite_master WHERE name IN ('+ALL_OBJECTS.map(()=>'?').join(',')+')',[...ALL_OBJECTS]);
-  if(found.length===0)return {verdict:'absent'};
-  // Exact (type, name) pairs: an unrelated table that reuses the name of a dropped trigger is not that trigger.
-  const have=new Set(found.map(row=>row.type+'\u0000'+row.name));
-  if(!ALL_PAIRS.every(([type,name])=>have.has(type+'\u0000'+name)))return {verdict:'invalid'};
+  // AIR-916: the object inventory only moves FORWARD (a migration is never undone): a COMPLETE answer is reused inside an operation-scoped `env.gateReuse` (src/film-person-authority.js); an absent or partial one is never kept.
+  // The authority row, schema version and fence below are ALWAYS read fresh.
+  if(peekSchemaFact(env,'person_objects')!==true){
+   const found=await many(db,'SELECT type,name FROM sqlite_master WHERE name IN ('+ALL_OBJECTS.map(()=>'?').join(',')+')',[...ALL_OBJECTS]);
+   if(found.length===0)return {verdict:'absent'};
+   // Exact (type, name) pairs: an unrelated table that reuses the name of a dropped trigger is not that trigger.
+   const have=new Set(found.map(row=>row.type+'\u0000'+row.name));
+   if(!ALL_PAIRS.every(([type,name])=>have.has(type+'\u0000'+name)))return {verdict:'invalid'};
+   rememberSchemaFact(env,'person_objects',true);
+  }
   // One read of the three single-row facts (authority, schema version, fence), so the schema check costs two queries, not four.
   const row=await one(db,'SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT ok FROM canonical_person_cas WHERE id=1) AS fence');
   if(!row||row.mode==null||row.fence==null||row.version==null||Number(row.version)<PERSON_SCHEMA_VERSION)return {verdict:'invalid'};
@@ -84,10 +91,12 @@ export const holderSql=k=>"(CASE WHEN EXISTS (SELECT 1 FROM person_record r WHER
 // The revision a claim stores is the revision its HOLDER has after this batch: the current one, plus one when this batch bumps that Person. Never another Person's revision.
 export const claimRevisionSql=(pid,bumped)=>"MAX(1,COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id="+pid+"),0)+CASE WHEN "+pid+" IN ("+(bumped.length?bumped.map(()=>'?').join(','):"''")+") THEN 1 ELSE 0 END)";
 // The keys a set of Persons touches: their evidence keys and the native keys of their records. `ids` is a list of bound Person ids.
-export const keysOfPersonsSql=n=>{const m=Array(n).fill('?').join(',');return "SELECT scheme,value FROM person_record_external_id WHERE person_id IN ("+m+") UNION SELECT 'tmdb_person',substr(record_id,19) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE person_id IN ("+m+") AND record_id GLOB 'person:director/*'";};
+export const keysOfPersonsSql=n=>{const m=Array(n).fill('?').join(',');return "SELECT scheme,value FROM person_record_external_id WHERE person_id IN ("+m+") UNION SELECT 'tmdb_person',substr(record_id,19) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:director/*'";};
 export const keyParamsOf=ids=>[...ids,...ids,...ids,...ids,...ids]; // keysOfPersonsSql binds the id list five times
 // Re-derive the claims of a set of keys given as a SQL relation `keysSql` (columns scheme, value) with its bound parameters.
-export function claimsOfKeys(keysSql,keyParams,bumped){
+// Only keys of a valid KEY_FORMS form take part: an invalid key is never claimed, and a stored claim of one is left in place for parity to report, not repaired here.
+export function claimsOfKeys(rawKeysSql,keyParams,bumped){
+ const keysSql="SELECT kf.scheme AS scheme,kf.value AS value FROM ("+rawKeysSql+") kf WHERE "+validKeySql('kf');
  return [
   ["DELETE FROM person_key_claim WHERE EXISTS (SELECT 1 FROM ("+keysSql+") k WHERE k.scheme=person_key_claim.scheme AND k.value=person_key_claim.value) AND person_id IS NOT "+holderSql('person_key_claim'),[...keyParams]],
   ["INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT h.scheme,h.value,h.pid,"+claimRevisionSql('h.pid',bumped)+" FROM (SELECT k.scheme AS scheme,k.value AS value,"+holderSql('k')+" AS pid FROM ("+keysSql+") k) h WHERE h.pid IS NOT NULL ON CONFLICT(scheme,value) DO NOTHING",[...bumped,...keyParams]],

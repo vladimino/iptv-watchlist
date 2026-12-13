@@ -56,6 +56,17 @@ function repo(over={}){
  assert.deepEqual([a.more,a.resolved,a.terminal,a.pending,a.counts.moved,a.reason],[true,3,0,2,3,undefined],'durable progress with rows remaining continues, and the whole result is returned');
  assert.deepEqual(log,[['admit',3],'reconcile'],'the same admission step, then the same bounded membership reconcile');
  assert.deepEqual([(await step({resolved:2,pending:0,counts:c({moved:2})})).more,(await step({resolved:2,pending:0,counts:c({moved:2})})).reason],[false,'drained'],'nothing remains');
+ // ADR 0252 decision 5: a pass cut short by the step envelope with due rows left is incomplete, not `no_progress`; its cursor of offered ids travels to the next step, and a plain non-moving pass still ends.
+ const cut=await step({resolved:0,pending:4,terminal:0,stopped:'budget',cursor:['a','b','c'],counts:c({checked:3,moved:0})});
+ assert.deepEqual([cut.more,cut.reason,cut.cursor],[true,undefined,['a','b','c']],'a budget-cut pass continues from its cursor');
+ const cutNone=await step({resolved:0,pending:4,terminal:0,stopped:'budget',counts:c({checked:3,moved:0})});
+ assert.deepEqual([cutNone.more,cutNone.reason],[false,'no_progress'],'without a cursor nothing is carried: still ends');
+ const trCut=await step({resolved:0,pending:4,terminal:0,stopped:'budget',cursor:['a'],counts:c({checked:3,moved:0,transport:1})});
+ assert.deepEqual([trCut.more,trCut.reason],[false,"transport"],'a transport stop wins over the budget cut');
+ {const seen=[];const r=repo({admitNew:async(c2,arg)=>{seen.push(arg.exclude??null);return {resolved:0,pending:1,terminal:0,counts:{}};},reconcileMembership:async()=>{}});
+  await W.watchlistPhase({repository:r,fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx,{cursor:['x']});
+  await W.watchlistPhase({repository:r,fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);
+  assert.deepEqual(seen,[['x'],null],'the cursor is forwarded as the exclusion, and absent when the authority restarts');}
  const idle=await step({resolved:0,pending:4,terminal:0,counts:c({checked:3,moved:0})});
  assert.deepEqual([idle.more,idle.reason],[false,'no_progress'],'checks were attempted but no row moved: the same rows stay due, so it ends instead of spinning');
  const backoff=await step({resolved:0,pending:5,terminal:0,counts:c({checked:3,moved:3})});

@@ -20,6 +20,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"
@@ -456,7 +457,8 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
  const file=fresh();let counted=0;
  const out=await run(file,'Ab1',{options:{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO film_lid_admission/.test(item.text||'')))counted=statements.length;}},extra:{links:{fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null}}});
  assert.equal(out.out.outcome,'admitted_lid_only');
- assert.ok(counted>=12&&counted<=17,'the lid-only canonical batch has '+counted+' statements (ADR 0217 estimate 12 to 15)');
+ // ADR 0217 estimated 12 to 15 canonical statements; the Film's search-index maintenance (AIR-877 S4 stage 1) adds its fenced term/sort statements to the same batch.
+ assert.ok(counted>=12&&counted<=24,'the lid-only canonical batch has '+counted+' statements (ADR 0217 estimate 12 to 15 plus the index maintenance)');
  assert.ok(counted<=40&&counted<=MUTATION_STATEMENT_CAP,'within the ADR cap 40 and the writer cap '+MUTATION_STATEMENT_CAP);
  console.log('lid-only canonical batch statements:',counted);
 }

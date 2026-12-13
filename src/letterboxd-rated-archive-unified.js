@@ -1,28 +1,31 @@
 // AIR-828 / ADR 0241 (Accepted), slice S5c. The rated-archive LID-first adoption: ONE archive candidate's own
 // boxd.it code, proved by the accepted page/TMDB movie check, admitted through the unified coordinator (S2)
-// with BOTH verified claims, the proof evidence and both receipts in its one fenced batch. DORMANT: nothing
-// imports this module from a Worker route, job, cron, Producer, Admin action or the live rated-archive step,
-// it is not bundled, it writes nothing at import, and it makes no request of its own: the caller hands it the
-// completed check answers (the page follow of the item's own code and the TMDB movie document answer).
+// WIRED (AIR-828 wiring, owner-accepted simplified delivery): bundled by scopedImports and reached only
+// from the rated-archive step's at-`d1` fresh-admission branch — no route, job, cron, Producer or other
+// Admin action calls it. It writes nothing at import and makes no request of its own: the step hands it the
+// completed check answers of the follow it just made for the item's own code and the TMDB movie answer.
 // Adds no table, queue, scheduler, flag, schema or SQL file, and writes no rating, candidate row or archive
-// document: admission identity only, so an unverified rating is never mutated here (the future wiring keeps
-// the candidate claim, the rating write and the queue decision around it, exactly as the live step does).
+// document: admission identity only, so an unverified rating is never mutated here (the step keeps the
+// candidate claim, the rating write and the queue decision around it, exactly as before this wiring).
 //
-// WHERE IT PLUGS IN (when a later, separately authorized slice wires it). The rated-archive step keeps its
-// queue decision over the whole archive (duplicate movie, namesakes, already-imported ids) and its candidate
-// row compare-and-swap; for the one accepted item it hands this adapter the item, the follow answer FOR THAT
-// ITEM'S CODE and the TMDB answer. This adapter re-proves that one check from the raw answers (no verdict is
-// trusted from the caller), decides nothing about a Film itself, and calls the coordinator's pair-known entry
+// WHERE IT PLUGS IN. The rated-archive step keeps its queue decision over the whole archive (duplicate
+// movie, namesakes, already-imported ids), its candidate row compare-and-swap and its settle-only reconcile
+// for recovering rows; for the one accepted fresh item it hands this adapter the item, the follow answer FOR
+// THAT ITEM'S CODE (`followCode` captured at composition from the code that follow actually requested) and
+// the TMDB answer. This adapter re-proves that one check from the raw answers (no verdict is trusted from
+// the caller), decides nothing about a Film itself, and calls the coordinator's pair-known entry
 // (`admitUnified` with the verified pair and this check's evidence). Ownership, mint, attach, conflict, the
 // ledger veto and the claim predicates stay with the coordinator and are re-asserted in its fenced batch.
 //
 // THE OLD-WRITER FENCE IS INJECTED, SOURCE-SPECIFIC AND FAIL-CLOSED. Activation must never run this adapter
 // beside the live rated writer for the same item (no dual writers, ADR 0227), and no global toggle may
-// activate it together with the other S5 sources. The composing slice supplies
-// `fenceOldWriter: async () => boolean` proving, for the rated-archive source only, that the old writer is
-// fenced; anything but an exact `true` (missing, false, another value, a throw) refuses BEFORE any admission
+// activate it together with the other S5 sources. The rated step supplies
+// `fenceOldWriter: async () => boolean` (its fresh at-`d1` marker read — defense in depth only); anything
+// but an exact `true` (missing, false, another value, a throw) refuses BEFORE any admission
 // effect with `old_writer_not_fenced`. There is no flag, control row or default here: an uncomposed adapter
-// cannot admit. The admission marker `d1` is still enforced by the coordinator beneath this fence.
+// cannot admit. The admission marker `d1` is still enforced by the coordinator beneath this fence. The
+// old-writer boundary itself is the sole-caller replacement (the step's fresh path is this adapter only;
+// the accepted small straggler risk is recorded in ADR 0241's 2026-12-08 amendment), not this predicate.
 //
 // WHAT PROVES THE ITEM (all of it, from the raw answers; anything missing is a typed refusal, never a guess):
 //   - the item names its own code (the archive candidate's boxd.it code) and its archive digest; the digest
@@ -66,7 +69,7 @@
 // Systemic failures of the coordinator (a closed or moved admission marker, the fence, the database) THROW
 // as they do there and stop the caller's pass; per-item refusals above never do.
 import {pageEvidence} from './letterboxd-identity.js';
-import {planIdentityEvidence} from './identity-evidence.js';
+import {identityEvidenceStatus,planIdentityEvidence,readEvidence} from './identity-evidence.js';
 import {tmdbCheckState} from './domain/letterboxd-rated-admission.js';
 import {attachRoot} from './domain/letterboxd-attach-root.js';
 import {admitUnified} from './film-admission-unified.js';
@@ -158,6 +161,32 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
  return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,title:evidence.title,year:evidence.years[0],path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
 }
 
+// The root this check records under: the ONE common attach root, unless a legacy row of the same source
+// already stands — the archive route's own legacy digest (short-code subject, this archive's scope) or the
+// Diary/Watchlist legacy digest of the same page (lid subject, no scope), probed in that order exactly as
+// the older coordinator's evidence adoption does. An existing legacy row is adopted (ONE root per source,
+// never independent corroboration beside it); only an ABSENT ledger means no legacy row, and an unreadable
+// probe throws (fail closed, never mint a second root). Returns the adopted root or the common proof root.
+export async function ratedLegacyRoot(env,verified){
+ if(!verified||verified.state!=='verified'||typeof verified.proofDigest!=='string')return null;
+ if((await identityEvidenceStatus(env))==='absent')return verified.proofDigest;
+ const probe=async(route,subject,root,sourceScope)=>{
+  if(!root)return null;
+  const plan=await planIdentityEvidence({subject,relation:'same_work',object:{kind:'tmdb_movie',value:verified.tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:root,sourceRef:'rated-legacy-probe',sourceScope,observedAt:verified.observedAt});
+  return await readEvidence(env,plan.evidenceKey)?root:null;
+ };
+ const own=await probe('letterboxd_rated_archive',{kind:'letterboxd_short_code',value:verified.code},verified.legacyDigest,verified.archiveSha256);
+ if(own)return own;
+ if(verified.slug){
+  const diaryLegacy=await sha256Hex({lid:verified.code,slug:verified.slug,path:verified.path,tmdb:verified.tmdb,title:verified.title,year:verified.year,source:'letterboxd_diary_page'});
+  for(const route of ['ratings_diary','watchlist_admission']){
+   const hit=await probe(route,{kind:'letterboxd_lid',value:verified.code},diaryLegacy,null);
+   if(hit)return hit;
+  }
+ }
+ return verified.proofDigest;
+}
+
 // The positive page-check evidence of a verified verdict: exactly the row the coordinator accepts for this
 // pair (subject the letterboxd id, object the tmdb movie), on the rated-archive route and scoped to the
 // archive, rooted in the proof digest. `sourceRef` keeps the archive and the legacy digest as provenance.
@@ -190,15 +219,16 @@ export async function admitRatedArchiveUnified(env,{item,check,tools,now,policy}
  try{fenced=typeof options.fenceOldWriter==='function'&&await options.fenceOldWriter()===true;}
  catch{fenced=false;}
  if(!fenced)return refused(item,'old_writer_not_fenced');
- const seen=await classifyRatedArchiveCheck(item,check,{tools,now});
- if(seen.state==='unavailable')return {...unavailable(item,seen.reason),retryClass:seen.retryClass};
- if(seen.state!=='verified'){
-  const out={...refused(item,seen.reason,{retryClass:seen.retryClass})};
-  if(seen.retryClass==='transport')out.terminal=false;
-  else if(seen.retryClass==='gone')out.terminal=false;
-  if(seen.tmdb)out.tmdb=seen.tmdb;
+ const seenRaw=check?.verified?.state==='verified'?check.verified:await classifyRatedArchiveCheck(item,check,{tools,now});
+ if(seenRaw.state==='unavailable')return {...unavailable(item,seenRaw.reason),retryClass:seenRaw.retryClass};
+ if(seenRaw.state!=='verified'){
+  const out={...refused(item,seenRaw.reason,{retryClass:seenRaw.retryClass})};
+  if(seenRaw.retryClass==='transport')out.terminal=false;
+  else if(seenRaw.retryClass==='gone')out.terminal=false;
+  if(seenRaw.tmdb)out.tmdb=seenRaw.tmdb;
   return out;
  }
+ const seen=check?.verified?.state==='verified'?seenRaw:{...seenRaw,proofDigest:await ratedLegacyRoot(env,seenRaw)||seenRaw.proofDigest};
  let evidence;
  try{evidence=await ratedArchiveEvidence(seen);}
  catch{return refused(item,'evidence_invalid',{tmdb:seen.tmdb});}

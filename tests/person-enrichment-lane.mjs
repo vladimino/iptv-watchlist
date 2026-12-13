@@ -8,7 +8,6 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
-import {tickEvent} from '../src/catalog-enrichment-store.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
@@ -61,7 +60,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const w=await world({scope:false});const fetchImpl=upstream();
  const result=await run(w,fetchImpl);
  assert.equal(result.counts.personUnits,0);assert.equal(result.counts.personSignals,0);
- {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];assert.equal('person' in tickEvent(row),false,'scope off: the tick event is unchanged');}assert.equal(fetchImpl.calls.length,0);
+ {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];assert.equal(Object.keys(JSON.parse(row.counts_json)).some(key=>/^person(Units|Signals)$/.test(key)&&JSON.parse(row.counts_json)[key]>0),false,'scope off: the tick diagnostics carry no Person work');}assert.equal(fetchImpl.calls.length,0);
  assert.deepEqual(states(w.file),[]);assert.deepEqual(names(w.file),[]);assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind LIKE 'person_%'")[0].n,0);
  assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);assert.equal(await PStore.nextWake(w.env,{now:clock()}),null);
 }
@@ -72,7 +71,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const before=Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
  const result=await run(w,fetchImpl);
  assert.equal(result.counts.personSignals,1);
- {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];const event=tickEvent(row);assert.ok(event.person.units>=1&&event.person.signals===1,'the tick event carries the Person counters');}assert.ok(result.counts.personUnits>=1,'a Person unit was committed');
+ {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];const stored=JSON.parse(row.counts_json);assert.ok(stored.personUnits>=1&&stored.personSignals===1,'the tick diagnostics carry the Person counters');}assert.ok(result.counts.personUnits>=1,'a Person unit was committed');
  assert.deepEqual(names(w.file).map(r=>[r.source,r.value]),[['tmdb','Брюс Вилис']]);
  const after=Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
  assert.equal(after,before+1,'one revision bump for the one name effect');
@@ -92,8 +91,11 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const lease='lease-x';
  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
  const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
- assert.equal(await PStore.rearmRechecks(w.env,{generation:gen,leaseId:lease,now:new Date(Date.parse(wake)+1000).toISOString()}),1);
- assert.equal(states(w.file).find(r=>r.source==='tmdb').status,'due');
+ // the earliest wake is the portrait unit's retry, not the name recheck: rearm at the name unit's own durable recheck time
+ const nameRecheck=rows(w.file,"SELECT recheck_at FROM person_enrichment_state WHERE part='name' AND source='tmdb'")[0].recheck_at;
+ assert.ok(nameRecheck,'the finished name unit carries its recheck time');
+ assert.equal(await PStore.rearmRechecks(w.env,{generation:gen,leaseId:lease,now:new Date(Date.parse(nameRecheck)+1000).toISOString()}),1);
+ assert.equal(states(w.file).find(r=>r.part==='name'&&r.source==='tmdb').status,'due');
  // a stale generation never re-arms
  assert.equal(await PStore.rearmRechecks(w.env,{generation:gen+7,leaseId:lease,now:new Date(Date.parse(wake)+1000).toISOString()}),0);
 }
@@ -163,7 +165,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const tmdb=seen.filter(item=>item.url.startsWith('https://api.themoviedb.org/'));
  assert.ok(tmdb.length>=2&&tmdb.every(item=>item.init.headers.authorization==='Bearer tok-123'),'every TMDB person request carries the read-access token');
  const wiki=seen.filter(item=>item.url.startsWith('https://www.wikidata.org/'));
- assert.ok(wiki.length===1&&/WatchlistAirtime/.test(wiki[0].init.headers['user-agent']),'the Wikidata request carries the identifying User-Agent');
+ assert.ok(wiki.length>=1&&wiki.every(item=>/WatchlistAirtime/.test(item.init.headers['user-agent'])),'every Wikidata request carries the identifying User-Agent (the name and portrait rounds of Q70)');
  assert.ok(seen.every(item=>item.init.signal&&typeof item.init.signal.aborted==='boolean'),'every request runs under a timeout signal');
  assert.ok(names(w.file).some(r=>r.source==='wikidata'&&r.value==='Семьдесят'),'the Wikidata label is stored');
 }
@@ -204,7 +206,9 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  // no runner: nothing runnable for the AI rows, no lookup of source ai, no model call
  const askedBefore=asked;
  const off=await run(w,impl,{clock:(()=>{let t=Date.parse(T)+3*3600e3;return()=>new Date(t+=1000).toISOString();})()});
- assert.equal(asked,askedBefore);assert.equal(seen.length,urls,'no request without a runner');
+ assert.equal(asked,askedBefore);
+ // the off run still does the other lane's work that is due by then (the portrait retries of the two Persons); what it must never do is call the model or look up source ai
+ assert.ok(seen.slice(urls).every(url=>!/person\/ai|source=ai/.test(url)),'no AI lookup without a runner (the portrait retries are ordinary lane work)');
  const later=new Date(Date.parse(T)+3*3600e3).toISOString();
  assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:false}),false,'with no AI runner the due AI rows are not runnable');
  assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:true}),true,'with a runner they are');
@@ -216,7 +220,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.ok(names(w.file).some(r=>r.source==='ai'&&r.value==='Сон Кан'),'the retry went to the AI step and wrote the name');
  assert.ok(seen.every(url=>!/ai/.test(url.replace(/wikidata|Special|EntityData/g,''))),'no lookup was ever made for source ai');
  assert.ok(retried.counts.personAiTokens>=1&&retried.counts.personAiMicroUsd>=0,'measured tokens and cost are counted');
- {const event=tickEvent(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0]);assert.ok(event.person.aiUsage.tokens>=1,'the episode report carries the measured AI tokens');assert.ok(event.person.state.total>=1&&event.person.state.backlog>=0&&event.person.state.retries>=1,'and the coverage, backlog and retries of the Person state');}
+ {const stored=JSON.parse(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0].counts_json);assert.ok(stored.personAiTokens>=1,'the tick diagnostics carry the measured AI tokens');assert.ok(stored.personTotal>=1&&stored.personBacklog>=0&&stored.personRetries>=1,'and the coverage, backlog and retries of the Person state');}
 }
 
 // P1.3: cohorts and fairness in the real drain with Film work. A history Person credited on a Watchlist Film is promoted to the live class at pick time (never by a stored label); a re-armed Person becomes `new`; a Person unit failure

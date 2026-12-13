@@ -11,9 +11,11 @@ const literal=value=>{
 };
 // `rewrite(sql)` (tests only) changes the text of every statement before it runs: the way a test makes the database compute something other than the Worker expects.
 // `rowStats` (tests only, AIR-553): an object {read,written}; reads add the rows RETURNED (a lower bound of the rows a D1 query scans) and writes add sqlite's `total_changes()` (rows changed, triggers included).
-export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null}={}){
+export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null,exprDepth=null}={}){
+ // `exprDepth` (tests only, AIR-826): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR); the sqlite3 CLI allows 1000. The option sets the CLI's own limit for every statement, so a test sees the production refusal.
+ const LIMIT=exprDepth==null?'':'.limit expr_depth '+Number(exprDepth)+'\n',unlimit=text=>exprDepth==null?text:String(text).replace(new RegExp('^\\s*expr_depth '+Number(exprDepth)+'\\r?\\n'),'');
  const calls={queries:0,batches:0,statements:0};
- const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+sql});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return result.stdout;};
+ const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\n'+sql});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return unlimit(result.stdout);};
  const rows=text=>{const out=sqlite(text+';',true).trim();const list=out?JSON.parse(out):[];if(rowStats)rowStats.read+=list.length;return list;};
  const changed=text=>{if(!rowStats){sqlite(text);return;}const out=sqlite(text+'\nSELECT total_changes() AS n;',true).trim();if(out){const list=JSON.parse(out);rowStats.written+=Number(list[list.length-1]?.n)||0;}};
  const statement=(sql,params)=>{
@@ -36,10 +38,10 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
    // A write batch that also contains SELECT statements (for example `SELECT changes()` after an UPDATE, as D1 allows) answers with the rows of each SELECT, in order, like D1's per-statement results.
    const selects=statements.map((item,index)=>/^\s*SELECT/i.test(item.text)?index:-1).filter(index=>index>=0);
    if(selects.length){
-    const out=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;'});
+    const out=sqliteSync(['-json','-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;'});
     if(out.status!==0)throw new Error(out.stderr.trim()||'sqlite failed');
     // sqlite prints one JSON array per SELECT that returned rows, in order; a SELECT with no row prints nothing, so every SELECT of these batches must return a row.
-    const arrays=[];const text=String(out.stdout||'').trim();
+    const arrays=[];const text=unlimit(String(out.stdout||'')).trim();
     if(text){let depth=0,start=0;for(let i=0;i<text.length;i++){const c=text[i];if(c==='[')depth++;if(c===']'){depth--;if(depth===0){arrays.push(JSON.parse(text.slice(start,i+1)));start=i+1;while(/\s/.test(text[start]||''))start++;i=start-1;}}}}
     let next=0;
     return statements.map((item,index)=>selects.includes(index)?{success:true,results:arrays[next++]||[]}:{success:true});

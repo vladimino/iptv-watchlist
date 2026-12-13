@@ -75,10 +75,10 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
     // watchlist and never changes a slot outcome. It returns the WHOLE step result (counts, resolved, terminal and the pending total as read after the step) so the slot keeps an honest aggregate (ADR 0207 4b).
     // `more` is true only on DURABLE progress (a resolved or terminal row, or a row whose settlement was confirmed: `counts.moved`) with rows remaining, and never after a transport stop, a cooldown or an error:
     // a check that was merely attempted (`counts.checked`) while the same rows stay due proves nothing and ends it with `no_progress`.
-    async continueAdmission(ctx) {
+    async continueAdmission(ctx, {cursor = null} = {}) {
       if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent', resolved: 0, terminal: 0, pending: null, counts: null};
       const admittedAt = Date.now();
-      const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
+      const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now(), ...(Array.isArray(cursor) && cursor.length ? {exclude: cursor} : {})}).catch(() => ({resolved: 0, pending: null, error: true}));
       try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'admission', ms: Date.now() - admittedAt, outcome: out?.error ? 'failed' : 'done'})); } catch { /* the step result is unchanged */ }
       if (typeof repository.reconcileMembership === 'function') {
         const reconciledAt = Date.now();
@@ -89,9 +89,11 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
       const pending = Number.isFinite(out?.pending) ? out.pending : null;
       const durable = resolved + terminal + (Number(counts?.moved) || 0) > 0;
+      // ADR 0252 decision 5: a pass the step's resource envelope cut short (`stopped: budget`, due rows remain, its cursor of offered ids) is NOT a completed non-moving pass: the slot continues from the cursor instead of closing as `no_progress`.
+      const incomplete = out?.stopped === 'budget' && Array.isArray(out.cursor) && out.cursor.length > 0 && Number(pending) > 0;
       // An unknown pending total is an explicit typed stop: it is never read as "drained", whatever progress the step made.
-      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
-      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
+      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable && !incomplete ? 'no_progress' : null;
+      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts, ...(incomplete ? {cursor: out.cursor} : {})};
     },
     // The final authoritative read of the ledger (the pending total and the overdue gauges after every settlement), or null when it is unreadable. Read only.
     async admissionStatus(ctx) {

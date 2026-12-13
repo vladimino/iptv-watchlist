@@ -385,7 +385,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let baseLive=0,baseBackground=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -403,9 +403,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const handle=database(env);
  try{
   if(tickId===null)throw new Error('no tick');
-  const mode=typeof admittedPubMode==='function'?await admittedPubMode(env):null;
   const cols=['tick_id','started_at','state','counts_json'],marks=['?','?',"'started'","'{}'"],params=[tickId,clock()];
-  if(mode===2){cols.push('pub_mode');marks.push('2');}
+  // AIR-927: no `pub_mode` is frozen on the tick any more; a tick publishes nothing (the episode report is the only Event)
   if(attemptGen){cols.push('attempt_gen');marks.push('?');params.push(attemptGen);}
   await handle.prepare(`INSERT INTO catalog_enrichment_tick (${cols.join(',')}) VALUES (${marks.join(',')}) ON CONFLICT(tick_id) DO NOTHING`).bind(...params).run();
  }catch{/* the outbox never blocks the work */}
@@ -483,7 +482,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(!receiptsSettled&&room()){receiptsSettled=true;try{counts.personSettled+=await settlePersonReceipts(env,{now:clock()});}catch{counts.personErrors++;/* a settlement failure never blocks the units: they are re-driven by their own state */}}
      if(room()){const rearmed=await rearmPersonRechecks(env,{generation,leaseId,now:clock()});counts.personRearmed+=rearmed;consumed+=rearmed;}
      // coverage, retries and backlog of the Person state by the existing `metrics` read, ONCE per run (as read at the start of the run), joined to the episode report through the counts
-     if(!personMeasured&&room()){personMeasured=true;try{const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);}catch{/* a failed measurement is simply not reported */}}
+     if(!personMeasured&&room()){personMeasured=true;try{const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}catch{/* a failed measurement is simply not reported */}}
      personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:typeof personAi==='function'});
      // the Workers AI fallback takes its turn through the SAME class pick, as a unit of the historical share (a Person the lookups left without a name; only with an injected runner, none while AI is off)
      if(typeof personAi==='function'&&!aiSettled&&!personPicks.background&&room())personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
@@ -567,6 +566,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     continue;
    }
    counts.steps++;
+   // AIR-814 observability (bounded: the producer's own step states, never a per-Film payload): how many steps ended in each state, how many credits rows were settled locally by the accepted credits outcome, and how many
+   // steps made no unit at all, so a zero-unit slice is distinguishable from real work
+   counts.stepStates[step.state]=(counts.stepStates[step.state]||0)+1;
+   counts.gapSettled+=Number(step.gapSettled??step.report?.gapSettled)||0;
+   if(!step.report||!step.report.units.some(unit=>unit.state==='applied'))counts.zeroUnitSteps++;
    if(step.state==='not_active')return finish('generation_moved');
    if(step.report){
     counts.films++;

@@ -131,7 +131,7 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
  assert.equal(receipts(file,KEY).filter(r=>r.state==='applied').length,1);
 }
 
-// ---- the durable unit generation: a key at the history cap rolls, never stops for good ----
+// ---- ADR 0252: a key at its former history cap no longer rolls the generation; the unit simply continues on the same key ----
 {
  const {file,env}=world();seedFilm(file);
  const old=i=>`INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,applied_revision,marker_generation,state,attempts,next_attempt_at,error_class,created_at,updated_at,settled_at,operation_key) VALUES ('old-${i}','film_facts','catalog_enrichment','film','film:tmdb:1','${String(i).padStart(64,'0')}',0,NULL,2,'pending',1,'2099-01-01T00:00:00.000Z',NULL,'2026-11-01T00:00:00.${String(i).padStart(3,'0')}Z','${T}',NULL,'${KEY}');UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,settled_at='${T}' WHERE request_id='old-${i}';`;
@@ -139,18 +139,115 @@ assert.deepEqual([U.unitKeys.localization('film:a','tmdb'),U.unitKeys.credits('f
  {const r=sqlite(file,insert);assert.equal(r.status,0,String(r.stderr).slice(0,300));}
  assert.deepEqual(await U.readGeneration(env,KEY),{generation:0,fingerprint:null});
  const result=await U.runUnit(env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
- assert.equal(result.state,'applied','the unit continues under the next generation');
- assert.equal(result.key,KEY+':g1');
- assert.equal((await U.readGeneration(env,KEY)).generation,1);
- assert.equal(receipts(file,KEY).length,100,'the old history is retained');
- assert.equal(receipts(file,KEY+':g1').length,1,'the new key starts with an empty history');
+ assert.equal(result.state,'applied','the unit continues past the former cap');
+ assert.equal(result.key,KEY,'on the same key: no generation is rolled');
+ assert.equal((await U.readGeneration(env,KEY)).generation,0,'the stored generation is untouched');
+ assert.equal(receipts(file,KEY).length,101,'the history grew above its former cap');
  const replay=await U.runUnit(env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
- assert.equal(replay.state,'settled','a replay reuses the recorded generation and never recomputes it');
- assert.equal((await U.readGeneration(env,KEY)).generation,1);
- // an unresolved receipt is reconciled first and the history never bypassed: the cap is reached with one pending receipt
+ assert.ok(['settled','noop'].includes(replay.state),'a replay settles from the applied receipt above the former cap: '+replay.state);
+ assert.equal(receipts(file,KEY).length,101,'a replay writes no receipt');
+ // caller level: the applied receipt of the unit's own digest is found by authority, not by position. 150 NEWER receipts of other digests on the same key never hide it, and the replay writes nothing.
+ {const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});assert.equal(first.state,'applied');
+  const filler=i=>old(i).replace(/'old-/g,"'new-").replace(/'film_facts'/,"'film_facts'");
+  const rows=Array.from({length:150},(_,i)=>filler(1000+i)).join('');
+  const r=sqlite(w.file,rows);assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const before=receipts(w.file,KEY).length;
+  const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the old applied receipt still settles: '+again.state);
+  assert.equal(receipts(w.file,KEY).length,before,'nothing written for a settled unit behind 150 newer receipts');}
+ // caller level (review P1.4): the SAME-digest receipts behind the unit are many and NEWER than the one whose effect is in place (150 applied receipts of the unit's digest with foreign request ids). The old per-receipt walk
+ // validated every applied receipt and found the one in place; the witness path must give the SAME verdict (settled, nothing written) through the real unit.
+ {const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});assert.equal(first.state,'applied');
+  const digest=receipts(w.file,KEY)[0].content_digest;
+  const same=i=>old(i).replace(/'old-/g,"'same-").replace(/'[0-9a-f]{64}'/,`'${digest}'`);
+  const r=sqlite(w.file,Array.from({length:150},(_,i)=>same(2000+i)).join(''));assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const before=receipts(w.file,KEY).length;
+  const again=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the verdict equals the old walk: '+again.state);
+  assert.equal(receipts(w.file,KEY).length,before,'nothing written');
+  assert.deepEqual(metaOf(w.file),{year:1999,runtime:null},'the stored facts are untouched');}
+ // caller level (review P1.4), person and credits: authority first. With the effect in place and 150 newer same-digest receipts of foreign request ids behind it, the unit settles or no-ops and writes nothing (the old
+ // walk's verdict); with the effect REMOVED the same applied receipts are historical and the unit writes again (never settled on a receipt alone).
+ {const w=world();seedFilm(w.file);
+  const person=id=>({id,at:T,person:{roleId:id.slice('person:'.length),contractVersion:2,externalIds:[{scheme:'tmdb_person',value:id.split('/')[1],trusted:true,conflicting:false}]}});
+  const pid='person:tmdb_actor/9',pk=U.unitKeys.person(pid);
+  const first=await U.runUnit(w.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});assert.equal(first.state,'applied');
+  const dig=rows(w.file,`SELECT content_digest AS d FROM canonical_write_receipt WHERE operation_key='${pk}'`)[0].d;
+  const same=i=>old(i).replace(`'${KEY}'`,`'${pk}'`).replace(/'old-/g,"'psame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  const r=sqlite(w.file,Array.from({length:150},(_,i)=>same(3000+i)).join(''));assert.equal(r.status,0,String(r.stderr).slice(0,300));
+  const count=()=>rows(w.file,`SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation_key='${pk}'`)[0].n;
+  const before=count();
+  const again=await U.runUnit(w.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'person: '+again.state);assert.equal(count(),before,'nothing written');
+  // the effect absent: in another world the same applied receipts exist but the Person does not, so they are historical and the unit writes
+  const w2=world();seedFilm(w2.file);
+  assert.equal(sqlite(w2.file,Array.from({length:3},(_,i)=>same(4000+i)).join('')).status,0);
+  const written=await U.runUnit(w2.env,{kind:'person',unitKey:pk,input:person(pid),now:clock()});
+  assert.equal(written.state,'applied','applied receipts of the digest without the effect are historical: '+written.state);
+  assert.equal(rows(w2.file,`SELECT COUNT(*) AS n FROM person WHERE id='${pid}'`)[0].n,1,'the Person is written');}
+ // caller level (review round 6, P1.4): the REAL facts named-source request-dependent plan. With a localization source the Film's own replay marker is the stored source row's `request_id`: the plan is a no-op ONLY for the
+ // receipt that row names. The applied receipt that row names is OLDER than 150 newer same-digest receipts of foreign request ids; the unit must still settle through the real caller (the named receipt is a witness of
+ // its own), and write nothing. When the named receipt is absent (the row names an id no receipt carries) the foreign receipts are historical and the unit writes again.
+ {const sourced=()=>facts({localization:{sources:[{source:'tmdb',value:'Named source',sourceVersion:'tmdb:1',observedAt:T}]}});
+  const w=world();seedFilm(w.file);
+  const first=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:sourced(),now:clock()});assert.equal(first.state,'applied');
+  const named=rows(w.file,"SELECT request_id FROM film_localization_source WHERE film_id='film:tmdb:1'")[0].request_id;
+  assert.equal(named,first.requestId,'the stored source row names the applying receipt');
+  const dig=receipts(w.file,KEY)[0].content_digest;
+  const same=i=>old(i).replace(/'old-/g,"'nsame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  assert.equal(sqlite(w.file,Array.from({length:150},(_,i)=>same(5000+i)).join('')).status,0);
+  const count=()=>receipts(w.file,KEY).length,before=count();
+  // the REAL history read of the unit: the witness statements it sends are captured (read batches), so the selected witness and its bound inputs are verified, not only the verdict
+  const seen=[];const spied={...w.env,DB:d1Standin(w.file,{onBatch:async list=>{for(const item of list)seen.push(item.text);}})};
+  const again=await U.runUnit(spied,{kind:'facts',unitKey:KEY,input:sourced(),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'the named receipt settles the unit behind 150 newer same-digest receipts: '+again.state);
+  {const witnessTexts=seen.filter(text=>/AS part|'witness'/.test(text)&&/canonical_write_receipt/.test(text));
+   assert.ok(witnessTexts.length>=2,'one witness statement per spec (the newest same-digest receipt AND the receipt the source row names): '+witnessTexts.length);
+   assert.ok(witnessTexts.some(text=>text.includes(named)&&text.includes(dig)),'the named receipt is queried by its request id together with the unit digest');
+   assert.ok(witnessTexts.some(text=>text.includes(dig)&&!text.includes(named)),'the newest same-digest witness carries the digest alone');
+   assert.ok(witnessTexts.every(text=>/LIMIT 1/.test(text)),'every witness statement is bounded to one row');}
+  assert.equal(count(),before,'nothing written');
+  assert.equal(rows(w.file,"SELECT request_id FROM film_localization_source WHERE film_id='film:tmdb:1'")[0].request_id,named,'the source row is untouched');
+  // Honest limit: for the same observation time the planner skips a repeated source as `stale` whatever the request id, so the replay marker and the stale rule give the SAME no-op verdict; the named witness changes no verdict here, it only guarantees that the receipt the row names is always one of the checked witnesses.
+  {const named2=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:{...sourced(),localization:{sources:[{source:'tmdb',value:'Named source',sourceVersion:'tmdb:1',observedAt:'2026-12-01T00:00:00.000Z'}]}},now:clock()});
+   assert.equal(named2.state,'applied','a NEWER observation is new work: it is written, not settled by the older receipts');}}
+ // caller level (review round 6, P1.4), credits: the same authority-first verdict through the real credits unit. With the credit in place and 150 newer same-digest receipts of foreign request ids behind it the unit
+ // settles or no-ops and writes nothing; in another world the same applied receipts exist but the credit does not, so they are historical and the unit writes (never settled on a receipt alone).
+ {const w=world();seedFilm(w.file);
+  const person=id=>({id,at:T,person:{roleId:id.slice('person:'.length),contractVersion:2,externalIds:[{scheme:'tmdb_person',value:id.split('/')[1],trusted:true,conflicting:false}]}});
+  const credits=ids=>({id:'film:tmdb:1',at:T,credits:ids.map(personId=>({personId,role:'actor'}))});
+  const pid='person:tmdb_actor/8',ck=U.unitKeys.credits('film:tmdb:1','tmdb',0);
+  assert.equal((await U.runUnit(w.env,{kind:'person',unitKey:U.unitKeys.person(pid),input:person(pid),now:clock()})).state,'applied');
+  const first=await U.runUnit(w.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});assert.equal(first.state,'applied');
+  const dig=rows(w.file,`SELECT content_digest AS d FROM canonical_write_receipt WHERE operation_key='${ck}'`)[0].d;
+  const same=i=>old(i).replace(`'${KEY}'`,`'${ck}'`).replace(/'old-/g,"'csame-").replace(/'[0-9a-f]{64}'/,`'${dig}'`);
+  assert.equal(sqlite(w.file,Array.from({length:150},(_,i)=>same(7000+i)).join('')).status,0);
+  const count=()=>rows(w.file,`SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation_key='${ck}'`)[0].n,before=count();
+  const again=await U.runUnit(w.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});
+  assert.ok(['settled','noop'].includes(again.state),'credits: '+again.state);assert.equal(count(),before,'nothing written');
+  const w2=world();seedFilm(w2.file);
+  assert.equal((await U.runUnit(w2.env,{kind:'person',unitKey:U.unitKeys.person(pid),input:person(pid),now:clock()})).state,'applied');
+  assert.equal(sqlite(w2.file,Array.from({length:3},(_,i)=>same(8000+i)).join('')).status,0);
+  const written=await U.runUnit(w2.env,{kind:'credits',unitKey:ck,input:credits([pid]),now:clock()});
+  assert.equal(written.state,'applied','applied receipts of the digest without the credit are historical: '+written.state);
+  assert.equal(rows(w2.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:1'")[0].n,1,'the credit is written');}
+ // Old-bundle contract (review round 7), version-pinned: the pre-ADR-0252 bundle (origin/main 040f2cf8, `OPERATION_KEY_HISTORY_CAP = 100`) refused a reservation on a key that held 100 receipts (`operation_key_history_exhausted`) and rolled the
+ // unit's durable generation with the fingerprint `100:0` (`rollGeneration`, the one write kept by this change). The stored state such a bundle leaves — 100 receipts on the generation-0 key and generation 1 with that fingerprint — is
+ // forward-recovered by this code: the unit continues on the generation-1 key (nothing re-terminalized, nothing rewritten, no refusal), and a still-older, never-rolled 100-receipt key simply continues on its own key (above).
+ // An old bundle running again after this change would refuse above 100 again; this change set cannot and does not run it here (no deployed Worker is exercised); only the forward recovery of its stored state is tested.
+ {const w=world();seedFilm(w.file);
+  assert.equal(sqlite(w.file,Array.from({length:100},(_,i)=>old(9000+i)).join('')).status,0);
+  assert.equal(await U.rollGeneration(w.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T}),1,'the generation the old bundle stored');
+  assert.deepEqual(await U.readGeneration(w.env,KEY),{generation:1,fingerprint:'100:0'});
+  const oldKey=U.generationKey?U.generationKey(KEY,0):KEY,before=receipts(w.file,oldKey).length;
+  const recovered=await U.runUnit(w.env,{kind:'facts',unitKey:KEY,input:facts(),now:clock()});
+  assert.equal(recovered.state,'applied','the stored state of the old bundle is forward-recovered: '+recovered.state);
+  assert.notEqual(recovered.key,oldKey,'on the rolled generation key');assert.equal(receipts(w.file,oldKey).length,before,'the old key is untouched (100 receipts, none rewritten)');
+  assert.deepEqual(metaOf(w.file),{year:1999,runtime:null});}
+ // the generation CAS itself stays (unreachable for new exhaustion, retired by a separate card): a lost race rolls nothing twice
  const other=world();seedFilm(other.file);
- assert.equal(sqlite(other.file,insert.replace("'abandoned',1,NULL,'superseded_by_retry'","'abandoned',1,NULL,'superseded_by_retry'")).status,0);
- // the generation CAS: a lost race rolls nothing twice
  const first=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
  const second=await U.rollGeneration(other.env,{unitKey:KEY,generation:0,fingerprint:'100:0',at:T});
  assert.equal(first,1);assert.equal(second,null,'a concurrent writer cannot roll the unit twice');

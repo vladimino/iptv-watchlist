@@ -55,7 +55,7 @@ const prime=async file=>{
  for(const signal of await Store.runnableSignals(env,{now:AT}))await Store.consumeSignal(env,{signal,generation:7,leaseId:LEASE,now:AT});
  return env;
 };
-const next=async(env,source)=>(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source);
+const next=async(env,source)=>(await Store.dueWork(env,{now:AT,cohort:'history'})).find(w=>w.source===source&&w.part==='name');
 const state=(file,source,part='name')=>sql(file,`SELECT status,reason,failures,transport_streak,failure_class,retry_at,length(source_version) l FROM person_enrichment_state WHERE person_id='person:tmdb_actor/62' AND part='${part}' AND source='${source}'`)[0];
 
 // off: nothing at all, no fetch, no commit
@@ -142,7 +142,7 @@ for(const [source,body] of [['tmdb',{id:999,name:'Sandra Bullock',also_known_as:
  assert.deepEqual([state(file,'tmdb').status,state(file,'tmdb').failures,state(file,'tmdb').transport_streak],['due',1,1]);
  assert.equal(await next(env,'tmdb'),undefined,'backed off');
  const later='2026-12-05T10:02:00.000Z';
- work=(await Store.dueWork(env,{now:later,cohort:'history'})).find(w=>w.source==='tmdb');
+ work=(await Store.dueWork(env,{now:later,cohort:'history'})).find(w=>w.source==='tmdb'&&w.part==='name');
  result=await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:later});
  assert.equal(result.status,'applied');assert.equal(state(file,'tmdb').status,'complete','the same source recovers on the next window');
 }

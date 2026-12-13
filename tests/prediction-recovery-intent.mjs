@@ -537,6 +537,6 @@ for(const [label,change] of [
  assert.match(recovery,/PREDICTION_RECOVERY_WRITER = Object\.freeze\(\{exists: false, decision: 'no_go'\}\)|PREDICTION_RECOVERY_WRITER=Object\.freeze\(\{exists:false,decision:'no_go'\}\)/,'the read-only assessment keeps saying no targeted writer exists');
  assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname\.startsWith\('\/api\/admin\/prediction-recovery-intent\/'\)\)return await adminPredictionRecoveryIntentRoute\(request,env,url\)/);
  const build=fs.readFileSync('build.mjs','utf8');
- assert.ok(build.indexOf("scoped('src/prediction-recovery-intent.js','PredictionRecoveryIntent')")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');
+ assert.ok(build.indexOf("scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent'")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');
 }
 console.log('prediction recovery intent: ok');

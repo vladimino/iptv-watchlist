@@ -31,6 +31,8 @@ function database(){
  fs.copyFileSync(template,file);
  exec(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"+BASELINE);
  exec(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ // These suites pin the legacy (v1) reconciler and writer behaviour, which is exactly what an absent 0060 schema keeps (AIR-877 S4 stage 1); the maintained index path is covered by film-localization-reconciler-index.mjs.
+ exec(file,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
  return file;
 }
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
@@ -614,12 +616,12 @@ let applied;
  const call=(environment,args,queryLimit)=>X.handleFilmLocalizationRepairTool(environment,args,{now:clock,queryLimit});
  // A limit that cannot even prove the cohort: unknown, no pins to approve, nothing written.
  const t=fresh();const snapT=world(t.file);
- const tiny=(await call(t.env,{},120)).body;
+ const tiny=(await call(t.env,{},30)).body;
  assert.deepEqual([tiny.decision,tiny.failure,tiny.expect],['unknown','d1_query_budget',null]);
- assert.ok(tiny.d1Queries<=120,'the meter refuses locally before anything beyond the limit is sent');
+ assert.ok(tiny.d1Queries<=30,'the meter refuses locally before anything beyond the limit is sent');
  assert.equal(world(t.file),snapT);assert.equal(t.bucket.objects.size,0);
  // A limit that fits the proof but not all 16 writes: the call stops BEFORE the Film that could pass the limit, loses no effect, claims no completion, and a fresh preflight continues.
- const g=fresh();const LIMIT=620;
+ const g=fresh();const LIMIT=440;
  const pg=(await call(g.env,{},LIMIT)).body;
  assert.equal(pg.decision,'eligible');
  let last=(await call(g.env,applyArgs(pg),LIMIT)).body;
@@ -667,7 +669,7 @@ let applied;
  // 20c: an attempt that crashed after the reservation (its receipt stays pending): in flight, never a definite no effect, no terminal event, no fresh intent; once the attempt window has passed it is resumed with the SAME identity.
  const c=fresh();const pc=await preflight(c.env);
  let dead=false;
- const crashing=before(c.file,c.bucket,statements=>{if(!dead&&statements.some(isWrite)&&!statements.some(isReservation))dead=true;if(dead)throw new Error('D1_ERROR: the Worker died');});
+ const crashing=before(c.file,c.bucket,statements=>{if(!dead&&statements.some(isWrite)&&!statements.some(isReservation))dead=true;if(dead&&!statements.every(item=>/^\s*SELECT/i.test(item.text)))throw new Error('D1_ERROR: the Worker died');});
  const crashed=await applyAll(crashing,pc);
  assert.deepEqual([crashed.ok,crashed.stopped,crashed.counts.inFlight,crashed.counts.notApplied,crashed.writes,crashed.uncertainEffects],[false,'in_flight',1,0,null,1]);
  assert.equal(crashed.items[0].state,'in_flight');

@@ -36,10 +36,13 @@ const sha=text=>crypto.createHash('sha256').update(String(text)).digest('hex');
  assert.deepEqual(Object.keys(REVERSE).sort(),['MAX_BODY_BYTES','RETRY_CLASSES','REFUSAL_POLICIES','REVERSE_RULE_VERSION','REVERSE_SCOPE','classifyReverseAnswer','createReverseAcquire','reverseEvidence','reverseRetryDelayMs'].sort());
  const source=fs.readFileSync('src/letterboxd-reverse-resolve.js','utf8');
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own, sleeps nowhere and starts no timer');
- // nothing in the shipped code imports it: it is not wired to any route, job, producer or Admin action
+ // AIR-825 S4b composition: the ONLY importer is the inactive Phase 1 verification module, which takes the pure classifier alone. The acquire factory (the part that sends an import and writes evidence) is referenced by no
+ // shipped source: no route, job, producer, Workflow or Admin action composes `createReverseAcquire`.
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-reverse-resolve/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant adapter');
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('letterboxd-reverse-resolve'),false,'not bundled');
+ assert.deepEqual(importers.map(file=>String(file).replace(/\\/g,'/')),['letterboxd-reverse-verification.js'],'only the inactive Phase 1 verification module imports the adapter');
+ const acquireUsers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&String(file)!=='letterboxd-reverse-resolve.js'&&/createReverseAcquire/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
+ assert.deepEqual(acquireUsers,[],'createReverseAcquire is composed nowhere');
+ assert.match(fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,''),/import \{classifyReverseAnswer\} from '\.\/letterboxd-reverse-resolve\.js'/,'the composition imports the classifier alone');
 }
 
 // ===== 2. positive proof on the REAL markup, and everything that is not one =====
@@ -95,6 +98,13 @@ const sha=text=>crypto.createHash('sha256').update(String(text)).digest('hex');
  await stop({kind:'pending'},['unresolved','import_pending','transport',false]);
  await stop({kind:'failure',cause:'timeout'},['unresolved','timeout','transport',false]);
  await stop({kind:'failure',cause:'network'},['unresolved','transport','transport',false]);
+ // a transport-declared typed stop keeps stop/until/reason through classification (AIR-825 round 2); a plain failure stays a non-stop unresolved
+ {
+  const typed=await classify({kind:'failure',cause:'network',stop:true,until:1893456000000,reason:'yield_to_watchlist',retry:'not_now'});
+  assert.deepEqual([typed.state,typed.reason,typed.retry,typed.stop,typed.until],['unresolved','yield_to_watchlist','not_now',true,1893456000000]);
+  const bare=await classify({kind:'failure',cause:'network',stop:true});
+  assert.deepEqual([bare.retry,bare.stop,bare.until],['transport',true,null]);
+ }
  // a generic 404 and every non-verified class carry no absence and no Film signal
  for(const answer of [status(404),status(500),{kind:'pending'},{kind:'failure',cause:'timeout'}]){const out=await classify(answer);assert.equal('proven_absent' in out||out.state==='verified'||out.state==='refused',false,JSON.stringify(out));}
  // ONLY the transport's own named policy refusal is a typed refusal, whatever the body says
@@ -300,6 +310,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,migrations.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"

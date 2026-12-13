@@ -1,5 +1,5 @@
 // AIR-836 (ADR 0246 node I1). The relational Personal facts: the ONE fact writer, the scan-floor publication, the source observation and lineage writers and the ONE typed reader. OFFLINE and INERT:
-// nothing in the Worker imports this module (build.mjs never names it), the schema it needs lives in migrations/staged/personal-facts-relational.sql (unnumbered, not applied by anything) and the
+// nothing in the Worker imports this module (build.mjs never names it), the schema it needs lives in the I1+I4 section of migrations/0073_personal_facts_g1_candidate.sql (admitted, not applied by anything) and the
 // authority that serves Personal today (`ratings_document` / `ratings_view`) is not read or written here. A schema without the staged objects is the PROVEN inert state: the reader answers `unavailable`
 // (`schema_absent`) and the writer refuses; an absent or closed `personal_stage` row does the same.
 //

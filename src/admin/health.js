@@ -32,6 +32,7 @@ function adminHealthDimensions(storedId,film,index,freshness){
 // same identifiers as the Film records. Catalog-only ids stay as stored.
 function adminHealthQueue(raw,recordIdOf,observedAt){
  if(!raw||typeof raw!=='object')return raw===null?null:undefined;
+ if(raw.computed===true)return {...raw,observedAt};
  const map=list=>Array.isArray(list)?list.map(id=>recordIdOf(String(id))):[];
  const retries={};
  for(const [id,entry] of Object.entries(raw.retries&&typeof raw.retries==='object'?raw.retries:{}))retries[recordIdOf(String(id))]=entry;
@@ -112,6 +113,21 @@ async function adminHealthRoute(request,env,url){
   reads.push(key);
   // ADR 0183 / AIR-558: the view index is always derived from D1; the displayed version is the D1 token, not an ETag.
   if(key===ENRICHMENT_KEY+'view-index.json')return {present:true,body:await derivedViewIndex(env),version:await viewIndexD1Version(env),etag:null};
+  if(key===predictionQueueKey&&typeof PredictionComputedDiagnostics!=='undefined'){
+   const reader=PredictionComputedDiagnostics.readerFor(env);
+   if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+   const programme=snapshot.records.films.map(record=>({recordId:record.id,storedId:record.storedId}));
+   return reader.operation({
+    legacy:async()=>{
+     if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(key)){
+      const routed=await PredictionD1.routeRead(env,key);
+      if(routed.handled)return {present:routed.value!=null,body:routed.value,etag:null};
+     }
+     return adminReadObject(bucket,key,null);
+    },
+    filmId:async()=>({present:true,body:await reader.healthOverlay(programme),etag:null,computed:true}),
+   });
+  }
   if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(key)){
    const routed=await PredictionD1.routeRead(env,key);
    if(routed.handled)return {present:routed.value!=null,body:routed.value,etag:null};

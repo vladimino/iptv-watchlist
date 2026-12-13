@@ -7,6 +7,7 @@
 //   node scripts/catalog-enrichment-harness.mjs populated [films=20000]         a populated catalog: examined rows, statements and wall time of the pick, the Monitor reader and the trigger fanout
 // A bare number as the first argument keeps the older form: `harness.mjs 60 12` is `base 60 12`.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,7 +40,30 @@ const profiling=process.argv.includes('--profile')||process.env.HARNESS_PROFILE=
 const profile=new Map();
 const fingerprint=text=>String(text).replace(/'(?:[^']|'')*'/g,"'?'").replace(/\b\d+\b/g,'#').replace(/\s+/g,' ').trim().slice(0,150);
 const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);};
-function world(){const file=path.join(root,'w-'+(worlds++)+'.sqlite');fs.copyFileSync(template,file);return {file,env:{DB:d1Standin(file,profiling?{onQuery:async text=>record(text),onBatch:async list=>{for(const item of list)record(item.text);}}:{})}};}
+// AIR-916: ALWAYS-ON binding-call accounting, so a before/after comparison counts what the binding is asked to do (a single SELECT, a single DML, a batch call and the statements inside batches), not only statements. A stand-in answers instantly: nothing here is provider or production latency.
+const calls={singleSelect:0,singleDml:0,batchCalls:0,batchStatements:0,batchSelectCalls:0};
+const isRead=text=>/^\s*(SELECT|WITH)\b/i.test(text);
+function world(){const file=path.join(root,'w-'+(worlds++)+'.sqlite');fs.copyFileSync(template,file);return {file,env:{DB:d1Standin(file,{onQuery:async text=>{if(isRead(text))calls.singleSelect++;else calls.singleDml++;if(profiling)record(text);},onBatch:async list=>{calls.batchCalls++;calls.batchStatements+=list.length;if(list.every(item=>isRead(item.text)))calls.batchSelectCalls++;if(profiling)for(const item of list)record(item.text);}})}};}
+// AIR-916: a NORMALIZED semantic digest of the end state of every world (Film, Person, credits, localization, enrichment state and unit history, receipts, revisions): rows with the time, attempt and lease columns removed, so two runs that did the same work compare equal whatever the hand-over mix.
+const SEMANTIC_TABLES=['film','film_external_id','film_metadata','film_alias','film_localization_source','film_person_credit','film_person_credit_record','person','person_record','person_record_alias','person_record_external_id','person_external_id','person_alias','person_redirect','person_key_claim','canonical_revision','canonical_write_receipt','catalog_enrichment_state','catalog_enrichment_unit_generation','film_metadata_provenance_control'];
+const VOLATILE=/(^|_)(at|ms|expires|started|finished|attempts?|lease|updated|created|observed|settled|next_attempt|since)(_|$)|^(request_id|last_request_id|operation_key|content_digest|film_json)$/i; // request ids, content digests and the plan's film_json embed the harness's observation clock, which advances per call, so they are compared by row count and every other column
+const semantic=()=>{
+ const out=[];
+ for(let n=0;n<worlds;n++){
+  const file=path.join(root,'w-'+n+'.sqlite');
+  const tables={};let all='';
+  for(const table of SEMANTIC_TABLES){
+   const cols=rows(file,"SELECT name FROM pragma_table_info('"+table+"')").map(r=>r.name).filter(name=>!VOLATILE.test(name));
+   if(!cols.length)continue;
+   const list=rows(file,'SELECT '+cols.map(c=>'"'+c+'"').join(',')+' FROM "'+table+'" ORDER BY '+cols.map(c=>'"'+c+'"').join(','));
+   if(process.env.HARNESS_DUMP===table)fs.writeFileSync(process.env.HARNESS_DUMP_OUT,JSON.stringify(list,null,0).replace(/\},\{/g,'},\n{'));
+   const digest=crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0,16);
+   tables[table]={rows:list.length,digest};all+=table+digest;
+  }
+  out.push({digest:crypto.createHash('sha256').update(all).digest('hex').slice(0,16),tables});
+ }
+ return out;
+};
 const filmSql=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
 const activate=(scopes)=>`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','harness');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`+scopes.map(scope=>`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');`).join('');
 const signal=id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`;
@@ -200,5 +224,5 @@ const statementProfile=()=>{
  const byKind={};for(const [sql,n] of profile)byKind[kindOf(sql)||'other']=(byKind[kindOf(sql)||'other']||0)+n;
  return {...statementProfileTop(),byKind};
 };
-const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);return {total,top:all.slice(0,14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql}))};};
-console.log(JSON.stringify({scenario,...report,...(profiling?{statementProfile:statementProfile()}:{})},null,1));
+const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);return {total,top:all.slice(0,process.env.HARNESS_PROFILE_ALL==='1'?all.length:14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql}))};};
+console.log(JSON.stringify({scenario,...report,bindingCalls:{...calls,singleStatements:calls.singleSelect+calls.singleDml,allStatements:calls.singleSelect+calls.singleDml+calls.batchStatements},...(process.argv.includes('--semantic')?{semantic:semantic()}:{}),...(profiling?{statementProfile:statementProfile()}:{})},null,1));

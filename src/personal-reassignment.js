@@ -1,5 +1,5 @@
 // AIR-836 (ADR 0246 decision 11, node I1). The audited ownership change of Personal rows when the Film domain merges two Films or splits them again. OFFLINE and INERT, like src/personal-facts.js: nothing imports it,
-// the schema is the staged personal-facts-relational.sql. Personal NEVER decides that two Films are one; it follows the Film domain's decision and keeps the change reversible and lossless.
+// the schema is the I1+I4 section of migrations/0073_personal_facts_g1_candidate.sql. Personal NEVER decides that two Films are one; it follows the Film domain's decision and keeps the change reversible and lossless.
 //
 //  merge (from -> to): every Personal row of `from` moves to `to`, in ONE guarded batch, with a ledger. Provenance is immutable: the history `event_id` and `origin_film_id` never change, only the holder
 //   `film_id`, and only together with a ledger item (the schema trigger enforces it). Where both Films hold a fact (or a floor) of one kind, the retained comparator picks the winner; the loser is kept whole

@@ -48,7 +48,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  const first=signals[0];
  assert.deepEqual(await Store.consumeSignal(envOf(file),{signal:first,...ctx()}),{consumed:true});
  assert.deepEqual(q(file,"SELECT part,source,status,reason,cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' ORDER BY part,source"),[
-  {part:'name',source:'tmdb',status:'due',reason:'new_person',cohort:'history'},{part:'name',source:'wikidata',status:'due',reason:'new_person',cohort:'history'},{part:'person',source:'*',status:'active',reason:'check_membership',cohort:'history'}]);
+  {part:'name',source:'tmdb',status:'due',reason:'new_person',cohort:'history'},{part:'name',source:'wikidata',status:'due',reason:'new_person',cohort:'history'},{part:'person',source:'*',status:'active',reason:'check_membership',cohort:'history'},{part:'portrait',source:'tmdb',status:'due',reason:'new_person',cohort:'history'},{part:'portrait',source:'wikidata',status:'due',reason:'new_person',cohort:'history'}]);
  assert.equal((await Store.consumeSignal(envOf(file),{signal:first,...ctx()})).reason,'already_consumed','replay writes nothing');
  const before=q(file,'SELECT COUNT(*) n FROM person_enrichment_state')[0].n;
  // guards: stale generation, expired lease, wrong version
@@ -71,7 +71,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
 
  // changed: epochs and reopening of finished work, one unit at a time
  const work=(await Store.dueWork(envOf(file),{now:AT,cohort:'history'}));
- assert.deepEqual(work.map(w=>w.personId+'/'+w.source),['person:tmdb_actor/1/tmdb','person:tmdb_actor/1/wikidata']);
+ assert.deepEqual(work.map(w=>w.part+'/'+w.source),['name/tmdb','name/wikidata','portrait/tmdb','portrait/wikidata']);
  const planned=work[0];
  assert.deepEqual(await Store.recordOutcome(envOf(file),{work:planned,outcome:{status:'complete',sourceVersion:'tmdb:v1',codeVersion:'pn-1',recheckAt:'2026-12-10T00:00:00.000Z'},...ctx()}),{recorded:true});
  assert.deepEqual(await Store.recordOutcome(envOf(file),{work:planned,outcome:{status:'complete'},...ctx()}),{recorded:false,reason:'guarded_out'},'a replayed outcome at the old revision is refused');
@@ -89,9 +89,9 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  // failure bookkeeping
  const fresh=(await Store.dueWork(envOf(file),{now:AT,cohort:'new'})).find(w=>w.source==='wikidata');
  await Store.recordOutcome(envOf(file),{work:fresh,outcome:{status:'due',failureClass:'transport',failureSignature:'http_503',retryAt:'2026-12-05T10:01:00.000Z'},...ctx()});
- const failedRow=q(file,"SELECT status,failures,transport_streak,failure_class,retry_at FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND source='wikidata'")[0];
+ const failedRow=q(file,"SELECT status,failures,transport_streak,failure_class,retry_at FROM person_enrichment_state WHERE person_id='person:tmdb_actor/1' AND part='name' AND source='wikidata'")[0];
  assert.deepEqual(failedRow,{status:'due',failures:1,transport_streak:1,failure_class:'transport',retry_at:'2026-12-05T10:01:00.000Z'});
- assert.ok(!(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).some(w=>w.source==='wikidata'&&w.personId==='person:tmdb_actor/1'),'a backed-off row leaves the window');
+ assert.ok(!(await Store.dueWork(envOf(file),{now:AT,cohort:'history'})).some(w=>w.part==='name'&&w.source==='wikidata'&&w.personId==='person:tmdb_actor/1'),'a backed-off row leaves the window');
  // metrics
  const metrics=await Store.metrics(envOf(file));
  assert.ok(metrics.backlog>=1&&metrics.total>=2);
@@ -126,7 +126,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  const page1=await Store.dueWork(envOf(file),{now:AT,cohort:'history',limit:2});
  const page2=await Store.dueWork(envOf(file),{now:AT,cohort:'history',after:page1.at(-1).cursor,limit:2});
  assert.equal(page1.length,2);assert.equal(page2.length,2);
- assert.equal(new Set([...page1,...page2].map(w=>w.personId+w.source)).size,4,'no row twice across pages');
+ assert.equal(new Set([...page1,...page2].map(w=>w.personId+w.part+w.source)).size,4,'no row twice across pages');
 }
 // P1 re-arm fencing: an ordinary IN-FLIGHT due row is fenced by a causal change, before and after the signal is consumed
 {

@@ -4,8 +4,7 @@
 // R2 source (scripts/events-history-map.mjs r2Source over the bucket-scoped Object Read client, strict listing, zero retries) and the strict production D1 binding the other
 // operators use (createD1Adapter over the pinned production target, createPublishedBinding, exactBinding/accountedFetch, zero write retries). DORMANT: merging this file authorizes
 // nothing. Every write command requires --target iptv, --confirm <the command>, --operator-sha256 <the composite digest --pins/--status prints> and --go <the HTTPS link of the
-// recorded owner GO>, so a GO names the exact bytes; a changed pin is a fresh GO. There is no final-pass or switch command BY DESIGN: kind 'final', the authority marker and any
-// quiescence belong to AIR-720. The import is online (legacy writers keep running, authority stays r2/0, archive rows stay hidden); it never writes R2, never deletes, and never
+// recorded owner GO>, so a GO names the exact bytes; a changed pin is a fresh GO. The `final` listing kind is the H-3 fenced pass and runs only under a closed, drained write admission; there is no switch command BY DESIGN (the marker belongs to scripts/events-authority-switch-production.mjs). The import is online (legacy writers keep running, authority stays r2/0, archive rows stay hidden); it never writes R2, never deletes, and never
 // touches anything outside events/items/ plus the one read-only removal-queue document the operator supplies by file for --legacy-link.
 //
 //   --pins       no credential, no network: tool/mapping versions, the composite operator digest and every pinned file digest, the checkout commit. Prints what a GO must name.
@@ -35,16 +34,21 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
+import {legacyEventWritesDrained} from '../src/event-authority.js';
+import {ARCHIVE_INSERT} from '../src/event-record-store.js';
 import {r2Source} from './events-history-map.mjs';
 import {TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,parseLegacyKey,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
 
+// The ONE statement that may travel with bound parameters: the archive parent INSERT (see createPublishedBinding).
+export const BOUND_STATEMENTS=Object.freeze(new Set([ARCHIVE_INSERT]));
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes a GO pins: this driver, the library it drives, the read-only source and its client, the strict D1 wiring it reuses, and the applied manifest migration.
-export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-record-store.js','src/event-authority.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
 export const WRITE_COMMANDS=Object.freeze(['listing','read','apply','record-conflict','record-exception','exceptions-apply']);
 export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins']);
-export const LISTING_KINDS=Object.freeze(['baseline','verification']);
+// `final` is the H-3 fenced pass of the C2 window: it is accepted by the argument gates like the others (same pin, GO and write gates) but EXECUTES only while the temporary write admission is installed, CLOSED and drained (zero unresolved registrations).
+export const LISTING_KINDS=Object.freeze(['baseline','verification','final']);
 // Per-invocation bounds (a measurement-scale control, not a product cap: resumable sweeps continue past them). Defaults are the plan's; the hard caps refuse larger asks.
 export const DEFAULT_MAX_ROWS=250,HARD_MAX_ROWS=1000,DEFAULT_PAGE_SIZE=200,HARD_PAGE_SIZE=500;
 const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
@@ -171,6 +175,10 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    return {summary,detail:summary};
   }
   case 'listing':{
+   if(args.kind==='final'){
+    const drain=await legacyEventWritesDrained(env);
+    if(drain.drained!==true)throw new OperatorStop('final_pass_requires_drained_admission',3,{installed:drain.installed,closed:drain.closed,unresolved:drain.unresolved.length});
+   }
    const pass=await listingPass(env,source,{kind:args.kind,maxPages:args.maxPages??Infinity});
    return {summary:{command,kind:args.kind,pass},detail:pass};
   }
@@ -261,15 +269,15 @@ export function latchWriteUncertain(adapter,state={uncertain:false}){
   try{return await adapter[method](...args);}
   catch(error){if(isWriteUncertain(error))state.uncertain=true;throw error;}
  };
- return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
+ return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),...(typeof adapter.executeEntries==='function'?{executeEntries:guarded('executeEntries')}:{}),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
 }
-function openProductionBinding(env,fetchImpl,ctx){
+export function openProductionBinding(env,fetchImpl,ctx){
  const target=productionTarget(env);
  const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
  return {adapter,target,async binding(){
   const described=await adapter.describe();
   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
-  return exactBinding(createPublishedBinding(adapter),adapter);
+  return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
 function openProductionSource(env,fetchImpl){

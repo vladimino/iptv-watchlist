@@ -238,7 +238,9 @@ export async function trackWrites(adapter,ctx){
  const {trackProductionWrites}=await import('./published-epg-production.mjs');
  const tracked=trackProductionWrites(adapter,ctx);
  const guarded=run=>async(...args)=>{try{return await run(...args);}catch(error){ctx.everUncertain=true;throw error;}};
- return {...tracked,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
+ // AIR-930: the published binding of main may offer `executeEntries` (bound statements, AIR-720). This operator sends rendered statements only, and that path would bypass the uncertainty latch: it is never exposed here.
+ const {executeEntries:_bound,...rest}=tracked;
+ return {...rest,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
 }
 export const writeStateOf=ctx=>ctx?.everUncertain?'unknown':(ctx?.writeState??'none');
 
@@ -498,6 +500,8 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
  return async(url,init={})=>{
   stats.requests++;
   const response=await fetchImpl(url,init);
+  // An HTTP 429 LATCHES at this boundary, whatever a caller later does with the error: `halted` is never cleared inside a run.
+  if(response?.status===429){stats.halted=true;stats.rateLimited=(stats.rateLimited||0)+1;}
   try{
    const payload=await response.clone().json();
    for(const item of Array.isArray(payload?.result)?payload.result:[]){stats.rowsRead+=Number(item?.meta?.rows_read||0);stats.rowsWritten+=Number(item?.meta?.rows_written||0);}
@@ -505,7 +509,7 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
   return response;
  };
 }
-async function openProductionBinding(env,fetchImpl){
+export async function openProductionBinding(env,fetchImpl){
  const {createD1Adapter}=await import('./d1-adapter.mjs');
  const {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
  const ctx={writeState:'none',transport:{requests:0,rowsRead:0,rowsWritten:0}};

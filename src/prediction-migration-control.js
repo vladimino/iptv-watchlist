@@ -1,8 +1,11 @@
-// AIR-834 (ADR 0245 decision 16, node P18), second rework after the independent re-review of PR 1289. DORMANT: no importer, reads only, applies nothing.
+// AIR-834 (ADR 0245 decision 16, node P18), second rework after the independent re-review of PR 1289. Since AIR-864 (S2)
+// the statement builders below are the PRODUCER contract of the live legacy writers (prediction-d1, prediction-aux-d1,
+// prediction-recovery-intent import them; the Worker bundle scopes this module as PredictionMigrationControl). The
+// CONSUMER half below them (readControl, verifyCoverage, completion, …) still has no production caller: P8/P11 will call it.
 // CONSUMER side of two explicit contracts whose PRODUCER side (schema S1, writer integration S2) is separate inert delivery work:
 //   1. a temporary committed change journal: typed per-family events with immutable evidence, one commit group per write, commit-level idempotency BEFORE the source mutation;
 //   2. a reversible-until-first-new-commit legacy closure marker (`open` / `fenced`), checked in the SAME batch by every instrumented old writer.
-// The schema is migrations/0068_prediction_migration_control.sql (inert, unapplied). Reference: docs/reference/data/prediction-migration-control-contract.md.
+// The schema is migrations/0068_prediction_migration_control.sql (applied inertly by S1_APPLY, AIR-863; the producer integration is AIR-864 S2). Reference: docs/reference/data/prediction-migration-control-contract.md.
 import {sha256Hex} from './sha256-sync.js';
 
 export const MIGRATION_CONTROL_VERSION=3;
@@ -45,8 +48,12 @@ const failed=(code,detail)=>new MigrationControlError(code,detail);
 const num=v=>v==null?null:Number(v);
 
 // ---- Producer contract, as statement builders (S2 calls exactly these; the tests drive them as the reference) -----------------------------------------------------------------------
-// 1. guard: the control row must exist and be `open`. A missing row makes the subquery 0, so the CAS (ok CHECK =1) refuses the whole batch: an absent marker fails closed.
-export const writerGuardStatement=()=>['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\') WHERE id=1',[]];
+// 1. guard: the control row must exist, be `open`, and match the activation bit the writer observed when it built
+// this batch (review P1.4 residual): a batch prepared inactive that would commit after ENABLE fails the CAS here
+// and the caller's existing retry re-reads authority and journals properly. A missing row makes the subquery 0, so
+// the CAS (ok CHECK =1) refuses the whole batch: an absent marker fails closed. Called without the bit (the
+// consumer-side reference writers), it checks only `state='open'`.
+export const writerGuardStatement=(journalActive)=>['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*) FROM prediction_migration_control WHERE id=1 AND state=\'open\''+(journalActive===true?' AND journal_active=1':journalActive===false?' AND journal_active=0':'')+') WHERE id=1',[]];
 const ACTIVE='EXISTS (SELECT 1 FROM prediction_migration_control WHERE id=1 AND journal_active=1)';
 // Typed events: every field of the family is required (a missing id is refused), the evidence is stored as an immutable JSON payload with its digest.
 export function eventsOf(events){
@@ -228,23 +235,22 @@ export async function verifyCoverage(db,control,checkpoint,{limit=200,meter}={})
   bound:{passId,counters:control.counters,journalHigh:control.journalHigh,fenceEpoch:control.fenceEpoch}};
 }
 
-// One bounded journal page of COMPLETE commit groups. The cursor must sit on a group boundary (0, the activation point or a commit marker); the page is trimmed back to the last commit
-// marker; a single group larger than the page is refused (it would never advance). The page records the cursor it started from.
+// One bounded journal page. The cursor must sit on a group boundary (0, the activation point or a commit marker).
+// Review P1.3: a page may end MID-GROUP (a legal commit group larger than the page — e.g. a 600-record queue prune —
+// must remain consumable; trimming to the last marker would refuse it forever). The page therefore returns rows as
+// read and reports `boundary` (true when the page is empty or ends on a commit marker). Acknowledgement stays
+// boundary-only: `advance` refuses a mid-group page end, `resumePass`/`completion` already require the ack to end
+// on a real commit marker, so a consumer accumulates pages until a boundary page and only then may ack/apply.
 export async function readJournalPage(db,{afterSeq,limit,meter}){
  if(!Number.isInteger(afterSeq)||afterSeq<0)throw failed('journal_cursor','afterSeq');
  if(!Number.isInteger(limit)||limit<2||limit>MAX_PAGE)throw failed('journal_limit','2..'+MAX_PAGE);
- const [at,rows]=await run(db,[
-  ['SELECT kind FROM prediction_change_journal WHERE seq=?',[afterSeq]],
+ const [rows]=await run(db,[
   ['SELECT seq,commit_id AS commitId,family,event_key AS eventKey,kind,evidence_digest AS evidenceDigest,evidence_json AS evidenceJson FROM prediction_change_journal WHERE seq>? ORDER BY seq LIMIT ?',[afterSeq,limit]],
  ],meter);
- if(afterSeq>0&&at[0]&&at[0].kind!=='commit')throw failed('cursor_mid_group',String(afterSeq));
  let out=rows.map(r=>({...r,seq:num(r.seq)}));
  for(let i=0;i<out.length;i++)if(out[i].seq<=(i?out[i-1].seq:afterSeq))throw failed('journal_non_advancing',String(out[i].seq));
- const full=out.length===limit;
- let cut=out.length;while(cut>0&&out[cut-1].kind!=='commit')cut--;
- if(cut===0&&out.length>0&&full)throw failed('journal_group_exceeds_page');
- const complete=out.slice(0,cut);
- return {afterSeq,rows:complete,nextSeq:complete.length?complete[complete.length-1].seq:afterSeq,full};
+ const boundary=!out.length||out[out.length-1].kind==='commit';
+ return {afterSeq,rows:out,nextSeq:out.length?out[out.length-1].seq:afterSeq,full:out.length===limit,boundary};
 }
 
 // ---- Pass identity and the P8 ledger acknowledgement INTERFACE ------------------------------------------------------------------------------------------------------------------------
@@ -256,6 +262,7 @@ export const startPass=control=>({passId:passIdOf(control),afterSeq:control.acti
 export function advance(checkpoint,page,ack){
  if(!page.rows.length)return checkpoint;
  if(page.afterSeq!==checkpoint.afterSeq)throw failed('page_not_at_cursor','the page was read from '+page.afterSeq+' but the cursor is '+checkpoint.afterSeq+': a page may not be skipped');
+ if(!page.boundary||page.rows.at(-1).kind!=='commit')throw failed('ack_not_on_group_boundary','the page ends inside a commit group: accumulate pages until a boundary page before acknowledging');
  if(!ack||ack.passId!==checkpoint.passId)throw failed('foreign_ack');
  const last=page.rows[page.rows.length-1];
  if(ack.appliedSeq!==page.nextSeq||ack.lastCommitId!==last.commitId)throw failed('ack_not_page_end','the ledger has not durably applied exactly this page');

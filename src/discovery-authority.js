@@ -2057,6 +2057,45 @@ export async function applyPosters(env,rows,context={}){
  }
  return {status,batches:1};
 }
+// AIR-721 (prepared single-target repair, NOT reachable from any route, tool, Workflow or Task: no caller outside tests). The one D1 writer of a Discovery title PROOF onto an existing admission. It sets `titleSource` inside the current admission payload of ONE
+// Film and nothing else, and it moves the row to a NEW generation (the invariant of every proof-changing writer, so the commit-time source fence of the localization unit sees the change). It sits behind the same lease and generation fence as every Discovery writer and
+// touches the row only while it is still `current`, a movie, the same TMDB id and canonical identity, at exactly the generation the caller read, with the same stored title and no proof yet. Statuses: `written`, `present` (the same proof is stored: a lost reply or a
+// repeat), `changed` (superseded, another identity, another generation or title, or a different proof). A second proof is never overwritten here.
+const TITLE_PROOF_UPDATE_SQL="UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource',json(?)), generation=? WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND generation=? AND json_extract(payload_json,'$.title')=? AND json_extract(payload_json,'$.titleSource') IS NULL";
+const sameProof=(left,right)=>canonicalJson(left)===canonicalJson(right);
+async function titleProofStatus(db,row){
+ const stored=await one(db,"SELECT generation, canonical_identity, media_kind, payload_json FROM discovery_admission WHERE state='current' AND film_id=? AND tmdb_id=?",[row.filmId,row.tmdbId]);
+ if(!stored||stored.media_kind!=='movie'||stored.canonical_identity!=='tmdb:'+row.tmdbId)return {status:'changed'};
+ let payload=null;try{payload=JSON.parse(stored.payload_json);}catch{return {status:'changed'};}
+ if(payload?.titleSource!=null)return {status:sameProof(payload.titleSource,row.titleSource)&&payload.title===row.title?'present':'changed',generation:Number(stored.generation)};
+ return {status:Number(stored.generation)===row.expectedGeneration&&payload?.title===row.title?'open':'changed',generation:Number(stored.generation)};
+}
+// AIR-721 (P1.5b): the shared pre-flight of the title-proof writer. The same gate and lease the writer's commit-time fence binds (`assertOpen` plus a live, unexpired holder), read BEFORE a caller spends a provider request.
+// It is advisory (the fence of `applyTitleProof` stays the commit-time truth) and writes nothing.
+export async function assertTitleProofLease(env,lease){
+ if(!lease||typeof lease.id!=='string'||!lease.id)throw failed('discovery_lease');
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const live=await readLeaseValue(env,gate);
+ if(!live||live.id!==lease.id||!(live.expiresAt>nowMs()))throw failed('discovery_lease');
+ return {generation:gate.generation,programmeRunId:gate.programmeRunId??null};
+}
+export async function applyTitleProof(env,row,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ if(!row||typeof row.filmId!=='string'||!/^[1-9]\d{0,11}$/.test(String(row.tmdbId))||typeof row.title!=='string'||!row.title||!Number.isSafeInteger(row.expectedGeneration)||!row.titleSource||typeof row.titleSource!=='object'||row.titleSource.languageValue!==row.title)throw failed('discovery_conflict');
+ const target={filmId:row.filmId,tmdbId:String(row.tmdbId),title:row.title,expectedGeneration:row.expectedGeneration,titleSource:row.titleSource};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ if(context.programmeRunId!==undefined&&(gate.programmeRunId??null)!==(context.programmeRunId??null))throw failed('discovery_fence');
+ const db=database(env);
+ const before=await titleProofStatus(db,target);
+ if(before.status!=='open')return {status:before.status==='present'?'present':'changed',generation:before.generation??null,batches:0};
+ const statements=[fence(gate,lease,ADMISSION_FENCE_SQL+' AND programme_run_id IS ?',[gate.programmeRunId]),[FENCE_SQL,[]],[TITLE_PROOF_UPDATE_SQL,[JSON.stringify(target.titleSource),gate.generation+1,target.filmId,target.tmdbId,'tmdb:'+target.tmdbId,target.expectedGeneration,target.title]]];
+ await commit(db,statements);
+ const after=await titleProofStatus(db,target);
+ return {status:after.status==='present'?'written':'changed',generation:after.generation??null,batches:1};
+}
 // AIR-515: the conflict clause keeps a stored https poster when the incoming same-identity film has none, so a landed admission is not byte-equal to
 // what was sent. It has landed when the stored payload is the incoming film with only that preserved poster added: any other difference is not a match.
 function admissionLanded(film,json,storedJson){
@@ -2502,11 +2541,13 @@ export async function confirmWatchlistAdmission(env,{programmeRunId,instanceId,s
  }
  return {handled:true,saved:true};
 }
-export async function writeContinuation(env,record,etag){
+export async function writeContinuation(env,record,etag,options={}){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
+ const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
  const expected=etag==null?null:etag.startsWith('d1:')?Number(etag.slice(3)):NaN;
  if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'continuationRevision')))return {handled:true,saved:false,pinConflict:true};
  const text=JSON.stringify(record??null);
  const revisionSql=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.programmeRunId??null,text]:[record?.programmeRunId??null,text,expected];
@@ -2515,10 +2556,10 @@ export async function writeContinuation(env,record,etag){
  try{
   await commit(database(env),[
    [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${revisionSql}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
- }catch(error){if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false};}throw error;}
+ }catch(error){if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false,...(recoveryPins?{pinConflict:true}:{})};}throw error;}
  return {handled:true,saved:true};
 }
 export async function readWorkflow(env){
@@ -2564,42 +2605,144 @@ export async function readOperationalSnapshot(env){
   window:rows.window?{state:rows.window.state,owner:rows.window.owner,requestedAt:rows.window.requestedAt==null?null:Number(rows.window.requestedAt),expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null,
  }};
 }
+// AIR-881 (ADR 0251). The coherent recovery-proof snapshot: one `batch` of primary-key lookups (D1 runs a batch in one transaction), run only
+// after the legacy proof refused with `status_generation`. The two publication rows are selected INSIDE the batch by subqueries on the status
+// row and on the published pointer, so neither id is chosen by the caller from an earlier read. Read-only. `handled: false` means R2 is the
+// authority and the shape is not available; a record that cannot be parsed is `null` and listed in `unreadable`.
+export async function readRecoveryProofSnapshot(env){
+ const opened=await readAuthority(env);
+ if(!opened.ready)return {handled:false};
+ const db=database(env),wanted=[
+  ['authority','SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId FROM discovery_authority WHERE id=1'],
+  ['transfer','SELECT state FROM discovery_transfer WHERE id=1'],
+  ['status','SELECT programme_run_id AS programmeRunId, generation, payload_json FROM discovery_status WHERE id=1'],
+  ['checkpoint','SELECT programme_run_id AS programmeRunId, generation, hop_id AS hopId, payload_json FROM discovery_checkpoint WHERE id=1'],
+  ['continuation','SELECT revision, programme_run_id AS programmeRunId, payload_json FROM discovery_continuation WHERE id=1'],
+  ['workflow','SELECT revision, instance_id AS instanceId, programme_run_id AS programmeRunId, series, payload_json FROM discovery_workflow WHERE id=1'],
+  ['lease','SELECT lease_id, expires_at FROM discovery_lease WHERE id=1'],
+  ['pointer','SELECT mode, cutover, programme_run_id AS programmeRunId, generation FROM published_epg_authority WHERE id=1'],
+  ['prior','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM discovery_status WHERE id=1)'],
+  ['current','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1)'],
+ ];
+ if(opened.windowTable)wanted.push(['window','SELECT state, expires_at AS expiresAt FROM projector_window WHERE id=1']);
+ let results;
+ try{
+  // ADR 0251 decision 2: only a coherent batch is a snapshot; sequential SELECTs are not an equivalent and are never used here.
+  if(!(binding(db)&&typeof db.batch==='function'))throw failed('discovery_unavailable');
+  results=(await db.batch(wanted.map(([,sql])=>db.prepare(sql).bind()))).map(item=>item.results||[]);
+ }catch(error){throw failed('discovery_unavailable',error);}
+ const rows=Object.fromEntries(wanted.map(([name],index)=>[name,results[index]?.[0]??null])),unreadable=[];
+ const parse=(name,row)=>{if(!row?.payload_json)return null;try{return JSON.parse(row.payload_json);}catch{unreadable.push(name);return null;}};
+ if(!rows.authority||!rows.transfer||rows.authority.mode!=='d1'||rows.authority.cutover!=='open')throw failed('discovery_unavailable');
+ // A missing or malformed lease singleton is not a free lease: `leaseValid` lets the evidence fail closed.
+ const leaseValid=!!rows.lease&&Number.isFinite(Number(rows.lease.expires_at))&&(rows.lease.lease_id==null||typeof rows.lease.lease_id==='string');
+ const lease=rows.lease?.lease_id?{id:rows.lease.lease_id,expiresAt:Number(rows.lease.expires_at)}:null;
+ return {handled:true,statements:wanted.length,unreadable,
+  authority:{generation:Number(rows.authority.generation),programmeRunId:rows.authority.programmeRunId??null,publishedProgrammeRunId:rows.authority.publishedProgrammeRunId??null,transfer:rows.transfer.state},
+  status:rows.status?{programmeRunId:rows.status.programmeRunId??null,generation:Number(rows.status.generation),record:parse('status',rows.status)}:null,
+  checkpoint:rows.checkpoint?{programmeRunId:rows.checkpoint.programmeRunId??null,generation:Number(rows.checkpoint.generation),hopId:rows.checkpoint.hopId??null,record:parse('checkpoint',rows.checkpoint),text:rows.checkpoint.payload_json??null}:null,
+  statusText:rows.status?.payload_json??null,
+  continuation:rows.continuation?{revision:Number(rows.continuation.revision),programmeRunId:rows.continuation.programmeRunId??null,record:parse('continuation',rows.continuation)}:null,
+  workflow:rows.workflow?{revision:Number(rows.workflow.revision),instanceId:rows.workflow.instanceId??null,programmeRunId:rows.workflow.programmeRunId??null,series:rows.workflow.series==null?null:Number(rows.workflow.series),record:parse('workflow',rows.workflow)}:null,
+  lease,leaseValid,
+  pointer:rows.pointer?{mode:rows.pointer.mode,cutover:rows.pointer.cutover,programmeRunId:rows.pointer.programmeRunId??null,generation:Number(rows.pointer.generation)}:null,
+  prior:rows.prior??null,current:rows.current??null,
+  window:rows.window?{state:rows.window.state,expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null};
+}
+// ADR 0251 decision 4. The pins of a `prior_generation_settled` write, appended to the authority statement that already carries the discovery
+// generation compare (so they commit or fail with the record write): the published pointer's run AND generation, the lease condition (no live lease,
+// or exactly the lease the caller holds), and the owner's Workflow identity (instance, series, no hold, not quarantined). Any other write passes no
+// pins and is byte for byte what it was. Returns [sql, params] and the generation the batch must compare.
+function recoveryPinSql(pins){
+ // The evaluated record revisions are part of the pin set; `etagMatchesPin` (below) requires the write's own compare-and-swap to be over exactly them.
+ if(!pins||typeof pins!=='object')return ['',[],null];
+ const pointer=pins.pointer;
+ if(!Number.isInteger(pins.generation)||typeof pointer?.programmeRunId!=='string'||!pointer.programmeRunId||!Number.isInteger(pointer.generation))return null;
+ let sql=" AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=? AND generation=?)",params=[pointer.programmeRunId,pointer.generation];
+ if(typeof pins.leaseId==='string'&&pins.leaseId){sql+=" AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>"+REARM_DB_NOW+")";params.push(pins.leaseId);}
+ else if(pins.noLiveLease===true)sql+=" AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+")";
+ else return null;
+ if(pins.owner){
+  if(typeof pins.owner.instanceId!=='string'||!pins.owner.instanceId||!Number.isInteger(pins.owner.series))return null;
+  sql+=" AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND instance_id=? AND series=? AND COALESCE(json_extract(payload_json,'$.recovery.hold'),0)=0 AND COALESCE(json_extract(payload_json,'$.recovery.quarantined'),0)=0)";
+  params.push(pins.owner.instanceId,pins.owner.series);
+ }
+ return [sql,params,pins.generation];
+}
+// The caller's compare-and-swap etag must be over exactly the revision the evidence was evaluated on; a pin set that names a revision the write is not
+// compare-and-swapping on is a conflict, never carried unused.
+function pinnedRevisionMatches(pins,expected,field){return pins&&Number.isInteger(pins[field])&&expected===pins[field];}
+
 // AIR-524 (ADR 0164). `options.expectedProgrammeRunId` is the controlled rollover's generation pin: the same statement that moves the authority
 // generation (and so commits the executor-record compare-and-swap) also requires that the Discovery programme, the Discovery published pin and
 // the published EPG pointer all still name that run. A publication between the operator's preflight and its swap fails the whole batch, writes
 // nothing and answers `stale: true`. Routine record writes pass no option and are byte-for-byte what they were.
 const WORKFLOW_GENERATION_PIN_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?)";
-export async function writeWorkflow(env,record,etag,options={}){
+// Shared pre-flight of every executor-record write: the authority gate, the expected revision, the bound parameters and the in-statement guards (pause, window, pins). One place, so the plain write
+// and the witness plan of AIR-790 can never disagree about what a legitimate write is. Returns `{early}` (the answer, nothing to commit) or the parts.
+async function workflowWriteParts(env,record,etag,options){
  const gate=await readAuthority(env);
- if(!gate.ready)return {handled:false,saved:false};
+ if(!gate.ready)return {early:{handled:false,saved:false}};
+ const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
  const expected=etag==null?null:String(etag).startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
- if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(etag!=null&&!Number.isInteger(expected))return {early:{handled:true,saved:false}};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'workflowRevision')))return {early:{handled:true,saved:false,pinConflict:true}};
  const text=JSON.stringify(record??null);
  const where=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text]:[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text,expected];
  // ADR 0135: the writer that holds the live lease (an in-flight chunk) finishes; a lease-free writer is refused while the pause is open.
  const gatePriority=priorityGuard(gate,admissionBounds(nowMs()),record?.programmeRunId??null,leaseOf(env));
  const pin=typeof options?.expectedProgrammeRunId==='string'&&options.expectedProgrammeRunId?options.expectedProgrammeRunId:null;
- if(options?.expectedProgrammeRunId!==undefined&&!pin)return {handled:true,saved:false,stale:true};
+ if(options?.expectedProgrammeRunId!==undefined&&!pin)return {early:{handled:true,saved:false,stale:true}};
+ return {gate,recoveryPins,expected,where,params,gatePriority,pin};
+}
+// The answer of a refused write, shared by the plain write and the witness diagnosis: a held projector window and the EPG pause are TYPED refusals (thrown), a pinned write names a moved generation as `stale`,
+// anything else is an ordinary lost compare-and-swap.
+async function workflowRefusal(env,parts,record,error){
+ const {gate,pin,recoveryPins}=parts;
+ await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
+ if(recoveryPins)return {handled:true,saved:false,pinConflict:true};
+ if(pin){
+  // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
+  let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
+  if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
+ }
+ return {handled:true,saved:false};
+}
+export async function writeWorkflow(env,record,etag,options={}){
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin}=parts;
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
  }catch(error){
-  if(error.code==='discovery_fence'){
-   await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
-   if(pin){
-    // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
-    let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
-    if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
-   }
-   return {handled:true,saved:false};
-  }
+  if(error.code==='discovery_fence')return workflowRefusal(env,parts,record,error);
   throw error;
  }
  return {handled:true,saved:true};
+}
+// AIR-790 (ADR 0240 decision 5, class (b), same database). The executor-record write as WITNESS statements of the shared Events publisher: `publishEvent(env,event,{witness})` appends them to ITS batch and asserts
+// each one's change count at commit, so the Event (first visibility, a replay, `report_failed -> final`, a stale outcome) and the record that stops carrying its outbox entry commit or roll back together.
+// The same guards as `writeWorkflow` (the revision compare-and-swap, the generation compare, the pause, the projector window, the pins), with ONE difference forced by the sink: the publisher's assertion
+// INSERT resets `changes()`, so the `changes()=1` chain and the `discovery_cas` statement are replaced by the explicit revision condition and the publisher's own per-statement postcondition.
+// A write without an etag or with a malformed one is not planned. Never executes anything. `diagnose(error)` turns a refused batch into the same TYPED refusals as the plain write
+// (it THROWS `discovery_window` or `discovery_epg_priority`) or answers `{stale|pinConflict|saved:false}`.
+export async function planWorkflowWitness(env,record,etag,options={}){
+ if(etag==null)return {handled:true,saved:false};
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin,expected}=parts;
+ const db=database(env);
+ if(!binding(db))return {handled:true,saved:false};
+ const statements=[
+  [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=?)'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,expected+1,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+ ];
+ return {handled:true,saved:false,planned:true,witness:statements.map(([sql,binds])=>({statement:db.prepare(sql).bind(...binds),changes:1})),diagnose:error=>workflowRefusal(env,parts,record,error)};
 }
 
 export async function readObservationIndex(env,options={}){

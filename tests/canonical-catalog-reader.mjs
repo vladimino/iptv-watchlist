@@ -288,7 +288,9 @@ for(const state of STATES)for(const p of RETIRED){assert.equal(answers[state][p]
 if(!ONLY){
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/scopedReplacing\('src\/canonical-catalog-reader\.js','CanonicalCatalogReader'/,'build.mjs bundles the reader');
- for(const unbundled of ['canonical-producers','canonical-read-model','tmdb-retirement-decisions'])assert.ok(!build.includes('src/'+unbundled+'.js'),unbundled+' stays out of the bundle');
+ // AIR-721: the canonical read model is now bundled for ONE consumer, the Events title presentation (tests/canonical-read-model.mjs pins the single call site).
+ for(const unbundled of ['canonical-producers','tmdb-retirement-decisions'])assert.ok(!build.includes('src/'+unbundled+'.js'),unbundled+' stays out of the bundle');
+ assert.ok(build.includes("scopedImports('src/canonical-read-model.js','CanonicalReadModel'"),'AIR-721 bundles the read model for the Events titles');
  assert.ok(build.includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"),'AIR-499 bundles film-admission for rated_admission_retention');
  const importers=needle=>{const out=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes(needle))out.push(full);}};walk('src');return out.sort();};
  assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/letterboxd-claim-backfill.js','src/prediction-model-input.js'],'the explicit allowlist of the reader\'s importers (the owner-only claim backfill operator imports only the read-only `catalogStartedFilm` for its readback; the dormant prediction model-input adapter, AIR-833, imports only the read-only bulk identity seam `catalogFilmIdentityProofs`)');

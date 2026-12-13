@@ -6,7 +6,7 @@
 **Approval source:** [Product Owner decision recorded by the Delivery Controller, option A+, 2026-12-07](https://github.com/vladimino/iptv-watchlist/pull/1342#pullrequestreview-6229805715), after [independent technical PASS](https://github.com/vladimino/iptv-watchlist/pull/1342#pullrequestreview-6229646208) on HEAD `4737d923`.
 **Related work:** [AIR-880](https://trello.com/c/F525Ultr)
 **Supersedes:** the proof-shape sentence of [ADR 0088](0088-guarded-interrupted-discovery-recovery.md) decision 3 ("Another hop's finished status is not proof") and, only for a hold whose stored checkpoint still matches, the "held until that generation" clause of [ADR 0235](0235-workflow-resumes-an-interrupted-discovery-series.md) decision 3. All other decisions of both records stand.
-**Superseded by:** None
+**Superseded by:** None as a whole. Decision 1's proof shapes are amended by [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) (Accepted 2026-12-09, option A; [approval source](https://github.com/vladimino/iptv-watchlist/pull/1390#issuecomment-7548241436)); the existing same-generation and same-hop shapes remain unchanged.
 
 ## Context
 

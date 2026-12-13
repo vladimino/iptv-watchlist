@@ -26,6 +26,42 @@ async function viewIndexD1Version(env){
  const [prediction,ratings]=await Promise.all([PredictionD1.readPredictionAuthority(env?.DB??null,env),RatingsD1.readRatingsAuthority(env?.DB??null,env)]);
  return 'd1:p'+prediction.generation+'.q'+prediction.queueGeneration+'.r'+ratings.generation;
 }
+// AIR-919 (ADR 0245 P17c). The bounded prediction read of the view consumers. `PredictionViewRead` is NOT in the Worker bundle yet (the real wiring is P17e, AIR-921): while it is undefined, or its
+// route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
+// reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
+// A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_recovery_moved'];
+// A legacy selection returns the closing route observation too: the consumer keeps its unchanged path and still refuses when the route moved during the request. `holder.legacy` carries it to the end of the response.
+const viewPredictionSelect=async(env,holder=null)=>{
+ if(typeof PredictionViewRead==='undefined')return null;
+ const selected=await PredictionViewRead.select(env);
+ if(selected?.legacy){if(holder)holder.legacy=selected;return null;}
+ return selected||null;
+};
+const viewPredictionRefusal=error=>VIEW_PREDICTION_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
+function viewPredictionRefuse(code){const error=new Error(code);error.code=code;return error;}
+// The keys listed are read. A key either has a PROVED answer or the whole answer refuses (typed, never a silent empty entry): `present` and `absent` (a proven absence of a prediction, also a proven absence of
+// any claim, `unresolved`/`no_claim`) carry their entry or none; a genuine prediction `conflict` carries no entry (the existing public contract); everything else (`unknown`, an identity conflict, a redirect or
+// unknown Film where a verified Film was expected, an unreadable or corrupt fingerprint) is unproved and refuses. A fingerprint that is only `undesignated` (no pointer designates a current generation) is withheld,
+// never invented. `sameFilm` lists key pairs that declare the same Film (a catalog record's own `tmdb_<n>` and its lid): both must resolve to the one canonical Film.
+async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
+ const answer=await scope.read([...keys],canonicalMoodFacet);
+ const merged={...index};
+ for(const [key,state] of Object.entries(answer.byKey)){
+  if(state.state==='identity_conflict'||(state.state==='unknown'&&String(state.reason||'').startsWith('identity_'))||(state.state==='unknown'&&state.reason==='not_a_storage_key'))throw viewPredictionRefuse('prediction_view_identity_unproved');
+  if(state.state==='unknown'||state.state==='redirected'||state.state==='unknown_film'||state.fingerprintState==='unknown')throw viewPredictionRefuse('prediction_view_unavailable');
+  if(state.state==='conflict')continue;
+  if(state.entry)merged[key]={...(merged[key]||{}),...state.entry};
+ }
+ for(const [a,b] of sameFilm){
+  const left=answer.byKey[a],right=answer.byKey[b];
+  // A declared pair denotes ONE Film: both spellings must resolve to the same canonical Film. A one-sided mapping (one resolved, the other absent) or two absent keys are not proof of equivalence; the
+  // pair is unproved unless it resolves identically, so the response never assumes a verified Film for a spelling no claim proves.
+  if(left?.filmId&&right?.filmId){if(left.filmId!==right.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');}
+  else if(!!left?.filmId!==!!right?.filmId)throw viewPredictionRefuse('prediction_view_identity_unproved');
+ }
+ return merged;
+}
 const loadJSON=async(env,key,options=null)=>{
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
@@ -481,7 +517,7 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
@@ -502,6 +538,8 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
   if(!Array.isArray(film.shows)||film.showsProgrammeRunId!==programmeRunId)continue;
   const shows=dedupeShows(film.shows).filter(show=>Number(show.start)>from&&Number(show.start)<to).sort((a,b)=>Number(a.start)-Number(b.start)||String(a.channelId||'').localeCompare(String(b.channelId||''),'en'));
   if(!shows.length)continue;
+  // AIR-919: the dry run of the scoped prediction route. It stops here: the film passed every gate that does not need its prediction, so its key is one the real run may offer.
+  if(collectCandidates){collectCandidates.add(id);if(id!=='tmdb_'+String(film.tmdbId)){collectCandidates.declared.add('tmdb_'+String(film.tmdbId));collectCandidates.pairs.push([id,'tmdb_'+String(film.tmdbId)]);}continue;}
   // Checked last, so the count covers only films the response would otherwise offer.
   if(hidden?.(film)){hiddenIdentities.add(identity);continue;}
   // `order` is only the list order and the choice between two ids of one identity (the latest start + 72 h, as before); it is not a field of the entry.
@@ -705,10 +743,14 @@ async function catalogFilmRoute(env,tmdbId){
  const degraded=[],optional=async(name,load)=>{try{return await load();}catch{degraded.push(name);return null;}};
  const publication=await optional('publication',()=>epgPublicationReadOnly(env));
  const pinnedRunId=publication?.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
+ // AIR-919: at the `film_id` prediction route the page reads the ratings-only index and exactly its own two keys through the scoped reader; the default (legacy, or no seam) is the unchanged whole-index read.
+ let predictionScope=null;const routeObservation={legacy:null};
+ try{predictionScope=await viewPredictionSelect(env,routeObservation);}
+ catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  const [programme,watchlist,index,profile]=await Promise.all([
   pinnedRunId?optional('programme',()=>catalogGenerationCopy(env,publication,pinnedRunId,'programme.json')):null,
   optional('watchlist',async()=>composeWatchlistRead(env,await(publication?.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')),null)),
-  optional('index',()=>loadJSON(env,ENRICHMENT_KEY+'view-index.json')),
+  optional('index',()=>predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json')),
   optional('profile',()=>loadJSON(env,profileKey)),
  ]);
  let metadata=null,metaGate=null;
@@ -723,7 +765,13 @@ async function catalogFilmRoute(env,tmdbId){
  }
  const runId=programme?.runId&&programme.runId===pinnedRunId?pinnedRunId:null;
  if(pinnedRunId&&!runId&&!degraded.includes('programme'))degraded.push('programme');
- const freshness=profile?await optional('freshness',()=>predictionFreshness(env,profile)):null;
+ let freshness=null;
+ if(profile&&predictionScope){
+  // AIR-919: at the `film_id` route the currency rule is the pure compatibility rule over the CANONICAL recovery facts the scope supplies; the legacy recovery overlay is never read. Without that proof the answer is typed unavailable.
+  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }
+ else if(profile)freshness=await optional('freshness',()=>predictionFreshness(env,profile));
  // The Letterboxd lid the D1 identity bridge verified for this TMDB id (open marker only): the owner's facts and the stored forecast are indexed under it. A contested or unreadable identity is degraded, never guessed.
  const alias=await optional('identity',async()=>{
   if((await CanonicalCatalogReader.catalogReaderGate(env)).mode!=='d1')return null;
@@ -759,8 +807,9 @@ async function catalogFilmRoute(env,tmdbId){
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
+  if(predictionScope&&!aggregateActive)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
   if(!aggregateActive){
-   if(typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
+   if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
    if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
   }
  }catch(error){
@@ -769,7 +818,10 @@ async function catalogFilmRoute(env,tmdbId){
   throw error;
  }
  let responseRunId=runId;
- let page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});
+ let page;
+ // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
+ try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
+ catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  if(aggregateActive){
   page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
   if(page.showsFromAggregate){
@@ -783,6 +835,14 @@ async function catalogFilmRoute(env,tmdbId){
  }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
+ // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
+ if(predictionScope){
+  try{await predictionScope.still();}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }else if(routeObservation.legacy){
+  try{await routeObservation.legacy.still();}
+  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
+ }
  return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
@@ -882,11 +942,12 @@ async function catalogAvailableRoute(env){
  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
  const watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null;
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null;const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   const programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  const others=Promise.all([watchlistLoad,loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
+  predictionScope=await viewPredictionSelect(env,routeObservation);
+  const others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,publication.authority==='d1'&&!!pinnedRunId);
@@ -894,7 +955,7 @@ async function catalogAvailableRoute(env){
   const read=await catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
   metadata=read.records;metaGate=read.gate;
  }catch(error){
-  const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error);
+  const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
   const faulted=watchlistRouteFault(error)||(error?.watchlistAuthority?json({error:'storage_unavailable',reason:error.code},503):null);
@@ -905,11 +966,38 @@ async function catalogAvailableRoute(env){
  if(pinnedRunId&&!catalog)return json({error:'Catalog generation copy is not in place'},409);
  if(!programme?.runId||!Array.isArray(programme.films))return json({error:'No published programme'},503);
  // The ratings seed is applied to an in-memory copy. GET /api/enrichment/view uses the same overlay and neither persists it.
- const seeded=overlayRatingsSeed(index);
- const freshness=await predictionFreshness(env,profile);
- try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}
- catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}
- return json(catalogAvailable({catalog,programme,watchlist,index:seeded,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,freshness,watchedMarkEnabled:true}));
+ let seeded=overlayRatingsSeed(index);
+ let freshness;
+ if(predictionScope){
+  // AIR-919: the pure compatibility rule over the canonical recovery facts of the scope; no legacy recovery overlay read, typed unavailable without that proof.
+  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);}
+  catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+ }else freshness=await predictionFreshness(env,profile);
+ const finishComposition=async()=>{try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}return null;};
+ if(!predictionScope){const refused=await finishComposition();if(refused)return refused;}
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true};
+ if(predictionScope){
+  // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
+  // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
+  try{
+   const wanted={ids:new Set(),declared:new Set(),pairs:[],add(id){this.ids.add(id);},get keys(){return new Set([...this.ids,...this.declared]);}};
+   catalogAvailable({...inputs,index:seeded,freshness:{...freshness,indexed:()=>true},collectCandidates:wanted});
+   const before=seeded;
+   seeded=await viewPredictionMerge(predictionScope,seeded,wanted.keys,{sameFilm:wanted.pairs});
+   for(const key of wanted.declared)if(!wanted.ids.has(key)&&!Object.hasOwn(before,key))delete seeded[key];
+  }catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+  // The closing observations come last, after the scoped reads and the metadata and Watchlist closing checks: the selected route and the identity read-sets must still hold for the WHOLE composed answer.
+  const refused=await finishComposition();if(refused)return refused;
+  let answer;
+  // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
+  try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  return json(answer);
+ }
+ const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
+ // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
+ if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ return json(legacyAnswer);
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. Every other film is only looked at by the identity bridge
@@ -978,7 +1066,9 @@ async function saveWatchlistRoot(env,value){
  const out=await PublishedEpg.putWatchlistRoot(env,value);
  return out.blocked?{skipped:'watchlist_root_not_writable'}:{etag:out.etag};
 }
-const saveJSON=async(env,key,value,context=undefined)=>{
+// AIR-720: a legacy journal key is written inside the in-flight bracket (one shared seam, `legacyJournalEffect`); every other key is untouched.
+const saveJSON=(env,key,value,context=undefined)=>/^events\/(items|pub)\//.test(String(key))?legacyJournalEffect(env,'journal',()=>saveJSONUnbracketed(env,key,value,context)):saveJSONUnbracketed(env,key,value,context);
+const saveJSONUnbracketed=async(env,key,value,context=undefined)=>{
  await epgStepGuard(env);
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
@@ -1053,7 +1143,15 @@ function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'eve
 async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
 function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
 function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
-async function eventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
+// AIR-720 (review of PR 1434, P1.2): "is this frozen run-record Event visible" is decided by the ONE Events authority. `d1` asks the exact-visibility proof of the run-record adapter (a typed error for a conflicting,
+// corrupt or unreadable store, never "not visible"); an unreadable marker is an explicit refusal; only the legacy route reads the R2 journal. No journal get, head or list happens after the switch.
+async function eventDelivered(env,event){
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1')return RunRecordEventVisibilityD1.runRecordEventVisible(env,event);
+ return legacyEventDelivered(env,event);
+}
+async function legacyEventDelivered(env,event){const payload=await loadJSON(env,removalEventKey(event));if(!payload)return false;if(Number(event?.pub)!==2)return true;if(typeof publicationReady!=='function'||typeof payloadAgrees!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}if(!payloadAgrees(payload,event))return false;return publicationReady(env,payload);}
 function mergeRemovalEvent(stored,incoming){
  if(stored?.type!=='watchlist'||stored.id!==incoming.id||!Array.isArray(incoming.removed))return incoming;
  const previous=new Map((stored.removed||[]).map(film=>[String(film.id),film]));
@@ -1069,6 +1167,11 @@ function withRemovalRatings(event,ratings,observedAt){
 async function enrichRecentRemovalRatings(env,ratings,observedAt){
  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
  if(!Object.values(source).some(value=>confirmedHalfStar(value)!=null))return;
+ // AIR-720: a best-effort mutation with no durable witness. `d1` runs the delivered recent-window form against the D1 feed (each Event one checked revision); an unreadable marker does nothing (the next
+ // ratings step finds the Event still unrated); `legacy` is the R2 scan below, whose writes take the fresh precheck.
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return;
+ if(route==='d1'){if(typeof EventReferenceD1!=='undefined')try{await EventReferenceD1.enrichRecentRemovalRatingsD1(env,ratings,observedAt);}catch{}return;}
  if(typeof env.BUCKET?.list==='function'){
   try{
    let cursor,seen=0;
@@ -1140,7 +1243,16 @@ function removalExpectedIdentity(key){
  return null;
 }
 function sameRemovalIdentity(event,expected){return !!event&&String(event.id)===expected.id&&String(event.type)===expected.type;}
-async function writeEvent(env,event,key=removalEventKey(event),expected=null){
+// AIR-720 (ADR 0240 decision 8): EVERY legacy write to the R2 journal (`events/items/`, `events/pub/`) takes a FRESH precheck of the one Events authority marker. `d1` and an unreadable marker
+// refuse it (the caller keeps its pending mark and retries), `r2` and a not-installed marker pass. It is a precheck, not a transaction with the R2 put: the cross-store guarantee is the C2
+// quiescence and drain proof (docs/runbooks/events-c2-path-matrix.md), and the D1 side is fenced inside the publisher's own batch.
+// The ONE shared seam of every legacy R2 journal effect (C2 write admission): the marker/closed precheck, an atomic in-flight registration, the effect, then release after a KNOWN settlement (src/event-authority.js `withLegacyEventWrite`).
+async function legacyJournalEffect(env,writer,effect){
+ if(typeof EventAuthority==='undefined'||typeof EventAuthority.withLegacyEventWrite!=='function')return effect();
+ return EventAuthority.withLegacyEventWrite(env,writer,effect);
+}
+async function writeEvent(env,event,key=removalEventKey(event),expected=null){return legacyJournalEffect(env,'journal',()=>writeEventLegacy(env,event,key,expected));}
+async function writeEventLegacy(env,event,key,expected){
  if(expected&&!sameRemovalIdentity(event,expected)){const error=new Error('event_identity');error.code='event_identity';throw error;}
  if(event?.type!=='watchlist'){
   if(Number(event?.pub)===2){
@@ -1170,18 +1282,30 @@ async function writeEvent(env,event,key=removalEventKey(event),expected=null){
  throw new Error('Watchlist event changed during write');
 }
 // AIR-361: a `ratings` event is immutable and its id is the runId: a second put of the same run finds the key and keeps the first.
-async function writeRatingsEvent(env,event){if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';}
+async function writeRatingsEvent(env,event){
+ // AIR-720: the historical Ratings carrier's one delivery seam. `d1` is the run-record adapter's form (published and proven visible BEFORE it answers); an unreadable marker answers 'failed' so the
+ // obligation stays owed with the carrier's own back-off; `legacy` is the unchanged R2 put behind the fresh precheck.
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return 'failed';
+ if(route==='d1'&&typeof RunRecordEventVisibilityD1!=='undefined')return RunRecordEventVisibilityD1.writeRatingsEventD1(env,event);
+ return legacyJournalEffect(env,'ratings',async()=>{if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';error.noEffect=true;throw error;}return commitPublishedPayload(env,event);}const saved=await env.BUCKET.put(removalEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});return saved!==null?'written':'exists';});}
 // AIR-410: a `discovery` event is immutable and its id is the tick id: a second put of the same tick finds the key and keeps the first.
 // One Discovery event per generation and hour (ADR 0118): the put is create-only, so a repeat keeps the first. The only replacements allowed are of a REPORT (`kind` `hour`)
 // over the `report_failed` notice, or over the `provisional` empty report published without the record write (a window held), of the same hour, by a compare-and-swap on the notice's etag: a report always wins over its hour's notice, a notice never replaces
 // anything, so the Events Log cannot hold two events for one hourly firing and the deltas of a report are never dropped because a notice got there first.
+// The caller-facing result of a failed publication commit is 'failed', normalized OUTSIDE the bracket: an exception of the commit has an UNKNOWN outcome, so it must leave the in-flight registration unresolved
+// (the drain proof never reports zero over it) and only then become the result the caller always saw.
 async function writeDiscoveryEvent(env,event){
+ try{return await legacyJournalEffect(env,'discovery',()=>writeDiscoveryEventLegacy(env,event));}
+ catch(error){if(error&&error.discoveryCommitFailed===true)return 'failed';throw error;}
+}
+async function writeDiscoveryEventLegacy(env,event){
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
  if(Number(event?.pub)===2){
   if(typeof commitPublishedPayload!=='function')return 'failed';
-  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch{return 'failed';}
+  try{return await commitPublishedPayload(env,event,{replaceIf:event?.kind==='hour'?stored=>stored?.kind==='report_failed'||(stored?.provisional===true&&event.provisional!==true):null});}catch(error){const failure=error&&typeof error==='object'?error:new Error(String(error));failure.discoveryCommitFailed=true;throw failure;}
  }
  const key=removalEventKey(event),httpMetadata={contentType:'application/json'};
  const saved=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagDoesNotMatch:'*'}});
@@ -1216,18 +1340,81 @@ async function presentRatingsEvents(env,events){
   }
  }catch{}
 }
+// AIR-721: read-side presentation only. Every structured film reference of a listed event (Started/Unstarted `film`, Watchlist `added`/`removed`, Ratings `details.added/updated/rated/resolved`, Prediction `details.success/failure`)
+// is shown with the Film's CURRENT localized title when its identity is proven (one trusted owner of its TMDB or Letterboxd claim, bulk identity proof, no retirement or conflict, same claim as the reference). Anything else keeps
+// the stored text. Nothing is written and the stored event, its id, key, cursor and order are untouched; a later localization changes only the next read. One batched read per page, no per-film statement, no external call.
+function eventFilmRefs(events){
+ const refs=[],take=(film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey]});};
+ for(const event of events||[]){
+  if(!event||typeof event!=='object')continue;
+  if(event.type==='started'||event.type==='unstarted')take(event.film,'id');
+  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(film,'id');}
+  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'id');}
+  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'filmId');}
+ }
+ return refs;
+}
+async function presentEventFilmTitles(env,events){
+ try{
+  if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
+  const refs=[],queries=[];
+  for(const ref of eventFilmRefs(events)){
+   const id=typeof ref.id==='string'?ref.id:'',tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id),stated=ref.film.tmdb!=null&&/^[1-9]\d{0,11}$/.test(String(ref.film.tmdb))?String(ref.film.tmdb):null;
+   if(tmdb){if(stated!==null&&stated!==tmdb[1])continue;ref.key=CanonicalCatalogReader.eventFilmKey('tmdb',tmdb[1]);queries.push({scheme:'tmdb',value:tmdb[1]});}
+   else if(/^[A-Za-z0-9_-]{1,80}$/.test(id)&&!id.startsWith('tmdb_')){ref.key=CanonicalCatalogReader.eventFilmKey('letterboxd',id,stated);queries.push({scheme:'letterboxd',value:id,tmdb:stated});}
+   else continue;
+   refs.push(ref);
+  }
+  if(!refs.length)return;
+  const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
+  for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
+ }catch{}
+}
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
-async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
+async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);await presentEventFilmTitles(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
 async function eventPage(env,cursor,after){
+ // AIR-720 (ADR 0240 decision 8): after the switch the D1 feed is the ONE reader. The marker is read per request; `d1` never falls back to the legacy journal, and an unreadable marker or
+ // store is an explicit degraded answer (the route's 503), not a legacy page. Before the switch this branch is not taken and the merged reader below is unchanged.
+ if(env?.DB&&typeof EventAuthority!=='undefined'&&typeof EventRecordReader!=='undefined'){
+  const route=await eventsRoute(env);
+  if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+  if(route==='d1'){
+   const degraded=()=>{const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';return wrapped;};
+   // A page is only ever emitted COMPLETE and of ONE revision: every continuation is pinned to the revision of the first page; a moved revision re-reads the whole page (bounded), a missing or failing continuation is the explicit degraded answer, never a partial success.
+   let page;
+   for(let attempt=1;;attempt++){
+    try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
+    catch(error){if(error?.code==='invalid_cursor')throw error;throw degraded();}
+    try{
+     page.events=await Promise.all(page.events.map(async event=>{
+      let refs=event.refs,more=event.refsMore;
+      while(more){const next=await EventRecordReader.readEventRefs(env,{id:event.id,role:more.role,ord:more.ord,expectRev:event.rev});if(!next)throw degraded();refs=refs.concat(next.refs);more=next.more;}
+      return EventLegacyShape.legacyShape(event,refs);
+     }));
+     break;
+    }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
+   }
+   shapeListedEvents(page.events);
+   await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+   return page;
+  }
+ }
  // No D1 binding is the legacy-only fixture environment. Production always binds DB. A bound database that cannot be read is not this path: the merged reader answers 503.
  if(typeof readMergedEventPage==='function'&&env?.DB){
   const merged=await readMergedEventPage(env,{cursor,after,shape:shapeListedEvents});
-  if(merged){await presentRatingsEvents(env,merged.events);return merged;}
+  if(merged){await presentRatingsEvents(env,merged.events);await presentEventFilmTitles(env,merged.events);return merged;}
  }
  if(after!=null&&after!==''){const error=new Error('invalid_cursor');error.code='invalid_cursor';throw error;}
  return legacyEventPage(env,cursor);
 }
-async function bootstrapEvents(env){if(await loadJSON(env,'events/bootstrap.json'))return;
+// AIR-720 (P1.2): the one-shot baseline writer of the LEGACY journal. After the switch the baseline history IS the imported archive, so there is nothing to bootstrap and the route touches no R2 object; an unreadable marker is the
+// explicit degraded answer. Only the legacy route keeps the original behaviour.
+async function bootstrapEvents(env){
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1')return 'retired';
+ if(await loadJSON(env,'events/bootstrap.json'))return;
  // Started marks come from the one authority of the request; an unreadable D1 marker or row set stops the bootstrap before any event is written.
  const authority=await startedAuthority(env);let marks=[];
  if(authority.state==='closed')throw new StartedStorageError();
@@ -1251,6 +1438,24 @@ async function startedFilms(env){
  return r2StartedFilms(env);
 }
 async function r2StartedFilms(env){let cursor;const ids=[];do{const page=await env.BUCKET.list({prefix:'started/',include:['customMetadata'],...(cursor?{cursor}:{})});for(const object of page.objects){const match=object.key.match(/^started\/([a-zA-Z0-9_-]+)\.json$/);if(match&&object.customMetadata?.started!=='false')ids.push(match[1]);}cursor=page.truncated?page.cursor:undefined;}while(cursor);return ids;}
+// AIR-720 (ADR 0240 decision 5, `started` / `unstarted`): a mark's Event is delivered on the route of THIS moment by the delivered adapter (src/started-events-d1.js): `legacy` runs the unchanged
+// `writeEvent`, `d1` publishes through the shared publisher, and an unreadable marker refuses BEFORE anything is committed. The adapter module is always present in the Worker bundle; a context
+// without it is the legacy-only fixture environment (the same convention as EpgCheckpointD1 above), whose behaviour is the pre-AIR-720 sequence.
+const startedEventsRefusal=out=>json({error:'Events are not available right now, retry',code:String(out?.reason||'event_unavailable').slice(0,80)},503,{'Retry-After':'1'});
+async function repeatStartedEvent(env,previous){
+ if(!previous?.lastEvent)return {ok:true};
+ if(typeof StartedEventsD1==='undefined'){await writeEvent(env,previous.lastEvent);return {ok:true};}
+ return StartedEventsD1.repeatMark(env,previous,{legacyWrite:event=>writeEvent(env,event)});
+}
+async function commitStartedMark(env,{previous,mark,filmId}){
+ if(typeof StartedEventsD1==='undefined'){
+  if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
+  const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark});
+  if(committed.ok)await writeEvent(env,mark.lastEvent);
+  return committed.ok?{ok:true}:{ok:false,stage:'commit',reason:committed.reason};
+ }
+ return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
+}
 async function setStarted(env,body){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
@@ -1258,6 +1463,8 @@ async function setStarted(env,body){
  if(authority.state==='closed')return json({error:STARTED_UNAVAILABLE},503);
  if(authority.writes==='held')return json({error:STARTED_READ_ONLY},503);
  const d1=authority.state==='d1',key='started/'+body.id+'.json';
+ // AIR-720 (P1.2): the Events route and the Started store move together. A Started store that is not yet D1 cannot publish its Event after the Events switch (its mark is an R2 object, its Event a D1 row): refused whole, before any read or write.
+ if(!d1&&typeof StartedEventsD1!=='undefined'&&await eventsRoute(env)!=='legacy')return json({error:STARTED_UNAVAILABLE},503);
  const readPrevious=async()=>d1?StartedD1.readMark(env,body.id):{ok:true,mark:await loadJSON(env,key)};
  const first=await readPrevious();
  if(!first.ok)return json({error:STARTED_UNAVAILABLE},503);
@@ -1273,7 +1480,7 @@ async function setStarted(env,body){
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the identity is not judged.
-  if(wasStarted===body.started){if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);return json({id:body.id,started:body.started});}
+  if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
   if(body.started&&lookup.state==='conflict')return json({error:'Conflicting film identity'},409);
   if(body.started&&lookup.state==='retired')return json({error:'Film retired'},410);
@@ -1293,18 +1500,18 @@ async function setStarted(env,body){
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
    await writeEvent(env,event);return json({id:body.id,started:body.started});
   }
-  // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own key). If that write fails
-  // the request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten.
-  if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
-  const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}});
-  // The event is written after the mark commit, as before; a request that dies in between is repaired by the same-state repeat above, which delivers the stored event under its own id.
-  if(committed.ok){await writeEvent(env,event);return json({id:body.id,started:body.started});}
-  if(committed.reason==='conflict'&&attempt<2){
+  // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
+  // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
+  // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
+  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
+  if(committed.ok)return json({id:body.id,started:body.started});
+  if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
    const fresh=await StartedD1.readMark(env,body.id);
    if(!fresh.ok)return json({error:STARTED_UNAVAILABLE},503);
    previous=fresh.mark;continue;
   }
+  if(committed.stage&&committed.stage!=='commit')return startedEventsRefusal(committed);
   return json({error:committed.reason==='writes_held'?STARTED_READ_ONLY:STARTED_UNAVAILABLE},503);
  }
 }
@@ -1604,6 +1811,11 @@ async function storedRemovalRatings(env,event){
  }catch{return {event,probed:ids.length,rated:0,failed:true};}
 }
 async function persistEvents(env,run,report){
+ // AIR-720: the journal written with the watchlist and the scan. `d1` publishes the fixed watchlist Event through the run-record adapter, in the SAME checked checkpoint composition as the flush;
+ // an unreadable marker THROWS (a silent skip would leave the run without its Event and the step retries the same frozen events); `legacy` is the R2 loop below.
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ if(route==='d1'){await RunRecordEventVisibilityD1.publishRunRecordJournalD1(env,run,{saveWith:runRecordSaveWith(env),enrich:event=>storedRemovalRatings(env,event)});return;}
  for(let index=0;index<run.events.length;index++){
   const event=run.events[index];
   if(event?.type==='epg'||event?.type==='watchlist'&&!run.watchlistEventFixed)continue;
@@ -1622,7 +1834,10 @@ async function persistEvents(env,run,report){
 // has its event under the scan time (written by code before AIR-390, in a seal that spans a deploy) keeps it and gets no second one.
 async function prepareEpgCompletion(env,run,report){
  const base=(run.events||[]).find(item=>item?.type==='epg');
- const legacyEpg=!!base&&!!await loadJSON(env,removalEventKey({at:report.updatedAt,id:base.id}));
+ // An event of this identity already stored under the scan time (written by code before AIR-390). After the switch the question is asked of the D1 record, never of the R2 journal. Only an exactly VISIBLE record proves delivery; a conflicting, corrupt or unreadable one throws its typed error (the pending witness is kept and the completion is blocked), and a missing or owed one is not delivered.
+ const epgRoute=base?await eventsRoute(env):'legacy';
+ if(epgRoute==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
+ const legacyEpg=!!base&&(epgRoute==='d1'?await RunRecordEventVisibilityD1.runRecordEventVisible(env,epgEvent(report,base.id)):!!await loadJSON(env,removalEventKey({at:report.updatedAt,id:base.id})));
  if(!run.completedAt&&!legacyEpg){
   run.completedAt=new Date().toISOString();
   if(base){const rebuilt=base.at===report.updatedAt?base:epgEvent(report,base.id);run.epgEventPending={...rebuilt,at:run.completedAt,...(Number(base.pub)===2?{pub:2}:{})};}
@@ -1659,10 +1874,31 @@ async function watchlistEventOwed(env,run){
  if(run?.watchlistEventPending)return true;
  if(Array.isArray(run?.watchlistRemovalFilms)&&run.watchlistRemovalFilms.length)return true;
  if(!run?.watchlistEventFixed)return false;
+ // A marker or store that cannot answer keeps the Event OWED (the run is not completed and the next sync does not start over it): never a false "delivered".
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return true;
+ if(route==='d1'){
+  try{return await RunRecordEventVisibilityD1.watchlistEventOwedD1(env,run);}catch(error){console.error(JSON.stringify({event:'watchlist_event_owed_unreadable',code:String(error?.code||'failed').slice(0,80),runId:String(run?.runId||'').slice(0,64)}));return true;}
+ }
  return !(await watchlistEventStored(env,run));
 }
+// AIR-720: the Events route of ONE flush, read from the single marker. 'legacy' keeps today's R2 path (behind the precheck of writeEvent), 'd1' publishes through the run-record adapter, whose
+// acknowledgement is the SAME checked checkpoint batch (the run record is a D1 row set), and 'unavailable' leaves the mark pending and writes nothing: never a legacy default.
+async function eventsRoute(env){
+ if(typeof EventAuthority==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
+const runRecordSaveWith=env=>(run,compose)=>EpgCheckpointD1.saveRun(env,run,{...checkpointStep(env),compose});
 async function flushWatchlistEvent(env,run){
  if(!run?.watchlistEventFixed)return false;
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){run.watchlistEventPending=true;console.error(JSON.stringify({event:'watchlist_event_pending',reason:'authority_unavailable',runId:String(run.runId||'').slice(0,64)}));return false;}
+ if(route==='d1'){
+  try{
+   const out=await RunRecordEventVisibilityD1.flushWatchlistRunEventD1(env,run,{saveWith:runRecordSaveWith(env),enrich:event=>storedRemovalRatings(env,event)});
+   return ['acknowledged','none','visible'].includes(out?.outcome);
+  }catch{run.watchlistEventPending=true;console.error(JSON.stringify({event:'watchlist_event_pending',runId:String(run.runId||'').slice(0,64)}));return false;}
+ }
  const index=(run.events||[]).findIndex(item=>item?.type==='watchlist');
  if(index<0||!Number.isFinite(Date.parse(run.events[index].at)))return false;
  try{
@@ -1685,6 +1921,13 @@ async function flushWatchlistEvent(env,run){
 }
 async function flushEpgEvent(env,run){
  if(!run.epgEventPending)return;
+ const route=await eventsRoute(env);
+ if(route==='unavailable'){console.error(JSON.stringify({event:'epg_event_pending',reason:'authority_unavailable',runId:String(run.runId||'').slice(0,64)}));return;}
+ if(route==='d1'){
+  try{await RunRecordEventVisibilityD1.flushEpgRunEventD1(env,run,{saveWith:runRecordSaveWith(env)});}
+  catch{console.error(JSON.stringify({event:'epg_event_pending',runId:String(run.runId||'').slice(0,64)}));}
+  return;
+ }
  try{
   await writeEvent(env,run.epgEventPending);
   const pending=run.epgEventPending;delete run.epgEventPending;
@@ -1740,12 +1983,15 @@ async function copyEpgGeneration(env,runId){
 // the published pointer, the lease and the commit's run are unchanged. Any fence loss throws before anything is published.
 // `timing`, when given, receives the milliseconds of the bucket put alone (AIR-444): the fence and the serialization are not in it.
 async function writeLedgerSegment(env,key,value,fence,timing=null){
- await fence();const text=JSON.stringify(value);
+ // AIR-917: the body is encoded ONCE and these same bytes are hashed, stored and counted. Before, the JSON text was encoded for the digest, encoded again for its length and converted a third
+ // time by the bucket, three transient copies of every archive segment (about 1.5 MB each, 64 per commit) that the isolate holds until a collection. The stored object, its sha256 and
+ // its byte length are exactly what they were.
+ await fence();const bytes=new TextEncoder().encode(JSON.stringify(value));
  const putAt=Date.now();
- const saved=await env.BUCKET.put(key,text,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+ const saved=await env.BUCKET.put(key,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
  if(timing)timing.putMs+=Date.now()-putAt;
  if(saved===null)throw new Error('Discovery archive version already exists');
- return {sha256:await textSha256(text),bytes:new TextEncoder().encode(text).length};
+ return {sha256:await bytesSha256(bytes),bytes:bytes.byteLength};
 }
 async function readLedgerManifest(env,manifestId){return manifestId?loadJSON(env,ledgerArchiveManifestKey(manifestId)):null;}
 async function readLedgerSegment(env,manifest,segment){const entry=manifest?.segments?.[segment];return entry?.object?(await loadJSON(env,entry.object))?.items||{}:{};}
@@ -1800,8 +2046,8 @@ async function locateDiscoveryLedger(env){
  // No published D1 programme, or an R2 pointer whose ledger file is not there yet: an absent object is an empty predecessor.
  return {key:shared,expectRun:null};
 }
-async function readLedgerView(env){
- const located=await locateDiscoveryLedger(env);
+async function readLedgerView(env,onLocated=null){
+ const located=await locateDiscoveryLedger(env);if(onLocated)onLocated();
  if(!located)return {kind:'missing',items:[],archive:null,prevKeys:new Set(),backlog:new Set(),duplicates:new Set()};
  const object=await env.BUCKET.get(located.key);
  if(!object){
@@ -1991,7 +2237,7 @@ async function* iterateLedgerItems(env,view,holder,reentry,options,active){
  }finally{stopped=true;release();kick();try{await task;}catch{}}
 }
 // AIR-444: the segment writes of one archive commit take the full fence at most this many writes or milliseconds apart (see planDiscoveryLedger).
-const ARCHIVE_SEGMENT_FENCE_EVERY=8,ARCHIVE_SEGMENT_FENCE_MS=20000,ARCHIVE_SEGMENT_CONCURRENCY=2;
+const ARCHIVE_SEGMENT_FENCE_EVERY=8,ARCHIVE_SEGMENT_FENCE_MS=20000,ARCHIVE_SEGMENT_CONCURRENCY=1;
 // Sanitized counters of the archive loop, for its exit and its error marker. The four times do not overlap: `fenceMs` is every full fence of the
 // commit (segments, manifest and pointer), `readMs` the reads of the existing segments, `putMs` the bucket puts of the segments alone; what is left of
 // `elapsedMs` is serialization, hashing and the manifest and pointer puts.
@@ -2010,7 +2256,8 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  // AIR-533: `planClock` starts at the entry of the plan; `totalMs` of the plan log is measured from it. `elapsedMs` keeps its historical scope (from `planStarted`, after the
  // active-ledger read and the archive pointer read) so it stays comparable with 16-18 November; the parts reconcile with `totalMs`, not with `elapsedMs`.
  const planClock={startedAt:Date.now()};const planMark=name=>{planClock[name]=Date.now();};
- const view=await readLedgerView(env);planMark('view');
+ epgBoundary(runId,'seal_stage_plan_view','enter');
+ const view=await readLedgerView(env,()=>epgBoundary(runId,'seal_stage_plan_locate','exit',{elapsedMs:Date.now()-planClock.startedAt}));planMark('view');epgBoundary(runId,'seal_stage_plan_view','exit',{elapsedMs:Date.now()-planClock.startedAt,count:view.prevKeys?.size,items:view.backlog?.size});
  const archivePointer=await env.BUCKET.get(LEDGER_ARCHIVE_POINTER),archiveEtag=archivePointer?.etag??null,startId=archivePointer?(await archivePointer.json())?.manifestId||null:null;
  // Without an archive, `frozen` (and `full`) is the single growing ledger. Once an archive exists, `full` acts as `frozen`:
  // the full ledger is never rebuilt inside the Worker (ADR 0034, rollback R1).
@@ -2044,19 +2291,20 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  const prevKeys=view.prevKeys;
  const start=await readLedgerManifest(env,startId);
  if(startId&&!start)throw new Error('Discovery archive manifest missing');
- planMark('manifest');
+ planMark('manifest');epgBoundary(runId,'seal_stage_plan_manifest','exit',{elapsedMs:Date.now()-planClock.startedAt,segments:start?.segmentCount});
  // Re-entry: keys of the new scan that are not in P's active ledger, read from the segments the starting manifest names.
  const reentry=[],found=new Set(),wanted=new Map();
  for(const key of latestKeys)if(!prevKeys.has(key)){const segment=ledgerArchiveSegment(key,start?.segmentCount||LEDGER_ARCHIVE_SEGMENTS);if(!wanted.has(segment))wanted.set(segment,[]);wanted.get(segment).push(key);}
  if(start)for(const [segment,keys] of wanted){const items=await readLedgerSegment(env,start,segment);for(const key of keys)if(items[key]){reentry.push(items[key].payload);found.add(key);}}
- planMark('reentry');
+ planMark('reentry');epgBoundary(runId,'seal_stage_plan_reentry','exit',{elapsedMs:Date.now()-planClock.startedAt,items:reentry.length,count:wanted.size});
  // AIR-429: a bounded active ledger is the scan plus the part of the backlog that this commit does not archive yet (see planLedgerDrain).
  const drain=effective==='bounded'?planLedgerDrain(view.backlog,latestKeys,ledgerDrainCap()):null;
  const keep=item=>effective!=='bounded'||latestKeys.has(item.key)||drain.held(item.key);
  let items=null,emit=null,departures,activeKeys,collected=null;
  if(view.kind==='stream'){
   latestList=null;
-  collected=await collectLedgerDecisions(env,view,sourceHolder,reentry,options,keep);planMark('collect');
+  epgBoundary(runId,'seal_stage_plan_collect','enter');
+  collected=await collectLedgerDecisions(env,view,sourceHolder,reentry,options,keep);planMark('collect');epgBoundary(runId,'seal_stage_plan_collect','exit',{elapsedMs:Date.now()-planClock.startedAt,items:collected.departures.length,count:collected.activeKeys.size});
   departures=collected.departures;activeKeys=collected.activeKeys;
   emit=()=>iterateLedgerItems(env,view,sourceHolder,reentry,options,keep);
  }else{
@@ -2076,7 +2324,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   const reached=current?current.manifestId===named:named===null&&steps<=LEDGER_ARCHIVE_CHAIN_LIMIT;
   if(!reached){also.clear();for(let segment=0;segment<start.segmentCount;segment++){const segmentItems=await readLedgerSegment(env,start,segment);for(const key of Object.keys(segmentItems))if(prevKeys.has(key))also.add(key);}}
  }
- planMark('merge');
+ planMark('merge');epgBoundary(runId,'seal_stage_plan_chain','exit',{elapsedMs:Date.now()-planClock.startedAt,count:also.size});
  for(const key of found)also.add(key);
  for(const key of [...also])if(!activeKeys.has(key))also.delete(key);
  let manifestId=startId,manifest=start;
@@ -2094,6 +2342,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   epgBoundary(runId,'seal_stage_archive_begin','enter',{items:departures.length});
   const writeId=crypto.randomUUID(),at=new Date().toISOString(),count=start?.segmentCount||LEDGER_ARCHIVE_SEGMENTS,bySegment=new Map();
   for(const record of departures){const segment=ledgerArchiveSegment(record.key,count);if(!bySegment.has(segment))bySegment.set(segment,[]);bySegment.get(segment).push(record);}
+  epgBoundary(runId,'seal_stage_archive_grouped','exit',{elapsedMs:Date.now()-archiveStarted,items:departures.length,count:bySegment.size});
   const segments=Array.from({length:count},(_,segment)=>start?.segments?.[segment]||{segment,object:null,sha256:null,items:0,bytes:0});
   // AIR-533: the segment read, merge, serialization and create-only put of up to ARCHIVE_SEGMENT_CONCURRENCY segments overlap (on 18 Nov 2026 the 64
   // sequential puts were 86 s and the reads 19 s of a 147 s archive). Every segment of a window is fenced together before the window starts (the
@@ -2112,11 +2361,11 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
    const readAt=Date.now(),segmentItems=await readLedgerSegment(env,start,segment);tally.readMs+=Date.now()-readAt;
    for(const record of records){const payload=JSON.parse(record.json);if(archivedPayloadNewer(payload,segmentItems[payload.key]?.payload))segmentItems[payload.key]={payload,envelope:{archivedAt:at,archivedFromProgrammeRunId:publishedRunId,archiveWriteId:writeId}};}
    const object=ledgerArchiveSegmentKey(segment,writeId),written=await writeLedgerSegment(env,object,{schemaVersion:1,segment,writeId,items:segmentItems},putGuard,tally);
-   tally.segments++;if(tally.segments%16===0)epgBoundary(runId,'seal_stage_archive_segments','exit',{segments:tally.segments,count:bySegment.size,elapsedMs:Date.now()-archiveStarted});tally.bytes+=written.bytes;
+   tally.segments++;if(tally.segments%4===0)epgBoundary(runId,'seal_stage_archive_segments','exit',{segments:tally.segments,count:bySegment.size,elapsedMs:Date.now()-archiveStarted});tally.bytes+=written.bytes;
    segments[segment]={segment,object,sha256:written.sha256,items:Object.keys(segmentItems).length,bytes:written.bytes};
   };
   const archiveGuarded=async entry=>{try{await archiveSegment(entry);}catch(error){windowFailed=windowFailed||error;throw error;}};
-  // A window never crosses a fence boundary (2, 2, 2, 2 writes per fence of 8), so the cadence of AIR-444 is exactly the sequential one.
+  // A window never crosses a fence boundary (one write per window, eight per fence), so the cadence of AIR-444 is exactly the sequential one.
   for(let from=0;from<ordered.length;){
    const due=sinceFence>=ARCHIVE_SEGMENT_FENCE_EVERY||Date.now()-lastFenceAt>=ARCHIVE_SEGMENT_FENCE_MS;
    const size=Math.min(ARCHIVE_SEGMENT_CONCURRENCY,ordered.length-from,due?ARCHIVE_SEGMENT_CONCURRENCY:ARCHIVE_SEGMENT_FENCE_EVERY-sinceFence);
@@ -2480,7 +2729,9 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
    if(!already){
     if(!live||live.fence!==payload.fence)throw new Error('EPG generation changed during publish');
     await saveJSON(env,epgGenerationKey(run.runId,'programme.json'),report);
-    await PublishedEpg.publishGeneration(env,{programmeRunId:run.runId,phase:'published',publishedAt:report?.updatedAt||null,expectedProgrammeRunId:payload.expectedProgrammeRunId,madridRunKey:await publicationRunKey(env,run,run.runId),programme:report,watchlist:payload.watchlist});
+    const published=await PublishedEpg.publishGeneration(env,{programmeRunId:run.runId,phase:'published',publishedAt:report?.updatedAt||null,expectedProgrammeRunId:payload.expectedProgrammeRunId,madridRunKey:await publicationRunKey(env,run,run.runId),programme:report,watchlist:payload.watchlist});
+    // AIR-851: a requested stage that carries no typed references says why (bounded reason), never silently.
+    if(published?.refsReason){try{console.log(JSON.stringify({event:'epg_source_refs_fallback',runId:run.runId,reason:published.refsReason}));}catch{}}
    }
    return 'ok';
   }},
@@ -2643,9 +2894,18 @@ function storedRemovalRefs(items){const list=items.filter(item=>item?.films?.len
 async function flushRemovalHandover(env,run){
  const items=[...removalRefItems(run.removalRefs),...(typeof LetterboxdRatings==='undefined'?[]:LetterboxdRatings.syncHandover(run))];
  if(!items.length)return false;
+ // AIR-720 (P1.2): "the Event this reference names exists" is the D1 reader of the reference after the switch (the alias is the deterministic one the first publication registered), never an R2 journal get. A marker or store
+ // that cannot answer keeps every reference unready, so nothing is handed over on a guess.
+ const route=await eventsRoute(env);
+ if(route==='unavailable')return false;
+ const present=async item=>{
+  if(!item.ref?.eventKey)return false;
+  if(route!=='d1')return !!await loadJSON(env,item.ref.eventKey);
+  try{const [state]=await EventReferenceD1.resolveEventRefs(env,[item.ref.eventKey]);return state?.status==='resolved';}catch{return false;}
+ };
  const ready=[],kept=[];
  for(const item of items){
-  if(item.ref?.eventKey&&await loadJSON(env,item.ref.eventKey))ready.push(item);
+  if(await present(item))ready.push(item);
   else kept.push(item);
  }
  for(const item of ready)await enqueueRemovalRefs(env,item.films,item.ref);
@@ -2674,7 +2934,7 @@ async function withEpgTrace(env,body,work){
 }
 // A closed set of boundaries around the large allocations of the staged publication and the only numeric fields they may carry. The counts
 // are allocation proxies (bytes the code already knows), not heap measurements: workerd offers no heap figure to read.
-const EPG_BOUNDARIES=new Set(['seal_stage_archive_begin','seal_stage_archive_segments','seal_stage_emit_begin','seal_stage_payload_put','seal_ledger_begin','seal_ledger_read','seal_ledger_batches','seal_ledger_archive','seal_payload_get','seal_payload_text','seal_payload_parse']);
+const EPG_BOUNDARIES=new Set(['epg_scan_fetch','epg_scan_inputs','epg_scan_parse','epg_programme_read','epg_report_build','epg_pre_seal','seal_stage_plan_locate','seal_stage_plan_view','seal_stage_plan_manifest','seal_stage_plan_reentry','seal_stage_plan_collect','seal_stage_plan_chain','seal_stage_archive_begin','seal_stage_archive_grouped','seal_stage_archive_segments','seal_stage_emit_begin','seal_stage_payload_put','seal_ledger_begin','seal_ledger_read','seal_ledger_batches','seal_ledger_archive','seal_payload_get','seal_payload_text','seal_payload_parse']);
 const EPG_BOUNDARY_FIELDS=['elapsedMs','bytes','items','batches','cursor','total','count','segments'];
 function epgBoundary(runId,boundary,edge,fields={}){
  try{
@@ -2765,26 +3025,38 @@ async function epgSync(env,run){
  if(run.events){const committed=await loadJSON(env,'programme.json');if(committed?.runId===run.runId){await tracedPhase(run.runId,'generation_copy',()=>copyEpgGeneration(env,run.runId));await queueCommittedDiscovery(env,run);return completeWithRatings(env,run,committed);}}
  await epgWindowPrecheck(env);
  const freeze=await frozenCanonicalMirrorsLocked(env);
- const titles=freeze?{}:await loadJSON(env,'titles.json')||{};
+ // AIR-917: `titles`, `people`, `scanned` and the catalog of a sealed publication are dead once localization and the scan are done, but they live in this frame until the step returns, that is
+ // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
+ let titles=freeze?{}:await loadJSON(env,'titles.json')||{};
  const wikidata=upstreamCoordinator(env,'epg-localization');
  try{await localizeFilmTitles(run.watchlist,titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
- const people=freeze?{}:await loadJSON(env,'people.json')||{};
+ titles=null;
+ let people=freeze?{}:await loadJSON(env,'people.json')||{};
  try{await localizeByLetterboxd(run.watchlist,people,wikidata);await saveCanonicalMirror(env,'people.json',people);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
  recordUpstreamEvidence(run,wikidata);
- applyEpgLocalization(run.watchlist,people);
+ applyEpgLocalization(run.watchlist,people);people=null;
  // AIR-263: the source fetch and the scan are one traced phase; an error logs `error` and rethrows unchanged.
  const sources=sourceConfig(env);
  const channelPolicy=await loadEpgChannelPolicy(env),registration={value:null};
- const scanned=await tracedPhase(run.runId,'epg_input_scan',async()=>{const now=Date.now(),r=await fetch(sources.epg,{signal:AbortSignal.timeout(110000)});if(!r.ok)throw new Error('EPG HTTP '+r.status);const cache=await loadJSON(env,'epg/discovered-films.json')||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const result=await scanEPG(r.body,[...run.watchlist,...Object.values(cache).filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});return {now,cache,result};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:Object.keys(value.cache).length}));
- const now=scanned.now,result=scanned.result;let cache=scanned.cache;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
+ // AIR-917: the scan reads a catalog film only for its title index and slot decision (`id`, `tmdbId`, `title`, `original`, `aliases`, `movieTitles`, `year`, `runtime`, `canonicalIdentity`: the Discovery chunk's projection) and never emits it. A sealed publication does not
+ // use the catalog after the scan either, so there the scan loads that projection and the whole catalog is never held; any other path keeps the whole catalog.
+ let catalogProjected=false;try{catalogProjected=typeof PublishedEpg!=='undefined'&&await sealedPublishAvailable(env)&&!!await PublishedEpg.currentGeneration(env);}catch{catalogProjected=false;}
+ let scanned=await tracedPhase(run.runId,'epg_input_scan',async()=>{const now=Date.now(),r=await fetch(sources.epg,{signal:AbortSignal.timeout(110000)});if(!r.ok)throw new Error('EPG HTTP '+r.status);epgBoundary(run.runId,'epg_scan_fetch','exit',{elapsedMs:Date.now()-now,bytes:/^\d+$/.test(String(r.headers?.get?.('content-length')??'').trim())?Number(r.headers.get('content-length')):undefined});
+  const cache=await loadJSON(env,'epg/discovered-films.json',catalogProjected?{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}:null)||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const catalogFilms=Object.values(cache),cacheCount=catalogFilms.length;
+  epgBoundary(run.runId,'epg_scan_inputs','exit',{elapsedMs:Date.now()-now,items:run.watchlist.length,count:cacheCount});
+  epgBoundary(run.runId,'epg_scan_parse','enter');
+  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});
+  epgBoundary(run.runId,'epg_scan_parse','exit',{elapsedMs:Date.now()-now,items:result.films?.length,count:result.discovery?.length});
+  return {now,cache,result,cacheCount};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:value.cacheCount}));
+ const now=scanned.now,result=scanned.result;let cache=scanned.cache;scanned=null;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
  if(result.stats.policy){if(channelPolicy.mode==='filtered')result.stats.policy={...result.stats.policy,revision:channelPolicy.revision,digest:channelPolicy.digest,registration:registration.value};else if(channelPolicy.mode==='degraded')result.stats.policy={...result.stats.policy,reason:channelPolicy.reason};}
- let previous=await loadJSON(env,'programme.json');assertEPGContinuity(result,previous,run.watchlist.length,now);
+ const preSealStarted=Date.now();epgBoundary(run.runId,'epg_programme_read','enter');let previous=await loadJSON(env,'programme.json');epgBoundary(run.runId,'epg_programme_read','exit',{elapsedMs:Date.now()-preSealStarted});assertEPGContinuity(result,previous,run.watchlist.length,now);
  const byId=new Map();for(const film of result.films){film.shows=dedupeShows(film.shows).sort((a,b)=>a.start-b.start);byId.set(String(film.id),film);}
  const films=run.watchlist.map(f=>withAvailability({...f,...byId.get(String(f.id)),shows:byId.get(String(f.id))?.shows||[]}));
  const countShows=[...byId.values()].reduce((n,f)=>n+f.shows.length,0),channels=result.coverage.length,futureFullChannels=result.coverage.filter(c=>c.max>=now+24*3600000).length;const weekChannels=result.coverage.filter(c=>c.max>=now+EPG_RETAIN_FUTURE_MS-24*3600000).length;
  const discoveryHolder={discovery:result.discovery};result.films=null;result.coverage=null;result.discovery=null;
  const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>f.peopleVersion===1).length,channels,futureFullChannels},sources:{epg:sources.epg,watchlist:sources.watchlist},archiveVerified:false};
- byId.clear();
+ byId.clear();epgBoundary(run.runId,'epg_report_build','exit',{elapsedMs:Date.now()-preSealStarted,items:films.length,count:countShows});
  const nextWatchlist={updatedAt:report.updatedAt,films:run.watchlist};
  const gate=await ratingsGate(env);
  // AIR-359: the events describe the scan that is about to be published. A rescan inside the same run (an earlier attempt failed
@@ -2795,9 +3067,12 @@ async function epgSync(env,run){
  if(gate.active&&await flushRemovalHandover(env,run))await saveJSON(env,'sync.json',run);
  previous=null;
  const liveCatalog=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;
+ // The publication moved to a path that writes the catalog: the projection is never written, the whole catalog is read again.
+ if(catalogProjected&&!liveCatalog){cache=await loadJSON(env,'epg/discovered-films.json')||{};catalogProjected=false;}
  const pending={'discovered-films.json':replaceCatalogAvailability(cache,discoveryHolder.discovery,run.runId,{writeAvailability:!liveCatalog}).catalog,'programme.json':report};
  cache=null;
- if(await sealedPublishAvailable(env)){const publication=await PublishedEpg.currentGeneration(env);if(publication)return await tracedPhase(run.runId,'seal_stage',()=>stageSealedGeneration(env,run,{holder:discoveryHolder,meta:{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist,uncertain:result.uncertain,publication}));}
+ if(await sealedPublishAvailable(env)){const publication=await PublishedEpg.currentGeneration(env);if(publication){/* AIR-917: the staged generation reads only `programme.json` of `pending`; the catalog is brought up to date by the seal's own difference step, so it is not held through the seal. */delete pending['discovered-films.json'];epgBoundary(run.runId,'epg_pre_seal','exit',{elapsedMs:Date.now()-preSealStarted});return await tracedPhase(run.runId,'seal_stage',()=>stageSealedGeneration(env,run,{holder:discoveryHolder,meta:{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist,uncertain:result.uncertain,publication}));}}
+ if(catalogProjected)pending['discovered-films.json']=replaceCatalogAvailability(await loadJSON(env,'epg/discovered-films.json')||{},discoveryHolder.discovery,run.runId,{writeAvailability:false}).catalog;
  let published;try{published=await tracedPhase(run.runId,'generation_publish',()=>publishGenerationWithLedger(env,run.runId,discoveryHolder,{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist));}catch(e){run.discoveryError=String(e.message).slice(0,160);throw e;}
  await queueCommittedDiscovery(env,run);
  if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});await saveJSON(env,'uncertain.json',{updatedAt:report.updatedAt,items:result.uncertain});return completeWithRatings(env,run,report);
@@ -2887,7 +3162,7 @@ function letterboxdPorts(env){
  const membershipDeps={repository:WatchlistD1,resolve:(e,lids)=>CanonicalProducerWorkflow.resolveSourceIdentitiesEach(e,lids),setMembership:(e,input)=>CanonicalFilmWriters.setFilmMembership(e,input),epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch)};
  effects.membership=WatchlistMembership.membershipEffect(membershipDeps);
  const reconcileMembership=WatchlistMembership.membershipReconcile(membershipDeps);
- const admitNew=LetterboxdSyncAdmission.admissionStep({repository:WatchlistD1,epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch),identity:{MAX_ATTEMPTS:LetterboxdDiaryIdentity.MAX_ATTEMPTS,resolve:(e,items,opts)=>LetterboxdDiaryIdentity.resolve(e,items,opts),readIdentity:e=>LetterboxdFacts.readDiaryIdentity(e),diaryLinks:(e,lids)=>LetterboxdFacts.diaryLinks(e,lids)}});
+ const admitNew=LetterboxdSyncAdmission.admissionStep({repository:WatchlistD1,epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch),identity:{MAX_ATTEMPTS:LetterboxdDiaryIdentity.MAX_ATTEMPTS,STEP_BUDGET_MS:LetterboxdDiaryIdentity.STEP_BUDGET_MS,WRITE_RESERVE_MS:LetterboxdDiaryIdentity.WRITE_RESERVE_MS,reviewDelayMs:LetterboxdDiaryIdentity.reviewDelayMs,resolve:(e,items,opts)=>LetterboxdDiaryIdentity.resolve(e,items,opts),readIdentity:e=>LetterboxdFacts.readDiaryIdentity(e),diaryLinks:(e,lids)=>LetterboxdFacts.diaryLinks(e,lids)}});
  const admissionStatus=LetterboxdSyncAdmission.admissionStatusStep({repository:WatchlistD1});
  const repository=LetterboxdSyncRepository.watchlistRepository(WatchlistD1,{epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],scanGuard:epoch=>[LetterboxdSync.SCAN_GUARD_SQL,[epoch]],effectWriters:effects,admitNew,admissionStatus,reconcileMembership});
  const fenceGuard=epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]];
@@ -2925,7 +3200,7 @@ async scheduled(controller,env,execution){const at=controller.scheduledTime||Dat
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
 if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));return;}
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
-if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at})).catch(()=>{}));return;}
+if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(()=>{}));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
@@ -2980,6 +3255,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/admin/limbo')return await adminLimboRoute(request,env,url);
   if(url.pathname==='/api/admin/identity-work')return await adminIdentityWorkRoute(request,env,url);
   if(url.pathname==='/api/admin/identity-work/owner-action')return await adminIdentityOwnerActionRoute(request,env,url); // AIR-599: owner requeue/dismiss of the shared Letterboxd check
+  if(url.pathname==='/api/admin/letterboxd/reverse-verification')return await adminReverseVerificationRoute(request,env,url); // AIR-825 S4b: owner Phase 1 read/classify verification of the reverse transport (INACTIVE: refuses every run before its first effect; no grant exists at delivery)
   if(url.pathname==='/api/admin/letterboxd/lid-recheck')return await adminLidRecheckRoute(request,env,url); // AIR-675: owner re-check and TMDB attach of a lid-only Film (dormant: refuses before any effect until the writer is on)
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only
@@ -3005,7 +3281,7 @@ async function routeRequest(request,env,execution){
   if(typeof LetterboxdSync!=='undefined'&&url.pathname==='/api/letterboxd/sync/mode'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await LetterboxdSync.handle(env,body,letterboxdPorts(env));return json(reply.body,reply.status);}
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
-  if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){try{await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}return json({ok:true});}
+  if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
   if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
   if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
   if(url.pathname==='/api/programme'&&request.method==='GET'){

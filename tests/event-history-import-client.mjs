@@ -115,4 +115,27 @@ const importAll=async w=>{await Import.listingPass(w.env,w.source);await Import.
  const archive=Number(w.sql("SELECT count(*) AS n FROM event_record WHERE origin='archive'")[0].n);
  assert.equal(archive,3);assert.equal(Number(w.sql("SELECT count(*) AS n FROM event_record WHERE origin='live'")[0].n),1);
 }
+// ---- 4. live seq continuity: a tab holding the legacy publication head as its watermark (AIR-720 P1.5) ---------------------------------------------------------------------
+// The legacy merged reader serves `head.seq` from event_publication. A tab that refreshed just before the switch holds that value; the first live Event after the switch must have a seq ABOVE it, or the tab
+// never announces it (catch-up asks for rows above its watermark). The guarded switch refuses while the D1 counter is below that head (tests/event-authority-switch.mjs); here the effect on a real tab.
+const servedHead=(source,seq)=>async url=>{
+ if(String(url).includes('after='))return {events:[],head:{seq},more:false};
+ const feed=await legacyFeed(source)(url);
+ return {...feed,head:{seq}};
+};
+for(const seeded of [false,true]){
+ const w=world({source:memorySource({pageSize:4})});
+ for(let i=1;i<=3;i++)putLegacy(w.source,legacy('c'+i,'epg',T(i),{films:i}));
+ const t=tab();
+ t.state.serve=servedHead(w.source,60);
+ await t.refresh();assert.equal(t.ctx.api.toastSeq(),60,'the tab holds the legacy served head');
+ await importAll(w);
+ if(seeded){w.sql("DELETE FROM sqlite_sequence WHERE name='event_record'");w.sql("INSERT INTO sqlite_sequence (name,seq) VALUES ('event_record',60)");}
+ switchEventsToD1(w.file);
+ const published=await Store.publishEvent(w.env,{id:'live-c',type:'epg',occurredAt:'2026-12-06T09:00:00.000Z',details:{films:9},refs:[],sources:[]});
+ t.state.serve=d1Feed(w.env);
+ await t.refresh();await t.refresh();
+ if(seeded){assert.equal(published.seq>60,true);assert.equal(t.toasts(),1,'seeded above the served head: announced exactly once');}
+ else{assert.equal(published.seq<=60,true);assert.equal(t.toasts(),0,'COUNTEREXAMPLE the switch guard exists for: a live seq at or below the tab watermark is never announced');}
+}
 console.log('event history import client ok');

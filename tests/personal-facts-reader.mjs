@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';
-import {world,before,after,obs,clock,rows,one,sql,plan,markerSql,claimSql,STAGED_FILE} from './personal-facts-support.mjs';
+import {world,before,after,obs,clock,rows,one,sql,plan,markerSql,claimSql,STAGED_SQL} from './personal-facts-support.mjs';
 import {writeObservation,publishFloor,readFilm,readFilms,readPage,deriveFilm,recordSourceObservation,settleSourceObservation,recordLineage,lineageOf,PersonalFactsError,READ_MAX_FILMS} from '../src/personal-facts.js';
 
 const KEY='lb-x',SRC='letterboxd:x';
@@ -204,10 +204,10 @@ const claim=(scheme,value)=>({scheme,value});
  assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');
  // the retained comparator is still in the bundle exactly where it was (the module reads it, it does not copy or move it)
  assert.ok(bundle.includes('function compareObservations(a,b)')&&bundle.includes('function applyObservation(record,fact,incoming'));
- assert.ok(!/personal/i.test(fs.readdirSync('migrations').join(' ')),'no Personal file in the active chain');
+ assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
  // the staged apply raises no schema version and reserves no number; it touches no existing authority
  assert.deepEqual(one(after,'SELECT version FROM schema_contract WHERE id=1'),one(before,'SELECT version FROM schema_contract WHERE id=1'));
- assert.ok(!/schema_contract|ratings_document|ratings_view/.test(fs.readFileSync(STAGED_FILE,'utf8').replace(/--.*$/gm,'')),'the staged SQL names no existing authority table');
+ assert.ok(!/schema_contract|ratings_document|ratings_view/.test(STAGED_SQL.replace(/--.*$/gm,'')),'the staged SQL names no existing authority table');
  assert.deepEqual(rows(after,'SELECT mode,cutover,generation FROM ratings_domain_authority'),rows(before,'SELECT mode,cutover,generation FROM ratings_domain_authority'));
  const objects=name=>rows(name,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'personal_%' AND name NOT LIKE 'sqlite_%' ORDER BY type,name");
  assert.deepEqual(objects(after),objects(before),'the staged file adds only personal_* objects and changes no existing object');

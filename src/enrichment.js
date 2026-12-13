@@ -12,7 +12,10 @@ function moodMechanicOnly(normalized){if(!normalized)return false;const tokens=n
 function mapRawMood(raw){const normalized=normalizeRawMood(raw);if(Object.hasOwn(MOOD_LABELS,raw))return {raw,normalized,ids:[raw],status:'mapped'};const ids=MOOD_RULES.filter(([,pattern])=>pattern.test(normalized)).map(([id])=>id);return {raw,normalized,ids,status:ids.length?'mapped':moodMechanicOnly(normalized)?'mechanic_only':'unmapped'};}
 function moodPresentationGroups(mapping){return (mapping||[]).filter(item=>item.status==='mapped'&&item.ids.length).map(item=>item.ids);}
 function canonicalMoodFacet(fingerprint,prediction){const rawLabels=[...new Set([...(fingerprint?.moodLabels||[]),...(prediction?.moodLabels||[])])],mapping=rawLabels.map(mapRawMood);return {mappingVersion:MOOD_MAPPING_VERSION,rawLabels,moodIds:[...new Set(mapping.flatMap(m=>m.ids))].sort(),mapping,unmapped: mapping.filter(m=>m.status==='unmapped').map(m=>m.raw)};}
-function moodDiagnostics(index){const raw=new Map(),canonicalCounts={};let films=0;for(const item of Object.values(index||{})){const facet=canonicalMoodFacet(item.fingerprint,item.prediction);if(!facet.rawLabels.length)continue;films++;for(const id of facet.moodIds)canonicalCounts[id]=(canonicalCounts[id]||0)+1;for(const m of facet.mapping){const entry=raw.get(m.raw)||{...m,filmCount:0};entry.filmCount++;raw.set(m.raw,entry);}}const mappings=[...raw.values()].sort((a,b)=>b.filmCount-a.filmCount||a.raw.localeCompare(b.raw,'ru'));return {mappingVersion:MOOD_MAPPING_VERSION,vocabulary:MOOD_LABELS,groups:MOOD_GROUPS,films,rawVariants:mappings.length,canonicalOptions:Object.keys(canonicalCounts).length,canonicalCounts,mappings,unmapped:mappings.filter(m=>m.status==='unmapped'),mechanicOnly:mappings.filter(m=>m.status==='mechanic_only')};}
+function moodDiagnosticsFold(){const raw=new Map(),canonicalCounts={};let films=0;return {add(item){const facet=canonicalMoodFacet(item?.fingerprint,item?.prediction);if(!facet.rawLabels.length)return;films++;for(const id of facet.moodIds)canonicalCounts[id]=(canonicalCounts[id]||0)+1;for(const m of facet.mapping){const entry=raw.get(m.raw)||{...m,filmCount:0};entry.filmCount++;raw.set(m.raw,entry);}},result(){const mappings=[...raw.values()].sort((a,b)=>b.filmCount-a.filmCount||a.raw.localeCompare(b.raw,'ru'));return {mappingVersion:MOOD_MAPPING_VERSION,vocabulary:MOOD_LABELS,groups:MOOD_GROUPS,films,rawVariants:mappings.length,canonicalOptions:Object.keys(canonicalCounts).length,canonicalCounts,mappings,unmapped:mappings.filter(m=>m.status==='unmapped'),mechanicOnly:mappings.filter(m=>m.status==='mechanic_only')};}};}
+// AIR-919: the same fold over a canonical bounded traversal (never a whole-index map): `readPage(after)` answers `{items,next}` of minimal mood facts, `next` null at the end.
+async function canonicalMoodDiagnostics(readPage){const fold=moodDiagnosticsFold();let after=null,unverifiedFilms=0;for(;;){const page=await readPage(after);for(const item of page.items){if(item.unverified)unverifiedFilms++;fold.add(item);}if(page.next==null)break;after=page.next;}return {...fold.result(),unverifiedFilms};}
+function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item of Object.values(index||{}))fold.add(item);return fold.result();}
 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
 const FINGERPRINT_SCHEMA_VERSION=1;
@@ -78,9 +81,27 @@ function sameCommittedPublication(current,body,profileHash){
 function tasteProfileEventExpected(current){return current?.tasteProfileEventExpected===true;}
 // Records the event for a current record that is already committed. A missing object is created. An object already
 // stored for this version is left as it was. A write failure does not move current and does not throw.
+// AIR-720: the route of ONE Events delivery from the single marker: 'legacy', 'd1' or 'unavailable' (never a legacy default). Where the Events modules are not scoped (the legacy-only fixture context) the answer is 'legacy'.
+async function eventsRouteOf(env){
+ if(typeof EventAuthority==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
+// The live current record exactly as the pointer serves it (the D1 row joined to its body, else the R2 `current.json`).
+async function readLiveProfile(env){
+ const head=typeof PredictionD1==='undefined'?null:await PredictionD1.openProfile(env);
+ if(head)return head.value;
+ const stored=await env.BUCKET.get(profileKey);
+ return stored?await stored.json():null;
+}
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
+ const route=await eventsRouteOf(env);
+ if(route==='unavailable')return {recorded:false};
+ if(route==='d1'&&typeof TasteProfileEventD1!=='undefined'){
+  const out=await TasteProfileEventD1.publishTasteProfileEvent(env,current,{readLive:readLiveProfile});
+  return {recorded:out.recorded===true};
+ }
  if(Number(current?.publicationMode)===2)event.pub=2;
  try{
   if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
@@ -410,9 +431,26 @@ const fingerprintFacet=(f,usable=fingerprintCurrent(f))=>usable&&f?{plotMechanic
 // genre-specific dimensions) and the schema of the exact fingerprint. Copied from the full fingerprint, bound to its hash.
 const fingerprintImpactFacet=f=>f&&typeof f.fingerprintHash==='string'&&f.fingerprintHash?{fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.fingerprintSchemaVersion??null,fingerprintPromptVersion:f.fingerprintPromptVersion??null,invalidatedAt:f.invalidatedAt||null,plotMechanics:Array.isArray(f.plotMechanics)?[...f.plotMechanics]:null,execution:isObject(f.execution)?{...f.execution}:null}:null;
 const predictionCurrent=(p,profile,f)=>!!p&&!!profile&&fingerprintCurrent(f)&&p.tasteProfileVersion===profile.version&&p.tasteProfileHash===profile.profileHash&&p.fingerprintHash===f.fingerprintHash&&p.fingerprintSchemaVersion===FINGERPRINT_SCHEMA_VERSION&&p.predictionPromptVersion===PREDICTION_PROMPT_VERSION;
+// AIR-918 (ADR 0245 node P17b): the addressed per-Film branch. `PredictionFilmState` is the DORMANT global of the Worker bundle (P17e puts it there; today nothing defines it): `readerFor(env)` answers the reader of
+// src/film-prediction-film-state.js. ONE authority per operation: with the global UNDEFINED (genuinely unwired, today's bundle) the old keys are read exactly as before; with it DEFINED the whole read, the actual legacy
+// read included, runs inside the reader's route pin (`serve`): under `legacy` the old read is made and the route is checked again, under `film_id` the one Film is read by its canonical id (never an R2 key, a whole
+// document or an alias) and the old read is never made, and a route that moved or cannot be read, an unprovable Film or a missing reader throws (the callers' existing "unavailable" path) and is never answered from the other authority.
+async function readFilmStateRouted(env,id,legacyRead){
+ if(typeof PredictionFilmState==='undefined')return legacyRead();
+ const reader=PredictionFilmState.readerFor(env);
+ if(!reader)throw new Error('prediction_film_state_reader_unavailable');
+ return reader.serve(id,legacyRead);
+}
+// The caller's own UNROUTED read of the old authority. A consumer that already runs inside a pinned operation (per-Film diagnostics, the recovery preview) composes its legacy branch from THIS helper, never from the routed
+// `readFilmState*` below: a nested routed read would select a route and a token of its own inside the outer pin.
+async function readFilmStateLegacy(env,id,{currentOnly=false}={}){
+ const key=filmKey(id);
+ const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),currentOnly?loadJSON(env,key+'predictions.json',{currentOnly:true}):loadJSON(env,key+'predictions.json')]);
+ return {fingerprint,predictions};
+}
 // The state a batch start needs to decide freshness and to build a manifest: the fingerprint and the current prediction, without the replaced versions.
-async function readFilmStateCurrent(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json',{currentOnly:true})]);return {fingerprint,predictions};}
-async function readFilmState(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json')]);return {fingerprint,predictions};}
+async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id,{currentOnly:true}));}
+async function readFilmState(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id));}
 function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){
@@ -645,6 +683,9 @@ function attachLegacyRef(queue,id,ref){
 }
 async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}={}){
  const at=new Date(now).toISOString(),summary={listed:0,linked:0,more:false,done:false,skipped:true,advanced:false,scanning:false};
+ // AIR-720 (ADR 0240 decision 10): this scan lists `events/items/` and exists only for the legacy journal. After the switch the R2 journal is never read at runtime, so it does nothing; open candidates must have
+ // their disposition in the C2 plan BEFORE the switch (docs/runbooks/events-c2-path-matrix.md), not be scanned from R2 afterwards.
+ if(await eventsRouteOf(env)!=='legacy')return summary;
  const stored=await loadJSON(env,REMOVAL_LOOKUP_KEY);
  if(!removalQueueV2(stored))return summary;
  const open=legacyLinkCandidates(stored),scan=stored.legacyLink&&Array.isArray(stored.legacyLink.ids)?stored.legacyLink:null;
@@ -721,13 +762,33 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
  const work=[];
  for(const [id,entry] of Object.entries(queue.films)){
   if(ids&&!ids.includes(id)||entry.state!=='rated'||confirmedHalfStar(entry.rating)==null)continue;
-  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null});
+  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null,sourceRunId:ref.sourceRunId||null});
  }
  work.sort((a,b)=>a.checkedAt<b.checkedAt?-1:a.checkedAt>b.checkedAt?1:a.id<b.id?-1:a.id>b.id?1:a.eventKey<b.eventKey?-1:a.eventKey>b.eventKey?1:0);
  summary.left=Math.max(0,work.length-limit);
  // AIR-393: the references this call is about to settle are handed to the caller first, so a kill after a settlement can still be recovered from a stored intent.
  if(onPlan&&work.length)await onPlan(work.slice(0,limit).map(item=>({id:item.id,eventKey:item.eventKey,rating:item.rating})));
+ // AIR-720: the route of this settlement pass from the single marker. `d1` resolves each reference through the delivered D1 form (alias or deterministic key -> canonical Event -> one checked revision); an
+ // unreadable marker settles nothing (every reference keeps its state and is visited by the next ratings step); `legacy` is the unchanged R2 pass below.
+ const route=work.length?await eventsRouteOf(env):'legacy';
+ if(route==='unavailable')return summary;
  for(const item of work.slice(0,limit)){
+  if(route==='d1'&&typeof EventReferenceD1!=='undefined'){
+   let issue=null;
+   try{
+    const settled=await EventReferenceD1.settleRemovalRefD1(env,{eventKey:item.eventKey,filmId:item.id,rating:item.rating,observedAt:item.observedAt,sourceRunId:item.sourceRunId});
+    issue=settled.issue||null;
+    if(!issue&&settled.outcome&&settled.outcome!=='kept'&&settled.outcome!=='replayed')summary.written++;
+   }catch(error){if(error?.code==='event_authority_unavailable'||error?.code==='event_authority_legacy')return summary;issue='event_missing';}
+   await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{
+    const ref=removalQueueV2(q)?(q.films[item.id]?.refs||[]).find(value=>value.eventKey===item.eventKey):null;
+    if(!ref||ref.resolved===true)return null;
+    ref.checkedAt=at;if(issue)ref.issue=issue;else{ref.resolved=true;delete ref.issue;}
+    return q;
+   });
+   if(!issue)summary.resolved++;else if(issue==='event_missing')summary.waiting++;else summary.mismatched++;
+   continue;
+  }
   let event=await loadJSON(env,item.eventKey),issue=null;
   const expected=removalExpectedIdentity(item.eventKey);
   if(!event)issue='event_missing';
@@ -896,14 +957,22 @@ async function predictionVerdictRule(profile){
  const verdict=(prediction,fingerprint,genres)=>predictionTransitionCompatibility(prediction,fingerprint,{genres},profile,FINGERPRINT_TRANSITIONS,fingerprintTarget(),modes,transitionOptions);
  return {mode,fingerprintMode,registry,transitionOptions,modes,verdict};
 }
-async function predictionFreshness(env,profile){
- const recovery=await predictionRecoveryOverlay(env);
+// `options.recovery==='excluded'` (the addressed `film_id` diagnostics, AIR-918): the legacy recovery overlay is NOT read, so the verdict is the pure compatibility rule and says so (`recoveryExcluded`); recovery
+// can only deny currency, never grant it, so a consumer may report a pure "not current" as final and a pure "current" only as compatible-with-recovery-unread.
+async function predictionFreshness(env,profile,options={}){
+ const excluded=options?.recovery==='excluded';
+ const recovery=excluded?NO_RECOVERY_OVERLAY:await predictionRecoveryOverlay(env);
+ return predictionFreshnessWith(recovery,profile,{excluded});
+}
+// AIR-919: the same rule over a recovery overlay the caller supplies. The `film_id` route of the view consumers passes the CANONICAL recovery facts of its scope (never the legacy overlay); the legacy
+// path above passes the legacy overlay. A canonical overlay also answers `materiallyStale(key,prediction)` (the input-basis currency of ADR 0245 decision 7); the legacy overlay has none, so the legacy rule is unchanged. The rule itself (`predictionVerdictRule`) is the one pure composition, there is no second algorithm.
+async function predictionFreshnessWith(recovery,profile,{excluded=false}={}){
  const {mode,fingerprintMode,registry,transitionOptions,modes,verdict}=await predictionVerdictRule(profile);
  const fingerprintVerdict=(fingerprint,genres)=>fingerprintCompatibility(fingerprint,{genres},FINGERPRINT_TRANSITIONS,fingerprintTarget(),fingerprintMode,transitionOptions);
  // `filmId` (optional) lets the recovery overlay deny that film's exact stored version; without it the ordinary rule alone answers.
- return {mode,fingerprintMode,needsGenres:true,registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
-  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
-  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
+ return {mode,fingerprintMode,needsGenres:true,...(excluded?{recoveryExcluded:true}:{}),registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
+  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&!recovery.materiallyStale?.(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
+  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&!recovery.materiallyStale?.(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
   // The evaluator's own verdict for an indexed item ({outcome:'current'|'compatible'|'stale',reason}); the film page shows its reason, it never re-derives one from a version number.
   verdictOf:(item,film)=>profile&&item?.prediction?verdict(item.prediction,indexedFingerprintRecord(item),film?.genres):null,
   // The stored fingerprint may be reused for a prediction when it is exact or compatible under the transition rule.
@@ -1097,6 +1166,19 @@ function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;
 async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
+ // AIR-720 (ADR 0240 decision 5, Predictions): the delivery takes the route of the ONE Events authority marker. `d1` publishes through the delivered outbox adapter, whose settlement is the same
+ // batch as the Event (a lost reply is a proven replay); an unreadable marker delivers nothing and the row stays pending, never a legacy default. `legacy` is the unchanged R2 loop below
+ // (its writeEvent takes the fresh marker precheck). The three attempts and the caller's failure accounting are the same on both routes.
+ let route='legacy';
+ if(typeof EventAuthority!=='undefined'&&typeof PredictionEventVisibilityD1!=='undefined'){
+  try{route=EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env));}catch{return false;}
+ }
+ if(route==='d1'){
+  for(let attempt=0;attempt<3;attempt++){
+   try{const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
+  }
+  return false;
+ }
  for(let attempt=0;attempt<3;attempt++){
   try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
@@ -1157,7 +1239,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  let run=await checkedRun(env,id)||{runId:id,mode:'queued',trigger:fallback.trigger==='scheduled'?'scheduled':'manual',createdAt:new Date().toISOString(),selectedIds:[],results:{},failures:{}};
  if(fallback.protocol===BATCH_PROTOCOL&&run.protocol!==BATCH_PROTOCOL)run.protocol=BATCH_PROTOCOL;
  if(run.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
- const settled=await settleRunRetries(env,run,'stop_retries'),existing=auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),run);let record=existing;
+ const settled=await settleRunRetries(env,run,'stop_retries'),stopRow=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),existing=auxStopRecord(stopRow,run);let record=existing,stopJournaled=false;
  if(!record){let queue=null;try{queue=await loadJSON(env,predictionQueueKey);}catch{}const summary=runSummary(run),at=run.event?.at||run.completedAt||new Date().toISOString();
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
  let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
@@ -1167,12 +1249,18 @@ async function recordRunStop(env,id,reason,fallback={}){
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
  // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null})};
+ // Review residual P1.1b: the admission branch is chosen from the identity row already read above for this stop
+ // (no new read on the inactive path) bound to the MAIN activation choice (the composing writer's own guard
+ // observation): observed absent while journaling →
+ // expectInsert (exact-row postcondition + added event); observed present (replay, incl. settled/compacted) or
+ // inactive → the original statements with no event, the preserved row staying the documented no-op.
+ stopJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+ record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null},{expectInsert:stopJournaled&&!stopRow})};
  }
  run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
  if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
  {
-  try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],statements:record.admission?.statements||[]}},runKey(id),run);}
+  try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],journalActive:record.admission?stopJournaled:undefined,statements:record.admission?.statements||[],journal:record.admission?.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:record.admission.eventKey,state:'pending',row:{eventKey:record.admission.eventKey,kind:'stop',eventId:String(record.event.id),at:record.admission.at,journalKey:auxJournalKey(admitAuxEvent(env,record.event)),runId:id,state:'pending',attempts:0,since:record.admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:record.admission.digest,compacted:false,event:admitAuxEvent(env,record.event)}}}]:[]}},runKey(id),run);}
   catch(error){
    // The CAS refused: a successor recovered this run meanwhile. The decision is made against the run's own row now, not against the earlier read.
    if(error?.code==='prediction_aux_cas'||error?.code==='prediction_domain_cas'){const fresh=await checkedRun(env,id);if(fresh?.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:fresh.recoveredByRunId,mustComplete:false};}}
@@ -1928,7 +2016,31 @@ async function readFilmsById(env,report,ids,known=undefined,prebuilt=null){
  }
  return found;
 }
-async function queueStatus(env){return queueStatusView(await loadJSON(env,predictionQueueKey));}
+// AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.
+async function queueStatus(env){
+ if(typeof PredictionComputedDiagnostics==='undefined')return queueStatusView(await loadJSON(env,predictionQueueKey));
+ const reader=PredictionComputedDiagnostics.readerFor(env);
+ if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+ const status=await reader.operation({
+  legacy:async()=>queueStatusView(await loadJSON(env,predictionQueueKey)),
+  filmId:async()=>({...await reader.status(),...scheduledRunFields()}),
+ });
+ return status;
+}
+async function footerQueueLoad(env){
+ if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:await loadJSON(env,predictionQueueKey)};
+ const reader=PredictionComputedDiagnostics.readerFor(env);
+ if(!reader)return {computed:true,refused:'reader_unavailable',status:null,slices:null};
+ try{
+  return await reader.operation({
+   legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
+   filmId:async()=>{const facts=await reader.footerFacts();return {computed:true,status:{...facts.status,...scheduledRunFields()},slices:facts.slices};},
+  });
+ }catch(error){
+  if(error?.name==='ComputedDiagnosticsError')return {computed:true,refused:error.code,status:null,slices:null};
+  throw error;
+ }
+}
 function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.hotCount,coldCount:q.coldCount,coldWithoutPrediction:q.coldWithoutPrediction,hotPredicted:q.hotPredicted,profileVersion:q.profileVersion,programmeRunId:q.programmeRunId,refreshedAt:q.refreshedAt,pendingCount:q.pending.length,priorityCount:q.priorityCount,hotRemaining:q.priorityCount,coldRemaining:q.coldRemaining??q.coldWithoutPrediction??0,urgentCount:q.urgentCount||0,adaptiveBatch:adaptivePredictionBatch(q),compatibility:q.compatibility||null,fingerprintCompatibility:q.fingerprintCompatibility||null,fingerprintSchemaVersion:q.fingerprintSchemaVersion??null,fingerprintPromptVersion:q.fingerprintPromptVersion??null,predictionPromptVersion:q.predictionPromptVersion??null,discovery:q.discovery||null,metrics:q.metrics||null,lastBatch:q.lastBatch,lastCheckAt:q.lastCheckAt,...scheduledRunFields()}:null;}
 // AIR-389. The collection and recommendation blocks of the compact footer. Pure and read-only: they use only objects `footerStatus` already holds
 // (programme, catalog, watchlist, metadata cache, view index, profile) and never write, fetch or scan anything else.
@@ -2249,8 +2361,8 @@ function predictionEligibleNow(queue,slices){
 }
 function predictionLatestAt(...values){return values.filter(value=>Number.isFinite(Date.parse(value||''))).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;}
 // What the Monitor needs from the queue, the lease and the run history, read through the same helpers the Footer uses (queue slices, retry budget).
-function predictionProgressFacts({queue,runs,latestRun,lease,now}){
- const slices=predictionQueueSlices(queue,now);
+function predictionProgressFacts({queue,runs,latestRun,lease,now,slices=null}){
+ const slices_=slices||predictionQueueSlices(queue,now);
  const evidence=predictionRunEvidence({run:latestRun,recentRuns:runs,now});
  const activeRun=!!(lease&&lease.runId&&Number.isFinite(lease.expiresAt)&&lease.expiresAt>now);
  // The start of the run that holds the lease: its own record, else its diagnostic checkpoint; a lease for another or an unreadable run has no provable start.
@@ -2259,7 +2371,8 @@ function predictionProgressFacts({queue,runs,latestRun,lease,now}){
  // AIR-596: the queue's own last batch is durable evidence beside the bounded history; the orphan count still comes from the history after that progress.
  const lastBatchAt=predictionLastBatchProgressAt(queue,now),lastProgressAt=predictionLatestAt(evidence.lastProgressAt,lastBatchAt);
  const orphanStarts=predictionOrphansAfter(evidence,lastProgressAt?Date.parse(lastProgressAt):-Infinity,now);
- return {slices,eligibleNow:predictionEligibleNow(queue,slices),lastProgressAt,historyProgressAt:evidence.lastProgressAt,lastBatchProgressAt:lastBatchAt,orphanStarts,activeRun,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,runHistoryEmpty:!evidence.facts.length};
+ const eligibleNow=slices?Number.isInteger(slices.eligibleNow)?slices.eligibleNow:null:predictionEligibleNow(queue,slices_);
+ return {slices:slices_,eligibleNow,lastProgressAt,historyProgressAt:evidence.lastProgressAt,lastBatchProgressAt:lastBatchAt,orphanStarts,activeRun,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,runHistoryEmpty:!evidence.facts.length};
 }
 // The ownerless starts of the history newer than a progress time that came from outside it (the durable clock), under the same rule as predictionRunEvidence.
 function predictionOrphansAfter(evidence,progressMs,now){
@@ -2268,12 +2381,12 @@ function predictionOrphansAfter(evidence,progressMs,now){
 // AIR-596 (ADR 0210): the Footer's verdict is the shared assessment above, fed with the same durable clock as the Monitor (the history, the queue's last batch
 // and the Monitor's stored clock). A proven no-progress verdict wins over a live lease, so «нет подтверждённого прогресса прогнозов» and the last confirmed success
 // stay visible while Tasks keep starting runs that never commit; the run line still says «выполняется» (operational state, not health).
-function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null}){
+function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,slices=null}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const evidence=predictionRunEvidence({run,recentRuns,now});
  const {facts,isHard,isFailedOnly,isInterrupt}=evidence;
- const slices=predictionQueueSlices(queue,now),eligibleNow=predictionEligibleNow(queue,slices);
+ const slices_=slices||predictionQueueSlices(queue,now),eligibleNow=slices?Number.isInteger(slices.eligibleNow)?slices.eligibleNow:null:predictionEligibleNow(queue,slices_);
  const workLeft=Number.isInteger(eligibleNow)&&eligibleNow>0;
  const lastSuccessAt=predictionLatestAt(evidence.lastProgressAt,predictionLastBatchProgressAt(queue,now),predictionStoredClockAt(clock,now));
  const startedMs=live?Date.parse(run?.createdAt||''):NaN,liveYoung=Number.isFinite(startedMs)&&now-startedMs<PREDICTION_ACTIVE_RUN_MAX_MS;
@@ -2288,7 +2401,7 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null}){
  const storedSince=predictionStoredUnknownSince(clock,now);
  const observedSinceMs=successMs!==null?null:storedSince?Date.parse(storedSince):Number.isFinite(oldestMs)?oldestMs:null;
  const orphanStarts=predictionOrphansAfter(evidence,successMs??-Infinity,now);
- const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
+ const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices_.nextRetryAt?Date.parse(slices_.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
  // An unreadable split is unknown health (ADR 0182 decision 4), whatever the run line says: never running, never healthy from an earlier success. A proven hard stop stays proven.
  if(stall.state==='unknown'&&stall.reason==='queue_unreadable')return hardUnresolved?integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt):integrationEntry('predictions','capability','unknown','no_data',lastSuccessAt,lastFailureAt);
  if(stall.state==='no_progress')return integrationEntry('predictions','capability','degraded',hardUnresolved?'prediction_blocked':'prediction_no_recent_progress',lastSuccessAt,hardUnresolved?hardFailureAt:lastFailureAt);
@@ -2363,7 +2476,7 @@ async function footerProducerView(env,readMonitorState,now){
  if(facts===null)return undefined;
  return {facts,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
 }
-function integrationHealth({posters,producer,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,ratingsRun=null,ratingsBlocked=null,recentRuns=null,queue=null,predictionClock=null}){
+function integrationHealth({posters,producer,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,ratingsRun=null,ratingsBlocked=null,recentRuns=null,queue=null,predictionClock=null,slices=null}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const watchlistSuccess=[sync?.stage==='complete'&&!sync.error?integrationTime(sync.updatedAt):null,integrationTime(report?.watchlistUpdatedAt),integrationTime(watchlistIngest?.lastSuccessAt)].filter(Boolean).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
@@ -2458,7 +2571,7 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
   if(['authority_loading','generation_mismatch','generation_handoff','gate_generation_moved'].includes(q.reason))return resolverEntry('waiting','resolver_handoff',priorResolverSuccess,null);
   return resolverEntry('unknown','resolver_unconfirmed',priorResolverSuccess,null);
  })();
- const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock});
+ const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock,slices});
  const films=report?.watchlistCount||report?.films?.length||0,missing=(report?.stats?.metadataMissing||0)+(report?.stats?.titleMissing||0)+(report?.stats?.titleProvisional||0);
  const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),predictions];
  // `posters` is undefined only where the module is not bundled; a failed or timed-out read is null and shows as unknown, never healthy.
@@ -2601,9 +2714,9 @@ async function footerStatus(env){
  const decisions=authority?.ready?{}:await guard('decisions',()=>loadJSON(env,'epg/discovery-resolution.json'));
  const ledger=await guard('ledger',()=>ledgerStatusAggregates(pinned,decisions||{},Date.now()));
  // The small records are read together; the four large documents are then read one at a time and projected as each arrives (AIR-519).
- const [profile,storedQueue,run,lease,sync,ratings,discoveryRead,watchlistIngest,metadataR2,predictionRuns]=await Promise.all([
+ const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,metadataR2,predictionRuns]=await Promise.all([
   guard('profile',()=>loadJSON(env,profileKey)),
-  guard('queue',()=>loadJSON(env,predictionQueueKey)),guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),guard('sync',()=>loadJSON(env,'sync.json')),guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
+  guard('queue',()=>footerQueueLoad(env)),guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),guard('sync',()=>loadJSON(env,'sync.json')),guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   guard('discovery_queue',()=>readDiscoveryQueue(env)),guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
   // AIR-389 / AIR-499: metadata.json is frozen at open, so D1 replaces it after the large reads name the ids.
@@ -2642,7 +2755,9 @@ async function footerStatus(env){
  const unknownCoverage={confirmedFilmsTotal:null,currentPredictionsTotal:null,windowFilmsTotal:null,windowCurrentPredictions:null,cacheOffWindowTotal:null,pendingOffWindowTotal:null};
  const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly),null)||unknownCoverage:unknownCoverage;
  const coverageKnown=coverage!==unknownCoverage;
- const queue=footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
+ const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;
+ if(filmIdQueue&&queueLoad?.refused&&!degraded.includes('queue'))degraded.push('queue');
+ const storedQueue=filmIdQueue?null:queueLoad?.raw??null,queue=filmIdQueue?(queueLoad?.status??null):footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=filmIdQueue?(queueLoad?.slices??{hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null}):footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
  const collection=footerCompute(degraded,'collection',()=>footerCollection({report,catalog,watchlist,index,metadata}),{state:'unknown',total:null,watched:null,rated:null,watchlist:null});
  const newUnseen=footerCompute(degraded,'recommendations',()=>footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}),{state:'unknown',rating40to44:null,rating45plus:null});
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
@@ -2651,7 +2766,7 @@ async function footerStatus(env){
  const live=run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>Date.now(),summary=run?footerCompute(degraded,'run',()=>runSummary(run),null):null;
  const runStatus=!run?'idle':live?'running':run.status==='running'?'blocked':run.status==='partial'?'blocked':run.status==='complete'?'completed':run.status||'idle';
  const rawReason=run?.stopReason||run?.reason,reason=['queue_empty','eligible_queue_empty','retry_backoff'].includes(rawReason)?rawReason:safePredictionReason(rawReason);
- return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions),pendingCold:queue?.coldRemaining??coverage.pendingOffWindowTotal,outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:queue?.adaptiveBatch?.batchSize??0,nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,ratingsRun,ratingsBlocked,recentRuns:predictionRuns,queue:storedQueue,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
+ return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,ratingsRun,ratingsBlocked,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
 }
 function queueLaneIds(queue,exclude=new Set()){
  const skip=id=>exclude.has(id)||retryBudgetExhausted(queue.retries?.[id]);
@@ -3514,7 +3629,7 @@ async function batchPersistRun(env,{body,requestId,pre,lease,runId,answer,attemp
     const sourcePlan=await PredictionAux.planSource(auxDb(env),auxSource,run.runId,sources,{create:true});
     run.sourceRevision=sourcePlan.revision;run.sourceHash=sourcePlan.hash;
     const fenced=PredictionAux.guardsFor(auxSource,{runId:run.runId,epoch:lease.epoch,token:claimed?token:null},{fence:'run'});
-    await boundedStage(wenv,'run_save',()=>atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements]}},run))));
+    await boundedStage(wenv,'run_save',()=>atStage('run_save',()=>fence(()=>savePredictionRun({...wenv,[COMMIT_EXTRA_KEY]:{runId:run.runId,statements:[...fenced,...sourcePlan.statements],journal:[{family:'source_revision',kind:'added',evidence:{runId:run.runId,revision:sourcePlan.revision,ref:'d1:prediction_run_source_revision/'+run.runId+'/'+sourcePlan.revision,contentSha256:sourcePlan.hash}}]}},run))));
     await atStage('runner_started',()=>fence(()=>runnerStarted(wenv,run,queue,null)));
     let drained={committed:[],dropped:[]};
     if(!await held())return superseded();
@@ -3767,6 +3882,8 @@ async function batchSubmitItem(env,ctx,item){
      return {result:{filmId:id,status:'needs_regeneration',compatibility,assessment:item.assessment!==undefined?'not_applicable':'not_sent',...(verdict?.reason?{reason:verdict.reason}:{})},regenerate:id};
     }
    }
+   // AIR-918: the addressed (film_id) state carries no replaced versions (`historyOmitted`). The submit writer is P6's; until it is replaced it must never rebuild a history from a state that omitted it.
+   if(state.predictions?.historyOmitted)throw new Error('prediction_history_unavailable');
    const old=stored,history=[...(state.predictions?.history||[])],pointer=await writePredictionVersion(env,id,generated),prediction={...generated,...pointer};
    // Order: version object, assessment object, guarded D1 commit. A failure here leaves unreferenced objects and an unchanged pointer; the same body replays.
    let assessmentStatus='not_sent';
@@ -4071,7 +4188,7 @@ async function drainBatchStage(env,run,gate,profile,held=null){
   const plan=await PredictionAux.planSource(auxDb(env),a,run.runId,source);
   if(!plan.written)return;
   run.sourceRevision=plan.revision;run.sourceHash=plan.hash;
-  ctx.guarded[COMMIT_EXTRA_KEY]={runId:run.runId,statements:[...PredictionAux.guardsFor(a,{runId:run.runId,epoch:gate.epoch,token:gate.token},{fence:'run'}),...plan.statements]};
+  ctx.guarded[COMMIT_EXTRA_KEY]={runId:run.runId,statements:[...PredictionAux.guardsFor(a,{runId:run.runId,epoch:gate.epoch,token:gate.token},{fence:'run'}),...plan.statements],journal:[{family:'source_revision',kind:'added',evidence:{runId:run.runId,revision:plan.revision,ref:'d1:prediction_run_source_revision/'+run.runId+'/'+plan.revision,contentSha256:plan.hash}}]};
   try{await saveRun();}finally{delete ctx.guarded[COMMIT_EXTRA_KEY];}
  };
  for(const row of rows){
@@ -4091,7 +4208,17 @@ async function drainBatchStage(env,run,gate,profile,held=null){
   const item=heldItemBody(row);
   // ADR 0194 decision 2: with the stage in D1 the staged row's deletion commits in the same batch as the film's prediction (extra statements of that batch), never as a separate later step.
   const settleAux=row.itemDigest?await auxAuthority(env):null;
-  ctx.guarded[COMMIT_EXTRA_KEY]=settleAux?{filmId:id,statements:PredictionAux.stageSettleStatements(settleAux,id,row.itemDigest,row.origin?.runId??null)}:undefined;
+  // Review residuals P1.1a/P1.4: the observation (and its failure) is bound to the MAIN activation choice the
+  // composing writer will itself observe — aux marker guards do not move with ENABLE. While journaling, a stage
+  // read failure propagates fail-closed (never silently observed-absent); observed absent adds the changes()=0
+  // fence so a matching deletion can never commit unjournalled. While inactive there is no read at all and the
+  // statements are exactly the original ones.
+  let settleObserved=false,settleJournaled=false;
+  if(settleAux){
+   settleJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+   if(settleJournaled){const stage=await PredictionAux.readStage(auxDb(env));settleObserved=stage.observed.some(o=>o.filmId===id&&o.itemDigest===row.itemDigest&&(o.heldByRunId??null)===(row.origin?.runId??null));}
+  }
+  ctx.guarded[COMMIT_EXTRA_KEY]=settleAux?{filmId:id,journalActive:settleJournaled,statements:PredictionAux.stageSettleStatements(settleAux,id,row.itemDigest,row.origin?.runId??null,Date.now,{expectDelete:settleObserved,expectNoDelete:settleJournaled&&!settleObserved}),journal:settleObserved?[{family:'stage',kind:'removed',evidence:{filmId:id,itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null,drained:true}}]:[]}:undefined;
   let outcome;try{outcome=await batchSubmitItem(env,ctx,item);}finally{delete ctx.guarded[COMMIT_EXTRA_KEY];}
   if(outcome.stop||DRAIN_KEEP_ON_STAGE.has(outcome.result?.status)){
    run.selectedIds=run.selectedIds.filter(filmId=>filmId!==id);
@@ -4315,8 +4442,13 @@ async function enrichmentComplete(env,body,requestId){
   // ADR 0194 decision 6: with the outbox in D1 the run's completion and its terminal Event's outbox row are ONE batch; an admission failure fails the completion (the caller repeats it) instead of being swallowed.
   const aux=isBatchV2Run(run)?await auxAuthority(env):null;
   if(aux){
-   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null});
-   await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements}},run);
+   // Review residual P1.1b: same observed-branch choice as the stop path — identity read only while journaling
+   // (bound to the MAIN activation choice); a preserved row (incl. settled/compacted) composes the original no-op
+   // statements with no event, an absent identity composes the exact-row postcondition with the added event.
+   const stopJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
+   const stopExisting=stopJournaled?await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',run.runId)):null;
+   const admission=await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:run.runId,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,writer:env?.[WRITER_OWNER]||null},{expectInsert:stopJournaled&&!stopExisting});
+   await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,journalActive:stopJournaled,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:admission.statements,journal:admission.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:admission.eventKey,state:'pending',row:{eventKey:admission.eventKey,kind:'stop',eventId:String(event.id),at:admission.at,journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:run.runId,state:'pending',attempts:0,since:admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:admission.digest,compacted:false,event:admitAuxEvent(env,event)}}}]:[]}},run);
    await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),admission.eventKey));
   }else{await savePredictionRun(env,run);if(isBatchV2Run(run))await parkAndFlushRunEvent(env,event,run.runId);else await writeEvent(env,event);}
  });
@@ -4531,7 +4663,9 @@ async function writePredictionVersion(env,filmId,prediction){
 }
 // The one-time materialization route of historical prediction versions is retired (ADR 0050); the plan rule stays in
 // src/domain/prediction-versions.js for the offline tools.
-async function textSha256(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('');}
+// AIR-917: the digest of bytes the caller already holds, so a writer that has encoded a body once does not encode it again to hash it. `textSha256` is the digest of the UTF-8 bytes of a string, as before.
+async function bytesSha256(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');}
+async function textSha256(text){return bytesSha256(new TextEncoder().encode(text));}
 function ratingsStatusView(stored,enabled){
  const empty={schemaVersion:1,state:'idle',lastSuccessAt:null,lastFailureAt:null,nextRetryAt:null,generationId:null,pages:null,watched:null,attempt:null,diary:{state:'unchecked',cause:null,error:null}};
  return {...(stored||empty),enabled:!!enabled};

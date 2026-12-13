@@ -27,6 +27,7 @@ const MARKER=files.indexOf('0046_letterboxd_admission_authority.sql');
 assert.ok(MARKER>0);
 const withMarker=path.join(root,'with.sqlite'),without=path.join(root,'without.sqlite');
 sqlite(withMarker,files.map(read).join('\n'));
+sqlite(withMarker,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 sqlite(without,files.slice(0,MARKER).map(read).join('\n'));
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"

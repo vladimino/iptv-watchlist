@@ -11,7 +11,6 @@
 // runtime ceiling: no new product cap is introduced, every supported edit is preserved, and a production-shaped measurement stays an activation obligation (docs/reference/domain/film-search.md).
 // What is only REPORTED (a `BUDGET` line per scenario, quoted in docs/evidence): statements, SQL and bound bytes, the planning round trips, and local elapsed time, CPU and heap. They come
 // from the local SQLite stand-in; they say nothing about D1 latency and are not asserted.
-import './film-search-index-offline-mode.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

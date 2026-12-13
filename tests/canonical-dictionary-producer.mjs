@@ -367,7 +367,7 @@ if(section('9')){
  const file=database('open');seed(file,1);
  const p=await plan([entry(1)]);
  let hit=0;
- const env=envOf(file,{onBatch:async()=>{hit++;if(hit===1)assert.equal(sqlite(file,"UPDATE film SET original_title='Orig 1',canonical_identity='tmdb:1' WHERE id='"+ID(1)+"';UPDATE film_dimension SET provenance_json='{\"titleSource\":{\"source\":\"dictionary\",\"at\":\""+T+"\"}}' WHERE film_id='"+ID(1)+"' AND dimension='identity';INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('"+ID(1)+"','localization','reviewed','dictionary','verified','{\"authority\":\"dictionary\",\"sources\":[\"https://example.test/1\"]}','Рус 1','dictionary',0,'keep_reviewed','"+T+"')").status,0);}});
+ const env=envOf(file,{onBatch:async()=>{hit++;if(hit===1)assert.equal(sqlite(file,"UPDATE film SET original_title='Orig 1',canonical_identity='tmdb:1' WHERE id='"+ID(1)+"';UPDATE film_dimension SET provenance_json='{\"titleSource\":{\"source\":\"dictionary\",\"at\":\""+T+"\",\"field\":\"original_title\",\"value\":\"Orig 1\"}}' WHERE film_id='"+ID(1)+"' AND dimension='identity';INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('"+ID(1)+"','localization','reviewed','dictionary','verified','{\"authority\":\"dictionary\",\"sources\":[\"https://example.test/1\"]}','Рус 1','dictionary',0,'keep_reviewed','"+T+"')").status,0);}});
  const out=await D.applyDictionaryUnits(env,{plan:p,now:()=>T});
  assert.deepEqual([out.counts.unknown,out.counts.applied,env.DB.calls.batches],[1,0,2]);
  assert.equal(receipts(file)[0].state,'unknown');

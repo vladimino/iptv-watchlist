@@ -3,11 +3,11 @@
 // of ADR 0207 decision 3 (src/receipt-operation-key.js). DORMANT: nothing in the Worker imports this module. It writes nothing itself: the canonical write is `writeFilmFacts`, the film_credits unit or `mutatePerson`.
 //   - A replan keeps the key and changes the digest, so the protocol abandons any unresolved receipt of the old plan before it reserves a new one.
 //   - Every unit carries the guards of its plan (anchor set, epochs, lease, control generation) INSIDE its own batch; a stale plan therefore writes nothing.
-//   - ADR 0219 decision 7: a key that reaches the receipt history cap advances a durable, shared LOGICAL-UNIT generation (`catalog_enrichment_unit_generation`) by a compare-and-swap on the generation and the history
+//   - ADR 0219 decision 7 (UNREACHABLE for new exhaustion since ADR 0252: a key has no cap, `runUnit` no longer rolls; the stored generation and `<key>:g<k>` identity stay): a key that reached the receipt history cap advanced a durable, shared LOGICAL-UNIT generation (`catalog_enrichment_unit_generation`) by a compare-and-swap on the generation and the history
 //     fingerprint, and continues under `<key>:g<k+1>`. Old receipts are retained and the protocol is otherwise unchanged. Catalog Enrichment Producer keys only.
-import {database,failed,one} from './film-person-authority.js';
+import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
-import {runOperationKey,readOperationHistory,fingerprintOf} from './receipt-operation-key.js';
+import {runOperationKey} from './receipt-operation-key.js';
 import {writeFilmFacts} from './canonical-film-writers.js';
 import {filmFactsDigest,filmFactsOperation,prePlanFilmFacts} from './canonical-producer-adapters.js';
 import {FILM_CREDITS_OPERATION,planUnit,unitDigest,unitOperation} from './canonical-person-adapters.js';
@@ -48,23 +48,34 @@ export async function rollGeneration(env,{unitKey,generation,fingerprint,at}){
 }
 export const fingerprintText=fingerprint=>fingerprint.count+':'+fingerprint.applied;
 
+// The receipts named by the stored localization-source rows of one Film (a replay marker: `row.request_id===requestId` in canonical-film-writers.js): one primary-key lookup per source row; no limit, no truncation (each statement binds a constant number of parameters).
+async function namedFilmSourceReceipts(env,filmId){
+ let rows;
+ try{rows=await many(database(env),'SELECT DISTINCT request_id FROM film_localization_source WHERE film_id=? AND request_id IS NOT NULL',[filmId]);}
+ catch(error){if(/no such table/i.test(String(error?.cause?.message||error?.message||error)))return [];throw failed('film_person_unavailable',error);}
+ return rows.map(row=>row.request_id).filter(id=>typeof id==='string'&&id);
+}
+
 // The per-kind pieces: the operation name, the digest, the target, the read-only pre-plan ({absent, noop, revision}) and the spec whose readback and revalidate the receipts module calls.
 function kindOf(env,kind,input,{now}){
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const replan=async()=>input;
  if(kind==='facts')return {
+  namedReceipts:async()=>namedFilmSourceReceipts(env,input.id),
   operation:FILM_FACTS,target:{kind:'film',id:input.id},digest:()=>filmFactsDigest(input),
   plan:async requestId=>{const plan=await prePlanFilmFacts(env,{input,requestId:requestId||'preplan'});return {absent:false,noop:plan.noop,revision:plan.expectedRevision,counts:plan.counts,skipped:plan.skipped};},
   spec:filmFactsOperation({replan,now:clock}),
   run:(env,ctx,requestId)=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin:ORIGIN,operation:FILM_FACTS,leaseId:input.leaseId??null}}),
  };
  if(kind==='credits')return {
+  namedReceipts:async()=>[],
   operation:FILM_CREDITS_OPERATION,target:{kind:'film',id:input.id},digest:()=>unitDigest(FILM_CREDITS_OPERATION,input),
   plan:async()=>planUnit(FILM_CREDITS_OPERATION,env,input),
   spec:unitOperation(FILM_CREDITS_OPERATION,{replan,now:clock}),
   run:(env,ctx,requestId,digest)=>unitOperation(FILM_CREDITS_OPERATION,{replan,now:clock}).replay(env,{requestId,contentDigest:digest,target:ctx.target},ctx),
  };
  if(kind==='person')return {
+  namedReceipts:async()=>[],
   operation:PERSON_MUTATION_OPERATION,target:{kind:'person',id:input.id},digest:()=>personMutationDigest(input),
   plan:async()=>planPersonMutation(env,input),
   spec:personMutationOperation({replan,now:clock}),
@@ -80,19 +91,27 @@ function kindOf(env,kind,input,{now}){
 //   {state:'settled'}           an applied receipt of the same digest whose effect is in place;
 //   {state:'applied'|'unknown'|..., requestId}  the keyed reservation and write;
 //   {state:'wait', reason}      another attempt is live or the history is contended: nothing to do now;
-//   {state:'exhausted'}         only when the generation could not roll (an unresolved receipt, or lost the race).
 export async function runUnit(env,{kind,unitKey,input,now,policy}){
  const route=await writerRoute(env);
  if(route.writer!=='canonical')return {state:'skipped',reason:'film_person_route_not_open'};
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const pieces=kindOf(env,kind,input,{now:clock});
  const digest=await pieces.digest();
- for(let round=0;round<2;round++){
+ {
   const stored=await readGeneration(env,unitKey);
   const key=generationKey(unitKey,stored.generation);
   let outcome;
   outcome=await runOperationKey(env,{origin:ORIGIN,operationKey:key,now:clock,...(policy?{policy}:{})},{
-   // An applied receipt is never trusted on its own: it settles this work only with the same digest AND its effect still in place; another digest is history (a replan or an identity correction).
+   // ADR 0252 decision 3: authority first. An applied receipt settles this work only with the same digest AND its effect still in place. The unit's own plan ignores the receipt id except through the stored
+   // localization-source rows of a Film (their `request_id` marks a replay as a no-op), so ALWAYS: the newest same-digest receipt, plus the receipt named by each source row, each checked by the receipt-dependent plan.
+   witness:async()=>{
+    // Film facts: ALWAYS the newest same-digest receipt plus the receipt named by each stored source row (decision 3). Credits and person units: authority first, the request-independent plan must be a no-op, else
+    // every applied receipt is historical and none is read.
+    if(kind!=='facts')return (await pieces.plan(null)).noop?[{digest}]:null;
+    const specs=[{digest}];
+    for(const requestId of [...new Set(await pieces.namedReceipts())].sort())specs.push({digest,requestIds:[requestId]});
+    return specs;
+   },
    validate:async receipt=>receipt.contentDigest===digest&&(await pieces.plan(receipt.requestId)).noop?'settled':'historical',
    decide:async()=>{
     const plan=await pieces.plan(null);
@@ -102,20 +121,10 @@ export async function runUnit(env,{kind,unitKey,input,now,policy}){
      write:{atomic:true,readback:pieces.spec.readback,revalidate:pieces.spec.revalidate,run:ctx=>pieces.run(env,ctx,ctx.requestId,digest)}};
    },
   });
-  if(outcome.status==='exhausted'){
-   // The receipt history cap is a safety limit, not a lifetime stop (ADR 0219 decision 7): roll the logical unit's generation, then continue once under the new key. The protocol already settled every unresolved receipt
-   // (`exhausted` is only reported from a clear history), and the roll matches the fingerprint of the history it read.
-   const history=await readOperationHistory(env,{origin:ORIGIN,operationKey:key});
-   if(history.receipts.some(receipt=>['pending','failed','unknown'].includes(receipt.state)))return {state:'exhausted',reason:'unresolved_receipt'};
-   const next=await rollGeneration(env,{unitKey,generation:stored.generation,fingerprint:fingerprintText(fingerprintOf(history.receipts)),at:clock()});
-   if(next===null&&(await readGeneration(env,unitKey)).generation===stored.generation)return {state:'exhausted',reason:'generation_lost'};
-   continue;
-  }
   if(outcome.status==='wait')return {state:'wait',reason:outcome.reason,requestId:outcome.requestId};
   if(outcome.status==='settled')return {state:'settled',requestId:outcome.receipt?.requestId};
   if(outcome.status==='none')return outcome.result;
   if(outcome.status==='reserved')return {...outcome.outcome,state:outcome.outcome?.state||'applied',requestId:outcome.requestId,key};
   return {state:outcome.status};
  }
- return {state:'exhausted',reason:'generation_lost'};
 }

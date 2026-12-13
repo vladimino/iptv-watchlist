@@ -96,11 +96,12 @@ export const IDENTITY_SNAPSHOT_SQL='SELECT '
 // existing film_identity_evidence_subject index (subject_kind, subject_value). The reduction itself is NOT here: the rows are judged by classifyClaimLedger
 // (src/claim-ledger-veto.js), the pure twin of the AIR-624 SQL reduction that tests/claim-ledger-veto.mjs compares against it on random ledgers. No second evaluator.
 // Without `pairVeto` this constant is not used and IDENTITY_SNAPSHOT_SQL, its parameters and the digest are byte-identical to before.
-const LEDGER_COLUMNS='seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,lid,tmdb';
+// ADR 0255: `source_scope` is the last column; the pair-veto reduction runs in identity mode and needs it to recognise the accepted-inference row of `historical_inferred_v1`.
+const LEDGER_COLUMNS='seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,lid,tmdb,source_scope';
 export const IDENTITY_LEDGER_SNAPSHOT_SQL=IDENTITY_SNAPSHOT_SQL+','
  +capped(LEDGER_COLUMNS,
   "json_each(?) j INNER JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=json_extract(j.value,'$[0]') AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=json_extract(j.value,'$[1]')",
-  "e.seq AS seq,e.evidence_key AS evidence_key,e.polarity AS polarity,e.route AS route,e.method AS method,e.source_root AS source_root,e.scope_evidence_key AS scope_evidence_key,e.supersedes_key AS supersedes_key,e.origin AS origin,json_extract(j.value,'$[0]') AS lid,json_extract(j.value,'$[1]') AS tmdb")+' AS ledger';
+  "e.seq AS seq,e.evidence_key AS evidence_key,e.polarity AS polarity,e.route AS route,e.method AS method,e.source_root AS source_root,e.scope_evidence_key AS scope_evidence_key,e.supersedes_key AS supersedes_key,e.origin AS origin,json_extract(j.value,'$[0]') AS lid,json_extract(j.value,'$[1]') AS tmdb,e.source_scope AS source_scope")+' AS ledger';
 // The rows each capped column may return: its cap + 1, so one extra row proves an overflow.
 const ROW_LIMIT=IDENTITY_MAX_CLAIM_ROWS+1;
 
@@ -135,11 +136,11 @@ async function readSnapshot(db,keys,{ledger=false}={}){
   // shape or one naming a pair that was not queried is a damaged answer (canonical_read_unavailable), never an empty ledger and therefore never a missing veto.
   const text=v=>typeof v==='string'&&v.length>0;
   const ledgerRow=r=>{
-   if(!Array.isArray(r)||r.length!==11||!Number.isSafeInteger(r[0])||r[0]<1||!text(r[9])||!text(r[10])||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
+   if(!Array.isArray(r)||r.length!==12||(r[11]!==null&&typeof r[11]!=='string')||!Number.isSafeInteger(r[0])||r[0]<1||!text(r[9])||!text(r[10])||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
    // The closed vocabulary and the stored row invariants (src/identity-evidence-vocabulary.js, the lists of the 0041/0042 shape triggers): a row the schema could not have stored,
    // for example a refutation with an unknown method or a live row without a root, would be classified as NOTHING by the reduction. It is a damaged projection, never an absent veto.
    if(!ledgerRowShapeValid({key:r[1],polarity:r[2],route:r[3],method:r[4],sourceRoot:r[5],scopeKey:r[6],supersedesKey:r[7],origin:r[8]}))throw new ReadFailed();
-   return {seq:r[0],evidence_key:r[1],polarity:r[2],route:r[3],method:r[4],source_root:r[5],scope_evidence_key:r[6],supersedes_key:r[7],origin:r[8],lid:r[9],tmdb:r[10]};
+   return {seq:r[0],evidence_key:r[1],polarity:r[2],route:r[3],method:r[4],source_root:r[5],scope_evidence_key:r[6],supersedes_key:r[7],origin:r[8],lid:r[9],tmdb:r[10],source_scope:r[11]};
   };
   const ledgerColumn=()=>{
    const value=typeof row.ledger==='string'?JSON.parse(row.ledger):row.ledger;
@@ -280,7 +281,8 @@ export function evaluate(request,keys,snapshot,generation){
   for(const key of pairs)if(!keys.ledger.has(key))need.ledger.add(key);
   if(need.ledger.size)return missing();
   for(const key of pairs){
-   const veto=classifyClaimLedger(pairRows(snapshot,key));
+   // ADR 0255 decision 4: identity mode. Only the preserved inference-only restriction of a pair with the accepted-inference row is not a refusal; every other pair and verdict is unchanged.
+   const veto=classifyClaimLedger(pairRows(snapshot,key),{mode:'identity'});
    if(veto)return fail(LEDGER_VERDICT[veto.verdict],veto.reason);
   }
  }

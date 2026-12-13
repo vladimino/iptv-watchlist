@@ -9,6 +9,7 @@ import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const blob=bytes=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes])).digest('hex');
@@ -61,6 +62,7 @@ const T='2026-12-04T10:00:00.000Z',NOW=Date.parse(T);
 const films=n=>Array.from({length:n},(_,i)=>({id:'lb'+i,title:'Film '+i,year:2001+i,url:'https://letterboxd.com/film/film-'+i+'/'}));
 const publishOn=async(file,n)=>{
  sql(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1");
+ if(sql(file,"SELECT COUNT(*) n FROM sqlite_master WHERE name='watchlist_listing_capability'")[0].n===1&&sql(file,'SELECT COUNT(*) n FROM watchlist_listing_capability')[0].n===0)sql(file,POST_G1_CAPTURE_SQL); // production after G1: the batch also inserts the capture row
  return Watchlist.publishSnapshot(d1Standin(file),films(n),{scanId:'scan-'+n,observedAt:T,runId:'run-'+n,slotKey:'20261204-1000'},{now:NOW});
 };
 {
@@ -104,6 +106,7 @@ for(const statements of [
  // Wake catalogue answered without a results array: publish fails closed, nothing promoted.
  const file=migrated();
  sql(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1");
+ sql(file,POST_G1_CAPTURE_SQL); // production after G1: the batch also inserts the capture row
  const real=d1Standin(file);
  const wrapped=new Proxy(real,{get:(target,key)=>key==='prepare'?text=>/FROM sqlite_master WHERE name IN \('watchlist_discovery_wake'/.test(text)?{all:async()=>({}),bind(){return this;},first:async()=>null}:target.prepare(text):target[key]});
  const before=sql(file,'SELECT version FROM watchlist_current')[0].version;

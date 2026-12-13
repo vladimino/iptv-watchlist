@@ -21,6 +21,8 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+// Index maintenance runs in every Film write (AIR-877 S4 stage 1), so the owner review authority is open as in production.
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"
@@ -31,7 +33,8 @@ const fresh=(mode='d1',options)=>{
  const file=path.join(root,'u-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
  if(mode==='closed')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1");
  if(mode==='d1')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");
- const db=d1Standin(file,options);
+ // AIR-826: D1 refuses an expression tree deeper than 100; the stand-in enforces the same limit, so no statement of the commit batch can pass here and fail in production.
+ const db=d1Standin(file,{exprDepth:100,...options});
  return {file,db,env:{DB:db}};
 };
 // The attempt window of a receipt is two minutes from the injected clock, and every batch also asserts the owned attempt against the clock of the database: the tests use the real time.
@@ -150,8 +153,14 @@ for(const mode of ['r2','closed']){
  // an unresolved ledger (restricts, no page check) is "not proved": never a mint, never an owner conflict
  const f=fresh();sqlite(f.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('3')+"','film:x','letterboxd_lid','Ab1','same_work','tmdb_movie','603','restricts','letterboxd_export_import','title_year_search','"+sha('4')+"','x','"+STAMP+"','live','req2','"+STAMP+"')");
  const before=snapshot(f.file);
- const out=await go(f.env,{pair:pairOf(),now});
+ const logged=[],realLog=console.log;
+ console.log=line=>{logged.push(String(line));};
+ let out;
+ try{out=await go(f.env,{pair:pairOf(),now});}finally{console.log=realLog;}
  assert.deepEqual([out.outcome,out.reason],['refused','not_proved'],JSON.stringify(out));
+ // AIR-826: a non-terminal answer logs ONE bounded line of fixed-vocabulary words, no id and no bound value
+ const stage=logged.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='film_admission_outcome');
+ assert.deepEqual(stage.map(line=>[line.outcome,line.reason,line.errorClass,line.envelopeKept]),[['refused','not_proved',null,true]],logged.join('\n'));
  unchanged(f,before,'not proved never mints');
  // the dormant lid-only Film
  const g=fresh();seedFilm(g.file,'film:lb:Ab1',[['letterboxd','Ab1']]);
@@ -705,6 +714,127 @@ for(const mode of ['r2','closed']){
   const out=await admitUnifiedEach(f.env,items,{now});
   assert.deepEqual([out.results.map(item=>item.outcome),out.stopped?.index,out.stopped?.code],[['admitted'],1,'film_person_unavailable'],JSON.stringify(out));
   assert.deepEqual(films(f.file),['film:tmdb:11'],'the later items are untouched');
+ }
+}
+
+// ===== 12. AIR-826: bounded stage diagnostics over closed vocabularies =====
+// The log lines are checked on the REAL paths: the production-shaped 100/99 history (the history cap), a fault injected inside the reserved callback that the receipt layer converts into `unknown`/`failed`, and an
+// adversarial input. Every field is a member of a closed set, a boolean, null or a bounded integer; no id, slug or bound value reaches a line; the outcomes and the retained envelope are unchanged.
+{
+ const capture=async work=>{
+  const lines=[],real=console.log;
+  console.log=line=>{lines.push(String(line));};
+  let out,error=null;
+  try{out=await work();}catch(caught){error=caught;}finally{console.log=real;}
+  return {out,error,lines,parsed:lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(Boolean)};
+ };
+ // history rows go through the same triggers as production: a receipt is inserted `pending` under the live marker generation, then moved by an allowed transition
+ const seedHistory=(file,key,{abandoned,unknown=0,from=0})=>{
+  const list=[];
+  for(let i=from;i<from+abandoned+unknown;i++){
+   const last=i>=from+abandoned,at='2026-12-09T09:'+String(10+Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z',id='seed-'+key.replace(/\W/g,'_')+'-'+i;
+   list.push("INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,operation_key) VALUES ('"+id+"','film_admission','"+UNIFIED_ADMISSION_ORIGIN+"','film','film:tmdb:603','"+sha('d')+"',0,(SELECT generation FROM film_person_authority WHERE id=1),'pending',1,'"+at+"','"+at+"','"+at+"','"+key+"')");
+   list.push(last
+    ?"UPDATE canonical_write_receipt SET state='unknown',error_class='film_person_unavailable',next_attempt_at='2026-12-09T10:41:32.766Z',updated_at='"+at+"' WHERE request_id='"+id+"'"
+    :"UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,updated_at='"+at+"',settled_at='"+at+"' WHERE request_id='"+id+"'");
+  }
+  sqlite(file,list.join(';\n'));
+ };
+ const [lidKey,tmdbKey]=admissionKeysOf({lid:'Ab1',tmdb:'603'});
+ const closed=/^[a-z0-9_]{1,40}$/;
+ // ADR 0252: a key has NO lifetime cap. The production-shaped histories that used to end in `history_exhausted` (nothing written, the envelope retained) now admit the Film, and the stale `unknown` receipt
+ // is reconciled (superseded, append-only) on the way.
+ // 1. the production-shaped history on the FIRST key (lid): 99 abandoned + 1 unknown
+ {
+  const f=fresh();
+  seedHistory(f.file,lidKey,{abandoned:99,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.error,null,String(run.error?.stack));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'the Film is minted');
+  assert.ok(receipts(f.file).length>100,'the key grew above its former cap');
+  assert.equal(receipts(f.file).filter(item=>item.state==='unknown').length,0,'the stale unknown receipt was superseded');
+  assert.ok(!run.lines.join('\n').match(/Ab1|603|admission:/),'no key, id or bound value in any line');
+ }
+ // 2. the SECOND key (tmdb) only
+ {
+  const f=fresh();
+  seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'minted');
+ }
+ // 2b. the REPORTED shape in ONE fixture: lid 100 abandoned, tmdb 98 abandoned + 1 unknown (the stuck pair of AIR-826)
+ {
+  const f=fresh();
+  seedHistory(f.file,lidKey,{abandoned:100});
+  seedHistory(f.file,tmdbKey,{abandoned:98,unknown:1});
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.error,null,String(run.error?.stack));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  assert.equal(films(f.file).length,1,'the Film is minted');
+  assert.deepEqual(claims(f.file).length>0,true,'claims are written');
+  assert.equal(receipts(f.file).filter(item=>item.state==='pending'||item.state==='unknown').length,0,'nothing is left unresolved');
+  const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(again.out.outcome,'present','the next run settles from the applied receipt above the former cap');
+ }
+ // 2b'. caller level (review round 7, P1.4): the admission evidence is found by AUTHORITY, not by position. After the admission, 150 further abandoned receipts of other attempts land on BOTH keys; the replay still
+ // settles from the applied receipts (`present`), reads the history through bounded witnesses, writes nothing and mints nothing.
+ {
+  const f=fresh();
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(run.out.outcome,'admitted',JSON.stringify(run.out));
+  seedHistory(f.file,lidKey,{abandoned:150,from:500});seedHistory(f.file,tmdbKey,{abandoned:150,from:500});
+  const before=snapshot(f.file);
+  const again=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  assert.equal(again.error,null,String(again.error?.stack));
+  assert.equal(again.out.outcome,'present','the replay settles from the applied receipts behind 150 newer abandoned ones: '+JSON.stringify(again.out));
+  assert.equal(films(f.file).length,1,'nothing is minted again');
+  assert.equal(JSON.stringify(snapshot(f.file)),JSON.stringify(before),'a settled replay writes nothing');
+ }
+ // 2c. HELD-FIRST (the Watchlist LID-first path): the first key above its former cap no longer blocks the upstream acquisition; an acquire fault is attributed to `acquire`; a stale role from an earlier round never leaks
+ {
+  const f=fresh();
+  seedHistory(f.file,tmdbKey,{abandoned:99,unknown:1});
+  let fetched=0;
+  const run=await capture(()=>go(f.env,{tmdb:'603',now,acquire:async()=>{fetched++;return {ok:false,reason:'must_not_run_for_exhaustion'};}}));
+  assert.notEqual(run.out.outcome,'history_exhausted',JSON.stringify(run.out));
+  assert.equal(fetched,1,'the acquisition runs: the history no longer blocks it');
+  const g=fresh();
+  const bad=await capture(()=>go(g.env,{tmdb:'603',now,acquire:async()=>{throw Object.assign(new Error('boom'),{code:'film_person_unavailable',temporary:true});}}));
+  const fl=bad.parsed.find(item=>item.event==='film_admission_stage_failed')||bad.parsed.find(item=>item.event==='film_admission_outcome');
+  assert.ok(fl,bad.lines.join('\n'));
+  assert.deepEqual([fl.stage,fl.role,fl.scheme],['acquire','first','tmdb'],bad.lines.join('\n'));
+  assert.ok(!/603|boom/.test(bad.lines.join('\n')),'no identifier or free text');
+ }
+ // 3. a fault inside the reserved callback (the commit batch dies): the receipt layer converts it to `unknown`; the LAST stage survives the conversion and the cause is a closed class
+ {
+  let armed=true;
+  const f=fresh('d1',{onBatch:async statements=>{if(armed&&commitStatement(statements)){armed=false;throw new Error('D1_ERROR: Network connection lost (6rz4 unquoted)');}}});
+  const before=snapshot(f.file);
+  const run=await capture(()=>go(f.env,{pair:pairOf(),now}));
+  // the real receipt path marks the reserved receipt `unknown` and rethrows: the exception carries the retained proof, and the receipt was converted before the outer catch saw anything
+  assert.equal(run.error?.code,'film_person_unavailable',String(run.error?.stack));
+  assert.ok(run.error.pendingPair&&run.error.pendingEvidence,'the retained proof survives');
+  assert.deepEqual(films(f.file),[],'no Film written');
+  assert.ok(receipts(f.file).some(item=>item.state==='unknown'&&item.error_class==='film_person_unavailable'),JSON.stringify(receipts(f.file)));
+  const commit=run.parsed.find(item=>item.event==='film_admission_commit_failed');
+  assert.deepEqual([commit.code,commit.causeClass],['film_person_unavailable','connection'],run.lines.join('\n'));
+  const failedLine=run.parsed.find(item=>item.event==='film_admission_stage_failed');
+  assert.deepEqual([failedLine.stage,failedLine.code,failedLine.temporary],['commit','film_person_unavailable',true],run.lines.join('\n'));
+  assert.ok(!run.lines.join('\n').match(/6rz4|Ab1|603/),'no unquoted identifier from the exception text reaches a line');
+  assert.notEqual(snapshot(f.file),before,'only the receipts moved');
+ }
+ // 4. an unknown code and reason fall to `other`; flags are boolean; adversarial unquoted identifiers never pass
+ {
+  const f=fresh();
+  const run=await capture(()=>go(f.env,{pair:{...pairOf(),lid:'adversarial-slug-UUID-1234'},now}));
+  const text=run.lines.join('\n');
+  assert.ok(!/adversarial|UUID|1234/i.test(text),text);
+  for(const line of run.parsed)for(const [key,value] of Object.entries(line)){
+   if(key==='event'||value===null||typeof value==='boolean'||typeof value==='number')continue;
+   assert.match(String(value),closed,key+'='+value);
+  }
  }
 }
 

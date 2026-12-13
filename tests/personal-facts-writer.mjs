@@ -8,9 +8,10 @@
 //  F  guards: stale rev, moved floor, bounded retries, lost response and replay, no partial write, extra guards, the compat generation bump
 import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';
-import {world,before,after,obs,clock,factRow,floorRow,history,generation,rows,one,sql,run,markerSql,filmSql,STAGED_FILE,ACTIVE,root} from './personal-facts-support.mjs';
+import {world,before,after,obs,clock,factRow,floorRow,history,generation,rows,one,sql,run,markerSql,filmSql,STAGED_SQL,ACTIVE,root} from './personal-facts-support.mjs';
 import {writeObservation,publishFloor,carryFloor,floorParity,importRatingHistory,planHistoryImport,PersonalFactsError,readFilm,WRITE_ATTEMPTS} from '../src/personal-facts.js';
 import {migrationFiles,migrationHead} from './migration-head.mjs';
+import {G1_FILE,G1_BASENAME} from './personal-g1-numbered.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -24,8 +25,9 @@ const W=(value,at,source,extra)=>obs(KEY,'watched',value,at,source,extra);
 
 // ---- A  the inert state ----
 {
- assert.ok(fs.existsSync(STAGED_FILE));
- assert.ok(!migrationFiles().some(name=>/personal/i.test(name)),'the staged file is outside the active chain');
+ assert.ok(fs.existsSync(G1_FILE)&&STAGED_SQL.length>0,'the Personal schema is the I1+I4 section of the numbered G1 file');
+ assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),[G1_BASENAME],'the numbered G1 file is the only Personal migration (the carriers are retired)');
+ assert.equal(fs.existsSync('migrations/staged/personal-facts-relational.sql'),false,'the staged carrier is retired');
  assert.equal(migrationHead(),Number(ACTIVE.at(-1).slice(0,4)),'the migration head is the active chain only');
  for(const table of ['personal_stage','personal_fact','personal_floor','personal_rating_history','personal_source_observation','personal_lineage','personal_reassignment','personal_reassignment_item','personal_displaced']){
   assert.equal(one(after,`SELECT COUNT(*) AS n FROM ${table}`).n,0,table+' is created empty');

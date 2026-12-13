@@ -31,6 +31,8 @@ const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 const template=path.join(root,'template.sqlite');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+// The search-index maintenance now runs in every Film write (AIR-877 S4 stage 1), so the owner review authority is open as in production, like the other canonical producer tests.
+assert.equal(sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
 // A real schema 24 database (the chain up to 0024, without 0025 and later), for the pre-migration behaviour.
 const template24=path.join(root,'template24.sqlite');
 assert.equal(sqlite(template24,chain.filter(name=>Number(name.slice(0,4))<=24).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);

@@ -197,6 +197,69 @@ export async function catalogFilmIdentityBridge(env,id){
  return found;
 }
 
+// AIR-721. The Films that stored events refer to, and their CURRENT display title (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
+// A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare movie id is no proof by
+// itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity agreeing) and carry the SAME
+// claim as the reference; a Letterboxd reference that also states a TMDB id must agree with the owner's movie claim. The TITLE is not chosen here: it comes from the injected `titleReader(filmIds)`, the shared canonical
+// display-title responsibility (`displayTitles` of the canonical read model module: current owner evidence, owner_conflict as a typed outcome with no lower tier chosen, then the shared localization policy), asked in chunks of
+// EVENT_FILM_CHUNK Films. A Film whose resolution has no value or is an owner conflict has no title (the caller keeps the stored text). Returns Map<eventFilmKey,title>; a reference that is unknown, ambiguous,
+// conflicting, retired, redirected or without a resolved title is absent. There is no cap on the references of a page: they are deduplicated by their full key and read in chunks, a fixed number of statements per chunk
+// (no per-Film statement). Called at `open` only: any other marker state throws before a statement; a generation that moved during the reads is refused.
+export const EVENT_FILM_CHUNK=80;
+// The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
+export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
+const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
+export async function catalogEventFilmTitles(env,refs,titleReader){
+ if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
+ const out=new Map(),wanted=new Map();
+ for(const ref of Array.isArray(refs)?refs:[]){
+  const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
+  if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
+  const hint=scheme==='letterboxd'&&ref.tmdb!=null?String(ref.tmdb):'';
+  wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
+ }
+ if(!wanted.size)return out;
+ const gate=await readAuthority(env);
+ if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const claims=new Map(),owners=new Map();
+ for(const item of wanted.values())claims.set(item.scheme+':'+item.value,[item.scheme,item.value]);
+ const pairs=[...claims.values()];
+ try{
+  for(let at=0;at<pairs.length;at+=EVENT_FILM_CHUNK){
+   for(const row of await many(db,EVENT_OWNERS_SQL,[JSON.stringify(pairs.slice(at,at+EVENT_FILM_CHUNK))])){
+    const key=row.scheme+':'+row.value,set=owners.get(key)||new Set();set.add(String(row.film_id));owners.set(key,set);
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ const single=new Map();
+ for(const [key,set] of owners)if(set.size===1)single.set(key,[...set][0]);
+ if(!single.size)return out;
+ const proofs=await catalogFilmIdentityProofs(env,[...new Set(single.values())]),proven=new Map();
+ for(const [key,item] of wanted){
+  const film=single.get(item.scheme+':'+item.value),proof=film&&proofs.get(film);
+  if(!proof||proof.state!=='ok')continue;
+  if(item.scheme==='tmdb'?proof.tmdb!==item.value:proof.lid!==item.value)continue;
+  if(item.hint!==''&&proof.tmdb!==item.hint)continue;
+  proven.set(key,film);
+ }
+ if(!proven.size)return out;
+ const films=[...new Set(proven.values())],names=new Map();
+ for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
+  const answer=await titleReader(films.slice(at,at+EVENT_FILM_CHUNK));
+  const titles=answer?.titles instanceof Map?answer.titles:null;
+  if(!titles)throw failed('canonical_read_invalid');
+  for(const film of films.slice(at,at+EVENT_FILM_CHUNK)){
+   const resolved=titles.get(film),value=typeof resolved?.value==='string'?resolved.value.trim():'';
+   if(value&&resolved.tier!=='owner_conflict')names.set(film,value);
+  }
+ }
+ for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);}
+ await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
+ return out;
+}
+
 // AIR-833 (ADR 0245 decision 5). The same identity predicates as catalogFilmIdentityBridge plus the retirement ledger and the canonical_identity check of catalogStartedFilm, for a set of Film ids in a
 // fixed number of statements per chunk (no per-Film statement). {state:'ok',tmdb,lid} | {state:'conflict'|'retired'|'redirected'|'not_found', reason}. `ok` means: the Film is not a redirect source, every tmdb/letterboxd
 // claim it holds is trusted and non-conflicting with one value per scheme, no other Film and no untrusted or conflicting row claims either value, no active retirement of its movie id, and its canonical_identity
@@ -539,6 +602,7 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'catalog film route optional metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'POST /api/started film identity (was metadata.json and programme.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'catalog available route metadata.json',file:'src/worker.js',class:'freeze',moved:true},
+ {name:'GET /api/events film titles (AIR-721, presentation only)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'ratingsFilmLabels metadata.json and titles.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'metadataSync titles.json, people.json and metadata.json working set (writer)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'epgSync title and people localization (writer of titles.json, people.json)',file:'src/worker.js',class:'freeze',moved:true},

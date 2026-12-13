@@ -92,6 +92,25 @@ export function projectAliases({aliases, facts, preferred}) {
   return out;
 }
 
+// ---- the primary portrait (AIR-757, ADR 0236 decision 8) ----
+// One effective portrait per Person, projected deterministically from the per-record source rows of its member records: a validated-license
+// `present` row first (a row is stored `present` only after its source license/attribution was validated at acquisition), then the source rank
+// (TMDB before Wikidata/Commons), then the oldest observation, then the record id. An `unusable` row is reported as the portrait's status with
+// its license evidence and NO reference (it is never displayed); with only `absent` rows (or none at all) the status is `absent`. The projection
+// is pure and order-independent; the D1 reader loads the rows through the current membership, so a merge picks the best row of its members and a
+// split returns each record's own row - another record's portrait is never inherited because the rows are keyed by record_id.
+export const PORTRAIT_SOURCE_RANK = Object.freeze({tmdb: 0, wikidata: 1});
+export function effectivePortrait(rows) {
+  const list = (Array.isArray(rows) ? rows : []).filter(row => row && typeof row.recordId === 'string' && row.recordId && PORTRAIT_SOURCE_RANK[row.source] !== undefined && ['present', 'absent', 'unusable'].includes(row.status));
+  const ordered = [...list].sort((a, b) => PORTRAIT_SOURCE_RANK[a.source] - PORTRAIT_SOURCE_RANK[b.source] || byText(a.observedAt || '', b.observedAt || '') || byText(a.recordId, b.recordId) || byText(a.status, b.status));
+  const present = ordered.find(row => row.status === 'present' && typeof row.reference === 'string' && row.reference);
+  if (present) return {reference: present.reference, source: present.source, license: present.license ?? null, attribution: present.attribution ?? null, licenseUrl: present.licenseUrl ?? null, status: 'present', recordId: present.recordId};
+  const unusable = ordered.find(row => row.status === 'unusable');
+  if (unusable) return {reference: null, source: unusable.source, license: unusable.license ?? null, attribution: unusable.attribution ?? null, licenseUrl: unusable.licenseUrl ?? null, status: 'unusable', recordId: unusable.recordId};
+  const absent = ordered[0] || null;
+  return {reference: null, source: absent ? absent.source : null, license: null, attribution: null, licenseUrl: null, status: 'absent', recordId: absent ? absent.recordId : null};
+}
+
 // ---- cursors ----
 // Opaque, URL-safe, bound to the REQUESTED Person id, the role filter, the kind of list and the MEMBERSHIP of the Person at the first page (`m`: a digest of the resolved Person id and
 // its member record ids). It carries only the last key of the previous page. The reads are live keyset reads, not snapshots: a credit or alias written after the first page that sorts before
@@ -129,7 +148,7 @@ export function decodeCursor(token) {
   if (value.r !== null && !ROLES.includes(value.r)) return null;
   return {kind: value.k, personId: value.p, role: value.r, after: value.a, member: value.m};
 }
-export function pageLimit(value) {
+export function pageLimit(value){
   if (value === undefined || value === null) return PAGE_DEFAULT_LIMIT;
   if (!Number.isInteger(value) || value < 1 || value > PAGE_MAX_LIMIT) return null;
   return value;

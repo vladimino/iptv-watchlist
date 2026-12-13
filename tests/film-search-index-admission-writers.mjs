@@ -1,9 +1,8 @@
 // AIR-808 S3.5 (ADR 0243): the admission writers maintain the derived Film search index in their OWN fenced batch. Offline: the real migrations through 0067 on the sqlite3-CLI D1 stand-in,
-// the explicit offline test mode of the maintenance gate (tests/film-search-index-offline-mode.mjs), no Worker, network, R2 or production.
+// index maintenance unconditional once the 0060 tables are present (AIR-877 stage 1), no Worker, network, R2 or production.
 // Covered: the unified admission mint and attach (the index unit stands before the revision bump and BOTH receipt tails stay after it), the original-title COALESCE that keeps a stored non-null title
 // (an exact empty string included), the legacy r2 route, the D1 rated writer, the lid-only mint, replay and refusals that open no batch, the REAL unified commit rolled back by a failing second receipt
-// tail (Film, aliases, term, sort, revision and receipts together) and by a lost revision fence at the commit boundary, and the actual batch budget. The closed gate is proven in tests/film-search-index-dark-gate.mjs.
-import './film-search-index-offline-mode.mjs';
+// tail (Film, aliases, term, sort, revision and receipts together) and by a lost revision fence at the commit boundary, and the actual batch budget. The absent and partial schema states are proven in tests/film-search-index-schema-states.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

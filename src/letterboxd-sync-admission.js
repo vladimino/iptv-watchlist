@@ -28,10 +28,12 @@ export function admissionStatusStep({repository}) {
 }
 
 export function admissionStep({repository, identity, epochGuard, fenceEnv = env => env}) {
-  return async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}) => {
+  const onePass = async (ctx, {limit = STEP_LIMIT, now = ctx.now()} = {}, exclude = []) => {
     const guards = typeof epochGuard === 'function' && Number.isInteger(ctx?.epoch) ? [epochGuard(ctx.epoch)] : null;
     if (!guards) return {resolved: 0, pending: null, terminal: 0, error: 'epoch_guard_absent'};
-    const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
+    // ADR 0252 decision 10: a legacy terminal row of an id still on the Watchlist is reopened lazily (one per step, fenced on its token and the Sync epoch) and then shares the selection fairly with the healthy due rows.
+    if (exclude.length === 0 && typeof repository.reopenLegacyTerminal === 'function') await repository.reopenLegacyTerminal(ctx.env, {now, limit: 1}, {guards}).catch(() => null);
+    const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), exclude, overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
     if (!due.ok) return {resolved: 0, pending: null, terminal: 0, error: 'ledger_unreadable'};
     const counts = emptyCounts();
     counts.overdue = Number(due.overdue) || 0;
@@ -40,6 +42,17 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     // The film slug of each id comes from the Watchlist itself, never from a title: the snapshot that first listed the id (its member URL), else the CURRENT snapshot's member of the same id (the first one may be pruned),
     // else the slug the shared entry already holds (resolve falls back to it). A read that FAILS is unavailable evidence, not absence: that row is left due and unchanged this step (no attempt); only an answered read that
     // has no slug anywhere lets the check record `slug_missing`.
+    // ADR 0252 decision 10, class 5: a reopened UNKNOWN legacy row carries its obligation (`resolvedBy` mark). A check that did not ANSWER for it (no outcome, unreadable source, no attempt count, an undecided answer) keeps the
+    // mark, its reason (NULL included) and its attempts, charges nothing and waits the last tier before the next natural check: never re-offered every slot, never invented movement.
+    const MARK = repository.LEGACY_UNKNOWN_MARK || 'legacy_unknown_recheck';
+    const marked = row => typeof repository.legacyUnknownMarked === 'function' ? repository.legacyUnknownMarked(row.resolvedBy) : row.resolvedBy === MARK || (typeof row.resolvedBy === 'string' && row.resolvedBy.startsWith(MARK + '|'));
+    const deferMarked = async row => {
+      const at = Math.max(now, ctx.now());
+      const delay = typeof identity.reviewDelayMs === 'function' ? identity.reviewDelayMs(Math.max(row.attempts, identity.MAX_ATTEMPTS)) : 48 * 3600000;
+      const done = await repository.settleAdmission(ctx.env, {lid: row.lid, now, state: 'pending', attempts: row.attempts, reason: row.lastReason, resolvedBy: row.resolvedBy, nextRetryAt: new Date(at + delay).toISOString(), expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards});
+      if (!done.ok && done.reason === 'conflict') counts.rowChanged++;
+      return done;
+    };
     const items = [], unreadable = {}, needCurrent = [];
     const cache = new Map();
     for (const row of due.rows) {
@@ -49,7 +62,7 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const slug = member ? SLUG.exec(member.url)?.[1] ?? null : null;
       // The guard of the row's token (see `admissionRowGuard`): every write of the shared document that applies this row's budget carries it, so an owner action between this read and that write voids the stale seed.
       const guard = typeof repository.admissionRowGuard === 'function' ? repository.admissionRowGuard({lid: row.lid, attempts: row.attempts, updatedAt: row.updatedAt}) : null;
-      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
+      const item = {lid: row.lid, slug, attempts: row.attempts, reason: row.lastReason ?? null, firstSeenSnapshotId: row.firstSeenSnapshotId ?? null, firstSeenVersion: row.firstSeenVersion ?? null, ...(guard ? {guard} : {}), ...(row.firstSeenAt ? {queuedAt: row.firstSeenAt} : {})};
       if (!slug) needCurrent.push(item);
       items.push(item);
       if (snapshot === 'unavailable' && !slug) unreadable[row.lid] = true;
@@ -65,15 +78,23 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     }
     const offered = items.filter(item => unreadable[item.lid] !== true);
     counts.notNow += items.length - offered.length;
-    if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts};
+    for (const row of due.rows) if (unreadable[row.lid] === true && marked(row)) await deferMarked(row);
+    if (!offered.length) return {resolved: 0, pending: due.pending ?? 0, terminal: 0, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
     let out;
     try { out = await identity.resolve(fenceEnv(ctx.env, ctx.epoch), offered, {clock: ctx.now, remaining: () => Math.max(0, ctx.deadline - ctx.now()), route: 'watchlist_admission'}); }
-    catch { return {resolved: 0, pending: due.pending, terminal: 0, error: 'identity_check_failed', counts}; }
+    catch {
+      // A check that threw answered nothing: a row that owes its reconciliation check keeps the mark and waits the last tier (no charge, no inferred settlement); the step still reports the typed failure.
+      for (const row of due.rows) if (unreadable[row.lid] !== true && marked(row)) await deferMarked(row);
+      return {resolved: 0, pending: due.pending, terminal: 0, error: 'identity_check_failed', counts};
+    }
     for (const key of ['capRefused', 'backlogFull']) counts[key] += Number(out?.counts?.[key]) || 0;
     const links = await identity.diaryLinks(ctx.env, offered.map(item => item.lid)).catch(() => new Map());
     // Every settle carries the row's token as read with the due list (AIR-599, review of PR #1009): a row an owner requeued or dismissed since cannot be overwritten by the outcome of a check that started before.
     // AIR-602 (review of PR #1018): a terminal or charged outcome of the check was written against an operation history; its settlement here carries that history's guard IN the ledger batch, so an attempt that
     // reserved or applied under the key between the check's own write and this settlement refuses it (the row keeps its token and is read again).
+    // AIR-826: the settlement's OWN clock, read after the identity check and the link reads. The check stamps its clock as the retry of a deferral (`next = now` at its entry), which is later than the caller's `now` read before
+    // the check but never later than this. A retry that is not strictly after it is already due: no backoff, and never movement.
+    const settledAt = ctx.now();
     const settle = (row, fields, historyGuard = null) => repository.settleAdmission(ctx.env, {lid: row.lid, now, ...fields, expect: {attempts: row.attempts, updatedAt: row.updatedAt}}, {guards: historyGuard ? [...guards, historyGuard] : guards});
     let resolved = 0, terminal = 0;
     for (const row of due.rows) {
@@ -81,15 +102,23 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
       const outcome = out?.outcomes instanceof Map ? out.outcomes.get(row.lid) : null;
       const tmdb = links.get(row.lid)?.tmdb;
       if (outcome?.checked) counts.checked++;
-      if (out?.labels?.has(row.lid) || tmdb || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed')) {
+      // An owed tagged unified proof is never settled on an inferred Personal link alone: the outcome
+      // must positively prove absence (`envelopePending === false` from the final-entry sweep) — a
+      // missing flag on an outcome that exists, or no outcome at all, is UNKNOWN completion and fails
+      // closed: only explicit absence (`false`) or an actual verified settlement (label/settled) lets the
+      // row resolve through a Personal link; otherwise it stays due below.
+      const owedEnvelope = outcome ? outcome.envelopePending !== false : true;
+      if (out?.labels?.has(row.lid) || (tmdb && !owedEnvelope) || (outcome?.class === 'settled' && outcome.reason !== 'owner_dismissed' && !(outcome.reason === 'linked' && owedEnvelope))) {
         // Verified now, or already linked by another writer's receipt: resolved without a second write.
+        // A `settled/linked` outcome rests only on a pre-existing/inferred Personal link (no S2 success of this step), so it
+        // obeys the same obligation predicate: an owed or unknown envelope (failed clear, refused reservation) keeps the row due.
         // AIR-673 / ADR 0217 decision 9: a lid-only Film (a label with `lidOnly` and no TMDB movie, no linked alias) is a typed success of its own. Settlement accepts it in addition to "label or TMDB link"; it
         // never invents a TMDB alias and never writes a receipt of its own (the coordinator's `present_lid_only` settles only).
         const label = out?.labels?.get?.(row.lid);
         const by = (label?.lidOnly === true && !tmdb ? LID_ONLY_RESOLVED_BY : 'identity:' + (tmdb || 'verified')).slice(0, 200);
         // AIR-673: a lid-only success settles the row with the SAME current-ownership assertion in the ledger batch; a failed settlement leaves the row due (the row, not the label, is what the ledger trusts).
         const ownerGuard = label?.lidOnly === true && !tmdb && Array.isArray(outcome?.ownerGuard) ? outcome.ownerGuard : null;
-        if (label?.lidOnly === true && !tmdb && !ownerGuard) { counts.notNow++; continue; }
+        if (label?.lidOnly === true && !tmdb && !ownerGuard) { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
         const done = await settle(row, {state: 'resolved', attempts: row.attempts, resolvedBy: by}, ownerGuard);
         if (done.ok) { resolved++; counts.resolved++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
@@ -99,23 +128,71 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
         if (done.ok) { terminal++; if (!done.already) counts.moved++; } else if (done.reason === 'conflict') counts.rowChanged++;
         continue;
       }
+      // Ambiguous completion is not a charged answer: a settled/linked outcome rejected above (owed or unknown obligation)
+      // keeps the pending row due for the later authoritative decision — never an attempt-cap settlement.
+      if (outcome && owedEnvelope && outcome.class === 'settled' && outcome.reason === 'linked') { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
       // No outcome, or one without a count (not reached, document unreadable): the row stays due and unchanged; no attempt.
-      if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; continue; }
+      if (!outcome || !Number.isInteger(outcome.attempts)) { counts.notNow++; if (marked(row)) await deferMarked(row); continue; }
       const cls = outcome.class === 'intent' ? 'not_now' : outcome.class;
       counts[cls === 'not_now' ? 'notNow' : cls] = (counts[cls === 'not_now' ? 'notNow' : cls] || 0) + 1;
-      // The shared count, copied (never added to). At the cap the row is terminal and visible; it waits for the owner.
-      // The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
+      // The shared count, copied (never added to). ADR 0252 decision 6: NO attempt count, age or receipt exhaustion ends a row. Past the former cap the attempts keep counting for visibility (`atCap` is the legacy label of the
+      // report, `needs_owner_review` of the entry), the row stays pending and is retried at the last backoff tier, repeating. The shared count, but never below the row's own: a row that already holds attempts (a legacy row, or
+      // an id the other caller materialized without it) keeps them. An owner requeue resets the row AND the entry.
       const attempts = Math.max(outcome.attempts, row.attempts);
-      const exhausted = attempts >= identity.MAX_ATTEMPTS;
-      if (exhausted) counts.atCap++;
-      const reason = String(outcome.reason || 'unresolved');
-      const retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > now ? outcome.retryAt : null;
-      const result = await settle(row, exhausted ? {state: 'terminal', attempts, reason} : {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
+      const ambiguous = owedEnvelope && outcome.reason === 'in_flight';
+      const pastCap = !ambiguous && attempts >= identity.MAX_ATTEMPTS;
+      if (pastCap) counts.atCap++;
+      let reason = String(outcome.reason || 'unresolved');
+      let retryAt = typeof outcome.retryAt === 'string' && Number.isFinite(Date.parse(outcome.retryAt)) && Date.parse(outcome.retryAt) > Math.max(now, settledAt) ? outcome.retryAt : null;
+      // Positive future retry (the rule of PR #1399): a charged outcome past the cap without its own retry time gets the last tier, strictly after the settlement clock, so the row is not re-selected in the same slot.
+      if (retryAt === null && pastCap && outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite') && typeof identity.reviewDelayMs === 'function') retryAt = new Date(Math.max(now, settledAt) + identity.reviewDelayMs(attempts)).toISOString();
+      // ADR 0252 decision 10, class 5: an undecided answer (an unchecked deferral, a not-now) for a row that owes its one reconciliation check keeps the mark, reason and attempts and waits the last tier (above).
+      const undecided = !(outcome.checked === true && (outcome.class === 'gone' || outcome.class === 'definite' || outcome.class === 'settled'));
+      if (marked(row) && undecided) {
+        await deferMarked(row);
+        continue;
+      }
+      const result = await settle(row, {state: 'pending', attempts, reason, nextRetryAt: retryAt}, Array.isArray(outcome.historyGuard) ? outcome.historyGuard : null);
       // A pending settlement is queue movement only when it wrote a retry time or raised the attempt count; one that only restates the same due row (a `deferred` answer with no attempt and no retry time) is not.
+      // AIR-826: movement is a charged attempt or a genuine future retry (strictly after the settlement clock, above); a retry that is only the check's own clock stamp was normalized to null and moves nothing.
       if (result.ok && !result.already && (retryAt !== null || attempts > row.attempts)) counts.moved++;
-      if (result.ok && exhausted && !result.already) terminal++;
-      else if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
+      if (!result.ok && result.reason === 'conflict') counts.rowChanged++; // an owner action changed the row since the due list was read: the owner's decision stands
     }
-    return {resolved, pending: Math.max(0, (due.pending ?? 0) - resolved - terminal), terminal, counts};
+    return {resolved, pending: Math.max(0, (due.pending ?? 0) - resolved - terminal), terminal, counts, offered: due.rows.map(row => row.lid), full: due.rows.length >= Math.min(limit, STEP_LIMIT)};
+  };
+  // ADR 0252 decision 5: `no_progress` is AGGREGATE. A pass over the due rows that moved nothing (every answer a restatement: a deferral with no attempt and no retry time, not-now, a refused settlement) does not close
+  // the step while other due, eligible rows remain: the next pass offers the rows after the ones already offered (excluded by id), within the step's own deadline. It stops when something moved, when the due rows are
+  // exhausted, when the source stopped answering (a transport stop or its cooldown: the real stop is kept, never retried in a loop) or when the invocation budget is spent. Movement is only what a confirmed settlement
+  // wrote (`counts.moved`, resolved, terminal); it is never manufactured here.
+  // The step's resource envelope: at most PASS_MAX passes of STEP_LIMIT rows (the existing per-step limit, a small multiple of it), and never below the identity check's own budget reserve. A step that stops for either
+  // reason says so (`stopped: 'budget'`), which is not a completed non-moving pass; one that drained its due rows says `drained`; a pass that failed carries its own error.
+  const PASS_MAX = 4;
+  return async (ctx, opts = {}) => {
+    // `opts.exclude`: the ids an earlier step of the SAME slot already offered without moving them (the durable cursor the Workflow carries between continuation steps), so a large non-moving backlog is walked, not restarted.
+    const carried = Array.isArray(opts.exclude) ? opts.exclude.filter(lid => typeof lid === 'string') : [];
+    const first = await onePass(ctx, opts, carried);
+    let total = first;
+    const offered = [...carried, ...(first.offered || [])];
+    const reserve = (Number(identity.STEP_BUDGET_MS) || 0) + (Number(identity.WRITE_RESERVE_MS) || 0);
+    let stopped = null;
+    let passes = 1;
+    let pass = first;
+    while (pass.full && !pass.error) {
+      if (pass.counts?.moved > 0 || pass.resolved > 0 || pass.terminal > 0) { stopped = 'moved'; break; }
+      if (pass.counts?.transport > 0) { stopped = 'transport'; break; }
+      if (passes >= PASS_MAX || ctx.deadline - ctx.now() <= reserve) { stopped = 'budget'; break; }
+      pass = await onePass(ctx, opts, offered);
+      passes++;
+      if (pass.error) { total = {...total, error: pass.error, pending: pass.pending ?? null, counts: total.counts}; stopped = 'error'; break; }
+      if (!pass.offered?.length) { total = {...total, pending: pass.pending ?? total.pending}; stopped = 'drained'; break; }
+      offered.push(...pass.offered);
+      const counts = {...total.counts};
+      for (const [key, value] of Object.entries(pass.counts || {})) counts[key] = key === 'overdue' || key === 'overdueUnknown' ? value : (counts[key] || 0) + value;
+      total = {resolved: total.resolved + pass.resolved, pending: pass.pending, terminal: total.terminal + pass.terminal, counts, offered, full: pass.full};
+    }
+    if (stopped === null) stopped = first.error ? 'error' : 'drained';
+    const {offered: _offered, full: _full, ...result} = total;
+    // An INCOMPLETE bounded pass (the budget envelope ended it, the due rows are not exhausted) hands its cursor on; a completed pass hands none.
+    return {...result, stopped, passes, ...(stopped === 'budget' ? {cursor: offered} : {})};
   };
 }

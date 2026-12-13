@@ -1,0 +1,206 @@
+// AIR-814 D6 progress defect: a Film with credits in BOTH namespaces (ADR 0211 decision 2, the credits rule) or whose single credit namespace has no applicable source writes no credits, so its due
+// credits rows must be settled LOCALLY by that accepted outcome. Before the fix the typed gap was written onto the Letterboxd row only (a phantom one when the Film had none), the applicable `credits` row stayed `due`, and
+// the Film was fetched again by every pass with nothing to commit (27 steps, 27 TMDB requests, 0 units per slice in production, starving the catch-up). Real migrated schema, injected fetches, synthetic ids only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as D from '../src/catalog-enrichment-drain.js';
+import * as P from '../src/catalog-enrichment-producer.js';
+import * as S from '../src/catalog-enrichment-store.js';
+import {publishGeneration} from '../src/published-epg.js';
+import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-drain-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const template=path.join(root,'template.sqlite');
+assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
+const T='2026-11-26T10:00:00.000Z';
+let tick=0;
+const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
+let n=0;
+function world(films=6,{active=true}={}){
+ const file=path.join(root,'w-'+(n++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
+ const ids=Array.from({length:films},(_,i)=>100+i);
+ assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')+'DELETE FROM enrichment_signal;').status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ return {file,env:{DB:d1Standin(file)},ids};
+}
+import {upstream as fixtureUpstream,tools as fixtureTools,movie} from './catalog-enrichment-fixtures.mjs';
+
+const flagOn=file=>assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
+// a Film with the given external ids and credits per namespace; every person of a namespace is one actor
+const addFilm=(file,id,{lid=null,tmdb=null,lb=0,tm=0}={})=>{
+ const parts=[`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',2,NULL,'T-${id}','${T}')`];
+ if(lid)parts.push(`INSERT INTO film_external_id VALUES ('${id}','letterboxd','${lid}',1,0,NULL)`);
+ if(tmdb)parts.push(`INSERT INTO film_external_id VALUES ('${id}','tmdb','${tmdb}',1,0,NULL)`);
+ const person=(roleId)=>`INSERT OR IGNORE INTO person (id,role_id,contract_version,updated_at) VALUES ('person:${roleId}','${roleId}',2,'${T}')`;
+ for(let i=0;i<lb;i++){parts.push(person(`actor/${id.replace(/\W/g,'')}-${i}`),`INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${id}','person:actor/${id.replace(/\W/g,'')}-${i}','actor',${i})`);}
+ for(let i=0;i<tm;i++){parts.push(person(`tmdb_actor/${id.replace(/\W/g,'')}${i}`),`INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${id}','person:tmdb_actor/${id.replace(/\W/g,'')}${i}','actor',${100+i})`);}
+ parts.push(`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at,plan_epoch) VALUES ('${id}','film','*',0,'active','check_anchors','live','${T}','${T}',0)`);
+ assert.equal(sqlite(file,parts.join(';')).status,0);
+};
+// one upstream for every Film: a TMDB movie per requested id, the fixture Letterboxd page (it names TMDB 603), no Wikidata labels
+function upstream(){
+ const fx=fixtureUpstream();
+ const calls=[];
+ const impl=async url=>{
+  url=String(url);calls.push(url);
+  const m=/api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url);
+  if(m)return res(200,JSON.stringify(movie({id:Number(m[1])})));
+  return fx(url);
+ };
+ impl.calls=calls;return impl;
+}
+const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
+const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:fixtureTools,fetchImpl,...over});
+const state=(file,id)=>rows(file,`SELECT part,source,slot,status,COALESCE(reason,'') AS reason,retry_at FROM catalog_enrichment_state WHERE film_id='${id}' ORDER BY part,source,slot`);
+const credit=(file,id,source)=>state(file,id).filter(row=>row.part==='credits'&&row.source===source);
+const tmdbRequests=up=>up.calls.filter(url=>url.includes('api.themoviedb.org')).length;
+const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const before=up.calls.length;const r=await drain(w,up);if(process.env.DBG)console.log(JSON.stringify({stop:r.stop,reason:r.reason,c:r.counts}));out.push({stop:r.stop,units:r.counts.units,requests:up.calls.length-before,gapSettled:r.counts.gapSettled||0,steps:r.counts.stepStates||null});if(i>=1&&(r.stop==='idle'||r.stop==='parked'))break;}return out;};
+
+// ---- A. credits of both namespaces, Letterboxd and TMDB anchored: the first pass settles BOTH credits rows by the typed gap; no later pass asks for them again; no credits are written ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:2,tm:2});
+ const before=rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit")[0].n;
+ const up=upstream();
+ const runs=await settle(w,up);
+ const credits=state(w.file,'film:lid:abc').filter(row=>row.part==='credits');
+ assert.deepEqual(credits.map(row=>[row.source,row.status,row.reason]),[['letterboxd','complete_with_gaps','credits_other_namespace'],['tmdb','complete_with_gaps','credits_other_namespace']],'both applicable credits rows carry the accepted typed outcome: '+JSON.stringify({credits,runs}));
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit")[0].n,before,'no credit is written or deleted');
+ assert.ok(state(w.file,'film:lid:abc').filter(row=>row.part!=='credits'&&row.part!=='film').every(row=>['complete','not_applicable','complete_with_gaps'].includes(row.status)),'core and localization are served normally');
+ const last=runs.at(-1);
+ assert.equal(last.requests,0,'the settled Film is not fetched again: '+JSON.stringify(runs));
+ assert.ok(['idle','parked'].includes(last.stop),'nothing is runnable at the end: '+JSON.stringify(runs));
+ // a further pass changes nothing and asks for nothing
+ const snapshot=JSON.stringify(state(w.file,'film:lid:abc'));
+ const calls=up.calls.length;
+ await drain(w,up);
+ assert.equal(up.calls.length,calls);
+ assert.equal(JSON.stringify(state(w.file,'film:lid:abc')),snapshot);
+}
+
+// ---- B. credits-only pending (core and localization already settled): the pass settles it WITHOUT any upstream request; the next ordinary Film still gets service in the same run (no starvation) ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:2,tm:2});
+ const up=upstream();
+ // pass one only plans and fetches (the unfixed code also stops at the typed gap here); take the state to "core and localization settled, credits due on both sources"
+ await settle(w,up);
+ assert.equal(sqlite(w.file,"UPDATE catalog_enrichment_state SET status='due',reason=NULL,gaps_json=NULL,retry_at=NULL WHERE film_id='film:lid:abc' AND part='credits'").status,0);
+ addFilm(w.file,'film:tmdb:700',{tmdb:'700'});
+ const callsBefore=up.calls.length;
+ const run=await drain(w,up);
+ if(process.env.DBG)console.log(JSON.stringify({stop:run.stop,counts:run.counts,state:state(w.file,'film:lid:abc')}));
+ const urls=up.calls.slice(callsBefore);
+ assert.equal(urls.some(url=>url.includes('/movie/603')),false,'the credits-only Film asks nothing: '+urls.join(' '));
+ assert.ok(run.counts.units>0,'the next ordinary Film gets service: '+JSON.stringify(run.counts));
+ assert.deepEqual(credit(w.file,'film:lid:abc','tmdb').map(row=>[row.status,row.reason]),[['complete_with_gaps','credits_other_namespace']]);
+ assert.deepEqual(credit(w.file,'film:lid:abc','letterboxd').map(row=>[row.status,row.reason]),[['complete_with_gaps','credits_other_namespace']]);
+ assert.ok(run.counts.gapSettled>=2,'the local settlement is counted: '+JSON.stringify(run.counts.gapSettled));
+}
+
+// ---- C. no phantom Letterboxd row: a TMDB-only Film with both namespaces settles the TMDB row it actually has ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:tmdb:710',{tmdb:'710',lb:1,tm:1});
+ const up=upstream();
+ await settle(w,up);
+ const credits=state(w.file,'film:tmdb:710').filter(row=>row.part==='credits');
+ assert.deepEqual(credits.map(row=>[row.source,row.status,row.reason]),[['tmdb','complete_with_gaps','credits_other_namespace']],'no phantom Letterboxd credits row: '+JSON.stringify(credits));
+}
+
+// ---- D. completed, held and needs-attention evidence is never rewritten; a non-credit part of the same source keeps its request ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
+ const up=upstream();
+ await settle(w,up);
+ assert.equal(sqlite(w.file,"UPDATE catalog_enrichment_state SET status='needs_attention',reason='superseded_credits' WHERE film_id='film:lid:abc' AND part='credits' AND source='letterboxd';UPDATE catalog_enrichment_state SET status='due',reason=NULL WHERE film_id='film:lid:abc' AND part='credits' AND source='tmdb';UPDATE catalog_enrichment_state SET status='due' WHERE film_id='film:lid:abc' AND part='localization' AND source='tmdb'").status,0);
+ const calls=up.calls.length;
+ await drain(w,up);
+ assert.deepEqual(credit(w.file,'film:lid:abc','letterboxd').map(row=>[row.status,row.reason]),[['needs_attention','superseded_credits']],'needs_attention evidence stays');
+ assert.equal(credit(w.file,'film:lid:abc','tmdb')[0].status,'complete_with_gaps');
+ assert.ok(tmdbRequests({calls:up.calls.slice(calls)})>=1,'the due TMDB localization part still needs its request');
+}
+
+// ---- E. a single namespace with an applicable source is unchanged: the missing credits are written ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:tmdb:720',{tmdb:'720',tm:1});
+ const up=upstream();
+ await settle(w,up);
+ const status=credit(w.file,'film:tmdb:720','tmdb')[0];
+ assert.ok(['complete','complete_with_gaps'].includes(status.status)&&status.reason!=='credits_other_namespace','single namespace keeps writing credits: '+JSON.stringify(status));
+ assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:720' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n>=1);
+}
+
+// ---- F. the adjacent case: ONE namespace whose source is not applicable (Letterboxd credits, TMDB-only anchor) writes no credits and must not be fetched forever either ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:tmdb:730',{tmdb:'730',lb:2});
+ const up=upstream();
+ const runs=await settle(w,up);
+ assert.equal(runs.at(-1).requests,0,'no repeated credits-only request: '+JSON.stringify(runs));
+ assert.notEqual(credit(w.file,'film:tmdb:730','tmdb')[0].status,'due');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:730' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n,0,'no credits written under the other namespace');
+}
+
+// ---- G. the commit re-checks the namespace premise: a credit removed between the read and the write terminalizes nothing ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
+ const up=upstream();
+ await settle(w,up);
+ assert.equal(sqlite(w.file,"UPDATE catalog_enrichment_state SET status='due',reason=NULL,gaps_json=NULL WHERE film_id='film:lid:abc' AND part='credits'").status,0);
+ let moved=false;
+ const base=w.env.DB;
+ const hooked={DB:new Proxy(base,{get(target,prop){
+  if(prop==='prepare')return text=>{
+   const statement=target.prepare(text);
+   if(!moved&&/^INSERT INTO catalog_enrichment_state/.test(text))return new Proxy(statement,{get(inner,name){if(name==='bind')return(...args)=>{if(!moved&&args.includes('complete_with_gaps')&&args.includes('credits')){moved=true;sqlite(w.file,"DELETE FROM film_person_credit WHERE person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'");}return inner.bind(...args);};return typeof inner[name]==='function'?inner[name].bind(inner):inner[name];}});
+   return statement;
+  };
+  const value=target[prop];return typeof value==='function'?value.bind(target):value;
+ }})};
+ await D.drain(hooked,{runId:'run-moved',clock,tools:fixtureTools,fetchImpl:up});
+ assert.equal(moved,true,'the premise moved inside the step');
+ assert.ok(credit(w.file,'film:lid:abc','tmdb').every(row=>row.status!=='complete_with_gaps'||row.reason!=='credits_other_namespace'),'a stale premise terminalizes nothing: '+JSON.stringify(credit(w.file,'film:lid:abc','tmdb')));
+}
+
+// ---- H. an ADDRESSED step restricted to other parts never settles the credits rows ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
+ const control=rows(w.file,'SELECT generation FROM catalog_enrichment_control WHERE id=1')[0];
+ const lease=await S.acquireLease(w.env,{leaseId:'lease-ns-1',now:clock()});assert.equal(lease.acquired,true);
+ const up=upstream();
+ const step=async parts=>P.processFilm(w.env,{filmId:'film:lid:abc',leaseId:'lease-ns-1',generation:Number(control.generation),now:clock(),tools:fixtureTools,fetchImpl:up,universal:true,parts});
+ let out=await step(['core']);while(out.state==='replan')out=await step(['core']);
+ assert.deepEqual(state(w.file,'film:lid:abc').filter(row=>row.part==='credits').map(row=>row.status),['due','due'],'an addressed core step leaves both credits rows due');
+}
+
+// ---- I. observability in the existing counts: bounded per-step states and the local settlement count, plus every old key ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
+ const up=upstream();
+ let total={};let gap=0;
+ for(let i=0;i<4;i++){const r=await drain(w,up);for(const [k,v] of Object.entries(r.counts.stepStates||{}))total[k]=(total[k]||0)+v;gap+=r.counts.gapSettled||0;if(['idle','parked'].includes(r.stop))break;}
+ assert.ok(gap>=2,'gapSettled counts the locally settled rows: '+gap);
+ assert.ok(Object.keys(total).length<=8&&Object.keys(total).every(k=>/^[a-z_]+$/.test(k)),'bounded state names: '+JSON.stringify(total));
+ const r=await drain(w,up);
+ for(const key of ['films','units','steps','requests','statements','bySource','provenance'])assert.ok(key in r.counts,'old key kept: '+key);
+}
+console.log('catalog-enrichment-credits-namespace: ok');

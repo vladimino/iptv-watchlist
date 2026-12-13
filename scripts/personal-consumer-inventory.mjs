@@ -30,6 +30,7 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'src/letterboxd-admission-documents-import.js',consumer:'legacy admission import bump',disposition:'retained-compat',exit:'retires with the legacy writers at G5'},
  {file:'src/personal-facts.js',consumer:'compat bump of the new fact writer',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
  {file:'src/personal-reassignment.js',consumer:'compat bump of merge/split',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
+ {file:'src/personal-control.js',consumer:'compat bump of the Stage C control writers',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
  {file:'scripts/letterboxd-claim-historical-production.mjs',consumer:'historical claim production gate',disposition:'i6a',exit:'AIR-842; the script itself is a gated production operator'},
  {file:'scripts/letterboxd-admission-cutover-production.mjs',consumer:'admission cutover operator assertions',disposition:'retained-compat',exit:'legacy cutover tooling, retired with the legacy authority'},
  {file:'scripts/ratings-domain-production.mjs',consumer:'ratings domain operator preflight',disposition:'retained-compat',exit:'retired at G5 with the ratings documents'},
@@ -42,6 +43,9 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'scripts/footer-memory-profile.mjs',consumer:'generated dev profile marker SQL',disposition:'retained-compat',exit:'dev fixture; retires with the legacy tables'},
  {file:'scripts/discovery-production.mjs',consumer:'production prerequisite table list and marker check',disposition:'retained-compat',exit:'retires at G5 with the legacy tables'},
  {file:'scripts/watchlist-authority-production.mjs',consumer:'OTHER_MARKERS untouched-marker assertion',disposition:'retained-compat',exit:'asserts other domains do not move; the ratings entry retires at G5'},
+ {file:'src/personal-baseline-freeze.js',consumer:'G2 freeze stability read: the authority generation read before and after one frozen export (AIR-902)',disposition:'retained-compat',exit:'one-off G2 tooling; retires after the G3 flip and the stage retirements, it never writes the pin'},
+ {file:'src/personal-baseline-import.js',consumer:'G2 import guard: the legacy ratings authority must be d1/open inside every atomic baseline batch; the generation is never pinned (AIR-902)',disposition:'retained-compat',exit:'one-off G2 tooling; retires after the G3 flip and the stage retirements, it never writes the authority'},
+ {file:'scripts/personal-baseline-production.mjs',consumer:'G2 operator seam: reads the ratings authority (mode, cutover, generation recorded, not pinned) before every write batch and after the run (AIR-902)',disposition:'retained-compat',exit:'one-off G2 tooling; retires with the G2 import after the G3 flip, it only reads the authority'},
  {file:'scripts/watchlist-bootstrap-production.mjs',consumer:'bootstrap marker assertions',disposition:'retained-compat',exit:'retires with the legacy tables'},
  {file:'scripts/letterboxd-sync-control-production.mjs',consumer:'OTHER_MARKERS untouched-marker assertion',disposition:'retained-compat',exit:'see watchlist-authority-production'},
 ].map(entry=>Object.freeze(entry)));

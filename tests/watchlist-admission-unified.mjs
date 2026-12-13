@@ -23,7 +23,8 @@ import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
 import {evidenceInsertStatement,planIdentityEvidence} from '../src/identity-evidence.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as ADAPTER from '../src/watchlist-admission-unified.js';
-import {WATCHLIST_ROUTE,WATCHLIST_RULE_VERSION,admitWatchlistItem,admitWatchlistItems,classifyWatchlistCheck,classifyWatchlistReason,createWatchlistAcquire,watchlistEvidence,watchlistSettlementOf,watchlistSourceOf} from '../src/watchlist-admission-unified.js';
+import {WATCHLIST_ROUTE,WATCHLIST_RULE_VERSION,admitWatchlistItem,admitWatchlistItems,classifyWatchlistCheck,classifyWatchlistReason,createWatchlistAcquire,watchlistEvidence,watchlistSettlementOf,watchlistSourceOf,DEFINITE_SOURCE_REASONS,unfamiliarWatchlistReason} from '../src/watchlist-admission-unified.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const tools=loadPageTools();
 const REAL=fs.readFileSync('tests/fixtures/air-678-letterboxd-real-markup/movie-with-tmdb-id.html','utf8');
@@ -35,7 +36,8 @@ const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA fore
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
-sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"
@@ -78,13 +80,17 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
 
 // ===== 1. dormant boundary and the closed surface =====
 {
- assert.deepEqual(Object.keys(ADAPTER).sort(),['REFUSAL_POLICIES','RETRY_CLASSES','WATCHLIST_ROUTE','WATCHLIST_RULE_VERSION','admitWatchlistItem','admitWatchlistItems','classifyWatchlistCheck','classifyWatchlistReason','createWatchlistAcquire','watchlistEvidence','watchlistSettlementOf','watchlistSourceOf'].sort());
+ assert.deepEqual(Object.keys(ADAPTER).sort(),['REFUSAL_POLICIES','RETRY_CLASSES','WATCHLIST_ROUTE','WATCHLIST_RULE_VERSION','admitWatchlistItem','admitWatchlistItems','classifyWatchlistCheck','classifyWatchlistReason','createWatchlistAcquire','watchlistEvidence','watchlistSettlementOf','watchlistSourceOf','DEFINITE_SOURCE_REASONS','unfamiliarWatchlistReason'].sort());
  assert.equal(WATCHLIST_ROUTE,'watchlist_admission');
  const source=fs.readFileSync('src/watchlist-admission-unified.js','utf8');
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own, sleeps nowhere and starts no timer');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*watchlist-admission-unified/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no source file imports the dormant adapter: it is not wired to any route, job, producer or Admin action');
- assert.equal(fs.readFileSync('build.mjs','utf8').includes('watchlist-admission-unified'),false,'not bundled');
+ assert.deepEqual(importers,[],'no source file imports the dormant adapter by ES import (the bundle reaches it through the scoped registration, as with the diary adapter)');
+ // AIR-826 cutover (owner option A): the adapter IS bundled for the Watchlist route wiring (scoped registration in
+ // build.mjs, after its S2 dependencies); bundle-scope.mjs itself carries no module registry. It stays
+ // unreachable from every other route (the wiring branch is watchlist_admission only).
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/watchlist-admission-unified.js','WatchlistAdmissionUnified'"),'bundled for the Watchlist wiring');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the S2 coordinator chain is bundled with it');
  assert.equal(source.includes('watchlist_admission_pending'),false,'the module never names the Watchlist ledger it must not write');
 }
 
@@ -165,7 +171,7 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.equal(watchlistSettlementOf({outcome:'present',id:FID},{lid:'1Vuo',tmdb:'10750',source}).resolvedBy,'identity:10750');
  // Without a read movie identity the existing fallback form is kept (only where no claim could be read).
  assert.equal(watchlistSettlementOf({outcome:'attached',id:'film:x'},{lid:'1Vuo',source}).resolvedBy,'identity:verified');
- for(const [outcome,retry] of [[{outcome:'conflict',reason:'split_owners'},'definite'],[{outcome:'refused',reason:'not_proved'},'definite'],[{outcome:'refused',reason:'old_writer_not_fenced'},'not_now'],[{outcome:'wait',reason:'in_flight'},'not_now'],[{outcome:'redirect'},'not_now'],[{outcome:'unknown',reason:'release_uncertain'},'not_now'],[{outcome:'history_exhausted'},'definite']]){
+ for(const [outcome,retry] of [[{outcome:'conflict',reason:'split_owners'},'definite'],[{outcome:'refused',reason:'not_proved'},'definite'],[{outcome:'refused',reason:'old_writer_not_fenced'},'not_now'],[{outcome:'wait',reason:'in_flight'},'not_now'],[{outcome:'redirect'},'not_now'],[{outcome:'unknown',reason:'release_uncertain'},'not_now']]){
   const settled=watchlistSettlementOf(outcome,{lid:'1Vuo',source});
   assert.deepEqual([settled.state,settled.terminal,settled.retry,settled.source],[ 'pending',false,retry,source],JSON.stringify(outcome));
  }
@@ -468,6 +474,37 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.deepEqual(films(c.file),[FID]);
  assert.equal(claims(c.file).length,2);
  assert.equal((await goItem(c.env,itemOf(),{check:countingCheck(verifiedCheck()),now})).outcome,'present');
+}
+
+// ADR 0252 decisions 6/10: a conflict or refusal is charged (definite) only for a typed BUSINESS identity reason; operational, contended, retired-cap and unlisted reasons stay uncharged not-now and non-terminal.
+{
+ for(const reason of ['ledger_refuted','not_proved','evidence_not_in_force','canonical_identity_mismatch','code_on_other_film','split_owners'])
+  assert.deepEqual([reason,watchlistSettlementOf({outcome:'conflict',reason},{lid:'1Vuo'}).retry,watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'}).retry],[reason,'definite','definite']);
+ for(const reason of ['evidence_ledger_absent','revision_moved','target_moved','contended','release_uncertain','history_exhausted','operation_key_history_exhausted','something_new',undefined]){
+  const a=watchlistSettlementOf({outcome:'conflict',reason},{lid:'1Vuo'}),b=watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'});
+  assert.deepEqual([a.retry,a.terminal,a.state,b.retry,b.terminal,b.state],['not_now',false,'pending','not_now',false,'pending'],String(reason));
+ }
+ // review round 6: only an UNFAMILIAR reason is marked `unclassified` (the caller applies the fixed last-tier delay, no charge); a known operational one is re-readable at once; a business one is charged
+ for(const [reason,marked] of [['evidence_ledger_absent',false],['contended',false],['in_flight',false],['something_new',true],['revision_moved',true],['history_exhausted',true]]){
+  const out=watchlistSettlementOf({outcome:'refused',reason},{lid:'1Vuo'});
+  assert.equal(out.unclassified===true,marked,reason);assert.equal(out.retry,'not_now',reason);
+ }
+ assert.equal(watchlistSettlementOf({outcome:'refused',reason:'ledger_refuted'},{lid:'1Vuo'}).unclassified,undefined);
+}
+
+// P1.2e: the actual source_unavailable mapping (no hand-added flag). An unfamiliar source reason is an uncharged not_now
+// marked unclassified; known definite / transport answers keep their class; parity with the Diary inventory.
+{
+ const unfamiliar=watchlistSettlementOf({outcome:'source_unavailable',reason:'brand_new_source_answer'},{lid:'1Vuo'});
+ assert.equal(unfamiliar.retry,'not_now');assert.equal(unfamiliar.unclassified,true);
+ const viaRefused=watchlistSettlementOf({outcome:'source_unavailable',reason:'source_unavailable',detail:{outcome:'refused',reason:'brand_new_policy_answer'}},{lid:'1Vuo'});
+ assert.equal(viaRefused.retry,'not_now');assert.equal(viaRefused.unclassified,true);
+ const known=watchlistSettlementOf({outcome:'source_unavailable',reason:'detail_missing'},{lid:'1Vuo'});
+ assert.equal(known.retry,'definite');assert.equal(known.unclassified,undefined);
+ const transport=watchlistSettlementOf({outcome:'source_unavailable',reason:'rate_limited'},{lid:'1Vuo'});
+ assert.equal(transport.retry,'transport');assert.equal(transport.unclassified,undefined);
+ assert.equal(classifyWatchlistReason('brand_new_source_answer'),'not_now');
+ assert.equal(unfamiliarWatchlistReason('brand_new_source_answer'),true);assert.equal(unfamiliarWatchlistReason('detail_missing'),false);
 }
 
 console.log('watchlist-admission-unified: ok');

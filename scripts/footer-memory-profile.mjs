@@ -159,7 +159,8 @@ fs.rmSync(copy, {force: true});
 const work = path.join(os.tmpdir(), 'air519-run-' + process.pid + '.sqlite'); fs.copyFileSync(file, work);
 
 let r2Gets = 0, d1Queries = 0, writes = 0;
-// --phases (needs --expose-gc): the live heap after a full GC at every R2 read and D1 statement, labelled, to attribute what a request retains.
+// --phases (needs --expose-gc): the live heap after a full GC at every R2 read and D1 statement, labelled, to attribute what a request retains. The largest of them
+// is reported as `livePeakHeapMB`: it does not depend on when V8 happens to collect, so it is the deterministic figure to assert (tests/user-read-memory.mjs).
 const phases = process.argv.includes('--phases') && typeof gc === 'function' ? [] : null;
 const mark = label => {if (!phases) return; gc(); phases.push([label.slice(0, 60), +(v8.getHeapStatistics().used_heap_size / 1e6).toFixed(1)]);};
 const bucket = {
@@ -200,5 +201,5 @@ clearInterval(timer);
 let body = {}; try {body = JSON.parse(results[0].body);} catch {body = {raw: results[0].body.slice(0, 200)};}
 const {generatedAt, ...stable} = body;
 if (DUMP) fs.writeFileSync(DUMP, JSON.stringify(stable, null, 1));
-quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), r2Gets, d1Queries, writes, errors: errors.slice(0, 3), ...(phases ? {phases} : {})}));
+quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), r2Gets, d1Queries, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
 fs.rmSync(work, {force: true});

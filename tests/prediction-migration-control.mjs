@@ -78,14 +78,20 @@ const fenceAndDrain=async(w,cp0,{films=[]}={})=>{
  const again=await MC.readJournalPage(w.db,{afterSeq:resumed.afterSeq,limit:50});
  assert.ok(MC.applyPlan(again,resumed.appliedSeq).every(r=>r.seq>ledger.read().appliedSeq));
 }
-// 2. Pages carry complete commit groups only and start on a boundary; any page size gives the same rows; a group larger than the page is refused.
+// 2. Pages are bounded and may end mid-group (review P1.3); any page size gives the same rows in order; acknowledgement is boundary-only (section 3).
 {
  const w=await world();for(let i=0;i<5;i++)await commit(w,{commitId:'g'+i,events:[fp('film:'+i,'t'+i),ptr('film:'+i,i)]});
  const all=(await MC.readJournalPage(w.db,{afterSeq:0,limit:500})).rows.map(r=>r.seq);assert.equal(all.length,15);
- for(const size of [3,4,5,7,500]){let at=0,got=[];for(;;){const pg=await MC.readJournalPage(w.db,{afterSeq:at,limit:size});if(!pg.rows.length)break;assert.equal(pg.rows.at(-1).kind,'commit');got.push(...pg.rows.map(r=>r.seq));at=pg.nextSeq;}assert.deepEqual(got,all,'page size '+size);}
- await assert.rejects(()=>MC.readJournalPage(w.db,{afterSeq:0,limit:2}),/journal_group_exceeds_page/);
+ for(const size of [2,3,4,5,7,500]){let at=0,got=[];for(;;){const pg=await MC.readJournalPage(w.db,{afterSeq:at,limit:size});if(!pg.rows.length){assert.equal(pg.boundary,true);break;}got.push(...pg.rows.map(r=>r.seq));at=pg.nextSeq;}assert.deepEqual(got,all,'page size '+size);}
+ const first=await MC.readJournalPage(w.db,{afterSeq:0,limit:2});
+ assert.equal(first.rows.length,2);assert.equal(first.boundary,false,'a group larger than the page is paged, not refused');
+ const rest=await MC.readJournalPage(w.db,{afterSeq:first.nextSeq,limit:2});
+ assert.equal(rest.rows[0].kind,'commit','the next page opens with the first group’s marker');assert.equal(rest.boundary,false,'and ends mid-group');
+ const rest2=await MC.readJournalPage(w.db,{afterSeq:rest.nextSeq,limit:2});
+ assert.equal(rest2.rows.at(-1).kind,'commit');assert.equal(rest2.boundary,true);
  await assert.rejects(()=>MC.readJournalPage(w.db,{afterSeq:0,limit:1}),/journal_limit/);
- await assert.rejects(()=>MC.readJournalPage(w.db,{afterSeq:1,limit:50}),/cursor_mid_group/,'a cursor inside a group is refused');
+ const midCursor=await MC.readJournalPage(w.db,{afterSeq:1,limit:50});
+ assert.ok(midCursor.rows.length>0,'a mid-group cursor continues the group (acknowledgement stays boundary-only, section 3)');
  const m=new P0.ResourceMeter();await MC.readJournalPage(w.db,{afterSeq:0,limit:6,meter:m});assert.ok(m.get('rows_read')<=7,'work bounded by the page');
 }
 // 3. The ledger acknowledgement is bound to the cursor, the page and a real group boundary: no page can be skipped, no ack can end inside a group, no caller number makes a pass exact.

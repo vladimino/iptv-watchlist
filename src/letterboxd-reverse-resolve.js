@@ -76,7 +76,11 @@ export async function classifyReverseAnswer(answer,{tmdb,tools,now}={}){
  if(typeof tmdb!=='string'||!TMDB.test(tmdb))throw Object.assign(new Error('reverse_invalid_tmdb'),{code:'film_person_invalid'});
  if(!plain(answer))return unresolved('unreadable','answer_not_an_object');
  if(answer.kind==='not_imported')return {state:'not_imported'};
- if(answer.kind==='failure')return unresolved(answer.cause==='timeout'?'timeout':'transport',answer.cause==='timeout'?'timeout':'network_error');
+ if(answer.kind==='failure'){
+  // a transport-declared typed stop (its send-boundary gates refused before any answer existed) keeps its stop/until/retry: it must never fall through to reconciliation
+  if(answer.stop===true)return {...unresolved(answer.cause==='timeout'?'timeout':'transport',typeof answer.reason==='string'&&answer.reason?answer.reason:(answer.cause==='timeout'?'timeout':'network_error')),stop:true,until:answer.until??null,retry:['transport','not_now','gone','definite'].includes(answer.retry)?answer.retry:'transport'};
+  return unresolved(answer.cause==='timeout'?'timeout':'transport',answer.cause==='timeout'?'timeout':'network_error');
+ }
  if(answer.kind==='pending')return unresolved('import_pending','import_not_finished');
  if(answer.kind==='refusal'){
   if(!REFUSAL_POLICIES.includes(answer.policy))return unresolved('unreadable','refusal_policy_unknown');

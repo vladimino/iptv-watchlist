@@ -1,0 +1,153 @@
+// AIR-720 H-4: the dormant switch operator (scripts/events-authority-switch-production.mjs) over the REAL import driver's readiness result, the real admission carrier and the real library, through the production
+// composition (strict D1 REST binding over a scratch sqlite stand-in). No credential is real, no production request is made.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {runEventsHistoryImportProduction,operatorSha256 as importSha} from '../scripts/events-history-import-production.mjs';
+import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,pinReport} from '../scripts/events-authority-switch-production.mjs';
+import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
+
+const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();
+const GO='https://example.test/owner-go-air720-switch';
+const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'air720-switch-'));
+const SHA=operatorSha256();
+const switchArgs=file=>['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file',file];
+const importWrite=(command,extra=[])=>['--'+command,'--target','iptv','--confirm',command,'--operator-sha256',importSha(),'--go',GO,...extra];
+const REST_ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE'};
+function restFetch(file,{loseBatchAt=null}={}){
+ const calls=[];let writeBatches=0;
+ const lite=(input,json)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
+ const answer=(body,code=200)=>({ok:code>=200&&code<300,status:code,json:async()=>body});
+ const fetchImpl=async(url,init)=>{
+  calls.push({url:String(url),method:init.method,body:init.body});
+  if(init.method==='GET')return answer({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
+  const body=JSON.parse(init.body);
+  if(body.batch){
+   const allSelect=body.batch.every(item=>/^\s*select\b/i.test(item.sql));
+   if(allSelect){
+    const results=[];
+    for(const item of body.batch){
+     const result=lite(item.sql,true);
+     if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+     const out=String(result.stdout).trim();
+     results.push({success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}});
+    }
+    return answer({success:true,result:results});
+   }
+   writeBatches++;
+   const result=lite('BEGIN;\n'+body.batch.map(item=>item.sql).join('\n')+'\nCOMMIT;');
+   if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+   if(writeBatches===loseBatchAt)throw new TypeError('network down');
+   return answer({success:true,result:body.batch.map(()=>({success:true,results:[],meta:{rows_written:1}}))});
+  }
+  const result=lite(String(body.sql),true);
+  if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+  const out=String(result.stdout).trim();
+  return answer({success:true,result:[{success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}}]});
+ };
+ return {fetchImpl,calls};
+}
+const writeBatchesOf=calls=>calls.filter(call=>call.body&&JSON.parse(call.body).batch&&!JSON.parse(call.body).batch.every(item=>/^\s*select\b/i.test(item.sql)));
+
+const marker=w=>w.sql('SELECT mode,generation FROM event_authority WHERE id=1')[0];
+const reason=argv=>{try{parseArgs(argv);return null;}catch(error){return error.reason;}};
+// ---- argument gates ----
+assert.equal(reason(['--switch','--target','iptv']),'confirm_required');
+assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256','0'.repeat(64),'--go',GO,'--readiness-file','x']),'operator_sha256_mismatch');
+assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go','http://x/y','--readiness-file','x']),'go_required');
+assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO]),'readiness_file_required');
+assert.equal(reason(['--status','--go',GO]),'usage','a read command takes no write gate');
+assert.equal(reason(['--pins']),null);
+assert.ok(pinReport().files.some(item=>item.file==='scripts/events-authority-switch-production.mjs'));
+
+// ---- the complete operator path: driver passes -> parity -> readiness file -> the ONE switch ----
+const w=world({source:memorySource({pageSize:2})});
+for(let i=0;i<3;i++)putLegacy(w.source,legacy('e'+i,'epg',T(i),{films:i}));
+const drive=async(argv,extra={})=>{let printed='';const summary=await runEventsHistoryImportProduction({argv,binding:w.env,source:w.source,out:text=>{printed+=text;},...extra});return summary;};
+for(const kind of ['baseline','verification'])await drive(importWrite('listing',['--kind',kind]));
+const carry=path.join(tmp,'carry.json');
+for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
+// H-0: the carrier is installed; H-2: admission CLOSED and drained; H-3: the real, pinned, gated final pass through the import driver (never a direct-library shortcut), then its sweeps.
+const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+await assert.rejects(()=>drive(importWrite('listing',['--kind','final'])),error=>error.reason==='final_pass_requires_drained_admission','admission still open: the final pass is refused');
+w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+await drive(importWrite('listing',['--kind','final']));
+for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
+const paritySummary=await drive(['--parity','--out-file',path.join(tmp,'parity.json')]);
+assert.equal(paritySummary.ok,true,JSON.stringify(paritySummary));
+fs.writeFileSync(path.join(tmp,'link.json'),JSON.stringify({detail:{match:0}}));
+await drive(['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'parity.json'),'--out-file',path.join(tmp,'readiness.json')]);
+const readinessFile=path.join(tmp,'readiness.json');
+const accepted=JSON.parse(fs.readFileSync(readinessFile,'utf8')).detail;
+assert.equal(accepted.accepted,true,JSON.stringify(accepted.blockers)+JSON.stringify(accepted.acceptance));
+assert.ok(accepted.acceptedCounts);
+
+// admission reopened after the final pass: the operator refuses and nothing moves
+w.sql("UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:40:00.000Z',reason='open' WHERE id=1");
+const mock=restFetch(w.file);
+const sw=()=>runEventsAuthoritySwitchProduction({argv:switchArgs(readinessFile),env:REST_ENV,fetchImpl:mock.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}});
+await assert.rejects(sw,error=>error.reason==='event_switch_admission_open');
+assert.deepEqual(marker(w),{mode:'r2',generation:0});
+assert.equal(writeBatchesOf(mock.calls).length,0,'a refusal before the batch dispatched no write');
+// a not-accepted readiness file is refused before any request
+const bad=path.join(tmp,'bad.json');fs.writeFileSync(bad,JSON.stringify({detail:{...accepted,accepted:false}}));
+await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:switchArgs(bad),env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}}),error=>error.reason==='event_switch_not_accepted');
+// close admission, then the ONE switch through the production transport
+w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:50:00.000Z',reason='c2' WHERE id=1");
+const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
+const done=await sw();
+assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
+assert.deepEqual(marker(w),{mode:'d1',generation:1});
+assert.equal(writeBatchesOf(mock.calls).length,1,'exactly one write batch');
+await assert.rejects(sw,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
+assert.equal(writeBatchesOf(mock.calls).length,1);
+
+// ---- a lost reply is read back, never re-run ----
+{
+ const v=world({source:memorySource({pageSize:2})});
+ putLegacy(v.source,legacy('x0','epg',T(0),{films:0}));
+ const driveV=argv=>runEventsHistoryImportProduction({argv,binding:v.env,source:v.source,out:()=>{}});
+ for(const kind of ['baseline','verification'])await driveV(importWrite('listing',['--kind',kind]));
+ await driveV(importWrite('read',['--max-rows','100']));await driveV(importWrite('apply',['--max-rows','100']));
+ sqliteSync(['-bail',v.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});
+ v.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+ await driveV(importWrite('listing',['--kind','final']));await driveV(importWrite('read',['--max-rows','100']));await driveV(importWrite('apply',['--max-rows','100']));
+ await runEventsHistoryImportProduction({argv:['--parity','--out-file',path.join(tmp,'vp.json')],binding:v.env,source:v.source,out:()=>{}});
+ await runEventsHistoryImportProduction({argv:['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'vp.json'),'--out-file',path.join(tmp,'vr.json')],binding:v.env,out:()=>{}});
+ const lost=restFetch(v.file,{loseBatchAt:1});
+ const out=await runEventsAuthoritySwitchProduction({argv:switchArgs(path.join(tmp,'vr.json')),env:REST_ENV,fetchImpl:lost.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}}).catch(error=>error);
+ assert.deepEqual(marker(v),{mode:'d1',generation:1},'the switch committed before the reply was lost');
+ assert.equal(writeBatchesOf(lost.calls).length,1,'no write retry after the lost reply');
+ assert.ok(out&&(out.lostReply===true||out.reason),'the operator reports the lost reply or stops with a reason');
+}
+
+// ---- H-0 report and the optional seed through the operator ----
+{
+ const v=world({source:memorySource({pageSize:2})});
+ const m=restFetch(v.file);
+ sqliteSync(['-bail',v.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});
+ v.sql("INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (60,'p60','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p60.json')");
+ const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.deepEqual(status.seq,{served:60,counter:0,behind:true},'H-0 reports the served high-water and the counter');
+ const seedArgs=target=>['--seed-seq','--seq-target',String(target),'--target','iptv','--confirm','seed-seq','--operator-sha256',SHA,'--go',GO];
+ assert.equal(reason(['--seed-seq','--target','iptv','--confirm','seed-seq','--operator-sha256',SHA,'--go',GO]),'seq_target_invalid');
+ await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:seedArgs(59),env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}}),error=>error.reason==='event_seed_invalid_target');
+ assert.equal(writeBatchesOf(m.calls).length,0,'a refused target dispatched no write');
+ const seeded=await runEventsAuthoritySwitchProduction({argv:seedArgs(60),env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.equal(seeded.seeded,true);assert.equal(writeBatchesOf(m.calls).length,1,'one guarded batch');
+ const after=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:m.fetchImpl,out:()=>{}});
+ assert.equal(after.seq.behind,false);
+}
+// ---- dormancy ----
+{
+ const text=fs.readFileSync('scripts/events-authority-switch-production.mjs','utf8');
+ assert.ok(!text.includes('UPDATE event_authority'),'the SQL of the switch lives only in the library');
+ for(const file of ['build.mjs','src/worker.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('events-authority-switch-production'),file+' does not bundle the operator');
+}
+fs.rmSync(tmp,{recursive:true,force:true});
+console.log('events authority switch operator ok');

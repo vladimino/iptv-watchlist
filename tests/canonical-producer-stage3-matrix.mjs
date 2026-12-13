@@ -13,7 +13,7 @@ const ms=Date.parse(AT);
 // 1. 70+ healthy hand-offs: progress credit resets the streak at every hand-off; the epoch is a fencing identity, not a budget.
 {
  const world=producerWorld();
- const out=await driveChain(world,{generation:10,limitCalls:1850});
+ const out=await driveChain(world,{generation:10,limitCalls:1800}); // AIR-916: the per-instance cap that keeps this chain past 70 hand-offs moved from 1850 to 1800 because a Person plan read is one statement now (the premise, 70+ healthy hand-offs, is unchanged)
  assert.equal(out.last.state,'complete',JSON.stringify(out.last));
  const r=row(world);
  assert.ok(Number(r.owner_epoch)>70,'more than 70 healthy hand-offs: epoch '+r.owner_epoch);

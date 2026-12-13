@@ -2,8 +2,10 @@
 // Nothing in the Worker imports this module, it is not bundled and no route, job, Task or cron calls it (tests/canonical-person-reader.mjs pins this). It needs the Canonical Person schema,
 // which is applied only by card O1, and it serves no consumer before the cutover O3: Finds, the Watchlist and the Film page keep their current legacy reads (compatibility; no live switch).
 //
-// Every function here is a READ: SELECT statements only, no network, no provider call, no model call, no repair, no write. A missing field of a later card (a portrait before S6, an AI or external
+// Every function here is a READ: SELECT statements only, no network, no provider call, no model call, no repair, no write. A missing field of a later card (an AI or external
 // name before S5) is reported as absent, never fabricated. The reader runs in both authority modes: before O3 the shadow is derived and the reader describes it; the mode is reported, not enforced.
+// The portrait (AIR-757) is projected from the per-record source rows through the CURRENT membership (record_id join), so a merge reads the best row of its members and a split reads each record's own
+// rows; a schema without the portrait table (before its staged apply) reads as the proven absent portrait, never as an error and never as another record's image.
 //
 // Identity: a Person id is permanent; a retired id resolves through `person_redirect` (bounded). A key `(scheme, value)` resolves with the ONE holder function of the writers (`holderSql`, ADR 0242:
 // a native key maps to the Person holding its native records whatever a disputed bridge row says; a bridge-only key maps to the one Person holding its trusted rows). There is no second resolver and no
@@ -21,7 +23,7 @@
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {decodeCursor,encodeCursor,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
+import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
 
 export const PERSON_RECORD_CAP = 200;
 export const PERSON_ALIAS_CAP = 400;
@@ -122,8 +124,9 @@ async function externalIdProjection(db, person, recordIds, assertionRows) {
   const list = [...entries.values()];
   for (let at = 0; at < list.length; at += KEY_BATCH) {
     const chunk = list.slice(at, at + KEY_BATCH);
-    const keys = chunk.map(() => 'SELECT ? AS scheme,? AS value').join(' UNION ALL ');
-    const rows = await many(db, 'SELECT k.scheme AS scheme,k.value AS value,' + holderSql('k') + ' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN ' + nativeIdsSql('k') + ') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM (' + keys + ') k', chunk.flatMap(item => [item.scheme, item.value]));
+    // One bound JSON array of [scheme,value] pairs: a fixed-shape statement whatever the chunk size (a UNION ALL of one term per key is a compound SELECT, which D1 refuses beyond a handful of terms).
+    const keys = "SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value FROM json_each(?) j";
+    const rows = await many(db, 'SELECT k.scheme AS scheme,k.value AS value,' + holderSql('k') + ' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN ' + nativeIdsSql('k') + ') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM (' + keys + ') k', [JSON.stringify(chunk.map(item => [item.scheme, item.value]))]);
     for (const row of rows) {
       const item = entries.get(row.scheme + '\u0000' + row.value);
       if (row.holder) { item.holder = row.holder === person ? 'self' : 'other'; item.holderPersonId = row.holder; }
@@ -134,8 +137,19 @@ async function externalIdProjection(db, person, recordIds, assertionRows) {
   return list.sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
 }
 
+// The portrait source rows of the member records (AIR-757), read through the current membership on record_id - never on the denormalized
+// person_id copy alone, so the projection follows a merge/split even if a copy lagged. A schema without the table is the proven absent portrait.
+async function portraitFacts(db, person) {
+  try {
+    return await many(db, 'SELECT p.record_id,p.source,p.status,p.reference,p.license,p.license_url,p.attribution,p.observed_at FROM person_record r JOIN person_portrait_source p ON p.record_id=r.record_id WHERE r.person_id=? ORDER BY p.record_id,p.source', [person]);
+  } catch (error) {
+    if (/no such table/i.test(String(error?.cause?.message || error?.message || error))) return [];
+    throw failed('film_person_unavailable', error);
+  }
+}
+
 // The Canonical Person: preferred name and status, aliases (original, accepted and unverified) for search, external ids, roles, redirects and the member records.
-// `portrait` is null until card S6 stores one. Every list is bounded and `partial` names the lists that were cut; `aliasCursor` continues the stored aliases (readPersonAliases).
+// Every list is bounded and `partial` names the lists that were cut; `aliasCursor` continues the stored aliases (readPersonAliases).
 export async function readCanonicalPerson(env, id) {
   const requested = idOf(id);
   const {authority} = await gate(env);
@@ -169,7 +183,7 @@ export async function readCanonicalPerson(env, id) {
     roles,
     records: recordPage.rows.map(recordId => ({recordId, native: nativeKeyOf(recordId)})),
     formerIds: formerPage.rows.map(row => row.from_id),
-    portrait: null,
+    portrait: effectivePortrait((await portraitFacts(db, person)).map(row => ({recordId: row.record_id, source: row.source, status: row.status, reference: row.reference, license: row.license, attribution: row.attribution, licenseUrl: row.license_url, observedAt: row.observed_at}))),
     partial: {records: recordPage.truncated, externalIds: assertionPage.truncated || recordPage.truncated, aliases: firstAliases.more, formerIds: formerPage.truncated},
   };
 }
@@ -234,7 +248,9 @@ export async function readPersonAliases(env, input = {}) {
 // The next distinct film ids of a Person and role after a film id, ONE index seek per Film (a recursive MIN), so duplicate credits of one Film never add work. Exported for the work test.
 export const FILM_IDS_SQL = 'WITH RECURSIVE f(id) AS (SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>?) UNION ALL SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>f.id) FROM f WHERE f.id IS NOT NULL LIMIT ?) SELECT id FROM f WHERE id IS NOT NULL';
 // Every role of the Person in each page Film, one existence seek per Film and role.
-const rolesSql = count => "SELECT p.film_id,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director' AND film_id=p.film_id) AS director,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor' AND film_id=p.film_id) AS actor FROM (" + Array(count).fill('SELECT ? AS film_id').join(' UNION ALL ') + ') p';
+// The roles of one page of Films: the page ids travel as ONE bound JSON array (`json_each`), so the statement has a fixed shape and three parameters whatever the page size. A `SELECT ? AS film_id UNION ALL ...`
+// of one term per Film is a compound SELECT, which D1 refuses beyond a handful of terms (AIR-763: the live failure of a 20-Film page; sqlite has no such limit, so the replica never showed it).
+const ROLES_SQL = "SELECT p.value AS film_id,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director' AND film_id=p.value) AS director,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor' AND film_id=p.value) AS actor FROM json_each(?) p";
 
 // One page of the complete reverse filmography: distinct canonical Films, each with EVERY role of the Person, in film-id order after the cursor.
 // input: {personId, role?: 'director'|'actor', limit?: 1..PAGE_MAX_LIMIT, cursor?}. The role filter decides which Films are INCLUDED; every role of an included Film is still returned.
@@ -262,7 +278,7 @@ export async function readPersonFilmography(env, input = {}) {
   let films = [];
   if (page.length) {
     const [roleRows, redirects] = await Promise.all([
-      many(db, rolesSql(page.length), [located.id, located.id, ...page]),
+      many(db, ROLES_SQL, [located.id, located.id, JSON.stringify(page)]),
       many(db, 'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (' + page.map(() => '?').join(',') + ')', page),
     ]);
     if (redirects.length) { const error = failed('person_filmography_noncanonical'); error.filmId = redirects[0].from_id; error.redirectedTo = redirects[0].to_film_id; throw error; }
