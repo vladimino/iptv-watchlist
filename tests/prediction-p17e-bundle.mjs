@@ -200,4 +200,29 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal(footer.error,null);assert.equal(footer.out.predictions.pendingHot,0);assert.equal(footer.out.predictions.deferredByRetry,0);
  assert.deepEqual(footer.legacy,[]);assert.deepEqual(footer.legacyR2,[]);assert.ok(footer.relational.length>0);
 }
+// Public pipeline status under `film_id`: Hot and Cold counts the computed reader cannot prove stay null (never a false zero); the next Hot ids are canonical film.id values of the hot provider.
+{
+ const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
+ const PROVIDERS={
+  admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'},
+  hot:{sql:"SELECT id AS film_id,0 AS rank,3600000 AS expires_in_ms,1 AS available,0 AS earliest_start_ms FROM film WHERE id='film:tmdb:6'"},
+ };
+ const seam={
+  route:async()=>({route:'film_id',token:'t1'}),
+  planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'}),
+ };
+ const bundle=L.loadBundle('seam',{seam});
+ const file=await L.baseWorld();L.film(file,'film:tmdb:6',[['tmdb','6']]);L.film(file,'film:tmdb:7',[['tmdb','7']]);
+ const status=await call(bundle,file,(b,env)=>b.pipelineQueueRead(env,env));
+ assert.equal(status.error,null,String(status.error));
+ const {queue,nextIds}=status.out;
+ const pipeline=Object.fromEntries([['hot','hotCount'],['cold','coldCount'],['predicted','hotPredicted'],['coldWithoutPrediction','coldWithoutPrediction'],['hotQueuedForPrediction','priorityCount'],['queuedForPrediction','pendingCount']].map(([k,f])=>[k,bundle.queueCount(queue,f)]));
+ for(const field of ['hot','cold','predicted','coldWithoutPrediction'])assert.equal(pipeline[field],null,field+' is unproven under film_id: null, not 0');
+ assert.equal(pipeline.hotQueuedForPrediction,1,'one Hot Film without a prediction');
+ assert.equal(queue.frontier.cold.unclassified,1);assert.equal(pipeline.queuedForPrediction,null,'an unclassified Cold Film leaves the eligible count unknown: null, not a guessed total');
+ assert.deepEqual(nextIds,['film:tmdb:6'],'the next Hot id is the canonical film.id');
+ assert.equal(bundle.queueCount({hotCount:undefined},'hotCount'),0,'the legacy document keeps its absent-counter-is-zero meaning');
+ assert.deepEqual(status.legacy,[]);assert.deepEqual(status.legacyR2,[]);
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');
