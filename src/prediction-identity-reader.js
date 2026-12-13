@@ -64,7 +64,7 @@ function instrument(env,counter){
  const db=database(env);
  const DB=db&&typeof db.prepare==='function'?{
   prepare(sql){counter.statements++;return db.prepare(sql);},
-  batch(statements){counter.statements+=statements?.length||0;return db.batch(statements);},
+  ...(typeof db.batch==='function'?{batch(statements){counter.statements+=statements?.length||0;return db.batch(statements);}}:{}),
   dump:typeof db.dump==='function'?db.dump.bind(db):undefined,
   exec:typeof db.exec==='function'?db.exec.bind(db):undefined,
  }:db;
