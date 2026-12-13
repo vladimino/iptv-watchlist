@@ -11,7 +11,7 @@
 // drift, refusal or unknown outcome. The accounting always sums to the manifest total: done, written now, pending, unknown, drift. Aggregate output only (counts, digests); the per-item detail goes to the private `--detail-out` file (mode 0600).
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {HISTORICAL_RUN_CAP,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
+import {HISTORICAL_RUN_CAP,validFreshPins,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
 import {normTitle} from '../src/letterboxd-match.js';
 import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import {readAuthority,database,many,one} from '../src/film-person-authority.js';
@@ -48,7 +48,7 @@ export async function liveAuthorityPins(env){
 const samePinSet=(a,b)=>!!a&&!!b&&AUTHORITY.every(name=>a[name]===b[name]);
 
 const itemKeyOf=(lid,tmdb)=>digestOf({v:1,lid,tmdb});
-const manifestDigestOf=m=>digestOf({v:1,rule:m.rule,executable:m.executable,authority:m.authority,freezeDigest:m.freezeDigest,frozenAt:m.frozenAt,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
+export const manifestDigestOf=m=>digestOf({v:1,rule:m.rule,executable:m.executable,authority:m.authority,freezeDigest:m.freezeDigest,frozenAt:m.frozenAt,items:m.items.map(item=>({key:item.key,pins:item.pins}))});
 
 // H2 (read only). -> {manifest (PRIVATE), aggregate}. The manifest holds ids and must stay outside GitHub; the aggregate holds counts and digests only.
 export async function buildManifest(env,{freeze,pin,candidates,executable,actualExecutable,authority,excluded=[]}={}){
@@ -88,13 +88,22 @@ const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.i
 // checkpoint advances; not confirmed -> it is met again by the ordinary path, where the stable operation id and `noReplay` refuse an unsettled receipt (STOP, never a blind retry). The last confirmed item is re-read once per invocation so a progress file that
 // disagrees with the store stops the run. Nothing here caches a write-time fence: each written item is freshly planned, compared with its approved pins, guarded atomically and read back.
 const PROGRESS_V=1;
+// Admission of the WHOLE cohort for a witness mode, pure and local (no store read): an unknown mode, or in `fresh` any item without complete, well-formed persisted_basis pins, refuses the entire manifest before any item is read, checkpointed or written.
+export const witnessAdmission=(manifest,witnesses)=>{
+ if(witnesses!=='pinned'&&witnesses!=='fresh')return 'witness_mode_invalid';
+ if(witnesses==='fresh'&&!(Array.isArray(manifest?.items)&&manifest.items.length>0&&manifest.items.every(item=>validFreshPins(item?.pins))))return 'witness_mode_not_applicable';
+ return null;
+};
 const reasonOf=error=>(error?.details?.status===429||error?.cause?.details?.status===429||/too many requests|rate limit/i.test(String(error?.cause?.message??error?.message??'')))?'rate_limited':String(error?.code||'error');
-export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null,halted=null}={}){
+export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null,halted=null,witnesses='pinned'}={}){
  const refuse=reason=>({state:'refused',reason,writes:0});
  if(!confirmGo||typeof requestId!=='string'||!requestId.trim())return refuse('apply_gate_missing');
  if(!progress||typeof progress.load!=='function'||typeof progress.save!=='function')return refuse('progress_required');
  if(!await validManifest(manifest))return refuse('manifest_invalid');
  if(expectedDigest!==manifest.digest)return refuse('manifest_pin_mismatch');
+ // AIR-930 owner-approved contract: `fresh` witnesses (the Film revision, title/year digest and the two document ETags are diagnostics, not approval pins) exist ONLY for persisted_basis items without a year witness. The mode is bound to this approved manifest
+ // and executable, is part of the private progress record and can never change on a resume.
+ {const reason=witnessAdmission(manifest,witnesses);if(reason)return refuse(reason);}
  if(manifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
  if(executable!==manifest.executable||actualExecutable!==manifest.executable)return refuse('executable_mismatch');
  const pinned=await normalizePin(pin,freeze);
@@ -105,17 +114,17 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  const total=manifest.items.length;
  let state;
  try{state=await progress.load();}catch{return refuse('progress_unreadable');}
- if(state==null)state={v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done:0,inFlight:null};
- if(!state||state.v!==PROGRESS_V||state.manifestDigest!==manifest.digest||state.executable!==manifest.executable||state.rule!==manifest.rule)return refuse('progress_mismatch');
+ if(state==null)state={v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,witnesses,done:0,inFlight:null};
+ if(!state||state.v!==PROGRESS_V||state.manifestDigest!==manifest.digest||state.executable!==manifest.executable||state.rule!==manifest.rule||(state.witnesses??'pinned')!==witnesses)return refuse('progress_mismatch');
  if(!Number.isInteger(state.done)||state.done<0||state.done>total||(state.inFlight!==null&&(typeof state.inFlight!=='string'||state.done>=total||manifest.items[state.done].key!==state.inFlight)))return refuse('progress_corrupt');
- const out={state:'partial',total,done:state.done,writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
+ const out={state:'partial',total,done:state.done,witnesses,witnessMoved:{items:0,fields:{}},writtenNow:0,pending:0,unknown:0,drift:0,stopped:null};
  const detail=[];
  let stop=false,budget=limit,checkpointBroken=false,at=null,unconfirmed=null,lastKey=null;
  const eventOf=item=>'historical-inferred:'+manifest.digest.slice(0,24)+':'+item.key.slice(0,24);
  const read=async item=>{try{return await readExactItem(env,{lid:item.lid,tmdb:item.tmdb,filmId:item.pins.filmId,evidenceKey:item.pins.evidenceKey});}catch(error){return {done:false,unreadable:reasonOf(error)};}};
  const stopAt=(item,reason,kind)=>{if(kind==='unknown')out.unknown++;else out.drift++;out.stopped={key:item.key,reason,state:kind};stop=true;detail.push({key:item.key,outcome:kind,reason});};
  // The in-memory state moves ONLY after the save succeeded: `state` is always the last DURABLE checkpoint, never a proposed one, so a failed save is attributed to the exact item and never counts the unsaved prefix as confirmed.
- const checkpoint=async(done,inFlight)=>{await progress.save({v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,done,inFlight});state.done=done;state.inFlight=inFlight;};
+ const checkpoint=async(done,inFlight)=>{await progress.save({v:PROGRESS_V,manifestDigest:manifest.digest,executable:manifest.executable,rule:manifest.rule,witnesses,done,inFlight});state.done=done;state.inFlight=inFlight;};
  // `halted()` is the transport-level signal of the production binding (an HTTP 429 or an unresolved write uncertainty): it ends the run AFTER the current item is settled and checkpointed; no further cohort item is started.
  const haltReason=()=>{try{return halted?halted()||null:null;}catch{return 'halt_check_failed';}};
  try{
@@ -143,8 +152,10 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
    await checkpoint(state.done,item.key);
    let result;
    try{
-    result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true});
+    result=await applyHistoricalInferredClaim(env,{event:eventOf(item),pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates,now,approvedPins:manifest.authority,expect:item.pins,noReplay:true,witnesses});
    }catch(error){stopAt(item,haltReason()||reasonOf(error),'unknown');break;}
+   // aggregate-only diagnostic: WHICH witness fields moved since H2 (names and counts, no values)
+   if(Array.isArray(result.witnessMoved)&&result.witnessMoved.length){out.witnessMoved.items++;for(const field of result.witnessMoved)out.witnessMoved.fields[field]=(out.witnessMoved.fields[field]||0)+1;}
    const reread=await read(item);
    if(reread.done){
     // the item IS committed and read back; until its checkpoint is durable it is reported as committed-but-checkpoint-unconfirmed
@@ -229,6 +240,8 @@ async function main(argv){
   fs.writeFileSync(need('--manifest-out'),JSON.stringify(done.manifest,null,1),{mode:0o600});
   console.log(JSON.stringify(done.aggregate,null,1));process.exit(0);
  }
+ // local inputs are admitted BEFORE any connection (the production binding identifies its target first): an invalid witness mode or fresh manifest never opens it
+ if(args.get('--mode')==='execute'){const reason=witnessAdmission(readJson('--manifest'),args.get('--witnesses')||'pinned');if(reason){console.log(JSON.stringify({state:'refused',reason}));process.exit(2);}}
  let env,close=()=>{},candidatesOf=catalogCandidates,transport=null,halted=null;
  if(args.get('--binding')==='production'){
   const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
@@ -257,7 +270,7 @@ async function main(argv){
   result=built.aggregate;
  }else if(mode==='execute'){
   const manifest=readJson('--manifest');
-  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress')),halted});
+  const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress')),halted,witnesses:args.get('--witnesses')||'pinned'});
   ({detail,...result}=run);
  }else if(mode==='verify'){
   result=await verifyManifest(env,{manifest:readJson('--manifest'),expectedDigest:need('--expected-manifest-digest')});

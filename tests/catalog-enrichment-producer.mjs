@@ -1273,4 +1273,237 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
  assert.ok((filmJson(w.file).supersededKept||[]).includes('synopsis'),'and it does NOT clear the established finding: only an actual replacement or adoption does');
 }
 
+// ---- AIR-933 G2: confirmed original_title from the identity-checked TMDB core observation through receipted writeFilmFacts ----
+{
+ const titleOf=file=>rows(file,`SELECT original_title FROM film WHERE id='${FILM}'`)[0]?.original_title??null;
+ const titleSourceOf=file=>{const raw=rows(file,`SELECT provenance_json AS p FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity'`)[0]?.p;if(!raw)return null;try{return JSON.parse(raw)?.titleSource??null;}catch{return 'unreadable';};};
+ const locValues=file=>loc(file).map(r=>r.source+':'+r.value);
+ const fetchCount=up=>up.calls.filter(url=>url.startsWith('https://api.themoviedb.org/')).length;
+ // new Film / blank overwrite of the seeded admission title: TMDB original_title wins, display localization unchanged, one TMDB fetch
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);const before=fetchCount(up);
+  const done=await step(w,up,at(11));
+  assert.equal(done.state,'done');
+  assert.equal(fetchCount(up),before+1,'ordinary core still uses the existing TMDB detail; no extra request');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  assert.equal(titleSourceOf(w.file)?.value,'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.anchor?.scheme,'tmdb');
+  assert.deepEqual(locValues(w.file).filter(v=>v.startsWith('tmdb:')),['tmdb:Матрица'],'Russian display localization is unchanged and separate');
+  assert.equal(done.report.originalTitle?.outcome,'attested');
+  assert.ok(done.report.originalTitle?.value==='The Matrix'&&done.report.originalTitle.source==='tmdb');
+  const coreFilm=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreFilm?.coverage?.originalTitle?.outcome,'attested','durable G2 outcome on core/tmdb coverage note');
+ }
+ // all scalar fields already settled: reopen core, attest original_title without needing metadata fills
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(titleOf(w.file),'The Matrix');
+  // wipe title provenance to a blank admission-style title with no titleSource, keep metadata filled, reopen core
+  assert.equal(sqlite(w.file,`UPDATE film SET original_title='',updated_at='${at(12)}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';`).status,0);
+  reopenCore(w.file);
+  const before=fetchCount(up);
+  const attest=await step(w,up,at(13));
+  assert.equal(attest.state,'done');
+  assert.equal(fetchCount(up),before+1,'settled scalars still reuse the same detail fetch');
+  assert.equal(titleOf(w.file),'The Matrix','blank original is filled from the verified TMDB observation');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(meta(w.file).year,1999,'scalar metadata stays filled; title attestation does not require a metadata rewrite');
+ }
+ // same-value adoption: lower-rank discovery titleSource upgrades to tmdb without changing the string; localization untouched
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','unresolved',NULL,NULL,'${JSON.stringify({titleSource:{source:'discovery',at:T}})}',NULL,NULL,NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET provenance_json=excluded.provenance_json,status='unresolved',authority=NULL;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`).status,0);
+  const locBefore=locValues(w.file);
+  reopenCore(w.file);
+  const adopt=await step(w,up,at(12));
+  assert.equal(adopt.state,'done');
+  assert.equal(titleOf(w.file),'The Matrix','same-value adoption keeps the string');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb','and upgrades the ranked carrier');
+  assert.deepEqual(locValues(w.file),locBefore,'display sources unchanged');
+ }
+ // protected owner / reviewed / dictionary: TMDB cannot overwrite
+ for(const [label,setup] of [
+  ['owner',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${JSON.stringify({titleSource:{source:'owner',at:T}})}',NULL,'owner',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',provenance_json=excluded.provenance_json;UPDATE film SET original_title='Owner Title' WHERE id='${FILM}';`],
+  ['dictionary',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','dictionary',NULL,'${JSON.stringify({titleSource:{source:'dictionary',at:T}})}',NULL,'dictionary',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='dictionary',source='dictionary',provenance_json=excluded.provenance_json;UPDATE film SET original_title='Dictionary Title' WHERE id='${FILM}';`],
+ ]){
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,setup).status,0,label);
+  const kept=titleOf(w.file);
+  reopenCore(w.file);
+  await step(w,up,at(12));
+  assert.equal(titleOf(w.file),kept,label+' original is protected');
+  assert.equal(titleSourceOf(w.file)?.source,label==='owner'?'owner':'dictionary',label+' titleSource kept');
+ }
+ // malformed / blank / anchor mismatch: typed, never clears a proven title; no extra fetch beyond the ordinary answer
+ {
+  const w=await world();
+  const good=upstream({tm:movie({original_title:'Kept Original'})});
+  await step(w,good);await step(w,good,at(11));
+  assert.equal(titleOf(w.file),'Kept Original');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  for(const [name,tm] of [['blank',movie({original_title:''})],['unreadable',movie({original_title:7})],['mismatch',movie({id:1,original_title:'Other'})]]){
+   reopenCore(w.file);
+   const up=upstream({tm});
+   await step(w,up,at(20));
+   assert.equal(titleOf(w.file),'Kept Original',name+': does not clear a confirmed original');
+   assert.equal(titleSourceOf(w.file)?.source,'tmdb',name+': provenance kept');
+  }
+ }
+ // lower-rank legacy fallback is corrected; localization display stays Russian
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','unresolved',NULL,NULL,'${JSON.stringify({titleSource:{source:'epg',at:T}})}',NULL,NULL,NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET provenance_json=excluded.provenance_json;UPDATE film SET original_title='EPG Fallback' WHERE id='${FILM}';`).status,0);
+  reopenCore(w.file);
+  await step(w,up,at(12));
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.source,'tmdb');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  assert.equal(titleSourceOf(w.file)?.value,'The Matrix');
+  assert.ok(locValues(w.file).includes('tmdb:Матрица'));
+ }
+ // durable G2 outcomes for absent / unreadable observation without clearing a settled title path
+ {
+  const w=await world();
+  const blank=upstream({tm:movie({original_title:''})});
+  await step(w,blank);const doneBlank=await step(w,blank,at(11));
+  assert.equal(doneBlank.report.originalTitle?.outcome,'missing');
+  const coreBlank=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreBlank?.coverage?.originalTitle?.outcome,'missing');
+ }
+ // P1.1a / P1.3a: equal-value owner/dictionary is classified from the STORED carrier (owner_kept / dictionary_kept), never attested_idempotent
+ for(const [label,setup,want] of [
+  ['owner',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${JSON.stringify({titleSource:{source:'owner',at:T}})}',NULL,'owner',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',provenance_json=excluded.provenance_json;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`,'owner_kept'],
+  ['dictionary',`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','dictionary',NULL,'${JSON.stringify({titleSource:{source:'dictionary',at:T,field:'original_title',value:'The Matrix'}})}',NULL,'dictionary',NULL,NULL,NULL,0,'none','${T}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='dictionary',source='dictionary',provenance_json=excluded.provenance_json;UPDATE film SET original_title='The Matrix' WHERE id='${FILM}';`,'dictionary_kept'],
+ ]){
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(sqlite(w.file,setup).status,0,label+' equal-value setup');
+  reopenCore(w.file);
+  const kept=await step(w,up,at(12));
+  assert.equal(titleOf(w.file),'The Matrix',label+' equal-value title retained');
+  assert.equal(titleSourceOf(w.file)?.source,label==='owner'?'owner':'dictionary',label+' carrier retained');
+  assert.equal(kept.report.originalTitle?.outcome,want,label+' G2 from stored standing, not unit noop');
+  const coreKept=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+  assert.equal(coreKept?.coverage?.originalTitle?.outcome,want,label+' durable coverage note matches stored postcondition');
+ }
+ // P1.1a: actual idempotent TMDB proof (value-bound carrier already matches) reports attested_idempotent after replay
+ {
+  const w=await world();
+  const up=upstream({tm:movie({original_title:'The Matrix'})});
+  await step(w,up);await step(w,up,at(11));
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  reopenCore(w.file);
+  const again=await step(w,up,at(12));
+  assert.equal(again.report.originalTitle?.outcome,'attested_idempotent');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.anchor?.value,'603');
+ }
+ // P1.3b: incomplete six-field core still retains a durable typed G2 outcome on the tmdb row (no invented complete settlement)
+ {
+  const w=await world();
+  const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+  await step(w,incomplete);
+  const out=await step(w,incomplete,at(11));
+  assert.equal(out.state,'done');
+  assert.equal(out.report.originalTitle?.outcome,'attested','G2 attestation may succeed while six-field core cannot settle');
+  assert.equal(titleOf(w.file),'The Matrix');
+  assert.equal(titleSourceOf(w.file)?.field,'original_title');
+  const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+  assert.notEqual(coreRow.status,'complete');
+  assert.notEqual(coreRow.status,'complete_with_gaps');
+  assert.equal(coreRow.reason,'incomplete_core_coverage');
+  assert.equal(coreRow.film?.coverage?.originalTitle?.outcome,'attested','durable G2 retained on repairable incomplete-core row');
+  assert.equal(coreRow.sourceVersion,null,'six-field incompleteness still withholds a core version');
+ }
+ // P1.1b: concurrent owner change between G2 classification and settlement must not publish an attested coverage note for the stale witness (terminal + incomplete-core)
+ {
+  const bumpOwner=file=>{
+   const prov=JSON.stringify({titleSource:{source:'owner',at:T,field:'original_title',value:'Owner Race'}}).replace(/'/g,"''");
+   const when=at(99);
+   assert.equal(sqlite(file,`UPDATE film SET original_title='Owner Race',updated_at='${when}' WHERE id='${FILM}';INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed','owner',NULL,'${prov}',NULL,'owner',NULL,NULL,NULL,0,'none','${when}') ON CONFLICT(film_id,dimension) DO UPDATE SET status='reviewed',authority='owner',source='owner',provenance_json=excluded.provenance_json,updated_at=excluded.updated_at;INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${FILM}',1,'${when}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at;`).status,0);
+  };
+  // Race after classification: any catalog_enrichment_state publish that carries the Film revision witness sees the owner bump first (guard fails → no durable G2).
+  // putAtomicGuarded uses batch(); putRow uses prepare().run() — hook both.
+  const raceHit=text=>/INSERT INTO catalog_enrichment_state/.test(text)&&/canonical_revision WHERE kind='film'/.test(text);
+  const withRaceDb=file=>d1Standin(file,{
+   onQuery:async text=>{if(raceHit(text))bumpOwner(file);},
+   onBatch:async stmts=>{if(stmts.some(item=>raceHit(item.text)))bumpOwner(file);},
+  });
+  // terminal: scalars settled, blank title reopened — unit may attest, then owner races before G2 publish
+  {
+   const w=await world();
+   const up=upstream({tm:movie({original_title:'The Matrix'})});
+   await step(w,up);await step(w,up,at(11));
+   assert.equal(sqlite(w.file,`UPDATE film SET original_title='',updated_at='${at(12)}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';DELETE FROM canonical_revision WHERE kind='film' AND id='${FILM}';UPDATE catalog_enrichment_state SET film_json=NULL WHERE film_id='${FILM}' AND part='core';`).status,0);
+   reopenCore(w.file);
+   w.env.DB=withRaceDb(w.file);
+   await step(w,up,at(13));
+   assert.equal(titleOf(w.file),'Owner Race','concurrent owner write lands');
+   assert.equal(titleSourceOf(w.file)?.source,'owner');
+   const coreFilm=JSON.parse(rows(w.file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].j||'null');
+   assert.equal(coreFilm?.coverage?.originalTitle??null,null,'revision-bound G2 publish is guarded out; no new coverage note');
+   const tmdbStatus=rows(w.file,`SELECT status FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]?.status;
+   assert.ok(['due','deferred_repair'].includes(tmdbStatus),'moved Film revision keeps core/tmdb due for replan: '+tmdbStatus);
+  }
+  // incomplete-core: same revision-bound publish path
+  {
+   const w=await world();
+   w.env.DB=withRaceDb(w.file);
+   const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+   await step(w,incomplete);
+   const out=await step(w,incomplete,at(11));
+   assert.equal(titleOf(w.file),'Owner Race');
+   const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+   assert.notEqual(coreRow.film?.coverage?.originalTitle?.outcome,'attested','incomplete-core G2 publication is revision-bound against concurrent owner');
+   assert.notEqual(coreRow.reason,'incomplete_core_coverage','repairable G2 row is not published when the Film revision moved');
+   assert.ok(out.report.originalTitle==null||out.report.originalTitle.outcome!=='attested'||coreRow.status==='due');
+  }
+  // P1.1c: owner changes after first classification and before repairable publish — must not pair a stale attested outcome with a freshly re-read revision
+  {
+   const w=await world();
+   let titleReads=0,bumped=false;
+   const titleFactsHit=text=>/original_title AS original_title/.test(text)&&/canonical_revision WHERE kind='film'/.test(text);
+   w.env.DB=d1Standin(w.file,{
+    onQuery:async text=>{
+     if(titleFactsHit(text)){
+      titleReads++;
+      // A second title-facts read after classification is the stale-mix window: bump so a fresh witness would disagree with the first outcome.
+      if(titleReads>=2&&!bumped){bumped=true;bumpOwner(w.file);}
+     }
+     // With the pair kept together there is no second read: bump before the revision-guarded repairable publish instead.
+     if(raceHit(text)&&titleReads>=1&&!bumped){bumped=true;bumpOwner(w.file);}
+    },
+    onBatch:async stmts=>{
+     if(stmts.some(item=>raceHit(item.text))&&titleReads>=1&&!bumped){bumped=true;bumpOwner(w.file);}
+    },
+   });
+   const incomplete=upstream({tm:movie({original_title:'The Matrix',images:undefined})});
+   await step(w,incomplete);
+   assert.equal(sqlite(w.file,`UPDATE film SET original_title='Kept',updated_at='${T}' WHERE id='${FILM}';DELETE FROM film_dimension WHERE film_id='${FILM}' AND dimension='identity';DELETE FROM canonical_revision WHERE kind='film' AND id='${FILM}';UPDATE catalog_enrichment_state SET film_json=NULL WHERE film_id='${FILM}' AND part='core';`).status,0);
+   reopenCore(w.file);
+   titleReads=0;bumped=false;
+   await step(w,incomplete,at(11));
+   assert.ok(bumped,'owner race landed after classification');
+   assert.equal(titleReads,1,'repairable publish reuses the classified pair — no second title-facts read');
+   assert.equal(titleOf(w.file),'Owner Race');
+   const coreRow=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0]);
+   assert.notEqual(coreRow.film?.coverage?.originalTitle?.outcome,'attested','stale attested must not publish under a moved Film revision');
+   assert.ok(['due','deferred_repair'].includes(coreRow.status),'repairable G2 guarded out when the witness moved after classification: '+coreRow.status);
+  }
+ }
+}
+
 console.log('catalog enrichment producer: ok');
