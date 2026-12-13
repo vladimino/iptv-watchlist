@@ -673,7 +673,9 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
  // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
  let predictionFacade=null,predictionRouteProblem=false,predictionRouteMoved=false,routePin=null,routeCost=0,legacyFacade=null;
- if(typeof predictionRead==='function'){
+ // An opening pin that could not be read (expectedRoute.failed) refuses the Predictions section without observing a new route: no authority is read under an unreadable pin.
+ if(typeof predictionRead==='function'&&expectedRoute?.failed)predictionRouteProblem=true;
+ else if(typeof predictionRead==='function'){
   try{
    const facade=predictionRead(db);
    const before=budget.used;

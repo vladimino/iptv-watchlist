@@ -73,8 +73,10 @@ const unavailablePlanner=Object.freeze(Object.fromEntries(['diagnostics','inspec
 
 export function createPredictionWiring(seam=DORMANT_SEAM){
  if(!seam||typeof seam.route!=='function')throw new PredictionWiringError('route_seam_required');
- const readRouteOf=env=>()=>seam.route(env);
- const facadeOf=(env,db)=>createPredictionReadFacade({repository:readOnlyRepository(db),legacy:legacySentinel,readRoute:readRouteOf(env)});
+ // The seam's shared budget contract: every seam provider (route, planner, context, recovery) is called with an env whose DB is the binding of the caller's read, so a provider that reads D1
+ // spends the caller's statement budget (the readiness reservation, the aggregate's counted database) and cannot read around it.
+ const scoped=(env,db)=>db?Object.freeze({...env,DB:db}):env;
+ const facadeOf=(env,db)=>createPredictionReadFacade({repository:readOnlyRepository(db),legacy:legacySentinel,readRoute:()=>seam.route(scoped(env,db))});
  const viewRead=createPredictionViewRead({
   facadeFor:env=>facadeOf(env,databaseOf(env)),
   recoveryFor:typeof seam.recovery==='function'?env=>seam.recovery(env):null,
@@ -95,9 +97,10 @@ export function createPredictionWiring(seam=DORMANT_SEAM){
   readinessVerdictFor(env){
    if(typeof seam.planner!=='function'||typeof seam.context!=='function')return null;
    return async(filmId,{db=null}={})=>{
-    const ctx=await seam.context(env);
-    const [row]=await seam.planner(env,db??databaseOf(env)).inspect([filmId],ctx);
-    const recovery=typeof seam.recovery==='function'?await seam.recovery(env):null;
+    const bound=db??databaseOf(env),inner=scoped(env,bound);
+    const ctx=await seam.context(inner);
+    const [row]=await seam.planner(inner,bound).inspect([filmId],ctx);
+    const recovery=typeof seam.recovery==='function'?await seam.recovery(inner):null;
     const denied=!recovery||recovery.deniesPrediction(filmId)!==false||recovery.deniesFingerprint(filmId)!==false;
     const coverage=recovery?.coverage==='canonical'&&recovery.ready===true&&!denied?'complete':'unknown';
     const verdict=!row||row.filmId!==filmId||row.workUnknown?'unknown':row.work==null?'compatible':row.work==='refresh'?'incompatible':'unknown';

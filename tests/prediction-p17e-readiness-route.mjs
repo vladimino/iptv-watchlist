@@ -4,6 +4,8 @@
 //  1. A healthy relational Film reaches P6 through the registered route (the Worker wires the P5 verdict itself; nothing is injected into the handler), with no legacy prediction statement.
 //  2. One pin for the whole operation: a switch to `legacy` after the opening pin leaves the predictions section `route_moved` and reads no legacy prediction table; a re-token at the closing pin
 //     drops the evidence; the request stays within the shared 40-statement budget.
+//     An unreadable opening pin refuses Predictions with no authority read. Every seam provider reads the caller's budgeted binding (a DB-reading context is counted; one that exhausts
+//     the reservation yields no evidence and the request stays within 40 statements).
 //  3. The `film_id` evidence spends a reservation of the shared budget taken before its first read: without room it reads nothing, and what it does not spend is given back.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -46,7 +48,7 @@ const get=async(s,id='tmdb_5')=>{
  current=s;
  const result=await probe.run(world,[ROUTE+'?id='+id,{method:'GET'}],{env:ENV,headers:{'Cf-Access-Jwt-Assertion':await probe.token({})}});
  const body=result.body?JSON.parse(result.body):null;
- return {status:result.status,body,queries:result.queries,legacy:result.texts.filter(text=>LEGACY_TABLES.test(text)&&!/sqlite_master/.test(text))};
+ return {status:result.status,body,queries:result.queries,legacy:result.texts.filter(text=>LEGACY_TABLES.test(text)&&!/sqlite_master/.test(text)),relational:result.texts.filter(text=>/\bfilm_prediction_[a-z_]+\b/.test(text)&&!/sqlite_master/.test(text))};
 };
 
 // 1. P6 through the registered route.
@@ -72,6 +74,29 @@ const retoken=await get(seam((()=>{let n=0;return async()=>({route:'film_id',tok
 assert.equal(retoken.status,200);assert.equal(retoken.body.readiness.predictionReady.value,'unknown','a re-token at the closing pin drops the evidence');
 const noContext=await get({...seam(),context:async()=>{throw new Error('context_unreadable');}});
 assert.equal(noContext.body.readiness.predictionReady.value,'unknown');
+
+// An opening pin that cannot be read refuses the Predictions section for the whole operation, whatever the route reads afterwards: no authority is read and nothing is certified.
+for(const later of ['legacy','film_id']){
+ const transient=await get(seam((()=>{let n=0;return async()=>{if(++n===1)throw new Error('route_unreadable');return {route:later,token:'t1'};};})()));
+ assert.equal(transient.status,200);
+ assert.equal(transient.body.predictions.status,'unavailable',later+': '+JSON.stringify(transient.body.predictions));
+ assert.notEqual(transient.body.readiness.predictionReady.value,true);
+ assert.deepEqual(transient.legacy,[],later+': no legacy prediction statement under an unreadable opening pin');
+ assert.deepEqual(transient.relational,[],later+': no relational prediction statement under an unreadable opening pin');
+}
+// The seam's shared budget contract: a provider that reads D1 reads the caller's budgeted binding. A context that reads a few statements is counted in the request; one that would exceed the
+// evidence reservation is refused there, so the request never exceeds the 40-statement limit.
+{
+ const reading=n=>async env=>{for(let i=0;i<n;i++)await env.DB.prepare('SELECT COUNT(*) AS n FROM film').first();return seam().context();};
+ const light=await get({...seam(),context:reading(1)});
+ assert.equal(light.body.readiness.predictionReady.value,true,'a context read within the reservation still certifies');
+ assert.ok(light.queries===healthy.queries+1,'the provider read is the caller\'s statement: '+light.queries+' vs '+healthy.queries);
+ const heavy=await get({...seam(),context:reading(30)});
+ assert.equal(heavy.status,200);assert.equal(heavy.body.readiness.predictionReady.value,'unknown','a provider that exhausts the reservation yields no evidence');
+ assert.ok(heavy.queries<=BUDGET,'the request stays within the shared budget: '+heavy.queries);
+ const routeReads=await get(seam(async env=>{await env.DB.prepare('SELECT 1 AS x').first();return {route:'film_id',token:'t1'};}));
+ assert.ok(routeReads.queries<=BUDGET&&routeReads.queries>healthy.queries,'route reads are counted in the request: '+routeReads.queries);
+}
 
 // 3. The reservation of the shared budget.
 {

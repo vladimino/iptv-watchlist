@@ -28,7 +28,7 @@ export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,p
   const opened=await routePin(env,predictionRead,budget);
   const begun=opened.legacy&&predictionReader?await beginPredictionEvidence(env,resolution,budget,predictionReader):null;
   // One pin for the whole operation: the sections read under it or answer `route_moved`, and the final capture runs only while it still holds, so no authority is read after a switch.
-  const sections=await readSections(env,resolution,budget,{predictionRead,...(opened.fenced&&!opened.failed?{expectedRoute:opened}:{})});
+  const sections=await readSections(env,resolution,budget,{predictionRead,...(opened.fenced?{expectedRoute:opened}:{})});
   const body={identity:{filmId:resolution.filmId,token:resolution.token},...sections};
   const holds=!opened.fenced||samePin(opened,await routePin(env,predictionRead,budget));
   if(opened.legacy&&predictionReader){
@@ -72,8 +72,8 @@ async function filmIdEvidence(env,predictionRead,budget,resolution,body,filmIdVe
 // in between, or a closing read that fails, refuses the evidence, so legacy facts are never certified across a switch or a re-token.
 async function routePin(env,predictionRead,budget){
  if(typeof predictionRead!=='function')return {legacy:true,fenced:false};
- try{const route=await predictionRead(countedDatabase(database(env),budget)).route();return route.problem?{legacy:false,failed:true}:{legacy:route.route==='legacy',route:route.route,token:route.token??null,fenced:true};}
- catch{return {legacy:false,failed:true};}
+ try{const route=await predictionRead(countedDatabase(database(env),budget)).route();return route.problem?{legacy:false,failed:true,fenced:true}:{legacy:route.route==='legacy',route:route.route,token:route.token??null,fenced:true};}
+ catch{return {legacy:false,failed:true,fenced:true};}
 }
 function samePin(opened,closed){
  if(!opened.fenced)return true;
