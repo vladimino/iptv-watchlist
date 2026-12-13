@@ -134,6 +134,8 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(state==='settled'&&(identity===null||metadataState!=='ready'||(servingState!=='ready'&&servingState!=='absent')))return {ok:false,reason:'shape'};
  if(typeof ctx.leaseId!=='string'||!ctx.leaseId)return {ok:false,reason:'shape'};
  const now=ctx.now??Date.now();
+ const stop=typeof ctx.shouldStop==='function'?ctx.shouldStop:()=>false;
+ const timed=typeof ctx.timedCommit==='function'?ctx.timedCommit:write=>write();
  const discovery=await one(db,"SELECT generation, programme_run_id, published_programme_run_id FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const lease=await one(db,'SELECT lease_id, expires_at, programme_run_id FROM discovery_lease WHERE id=1');
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
@@ -149,7 +151,10 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  const mutation=existing
   ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk+(occurrenceLive?OCCURRENCE_LIVE:'')+(identityLive?IDENTITY_LIVE:'')+serving.sql,[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState,...(identityLive?[identity]:[]),...serving.binds]]
   :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) JOIN watchlist_effect e ON e.snapshot_id=c.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
- const outcome=await fenced(db,[fence,proved,...(serving.proof?[serving.proof]:[]),mutation,[FENCE_SQL,[]]]);
+ if(stop())return {ok:false,reason:'stopped'};
+ if(typeof ctx.beforeBatch==='function')await ctx.beforeBatch();
+ if(stop())return {ok:false,reason:'stopped'};
+ const outcome=await timed(()=>fenced(db,[fence,proved,...(serving.proof?[serving.proof]:[]),mutation,[FENCE_SQL,[]]]));
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  return {ok:true};
 }

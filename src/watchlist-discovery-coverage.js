@@ -46,8 +46,35 @@ async function filmTitles(db,filmId){
  return values.filter(nonBlank);
 }
 
-// {complete, keys, unresolved, held, nextDueMs, absentProven}. `keys` are the verified observations of this Film (they go through the existing guarded slot assignment). `unresolved` counts the
-// year-compatible candidates the resolver has not verified for this Film; each is unknown, never absence. `held` is true when the generation already holds a showing of the Film.
+// The typed showing proof, and nothing else: the rows already attached to this Film, judged by the existing binder. A NULL or reference-less row is not in the seek. Zero plans, many plans or a refused attachment are not proof. No title scan.
+async function typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding}){
+ if(stop())return {complete:false,reason:'stopped'};
+ const tuples=await many(db,HELD_CANONICAL_SQL,[programmeGeneration,filmId]);
+ if(stop())return {complete:false,reason:'stopped'};
+ if(!(binding&&tuples.length))return {complete:true,held:false,plan:null,validitySql:null};
+ const {attached}=await binding.resolveAttachments(source,tuples.map(row=>({lid:row.source_lid??null,tmdb:row.source_tmdb??null})));
+ if(stop())return {complete:false,reason:'stopped'};
+ const mine=(attached||[]).filter(item=>item&&item.survivor===filmId);
+ const plans=mine.length&&typeof binding.buildPlans==='function'?binding.buildPlans(mine):[];
+ if(plans.length===1&&typeof binding.singlePlanValiditySql==='function')return {complete:true,held:true,plan:plans[0],validitySql:binding.singlePlanValiditySql('?')};
+ return {complete:true,held:false,plan:null,validitySql:null};
+}
+
+// The same proof, for a caller that has just assigned a showing and must not repeat the title scan. The typed columns and setting are probed here.
+export async function currentShowingProof(source,{filmId,programmeGeneration,shouldStop,binding=null}={}){
+ const db=database(source);
+ if(!db||typeof filmId!=='string'||!filmId||typeof programmeGeneration!=='string'||!programmeGeneration)return {complete:false,reason:'shape'};
+ try{
+  const stop=typeof shouldStop==='function'?shouldStop:()=>false;
+  if(stop())return {complete:false,reason:'stopped'};
+  const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
+  if(!typed)return {complete:true,held:false,plan:null,validitySql:null};
+  return await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
+ }catch{return {complete:false,reason:'unavailable'};}
+}
+
+// {complete, keys, unresolved, held, plan, validitySql, nextDueMs, absentProven}. `keys` are the verified observations of this Film (they go through the existing guarded slot assignment). `unresolved` counts the
+// year-compatible candidates the resolver has not verified for this Film; each is unknown, never absence. `held` is true when the generation already holds a showing the binder still authorizes.
 export async function lookupCoverage(source,{filmId,programmeGeneration,normalize,shouldStop,binding=null}={}){
  const db=database(source);
  if(!db||typeof filmId!=='string'||!filmId||typeof programmeGeneration!=='string'||!programmeGeneration||typeof normalize!=='function')return {complete:false,reason:'shape'};
@@ -60,13 +87,9 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
   const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
   let held=false,plan=null,validitySql=null;
   if(typed){
-   const tuples=await many(db,HELD_CANONICAL_SQL,[programmeGeneration,filmId]);
-   if(binding&&tuples.length){
-    const {attached}=await binding.resolveAttachments(source,tuples.map(row=>({lid:row.source_lid??null,tmdb:row.source_tmdb??null})));
-    const mine=(attached||[]).filter(item=>item.survivor===filmId);
-    const plans=mine.length&&typeof binding.buildPlans==='function'?binding.buildPlans(mine):[];
-    if(plans.length===1&&typeof binding.singlePlanValiditySql==='function'){held=true;plan=plans[0];validitySql=binding.singlePlanValiditySql('?');}
-   }
+   const proof=await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
+   if(!proof||proof.complete!==true)return {complete:false,reason:proof?.reason||'unavailable'};
+   held=proof.held===true;plan=proof.plan??null;validitySql=proof.validitySql??null;
   }else{
    const claims=await many(db,"SELECT scheme, value FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[filmId]);
    const retired=new Set((await many(db,RETIRED_SQL,[filmId])).map(row=>String(row.movie_id)));

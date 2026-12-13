@@ -5,6 +5,7 @@
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
 import {readAckSchema, acknowledgeChange} from './watchlist-discovery-ack.js';
+import {currentShowingProof} from './watchlist-discovery-coverage.js';
 import {usableCoreField, usableCoreReadiness} from './film-readiness.js';
 import {anchorDigest, applicableSources, computeAnchors} from './catalog-enrichment-plan.js';
 
@@ -133,7 +134,7 @@ async function resolveShowings(filmId,keys,assign,shouldStop){
 }
 
 // Settles at most `limit` due receipts. A receipt that is not ready is rescheduled with a durable due time and never blocks a later ready one. Never throws; a failure keeps its reason and the progress so far.
-export async function settleReadyReceipts(source,{leaseId,programmeGeneration,assign,candidatesFor=null,clock=Date.now,limit=SETTLE_SLICE,shouldStop=null,beforeUnit=null}={}){
+export async function settleReadyReceipts(source,{leaseId,programmeGeneration,assign,candidatesFor=null,clock=Date.now,limit=SETTLE_SLICE,shouldStop=null,beforeUnit=null,timedCommit=null,binding=null}={}){
  const db=database(source);
  const out={settled:0,cancelled:0,pending:0,refused:0};
  try{
@@ -154,7 +155,7 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
    // The immutable receipt contract (migration 0059): a stored identity is never changed or cleared, and a terminal transition keeps the stored programme generation. So a terminal write of a receipt pinned
    // to an earlier generation is preceded by a lawful pending re-pin, and every write carries the stored identity unless it binds one for the first time.
    const send=async fields=>{
-    const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),programmeGeneration,expectedIdentity:identity,expectedProgramme:programme,expectedRevision:revision,...fields},{leaseId,now:clock()});
+    const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),programmeGeneration,expectedIdentity:identity,expectedProgramme:programme,expectedRevision:revision,...fields},{leaseId,now:clock(),shouldStop,timedCommit,beforeBatch:beforeUnit});
     if(result.ok){revision+=1;identity=fields.identity??identity;programme=programmeGeneration;}
     return result;
    };
@@ -199,6 +200,15 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
       tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
       if(cov.held===true){tally.positive++;tally.resolved++;}
       if(Number.isFinite(cov.nextDueMs))nextDueMs=cov.nextDueMs;
+      // A verified assignment in this chunk is not yet a held row of the lookup. Prove it with the binder after the write, without another title scan, and only settle when that tuple is still current.
+      const proved=showMode==='canonical'&&typeof cov.plan==='string'&&cov.plan&&typeof cov.validitySql==='string'&&cov.validitySql;
+      if(showMode==='canonical'&&tally.positive>0&&!proved){
+       if(halted())break;
+       let proof=null;
+       try{proof=await currentShowingProof(source,{filmId:found.filmId,programmeGeneration,shouldStop,binding});}catch{proof=null;}
+       if(proof?.reason==='stopped'||halted())break;
+       if(proof?.complete===true&&typeof proof.plan==='string'&&proof.plan&&typeof proof.validitySql==='string')cov={...cov,plan:proof.plan,validitySql:proof.validitySql};
+      }
      }else coverage={provided:true,complete:false};
     }
     let decision=decideSettlement({occurrence,identity:found,metadata,coverage,tally});
