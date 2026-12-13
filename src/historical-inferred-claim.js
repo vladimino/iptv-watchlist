@@ -173,6 +173,18 @@ async function filmFacts(db,filmId){
 export const pinsOf=plan=>({filmId:plan.filmId,basis:plan.basis,evidenceKey:plan.evidenceKey,sourceRoot:plan.sourceRoot,linksEtag:plan.source.links.etag,recordEtag:plan.source.record.etag,recordKey:plan.source.recordKey,filmRevision:plan.facts.revision,factsDigest:plan.factsDigest,yearWitness:plan.yearWitness?witnessKey(plan.yearWitness):null});
 const PIN_FIELDS=['filmId','basis','evidenceKey','sourceRoot','linksEtag','recordEtag','recordKey','filmRevision','factsDigest','yearWitness'];
 const samePins=(a,b)=>!!a&&!!b&&PIN_FIELDS.every(field=>a[field]===b[field]);
+// AIR-930 owner-approved H3 contract (13 Dec 2026), `witnesses:'fresh'`, persisted_basis only. The IMMUTABLE pins are the identity of the approved item: the Film, the basis, the evidence key and the source root (which for `persisted_basis` is a function of the pair, the mark,
+// the record reference and the freeze/rule pins only, never of the Film's title, year, revision or any document ETag) and the retained record key. The WITNESS pins are observations of mutable state (the Film revision and its title/year digest, the two document ETags): in `fresh`
+// mode they are NOT compared with the approval, they are reported by NAME (a diagnostic, no value), because every one of them is re-read by the fresh full plan of this very call and travels in the atomic batch (the revision CAS, the title/year equality and the document witnesses of
+// THIS plan), so the write is exactly as safe as with pinned witnesses. Default `pinned` compares every pin as before.
+export const IMMUTABLE_PINS=Object.freeze(['filmId','basis','evidenceKey','sourceRoot','recordKey']);
+export const WITNESS_PINS=Object.freeze(['linksEtag','recordEtag','filmRevision','factsDigest']);
+const nonEmpty=value=>typeof value==='string'&&value.length>0;
+// ONE pure validator of the approved pins of a `fresh` item, used at manifest admission (the whole cohort, before any read, checkpoint or write) and again at the writer's entry. Field formats are the real ones: the evidence key, the source root, the facts digest and the two
+// document ETags are SHA-256 hex; the Film id and the retained record key are non-empty strings; the revision a non-negative integer; the basis `persisted_basis`; NO year witness (that read-set belongs to `recomputed`, whose source root moves with the Film's title and year).
+export const validFreshPins=pins=>!!pins&&typeof pins==='object'&&pins.basis==='persisted_basis'&&pins.yearWitness===null&&nonEmpty(pins.filmId)&&nonEmpty(pins.recordKey)
+ &&['evidenceKey','sourceRoot','factsDigest','linksEtag','recordEtag'].every(field=>typeof pins[field]==='string'&&HEX64.test(pins[field]))&&Number.isInteger(pins.filmRevision)&&pins.filmRevision>=0;
+const movedWitnesses=(plan,expect)=>{const now=pinsOf(plan);return WITNESS_PINS.filter(field=>now[field]!==expect[field]);};
 
 // ---- the planner ----
 // Read-only. {verdict, reason, lid, tmdb, basis?, filmId?, already?, generation?, evidenceKey?, sourceRoot?, sourceRef?, guards?, source?, facts?}. Typed infrastructure failures THROW and are never a verdict. `pair` is only a SELECTOR of the sealed `freeze`.
@@ -336,18 +348,26 @@ export async function verifyHistoricalClaim(env,{lid,tmdb,filmId,evidenceKey}){
 // ONE claim: plan, compare to the approved pins, then the fenced unit, then an AUTHORITATIVE readback. {state:'written'|'already'|'refused'|'unknown'|'deferred', ...}. A refusal writes nothing and names its reason; `written` only when the readback
 // finds the claim, its provenance, the in-force accepted row and the applied receipt. `expect` (the approved item pins, see `pinsOf`) makes ANY difference of the fresh plan a `drift` refusal before anything is reserved: a fresh plan for the same Film
 // never silently uses another basis, source or read set. `approvedPins` and `noReplay` are the operator's frozen-state fences; `extraGuards` are at most HISTORICAL_EXTRA_GUARD_CAP caller pins asserted in the same batch.
-export async function applyHistoricalInferredClaim(env,{event,pair,freeze,pin,candidates,now,extraGuards=[],approvedPins=null,expect=null,noReplay=false}={}){
+export async function applyHistoricalInferredClaim(env,{event,pair,freeze,pin,candidates,now,extraGuards=[],approvedPins=null,expect=null,noReplay=false,witnesses='pinned'}={}){
  if(typeof event!=='string'||!event.trim())throw failed('film_person_invalid');
+ // an unknown mode, or `fresh` without complete valid persisted_basis pins, fails CLOSED before any read
+ if(witnesses!=='pinned'&&witnesses!=='fresh')throw failed('film_person_invalid');
+ if(witnesses==='fresh'&&!validFreshPins(expect))throw failed('film_person_invalid');
  if(!Array.isArray(extraGuards)||extraGuards.length>HISTORICAL_EXTRA_GUARD_CAP)throw failed('film_person_invalid');
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const plan=await planHistoricalInferredClaim(env,{pair,freeze,pin,candidates});
- const shown=({guards:_guards,...rest})=>rest;
+ // the diagnostic needs a fully planned PASS: the planner's `already` result carries no source or facts
+ const moved=witnesses==='fresh'&&plan.verdict==='pass'&&!plan.already?movedWitnesses(plan,expect):null;
+ const shown=({guards:_guards,...rest})=>({...rest,...(moved?{witnessMoved:moved}:{})});
  if(plan.verdict!=='pass')return {state:'refused',...shown(plan)};
  if(plan.already){
   if(expect&&plan.evidenceKey!==expect.evidenceKey)return {state:'refused',...shown(plan),verdict:'conflict',reason:'drift'};
   return {state:'already',...shown(plan)};
  }
- if(expect&&!samePins(pinsOf(plan),expect))return {state:'refused',...shown(plan),verdict:'conflict',reason:'drift'};
+ if(witnesses==='fresh'){
+  // the identity of the approved item must be unchanged AND the fresh plan must itself be persisted_basis without a year witness (a basis shift is a different claim, never adapted to)
+  if(plan.basis!=='persisted_basis'||plan.yearWitness||!IMMUTABLE_PINS.every(field=>pinsOf(plan)[field]===expect[field]))return {state:'refused',...shown(plan),verdict:'conflict',reason:'drift'};
+ }else if(expect&&!samePins(pinsOf(plan),expect))return {state:'refused',...shown(plan),verdict:'conflict',reason:'drift'};
  const entry=freeze.entries.get(pairKeyOf(pair.letterboxd,String(pair.tmdb)));
  plan.pinnedAt=(await normalizePin(pin,freeze)).pin.frozenAt;
  const input=unitInputOf(plan,entry,clock(),extraGuards);
