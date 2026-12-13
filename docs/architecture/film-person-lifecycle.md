@@ -348,7 +348,7 @@ flowchart TD
 
 ## Canonical discovery order ([ADR 0257](../adr/0257-canonical-film-discovery-order.md), **Proposed**; not current behavior)
 
-The discovery order is one fact of the canonical Film: the instant of its first proven discovery, or unknown. A verified discovery proof writes it once. A later proof, including one with an earlier instant, does not move it. A Letterboxd admission writes no discovery fact. A merge carries the earlier instant onto the survivor and then deletes the retired row. The ordered read seeks the expression index; the tie-break is SQLite BINARY order of `film.id`, which is not `localeCompare('en')`. The read does not scan the catalog. The module is inert. Discovery does not call it, the columns are not applied, and the prediction planner still orders its own stand-ins. Admission time, enrichment time and model-input readiness are other facts and are not on this diagram.
+The discovery order is one fact of the canonical Film: the instant of its first proven discovery, or unknown. A verified discovery proof writes it once. A later proof, including one with an earlier instant, does not move it. A Letterboxd admission writes no discovery fact. A merge carries the earlier proven instant onto the survivor and then deletes the retired row. A bare timestamp does not outrank a proven fact. The ordered read seeks the expression index; the tie-break is SQLite BINARY order of `film.id`, which is not `localeCompare('en')`. The read does not scan the catalog. The module is inert. Discovery does not call it, the columns are not applied, and the prediction planner still orders its own stand-ins. Admission time, enrichment time and model-input readiness are other facts and are not on this diagram.
 
 ```mermaid
 flowchart LR

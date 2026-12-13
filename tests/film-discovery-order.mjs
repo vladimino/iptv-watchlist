@@ -283,10 +283,13 @@ function insertBare(file,id){sqlite(file,`INSERT INTO film (id,contract_version,
  sqlite(file,"DELETE FROM film WHERE id='film:from'");
  assert.deepEqual(fact(file,'film:to'),{discovered_at_ms:1_000,discovery_source:'discovery',discovery_generation:4,discovery_programme_run_id:'run-1',discovery_proof_digest:digestA});
  const equal=fresh();
- insert(equal,'film:from',{ms:1_000,source:'historical',generation:1,programme:'old',digest:digestA});
+ insert(equal,'film:from',{ms:1_000,source:'historical',generation:null,programme:null,digest:digestA});
  insert(equal,'film:to',{ms:1_000,source:'discovery',generation:4,programme:'run-1',digest:digestB});
  sqlite(equal,bind(await discoveryOrderMergeStatement(envOf(equal).DB,'film:from','film:to')));
- assert.equal(fact(equal,'film:to').discovery_proof_digest,digestB,'an equal time keeps the survivor');
+ sqlite(equal,"DELETE FROM film WHERE id='film:from'");
+ assert.equal(fact(equal,'film:to').discovery_proof_digest,digestB,'equal proven instants keep the survivor');
+ assert.equal(fact(equal,'film:to').discovery_source,'discovery');
+ assert.deepEqual((await readDiscoveryOrder(envOf(equal),{limit:10})).rows,[{filmId:'film:to',discoveredMs:1_000,state:'proven'}]);
  const onlyFrom=fresh();
  insert(onlyFrom,'film:from',{ms:3_000,source:'historical',generation:null,programme:null,digest:digestA});
  insert(onlyFrom,'film:to');
@@ -306,6 +309,47 @@ function insertBare(file,id){sqlite(file,`INSERT INTO film (id,contract_version,
 function bind([sql,params]){
  let i=0;
  return sql.replace(/\?/g,()=>{const value=params[i++];if(value==null)return 'NULL';return typeof value==='number'?String(value):q(value);});
+}
+
+// 5b. A bare timestamp is unknown. It does not win a merge, and a verified write fills it.
+{
+ const digestA=hex('1'),digestB=hex('2');
+ const merged=async(fromSpec,toSpec)=>{
+  const file=fresh();
+  insert(file,'film:from',fromSpec);
+  insert(file,'film:to',toSpec);
+  sqlite(file,bind(await discoveryOrderMergeStatement(envOf(file).DB,'film:from','film:to')));
+  sqlite(file,"DELETE FROM film WHERE id='film:from'");
+  return {stored:fact(file,'film:to'),page:await readDiscoveryOrder(envOf(file),{limit:10})};
+ };
+ const bareLoses=await merged({ms:100},{ms:200,source:'historical',generation:null,programme:null,digest:digestB});
+ assert.deepEqual(bareLoses.page.rows,[{filmId:'film:to',discoveredMs:200,state:'proven'}]);
+ assert.equal(bareLoses.stored.discovery_proof_digest,digestB);
+ const provenMoves=await merged({ms:200,source:'historical',generation:null,programme:null,digest:digestA},{ms:100});
+ assert.deepEqual(provenMoves.page.rows,[{filmId:'film:to',discoveredMs:200,state:'proven'}]);
+ assert.equal(provenMoves.stored.discovery_proof_digest,digestA);
+ const live=fresh();
+ insert(live,'film:tmdb:1',{ms:100});
+ admit(live);
+ const wrote=await recordDiscoveryOrder(envOf(live),await proof());
+ assert.equal(wrote.outcome,'written');
+ assert.equal(fact(live,'film:tmdb:1').discovered_at_ms,1_700_000_000_000);
+ assert.equal(fact(live,'film:tmdb:1').discovery_source,'discovery');
+ const laterBare=fresh();
+ insert(laterBare,'film:tmdb:1',{ms:1_800_000_000_000});
+ admit(laterBare);
+ const earlierProof=await recordDiscoveryOrder(envOf(laterBare),await proof());
+ assert.equal(earlierProof.outcome,'written');
+ assert.equal(fact(laterBare,'film:tmdb:1').discovered_at_ms,1_700_000_000_000);
+ const historicalFile=fresh();
+ insert(historicalFile,'film:lb:1',{ms:100});
+ const evidenceKey='evidence:later-than-bare',ms=500;
+ const historicalWrote=await attributeHistoricalDiscovery(envOf(historicalFile),{filmId:'film:lb:1',discoveredAtMs:ms,proofDigest:await historicalDiscoveryProofDigest({filmId:'film:lb:1',discoveredAtMs:ms,evidenceKey}),attribution:{proven:true,evidenceKey}});
+ assert.equal(historicalWrote.outcome,'written');
+ assert.equal(fact(historicalFile,'film:lb:1').discovered_at_ms,500);
+ assert.equal(fact(historicalFile,'film:lb:1').discovery_generation,null);
+ assert.equal(fact(historicalFile,'film:lb:1').discovery_programme_run_id,null);
+ assert.deepEqual((await readDiscoveryOrder(envOf(historicalFile),{limit:10})).rows,[{filmId:'film:lb:1',discoveredMs:500,state:'proven'}]);
 }
 
 // 6. Keyset order, including ties and the zero class, matches discoveredAt DESC then film.id ascending.

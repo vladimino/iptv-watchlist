@@ -5,16 +5,21 @@
 // the discovery fence already makes; it is never the stored fact. The module does not mint a Film and does not
 // read an admission clock, a need time or a model-input time. A Film admitted from Letterboxd keeps no fact
 // until a source-bound discovery is recorded.
-// Rediscovery does not move a stored time. A merge keeps the earlier proven fact and its provenance. Retiring or
-// redirecting an external id does not touch the columns. A time without a coherent provenance tuple sorts as 0
-// and is reported state 'unknown'.
+// Rediscovery does not move a stored proven fact. A merge keeps the earlier proven fact and its provenance.
+// An unknown or incoherent timestamp does not outrank a proven fact, and a verified write may fill one.
+// Retiring or redirecting an external id does not touch the columns. A time without a coherent provenance
+// tuple sorts as 0 and is reported state 'unknown'.
 // The ordered read is two index seeks (the same-key tail, then strictly older keys), each bounded by the page.
 // The tie-break is SQLite BINARY order of film.id. That is not localeCompare('en').
 // The DDL is the contract text. It is not a numbered migration and a deploy does not apply it.
 import {digestOf} from './canonical-digest.js';
 import {database,failed,many,one} from './film-person-authority.js';
 
-const PROVEN_TUPLE="discovered_at_ms > 0 AND discovery_proof_digest IS NOT NULL AND ((discovery_source='discovery' AND discovery_generation>=0 AND discovery_programme_run_id IS NOT NULL) OR (discovery_source='historical' AND discovery_generation IS NULL AND discovery_programme_run_id IS NULL))";
+function provenTuple(alias){
+ const column=name=>alias?alias+'.'+name:name;
+ return `${column('discovered_at_ms')} > 0 AND ${column('discovery_proof_digest')} IS NOT NULL AND ((${column('discovery_source')}='discovery' AND ${column('discovery_generation')}>=0 AND ${column('discovery_programme_run_id')} IS NOT NULL) OR (${column('discovery_source')}='historical' AND ${column('discovery_generation')} IS NULL AND ${column('discovery_programme_run_id')} IS NULL))`;
+}
+const PROVEN_TUPLE=provenTuple('');
 export const DISCOVERY_ORDER_EXPR=`CASE WHEN ${PROVEN_TUPLE} THEN discovered_at_ms ELSE 0 END`;
 export const DISCOVERY_ORDER_STATE=`CASE WHEN ${PROVEN_TUPLE} THEN 'proven' ELSE 'unknown' END`;
 export const DISCOVERY_ORDER_LIMIT=100;
@@ -40,7 +45,8 @@ export function discoveryOrderSql(kind){
  throw failed('film_discovery_invalid');
 }
 
-const MERGE_SQL='UPDATE film SET '+COLUMNS.map(column=>column+'=(SELECT CASE WHEN r.discovered_at_ms IS NOT NULL AND (s.discovered_at_ms IS NULL OR r.discovered_at_ms < s.discovered_at_ms) THEN r.'+column+' ELSE s.'+column+' END FROM film s, film r WHERE s.id=? AND r.id=?)').join(', ')+' WHERE id=?';
+const TAKE_RETIRED=`(${provenTuple('r')}) AND (NOT (${provenTuple('s')}) OR r.discovered_at_ms < s.discovered_at_ms)`;
+const MERGE_SQL='UPDATE film SET '+COLUMNS.map(column=>column+'=(SELECT CASE WHEN '+TAKE_RETIRED+' THEN r.'+column+' ELSE s.'+column+' END FROM film s, film r WHERE s.id=? AND r.id=?)').join(', ')+' WHERE id=?';
 
 function mergeParams(to,from){
  const params=[];
@@ -203,7 +209,7 @@ export async function recordDiscoveryOrder(env,input){
  const witness=[catalogKey(kind,tmdbId),tmdbId,kind,canonicalIdentity(kind,tmdbId),programme,gen,observationKey,discoveredAt,externalScheme(kind),tmdbId];
  const {changed,row}=await apply(db,
   `UPDATE film SET discovered_at_ms=?, discovery_source='discovery', discovery_generation=?, discovery_programme_run_id=?, discovery_proof_digest=?
-   WHERE id=? AND discovered_at_ms IS NULL
+   WHERE id=? AND NOT (${PROVEN_TUPLE})
    AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=film.id)
    AND ${FILM_AUTHORITY_SQL}
    AND ${SOURCE_FENCE_SQL}
@@ -239,7 +245,7 @@ export async function attributeHistoricalDiscovery(env,input){
   `UPDATE film SET discovered_at_ms=?, discovery_source='historical', discovery_generation=NULL, discovery_programme_run_id=NULL, discovery_proof_digest=?
    WHERE id=? AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=film.id)
    AND ${FILM_AUTHORITY_SQL}
-   AND (discovered_at_ms IS NULL OR discovered_at_ms > ?)`,
+   AND (NOT (${PROVEN_TUPLE}) OR discovered_at_ms > ?)`,
   [ms,proof,film,ms],film);
  if(changed===1)return result('written',film,row);
  await filmAuthority(db);
