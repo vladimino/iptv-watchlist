@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {FILM_DISCOVERY_ORDER_DDL,attributeHistoricalDiscovery,discoveryOrderMergeStatement,discoveryOrderSql,readDiscoveryOrder,recordDiscoveryOrder} from '../src/film-discovery-order.js';
+import {DISCOVERY_ORDER_EXPR,DISCOVERY_ORDER_STATE,FILM_DISCOVERY_ORDER_DDL,attributeHistoricalDiscovery,discoveryOrderMergeStatement,discoveryOrderProofDigest,discoveryOrderSql,historicalDiscoveryProofDigest,readDiscoveryOrder,recordDiscoveryOrder} from '../src/film-discovery-order.js';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-discovery-order-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -51,7 +51,32 @@ CREATE TABLE discovery_lease (
  programme_run_id TEXT
 ) STRICT;
 INSERT INTO discovery_authority (id,mode,cutover,programme_run_id,generation) VALUES (1,'d1','open','run-1',4);
-INSERT INTO discovery_lease (id,lease_id,expires_at,programme_run_id) VALUES (1,'lease',0,'run-1');
+INSERT INTO discovery_lease (id,lease_id,expires_at,programme_run_id) VALUES (1,'lease-1',9000000000000,'run-1');
+CREATE TABLE discovery_transfer (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ state TEXT NOT NULL,
+ programme_run_id TEXT,
+ batches INTEGER NOT NULL
+) STRICT;
+INSERT INTO discovery_transfer (id,state,programme_run_id,batches) VALUES (1,'committed','run-1',1);
+CREATE TABLE film_person_authority (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ mode TEXT NOT NULL,
+ cutover TEXT NOT NULL,
+ generation INTEGER NOT NULL
+) STRICT;
+INSERT INTO film_person_authority (id,mode,cutover,generation) VALUES (1,'d1','open',2);
+CREATE TABLE discovery_admission (
+ film_id TEXT PRIMARY KEY,
+ tmdb_id TEXT NOT NULL,
+ media_kind TEXT NOT NULL,
+ canonical_identity TEXT NOT NULL,
+ observation_key TEXT,
+ programme_run_id TEXT,
+ generation INTEGER NOT NULL,
+ state TEXT NOT NULL,
+ payload_json TEXT NOT NULL
+) STRICT;
 `;
 const fresh=(ddl=true)=>{
  const file=path.join(root,'f-'+(n++)+'.sqlite');
@@ -66,94 +91,164 @@ const insert=(file,id,{ms=null,source=null,generation=null,programme=null,digest
 const fact=(file,id)=>rows(file,`SELECT discovered_at_ms,discovery_source,discovery_generation,discovery_programme_run_id,discovery_proof_digest FROM film WHERE id=${q(id)}`)[0];
 const code=async promise=>{try{await promise;assert.fail('expected a refusal');}catch(error){return error.code;}};
 const hex=digit=>digit.repeat(64);
-const proof=(over={})=>({filmId:'film:tmdb:1',discoveredAtMs:1_700_000_000_000,generation:4,programmeRunId:'run-1',proofDigest:hex('a'),...over});
+async function proof(over={}){
+ const input={filmId:'film:tmdb:1',discoveredAtMs:1_700_000_000_000,generation:4,programmeRunId:'run-1',tmdbId:1,mediaKind:'movie',observationKey:'obs-1',leaseId:'lease-1',...over};
+ if(!Object.prototype.hasOwnProperty.call(over,'proofDigest'))input.proofDigest=await discoveryOrderProofDigest(input);
+ return input;
+}
+function admit(file,{filmId='film:tmdb:1',tmdbId=1,mediaKind='movie',ms=1_700_000_000_000,observationKey='obs-1',generation=4,programme='run-1'}={}){
+ const catalog=(mediaKind==='tv'?'tmdb_tv_':'tmdb_')+tmdbId;
+ const canon=(mediaKind==='tv'?'tmdb_tv:':'tmdb:')+tmdbId;
+ const scheme=mediaKind==='tv'?'tmdb_tv':'tmdb';
+ const iso=new Date(ms).toISOString();
+ sqlite(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(filmId)},${q(scheme)},${q(String(tmdbId))},1,0)`);
+ sqlite(file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES (${q(catalog)},${q(String(tmdbId))},${q(mediaKind)},${q(canon)},${observationKey==null?'NULL':q(observationKey)},${q(programme)},${generation},'current',${q(JSON.stringify({discoveredAt:iso}))})`);
+}
 
 assert.equal(fs.readdirSync('migrations').filter(name=>name.endsWith('.sql')).some(name=>fs.readFileSync('migrations/'+name,'utf8').includes('film_discovery_order')),false,'the DDL is not a numbered migration');
 for(const file of ['src/discovery.js','src/discovery-authority.js','src/worker.js'])assert.equal(fs.readFileSync(file,'utf8').includes('film-discovery-order'),false,file+' does not call the writer');
 const source=fs.readFileSync('src/film-discovery-order.js','utf8');
-assert.equal(/Date\.now|new Date|Date\.parse/.test(source),false,'the writer has no clock');
+assert.equal((source.match(/Date\.now\(/g)||[]).length,1,'lease expiry uses the discovery fence clock once');
+assert.equal(/new Date\(\)/.test(source),false,'the stored instant is not the wall clock');
+assert.equal(/Date\.parse/.test(source),false);
 assert.equal(/film_lid_admission|admitted_at|need_arose|model_input/.test(source),false,'the fact is independent of admission, need and eligibility');
 assert.match(fs.readFileSync('src/canonical-mutations.js','utf8'),/discoveryOrderMergeStatement\(db,from,to\)/);
 
-// 1. First proven discovery, replay, rediscovery and a stale source.
+// 1. A source-bound discovery, replay, a later proof, and a stale source.
 {
  const file=fresh();
  insert(file,'film:tmdb:1');
+ admit(file);
  const env=envOf(file);
- const wrote=await recordDiscoveryOrder(env,proof());
+ const first=await proof();
+ const wrote=await recordDiscoveryOrder(env,first);
  assert.equal(wrote.outcome,'written');assert.equal(wrote.discoveredAtMs,1_700_000_000_000);
- assert.deepEqual(fact(file,'film:tmdb:1'),{discovered_at_ms:1_700_000_000_000,discovery_source:'discovery',discovery_generation:4,discovery_programme_run_id:'run-1',discovery_proof_digest:hex('a')});
- const again=await recordDiscoveryOrder(env,proof());
+ assert.deepEqual(fact(file,'film:tmdb:1'),{discovered_at_ms:1_700_000_000_000,discovery_source:'discovery',discovery_generation:4,discovery_programme_run_id:'run-1',discovery_proof_digest:first.proofDigest});
+ const again=await recordDiscoveryOrder(env,await proof());
  assert.equal(again.outcome,'replay');assert.equal(again.written,false);
- const earlier=await recordDiscoveryOrder(env,proof({discoveredAtMs:1_600_000_000_000,proofDigest:hex('b')}));
+ const earlierMs=1_600_000_000_000;
+ sqlite(file,`UPDATE discovery_admission SET payload_json=${q(JSON.stringify({discoveredAt:new Date(earlierMs).toISOString()}))} WHERE film_id='tmdb_1'`);
+ const earlier=await recordDiscoveryOrder(env,await proof({discoveredAtMs:earlierMs}));
  assert.equal(earlier.outcome,'conflict');assert.equal(earlier.discoveredAtMs,1_700_000_000_000);
- assert.equal(fact(file,'film:tmdb:1').discovery_proof_digest,hex('a'));
+ assert.equal(fact(file,'film:tmdb:1').discovery_proof_digest,first.proofDigest);
+ sqlite(file,`UPDATE discovery_admission SET payload_json=${q(JSON.stringify({discoveredAt:new Date(1_700_000_000_000).toISOString()}))} WHERE film_id='tmdb_1'`);
  for(const bad of [
   {generation:3},
   {programmeRunId:'run-0'},
   {generation:5,programmeRunId:'run-2'},
  ]){
   const before=JSON.stringify(fact(file,'film:tmdb:1'));
-  assert.equal(await code(recordDiscoveryOrder(env,proof({filmId:'film:tmdb:2',...bad}))),'film_discovery_stale_source',JSON.stringify(bad));
+  assert.equal(await code(recordDiscoveryOrder(env,await proof({filmId:'film:tmdb:2',...bad}))),'film_discovery_stale_source',JSON.stringify(bad));
   assert.equal(JSON.stringify(fact(file,'film:tmdb:1')),before);
  }
  insert(file,'film:tmdb:2');
  sqlite(file,"UPDATE discovery_authority SET cutover='held'");
- assert.equal(await code(recordDiscoveryOrder(env,proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
+ assert.equal(await code(recordDiscoveryOrder(env,await proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
  sqlite(file,"UPDATE discovery_authority SET cutover='open', mode='r2'");
- assert.equal(await code(recordDiscoveryOrder(env,proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
+ assert.equal(await code(recordDiscoveryOrder(env,await proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
  sqlite(file,"UPDATE discovery_authority SET mode='d1'");
  sqlite(file,"UPDATE discovery_lease SET programme_run_id='other'");
- assert.equal(await code(recordDiscoveryOrder(env,proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
+ assert.equal(await code(recordDiscoveryOrder(env,await proof({filmId:'film:tmdb:2'}))),'film_discovery_stale_source');
  assert.equal(fact(file,'film:tmdb:2').discovered_at_ms,null);
+}
+// 1b. The lease holder, the transfer, the admission witness and the Film authority are part of the write.
+{
+ const file=fresh();
+ insert(file,'film:tmdb:1');
+ admit(file);
+ const env=envOf(file);
+ const before=()=>fact(file,'film:tmdb:1').discovered_at_ms;
+ sqlite(file,"UPDATE discovery_lease SET expires_at=0");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_stale_source');
+ sqlite(file,"UPDATE discovery_lease SET expires_at=9000000000000, lease_id=NULL");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_stale_source');
+ sqlite(file,"UPDATE discovery_lease SET lease_id='replaced'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_stale_source');
+ sqlite(file,"UPDATE discovery_lease SET lease_id='lease-1'");
+ sqlite(file,"UPDATE discovery_transfer SET state='loading'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_stale_source');
+ sqlite(file,"UPDATE discovery_transfer SET state='committed'");
+ sqlite(file,"UPDATE discovery_authority SET generation=9");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_stale_source');
+ sqlite(file,"UPDATE discovery_authority SET generation=4");
+ sqlite(file,"UPDATE discovery_admission SET generation=8 WHERE film_id='tmdb_1'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_unproven');
+ sqlite(file,"UPDATE discovery_admission SET generation=4, payload_json='{\"discoveredAt\":\"1999-01-01T00:00:00.000Z\"}' WHERE film_id='tmdb_1'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_unproven');
+ sqlite(file,`UPDATE discovery_admission SET payload_json=${q(JSON.stringify({discoveredAt:new Date(1_700_000_000_000).toISOString()}))} WHERE film_id='tmdb_1'`);
+ sqlite(file,"DELETE FROM film_external_id WHERE film_id='film:tmdb:1'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_unproven');
+ sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0)");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof({proofDigest:hex('a')}))),'film_discovery_unproven');
+ sqlite(file,"UPDATE film_person_authority SET cutover='held'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_person_held');
+ sqlite(file,"UPDATE film_person_authority SET mode='r2', cutover='open'");
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_person_not_open');
+ sqlite(file,"UPDATE film_person_authority SET mode='d1', cutover='open'");
+ assert.equal(before(),null);
+ const wrote=await recordDiscoveryOrder(env,await proof());
+ assert.equal(wrote.outcome,'written');
 }
 // 2. Unknown, invalid and substituted clocks write nothing. A redirect and a missing Film refuse.
 {
  const file=fresh();
  insert(file,'film:tmdb:1');
  const env=envOf(file);
+ const base={filmId:'film:tmdb:1',discoveredAtMs:1_700_000_000_000,generation:4,programmeRunId:'run-1',tmdbId:1,mediaKind:'movie',observationKey:'obs-1',leaseId:'lease-1',proofDigest:hex('a')};
  for(const input of [
-  proof({discoveredAtMs:0}),
-  proof({discoveredAtMs:-5}),
-  proof({discoveredAtMs:1.5}),
-  proof({discoveredAtMs:Number.NaN}),
-  proof({discoveredAtMs:'2020-01-01T00:00:00.000Z'}),
-  proof({proofDigest:'ZZ'.repeat(32)}),
-  proof({admittedAtMs:1_700_000_000_000}),
-  proof({needAroseAt:1}),
-  proof({discoveredAt:'2020-01-01T00:00:00.000Z'}),
+  {...base,discoveredAtMs:0},
+  {...base,discoveredAtMs:-5},
+  {...base,discoveredAtMs:1.5},
+  {...base,discoveredAtMs:Number.NaN},
+  {...base,discoveredAtMs:'2020-01-01T00:00:00.000Z'},
+  {...base,proofDigest:'ZZ'.repeat(32)},
+  {...base,admittedAtMs:1_700_000_000_000},
+  {...base,needAroseAt:1},
+  {...base,discoveredAt:'2020-01-01T00:00:00.000Z'},
   {filmId:'film:tmdb:1',discoveredAtMs:1_700_000_000_000,generation:4,programmeRunId:'run-1'},
  ])assert.equal(await code(recordDiscoveryOrder(env,input)),'film_discovery_invalid',JSON.stringify(input));
  assert.equal(fact(file,'film:tmdb:1').discovered_at_ms,null);
- assert.equal(await code(recordDiscoveryOrder(env,proof({filmId:'film:missing'}))),'film_discovery_unknown_film');
+ assert.equal(await code(recordDiscoveryOrder(env,await proof({filmId:'film:missing'}))),'film_discovery_unknown_film');
+ admit(file);
  sqlite(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1','film:survivor','t')");
- assert.equal(await code(recordDiscoveryOrder(env,proof())),'film_discovery_redirect');
+ assert.equal(await code(recordDiscoveryOrder(env,await proof())),'film_discovery_redirect');
  assert.equal(fact(file,'film:tmdb:1').discovered_at_ms,null);
  const bare=fresh(false);
  insertBare(bare,'film:bare');
- assert.equal(await code(recordDiscoveryOrder(envOf(bare),proof({filmId:'film:bare'}))),'film_discovery_schema');
+ assert.equal(await code(recordDiscoveryOrder(envOf(bare),await proof({filmId:'film:bare'}))),'film_discovery_schema');
 }
 function insertBare(file,id){sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,'t')`);}
 
-// 3. Historical attribution: only a proven earlier time moves the fact. Later, equal and unproven do not.
+// 3. Historical attribution binds the Film, the instant and an evidence key. It stores no live generation. A later discovery does not replace it.
 {
  const file=fresh();
  insert(file,'film:lb:1');
  const env=envOf(file);
- assert.equal(await code(attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:false}})),'film_discovery_unproven');
- assert.equal(await code(attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:true,guess:true}})),'film_discovery_unproven');
+ const historical=async (ms,evidenceKey,over={})=>({filmId:'film:lb:1',discoveredAtMs:ms,proofDigest:await historicalDiscoveryProofDigest({filmId:'film:lb:1',discoveredAtMs:ms,evidenceKey}),attribution:{proven:true,evidenceKey},...over});
+ assert.equal(await code(attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:false,evidenceKey:'evidence:lb'}})),'film_discovery_unproven');
+ assert.equal(await code(attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:true,evidenceKey:'evidence:lb',guess:true}})),'film_discovery_unproven');
+ assert.equal(await code(attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:true}})),'film_discovery_invalid');
+ assert.equal(await code(attributeHistoricalDiscovery(env,{...(await historical(1_500_000_000_000,'evidence:lb')),proofDigest:hex('c')})),'film_discovery_unproven');
+ assert.equal(await code(attributeHistoricalDiscovery(env,{...(await historical(1_500_000_000_000,'evidence:lb')),generation:2,programmeRunId:'old-run'})),'film_discovery_invalid');
  assert.equal(fact(file,'film:lb:1').discovered_at_ms,null);
- const attributed=await attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),generation:null,programmeRunId:null,attribution:{proven:true}});
+ const attributed=await attributeHistoricalDiscovery(env,await historical(1_500_000_000_000,'evidence:lb'));
  assert.equal(attributed.outcome,'written');assert.equal(attributed.source,'historical');
- const later=await attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_800_000_000_000,proofDigest:hex('d'),attribution:{proven:true}});
+ assert.equal(fact(file,'film:lb:1').discovery_generation,null);
+ assert.equal(fact(file,'film:lb:1').discovery_programme_run_id,null);
+ const later=await attributeHistoricalDiscovery(env,await historical(1_800_000_000_000,'evidence:later'));
  assert.equal(later.outcome,'kept');assert.equal(fact(file,'film:lb:1').discovered_at_ms,1_500_000_000_000);
- const same=await attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_500_000_000_000,proofDigest:hex('c'),attribution:{proven:true}});
+ const same=await attributeHistoricalDiscovery(env,await historical(1_500_000_000_000,'evidence:lb'));
  assert.equal(same.outcome,'replay');
- const earlier=await attributeHistoricalDiscovery(env,{filmId:'film:lb:1',discoveredAtMs:1_400_000_000_000,proofDigest:hex('e'),generation:2,programmeRunId:'old-run',attribution:{proven:true}});
+ const earlier=await attributeHistoricalDiscovery(env,await historical(1_400_000_000_000,'evidence:earlier'));
  assert.equal(earlier.outcome,'written');
- assert.deepEqual(fact(file,'film:lb:1'),{discovered_at_ms:1_400_000_000_000,discovery_source:'historical',discovery_generation:2,discovery_programme_run_id:'old-run',discovery_proof_digest:hex('e')});
- await recordDiscoveryOrder(env,proof({filmId:'film:lb:1',discoveredAtMs:1_200_000_000_000,proofDigest:hex('f')}));
- assert.equal(fact(file,'film:lb:1').discovery_source,'historical','rediscovery does not replace a stored fact');
+ assert.equal(fact(file,'film:lb:1').discovery_source,'historical');
+ assert.equal(fact(file,'film:lb:1').discovery_generation,null);
+ sqlite(file,"UPDATE film_person_authority SET cutover='held'");
+ assert.equal(await code(attributeHistoricalDiscovery(env,await historical(1_000_000_000_000,'evidence:held'))),'film_person_held');
+ sqlite(file,"UPDATE film_person_authority SET cutover='open'");
+ admit(file,{filmId:'film:lb:1',tmdbId:7,ms:1_200_000_000_000});
+ await recordDiscoveryOrder(env,await proof({filmId:'film:lb:1',tmdbId:7,discoveredAtMs:1_200_000_000_000}));
+ assert.equal(fact(file,'film:lb:1').discovery_source,'historical','a source-bound rediscovery does not replace a stored fact');
 }
 
 // 4. Letterboxd admission does not create a fact. An external-id retirement does not clear one. A direct 0 is refused by the column.
@@ -222,7 +317,8 @@ function bind([sql,params]){
   {id:'film:n',ms:0},{id:'film:k',ms:0},{id:'film:p',ms:0},
  ];
  for(const spec of specs)insert(file,spec.id,spec.ms?{ms:spec.ms,source:'discovery',generation:4,programme:'run-1',digest:hex('a')}:{});
- const oracle=[...specs].sort((a,b)=>(b.ms-a.ms)||a.id.localeCompare(b.id,'en')).map(spec=>({filmId:spec.id,discoveredMs:spec.ms,state:spec.ms>0?'proven':'unknown'}));
+ const binary=(a,b)=>a.id<b.id?-1:a.id>b.id?1:0;
+ const oracle=[...specs].sort((a,b)=>(b.ms-a.ms)||binary(a,b)).map(spec=>({filmId:spec.id,discoveredMs:spec.ms,state:spec.ms>0?'proven':'unknown'}));
  const env=envOf(file);
  const seen=[];
  let after=null;
@@ -239,11 +335,27 @@ function bind([sql,params]){
  assert.deepEqual(suffix.rows,oracle.slice(4));
  assert.equal(await code(readDiscoveryOrder(env,{limit:101})),'film_discovery_bounded');
  assert.equal((await readDiscoveryOrder(envOf(fresh()),{limit:10})).rows.length,0);
+ const mixed=fresh();
+ const mixedIds=['film:A','film:Z','film:a','film:aB','film:ab','film:z'];
+ for(const id of mixedIds)insert(mixed,id);
+ const binaryOrder=[...mixedIds].sort();
+ const localeOrder=[...mixedIds].sort((a,b)=>a.localeCompare(b,'en'));
+ assert.notDeepEqual(binaryOrder,localeOrder,'SQLite BINARY is not localeCompare en');
+ const mixedPage=await readDiscoveryOrder(envOf(mixed),{limit:100});
+ assert.deepEqual(mixedPage.rows.map(row=>row.filmId),binaryOrder);
+ assert.deepEqual(mixedPage.rows.map(row=>row.state),mixedIds.map(()=>'unknown'));
+ const deep=await readDiscoveryOrder(envOf(mixed),{after:{discoveredMs:0,filmId:'film:Z'},limit:2});
+ assert.deepEqual(deep.rows.map(row=>row.filmId),binaryOrder.slice(binaryOrder.indexOf('film:Z')+1,binaryOrder.indexOf('film:Z')+3));
+ const bareTime=fresh();
+ insert(bareTime,'film:bare',{ms:5_000});
+ const barePage=await readDiscoveryOrder(envOf(bareTime),{limit:10});
+ assert.deepEqual(barePage.rows,[{filmId:'film:bare',discoveredMs:0,state:'unknown'}]);
 }
 
 // 7. Real index plans and VM steps: early, deep, tie and zero-class pages seek, and do not grow with the catalog.
 {
- const expr='CASE WHEN discovered_at_ms > 0 THEN discovered_at_ms ELSE 0 END';
+ const expr=DISCOVERY_ORDER_EXPR;
+ const stateSql=DISCOVERY_ORDER_STATE;
  const measure=(size)=>{
   const file=fresh();
   // The first 500 ids share one discovery time, every fifth id has no fact, and the rest have distinct times. Both catalog sizes contain the same early tie and the same zero-class page.
@@ -257,9 +369,9 @@ function bind([sql,params]){
     CASE WHEN i%5=0 THEN NULL ELSE ${q(hex('a'))} END
    FROM c`);
   const first=discoveryOrderSql('first').replace('LIMIT ?','LIMIT 100');
-  const olderSql=`SELECT id AS film_id, ${expr} AS discovered_ms, CASE WHEN discovered_at_ms > 0 THEN 'proven' ELSE 'unknown' END AS state FROM film WHERE ${expr} < 8998500000000 ORDER BY ${expr} DESC, id LIMIT 100`;
-  const tieSql=`SELECT id AS film_id, ${expr} AS discovered_ms, CASE WHEN discovered_at_ms > 0 THEN 'proven' ELSE 'unknown' END AS state FROM film WHERE ${expr} = 5000000000000 AND id > 'film:00020' ORDER BY id LIMIT 100`;
-  const zeroSql=`SELECT id AS film_id, ${expr} AS discovered_ms, CASE WHEN discovered_at_ms > 0 THEN 'proven' ELSE 'unknown' END AS state FROM film WHERE ${expr} = 0 AND id > 'film:00100' ORDER BY id LIMIT 100`;
+  const olderSql=`SELECT id AS film_id, ${expr} AS discovered_ms, ${stateSql} AS state FROM film WHERE ${expr} < 8998500000000 ORDER BY ${expr} DESC, id LIMIT 100`;
+  const tieSql=`SELECT id AS film_id, ${expr} AS discovered_ms, ${stateSql} AS state FROM film WHERE ${expr} = 5000000000000 AND id > 'film:00020' ORDER BY id LIMIT 100`;
+  const zeroSql=`SELECT id AS film_id, ${expr} AS discovered_ms, ${stateSql} AS state FROM film WHERE ${expr} = 0 AND id > 'film:00100' ORDER BY id LIMIT 100`;
   const offsetSql=`SELECT id FROM film ORDER BY ${expr} DESC, id LIMIT 100 OFFSET ${Math.floor(size*0.75)}`;
   const plans={first:planOf(file,first),older:planOf(file,olderSql),tie:planOf(file,tieSql),zero:planOf(file,zeroSql)};
   for(const [name,text] of Object.entries(plans)){

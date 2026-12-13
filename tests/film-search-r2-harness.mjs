@@ -23,7 +23,7 @@ const T='2026-12-12T00:00:00.000Z';
 
 assert.equal(Harness.classesDigest(),Harness.CLASSES_DIGEST,'hard-pinned digest matches classesDigest()');
 assert.equal(Harness.QUERY_CLASSES.length,8);
-assert.equal(Harness.SCHEMA_PIN,73);
+assert.equal(Harness.SCHEMA_PIN,74);
 assert.equal(Harness.DEFAULT_OPTIONS.workBound,Reader.FILM_SEARCH_WORK_BOUND);
 assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
 assert.ok(Harness.EXPORT_TABLES.some(t=>t.id==='owner_review_authority'));
@@ -88,7 +88,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(plan.status,0,plan.stderr);
  const planned=JSON.parse(plan.stdout);
  assert.equal(planned.notAGo,true);
- assert.equal(planned.schemaPin,73);
+ assert.equal(planned.schemaPin,74);
  assert.ok(planned.lifecycle.includes('index-image-consistency'));
  assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
  assert.ok(planned.lifecycle.some(step=>/assertShadowWritable/.test(step)));
@@ -112,7 +112,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(proved.classesDigest,Harness.CLASSES_DIGEST);
  assert.equal(proved.stickyStop?.sends,1);
  assert.equal(proved.lifecycle?.ok,true);
- assert.equal(proved.lifecycle.schemaPin,73);
+ assert.equal(proved.lifecycle.schemaPin,74);
  assert.ok(Object.values(proved.lifecycle.exportPages).some(n=>n>1),'lifecycle export spanned >1 page');
  assert.equal(proved.lifecycle.ownerMarker.generation,7);
  assert.equal(proved.lifecycle.ownerMarker.writes,'held');

@@ -1,16 +1,22 @@
 // Canonical discovery order of one Film. Film owns a single fact on film.id: the first proven discovery time.
-// Discovery supplies that time through recordDiscoveryOrder, already verified and bound to the current discovery
-// source. The module does not read a clock, an admission time, a need time or a model-input time, and it does not
-// mint a Film. A Film admitted from Letterboxd keeps no fact until a proven discovery is recorded.
+// A live write takes a trusted envelope and checks it against the committed discovery admission, the trusted
+// external id, the current discovery authority, the exact lease holder and the open Film authority. The stored
+// instant is the envelope's verified time. Date.now is used only to test the lease expiry, the same comparison
+// the discovery fence already makes; it is never the stored fact. The module does not mint a Film and does not
+// read an admission clock, a need time or a model-input time. A Film admitted from Letterboxd keeps no fact
+// until a source-bound discovery is recorded.
 // Rediscovery does not move a stored time. A merge keeps the earlier proven fact and its provenance. Retiring or
-// redirecting an external id does not touch the columns. Unknown and invalid times are refused and never stored;
-// a missing fact sorts as 0 and is reported state 'unknown'.
+// redirecting an external id does not touch the columns. A time without a coherent provenance tuple sorts as 0
+// and is reported state 'unknown'.
 // The ordered read is two index seeks (the same-key tail, then strictly older keys), each bounded by the page.
+// The tie-break is SQLite BINARY order of film.id. That is not localeCompare('en').
 // The DDL is the contract text. It is not a numbered migration and a deploy does not apply it.
+import {digestOf} from './canonical-digest.js';
 import {database,failed,many,one} from './film-person-authority.js';
 
-export const DISCOVERY_ORDER_EXPR='CASE WHEN discovered_at_ms > 0 THEN discovered_at_ms ELSE 0 END';
-export const DISCOVERY_ORDER_STATE="CASE WHEN discovered_at_ms > 0 THEN 'proven' ELSE 'unknown' END";
+const PROVEN_TUPLE="discovered_at_ms > 0 AND discovery_proof_digest IS NOT NULL AND ((discovery_source='discovery' AND discovery_generation>=0 AND discovery_programme_run_id IS NOT NULL) OR (discovery_source='historical' AND discovery_generation IS NULL AND discovery_programme_run_id IS NULL))";
+export const DISCOVERY_ORDER_EXPR=`CASE WHEN ${PROVEN_TUPLE} THEN discovered_at_ms ELSE 0 END`;
+export const DISCOVERY_ORDER_STATE=`CASE WHEN ${PROVEN_TUPLE} THEN 'proven' ELSE 'unknown' END`;
 export const DISCOVERY_ORDER_LIMIT=100;
 const COLUMNS=['discovered_at_ms','discovery_source','discovery_generation','discovery_programme_run_id','discovery_proof_digest'];
 const FILM_ID=/^film:.+/;
@@ -87,11 +93,45 @@ function programmeOf(value,required){
  if(typeof value!=='string'||!value||value.length>200)throw failed('film_discovery_invalid');
  return value;
 }
-const DISCOVERY_KEYS=['filmId','discoveredAtMs','generation','programmeRunId','proofDigest'];
-const HISTORICAL_KEYS=[...DISCOVERY_KEYS,'attribution'];
+const DISCOVERY_KEYS=['filmId','discoveredAtMs','generation','programmeRunId','tmdbId','mediaKind','observationKey','leaseId','proofDigest'];
+const HISTORICAL_KEYS=['filmId','discoveredAtMs','proofDigest','attribution'];
 function onlyKeys(input,allowed){
  if(!input||typeof input!=='object'||Array.isArray(input))throw failed('film_discovery_invalid');
  for(const key of Object.keys(input))if(!allowed.includes(key))throw failed('film_discovery_invalid');
+}
+function mediaKindOf(value){
+ if(value==='movie'||value==='tv')return value;
+ throw failed('film_discovery_invalid');
+}
+function tmdbIdOf(value){
+ if(typeof value!=='number'||!Number.isSafeInteger(value)||value<=0)throw failed('film_discovery_invalid');
+ return String(value);
+}
+function tokenOf(value){
+ if(typeof value!=='string'||!value||value.length>200)throw failed('film_discovery_invalid');
+ return value;
+}
+function observationOf(value){
+ if(value==null)return null;
+ return tokenOf(value);
+}
+function isoUtc(ms){
+ const date=new Date(ms);
+ if(date.getTime()!==ms)throw failed('film_discovery_invalid');
+ return date.toISOString();
+}
+function catalogKey(kind,tmdbId){return (kind==='tv'?'tmdb_tv_':'tmdb_')+tmdbId;}
+function canonicalIdentity(kind,tmdbId){return (kind==='tv'?'tmdb_tv:':'tmdb:')+tmdbId;}
+function externalScheme(kind){return kind==='tv'?'tmdb_tv':'tmdb';}
+
+// The digest of the committed source content. A caller-supplied hex string is proof only when it is this digest.
+export async function discoveryOrderProofDigest(witness){
+ const film=filmId(witness.filmId),ms=millis(witness.discoveredAtMs),kind=mediaKindOf(witness.mediaKind),tmdbId=tmdbIdOf(witness.tmdbId);
+ return digestOf({v:1,kind:'discovery',filmId:film,tmdbId,mediaKind:kind,discoveredAtMs:ms,discoveredAt:isoUtc(ms),generation:generationOf(witness.generation,true),programmeRunId:programmeOf(witness.programmeRunId,true),observationKey:observationOf(witness.observationKey)});
+}
+// Historical provenance is not a live programme. The digest binds the Film, the instant and the evidence key the producer already proved.
+export async function historicalDiscoveryProofDigest(witness){
+ return digestOf({v:1,kind:'historical',filmId:filmId(witness.filmId),discoveredAtMs:millis(witness.discoveredAtMs),evidenceKey:tokenOf(witness.evidenceKey)});
 }
 
 function sameFact(row,source,ms,generation,programme,proof){
@@ -132,45 +172,80 @@ function result(outcome,film,row){
  return {outcome,written:outcome==='written',filmId:film,discoveredAtMs:row&&row.discovered_at_ms!=null?Number(row.discovered_at_ms):null,source:row?.discovery_source??null};
 }
 
+const FILM_AUTHORITY_SQL="EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+const SOURCE_FENCE_SQL=`EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=?)
+   AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>? AND programme_run_id=?)
+   AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state<>'loading')`;
+const WITNESS_SQL=`EXISTS (SELECT 1 FROM discovery_admission d WHERE d.film_id=? AND d.tmdb_id=? AND d.media_kind=? AND d.canonical_identity=? AND d.state='current' AND d.programme_run_id=? AND d.generation=? AND d.observation_key IS ? AND json_extract(d.payload_json,'$.discoveredAt')=?)
+   AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=film.id AND e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0)`;
+
+async function filmAuthority(db){
+ let marker;
+ try{marker=await one(db,'SELECT mode, cutover FROM film_person_authority WHERE id=1');}
+ catch(error){throw failed('film_discovery_unavailable',error);}
+ if(marker&&marker.mode==='d1'&&marker.cutover==='open')return;
+ if(marker&&marker.mode==='d1'&&marker.cutover==='held')throw failed('film_person_held');
+ if(marker)throw failed('film_person_not_open');
+ throw failed('film_person_unavailable');
+}
+
 export async function recordDiscoveryOrder(env,input){
  onlyKeys(input,DISCOVERY_KEYS);
- const film=filmId(input.filmId),ms=millis(input.discoveredAtMs),gen=generationOf(input.generation,true),programme=programmeOf(input.programmeRunId,true),proof=digest(input.proofDigest);
+ const film=filmId(input.filmId),ms=millis(input.discoveredAtMs),gen=generationOf(input.generation,true),programme=programmeOf(input.programmeRunId,true);
+ const kind=mediaKindOf(input.mediaKind),tmdbId=tmdbIdOf(input.tmdbId),observationKey=observationOf(input.observationKey),leaseId=tokenOf(input.leaseId);
+ const proof=digest(input.proofDigest);
+ const expected=await discoveryOrderProofDigest({filmId:film,discoveredAtMs:ms,generation:gen,programmeRunId:programme,tmdbId:Number(tmdbId),mediaKind:kind,observationKey});
+ if(proof!==expected)throw failed('film_discovery_unproven');
+ const discoveredAt=isoUtc(ms);
  const db=database(env);
  await requireReady(db);
+ const leaseNow=Date.now();
+ const witness=[catalogKey(kind,tmdbId),tmdbId,kind,canonicalIdentity(kind,tmdbId),programme,gen,observationKey,discoveredAt,externalScheme(kind),tmdbId];
  const {changed,row}=await apply(db,
   `UPDATE film SET discovered_at_ms=?, discovery_source='discovery', discovery_generation=?, discovery_programme_run_id=?, discovery_proof_digest=?
    WHERE id=? AND discovered_at_ms IS NULL
    AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=film.id)
-   AND EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id=?)
-   AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND programme_run_id=?)`,
-  [ms,gen,programme,proof,film,gen,programme,programme],film);
+   AND ${FILM_AUTHORITY_SQL}
+   AND ${SOURCE_FENCE_SQL}
+   AND ${WITNESS_SQL}`,
+  [ms,gen,programme,proof,film,gen,programme,leaseId,leaseNow,programme,...witness],film);
  if(changed===1)return result('written',film,row);
+ await filmAuthority(db);
  let gate;
- try{gate=await one(db,'SELECT a.mode AS mode, a.cutover AS cutover, a.generation AS generation, a.programme_run_id AS programme_run_id, l.programme_run_id AS lease_programme FROM discovery_authority a LEFT JOIN discovery_lease l ON l.id=1 WHERE a.id=1');}
+ try{gate=await one(db,`SELECT 1 AS ok FROM discovery_authority a WHERE a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.generation=? AND a.programme_run_id=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>? AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state<>'loading')`,[gen,programme,leaseId,leaseNow,programme]);}
  catch(error){throw failed('film_discovery_unavailable',error);}
- const current=!!gate&&gate.mode==='d1'&&gate.cutover==='open'&&Number(gate.generation)===gen&&gate.programme_run_id===programme&&gate.lease_programme===programme;
- if(!current)throw failed('film_discovery_stale_source');
+ if(!gate)throw failed('film_discovery_stale_source');
  if(row.redirected)throw failed('film_discovery_redirect');
  if(!row.film_present)throw failed('film_discovery_unknown_film');
+ let bound;
+ try{bound=await one(db,`SELECT 1 AS ok FROM discovery_admission d WHERE d.film_id=? AND d.tmdb_id=? AND d.media_kind=? AND d.canonical_identity=? AND d.state='current' AND d.programme_run_id=? AND d.generation=? AND d.observation_key IS ? AND json_extract(d.payload_json,'$.discoveredAt')=? AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0)`,[...witness.slice(0,8),film,...witness.slice(8)]);}
+ catch(error){throw failed('film_discovery_unavailable',error);}
+ if(!bound)throw failed('film_discovery_unproven');
  if(sameFact(row,'discovery',ms,gen,programme,proof))return result('replay',film,row);
  return result('conflict',film,row);
 }
 
 export async function attributeHistoricalDiscovery(env,input){
  onlyKeys(input,HISTORICAL_KEYS);
- if(!input.attribution||input.attribution.proven!==true||Object.keys(input.attribution).some(key=>key!=='proven'))throw failed('film_discovery_unproven');
- const film=filmId(input.filmId),ms=millis(input.discoveredAtMs),gen=generationOf(input.generation,false),programme=programmeOf(input.programmeRunId,false),proof=digest(input.proofDigest);
+ const attribution=input.attribution;
+ if(!attribution||typeof attribution!=='object'||Array.isArray(attribution)||attribution.proven!==true)throw failed('film_discovery_unproven');
+ if(Object.keys(attribution).some(key=>key!=='proven'&&key!=='evidenceKey'))throw failed('film_discovery_unproven');
+ const film=filmId(input.filmId),ms=millis(input.discoveredAtMs),evidenceKey=tokenOf(attribution.evidenceKey),proof=digest(input.proofDigest);
+ const expected=await historicalDiscoveryProofDigest({filmId:film,discoveredAtMs:ms,evidenceKey});
+ if(proof!==expected)throw failed('film_discovery_unproven');
  const db=database(env);
  await requireReady(db);
  const {changed,row}=await apply(db,
-  `UPDATE film SET discovered_at_ms=?, discovery_source='historical', discovery_generation=?, discovery_programme_run_id=?, discovery_proof_digest=?
+  `UPDATE film SET discovered_at_ms=?, discovery_source='historical', discovery_generation=NULL, discovery_programme_run_id=NULL, discovery_proof_digest=?
    WHERE id=? AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=film.id)
+   AND ${FILM_AUTHORITY_SQL}
    AND (discovered_at_ms IS NULL OR discovered_at_ms > ?)`,
-  [ms,gen,programme,proof,film,ms],film);
+  [ms,proof,film,ms],film);
  if(changed===1)return result('written',film,row);
+ await filmAuthority(db);
  if(row.redirected)throw failed('film_discovery_redirect');
  if(!row.film_present)throw failed('film_discovery_unknown_film');
- if(sameFact(row,'historical',ms,gen,programme,proof))return result('replay',film,row);
+ if(sameFact(row,'historical',ms,null,null,proof))return result('replay',film,row);
  return result('kept',film,row);
 }
 
