@@ -5,6 +5,7 @@
 //   marker -> throws film_person_held / film_person_unavailable. It never answers "go back to R2" for held or unknown.
 // - catalogTitlesFromD1 (slice 2, P4b): the provisional localized titles behind GET /api/programme and GET /api/watchlist, bounded SELECTs (chunks of one JSON id list), in the shape of
 //   a titles.json row; catalogReaderStill re-checks the marker after any read, so a move between the gate and the answer (to open or held) is refused.
+// - catalogSurfaceTitles (AIR-937): the dark current-title read for programme, Watchlist and Finds. It is not called by a route; those surfaces keep catalogTitlesFromD1 and the catalog record title until a separate cutover.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
@@ -209,16 +210,8 @@ export const EVENT_FILM_CHUNK=80;
 // The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
 export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
 const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
-export async function catalogEventFilmTitles(env,refs,titleReader){
- if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
- const out=new Map(),wanted=new Map();
- for(const ref of Array.isArray(refs)?refs:[]){
-  const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
-  if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
-  const hint=scheme==='letterboxd'&&ref.tmdb!=null?String(ref.tmdb):'';
-  wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
- }
- if(!wanted.size)return out;
+// One trusted owner of each claim, then the bulk identity proof. A reference is proven only when that proof is ok and the claim (and a stated movie id) is the owner's own. No title is chosen here.
+async function provenClaimFilms(env,wanted){
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const db=database(env);
@@ -235,8 +228,9 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  }catch(error){throw failed('canonical_read_unavailable',error);}
  const single=new Map();
  for(const [key,set] of owners)if(set.size===1)single.set(key,[...set][0]);
- if(!single.size)return out;
- const proofs=await catalogFilmIdentityProofs(env,[...new Set(single.values())]),proven=new Map();
+ const proven=new Map();
+ if(!single.size)return {gate,proven};
+ const proofs=await catalogFilmIdentityProofs(env,[...new Set(single.values())]);
  for(const [key,item] of wanted){
   const film=single.get(item.scheme+':'+item.value),proof=film&&proofs.get(film);
   if(!proof||proof.state!=='ok')continue;
@@ -244,6 +238,19 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
   if(item.hint!==''&&proof.tmdb!==item.hint)continue;
   proven.set(key,film);
  }
+ return {gate,proven};
+}
+export async function catalogEventFilmTitles(env,refs,titleReader){
+ if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
+ const out=new Map(),wanted=new Map();
+ for(const ref of Array.isArray(refs)?refs:[]){
+  const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
+  if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
+  const hint=scheme==='letterboxd'&&ref.tmdb!=null?String(ref.tmdb):'';
+  wanted.set(eventFilmKey(scheme,value,hint),{scheme,value,hint});
+ }
+ if(!wanted.size)return out;
+ const {gate,proven}=await provenClaimFilms(env,wanted);
  if(!proven.size)return out;
  const films=[...new Set(proven.values())],names=new Map();
  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
@@ -257,6 +264,91 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  }
  for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);}
  await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
+ return out;
+}
+// AIR-937 (ADR 0243 §2, §9, §10). Dark current-title read for programme, Watchlist and Finds slots. No route calls it: GET /api/programme and
+// GET /api/watchlist keep localizedTitleStore, and Finds keeps the catalog record's title, until a separate cutover. An item is {key?, id, tmdbId?}.
+// A title, a year or a slug is not an identity. The Film is the one provenClaimFilms accepts. Titles come from the injected titleReader (displayTitles),
+// asked in chunks of EVENT_FILM_CHUNK and grouped by that film.id, so one Film is read once. The display state is the detail route's: resolved;
+// title_conflict with its candidates and no lower tier; title_missing with no invented value (a labelled original title is the caller's choice, not this
+// reader's); unavailable when the reader fails (no guessed title); unproven when the identity is not one Film. A supplied id or tmdbId that is not a typed
+// identity is unproven too: it is not dropped, and it is not replaced by the other field. A generation move is refused. Nothing is written, no permalink is
+// emitted, and the input items are not mutated.
+export async function catalogSurfaceTitles(env,items,titleReader){
+ if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
+ const slots=[],wanted=new Map(),seen=new Set();
+ for(const item of Array.isArray(items)?items:[]){
+  if(!item||typeof item!=='object')continue;
+  const key=item.key==null?(item.id==null?'':String(item.id)):String(item.key);
+  if(!key||seen.has(key))continue;
+  seen.add(key);
+  const claim=surfaceClaim(item);
+  slots.push({key,claim});
+  if(claim)wanted.set(eventFilmKey(claim.scheme,claim.value,claim.hint),claim);
+ }
+ const out=new Map();
+ if(!slots.length)return out;
+ if(!wanted.size){for(const slot of slots)out.set(slot.key,unprovenSlot());return out;}
+ const {gate,proven}=await provenClaimFilms(env,wanted);
+ const byFilm=new Map();
+ for(const slot of slots){
+  const film=slot.claim?proven.get(eventFilmKey(slot.claim.scheme,slot.claim.value,slot.claim.hint)):null;
+  if(!film){out.set(slot.key,unprovenSlot());continue;}
+  if(!byFilm.has(film))byFilm.set(film,[]);
+  byFilm.get(film).push(slot.key);
+ }
+ const displays=new Map(),films=[...byFilm.keys()];
+ for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
+  const chunk=films.slice(at,at+EVENT_FILM_CHUNK);
+  let answer;
+  try{answer=await titleReader(chunk);}
+  catch(error){
+   if(error?.code==='film_person_generation_moved'||error?.code==='canonical_read_not_authoritative'||error?.code==='film_person_held')throw error;
+   const code=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'title_unavailable';
+   for(const id of chunk)displays.set(id,{state:'unavailable',title:null,reason:code});
+   continue;
+  }
+  const titles=answer?.titles instanceof Map?answer.titles:null;
+  if(!titles)throw failed('canonical_read_invalid');
+  for(const id of chunk)displays.set(id,surfaceDisplay(titles.get(id)));
+ }
+ for(const [film,keys] of byFilm)for(const key of keys)out.set(key,{filmId:film,display:copyDisplay(displays.get(film)||{state:'title_missing',title:null})});
+ await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
+ return out;
+}
+function unprovenSlot(){return {filmId:null,display:{state:'unproven',title:null}};}
+// '' is absence (null, omitted or ''), a movie id is a usable hint, and null means a value was supplied and is not a movie id. Absence is not trimmed or coerced out of a bad value.
+function statedMovie(value){
+ if(value==null||value==='')return '';
+ const text=typeof value==='number'?Number.isSafeInteger(value)?String(value):null:typeof value==='string'?value:null;
+ return text!=null&&MOVIE_ID.test(text)?text:null;
+}
+// Programme and Watchlist members are Letterboxd ids; tmdbId on them is null, omitted or '' when the member has no movie id, and a number or a decimal string when it does.
+// A Finds entry from catalogAvailable carries id (the catalog record id, normally tmdb_<n>) and tmdbId as that movie's decimal string. A tmdb_ prefix that is not exactly
+// tmdb_<movie id> is a malformed typed document id and lends nothing, including the tmdbId beside it. No document id at all, with a valid tmdbId, is the one standalone TMDB claim.
+function surfaceClaim(item){
+ const movie=statedMovie(item.tmdbId);
+ if(movie===null)return null;
+ const id=item.id;
+ if(id==null||id==='')return movie?{scheme:'tmdb',value:movie,hint:''}:null;
+ if(typeof id!=='string')return null;
+ if(id.startsWith('tmdb_')){
+  const from=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+  if(!from||(movie&&movie!==from[1]))return null;
+  return {scheme:'tmdb',value:from[1],hint:''};
+ }
+ if(LID.test(id))return {scheme:'letterboxd',value:id,hint:movie};
+ return null;
+}
+function surfaceDisplay(resolved){
+ if(resolved&&resolved.tier==='owner_conflict')return {state:'title_conflict',title:null,conflict:{candidates:(resolved.ownerConflict||[]).map(item=>({value:item.value}))}};
+ if(resolved&&typeof resolved.value==='string'&&resolved.value.trim())return {state:'resolved',title:{value:resolved.value.trim(),tier:resolved.tier,source:resolved.source??null}};
+ return {state:'title_missing',title:null};
+}
+function copyDisplay(display){
+ const out={state:display.state,title:display.title?{value:display.title.value,tier:display.title.tier,source:display.title.source??null}:null};
+ if(display.reason)out.reason=display.reason;
+ if(display.conflict)out.conflict={candidates:display.conflict.candidates.map(item=>({value:item.value}))};
  return out;
 }
 
