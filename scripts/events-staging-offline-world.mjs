@@ -9,10 +9,11 @@ import * as Store from '../src/event-record-store.js';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
 
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url),'utf8');
-export function fakeEndpoint(file){
+export function fakeEndpoint(file,{metadata=null,metadataSuccess=true,hangMetadata=false}={}){
  const standin=d1Standin(file);
  const log={requests:0,bodies:[],failWrites:0};
  const fetchImpl=async(url,init)=>{
+  if(init.method==='GET'){log.metadataReads=(log.metadataReads||0)+1;log.metadataTimeouts=(log.metadataTimeouts||[]).concat(init.signal?1:0);if(hangMetadata)return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('aborted'))));return {ok:true,status:200,json:async()=>({success:metadataSuccess,result:metadata})};}
   log.requests++;
   const body=JSON.parse(init.body);log.bodies.push(body);
   const items=body.batch??[{sql:body.sql,params:body.params}];

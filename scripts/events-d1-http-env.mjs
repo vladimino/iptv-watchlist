@@ -16,7 +16,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  const limit={...DEFAULT_BUDGET,...budget};
  for(const [name,value] of Object.entries(limit))if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
  const started=Date.now();
- const stats={requests:0,statements:0,boundValues:0,requestBytes:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0};
+ const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0};
  const base=endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
  const check=(statements,bytes)=>{
   const elapsed=(Date.now()-started)/1000;
@@ -50,6 +50,17 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   for(const item of results){stats.providerRowsRead+=Number(item?.meta?.rows_read??0);stats.providerRowsWritten+=Number(item?.meta?.rows_written??0);}
   return results;
  }
+ // ONE provider-metadata read (the identity pin of the scratch preflight) inside the SAME operation-wide request and deadline fence: it counts as a request (attempted calls included, refusals too), carries zero statements, values and body bytes,
+ // is never retried and its timeout is capped to the remaining deadline. Only a positive provider envelope (`success===true`) with a result object is accepted.
+ async function metadata(){
+  check([],0);
+  stats.requests++;stats.metadataRequests++;
+  let response,payload=null;
+  try{response=await fetchImpl(endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId,{method:'GET',headers:{Authorization:'Bearer '+apiToken},redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});payload=await response.json();}
+  catch{throw new Error('the provider metadata of the database could not be read');}
+  if(!response.ok||payload?.success!==true||!payload.result||typeof payload.result!=='object')throw new Error('the provider metadata of the database could not be read');
+  return {uuid:payload.result.uuid??null,name:payload.result.name??null};
+ }
  const isWrite=sql=>!/^\s*select\b/i.test(sql);
  const statementOf=(sql,params)=>({sql,params,
   async first(){const [result]=await send([{sql,params}],{write:isWrite(sql)});return (result.results??[])[0]??null;},
@@ -64,5 +75,5 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
    const results=await send(items,{write});
    return results.map(item=>({success:true,results:item.results??[],meta:item.meta}));
   }};
- return {env:{DB},stats,limit};
+ return {env:{DB},stats,limit,metadata};
 }
