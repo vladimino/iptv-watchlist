@@ -591,4 +591,23 @@ for(const [got,want] of [
  }
 }
 
+// Index-image mismatch: phase label and sanitized term-set difference in the STOP hand-off.
+{
+ const budget=Harness.createBudget();
+ const sourceFile=migrated(Harness.SCHEMA_PIN);
+ Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+ exec(sourceFile,"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) SELECT kind,'zqx',film_id,name_id,src_mask FROM film_search_term WHERE kind='gram' ORDER BY film_id LIMIT 1;");
+ await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated(Harness.SCHEMA_PIN)),pageRows:2,budget}),e=>e.code==='index_image_terms');
+ const ev=Harness.extractStopEvidence(budget);
+ assert.equal(ev.context.phase,'index_image');
+ assert.equal(ev.context.kind,'phase_failure');
+ assert.equal(ev.context.errorCode,'index_image_terms');
+ assert.equal(ev.indexImage.actual-ev.indexImage.expected,1);
+ assert.deepEqual(ev.indexImage.actualOnly,{byKind:{gram:1},rows:1,films:1,filmsNotInCatalog:0});
+ assert.deepEqual(ev.indexImage.expectedOnly,{byKind:{},rows:0,films:0,filmsNotInCatalog:0});
+ assert.equal(ev.indexImage.filmsOnBothSides,0);
+ assert.equal(JSON.stringify(ev).includes('zqx'),false);
+ assert.equal(/film:/.test(JSON.stringify(ev)),false);
+}
+
 console.log('ok film-search-r2-harness');

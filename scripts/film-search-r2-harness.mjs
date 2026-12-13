@@ -351,6 +351,7 @@ export function extractStopEvidence(budget){
    classElapsedMs:budget.classStartedAt?Date.now()-budget.classStartedAt:null}:null,
   completedClasses:(budget.completedClasses||[]).map(c=>({...c})),
   load:loadRefusalEvidence(budget.stop),
+  indexImage:budget.indexImage?JSON.parse(JSON.stringify(budget.indexImage)):null,
   titleResolution:budget.titleResolution?{...budget.titleResolution}:null,
   loadPace:budget.loadPace?{...budget.loadPace}:null,
   totals:{
@@ -1149,6 +1150,26 @@ export function deriveClassQueries(catalog){
  });
 }
 
+// Sanitized shape of a term-set mismatch: counts by kind on each side, affected Films, and how many of those are
+// missing from the exported catalog. No term text, name id or Film id leaves this function.
+export function termSetDifference(expectedTerms,actualTerms,catalog){
+ const side=(from,other)=>{
+  const byKind={};const films=new Set();
+  for(const key of from){
+   if(other.has(key))continue;
+   const [kind,,filmId]=key.split('\u0001');
+   const k=controlledCode(kind);
+   byKind[k]=(byKind[k]||0)+1;films.add(filmId);
+  }
+  return {byKind,rows:Object.values(byKind).reduce((a,b)=>a+b,0),films:films.size,filmsNotInCatalog:[...films].filter(id=>!catalog.has(id)).length,filmsSet:films};
+ };
+ const expectedOnly=side(expectedTerms,actualTerms);
+ const actualOnly=side(actualTerms,expectedTerms);
+ const both=[...expectedOnly.filmsSet].filter(id=>actualOnly.filmsSet.has(id)).length;
+ delete expectedOnly.filmsSet;delete actualOnly.filmsSet;
+ return {expectedOnly,actualOnly,filmsOnBothSides:both};
+}
+
 // Compare rebuilt name/gram/token/sort sets from catalog facts against loaded index rows (full sets, not counts alone).
 export function indexImageConsistency(catalog,termRows,sortRows){
  const expectedTerms=new Set();
@@ -1169,7 +1190,7 @@ export function indexImageConsistency(catalog,termRows,sortRows){
  const actualSorts=new Map((sortRows||[]).map(row=>[row.film_id,[Number(row.unnamed)||0,row.sort_key??''].join('\u0001')]));
  if(expectedTerms.size!==actualTerms.size||[...expectedTerms].some(key=>!actualTerms.has(key))){
   throw new R2HarnessError('index_image_terms','loaded film_search_term set does not match rebuilt catalog image',{
-   expected:expectedTerms.size,actual:actualTerms.size,
+   expected:expectedTerms.size,actual:actualTerms.size,...termSetDifference(expectedTerms,actualTerms,catalog),
   });
  }
  if(expectedSorts.size!==actualSorts.size){
@@ -1516,7 +1537,16 @@ async function runShadowLifecycleBody({
  const displayTitles=await resolveCatalogTitles(model,env,films.map(r=>r.id),runBudget);
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
- const image=indexImageConsistency(catalog,termRows,sortRows);
+ runBudget.phase='index_image';
+ let image;
+ try{
+  image=indexImageConsistency(catalog,termRows,sortRows);
+ }catch(error){
+  const d=error?.details||{};
+  runBudget.indexImage={code:controlledCode(error?.code),expected:Number.isFinite(d.expected)?d.expected:null,actual:Number.isFinite(d.actual)?d.actual:null,
+   expectedOnly:d.expectedOnly||null,actualOnly:d.actualOnly||null,filmsOnBothSides:Number.isFinite(d.filmsOnBothSides)?d.filmsOnBothSides:null};
+  throw error;
+ }
  const derived=deriveClassQueries(catalog);
 
  const deps={
