@@ -525,4 +525,115 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const flaky=d1Standin(made.file,{onQuery:async()=>{throw new Error('D1 DB is overloaded');}});
  assert.equal(await PublishedEpg.watchlistRootOwned({DB:flaky,BUCKET:made.bucket}),true,'a storage error fails closed');
 }
+// ===== ADR 0232 decision 6 (AIR-743): the serving readout of GET /api/watchlist =====
+// The acknowledgement objects are the frozen on-hold 0058/0059 SQL without their schema-version guard: the capability is proven by the objects (readAckSchema), not by the version.
+{
+ const held=name=>fs.readFileSync('migrations/on-hold/'+fs.readdirSync('migrations/on-hold').find(file=>file.startsWith(name)),'utf8')
+  .replace(/INSERT INTO schema_contract \(id, version, note\)[\s\S]*?\n\);\n/,'').replace(/UPDATE schema_contract[\s\S]*?;\n/,'');
+ const made=await arrange();
+ const before=await call('/api/watchlist',made);
+ assert.equal(before.status,200);
+ assert.equal(before.body.discovery,undefined,'absent acknowledgement objects: the response is unchanged');
+ assert.ok(before.body.films.every(film=>film.discovery===undefined));
+ const db=made.db;
+ db.sql(held('0058')+'\n'+held('0059'));
+ const snap=db.sql("SELECT s.snapshot_id AS id, s.version AS version FROM watchlist_current c JOIN watchlist_snapshot s ON s.version=c.version WHERE c.id=1")[0];
+ const iso=ms=>new Date(ms).toISOString();
+ const T=iso(NOW);
+ db.sql("INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1,"+snap.version+",'"+T+"')");
+ db.sql("INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-13T1200','"+T+"',1,NULL,3,'finished','done','r',0,0,NULL,NULL,NULL,'finished','"+T+"','committed','"+T+"',NULL,'done','"+T+"','"+iso(NOW-300000)+"','"+T+"',1,'w'),('2026-12-13T1100','"+T+"',1,NULL,3,'error','stopped','r',0,0,NULL,'x',NULL,'error','"+T+"','error','"+T+"',NULL,'skipped','"+T+"','"+iso(NOW-1200000)+"','"+T+"',1,'w')");
+ const ack=(snapshot,kind,lid,version,{slot='2026-12-13T1200',closed=null,status='running',state='pending',reason=null,programme=RUN2,identity=null,metadata=null,serving=null}={})=>
+  "INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) VALUES ('"+snapshot+"','"+kind+"','"+lid+"',"+version+",'"+slot+"','"+iso(NOW-600000)+"',"+(closed?"'"+closed+"'":'NULL')+",'"+status+"',"+(identity?"'"+identity+"'":'NULL')+",'"+programme+"','"+state+"',"+(state==='pending'?"'"+T+"'":'NULL')+","+(reason?"'"+reason+"'":'NULL')+",NULL,"+(metadata?"'"+metadata+"'":'NULL')+","+(serving?"'"+serving+"'":'NULL')+",1,'"+T+"');";
+ db.sql(ack(snap.id,'added','new1',snap.version,{reason:'identity_unresolved'})
+  +ack('snap-old','added','w1',1,{slot:'2026-12-13T1100',reason:'coverage_pending',programme:'run-old',identity:'film:tmdb:42'})
+  +ack(snap.id,'added','w1',snap.version,{slot:'2026-12-13T1100',reason:'coverage_pending',programme:'run-old',identity:'film:tmdb:42'})
+  +ack(snap.id,'removed','gone',snap.version,{reason:'removal'})
+  +ack(snap.id,'added','zz',snap.version,{reason:'metadata_pending'})
+  +ack('snap-done','added','done',1,{state:'settled',closed:iso(NOW-300000),status:'finished',identity:'film:tmdb:7',metadata:'ready',serving:'ready'}));
+ const dump=()=>JSON.stringify(db.sql('SELECT * FROM watchlist_discovery_ack ORDER BY snapshot_id, kind, lid'))+JSON.stringify(db.sql('SELECT * FROM watchlist_discovery_watermark'));
+ const stored=dump();
+ const r=await call('/api/watchlist',made);
+ assert.equal(r.status,200,JSON.stringify(r.body).slice(0,300));
+ assert.deepEqual(r.writes,[],'the readout runs no D1 write');
+ assert.deepEqual(made.bucket.writes,[],'the readout writes no R2 object');
+ assert.equal(dump(),stored,'receipts and watermark are byte-identical after the read');
+ const d=r.body.discovery;
+ assert.equal(d.contract,'adr-0232-d6');
+ assert.equal(d.state,'present');
+ assert.equal(d.programmeGeneration,RUN2,'bound to the pinned published generation');
+ assert.equal(d.complete,true,'the materialization is at the Watchlist version and nothing overflowed');
+ assert.deepEqual(d.counts,{pending:1,breach:1,failed:0});
+ assert.equal(d.superseded,1,'the earlier occurrence of w1 is superseded by its later receipt');
+ assert.equal(d.removals,1);
+ assert.equal(d.outside,1,'a pending receipt of a lid that is not a member is counted, not attached');
+ const by=Object.fromEntries(r.body.films.map(film=>[film.id,film.discovery]));
+ const fresh=by.new1;
+ assert.deepEqual(fresh.occurrence,{snapshotId:snap.id,kind:'added',lid:'new1',version:snap.version},'the exact occurrence');
+ assert.equal(fresh.clock.source,'slot_closed_at');
+ assert.equal(fresh.clock.closedAt,iso(NOW-300000),'the clock is the live slot closed_at when the receipt has none');
+ assert.equal(fresh.clock.ceilingAt,iso(NOW+300000));
+ assert.equal(fresh.clock.committedAt,iso(NOW-600000),'committed_at is a diagnostic beside the clock');
+ assert.equal(fresh.clock.slot,'finished');
+ assert.equal(fresh.generation,'current');
+ assert.equal(fresh.state,'pending');
+ assert.equal(fresh.success,false);
+ assert.equal(fresh.reason,'identity_unresolved');
+ assert.equal(fresh.identityEvidence,'none_recorded','the refusal family is installed and holds nothing for this lid');
+ const old=by.w1;
+ assert.equal(old.occurrence.version,snap.version,'the latest occurrence of the lid, never the superseded one');
+ assert.equal(old.state,'breach');
+ assert.equal(old.breach,'ceiling','twenty minutes after the closed slot: a typed breach even before the settler revisits it');
+ assert.equal(old.clock.slot,'failed','a closed slot that did not finish is typed, not success');
+ assert.equal(old.clock.slotStatus,'error');
+ assert.equal(old.generation,'earlier','the receipt is pinned to an earlier programme generation and awaits its re-pin');
+ assert.equal(old.programmeGeneration,'run-old');
+ assert.equal(old.success,false);
+ assert.equal(r.body.films.find(film=>film.id==='done'),undefined);
+
+ // A TV / unsupported title: an in-force typed refusal of the lid's proposition makes the silent identity_unresolved visible as identity_refused, still pending.
+ const Refusal=await import('../src/identity-evidence-refusal.js');
+ const plan=await Refusal.planRefusalRow({proposition:{scheme:'letterboxd_lid',id:'new1'},answerClass:'refused',digest:'a'.repeat(64),ruleVersion:'watchlist-lid-admission-v1',observedAt:T,route:'watchlist_admission',sourceScope:'epoch-3'});
+ const [insert,params]=Refusal.refusalInsertStatement(plan,{requestId:'req-air743',at:T});
+ await db.prepare(insert).bind(...params).run();
+ const refused=(await call('/api/watchlist',made)).body.films.find(film=>film.id==='new1').discovery;
+ assert.equal(refused.reason,'identity_refused');
+ assert.equal(refused.storedReason,'identity_unresolved');
+ assert.equal(refused.identityEvidence,'recorded');
+ assert.equal(refused.state,'pending','a refusal is evidence, never success, absence or a terminal failure');
+ assert.equal(refused.success,false);
+
+ // The watermark behind the Watchlist: a change may exist without a receipt, so the readout is incomplete.
+ const behind=path.join(root,'behind-'+(counter++)+'.sqlite');fs.copyFileSync(made.file,behind);
+ const behindDb=d1Standin(behind);
+ behindDb.sql("UPDATE watchlist_effect SET status='pending', done_at=NULL WHERE effect='discovery_handoff'");
+ behindDb.sql("INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) SELECT '"+snap.id+"','discovery_handoff','pending',NULL,0,NULL WHERE NOT EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff')");
+ const late=await call('/api/watchlist',{...made,file:behind});
+ assert.equal(late.body.discovery.behind,true);
+ assert.equal(late.body.discovery.complete,false);
+
+ // A partial schema is unknown: typed, never absence or success, and the Watchlist itself is still served.
+ const broken=path.join(root,'broken-'+(counter++)+'.sqlite');fs.copyFileSync(made.file,broken);
+ d1Standin(broken).sql('DROP INDEX watchlist_discovery_ack_due');
+ const bad=await call('/api/watchlist',{...made,file:broken});
+ assert.equal(bad.status,200);
+ assert.equal(bad.body.discovery.state,'unknown');
+ assert.equal(bad.body.discovery.success,false);
+ assert.ok(bad.body.films.every(film=>film.discovery===undefined),'nothing is attached from an unreadable readout');
+
+ // The page cap: an overflow is incomplete, never a silent truncation.
+ const Serving=await import('../src/watchlist-discovery-serving.js');
+ const capped=await Serving.readServingReadout(d1Standin(made.file),{memberLids:['w1','new1'],programmeGeneration:RUN2,now:NOW,limit:1});
+ assert.equal(capped.overflow,true);
+ assert.equal(capped.complete,false);
+ // An open slot has no clock and no breach however old the receipt is.
+ const open=Serving.servingOutcome({snapshot_id:'s',kind:'added',lid:'x',version:2,slot_key:'k',committed_at:iso(NOW-86400000),ack_closed_at:null,ack_slot_status:'running',slot_closed_at:null,slot_status:'running',programme:RUN2,state:'pending',reason:'slot_unfinished',revision:1},{programmeGeneration:RUN2,now:NOW});
+ assert.equal(open.clock.slot,'open');
+ assert.equal(open.clock.closedAt,null);
+ assert.equal(open.breach,null);
+ assert.equal(open.state,'pending');
+ const failed=Serving.servingOutcome({snapshot_id:'s',kind:'added',lid:'x',version:2,slot_key:'k',committed_at:T,ack_closed_at:T,ack_slot_status:'finished',programme:RUN2,state:'failed',reason:'identity_ambiguous',revision:3},{programmeGeneration:null,now:NOW});
+ assert.equal(failed.state,'failed');
+ assert.equal(failed.generation,'unknown');
+ assert.equal(failed.success,false);
+}
 console.log('watchlist-routes: ok');
