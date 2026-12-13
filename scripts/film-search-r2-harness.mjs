@@ -1201,33 +1201,51 @@ export function rebuiltIndexRows(catalog){
  };
 }
 
+// Readback rows replace the previous array by reference. Spreading them into splice exceeds the call-stack
+// limit at the fourth-attempt term count (~258k).
+export function adoptReadback(rows){
+ if(!Array.isArray(rows))throw new R2HarnessError('readback','readback rows must be an array');
+ return rows;
+}
+
 // Captured production index versus the image rebuilt from the captured catalog. A mismatch is inconclusive:
 // a multi-table paged export is not one production snapshot, so it cannot prove writer drift by itself.
+// `report` is safe to publish. `privateWitness` holds Film ids and the captured rows of at most INDEX_FOLLOW_UP_MAX
+// affected Films; it stays on the operator's budget and must not be logged, extracted or committed.
 export function writerIntegrityReport(catalog,termRows,sortRows){
  const {terms,sorts}=builtIndex(catalog);
- const expectedKeys=new Set(terms.map(row=>[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001')));
- const expectedMask=new Map(terms.map(row=>[[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001'),Number(row.src_mask)]));
+ const expectedKeys=new Set();
+ const expectedMask=new Map();
+ for(const row of terms){
+  const key=[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001');
+  expectedKeys.add(key);
+  expectedMask.set(key,Number(row.src_mask));
+ }
  const actualKeys=new Set();
- const maskByKind={}; let maskRows=0; const maskFilms=new Set();
+ const maskByKind={}; let maskRows=0;
+ const films=new Set();
  for(const row of termRows||[]){
   const key=[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001');
   actualKeys.add(key);
-  if(expectedMask.has(key)&&expectedMask.get(key)!==Number(row.src_mask)){
+  if(!expectedKeys.has(key))films.add(row.film_id);
+  else if(expectedMask.get(key)!==Number(row.src_mask)){
    const k=controlledCode(row.kind);
-   maskByKind[k]=(maskByKind[k]||0)+1; maskRows+=1; maskFilms.add(row.film_id);
+   maskByKind[k]=(maskByKind[k]||0)+1; maskRows+=1; films.add(row.film_id);
   }
  }
+ for(const key of expectedKeys) if(!actualKeys.has(key))films.add(key.split('\u0001')[2]);
  const keys=termSetDifference(expectedKeys,actualKeys,catalog);
  const actualSorts=new Map((sortRows||[]).map(row=>[row.film_id,[Number(row.unnamed)||0,row.sort_key??''].join('\u0001')]));
  let sortMissing=0,sortExtra=0,sortValue=0;
  for(const [id,packed] of sorts){
-  if(!actualSorts.has(id))sortMissing+=1;
-  else if(actualSorts.get(id)!==packed)sortValue+=1;
+  if(!actualSorts.has(id)){sortMissing+=1;films.add(id);}
+  else if(actualSorts.get(id)!==packed){sortValue+=1;films.add(id);}
  }
- for(const id of actualSorts.keys()) if(!sorts.has(id))sortExtra+=1;
- const affected=keys.expectedOnly.films+keys.actualOnly.films+maskFilms.size+sortMissing+sortExtra+sortValue;
+ for(const id of actualSorts.keys()) if(!sorts.has(id)){sortExtra+=1;films.add(id);}
+ const affected=films.size;
  const mismatch=keys.expectedOnly.rows||keys.actualOnly.rows||maskRows||sortMissing||sortExtra||sortValue;
- return {
+ const followUp=!mismatch?'not_needed':affected<=INDEX_FOLLOW_UP_MAX?'eligible':'over_cap';
+ const report={
   status:mismatch?'inconclusive':'captured_match',
   capture:'not_a_production_snapshot',
   terms:{
@@ -1235,16 +1253,52 @@ export function writerIntegrityReport(catalog,termRows,sortRows){
    expectedOnly:{byKind:keys.expectedOnly.byKind,rows:keys.expectedOnly.rows,films:keys.expectedOnly.films},
    actualOnly:{byKind:keys.actualOnly.byKind,rows:keys.actualOnly.rows,films:keys.actualOnly.films},
    filmsOnBothSides:keys.filmsOnBothSides,
-   srcMaskMismatch:{rows:maskRows,films:maskFilms.size,byKind:maskByKind},
+   srcMaskMismatch:{rows:maskRows,films:0,byKind:maskByKind},
   },
   sort:{expected:sorts.size,actual:actualSorts.size,missing:sortMissing,extra:sortExtra,valueMismatch:sortValue},
   affectedFilms:affected,
-  followUp:mismatch?(affected<=INDEX_FOLLOW_UP_MAX?'eligible':'over_cap'):'not_needed',
+  followUp,
  };
+ // The mask film count above re-scans. Replace it with the set collected during the first pass.
+ report.terms.srcMaskMismatch.films=maskFilmCount(termRows,expectedMask);
+ let privateWitness=null;
+ if(followUp==='eligible'){
+  const want=films;
+  privateWitness={
+   films:[...want],
+   terms:(termRows||[]).filter(row=>want.has(row.film_id)).map(row=>({kind:row.kind,term:row.term,film_id:row.film_id,name_id:row.name_id,src_mask:row.src_mask})),
+   sorts:(sortRows||[]).filter(row=>want.has(row.film_id)).map(row=>({film_id:row.film_id,sort_key:row.sort_key,unnamed:row.unnamed})),
+  };
+ }
+ return {report,privateWitness};
 }
 
-// A second read of only the affected Films, kept private by the operator. Differs again → writer drift for that
-// bounded set; clean → the first difference did not persist (torn capture). Neither is a catalog-wide snapshot.
+function maskFilmCount(termRows,expectedMask){
+ const films=new Set();
+ for(const row of termRows||[]){
+  const key=[row.kind,row.term,row.film_id,String(row.name_id)].join('\u0001');
+  if(expectedMask.has(key)&&expectedMask.get(key)!==Number(row.src_mask))films.add(row.film_id);
+ }
+ return films.size;
+}
+
+// A later bounded re-read is a separate operation. It does not prove why the historical capture differed.
+// `difference_persists` needs every candidate Film re-read, the same Film set, unchanged catalog facts
+// (a changed revision or a missing Film is `changed`), and the index difference still present. That is evidence
+// of current drift for those Films only. `not_reproduced` does not prove a torn capture: a repair in between
+// looks the same. Anything incomplete stays inconclusive.
+export function classifyIndexFollowUp({affectedFilms,observation=null}={}){
+ if(!affectedFilms)return {classification:'no_mismatch'};
+ if(affectedFilms>INDEX_FOLLOW_UP_MAX)return {classification:'inconclusive',reason:'over_cap'};
+ if(!observation)return {classification:'inconclusive',reason:'not_run'};
+ if(observation.complete!==true)return {classification:'inconclusive',reason:'incomplete'};
+ if(observation.factsChanged||observation.filmSetChanged||observation.absentFilm)return {classification:'inconclusive',reason:'changed'};
+ if(observation.differencePersists===true){
+  return {classification:'difference_persists',bounded:true,films:affectedFilms,currentDrift:true,historical:'inconclusive'};
+ }
+ return {classification:'not_reproduced',bounded:true,films:affectedFilms,provesTornCapture:false};
+}
+
 export function assertRebuiltSrcMask(catalog,termRows){
  const expected=new Map();
  for(const film of catalog.values()){
@@ -1260,13 +1314,6 @@ export function assertRebuiltSrcMask(catalog,termRows){
   throw new R2HarnessError('index_image_src_mask','rebuilt src_mask does not match the production builder',{rows,expected:expected.size,actual:(termRows||[]).length});
  }
  return {ok:true,rows:expected.size};
-}
-
-export function classifyIndexFollowUp({affectedFilms,followUpDiffers}={}){
- if(!affectedFilms)return {classification:'no_mismatch'};
- if(affectedFilms>INDEX_FOLLOW_UP_MAX)return {classification:'inconclusive',reason:'over_cap'};
- if(followUpDiffers==null)return {classification:'inconclusive',reason:'not_run'};
- return {classification:followUpDiffers?'writer_drift':'torn_capture',bounded:true,films:affectedFilms};
 }
 
 // Compare rebuilt name/gram/token/sort sets from catalog facts against loaded index rows (full sets, not counts alone).
@@ -1594,7 +1641,15 @@ async function runShadowLifecycleBody({
   counts[key]=Number(row?.n)||0;
  }
  if(counts.schema!==schemaPin)throw new R2HarnessError('schema_pin','shadow schema_contract.version must equal pin '+schemaPin,{actual:counts.schema,schemaPin});
+ // Redirects are not part of the index rebuild. Refuse them before the rebuild writes. Sort coverage is checked
+ // after the rebuild, because the index tables are still empty here.
+ if(counts.redirect_sources_still_films!==0){
+  throw new R2HarnessError('consistency_redirect','redirect from_id still present as film row',{n:counts.redirect_sources_still_films});
+ }
  if(indexMode!=='rebuild')consistencyChecks(counts);
+ else if(counts.film_search_sort_orphans!==0){
+  throw new R2HarnessError('consistency_orphans','film_search_sort orphans against film',{orphans:counts.film_search_sort_orphans});
+ }
 
  // Per-table loaded vs exported row counts (singletons verify/update still count as 1).
  const tableCounts={};
@@ -1623,8 +1678,8 @@ async function runShadowLifecycleBody({
  const aliasesPack=await qPaged('SELECT film_id, kind, value FROM film_alias','film_id, kind, value');
  const metadataPack=await qPaged('SELECT film_id, year, runtime, genres_json FROM film_metadata','film_id');
  const watchlistPack=await qPaged('SELECT film_id FROM watchlist_film','film_id');
- const termPack=await qPaged('SELECT kind, term, film_id, name_id FROM film_search_term','kind, term, film_id, name_id');
- const sortPack=await qPaged('SELECT film_id, sort_key, unnamed FROM film_search_sort','film_id');
+ const termPack=indexMode==='rebuild'?{rows:[],pages:0}:await qPaged('SELECT kind, term, film_id, name_id FROM film_search_term','kind, term, film_id, name_id');
+ const sortPack=indexMode==='rebuild'?{rows:[],pages:0}:await qPaged('SELECT film_id, sort_key, unnamed FROM film_search_sort','film_id');
  const catalogReadPages={
   film:filmsPack.pages,film_alias:aliasesPack.pages,film_metadata:metadataPack.pages,
   watchlist_film:watchlistPack.pages,film_search_term:termPack.pages,film_search_sort:sortPack.pages,
@@ -1633,8 +1688,8 @@ async function runShadowLifecycleBody({
  const aliases=aliasesPack.rows;
  const metadata=metadataPack.rows;
  const watchlist=watchlistPack.rows;
- const termRows=termPack.rows;
- const sortRows=sortPack.rows;
+ let termRows=termPack.rows;
+ let sortRows=sortPack.rows;
  const ownerAuth=await qOne('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
  assertOwnerMarker(ownerAuth,exported.owner_review_authority?.rows?.[0]);
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
@@ -1645,13 +1700,19 @@ async function runShadowLifecycleBody({
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
  let writerIntegrity=null;
+ const phaseBeforeRebuild=indexMode==='rebuild'?budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null}):null;
  if(indexMode==='rebuild'){
   runBudget.phase='writer_integrity';
-  writerIntegrity=writerIntegrityReport(catalog,exported.film_search_term?.rows||[],exported.film_search_sort?.rows||[]);
-  runBudget.writerIntegrity=writerIntegrity;
+  const integrity=writerIntegrityReport(catalog,exported.film_search_term?.rows||[],exported.film_search_sort?.rows||[]);
+  writerIntegrity=integrity.report;
+  runBudget.writerIntegrity=integrity.report;
+  runBudget.writerIntegrityPrivate=integrity.privateWitness;
   runBudget.phase='index_rebuild';
   const rebuilt=rebuiltIndexRows(catalog);
+  const fence={expectedUuid:expectedShadow.uuid,expectedName:expectedShadow.name,productionUuid:production.uuid};
+  await assertShadowWritable(shadowAdapter,fence);
   await loadTable(shadowAdapter,{id:'film_search_term',load:'insert'},rebuilt.terms,runBudget,{accounting:loadAccounting,pacer});
+  await assertShadowWritable(shadowAdapter,fence);
   await loadTable(shadowAdapter,{id:'film_search_sort',load:'insert'},rebuilt.sorts,runBudget,{accounting:loadAccounting,pacer});
   const recount={};
   for(const [key,sql] of Object.entries(CONSISTENCY_SQL)){
@@ -1669,24 +1730,26 @@ async function runShadowLifecycleBody({
   }
   const rebuiltTerms=await qPaged('SELECT kind, term, film_id, name_id, src_mask FROM film_search_term','kind, term, film_id, name_id');
   const rebuiltSorts=await qPaged('SELECT film_id, sort_key, unnamed FROM film_search_sort','film_id');
-  termRows.splice(0,termRows.length,...rebuiltTerms.rows);
-  sortRows.splice(0,sortRows.length,...rebuiltSorts.rows);
+  termRows=adoptReadback(rebuiltTerms.rows);
+  sortRows=adoptReadback(rebuiltSorts.rows);
   catalogReadPages.film_search_term=rebuiltTerms.pages;
   catalogReadPages.film_search_sort=rebuiltSorts.pages;
   tableCounts.film_search_term={exported:exported.film_search_term?.rows?.length??0,loaded:rebuilt.terms.length,source:'rebuilt'};
   tableCounts.film_search_sort={exported:exported.film_search_sort?.rows?.length??0,loaded:rebuilt.sorts.length,source:'rebuilt'};
  }
+ const phaseRebuild=indexMode==='rebuild'?budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null}):null;
  runBudget.phase='index_image';
  let image;
  try{
   image=indexImageConsistency(catalog,termRows,sortRows);
+  if(indexMode==='rebuild')assertRebuiltSrcMask(catalog,termRows);
  }catch(error){
   const d=error?.details||{};
   runBudget.indexImage={code:controlledCode(error?.code),expected:Number.isFinite(d.expected)?d.expected:null,actual:Number.isFinite(d.actual)?d.actual:null,
-   expectedOnly:d.expectedOnly||null,actualOnly:d.actualOnly||null,filmsOnBothSides:Number.isFinite(d.filmsOnBothSides)?d.filmsOnBothSides:null};
+   expectedOnly:d.expectedOnly||null,actualOnly:d.actualOnly||null,filmsOnBothSides:Number.isFinite(d.filmsOnBothSides)?d.filmsOnBothSides:null,
+   srcMaskRows:Number.isFinite(d.rows)?d.rows:null,srcMaskExpected:Number.isFinite(d.expected)?d.expected:null,srcMaskActual:Number.isFinite(d.actual)?d.actual:null};
   throw error;
  }
- if(indexMode==='rebuild')assertRebuiltSrcMask(catalog,termRows);
  const derived=deriveClassQueries(catalog);
 
  const deps={
@@ -1755,7 +1818,8 @@ async function runShadowLifecycleBody({
    export:phaseExport,
    load:budgetDelta(phaseExport,phaseLoad),
    catalog:budgetDelta(phaseLoad,phaseCatalog),
-   traversal:budgetDelta(phaseCatalog,phaseDone),
+   indexRebuild:phaseRebuild?budgetDelta(phaseBeforeRebuild,phaseRebuild):null,
+   traversal:budgetDelta(phaseRebuild||phaseCatalog,phaseDone),
   },
   budget:{
    pagesTotal:runBudget.pagesTotal,
@@ -1792,6 +1856,7 @@ export async function runOfflineLifecycle({
  budget=null,
  ReadModel=null,
  indexMode='captured',
+ wrapShadow=null,
 }={}){
  if(!sourceDb||!shadowDb)throw new R2HarnessError('configuration','runOfflineLifecycle requires sourceDb and shadowDb stand-ins');
  // Keyset regression: page-2 SQL for filtered owner_review_entry must AND, not double WHERE.
@@ -1804,7 +1869,7 @@ export async function runOfflineLifecycle({
  const shadow=createMeteredSqliteAdapter(shadowDb,{databaseId:shadowUuid,name:SHADOW_NAME,readOnly:false});
  return runShadowLifecycle({
   prodAdapter:prod,
-  shadowAdapter:shadow,
+  shadowAdapter:wrapShadow?wrapShadow(shadow):shadow,
   expectedShadow:{uuid:shadowUuid,name:SHADOW_NAME},
   pageRows,
   budget,

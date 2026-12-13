@@ -646,10 +646,72 @@ for(const [got,want] of [
  assert.equal(result.classes.length,8);
  assert.ok(result.classes.every(item=>item.parity&&item.parity.ok));
  assert.equal(/zqx|film:/.test(JSON.stringify(result.writerIntegrity)),false);
+ assert.equal(result.phases.indexRebuild!=null,true);
+ assert.equal(budget.writerIntegrityPrivate.films.length,1);
+ assert.equal(/film:/.test(JSON.stringify(Harness.extractStopEvidence(budget))),false);
 }
-assert.deepEqual(Harness.classifyIndexFollowUp({affectedFilms:3,followUpDiffers:true}),{classification:'writer_drift',bounded:true,films:3});
-assert.deepEqual(Harness.classifyIndexFollowUp({affectedFilms:3,followUpDiffers:false}),{classification:'torn_capture',bounded:true,films:3});
-assert.equal(Harness.classifyIndexFollowUp({affectedFilms:51,followUpDiffers:true}).classification,'inconclusive');
+{
+ const rows=Array.from({length:258215},(_,i)=>({i}));
+ const adopted=Harness.adoptReadback(rows);
+ assert.equal(adopted.length,258215);
+ assert.equal(adopted[258214].i,258214);
+}
+{
+ const catalogOf=ids=>new Map(ids.map(id=>[id,{id,displayTitle:'abc',originalTitle:null,aliases:[]}]));
+ const one=catalogOf(['film:1']);
+ const built=Harness.rebuiltIndexRows(one);
+ const masked=built.terms.map(row=>({...row,src_mask:Number(row.src_mask)^1}));
+ const maskOnly=Harness.writerIntegrityReport(one,masked,built.sorts);
+ assert.equal(maskOnly.report.affectedFilms,1);
+ assert.equal(maskOnly.report.terms.expectedOnly.rows,0);
+ assert.equal(maskOnly.report.terms.actualOnly.rows,0);
+ assert.ok(maskOnly.report.terms.srcMaskMismatch.rows>=1);
+ assert.equal(maskOnly.report.sort.valueMismatch,0);
+ const sortOnly=Harness.writerIntegrityReport(one,built.terms,built.sorts.map(row=>({...row,sort_key:'zzz'})));
+ assert.equal(sortOnly.report.affectedFilms,1);
+ assert.equal(sortOnly.report.sort.valueMismatch,1);
+ assert.equal(sortOnly.report.terms.srcMaskMismatch.rows,0);
+ const both=Harness.writerIntegrityReport(one,masked,built.sorts.map(row=>({...row,sort_key:'zzz'})));
+ assert.equal(both.report.affectedFilms,1,'one Film with a mask and a sort difference counts once');
+ const ids50=Array.from({length:50},(_,i)=>'film:'+(i+1));
+ const fifty=Harness.writerIntegrityReport(catalogOf(ids50),[],ids50.map(id=>({film_id:id,sort_key:'abc',unnamed:0})));
+ assert.equal(fifty.report.affectedFilms,50);
+ assert.equal(fifty.report.followUp,'eligible');
+ assert.equal(fifty.privateWitness.films.length,50);
+ assert.equal(/film:/.test(JSON.stringify(fifty.report)),false);
+ const ids51=Array.from({length:51},(_,i)=>'film:'+(i+1));
+ const fiftyOne=Harness.writerIntegrityReport(catalogOf(ids51),[],ids51.map(id=>({film_id:id,sort_key:'abc',unnamed:0})));
+ assert.equal(fiftyOne.report.affectedFilms,51);
+ assert.equal(fiftyOne.report.followUp,'over_cap');
+ assert.equal(fiftyOne.privateWitness,null);
+}
+assert.deepEqual(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:true,differencePersists:true}}).classification,'difference_persists');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:true,differencePersists:false}}).classification,'not_reproduced');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:true,differencePersists:false}}).provesTornCapture,false);
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:false}}).reason,'incomplete');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:true,factsChanged:true}}).reason,'changed');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:3,observation:{complete:true,absentFilm:true}}).reason,'changed');
+assert.equal(Harness.classifyIndexFollowUp({affectedFilms:51}).reason,'over_cap');
 assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no_mismatch');
+{
+ const budget=Harness.createBudget();
+ const sourceFile=migrated(Harness.SCHEMA_PIN);
+ Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+ let rebuildInserts=0;
+ await assert.rejects(()=>Harness.runOfflineLifecycle({
+  sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated(Harness.SCHEMA_PIN)),pageRows:2,budget,indexMode:'rebuild',
+  wrapShadow(adapter){
+   return {...adapter,async describe(){
+    const described=await adapter.describe();
+    if(budget.phase==='index_rebuild')return {uuid:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',name:'not-the-shadow'};
+    return described;
+   },db:{
+    prepare:(...args)=>adapter.db.prepare(...args),
+    batch:async statements=>{if(budget.phase==='index_rebuild')rebuildInserts+=statements.length;return adapter.db.batch(statements);},
+   }};
+  },
+ }),error=>error.code==='shadow_identity');
+ assert.equal(rebuildInserts,0);
+}
 
 console.log('ok film-search-r2-harness');

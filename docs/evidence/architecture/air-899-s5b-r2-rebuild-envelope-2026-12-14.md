@@ -42,13 +42,31 @@ Offline regressions: a stale captured gram completes traversal with `writerInteg
 
 ## Follow-up when the captured index differs
 
-Not part of the run, and not a full parity walk.
+Not part of the run, and not a full parity walk. `affectedFilms` is the **distinct** set of Films that have a missing key, an extra key, a `src_mask` mismatch or a sort mismatch. One Film with several of those counts once.
 
-- `followUp: 'eligible'` when the affected Films are at most `INDEX_FOLLOW_UP_MAX` (50). A separate GO may re-read only those Films' catalog facts and index rows. IDs stay in the operator's private memory.
-- The operator then calls `classifyIndexFollowUp`. A second difference is `writer_drift` for that bounded set. A clean second read is `torn_capture`.
-- Above 50 Films the status stays `inconclusive` (`over_cap`). No default full walk.
+- At most 50 Films (`followUp: 'eligible'`): the budget keeps a **private witness** (`writerIntegrityPrivate`): those Film ids and the captured term and sort rows for them. It is not in `extractStopEvidence`, the published result, logs or git. The operator holds it only until a separate follow-up GO, then deletes it.
+- Above 50 Films the witness is not kept (`over_cap`) and the finding stays inconclusive.
+- `classifyIndexFollowUp` does not prove the historical cause.
+  - `difference_persists` requires a complete re-read of the same Films, unchanged catalog facts (no revision change, no missing Film) and the index difference still present. That is current drift for those Films only. The historical capture stays inconclusive.
+  - `not_reproduced` means the difference is gone. A repair in between looks the same, so this does not prove a torn capture.
+  - An incomplete re-read or a changed Film set stays `inconclusive`.
 
-A bounded re-read is still not a catalog snapshot.
+## Operational inheritance
+
+This attempt inherits the [fourth-attempt envelope](air-899-s5b-r2-envelope4-proposal-2026-12-13.md), including Option B (`msWallTotal` 5,400,000 ms) when the GO repeats it. The default cap stays 1,800,000 ms.
+
+- Production `iptv` / `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`, schema pin 74, read-only export, `rows_written=0`.
+- Fresh shadow `iptv-s5b-r2-shadow`, schema 0001–0074, guarded drop and describe-gone. Chain digest from the fourth attempt: `5cc8c87ea24c53815b756310ce86b477f2f4200c60bacb88f2d5eb01c22abf40` (re-verify at preflight).
+- Pace 300 / 10,000 / 2,500 ms, request timeout 120 s, sticky STOP, one attempt, no retry.
+- `assertShadowWritable` runs before each rebuilt table. A wrong uuid or name writes nothing.
+- Redirect rows that are still Films stop the run before the rebuild writes. Sort coverage is checked after the rebuild.
+- Preflight re-checks the live schema, name, UUID and a free shadow name.
+
+## Cost at the fourth-attempt size (~258k term rows)
+
+- The captured index is still exported (a read) and is not inserted. The rebuilt image is inserted once, paced, about the same write volume as the fourth attempt's index load, plus one keyset readback (~260 requests at 1,000 rows).
+- Local memory holds the captured rows, the rebuilt rows and the readback at the same time. At a few hundred bytes per row object that is on the order of 100–200 MB. The readback is assigned by reference (`adoptReadback`); it is not spread into a call.
+- `phases.indexRebuild` is the rebuild writes and the readback, separate from traversal.
 
 ## Cost
 
@@ -73,13 +91,13 @@ On any error, `extractStopEvidence(budget)` now also carries `writerIntegrity`. 
 
 | Pin | Blob |
 | --- | --- |
-| harness | `aa232d52c66773f7becda34d195d085f4f1045a1` |
-| harness tests | `b844e6ee2697e5de21c20b9ed3c02563e819264b` |
+| harness | `f0561168bf02d5563e61d67920e284cab3e35493` |
+| harness tests | `52de1f300c93e51f61aea5bf35ac7d22447294d3` |
 | reader | `963e8aa440c602305bd2cd23fc349cffa39d25f1` (unchanged) |
 | index builder `src/domain/film-search-index.js` | `4e4184a14a7f90d3cc7106b7f9b6ddb1df9bceea` (unchanged) |
 | canonical read model | `8241fcd11ab1ebbba4a2f24abaf854d9bfc37033` (unchanged) |
 | W2 adapter | `60686dbed6b7af643d965197c7fb82cc195ba675` (unchanged) |
-| runbook | `c0376eb72cf2a409248dc742f8f1c0b7de6bea4e` |
+| runbook | `dc91acce2ff8e858ae26d7b3188030a546e43078` |
 | `CLASSES_DIGEST` | `f1878a69bade108e9285e9c148bba24a4e0f63d96cecab268abb89c187b8589b` (unchanged) |
 
 Schema pin stays 74. The live schema, the production name and UUID, and a free shadow name are re-checked at the authorized preflight.
