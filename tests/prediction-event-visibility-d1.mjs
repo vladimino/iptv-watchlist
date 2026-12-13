@@ -266,22 +266,81 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  // The contract-bound maximum itself (100 films x title 200 x three authors of 80) is over the outbox's admission bounds (65,536 characters, one 100 KB statement): the outbox refuses it before this adapter is ever asked.
  const full=await V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(80),'ж'.repeat(80),'ж'.repeat(80)]));
  assert.deepEqual([full.admissible,full.fits],[false,false],'the cap maximum is not admissible ('+full.eventChars+' characters, '+full.detailsBytes+' bytes)');
- // A window remains: payloads the outbox ADMITS (under 65,536 characters and under its 100 KB statement) whose mapped details are still above the 90,000-byte inline bound. Characters are not bytes, so the column bound does not prove the inline path.
+ // The criterion of this adapter is the EXACT fit of the mapped parent statement (SQL text + every bound value) within the documented 100,000-byte D1 statement, not the conservative 90,000-byte inline bound of the
+ // shared publisher (AIR-720 P1.4a): payloads the outbox ADMITS under 65,536 characters and one 100 KB statement are mostly above 90,000 bytes of details in Cyrillic or four-byte text, and still fit one statement.
  const cyr=await V.measureOutboxEvent(build(()=>'ж'.repeat(200),()=>['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)]));
  const four=await V.measureOutboxEvent(build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]));
- for(const item of [cyr,four]){assert.equal(item.admissible,true,'admissible: '+item.eventChars+' characters');assert.equal(item.fits,false,'but '+item.detailsBytes+' bytes exceed the inline bound of '+item.inlineBoundBytes);}
- // Refused whole, never truncated: nothing visible, the row stays pending, the drain counts the attempt.
- const huge=build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]);
- const w=world();
- const admitted=await admitStop(w,'big',huge);
- assert.ok(admitted,'the 65,536-character column bound admits it');
- const measured=await V.measureOutboxEvent(admitted.event);assert.equal(measured.fits,false);assert.equal(measured.admissible,true);
- const stored=outboxRow(w.file,'stop:big').event_json;
- assert.equal(await code(V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD})),'event_inline_bound_exceeded');
- assert.equal(count(w.file,'event_record'),0);assert.equal(outboxRow(w.file,'stop:big').state,'pending');assert.equal(outboxRow(w.file,'stop:big').event_json,stored,'the payload is untouched');
- const swept=await drive(w);
- assert.deepEqual([swept.checked,swept.delivered,swept.failed,swept.codes.event_inline_bound_exceeded],[1,0,1,1]);
- assert.equal(outboxRow(w.file,'stop:big').attempts,1,'the existing failure accounting applies: one counted failure per drain delivery (3 attempts inside it), the 8th quarantines');
+ for(const item of [cyr,four]){assert.equal(item.admissible,true,'admissible: '+item.eventChars+' characters');assert.ok(item.detailsBytes>item.inlineBoundBytes,'above the global inline bound ('+item.detailsBytes+')');assert.equal(item.fits,true,'and within the exact parent statement fit: '+item.parentStatementBytes+' of '+item.statementLimitBytes);}
+ // Both admitted oversize fixtures are PUBLISHED atomically, read back with their digest, and the Event equals the legacy shape (reader parity).
+ for(const [name,shape] of [['cyr',build(()=>'ж'.repeat(200),()=>['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)])],['four',build(()=>'😀'.repeat(150),()=>['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)])]]){
+  const w=world();
+  const admitted=await admitStop(w,'wide-'+name,shape);
+  assert.ok(admitted,name+': admitted');
+  const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+  assert.equal(out.outcome,'published',name);
+  assert.equal(count(w.file,'event_record'),1);assert.equal(outboxRow(w.file,'stop:wide-'+name).state,'delivered');
+  const read=await Store.readEvent(w.env,shape.id);
+  assert.equal(read.row.gen,out.gen,'the stored details reproduce the admission digest');
+  const stored=JSON.parse(read.row.details);
+  const expected={};for(const key of Object.keys(shape))if(!V.TRANSPORT_FIELDS.includes(key))expected[key]=shape[key];
+  assert.deepEqual(stored,expected,'semantic equality with the admitted payload (no truncation, no lossy conversion)');
+  assert.ok(Buffer.byteLength(read.row.details)>Store.INLINE_MAX_DETAILS_BYTES);
+  // the replay of the delivered row is a no-op
+  const again=await V.publishOutboxRow(w.env,await w.auth(),await Aux.readOutboxRow(w.db,'stop:wide-'+name),{guard:GUARD});
+  assert.equal(again.outcome,'already_delivered');assert.equal(count(w.file,'event_record'),1);
+ }
+ // REAL producer-shaped residual shapes, WITHIN the actual caps (title 200 characters, three authors of at most 80, 100 films; `eventFilmIdentity`/`compactEventSource`): admitted by the outbox (65,536 characters and its
+ // statement budget) yet above the exact parent-statement fit. Found by scanning the author length, never by padding beyond a cap. Cyrillic and apostrophe-heavy text (an apostrophe is doubled in the rendered statement).
+ const residual=async(unit,authorUnit=unit)=>{
+  for(let k=0;k<=80;k++){
+   const event=build(()=>unit.repeat(200),()=>[authorUnit.repeat(k),authorUnit.repeat(k),authorUnit.repeat(k)]);
+   const m=await V.measureOutboxEvent(event);
+   if(m.admissible&&!m.fits)return {event,k,m};
+  }
+  return null;
+ };
+ const found={cyr:await residual('ж'),apostrophe:await residual("'"),mixed:await residual('é')};
+ assert.ok(found.cyr,'a real Cyrillic shape within the caps is admitted but above the exact parent fit');
+ for(const [name,hit] of Object.entries(found)){
+  if(!hit)continue;
+  const w=world();
+  const admitted=await admitStop(w,'frozen-'+name,hit.event);
+  assert.ok(admitted,name+': admitted');
+  const out=await V.publishOutboxRow(w.env,await w.auth(),admitted,{guard:GUARD});
+  assert.equal(out.outcome,'published',name+': delivered from the frozen row ('+hit.m.parentStatementBytes+' parent bytes)');
+  assert.equal(count(w.file,'event_record'),1);assert.equal(outboxRow(w.file,'stop:frozen-'+name).state,'delivered');
+  const read=await Store.readEvent(w.env,hit.event.id);
+  assert.equal(read.row.gen,out.gen,name+': the stored details reproduce the admission digest');
+  const expected={};for(const key of Object.keys(hit.event))if(!V.TRANSPORT_FIELDS.includes(key))expected[key]=hit.event[key];
+  assert.equal(read.row.details,JSON.stringify(expected),name+': byte-identical details text (semantic and digest equality)');
+  assert.equal((await V.publishOutboxRow(w.env,await w.auth(),await Aux.readOutboxRow(w.db,'stop:frozen-'+name),{guard:GUARD})).outcome,'already_delivered');
+ }
+ {
+  const hit=found.cyr;
+  // a body that changes between the JS check and the commit (SAME digest column, SAME length) aborts the whole batch: nothing visible, the row stays pending
+  const t=world();
+  const admitted=await admitStop(t,'tamper',hit.event);
+  t.hooks.beforeBatch=async()=>{sql(t.file,"UPDATE prediction_event_outbox SET event_json=replace(event_json,'film:0000000001','film:0000000002') WHERE event_key='stop:tamper'");};
+  const tauth=await t.auth();
+  const refusal=await code(V.publishOutboxRow(t.env,tauth,admitted,{guard:GUARD}));
+  assert.ok(refusal,'a same-digest changed body is refused: '+refusal);
+  assert.equal(count(t.file,'event_record'),0);assert.equal(outboxRow(t.file,'stop:tamper').state,'pending');
+  // a lost reply after the commit: the row is delivered and the Event proven visible; a rollback (before the batch) leaves nothing
+  const l=world();
+  const row=await admitStop(l,'lost',hit.event);
+  const lauth=await l.auth();// the authority read is itself a batch: read it before arming a hook
+  l.hooks.afterBatch=async()=>{throw new Error('D1_ERROR: network connection lost');};
+  const confirmed=await V.publishOutboxRow(l.env,lauth,row,{guard:GUARD});
+  assert.equal(confirmed.outcome,'confirmed');assert.equal(count(l.file,'event_record'),1);assert.equal(outboxRow(l.file,'stop:lost').state,'delivered');
+  const r=world();
+  const rrow=await admitStop(r,'rolled',hit.event);
+  const rauth=await r.auth();
+  r.hooks.beforeBatch=async()=>{throw new Error('D1_ERROR: network connection lost');};
+  assert.ok(await code(V.publishOutboxRow(r.env,rauth,rrow,{guard:GUARD})));
+  assert.equal(count(r.file,'event_record'),0);assert.equal(outboxRow(r.file,'stop:rolled').state,'pending');
+ }
+ // The ONLY refusal left is an event above the 2,000,000-byte column, which the outbox's own admission can never produce.
+ console.log('prediction details: frozen-row delivery covers shapes up to the outbox admission bound; residual shapes found:',Object.entries(found).filter(([,h])=>h).map(([n,h])=>n+'@k='+h.k).join(', '));
 }
 
 // ---- P18 journal: active journaling composes with the visibility batch -----------------------------------------------------------------------------------------------------------------------------
@@ -346,7 +405,12 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
 // ---- re-review P1.2: a recovered run is superseded whatever its payload (no Event plan, no inline bound, zero attempts) --------------------------------------------------------------------------------
 {
  const w=world();
- const huge=terminal('rbig',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+i,title:'😀'.repeat(150),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['😀'.repeat(10),'😀'.repeat(10),'😀'.repeat(10)]}})),failure:[]}});
+ let huge=null;
+ for(let k=0;k<=80&&!huge;k++){
+  const candidate=terminal('rbig',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+i,title:'ж'.repeat(200),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['ж'.repeat(k),'ж'.repeat(k),'ж'.repeat(k)]}})),failure:[]}});
+  const m=await V.measureOutboxEvent(candidate);if(m.admissible&&!m.fits)huge=candidate;
+ }
+ assert.ok(huge,'a within-cap admitted payload above the exact parent fit');
  const row=await admitStop(w,'rbig',huge);
  assert.equal((await V.measureOutboxEvent(row.event)).fits,false,'the fixture is an admitted, uninlinable payload');
  sql(w.file,"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('rbig',0,'"+STAMP+"','"+JSON.stringify({recoveredByRunId:'r9'})+"')");
@@ -410,6 +474,38 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  assert.equal((await V.publishOutboxRow(env,await auth(),admitted,{guard:{runId:'r1',epoch:1,token:null}})).outcome,'already_delivered');
 }
 
+// ---- AIR-720 P1.4a: the SAME legal historical wide shape through the ARCHIVE import (the real import statement envelope: archive insert, sort key, legacy key) -------------------------------------------------
+{
+ const wide=terminal('archwide',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+i,title:'ж'.repeat(200),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['ж'.repeat(50),'ж'.repeat(50),'ж'.repeat(50)]}})),failure:[]}});
+ const iw=importWorld({source:memorySource({pageSize:5})});
+ putLegacy(iw.source,wide);
+ assert.equal((await Import.listingPass(iw.env,iw.source)).state,'complete');
+ await Import.readPass(iw.env,iw.source);
+ const applied=await Import.applyPass(iw.env,iw.source);
+ assert.equal(applied.imported,1,'the admitted oversize historical shape imports whole: '+JSON.stringify(applied));
+ const row=sql(iw.file,"SELECT origin,length(CAST(details AS BLOB)) AS bytes,gen,rev_digest FROM event_record WHERE id='"+wide.id+"'")[0];
+ assert.equal(row.origin,'archive');assert.ok(Number(row.bytes)>Store.INLINE_MAX_DETAILS_BYTES,'above the global inline bound, stored whole: '+row.bytes);
+ const read=await Store.readEvent(iw.env,wide.id);
+ assert.equal(read.row.gen,row.gen);
+ const expected={};for(const key of Object.keys(wide))if(!V.TRANSPORT_FIELDS.includes(key))expected[key]=wide[key];
+ assert.deepEqual(JSON.parse(read.row.details),expected,'semantic equality with the frozen legacy payload');
+ // The former ARCHIVE residual: a legal historical shape whose rendered ARCHIVE statement does not fit one operator literal statement (100,000 bytes) is NOT an exception any more: the archive bound is the
+ // 2,000,000-byte column and the operator transports the oversized parent INSERT with bound parameters inside the same atomic batch (tests/events-history-import-bound-transport.mjs proves that transport).
+ {
+  const mk=k=>terminal('archres',{details:{processed:100,success:Array.from({length:100},(_,i)=>({filmId:'film:'+('0'.repeat(10)+i).slice(-10),title:'ж'.repeat(200),year:2000,status:'created',rating:3.5,source:{kinds:['metadata','model_knowledge','web_research'],accesses:['full_text','partial_text','search_snippet'],authors:['ж'.repeat(k),'ж'.repeat(k),'ж'.repeat(k)]}})),failure:[]}});
+  const ev=mk(61);
+  const probe=await V.measureOutboxEvent(ev);assert.equal(probe.admissible,true);assert.equal(probe.fits,false,'a live-admitted residual shape');
+  const rw=importWorld({source:memorySource({pageSize:5})});
+  putLegacy(rw.source,ev);
+  await Import.listingPass(rw.env,rw.source);
+  await Import.readPass(rw.env,rw.source);
+  const done=await Import.applyPass(rw.env,rw.source);
+  assert.equal(done.imported,1,JSON.stringify(done));
+  assert.equal(count(rw.file,'event_import_exception'),0,'no exception: nothing is parked');
+  assert.equal(Number(sql(rw.file,"SELECT length(CAST(details AS BLOB)) AS b FROM event_record WHERE id='"+ev.id+"'")[0].b),probe.detailsBytes,'stored whole, byte for byte');
+ }
+}
+
 // ---- re-review P1.1: an incomplete stored generation is never acknowledged (the real schema intact) -------------------------------------------------------------------------------------------------
 {
  const w=world();
@@ -447,10 +543,13 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  // the genuine twin and the actual archive replay (above) still pass
 }
 
-// ---- inertness -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- AIR-720: the Worker reaches the adapter only through the bundle scope and only on the d1 route of the marker ---------------------------------------------------------------------------------
 {
  const fs=await import('node:fs');
- const imports=['src/worker.js','src/enrichment.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
- assert.equal(/prediction-event-visibility-d1|PredictionEventVisibility/.test(imports),false,'no Worker path imports the adapter: it is inert');
+ const enrichment=fs.readFileSync('src/enrichment.js','utf8');
+ assert.equal(/from\s+'[^']*prediction-event-visibility-d1/.test(enrichment),false,'no ES import: the bundle scopes it');
+ const at=enrichment.indexOf('PredictionEventVisibilityD1.publishOutboxRow');
+ assert.ok(at>0&&enrichment.lastIndexOf("route==='d1'",at)>enrichment.lastIndexOf('async function auxFlushRow',at),'auxFlushRow uses it only on the d1 route');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes('src/prediction-event-visibility-d1.js'));
 }
 console.log('prediction event visibility d1: one-batch visibility and delivered, lost reply, fences, concurrent replay, superseded, quarantine, skipped cap, compaction, sizing gate, journal, inert');

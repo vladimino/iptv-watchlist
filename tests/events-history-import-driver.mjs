@@ -37,7 +37,8 @@ const driveSweep=async(w,kind,maxRows)=>{
 // ---- argument gates: a write command cannot be armed by accident, and there is no final/switch command ----
 {
  const reason=argv=>{try{parseArgs(argv);return null;}catch(error){return error.reason;}};
- assert.equal(reason(writeArgs('listing',['--kind','final'])),'listing_kind_not_allowed','the final fenced pass is AIR-720, never this driver');
+ assert.equal(reason(writeArgs('listing',['--kind','final'])),null,'the final kind passes the same pin/GO gates; it EXECUTES only under a closed, drained admission');
+ assert.equal(reason(writeArgs('listing',['--kind','other'])),'listing_kind_not_allowed');
  assert.equal(reason(writeArgs('listing',['--kind','baseline'])),null);
  assert.equal(reason(['--listing','--kind','baseline','--target','iptv','--operator-sha256',SHA,'--go',GO]),'confirm_required');
  assert.equal(reason(['--listing','--kind','baseline','--target','iptv','--confirm','listing','--operator-sha256','0'.repeat(64),'--go',GO]),'operator_sha256_mismatch');
@@ -292,6 +293,26 @@ const writeBatchesOf=calls=>calls.filter(call=>call.body&&JSON.parse(call.body).
   ()=>runEventsHistoryImportProduction({argv:writeArgs('listing',['--kind','baseline','--out-file','/nonexistent-air795-dir/out.json']),env:REST_ENV,fetchImpl:mock.fetchImpl,source:w.source,binding:null,out:()=>{}}),
   error=>error.details?.writeState==='committed'&&error.details?.writes===true);
  assert.equal(count(w,'event_import_pass',"state='complete'"),1,'the listing really committed before the local file failure');
+}
+
+// ---- the final fenced pass runs only under a closed, drained admission (H-3) ----
+{
+ const fs2=fs;
+ const CARRIER=fs2.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
+ const w=world({source:memorySource({pageSize:2})});
+ putLegacy(w.source,legacy('f0','epg',T(0),{films:0}));
+ const refused=async()=>{try{await run(w,writeArgs('listing',['--kind','final']));return null;}catch(error){return error.reason;}};
+ assert.equal(await refused(),'final_pass_requires_drained_admission','carrier absent: refused before any write');
+ assert.equal(count(w,'event_import_pass'),0);
+ const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+ assert.equal(await refused(),'final_pass_requires_drained_admission','admission open: refused');
+ w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:00:00.000Z',reason='c2' WHERE id=1");
+ w.sql("INSERT INTO event_write_inflight (token,writer,registered_at) VALUES ('t1','discovery','2026-12-12T09:59:00.000Z')");
+ assert.equal(await refused(),'final_pass_requires_drained_admission','closed but an unresolved registration: refused');
+ assert.equal(count(w,'event_import_pass'),0,'nothing was written by any refusal');
+ w.sql("DELETE FROM event_write_inflight");
+ const ok=await run(w,writeArgs('listing',['--kind','final']));
+ assert.equal(ok.summary.kind,'final');assert.equal(count(w,'event_import_pass',"kind='final'"),1);
 }
 
 // ---- dormancy: the Worker never reaches this driver, and it contains no switch writer ----
