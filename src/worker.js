@@ -796,7 +796,7 @@ async function catalogFilmRoute(env,tmdbId){
   try{
    if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
     const reader=typeof FilmReadinessBinding!=='undefined'&&typeof FilmReadinessBinding.workerPredictionReader==='function'?FilmReadinessBinding.workerPredictionReader():null;
-    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,{...(reader?{predictionReader:reader}:{}),predictionRead:predictionReadOf(env)});
+    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,{...(reader?{predictionReader:reader}:{}),predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
     aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
     aggregateActive=true;
    }

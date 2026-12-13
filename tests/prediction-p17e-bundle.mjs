@@ -319,4 +319,31 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const moved=await run(L.loadBundle('seam',{seam:{...seam,route:(()=>{let n=0;return async()=>({route:'film_id',token:++n>=reads?'t2':'t1'});})()}}));
  assert.equal(moved.status,503,'a re-token before the dimensions are derived refuses the health answer');
 }
+// Readiness under `film_id`, successful: the evidence is the canonical Film's relational fingerprint and the REAL P5 planner's verdict under the seam context, fenced by the route pins. A healthy
+// relational Film reaches a known prediction readiness; the planner's refresh verdict, a missing context or a re-token leave it unknown, never guessed.
+{
+ const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
+ const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
+ const plannerOf=verdict=>(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict,migration:false}]))});
+ const context=async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'});
+ const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+ const seam={route:async()=>({route:'film_id',token:'t1'}),planner:plannerOf('compatible'),context,recovery:async()=>RECOVERY};
+ const file=await L.baseWorld(),objects=L.activeProfile(file);
+ const ready=async(s,{verdictless=false}={})=>{const b=L.loadBundle('seam',{seam:s});const e=L.envOf(file,{objects});
+  const r=await b.FilmAggregateRoute.handleFilmAggregateRoute(new Request('https://x/api/internal/film-aggregate?id=tmdb_5'),e.env,{predictionRead:b.predictionReadOf(e.env),filmIdVerdict:verdictless?null:b.PredictionWiring.readinessVerdictFor(e.env)});
+  const body=await r.json();return {status:r.status,value:body.readiness?.predictionReady?.value,legacy:legacyOf(e.texts)};};
+ const healthy=await ready(seam);
+ assert.equal(healthy.status,200);assert.notEqual(healthy.value,'unknown','a healthy relational Film has a known P6 prediction readiness under film_id');
+ assert.deepEqual(healthy.legacy,[],'no legacy prediction read');
+ assert.equal(healthy.value,true,'P6: present fingerprint and prediction, compatible verdict, complete canonical coverage');
+ assert.equal((await ready({...seam,planner:plannerOf('stale'),context:async()=>({...(await context()),profileHash:HX('profile-2'),profileVersion:2})})).value,false,'a newer profile with a stale verdict is the planner\'s refresh: P5 incompatible');
+ assert.equal((await ready({...seam,recovery:async()=>({...RECOVERY,deniesPrediction:()=>true})})).value,'unknown','a recovery denial is not a verdict');
+ assert.equal((await ready({...seam,recovery:async()=>({...RECOVERY,ready:false})})).value,'unknown','a recovery provider that is not ready leaves coverage incomplete');
+ assert.equal((await ready({...seam,planner:plannerOf('unknown'),context:async()=>({...(await context()),profileHash:HX('profile-2'),profileVersion:2})})).value,'unknown','an unclassified planner verdict stays unknown');
+ assert.equal((await ready(seam,{verdictless:true})).value,'unknown','without the P5 verdict the evidence stays unknown');
+ assert.equal((await ready({route:seam.route})).value,'unknown','without planner and context (P11 inputs) the evidence stays unknown');
+ let reads=0;await ready({...seam,route:async()=>{reads++;return {route:'film_id',token:'t1'};}});
+ assert.equal((await ready({...seam,route:(()=>{let n=0;return async()=>({route:'film_id',token:++n>=reads?'t2':'t1'});})()})).value,'unknown','a re-token at the closing pin refuses the evidence');
+ assert.equal((await ready({...seam,context:async()=>{throw new Error('context_unreadable');}})).value,'unknown');
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');
