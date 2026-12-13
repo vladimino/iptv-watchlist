@@ -1607,7 +1607,7 @@ async function watchlistDiscoveryReadout(env,data,pinned){
   if(family===null){try{family=await IdentityEvidenceRefusal.refusalFamilyStatus(env);}catch{family='damaged';}}
   if(family==='ledger_absent'||family==='refusal_family_not_installed')return 'unavailable';
   if(family!=='ready')return 'unknown';
-  const read=await ClaimLedgerVeto.readClaimLedgerLookup(env.DB,{scheme:'letterboxd_lid',id:String(lid)});
+  const read=await ClaimLedgerVeto.readClaimLedgerLookup(FilmPersonAuthority.database(env),{scheme:'letterboxd_lid',id:String(lid)});
   return read.unresolved?'conflict':read.observations.length?'recorded':'none_recorded';
  };
  let out;
