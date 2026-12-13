@@ -1,7 +1,7 @@
-// ADR 0256 slice S7, DORMANT. Discovery's immediate, reconcile and sweep admission through the existing unified commit, for a verified eligible TMDB movie
-// whose Letterboxd id is unknown. Nothing imports this module from a Worker route, job, cron, producer or Admin action, and it is not bundled. It makes no
-// upstream request and retains no raw TMDB document: the proof is recomputed from the committed `discovery_admission` row the caller already stored.
-// The live Discovery writer remains `mutateFilm` in src/canonical-discovery-admission-producer.js until a separately gated activation replaces that call.
+// ADR 0256 slice S7. Discovery's immediate, reconcile and sweep admission through the existing unified commit, for a verified eligible TMDB movie whose
+// Letterboxd id is unknown. The Discovery admission producer calls `reconcileDiscoveryMovie`. This module makes no upstream request and retains no raw TMDB
+// document: the proof is recomputed from the committed `discovery_admission` row the caller already stored. `applyDiscoveryAdmission` remains the historical
+// `mutateFilm` unit and is not called from here.
 import {database,failed,many,one} from './film-person-authority.js';
 import {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest} from './film-admission-unified.js';
 
@@ -43,9 +43,9 @@ export async function reconcileDiscoveryMovie(env,tmdbId,{now}={}){
  return admitDiscoveryMovie(env,row,{now});
 }
 
-// Sweep: current movie admissions that have no trusted canonical Film, bounded by `limit`. `deadline` is the same stop the live `admitDiscoveryFilms` uses
-// (`Date.now()>=deadline` before the sample and between rows). A past deadline attempts nothing. Refused rows stay eligible to be sampled again, and the random
-// order means a later call can reach a movie this call did not draw. Nothing here is wired into the live producer.
+// Sweep helper for a direct caller. The live producer keeps its own sample and calls `reconcileDiscoveryMovie`, so this function is not that loop.
+// `deadline` is the same stop (`Date.now()>=deadline` before the sample and between rows). A past deadline attempts nothing. Refused rows stay eligible to be
+// sampled again, and the random order means a later call can reach a movie this call did not draw.
 export async function sweepDiscoveryMovies(env,{limit=5,now,deadline=null}={}){
  if(!Number.isInteger(limit)||limit<1)throw failed('film_person_invalid');
  const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;

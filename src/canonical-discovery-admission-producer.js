@@ -1,7 +1,6 @@
 // AIR-374 P3c, the `film_mutation` unit of the DISCOVERY ADMISSION producer (ADR 0126 decision 2: the kind `film_mutation` belongs to the Discovery admission; ADR 0119 receipts). A verified movie id (a `tmdb_<n>` key) of a Discovery catalog
 // admission becomes a canonical Film that carries the trusted `tmdb` external id (and the title when the Film has none), or lands on the Film that already holds that id. The unit never merges, never removes and never rewrites what is stored.
-// ONE write path: the existing fenced writer `mutateFilm` (src/canonical-mutations.js) with `receiptMark`, so the mutation and its applied receipt are ONE fenced batch (atomic). Nothing in this module changes a canonical table by SQL.
-// The TMDB-only unified commit (src/discovery-unified-admission.js) is dormant and is not called here. Replacing this write is a separately gated activation.
+// The live call site and the `film_mutation` replay admit through the unified TMDB-only commit (src/discovery-unified-admission.js). `applyDiscoveryAdmission` remains the historical `mutateFilm` unit: the chunk, the authority hook and receipt replay do not call it. An open `film_mutation` receipt is settled by that unified commit and then abandoned; it is never marked applied by a second writer. Nothing in this module changes a canonical table by SQL.
 // Route gate: the marker is read ONCE through `writerRoute` (src/canonical-writer-route.js). Unless it is `open` (writer `canonical`) the unit returns `skipped` before any other statement (the projector stays the only canonical writer at `legacy`,
 // `r2` and `prepared`); `held` and an unreadable marker throw, a producer defers and never falls back to R2.
 // Identity safety (typed refusals BEFORE any receipt, never a silent remap):
@@ -14,6 +13,7 @@
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
 import {reconcileOwnOrigin} from './canonical-producer-adapters.js';
 import {mutateFilm} from './canonical-mutations.js';
+import {reconcileDiscoveryMovie} from './discovery-unified-admission.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -89,11 +89,19 @@ export function discoveryAdmissionOperation({replan,now=()=>new Date().toISOStri
    const plan=await planOf(env,found.input);
    return {digest:plan?.noop?receipt.contentDigest:null,revision:plan?plan.revision:await revisionOf(database(env),target.id)};
   },
-  replay:async(env,receipt,ctx)=>{
+  replay:async(env,receipt)=>{
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeUnit(env,found.input,receipt.requestId,ctx,now);
+   const done=await reconcileDiscoveryMovie(env,found.input.tmdbId,{now});
+   if(done.outcome==='admitted'||done.outcome==='attached'||done.outcome==='present')return {released:true,errorClass:'settled_by_film_admission'};
+   // A row that disappeared, or a commit that did not finish, keeps the receipt. A terminal refusal does not.
+   if(done.reason==='source_unavailable'||done.outcome==='source_unavailable'||done.outcome==='wait'||done.outcome==='deferred'||done.outcome==='unknown'||done.outcome==='failed')throw failed('film_person_precondition');
+   if(done.outcome==='refused'||done.outcome==='conflict'||done.outcome==='redirect'){
+    const reason=done.outcome==='redirect'?'film_person_redirect':typeof done.reason==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(done.reason)?done.reason:'admission_refused';
+    return {released:true,errorClass:reason};
+   }
+   throw failed('film_person_precondition');
   },
   revalidate:async(env,receipt)=>{
    const found=await planned(receipt);
@@ -134,8 +142,6 @@ async function applyRouted(env,{event,input,replan,now,policy=RETRY_POLICY}={}){
 // ---- the call site (the Discovery admission commit): bounded, never throws, never delays discovery beyond its own deadline ----
 export const ADMIT_PER_CALL=10;
 export const SWEEP_PER_CALL=5;
-const ADMISSION_EVENT='discovery:admission';
-const SWEEP_EVENT='discovery:sweep';
 const clockOf=now=>typeof now==='function'?now:()=>now||new Date().toISOString();
 const titleOf=payload=>{try{const value=JSON.parse(payload)?.title;return typeof value==='string'?value:null;}catch{return null;}};
 // The unit input of a Discovery film key and entry: a verified movie only. An admission entry is verified when its canonicalIdentity is `tmdb:<tmdbId>` (the writer validates it); a `tmdb_tv*` key, a TV entry, a key whose id is not the entry's tmdbId or
@@ -232,7 +238,7 @@ export function discoveryAdmissionRegistry(env,now){
 // due receipts (bounded) and sweeps at most SWEEP_PER_CALL current movie admissions that have no trusted canonical Film. It NEVER throws: discovery keeps its own outcome; a typed refusal is counted, a failed unit keeps its pending
 // receipt for the reconcile. `deadline` (epoch ms) stops the work between units.
 // A `projector` route (the marker below `open`) is remembered for ROUTE_SKIP_MS per database binding, so the long `prepared` wait costs no marker read per admission batch. Only the SKIP is cached, and it can only delay canonical admission:
-// every canonical write re-reads and fences the marker inside its own batch (`mutateFilm` asserts the generation), and the sweep admits what was missed once the marker is `open`. `routeSkipMs: 0` reads every time.
+ // every canonical write re-reads and fences its authority inside its own batch, and the sweep admits what was missed once the marker is `open`. `routeSkipMs: 0` reads every time.
 export const ROUTE_SKIP_MS=60000;
 const skipUntil=new WeakMap();
 export const LOCALIZATION_PER_CALL=5;
@@ -318,12 +324,15 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
   }
  };
  let attempts=0;
- const unit=async(input,event)=>{
+ const unit=async input=>{
   attempts++;
   let result;
   try{
-   result=await applyRouted(env,{event,input,now:clock});
-   if(result.state==='noop')out.noop++;else if(result.state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
+   const done=await reconcileDiscoveryMovie(env,input.tmdbId,{now:clock});
+   const missing=done.reason==='source_unavailable'||done.outcome==='source_unavailable';
+   const refusal=!missing&&(done.outcome==='refused'||done.outcome==='conflict'||done.outcome==='redirect');
+   result={state:done.outcome==='admitted'||done.outcome==='attached'?'applied':done.outcome==='present'?'noop':refusal?'refused':'unsettled'};
+   if(result.state==='noop')out.noop++;else if(result.state==='refused')out.refused++;else if(result.state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
   }catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;
    return;
@@ -335,7 +344,7 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
  for(const key of keys){
   if(late()||attempts>=admitLimit){out.deferred++;continue;}
   const input=admissionInput(key,films[key],clock());
-  if(input)await unit(input,ADMISSION_EVENT);
+  if(input)await unit(input);
  }
  try{
   if(!late()){const settled=await reconcileOwnOrigin(env,{origin:DISCOVERY_ORIGIN,operations:discoveryAdmissionRegistry(env,now),now:clock});out.reconciled=Number(settled?.considered??settled?.results?.length??0);}
@@ -349,7 +358,7 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
     let entry=null;
     try{entry=JSON.parse(row.payload_json);}catch{entry=null;}
     const input=admissionInput('tmdb_'+row.tmdb_id,entry,clock());
-    if(input)await unit(input,SWEEP_EVENT);
+    if(input)await unit(input);
    }
   }
  }catch{out.failed++;}

@@ -2,10 +2,15 @@
 // and the real GET /api/events route (publication reader, real catalog reader, real canonical resolver) then names Wolf Man «Вульфмен» in Started and Watchlist events for both id spellings, while Verity and every
 // stored fact stay as they were. Offline: sqlite D1 stand-in, no production read. A read writes nothing and the stored event bytes are unchanged.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import {run,film,seed,route,by,AT} from './event-film-titles-lib.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {admitDiscoveryFilms} from '../src/canonical-discovery-admission-producer.js';
+const policyContext=vm.createContext({console});
+vm.runInContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),policyContext);
+globalThis.policyExcludedPresentedFilm=policyContext.policyExcludedPresentedFilm;
 
 const proof={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'};
 const entry={id:'tmdb_710295',tmdbId:710295,canonicalIdentity:'tmdb:710295',title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:proof};
@@ -13,7 +18,7 @@ const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
 const file=migrated();
-run(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;"+BASELINE);
+run(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z' WHERE id=1;"+BASELINE);
 run(file,film('film:tmdb:710295',[['tmdb','710295'],['letterboxd','qzSI']])+film('film:tmdb:1002',[['tmdb','1002']],['provisional','Тайный дневник Верити'])+"UPDATE film SET original_title='Wolf Man' WHERE id='film:tmdb:710295';");
 run(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_710295','710295','movie','tmdb:710295',NULL,NULL,5,'current','"+JSON.stringify(entry).replaceAll("'","''")+"');");
 const events=[
@@ -65,7 +70,6 @@ assert.equal(JSON.stringify([...records]),bytes,'the stored event payload bytes 
 }
 
 // The bundled Worker (the production path) carries the writer the producer imports, ahead of the producer itself (build.mjs segment order).
-import fs from 'node:fs';
 if(fs.existsSync('dist/server/index.js')){
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
  const at=text=>{const i=bundle.indexOf(text);assert.ok(i>=0,text);return i;};
