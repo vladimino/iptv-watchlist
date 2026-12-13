@@ -534,9 +534,9 @@ for(const [got,want] of [
  // End-to-end on the offline v73 rehearsal: typed reader failure, later-class STOP and load refusal hand-off.
  const runInjected=async({trap,batchTrap})=>{
   const budget=Harness.createBudget();
-  const sourceFile=migrated();
+  const sourceFile=migrated(Harness.SCHEMA_PIN);
   Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
-  const real=d1Standin(migrated());
+  const real=d1Standin(migrated(Harness.SCHEMA_PIN));
   const failing={
    ...real,
    prepare(sql){
