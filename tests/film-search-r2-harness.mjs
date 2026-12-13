@@ -531,8 +531,8 @@ for(const [got,want] of [
   assert.equal(ev.context.fingerprint,undefined);
   assert.equal(JSON.stringify(ev).includes('raw provider text'),false,'no raw message in the hand-off');
  }
- // End-to-end: a typed reader failure through drainSearch/runShadowLifecycle on the offline v73 rehearsal.
- {
+ // End-to-end on the offline v73 rehearsal: typed reader failure, later-class STOP and load refusal hand-off.
+ const runInjected=async({trap,batchTrap})=>{
   const budget=Harness.createBudget();
   const sourceFile=migrated();
   Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
@@ -544,22 +544,50 @@ for(const [got,want] of [
     return {...prepared,bind(...params){
      const bound=prepared.bind(...params);
      const fail=()=>{throw new Error('D1_ERROR: storage operation exceeded timeout');};
-     const trap=budget.phase==='traversal'&&/sqlite_master/i.test(sql);
-     return {...bound,first:trap?async()=>fail():(...a)=>bound.first(...a),all:trap?async()=>fail():(...a)=>bound.all(...a),run:(...a)=>bound.run(...a)};
+     const hit=()=>trap(budget,sql);
+     return {...bound,first:async(...a)=>{if(hit())fail();return bound.first(...a);},all:async(...a)=>{if(hit())fail();return bound.all(...a);},run:(...a)=>bound.run(...a)};
     }};
    },
-   batch:(...a)=>real.batch(...a),
+   batch:async(...a)=>{
+    if(batchTrap?.(budget))throw Object.assign(new Error('D1 DB is overloaded. Too many resources queued.'),{details:{status:429}});
+    return real.batch(...a);
+   },
   };
   await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:failing,pageRows:2,budget}));
-  const ev=Harness.extractStopEvidence(budget);
-  assert.equal(ev.context.phase,'traversal');
-  assert.equal(ev.context.classId,'exact_name');
-  assert.equal(ev.context.page,0);
-  assert.equal(ev.context.operation,'select:sqlite_master');
-  assert.equal(ev.context.kind,'in_flight');
-  assert.ok(ev.context.readerReason==null||/^[a-z_]+$/.test(ev.context.readerReason));
+  return Harness.extractStopEvidence(budget);
+ };
+ {
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&/sqlite_master/i.test(sql)});
+  assert.deepEqual({phase:ev.context.phase,classId:ev.context.classId,page:ev.context.page,operation:ev.context.operation,kind:ev.context.kind,readerReason:ev.context.readerReason},
+   {phase:'traversal',classId:'exact_name',page:0,operation:'select:sqlite_master',kind:'in_flight',readerReason:'film_search_unavailable'});
   assert.deepEqual(ev.completedClasses,[]);
+  assert.equal(ev.load,null);
   assert.equal(ev.titleResolution.ids,ev.titleResolution.total);
+ }
+ {
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&b.completedClasses?.length>=1&&b.currentPage>=1&&/sqlite_master/i.test(sql)});
+  assert.equal(ev.completedClasses.length>=1,true);
+  const done=ev.completedClasses[0];
+  assert.equal(done.id,'exact_name');
+  assert.ok(done.work&&Array.isArray(done.work.perPage),'completed class keeps sanitized work');
+  assert.ok(done.provider&&Number.isFinite(done.provider.requests),'completed class keeps provider deltas');
+  assert.ok(Number.isFinite(done.firstPageMs));
+  assert.equal(ev.context.readerReason,'film_search_unavailable');
+  assert.ok(ev.context.page>=1,'later-page STOP');
+  assert.equal(ev.current.classId,ev.context.classId);
+  assert.ok(Number.isFinite(ev.current.firstPageMs),'current class keeps its first-page time');
+  assert.equal(JSON.stringify(ev.completedClasses).includes('film:'),false);
+ }
+ {
+  let batches=0;
+  const ev=await runInjected({trap:()=>false,batchTrap:b=>b.phase==='load'&&++batches===2});
+  assert.equal(ev.stop.code,'load_refused');
+  assert.equal(ev.context.phase,'load');
+  assert.deepEqual({reason:ev.load.reason,providerStatus:ev.load.providerStatus},{reason:'provider_429_resource_window',providerStatus:429});
+  assert.ok(Number.isInteger(ev.load.batchIndex)&&ev.load.batchIndex===ev.load.acceptedBatches);
+  assert.ok(Number.isInteger(ev.load.acceptedStatements)&&ev.load.tableStatements>=ev.load.attemptedStatements);
+  assert.ok(ev.load.attemptedStatements>0&&ev.load.attemptedBytes>0&&typeof ev.load.table==='string');
+  assert.equal(JSON.stringify(ev).includes('overloaded'),false);
  }
 }
 

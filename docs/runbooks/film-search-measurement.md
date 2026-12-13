@@ -223,7 +223,17 @@ export is the only STOP evidence that goes into a dated evidence file. It holds:
   `select:sqlite_master`), plus `requestKind`, statement count and bind count.
 - the controlled `errorCode` and typed `readerReason`. Each is a code matching `^[a-z][a-z0-9_]{0,63}$`;
   anything else becomes `other`.
-- completed class summaries, totals, load pacing and title-resolution stats.
+- `current`: the class in progress with its page, `firstPageMs` and `classElapsedMs`, so a later-page STOP
+  keeps the first-page time.
+- `completedClasses`: each finished class as `sanitizeClassEvidence` output (parity, per-page reader work,
+  provider deltas, witness without IDs or text), plus `ms` and `firstPageMs`.
+- `load`: on `load_refused`, the GO-envelope load diagnostics: `table`, `batchIndex`,
+  `attemptedStatements`, `attemptedBytes`, `acceptedBatches`, `acceptedStatements`, `tableStatements`,
+  `providerCode`, `providerStatus`, the normalized `reason` and pacer stats.
+- totals, load pacing and title-resolution stats.
+
+Code values come only from `code`/`reason` fields that the adapter, harness and reader set. Message text
+never becomes a code; the format check is a second guard.
 
 Do not copy raw provider messages, SQL text, bound parameters, titles or IDs into evidence. Do not
 rewrite the operator's error object to replace the typed reason.

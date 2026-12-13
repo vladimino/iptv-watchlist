@@ -331,13 +331,26 @@ function readerReasonOf(error){
  return error?.reason??error?.details?.body?.reason??null;
 }
 
+const LOAD_REFUSAL_COUNTS=['batchIndex','attemptedStatements','attemptedBytes','acceptedBatches','acceptedStatements','tableStatements'];
+function loadRefusalEvidence(stop){
+ const d=stop?.code==='load_refused'?stop.details:null;
+ if(!d)return null;
+ const out={table:controlledCode(d.table),providerCode:controlledCode(d.providerCode),reason:controlledCode(d.reason),
+  providerStatus:Number.isInteger(d.providerStatus)?d.providerStatus:null,pace:d.pace?{...d.pace}:null};
+ for(const key of LOAD_REFUSAL_COUNTS)out[key]=Number.isFinite(d[key])?d[key]:null;
+ return out;
+}
+
 // Sanitized STOP hand-off for evidence: controlled codes, counters and summaries only.
 export function extractStopEvidence(budget){
  if(!budget)return null;
  return {
   stop:budget.stop?{code:controlledCode(budget.stop.code)}:null,
   context:budget.stopContext?{...budget.stopContext}:null,
+  current:budget.currentClass?{classId:budget.currentClass,page:budget.currentPage??null,firstPageMs:budget.firstPageMs??null,
+   classElapsedMs:budget.classStartedAt?Date.now()-budget.classStartedAt:null}:null,
   completedClasses:(budget.completedClasses||[]).map(c=>({...c})),
+  load:loadRefusalEvidence(budget.stop),
   titleResolution:budget.titleResolution?{...budget.titleResolution}:null,
   loadPace:budget.loadPace?{...budget.loadPace}:null,
   totals:{
@@ -1531,12 +1544,10 @@ async function runShadowLifecycleBody({
    }
    throw error;
   }
-  (runBudget.completedClasses||=[]).push({id:klass.id,pages:raw.pages,parityOk:raw.parity?.ok===true,ms:Date.now()-runBudget.classStartedAt,firstPageMs:runBudget.firstPageMs});
   const after=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
-  classResults.push({
-   ...raw,
-   provider:budgetDelta(before,after),
-  });
+  const result={...raw,provider:budgetDelta(before,after)};
+  classResults.push(result);
+  (runBudget.completedClasses||=[]).push({...sanitizeClassEvidence(result),ms:Date.now()-runBudget.classStartedAt,firstPageMs:runBudget.firstPageMs});
  }
  assertNotStopped(runBudget);
  assertWithinCaps(runBudget,{label:'lifecycle'});
