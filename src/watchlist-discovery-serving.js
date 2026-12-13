@@ -11,6 +11,8 @@
 
 import {readHandoffSummary} from './watchlist-discovery-ack.js';
 import {SETTLE_CEILING_MS} from './watchlist-discovery-settle.js';
+import {refusalFamilyStatus} from './identity-evidence-refusal.js';
+import {readClaimLedgerLookup} from './claim-ledger-veto.js';
 
 export const SERVING_LIMIT=200;
 // Typed refusal lookups per request: each is one indexed reduction of the identity-evidence ledger. A receipt beyond the cap keeps its stored reason with `identityEvidence: 'not_checked'`.
@@ -40,10 +42,23 @@ export function servingOutcome(row,{programmeGeneration=null,now=Date.now()}={})
  };
 }
 
-// `refusalOf(lid)` answers the typed refusal state of the lid's identity proposition ('recorded' | 'none_recorded' | 'unavailable' | 'conflict'); it is read-only and injected by the route.
+// The typed refusal state of a lid's identity proposition through the ADR 0241 ledger reduction and the same family status the refusal writer checks: 'recorded' | 'none_recorded' |
+// 'unavailable' (family not installed) | 'conflict' (the withdrawal walk does not settle) | 'unknown' (a damaged schema). Read-only; the family status is read once per readout.
+export function ledgerRefusalOf(source){
+ let family=null;
+ return async lid=>{
+  if(family===null){try{family=await refusalFamilyStatus(source);}catch{family='damaged';}}
+  if(family==='ledger_absent'||family==='refusal_family_not_installed')return 'unavailable';
+  if(family!=='ready')return 'unknown';
+  const read=await readClaimLedgerLookup(database(source),{scheme:'letterboxd_lid',id:String(lid)});
+  return read.unresolved?'conflict':read.observations.length?'recorded':'none_recorded';
+ };
+}
+
+// `refusalOf(lid)` answers one of those states; the default is `ledgerRefusalOf(source)`.
 // A recorded in-force refusal (a TV, video, adult or import-refused policy answer) turns the silent `identity_unresolved` into `identity_refused`: still pending, never success,
 // absence or a terminal failure, and it keeps its ceiling breach. A refusal is evidence, not proof of absence (ADR 0241 decision 6).
-export async function readServingReadout(source,{memberLids=[],programmeGeneration=null,now=Date.now(),refusalOf=null,limit=SERVING_LIMIT}={}){
+export async function readServingReadout(source,{memberLids=[],programmeGeneration=null,now=Date.now(),refusalOf=ledgerRefusalOf(source),limit=SERVING_LIMIT}={}){
  const summary=await readHandoffSummary(source);
  if(!summary.ok)return {ok:false,reason:summary.reason||'unavailable'};
  if(!summary.present)return {ok:true,present:false};

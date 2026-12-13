@@ -1598,20 +1598,11 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  return doc;
 }
 // ADR 0232 decision 6 (AIR-743): the serving readout of the acknowledgement receipts, attached to the members it names. Read-only; absent acknowledgement objects leave the
-// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success. The typed refusal lookup is the ADR 0241 ledger reduction, read through the same
-// family status the refusal writer checks; an uninstalled family answers `unavailable` and a damaged one `unknown`.
+// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success.
 async function watchlistDiscoveryReadout(env,data,pinned){
  if(!data||!Array.isArray(data.films))return data;
- let family=null;
- const refusalOf=async lid=>{
-  if(family===null){try{family=await IdentityEvidenceRefusal.refusalFamilyStatus(env);}catch{family='damaged';}}
-  if(family==='ledger_absent'||family==='refusal_family_not_installed')return 'unavailable';
-  if(family!=='ready')return 'unknown';
-  const read=await ClaimLedgerVeto.readClaimLedgerLookup(FilmPersonAuthority.database(env),{scheme:'letterboxd_lid',id:String(lid)});
-  return read.unresolved?'conflict':read.observations.length?'recorded':'none_recorded';
- };
  let out;
- try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),programmeGeneration:pinned?.epgPin?.programmeRunId??null,refusalOf});}
+ try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),programmeGeneration:pinned?.epgPin?.programmeRunId??null});}
  catch{out={ok:false,reason:'unavailable'};}
  if(out.ok&&!out.present)return data;
  if(!out.ok)return {...data,discovery:{contract:'adr-0232-d6',state:'unknown',reason:out.reason,complete:false,success:false}};
