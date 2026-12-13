@@ -8,7 +8,7 @@
 // - the page tools (`parseFilm`, `attr`, `extractYear`) are injected: they live in the Worker's scoped source module and cannot be imported.
 import {allowedHop,isFilmPage,isChallenge,pageEvidence} from './letterboxd-identity.js';
 import {UpstreamCooldownSkip} from './upstream-cooldown.js';
-import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime} from './catalog-enrichment-plan.js';
+import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle} from './catalog-enrichment-plan.js';
 
 export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000});
 export const WIKIDATA_USER_AGENT='WatchlistAirtime/1.0 (personal film programme)';
@@ -69,11 +69,13 @@ function readCredits(credits){
 }
 // The ONE parser of the Russian-first observation (ADR 0224). `observation` is the typed contract (`{value, language, languageBasis, coverage}` per field, see the planner); `fields` are the same values, flat, for the producer's
 // writers. A request language changes none of the selection rules: the Russian translation or poster is taken from the tagged lists. A field that cannot be read is `unreadable`, never a verified absence.
+// AIR-933 G2: `observation.originalTitle` is the identity-checked TMDB `original_title` (not `title`, not a translation). It is outside the six CORE_FIELDS flat map so a missing or unreadable original never blocks core settlement or clears a stored title.
 export function parseTmdb(json,id){
  if(!plainObject(json)||String(json.id)!==String(id))return null;
  const observation={
   year:readYear(json.release_date),runtime:readRuntime(json.runtime),url:{value:'https://www.themoviedb.org/movie/'+id,language:null,languageBasis:null,coverage:'verified'},
   synopsis:selectSynopsis(json.translations),poster:selectPoster(json.images,json.poster_path),genres:mapGenres(json.genres),
+  originalTitle:readOriginalTitle(json.original_title),
  };
  const posterUrl=observation.poster.value?POSTER_BASE+observation.poster.value:null;
  return {

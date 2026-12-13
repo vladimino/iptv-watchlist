@@ -638,7 +638,7 @@ const unit=async(env,sources,id=FID)=>({id,at:T,sources,inputs:await P.readProje
  const plan=await D.planDictionaryUnits({version:'v1',at:T,entries:[{id:'d1',filmId:FID,tmdbId:'1656',original:'Heat',title:'Схватка',status:'verified'}]});
  const res=await D.applyDictionaryUnits(env4,{plan,now:()=>T});
  assert.deepEqual([res.counts.applied,res.conflicts],[1,[]]);
- assert.deepEqual(JSON.parse(dimRow(file4,'identity').provenance_json),{titleSource:{source:'dictionary',at:T}});
+ assert.deepEqual(JSON.parse(dimRow(file4,'identity').provenance_json),{titleSource:{source:'dictionary',at:T,field:'original_title',value:'Heat'}});
 }
 
 // ---- 7. B1: the metadata lock is never created, changed or cleared by W1 outside a review route; a merge with a lock refuses (PV1 owns the release path) ----
