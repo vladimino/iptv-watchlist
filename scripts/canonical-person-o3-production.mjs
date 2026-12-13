@@ -2,30 +2,30 @@
 // Owner-only operator of Canonical Person O3 (AIR-764, ADR 0236 decision 11 steps 6-7, ADR 0242, ADR 0253): the atomic authority
 // transition. O3 flips ONE marker, canonical_person_authority.mode legacy -> canonical (generation +1), creates no claim (ADR 0242:
 // claims are already a derived shadow) and pauses no writer. DORMANT until the owner's operation-specific GO: merging this file
-// authorizes no production read or write. Every write command requires --confirm <command>, --at <ISO time> and
-// --operator-sha256 <SHA-256 of this exact file> (printed by --status).
+// authorizes no production read or write. Every command except --status names --operator-sha256 (this exact file) and --tree (the clean
+// committed tree it runs from, checked by the V1 git probe); a write also needs --confirm <command> and --at <ISO time>.
 //
 //   --status     strictly read-only: the authority marker, the operator pin and the consumer readiness registry.
-//   --preflight  strictly read-only on production: verifies the retained V1 artifact against the Controller-accepted
-//                evidence anchor (verifyRetained), copies it to a fresh private working copy (the original is never
-//                opened for writing), follows the causal delta since its terminal fence with the V1 closure rules
-//                (refreshWorkingCopy), revalidates the WHOLE working copy offline (O2 validation: claims parity,
-//                validation SQL, losslessness against the O2 facts), replays the real S7 reader for every holder the
-//                delta touched and grounds those holders and their keys live; a fence that moved during that work is
-//                followed again (bounded rounds). It writes a plan file naming the validated watermark: the exact
-//                Person/Film revision fingerprint, the markers and the per-table counts, and the authority generation.
-//   --cutover    ONE D1 batch: CAS on the authority (legacy, the planned generation), on the validated revision
-//                fingerprint (count and sum per kind; revisions only increase and rows are never deleted, so equal
-//                count+sum means no revision moved), on every other marker and on every captured table count, then
-//                the mode flip. Any writer that committed after the validated watermark fails the batch whole:
-//                nothing is written, the result is o3_cas_failed and the next step is a new --preflight (bounded
-//                delta), never a retry of the same plan. Readback: mode/generation, fingerprint and claims unchanged.
-//   --rollback   ONE D1 batch: canonical -> legacy (generation +1) under a CAS on the generation it names. Every write
-//                after O3 already exists in both shapes (the writers keep the legacy compatibility projection in the
-//                same batch), so the rollback loses no post-switch write; it is its own owner-approved operation.
+//   --preflight  strictly read-only on production, within the approved --statement-budget (logical statements, enforced at the binding):
+//                verifies the retained V1 artifact against the Controller-accepted evidence anchor, binds the supplied O2 state to the
+//                manifest (both file digests and the baseline watermark), copies the artifact to a private working copy, follows the
+//                causal delta (refreshWorkingCopy), revalidates the whole copy (O2 validation and the S8 legacy/shadow checks), replays the
+//                real S7 reader and resolves every key of the delta closure (old AND new side of each refresh, every touched key) against S8,
+//                and grounds that closure live with complete observation. A fence that moved meanwhile is followed again (bounded rounds).
+//                It writes a plan naming the validated watermark: the Person/Film revision fingerprint, the markers, the per-table counts
+//                and the authority generation, bound to the operator digest and the tree.
+//   --cutover    ONE D1 batch: CAS on the authority (legacy, the planned generation), on the validated revision fingerprint (count and sum
+//                per kind: every revision writer only inserts 1 or increments, none deletes or lowers a row, so equal count+sum means no
+//                revision moved; pinned by the test over the writer inventory), on every other marker and every captured table count, then
+//                the mode flip. A writer that committed after the validated watermark fails the batch whole: nothing is written, the
+//                result is o3_cas_failed and the next step is a new --preflight, never a retry of the same plan. The post-commit readback
+//                (mode/generation, fingerprint, claims) is an observation under natural writers, not part of the atomic proof.
+//   --rollback   ONE D1 batch: canonical -> legacy (generation +1) under a CAS on the generation it names, its own owner-approved operation.
+//                The runtime writers keep the legacy rows and the shadow in the same batch, so their post-switch writes stay visible to the
+//                legacy readers; the shadow-only writers stay dormant (see CONSUMERS).
 //
-// Every in-flight writer batch asserts the authority mode/generation it read, so a batch planned before the flip fails
-// closed after it and re-reads; no blanket writer pause and no Film pause. Code rollback does not revert D1. See
+// Every in-flight writer batch asserts the authority mode/generation it read, so a batch planned before the flip fails closed after it
+// and re-reads; no blanket writer pause and no Film pause. Code rollback does not revert D1. See
 // docs/runbooks/canonical-person-reconciliation.md.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -34,12 +34,15 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
-import {pacedFetch,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,readFence,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
+import {EXTRACT_TABLES,counted,defaultGitProbe,fenceDiff,ground,loadO2State,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
-import {stableJson,validKey} from '../src/canonical-person-key.js';
+import {d1Standin} from '../tests/d1-standin.mjs';
+import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
 import {fenced} from '../src/canonical-mutations.js';
-import {claimMapOf,RECONCILIATION_CLAIMS_SQL} from '../src/domain/canonical-person-reconciliation.js';
+import {resolvePersonByKey} from '../src/canonical-person-reader.js';
+import {claimMapOf,membershipDigest,RECONCILIATION_CLAIMS_SQL,snapshotDigest} from '../src/domain/canonical-person-reconciliation.js';
+import {compareParity} from '../src/domain/canonical-person-parity.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/canonical-person-o3-production.mjs');
@@ -47,7 +50,6 @@ const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const operatorSha256=(bytes=fs.readFileSync(OPERATOR_PATH))=>sha256(bytes);
 export const O3_CONTRACT='canonical-person-o3-plan/1';
 export const DEFAULT_MAX_ROUNDS=3;
-export const DEFAULT_WITNESS_CAP=60;
 const stop=(reason,details)=>new OperatorStop(reason,1,details);
 const HEX64=/^[0-9a-f]{64}$/,HEX40=/^[0-9a-f]{40}$/,ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 const rowsOf=async(binding,text,params=[])=>(await binding.prepare(text).bind(...params).all()).results;
@@ -57,9 +59,10 @@ const rowsOf=async(binding,text,params=[])=>(await binding.prepare(text).bind(..
 // should switch with the authority but does not read it would leave the legacy answer in place after O3; the cutover refuses until every entry is
 // ready. tests/canonical-person-o3-production.mjs pins this registry against the code (a newly wired reader must update it).
 export const CONSUMERS=Object.freeze([
- Object.freeze({id:'person_writers',kind:'writer',ready:true,basis:'every Person writer batch asserts the authority mode/generation it read and keeps writing the legacy shape and the shadow in the same batch (compatibility projection, rollback retains post-switch writes)'}),
+ Object.freeze({id:'person_writers',kind:'writer',ready:true,basis:'the runtime Person/credit writers (mutatePerson, mutateFilm, mergeFilms, recordPersonState of src/canonical-mutations.js and src/canonical-person-state.js) write the legacy rows and the shadow in ONE batch that asserts the authority mode/generation it read, so a post-switch write is visible to the legacy readers after a rollback'}),
+ Object.freeze({id:'shadow_only_writers_dormant',kind:'writer',ready:true,basis:'the shadow-only writers (writeRecordEvidence, mergePersons, splitPerson, rejectKeyRow, reverseKeyRowRejection) have no legacy projection; in the Worker they are reachable only through the O4 Person Enrichment lane (scope off), so they stay dormant until their projection/rollback contract exists; the exact GO confirms the lane scope live'}),
  Object.freeze({id:'claim_enforcement',kind:'schema',ready:true,basis:'migration 0058 second-owner and duplicate-native triggers are gated on mode=canonical; claims already exist as the derived shadow, none is created at the flip'}),
- Object.freeze({id:'person_reader',kind:'reader',ready:false,basis:'src/canonical-person-reader.js (S7) serves no read route: its only runtime importer is the dormant O4 Person Enrichment lane (scope off); no user-facing Person read switches to the canonical model on mode, so the flip would not move read authority'}),
+ Object.freeze({id:'person_reader',kind:'reader',ready:false,basis:'ADR 0236 decisions 9 and 11.6: the canonical Person readers switch at O3 (Finds actor/director filter, watchlist grid behind redirects); src/canonical-person-reader.js (S7) is wired to no read route yet (its only runtime importer is the dormant O4 lane), so the existing read paths must first read by mode'}),
 ]);
 export function consumerReadiness(consumers=CONSUMERS){
  const blockers=consumers.filter(item=>item.ready!==true).map(item=>({id:item.id,kind:item.kind,basis:item.basis}));
@@ -117,23 +120,50 @@ export function rollbackStatements({expectedGeneration,at}){
  ];
 }
 
-// ---- the delta closure: every holder a moved Person/Film or a changed claim touches ----
-async function affectedOf(db,{persons,films,claimsBefore}){
- const holders=new Set(),keys=new Set();
- const membership=new Map((await rowsOf(db,'SELECT record_id,person_id FROM person_record')).map(row=>[row.record_id,row.person_id]));
- const holderIds=new Set(membership.values());
+// ---- the delta closure: the OLD side (the copy before a refresh) and the NEW side (after it) ----
+// A moved Person/Film reaches: its holder (through redirects), the holders of the records whose id it is or that it holds, every holder credited on a moved Film (both credit
+// tables) and every key of every record those holders hold (native, evidence, claim). Read on both sides, so a credit removed from a Film, a record that left a holder or a
+// retired holder still names what it affected; then every key whose claim changed anywhere, and every holder that now holds evidence of a touched key (a competing or
+// unclaimed key whose state moved without any claim before or after included).
+const listParam=values=>JSON.stringify([...values]);
+const IN_LIST='(SELECT value FROM json_each(?))';
+async function holderIndex(db){
+ const holderIds=new Set((await rowsOf(db,'SELECT DISTINCT person_id FROM person_record')).map(row=>row.person_id));
  const redirect=new Map((await rowsOf(db,'SELECT from_id,to_person_id FROM person_redirect')).map(row=>[row.from_id,row.to_person_id]));
- const holderOf=id=>{let current=id;for(let hop=0;hop<8&&!holderIds.has(current)&&redirect.has(current);hop++)current=redirect.get(current);return holderIds.has(current)?current:null;};
- for(const id of persons){const h=holderOf(id);if(h)holders.add(h);}
- for(const film of films)for(const row of await rowsOf(db,'SELECT DISTINCT r.person_id AS person_id FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id=?',[film]))holders.add(row.person_id);
+ return id=>{let current=id;for(let hop=0;hop<9&&!holderIds.has(current)&&redirect.has(current);hop++)current=redirect.get(current);return holderIds.has(current)?current:null;};
+}
+export async function closureOf(db,{persons,films}){
+ const P=listParam(new Set(persons)),F=listParam(new Set(films));
+ const holderOf=await holderIndex(db);
+ const ids=new Set(),keys=new Set();
+ for(const id of persons)ids.add(id);
+ for(const row of await rowsOf(db,'SELECT person_id FROM person_record WHERE record_id IN '+IN_LIST+' OR person_id IN '+IN_LIST,[P,P]))ids.add(row.person_id);
+ for(const row of await rowsOf(db,'SELECT DISTINCT r.person_id AS person_id FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id IN '+IN_LIST,[F]))ids.add(row.person_id);
+ for(const row of await rowsOf(db,'SELECT DISTINCT person_id FROM film_person_credit WHERE film_id IN '+IN_LIST,[F]))ids.add(row.person_id);
+ const holders=new Set([...ids].map(holderOf).filter(Boolean));
+ const H=listParam(holders);
+ for(const row of await rowsOf(db,'SELECT record_id FROM person_record WHERE person_id IN '+IN_LIST,[H])){const key=nativeKeyOf(row.record_id);if(key)keys.add(key.scheme+':'+key.value);}
+ for(const row of await rowsOf(db,'SELECT e.scheme,e.value FROM person_record_external_id e JOIN person_record r ON r.record_id=e.record_id WHERE r.person_id IN '+IN_LIST,[H]))keys.add(row.scheme+':'+row.value);
+ for(const row of await rowsOf(db,'SELECT scheme,value FROM person_key_claim WHERE person_id IN '+IN_LIST,[H]))keys.add(row.scheme+':'+row.value);
+ return {ids:new Set([...ids,...holders]),keys};
+}
+// The accumulated closure mapped onto the CURRENT copy: holders that exist now (a retired id follows its redirect), the retired ids nothing holds, and the keys.
+export async function currentClosure(db,acc,claimsBefore){
+ const holderOf=await holderIndex(db);
+ const keys=new Set(acc.keys);
  const claimsAfter=claimMapOf(await rowsOf(db,RECONCILIATION_CLAIMS_SQL));
+ const ids=new Set(acc.ids);
  for(const token of new Set([...Object.keys(claimsBefore),...Object.keys(claimsAfter)])){
   if(claimsBefore[token]===claimsAfter[token])continue;
   keys.add(token);
-  for(const id of [claimsBefore[token],claimsAfter[token]]){const h=id&&holderOf(id);if(h)holders.add(h);}
+  for(const id of [claimsBefore[token],claimsAfter[token]])if(id)ids.add(id);
  }
- for(const holder of holders)for(const row of await rowsOf(db,'SELECT scheme,value FROM person_key_claim WHERE person_id=?',[holder]))keys.add(row.scheme+':'+row.value);
- return {holders:[...holders].sort(),keys:[...keys].sort()};
+ const holders=new Set(),retired=[];
+ for(const id of ids){const holder=holderOf(id);if(holder)holders.add(holder);else retired.push(id);}
+ for(const row of await rowsOf(db,"SELECT DISTINCT r.person_id AS person_id FROM person_record_external_id e JOIN person_record r ON r.record_id=e.record_id WHERE (e.scheme||':'||e.value) IN "+IN_LIST,[listParam(keys)]))holders.add(row.person_id);
+ for(const row of await rowsOf(db,'SELECT record_id,person_id FROM person_record'))if(keys.has((nativeKeyOf(row.record_id)??{}).scheme+':'+(nativeKeyOf(row.record_id)??{}).value))holders.add(row.person_id);
+ const formerIds=(await rowsOf(db,'SELECT from_id,to_person_id FROM person_redirect WHERE to_person_id IN '+IN_LIST+' ORDER BY from_id',[listParam(holders)])).map(row=>({fromId:row.from_id,toId:row.to_person_id}));
+ return {holders:[...holders].sort(),keys:[...keys].sort(),retired:retired.sort(),formerIds};
 }
 async function holderCounts(db,holders){
  const counts=new Map();
@@ -145,62 +175,116 @@ async function holderCounts(db,holders){
  return counts;
 }
 const keyClass=token=>/^(tmdb_person|letterboxd_person):/.test(token)?'native_key':'bridge_key';
+const tokenKey=token=>{const at=token.indexOf(':');return {scheme:token.slice(0,at),value:token.slice(at+1)};};
+
+// ---- the scoped S8 comparison: the whole working copy for every non-reader check, the reader on the closure ----
+// The legacy/shadow checks of compareParity (grouping, credits, aliases, redirects, claims parity, lossless facts against the O2 facts) run over the whole copy (local, no
+// production request). The reader is replayed for every closure holder (complete traversal; a cut page is incomplete) and every closure key is resolved; holders outside the
+// closure keep the retained V1 proof, so their missing reader coverage is the only finding excused. Anything else incomplete, a loss or a regression refuses.
+async function scopedParity({db,o2,closure,replay,resolveKey,now}){
+ const snap=await readSnapshot(db,{now});
+ const legacyInput=await readLegacyInput(db,snap);
+ const factsAfter=await readFacts(db);
+ const redirects=(await rowsOf(db,'SELECT from_id,to_person_id FROM person_redirect ORDER BY from_id')).map(row=>({fromId:row.from_id,toId:row.to_person_id}));
+ const env={DB:db};
+ const persons=[],unserved=[];
+ for(const id of closure.holders){const out=await replay(env,id);if(out.unserved)unserved.push(out.unserved);else persons.push(out.snapshot);}
+ if(unserved.length)throw stop('o3_reader_unserved',{count:unserved.length,sample:unserved.slice(0,20)});
+ const probes=[];
+ for(const token of closure.keys){const key=tokenKey(token);if(validKey(key.scheme,key.value))probes.push(await resolveKey(env,key));}
+ const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes},
+  snapshot:{digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)},baseline:o2.baselinePlan,revisions:snap.revisions});
+ const scope=new Set(closure.holders);
+ const excused=finding=>finding.kind==='reader_coverage_missing'&&!scope.has(finding.personId);
+ const blocking=report.findings.filter(finding=>['loss','regression','incomplete'].includes(finding.class)&&!excused(finding));
+ const passed=report.ok&&report.validation.failed.length===0&&report.complete===true&&report.legacy.supplied&&report.snapshot.match===true&&blocking.length===0;
+ const summary={passed,readerHolders:persons.length,keyProbes:probes.length,findings:report.summary,failed:report.validation.failed,blocking:blocking.slice(0,20).map(({kind,class:c,personId,key,filmId})=>({kind,class:c,personId:personId??null,key:key??null,filmId:filmId??null})),blockingCount:blocking.length};
+ if(!passed)throw stop('o3_parity_failed',summary);
+ return summary;
+}
 
 // ---- preflight (read-only on production) ----
-export async function preflight({live,retained,o2,workDir,consumers=CONSUMERS,maxRounds=DEFAULT_MAX_ROUNDS,witnessCap=DEFAULT_WITNESS_CAP,now=()=>new Date().toISOString(),sleep,progress=()=>{}}){
+// `statementBudget` is the approved envelope of LOGICAL production statements for the whole preflight (fences, closure refreshes, whole-table reads, grounding), enforced at the
+// binding BEFORE each statement, exactly as the V1 runner enforces its envelope: exhausting it is `o3_budget_exhausted` (or the refresh's `reconcile_budget_exhausted`), a cost
+// stop, never an integrity finding. There is no entity-count threshold: the whole required closure is processed or the budget stops it.
+export async function preflight({live,retained,o2,workDir,statementBudget,consumers=CONSUMERS,maxRounds=DEFAULT_MAX_ROUNDS,now=()=>new Date().toISOString(),sleep,progress=()=>{},replay=replayHolder,resolveKey=resolvePersonByKey,pins={}}){
+ if(!Number.isSafeInteger(statementBudget)||statementBudget<1)throw stop('o3_budget_required');
  const prod=counted(live);
- const authority=await readAuthority(prod.binding);
- if(authority.mode!=='legacy')throw stop('o3_authority_not_legacy',{mode:authority.mode,generation:authority.generation});
- let working;
- try{working=await openWorkingCopy({dir:retained.dir,workDir,acceptedEvidenceSha256:retained.acceptedEvidenceSha256,reportFile:retained.reportFile,expected:retained.expected});}
- catch(error){if(error instanceof RetainedRefusal)throw stop(error.reason,error.details);throw error;}
+ prod.counts.guard=()=>{if(prod.counts.statements+1>statementBudget)throw stop('o3_budget_exhausted',{statements:prod.counts.statements,limit:statementBudget,enforcedAt:'binding'});};
+ const budget={spent:()=>prod.counts.statements,limit:statementBudget};
  try{
-  const claimsBefore=claimMapOf(await rowsOf(working.db,RECONCILIATION_CLAIMS_SQL));
-  const touched={persons:new Set(),films:new Set()};
-  const rounds=[];
-  let validation,affected,replay,grounded;
-  for(let round=1;;round++){
-   if(round>maxRounds)throw stop('o3_delta_not_converged',{rounds});
-   let refreshed;
-   try{refreshed=await refreshWorkingCopy({live:prod.binding,working,freshFence:await readFence(prod.binding,{now}),now,reason:'o3_delta_moved'});}
-   catch(error){if(error instanceof RetainedRefusal)throw stop(error.reason,error.details);throw error;}
-   for(const id of refreshed.touched.persons)touched.persons.add(id);
-   for(const id of refreshed.touched.films)touched.films.add(id);
-   // the whole working copy against the O2 contract: claims parity (derived = stored, exact), validation SQL, lossless facts vs the O2 facts
-   const checked=await runValidation(working.db,{factsBefore:o2.factsBefore,now});
-   validation={ok:checked.ok,complete:checked.complete,failed:checked.checks.filter(check=>!check.ok).map(check=>check.name),violations:checked.violations,competingClaims:checked.competingClaims,factsComparison:checked.factsComparison};
-   if(!checked.ok)throw stop('o3_validation_failed',validation);
-   affected=await affectedOf(working.db,{persons:[...touched.persons],films:[...touched.films],claimsBefore});
-   const env={DB:working.db};
-   replay={holders:affected.holders.length,unserved:[]};
-   for(const id of affected.holders){const out=await replayHolder(env,id);if(out.unserved)replay.unserved.push(out.unserved);}
-   if(replay.unserved.length)throw stop('o3_reader_unserved',{count:replay.unserved.length,sample:replay.unserved.slice(0,20)});
-   const counts=await holderCounts(working.db,affected.holders);
-   const witnesses=[...affected.holders.map(id=>({class:(counts.get(id)?.films??0)>0?'merged':'singleton',id})),...affected.keys.filter(token=>{const at=token.indexOf(':');return validKey(token.slice(0,at),token.slice(at+1));}).map(token=>({class:keyClass(token),id:token}))];
-   if(witnesses.length>witnessCap)throw stop('o3_delta_too_large',{witnesses:witnesses.length,cap:witnessCap});
-   grounded=witnesses.length?await ground({live:prod.binding,replica:working.db,witnesses,counts,sleep,progress}):null;
-   if(grounded&&grounded.failures.length)throw stop('o3_grounding_failed',{failures:grounded.failures.slice(0,20).map(({class:c,id,call,reason})=>({class:c,id,call,reason})),count:grounded.failures.length});
-   const closing=await readFence(prod.binding,{now});
-   const diff=fenceDiff(working.reflected,closing);
-   rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,affectedHolders:affected.holders.length,witnessCalls:grounded?grounded.observed.attempted:0,closingMoved:diff.moved});
-   if(!diff.moved)break;
-  }
-  const fence=working.reflected;
-  const personAuthority=fence.markers.personAuthority?.[0];
-  if(!personAuthority||personAuthority.mode!=='legacy'||Number(personAuthority.generation)!==authority.generation)throw stop('o3_authority_moved');
-  const plan={
-   contract:O3_CONTRACT,operatorSha256:operatorSha256(),
-   retained:{evidenceSha256:working.evidenceSha256,manifestBodySha256:working.manifestBodySha256,fileSha256:working.fileSha256},
-   o2:{baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256},
-   authority:{mode:'legacy',generation:authority.generation},
-   validated:{at:fence.at,fingerprint:fingerprintOf(fence),personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest,markers:fence.markers,counts:fence.counts},
-   delta:{rounds,touchedPersons:touched.persons.size,touchedFilms:touched.films.size,affectedHolders:affected.holders.length,affectedKeys:affected.keys.length,readerReplayed:replay.holders},
-   validation,
-   grounding:grounded?{calls:grounded.observed.attempted,observed:grounded.observed.observed,failures:0,recordsSha256:sha256(stableJson(grounded.records))}:{calls:0,observed:0,failures:0,note:'no holder moved since the retained V1: its grounding stands'},
-   consumers:consumerReadiness(consumers),
-  };
-  return {operation:'preflight',writes:false,writeState:'none',production:{logicalStatements:prod.counts.statements,rowsRead:prod.counts.rows,writes:0},plan,planSha256:sha256(stableJson(plan))};
- }finally{discardWorkingCopy(working);}
+  const authority=await readAuthority(prod.binding);
+  if(authority.mode!=='legacy')throw stop('o3_authority_not_legacy',{mode:authority.mode,generation:authority.generation});
+  let working;
+  try{working=await openWorkingCopy({dir:retained.dir,workDir,acceptedEvidenceSha256:retained.acceptedEvidenceSha256,reportFile:retained.reportFile,expected:retained.expected});}
+  catch(error){if(error instanceof RetainedRefusal)throw stop(error.reason,error.details);throw error;}
+  try{
+   // the O2 state must be the exact one the retained V1 proved against (both file digests and the baseline watermark of the manifest), before any refresh or validation
+   const pinned=working.body.o2??{};
+   for(const field of ['baselineFileSha256','factsFileSha256'])if(o2[field]!==pinned[field])throw stop('o3_o2_state_mismatch',{field});
+   if(stableJson(o2.baselineWatermark??null)!==stableJson(pinned.baselineWatermark??null))throw stop('o3_o2_state_mismatch',{field:'baselineWatermark'});
+   const claimsBefore=claimMapOf(await rowsOf(working.db,RECONCILIATION_CLAIMS_SQL));
+   const acc={ids:new Set(),keys:new Set()};
+   const touched={persons:new Set(),films:new Set()};
+   const beforeFile=path.join(working.workDir,'before-refresh.sqlite');
+   const rounds=[];
+   let validation,closure,parity,grounded;
+   for(let round=1;;round++){
+    if(round>maxRounds)throw stop('o3_delta_not_converged',{rounds});
+    const fresh=await readFence(prod.binding,{now});
+    fs.copyFileSync(working.file,beforeFile);
+    let refreshed;
+    try{refreshed=await refreshWorkingCopy({live:prod.binding,working,freshFence:fresh,now,budget,reason:'o3_delta_moved'});}
+    catch(error){if(error instanceof RetainedRefusal)throw stop(error.reason,error.details);throw error;}
+    if(refreshed.touched.persons.length||refreshed.touched.films.length){
+     for(const side of [d1Standin(beforeFile),working.db]){
+      const part=await closureOf(side,refreshed.touched);
+      for(const id of part.ids)acc.ids.add(id);
+      for(const token of part.keys)acc.keys.add(token);
+     }
+    }
+    fs.rmSync(beforeFile,{force:true});
+    for(const id of refreshed.touched.persons)touched.persons.add(id);
+    for(const id of refreshed.touched.films)touched.films.add(id);
+    // the whole working copy against the O2 contract (claims parity exact, validation SQL, lossless facts vs the pinned O2 facts)
+    const checked=await runValidation(working.db,{factsBefore:o2.factsBefore,now});
+    validation={ok:checked.ok,complete:checked.complete,failed:checked.checks.filter(check=>!check.ok).map(check=>check.name),violations:checked.violations,competingClaims:checked.competingClaims,factsComparison:checked.factsComparison};
+    if(!checked.ok)throw stop('o3_validation_failed',validation);
+    closure=await currentClosure(working.db,acc,claimsBefore);
+    parity=await scopedParity({db:working.db,o2,closure,replay,resolveKey,now});
+    const counts=await holderCounts(working.db,closure.holders);
+    for(const row of closure.formerIds)counts.set(row.fromId,counts.get(row.toId)??{});
+    const witnesses=[
+     ...closure.holders.map(id=>({class:(counts.get(id)?.films??0)>0?'merged':'singleton',id})),
+     ...closure.formerIds.map(row=>({class:'former_id',id:row.fromId})),
+     ...closure.keys.filter(token=>{const key=tokenKey(token);return validKey(key.scheme,key.value);}).map(token=>({class:keyClass(token),id:token})),
+    ];
+    grounded=witnesses.length?await ground({live:prod.binding,replica:working.db,witnesses,counts,sleep,progress}):null;
+    if(grounded&&(grounded.failures.length||grounded.observed.observed!==grounded.observed.attempted))
+     throw stop('o3_grounding_failed',{failures:grounded.failures.slice(0,20).map(({class:c,id,call,reason})=>({class:c,id,call,reason})),count:grounded.failures.length,attempted:grounded.observed.attempted,observed:grounded.observed.observed});
+    const closing=await readFence(prod.binding,{now});
+    const diff=fenceDiff(working.reflected,closing);
+    rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,closureHolders:closure.holders.length,closureKeys:closure.keys.length,witnessCalls:grounded?grounded.observed.attempted:0,statementsSpent:budget.spent(),closingMoved:diff.moved});
+    if(!diff.moved)break;
+   }
+   const fence=working.reflected;
+   const personAuthority=fence.markers.personAuthority?.[0];
+   if(!personAuthority||personAuthority.mode!=='legacy'||Number(personAuthority.generation)!==authority.generation)throw stop('o3_authority_moved');
+   const plan={
+    contract:O3_CONTRACT,operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null,
+    retained:{evidenceSha256:working.evidenceSha256,manifestBodySha256:working.manifestBodySha256,fileSha256:working.fileSha256},
+    o2:{baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256},
+    authority:{mode:'legacy',generation:authority.generation},
+    validated:{at:fence.at,fingerprint:fingerprintOf(fence),personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest,markers:fence.markers,counts:fence.counts},
+    delta:{rounds,touchedPersons:touched.persons.size,touchedFilms:touched.films.size,holders:closure.holders,keys:closure.keys,retired:closure.retired,formerIds:closure.formerIds.length},
+    validation,parity,
+    grounding:grounded?{calls:grounded.observed.attempted,observed:grounded.observed.observed,failures:0,complete:true,recordsSha256:sha256(stableJson(grounded.records))}:{calls:0,observed:0,failures:0,complete:true,note:'empty closure: nothing moved since the retained V1, its grounding stands'},
+    budget:{limit:statementBudget,spent:budget.spent()},
+    consumers:consumerReadiness(consumers),
+   };
+   return {operation:'preflight',writes:false,writeState:'none',production:{logicalStatements:prod.counts.statements,rowsRead:prod.counts.rows,writes:0},plan,planSha256:sha256(stableJson(plan))};
+  }finally{discardWorkingCopy(working);}
+ }catch(error){throw prod.counts.guardStop??error;}
 }
 
 // ---- cutover and rollback (one batch each) ----
@@ -208,8 +292,9 @@ function validatePlan(plan,planSha256){
  if(!HEX64.test(planSha256||'')||sha256(stableJson(plan))!==planSha256)throw stop('o3_plan_digest_mismatch');
  if(plan?.contract!==O3_CONTRACT)throw stop('o3_plan_contract_incompatible');
  if(plan.operatorSha256!==operatorSha256())throw stop('o3_plan_operator_mismatch');
+ if(!HEX40.test(plan.tree||''))throw stop('o3_plan_invalid',{field:'tree'});
  if(plan.authority?.mode!=='legacy'||!Number.isSafeInteger(plan.authority?.generation))throw stop('o3_plan_invalid',{field:'authority'});
- if(plan.validation?.ok!==true||plan.grounding?.failures!==0)throw stop('o3_plan_invalid',{field:'validation'});
+ if(plan.validation?.ok!==true||plan.parity?.passed!==true||plan.grounding?.failures!==0||plan.grounding?.complete!==true)throw stop('o3_plan_invalid',{field:'validation'});
  for(const spec of EXTRACT_TABLES)if(!Number.isSafeInteger(plan.validated?.counts?.[spec.name]))throw stop('o3_plan_invalid',{field:'counts'});
  return plan;
 }
@@ -246,23 +331,33 @@ export async function rollback({binding,expectedGeneration,at,ctx={track:()=>{}}
  return {operation:'rollback',writes:true,writeState:'committed',operatorSha256:operatorSha256(),authority};
 }
 
-export async function execute(command,{binding,params={},ctx={track:()=>{}},now=()=>new Date().toISOString(),sleep,consumers=CONSUMERS,migrationsDir}={}){
+// The executable this operation runs is the agreed one: this file by digest and the whole committed tree (scripts, src, migrations, tests: every imported proof module) clean at the
+// named tree, by the same git probe the V1 runner pins its run with. A plan is bound to the tree that produced it and a write runs only from that tree.
+function executablePins(params,gitProbe){
+ if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
+ const probe=gitProbe();
+ if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
+ if(!probe.clean)throw stop('worktree_not_clean');
+ return {tree:probe.tree,commit:probe.commit};
+}
+export async function execute(command,{binding,params={},ctx={track:()=>{}},now=()=>new Date().toISOString(),sleep,consumers=CONSUMERS,migrationsDir,gitProbe=defaultGitProbe,replay,resolveKey}={}){
  if(command==='status'){
   return {operation:'status',writes:false,writeState:'none',operatorSha256:operatorSha256(),authority:await readAuthority(binding),consumers:consumerReadiness(consumers)};
  }
+ const pins=executablePins(params,gitProbe);
  if(command==='preflight'){
   const expected={approved:{operatorSha256:params.approvedOperatorSha256,tree:params.approvedTree},consumer:await currentCompatibility({migrationsDir})};
-  const out=await preflight({live:binding,retained:{dir:params.retainedDir,acceptedEvidenceSha256:params.acceptedEvidenceSha256,reportFile:params.reportFile,expected},o2:loadO2State(params.stateDir),workDir:params.workDir,consumers,now,sleep});
+  const out=await preflight({live:binding,retained:{dir:params.retainedDir,acceptedEvidenceSha256:params.acceptedEvidenceSha256,reportFile:params.reportFile,expected},o2:loadO2State(params.stateDir),workDir:params.workDir,statementBudget:params.statementBudget,consumers,now,sleep,pins,...(replay?{replay}:{}),...(resolveKey?{resolveKey}:{})});
   if(params.planFile){
    const fd=fs.openSync(params.planFile,'wx',0o600);
    try{fs.writeFileSync(fd,JSON.stringify({plan:out.plan,planSha256:out.planSha256}));}finally{fs.closeSync(fd);}
   }
   return out;
  }
- if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
  if(command==='cutover'){
   let saved;try{saved=JSON.parse(fs.readFileSync(params.planFile,'utf8'));}catch{throw stop('o3_plan_unreadable');}
   if(saved.planSha256!==params.planSha256)throw stop('o3_plan_digest_mismatch');
+  if(saved.plan?.tree!==pins.tree)throw stop('o3_plan_tree_mismatch',{plan:saved.plan?.tree??null,running:pins.tree});
   return cutover({binding,plan:saved.plan,planSha256:params.planSha256,at:params.at,consumers,ctx});
  }
  if(command==='rollback')return rollback({binding,expectedGeneration:params.expectedGeneration,at:params.at,ctx});
@@ -271,9 +366,9 @@ export async function execute(command,{binding,params={},ctx={track:()=>{}},now=
 
 // ---- arguments ----
 const OPTIONS={'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--at':'at','--plan-file':'planFile','--plan-sha256':'planSha256','--expected-generation':'expectedGeneration',
- '--retained-dir':'retainedDir','--accepted-evidence-sha256':'acceptedEvidenceSha256','--report-file':'reportFile','--approved-operator-sha256':'approvedOperatorSha256','--approved-tree':'approvedTree','--state-dir':'stateDir','--work-dir':'workDir'};
+ '--retained-dir':'retainedDir','--accepted-evidence-sha256':'acceptedEvidenceSha256','--report-file':'reportFile','--approved-operator-sha256':'approvedOperatorSha256','--approved-tree':'approvedTree','--state-dir':'stateDir','--work-dir':'workDir','--tree':'tree','--statement-budget':'statementBudget'};
 const COMMANDS=['--status','--preflight','--cutover','--rollback'];
-const ALLOWED={status:[],preflight:['retainedDir','acceptedEvidenceSha256','reportFile','approvedOperatorSha256','approvedTree','stateDir','workDir','planFile'],cutover:['confirm','operatorSha256','at','planFile','planSha256'],rollback:['confirm','operatorSha256','at','expectedGeneration']};
+const ALLOWED={status:[],preflight:['operatorSha256','tree','retainedDir','acceptedEvidenceSha256','reportFile','approvedOperatorSha256','approvedTree','stateDir','workDir','planFile','statementBudget'],cutover:['confirm','operatorSha256','tree','at','planFile','planSha256'],rollback:['confirm','operatorSha256','tree','at','expectedGeneration']};
 export function parseArgs(argv){
  const usage=()=>{throw new OperatorStop('usage',2);};
  const args=argv.slice(2);
@@ -299,8 +394,10 @@ export function parseArgs(argv){
  const params={...rest};
  if(command==='preflight'){
   for(const key of ALLOWED.preflight)if(params[key]===undefined)usage();
-  if(!HEX64.test(params.acceptedEvidenceSha256)||!HEX64.test(params.approvedOperatorSha256)||!HEX40.test(params.approvedTree))usage();
+  if(!HEX64.test(params.operatorSha256)||!HEX64.test(params.acceptedEvidenceSha256)||!HEX64.test(params.approvedOperatorSha256)||!HEX40.test(params.approvedTree)||!/^[1-9]\d*$/.test(params.statementBudget))usage();
+  params.statementBudget=Number(params.statementBudget);
  }
+ if(command!=='status'&&!HEX40.test(params.tree||''))usage();
  if(command==='cutover'||command==='rollback'){
   if(params.confirm!==command)throw new OperatorStop('confirm',2);
   if(!HEX64.test(params.operatorSha256||'')||!ISO.test(params.at||''))usage();
@@ -332,7 +429,7 @@ export async function runCanonicalPersonO3Production({argv=process.argv,env=proc
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
   }
-  const result=await execute(parsed.command,{binding,params:parsed.params,ctx,now:deps?.now,sleep:deps?.sleep,consumers:deps?.consumers,migrationsDir:deps?.migrationsDir});
+  const result=await execute(parsed.command,{binding,params:parsed.params,ctx,now:deps?.now,sleep:deps?.sleep,consumers:deps?.consumers,migrationsDir:deps?.migrationsDir,gitProbe:deps?.gitProbe});
   return {exit:0,result};
  }catch(error){
   const stopError=normalize(error);

@@ -915,7 +915,7 @@ export function defaultGitProbe(){
 }
 
 // ---- the legacy population from the replica ----
-async function readLegacyInput(replica,snap){
+export async function readLegacyInput(replica,snap){
  const locals=await rowsOf(replica,"SELECT person_id,status,source,value,provenance_json FROM person_dimension WHERE dimension='localization' ORDER BY person_id");
  const conflicts=await rowsOf(replica,"SELECT entity_id,value,source,reason FROM localization_conflict WHERE entity_kind='person' ORDER BY entity_id,value");
  const byId=new Map(snap.tables.legacyIds.map(id=>[id,{id,original:null,aliases:[],localization:null,localizationConflicts:[],roleLinks:[]}]));
