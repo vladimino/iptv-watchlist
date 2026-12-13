@@ -2,6 +2,7 @@
 // No production, no R2, no network, no model, no clock. The ack ledger table is created BY THIS TEST from the proposed minimum shape; it is not a migration and nothing is applied.
 // 1. readiness and the verified snapshot token  2. the exact operation binding and the owner GO envelopes  3. group validation: marker, identity, digests, pieces, commit head  4. consumption: drain, replay, crash,
 // duplicate, binding, stale fence, invalid groups refused BEFORE any ack, bounded work, honest closing status, uncertain ack  5. the module is dormant (nothing imports it).
+import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -548,6 +549,8 @@ const hookDb=(w,{onJournalQuery=null,onEmptyJournal=null,filterJournal=null}={})
   if(/\.(m?js|ts)$/.test(e.name)&&!p.endsWith('src/prediction-shadow-backfill.js')&&!p.endsWith('tests/prediction-shadow-backfill.mjs')&&!p.endsWith('tests/film-prediction-import.mjs')&&!p.endsWith('tests/film-prediction-import-loader.mjs')&&!p.endsWith('src/film-prediction-repository.js')&&fs.readFileSync(p,'utf8').includes('prediction-shadow-backfill'))importers.push(path.relative(root,p));
  }};
  walk(root);
- assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/prediction-legacy-holder-loader.mjs'),[],'no Worker, runner, route, script or tool imports the dormant P8 module (the only exceptions are the AIR-923 loader test, which checks the source-pin contract against it, the dormant G1 repository module, which reuses the pure operation verification, and its import test, which proves the apply statements compose with the P8 acknowledgement in one batch)');
+ assert.deepEqual(importers.filter(f=>!f.startsWith('scripts/test-classification')&&f!=='tests/prediction-legacy-holder-loader.mjs'&&f!=='scripts/bundle-scope.mjs'),[],'no Worker, runner, route, script or tool imports the dormant P8 module (the only exceptions are the AIR-923 loader test, which checks the source-pin contract against it, the dormant G1 repository module, which reuses the pure operation verification, and its import test, which proves the apply statements compose with the P8 acknowledgement in one batch)');
+ // AIR-921 (P17e): scoped into the bundle only as the repository's dependency (its pure verification); reachable from no reader.
+ await assertBundleReachability('src/prediction-shadow-backfill.js',{allowed:['src/film-prediction-repository.js']});
 }
 console.log('prediction-shadow-backfill: ok');

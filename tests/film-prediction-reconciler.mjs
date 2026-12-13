@@ -2,6 +2,7 @@
 // 1. The P0 comparator and identity cases run through an ADAPTER over the real code (never the oracle). 2. Properties (order invariance, strict partial order, maxima, no timestamp or stored-assessment
 // influence). 3. Holder-level dry run: attribution, parity, same content / new generation, typed unavailable. 4. Control-state mapping. 5. Corpus: isolation, bounded memory, reproducible manifest.
 // 6. The rows go through the REAL migration 0064 schema and the P2 repository inside a sqlite D1 stand-in (test-only write; the reconciler itself has no write path).
+import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -509,7 +510,8 @@ const classOf=(out,kind,holderKey)=>out.records.find(r=>r.kind===kind&&r.holder=
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isDirectory())walk(file);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(file,'utf8').includes('film-prediction-reconciler'))importers.push(file);}};
  for(const dir of ['src','scripts','public'])if(fs.existsSync(dir))walk(dir);
- assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/prediction-legacy-holder-loader.js'&&f!=='src/film-prediction-repository.js'),[],'no runtime, script or page imports the dry-run reconciler except the dormant AIR-923 loader and the dormant relational repository (which reuses only the pure identity helpers); each is imported by nothing, proved by its own test');
+ assert.deepEqual(importers.filter(f=>f!=='src/film-prediction-reconciler.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/prediction-legacy-holder-loader.js'&&f!=='src/film-prediction-repository.js'&&f!=='scripts/bundle-scope.mjs'),[],'no runtime, script or page imports the dry-run reconciler except the dormant AIR-923 loader and the dormant relational repository (which reuses only the pure identity helpers); each is imported by nothing, proved by its own test');
  assert.ok(!fs.readFileSync('build.mjs','utf8').includes('film-prediction-reconciler'));
+ await assertBundleReachability('src/film-prediction-reconciler.js',{allowed:['src/film-prediction-repository.js','src/prediction-legacy-holder-loader.js']});
 }
 console.log('film-prediction-reconciler: ok');
