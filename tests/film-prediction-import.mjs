@@ -781,7 +781,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const w=world();
  // both authority markers in D1 mode, exactly as the P8 snapshot readiness requires (the same statements the flow library issues)
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
- sql(w.file,fs.readFileSync('migrations/staged/prediction-shadow-ack.sql','utf8'));
+ // the full chain includes the 0075 carrier
  const SRC={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
  const token=SB.snapshotToken(await MC.readControl(w.db),{source:SRC});
  const counts={films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0};

@@ -11,10 +11,9 @@ import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
 
 const CARRIER=fs.readFileSync('migrations/staged/prediction-shadow-ack.sql','utf8');
 const world=async({active=1}={})=>{
- const w=await flowWorld({films:4});
+ const w=await flowWorld({films:4});// the full chain includes 0075, so the carrier is already installed
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
  sql(w.file,`UPDATE prediction_migration_control SET journal_active=${active},main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);
- sql(w.file,CARRIER);
  sql(w.file,'CREATE TABLE shadow_scratch (commit_id TEXT PRIMARY KEY, events INTEGER NOT NULL) STRICT');
  return w;
 };
@@ -599,7 +598,7 @@ const dump=file=>{ // every object and every row of the predecessor, as one comp
  return {objs,rows};
 };
 { // 6a. populated predecessor: the file adds exactly the carrier (one table, its autoindex and five triggers), touches no existing object or row, inserts no row, and every writer and the control row keep working
- const w=await flowWorld({films:4});
+ const w=await flowWorld({films:4,schema:74});// the predecessor chain (0074): the carrier is applied on top
  const g=sql(w.file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(w.file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(w.file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;
  sql(w.file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);
  await seed(w,3);
