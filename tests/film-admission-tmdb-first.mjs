@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
@@ -12,11 +11,6 @@ import {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofD
 import {admitDiscoveryMovie,discoveryMovieProof,reconcileDiscoveryMovie,sweepDiscoveryMovies} from '../src/discovery-unified-admission.js';
 import {admissionInput,admitDiscoveryFilms,applyDiscoveryAdmission,applyDiscoveryLocalization,discoveryLocalizationUnit} from '../src/canonical-discovery-admission-producer.js';
 import {readSchemePresence} from '../src/identity-evidence-state.js';
-
-const policyContext=vm.createContext({console});
-vm.runInContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),policyContext);
-globalThis.policyExcludedPresentedFilm=policyContext.policyExcludedPresentedFilm;
-assert.equal(typeof globalThis.policyExcludedPresentedFilm,'function');
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-admission-tmdb-first-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -334,7 +328,8 @@ function storeAdmission(file,{tmdb='603',title='The Matrix',generation=1,state='
  assert.equal(swept.results[0].outcome,'admitted');
  assert.equal(films(f.file).map(item=>item.id).sort().join(),'film:tmdb:603,film:tmdb:604');
  const none=await reconcileDiscoveryMovie(f.env,'999');
- assert.equal(none.outcome,'refused');
+ assert.equal(none.outcome,'source_unavailable');
+ assert.equal(none.terminal,false);
  assert.equal(none.reason,'source_unavailable');
 }
 

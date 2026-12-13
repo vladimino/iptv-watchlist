@@ -1,6 +1,6 @@
 // AIR-374 P3c, the `film_mutation` unit of the DISCOVERY ADMISSION producer (ADR 0126 decision 2: the kind `film_mutation` belongs to the Discovery admission; ADR 0119 receipts). A verified movie id (a `tmdb_<n>` key) of a Discovery catalog
 // admission becomes a canonical Film that carries the trusted `tmdb` external id (and the title when the Film has none), or lands on the Film that already holds that id. The unit never merges, never removes and never rewrites what is stored.
-// The live call site and the `film_mutation` replay admit through the unified TMDB-only commit (src/discovery-unified-admission.js). `applyDiscoveryAdmission` remains the historical `mutateFilm` unit: the chunk, the authority hook and receipt replay do not call it. An open `film_mutation` receipt is settled by that unified commit and then abandoned; it is never marked applied by a second writer. Nothing in this module changes a canonical table by SQL.
+// The live call site and the `film_mutation` replay admit through the unified TMDB-only commit (src/discovery-unified-admission.js). `applyDiscoveryAdmission` remains the historical `mutateFilm` unit: the chunk, the authority hook and receipt replay do not call it. An open `film_mutation` receipt is abandoned after a terminal unified settlement and is never marked applied. A non-terminal `redirect`, and `source_unavailable`, leave that receipt retryable. Nothing in this module changes a canonical table by SQL.
 // Route gate: the marker is read ONCE through `writerRoute` (src/canonical-writer-route.js). Unless it is `open` (writer `canonical`) the unit returns `skipped` before any other statement (the projector stays the only canonical writer at `legacy`,
 // `r2` and `prepared`); `held` and an unreadable marker throw, a producer defers and never falls back to R2.
 // Identity safety (typed refusals BEFORE any receipt, never a silent remap):
@@ -23,6 +23,10 @@ import {readProjectionInputs} from './film-localization-projection.js';
 export const DISCOVERY_ADMISSION_OPERATION='film_mutation';
 export const DISCOVERY_ORIGIN='discovery';
 export const DISCOVERY_ADMISSION_REFUSALS=new Set(['film_person_invalid','film_person_redirect','film_person_reference','film_person_bounded','identity_collision']);
+// `terminal` is the unified coordinator's flag. `redirect` is non-terminal. `source_unavailable` stays retryable when a caller still labels the missing row terminal.
+function admissionRetryable(done){
+ return !!done&&(done.terminal!==true||done.reason==='source_unavailable'||done.outcome==='source_unavailable');
+}
 const TMDB=/^[1-9]\d{0,11}$/;
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 
@@ -95,13 +99,10 @@ export function discoveryAdmissionOperation({replan,now=()=>new Date().toISOStri
    if(!found.ok)throw failed('film_person_invalid');
    const done=await reconcileDiscoveryMovie(env,found.input.tmdbId,{now});
    if(done.outcome==='admitted'||done.outcome==='attached'||done.outcome==='present')return {released:true,errorClass:'settled_by_film_admission'};
-   // A row that disappeared, or a commit that did not finish, keeps the receipt. A terminal refusal does not.
-   if(done.reason==='source_unavailable'||done.outcome==='source_unavailable'||done.outcome==='wait'||done.outcome==='deferred'||done.outcome==='unknown'||done.outcome==='failed')throw failed('film_person_precondition');
-   if(done.outcome==='refused'||done.outcome==='conflict'||done.outcome==='redirect'){
-    const reason=done.outcome==='redirect'?'film_person_redirect':typeof done.reason==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(done.reason)?done.reason:'admission_refused';
-    return {released:true,errorClass:reason};
-   }
-   throw failed('film_person_precondition');
+   // A non-terminal outcome keeps the receipt. A terminal refusal releases it. source_unavailable stays retryable.
+   if(admissionRetryable(done))throw failed('film_person_precondition');
+   const reason=typeof done.reason==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(done.reason)?done.reason:'admission_refused';
+   return {released:true,errorClass:reason};
   },
   revalidate:async(env,receipt)=>{
    const found=await planned(receipt);
@@ -329,9 +330,8 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
   let result;
   try{
    const done=await reconcileDiscoveryMovie(env,input.tmdbId,{now:clock});
-   const missing=done.reason==='source_unavailable'||done.outcome==='source_unavailable';
-   const refusal=!missing&&(done.outcome==='refused'||done.outcome==='conflict'||done.outcome==='redirect');
-   result={state:done.outcome==='admitted'||done.outcome==='attached'?'applied':done.outcome==='present'?'noop':refusal?'refused':'unsettled'};
+   const retryable=admissionRetryable(done);
+   result={state:done.outcome==='admitted'||done.outcome==='attached'?'applied':done.outcome==='present'?'noop':retryable?'unsettled':'refused'};
    if(result.state==='noop')out.noop++;else if(result.state==='refused')out.refused++;else if(result.state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
   }catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;

@@ -3,14 +3,10 @@
 // stored fact stay as they were. Offline: sqlite D1 stand-in, no production read. A read writes nothing and the stored event bytes are unchanged.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import vm from 'node:vm';
 import {run,film,seed,route,by,AT} from './event-film-titles-lib.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {admitDiscoveryFilms} from '../src/canonical-discovery-admission-producer.js';
-const policyContext=vm.createContext({console});
-vm.runInContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),policyContext);
-globalThis.policyExcludedPresentedFilm=policyContext.policyExcludedPresentedFilm;
 
 const proof={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'};
 const entry={id:'tmdb_710295',tmdbId:710295,canonicalIdentity:'tmdb:710295',title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:proof};

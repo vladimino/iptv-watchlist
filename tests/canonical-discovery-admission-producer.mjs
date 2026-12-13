@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -18,9 +17,6 @@ const {PRODUCER_OPERATIONS,PRODUCER_WIRING}=await load('canonical-producers.js')
 const {OPERATION_KINDS,reconcileReceipts}=await load('canonical-receipts.js');
 const {writerRoute}=await load('canonical-writer-route.js');
 const {admissionInput,admitDiscoveryFilms,applyDiscoveryAdmission,discoveryAdmissionDigest,discoveryAdmissionContent,discoveryAdmissionOperation,discoveryAdmissionRegistry,planAdmissionFilm,ADMIT_PER_CALL,SWEEP_PER_CALL,DISCOVERY_ORIGIN}=M;
-const policyContext=vm.createContext({console});
-vm.runInContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),policyContext);
-globalThis.policyExcludedPresentedFilm=policyContext.policyExcludedPresentedFilm;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-discovery-adm-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -198,8 +194,8 @@ for(const stage of ['legacy','r2','prepared']){
   // the call site counts it and never throws; the stored row is what the unified commit reads
   admit(file,603);
   const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:SOON,sweepLimit:0});
-  // A redirect source that already holds the trusted id resolves to its survivor: the unified plan is present and writes nothing. An unresolved redirect stays refused.
-  const counted=name==='redirect source'?out.noop:out.refused;
+  // A redirect source that already holds the trusted id resolves to its survivor: the unified plan is present and writes nothing. An unresolved redirect stays unsettled.
+  const counted=name==='redirect source'?out.noop:name==='redirected film:tmdb'?out.unsettled:out.refused;
   assert.equal(counted,1,name+' '+JSON.stringify(out));assert.equal(out.failed,0,name);assert.equal(out.applied,0,name);assert.equal(dump(file),before);
  }
  // a Film holding a DIFFERENT trusted value of the scheme under the id film:tmdb:<n>
@@ -269,6 +265,36 @@ for(const stage of ['legacy','r2','prepared']){
  assert.equal(legacy.error_class,'settled_by_film_admission');
  assert.equal(unified.state,'applied');
  assert.equal(unified.operation,'film_admission');
+}
+{
+ // An unresolved redirect of the mint id is non-terminal: the due legacy receipt stays retryable. After the redirect is gone, the same receipt admits one Film and is abandoned, never marked applied.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ seedFilm(file,'film:lb:z',{});
+ assert.equal(sqlite(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FID(603)+"','film:lb:z','"+U+"')").status,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'failed');
+ assert.equal(open.error_class,'film_person_precondition');
+ assert.equal(receipts(file).some(row=>row.state==='applied'||row.state==='abandoned'),false);
+ assert.equal(film(file,FID(603)),undefined);
+ sqlite(file,"DELETE FROM film_redirect WHERE from_id='"+FID(603)+"'");
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ const unified=stored.find(row=>row.operation==='film_admission');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.equal(unified.state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
 }
 {
  // the admission moved on (another title): the digest differs, the receipt is abandoned, nothing is written

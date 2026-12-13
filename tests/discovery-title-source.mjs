@@ -17,9 +17,6 @@ const {PRODUCER_OPERATIONS,PRODUCER_WIRING}=await load('canonical-producers.js')
 const {OPERATION_KINDS,reconcileReceipts}=await load('canonical-receipts.js');
 const {writerRoute}=await load('canonical-writer-route.js');
 const {admissionInput,admitDiscoveryFilms,applyDiscoveryAdmission,discoveryAdmissionDigest,discoveryAdmissionContent,discoveryAdmissionOperation,discoveryAdmissionRegistry,planAdmissionFilm,ADMIT_PER_CALL,SWEEP_PER_CALL,DISCOVERY_ORIGIN}=M;
-const policyContext=vm.createContext({console});
-vm.runInContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),policyContext);
-globalThis.policyExcludedPresentedFilm=policyContext.policyExcludedPresentedFilm;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-discovery-adm-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});

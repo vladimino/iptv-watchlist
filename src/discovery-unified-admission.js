@@ -4,6 +4,7 @@
 // `mutateFilm` unit and is not called from here.
 import {database,failed,many,one} from './film-person-authority.js';
 import {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest} from './film-admission-unified.js';
+import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 const CURRENT_SQL="SELECT film_id,tmdb_id,media_kind,canonical_identity,observation_key,generation,state,payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'";
 // The same sample the live sweep uses (`ORDER BY random()`), so a refused prefix cannot occupy every later page. There is no cursor and no queue.
@@ -11,9 +12,8 @@ const SWEEP_SQL="SELECT film_id,tmdb_id,media_kind,canonical_identity,observatio
 
 // The same exclusion the Discovery presentation gate already applies. Absent function fails closed: an unknown policy is not an eligible movie.
 export function presentedFilmExcluded(entry){
- const fn=globalThis.policyExcludedPresentedFilm;
- if(typeof fn!=='function')throw failed('film_person_unavailable');
- return fn(entry)===true;
+ if(typeof presentedFilmPolicy!=='function')throw failed('film_person_unavailable');
+ return presentedFilmPolicy(entry)===true;
 }
 
 // Pure aside from the digest. A committed current movie row becomes the TMDB-movie proof, or a typed refusal. Eligibility and the original title are the same
@@ -39,7 +39,7 @@ export async function admitDiscoveryMovie(env,row,{now}={}){
 // claim is `present` and is not rewritten.
 export async function reconcileDiscoveryMovie(env,tmdbId,{now}={}){
  const row=await one(database(env),CURRENT_SQL,[String(tmdbId)]);
- if(!row)return {outcome:'refused',terminal:true,reason:'source_unavailable'};
+ if(!row)return {outcome:'source_unavailable',terminal:false,reason:'source_unavailable'};
  return admitDiscoveryMovie(env,row,{now});
 }
 
