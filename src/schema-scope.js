@@ -6,21 +6,43 @@ import {fenced} from './canonical-mutations.js';
 // Every table the historical_inferred_v1 claim path reads or writes (the Film, its external ids and redirects, the identity evidence and its veto/admission/retirement readers, the receipt, revision and authority fences, and the ratings documents behind the effect guard).
 export const HISTORICAL_INFERRED_SCOPE_TABLES=Object.freeze([
  'canonical_receipt_baseline_seal','canonical_revision','canonical_write_receipt','film','film_alias','film_dimension','film_external_id','film_identity_evidence','film_lid_admission','film_localization_source','film_metadata','film_person_authority','film_person_baseline','film_person_cas',
- 'film_rated_admission','film_redirect','owner_review_authority','owner_review_entry','ratings_document','ratings_domain_authority','tmdb_retirement_decision',
+ 'film_rated_admission','film_redirect','owner_review_authority','owner_review_entry','ratings_document','ratings_domain_authority','schema_contract','tmdb_retirement_decision',
 ]);
 
-// Identifier tokens of a SQL text, lower-cased, for dependency discovery. Comments and string literals are removed (a name inside them is not a reference); quoting (`"x"`, backticks, `[x]`), whitespace and punctuation only separate tokens, so every spelling of a
-// table reference yields the same token. Over-approximate on purpose: a token that merely equals a table name adds that table, which can only widen the scope, never hide a dependency.
+// Identifier tokens of a SQL text, lower-cased, for dependency discovery: a small CONSERVATIVE lexer, not a SQL parser. It reads left to right so that a comment marker inside a quoted segment is never taken for a comment and a quote inside a comment never opens a
+// segment. Quoted segments ('x', "x", `x`, [x]) contribute their inner tokens too (SQLite accepts a single-quoted identifier, so a string can name a table; over-approximating can only widen the scope). Comments (`--` to the end of the line, `/* */`) contribute
+// nothing. Quoting, case and whitespace only separate tokens. An unterminated quoted segment or comment cannot be classified and throws (the caller refuses, it never drops the dependency).
 export function sqlTokens(sql){
- const text=String(sql??'').replace(/\/\*[\s\S]*?\*\//g,' ').replace(/--[^\n]*/g,' ').replace(/'(?:[^']|'')*'/g,' ');
- return new Set(text.toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean));
+ const text=String(sql??''),out=new Set();
+ const add=chunk=>{for(const token of chunk.toLowerCase().split(/[^a-z0-9_]+/))if(token)out.add(token);};
+ let word='',i=0;
+ const flush=()=>{if(word){add(word);word='';}};
+ while(i<text.length){
+  const c=text[i],d=text[i+1];
+  if(c==='-'&&d==='-'){flush();const end=text.indexOf('\n',i);i=end<0?text.length:end+1;continue;}
+  if(c==='/'&&d==='*'){flush();const end=text.indexOf('*/',i+2);if(end<0)throw new Error('scope_sql_unterminated_comment');i=end+2;continue;}
+  if(c==="'"||c==='"'||c==='`'||c==='['){
+   flush();const close=c==='['?']':c;let j=i+1,seg='';
+   for(;;){
+    if(j>=text.length)throw new Error('scope_sql_unterminated_quote');
+    if(text[j]===close){if(close!==']'&&text[j+1]===close){seg+=close;j+=2;continue;}break;}
+    seg+=text[j];j++;
+   }
+   add(seg);i=j+1;continue;
+  }
+  if(/[A-Za-z0-9_]/.test(c))word+=c;else flush();
+  i++;
+ }
+ flush();
+ return out;
 }
 export const SCOPE_CLOSURE_ROUNDS=8;
 // The scope tables CLOSED over their dependencies. A trigger on a scope table can write (and so fire the triggers of) any table its SQL names; a foreign key of a scope table reaches its parent. The scope grows until it is stable; a closure that does not settle or
 // exceeds the bounds of the contract is a refusal (never a partial scope).
 export async function readSchemaScope(env,tables=HISTORICAL_INFERRED_SCOPE_TABLES){
  const db=database(env);
- const known=new Set((await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",[])).map(row=>row.name));
+ // Every table AND view of the database, by lower-cased name: a trigger can write through a view whose own triggers then fire.
+ const known=new Map((await many(db,"SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",[])).map(row=>[row.name.toLowerCase(),row.name]));
  let list=[...tables].sort();
  if(list.some(name=>!known.has(name)))return {refused:'scope_table_missing'};
  let rows=[];
@@ -29,9 +51,17 @@ export async function readSchemaScope(env,tables=HISTORICAL_INFERRED_SCOPE_TABLE
   rows=await many(db,'SELECT type,name,tbl_name AS tbl,sql FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)) ORDER BY type,name',[JSON.stringify(list)]);
   const inScope=new Set(list),next=new Set(list);
   for(const row of rows){
-   if(row.type==='trigger'&&typeof row.sql!=='string')return {refused:'scope_trigger_unclassifiable'};
-   if(row.type==='trigger'){for(const token of sqlTokens(row.sql))if(known.has(token))next.add(token);}
-   else if(row.type==='table'){for(const match of String(row.sql??'').matchAll(/references\s+(?:["`\[]\s*)?([A-Za-z0-9_]+)/gi))if(known.has(match[1].toLowerCase()))next.add(match[1].toLowerCase());}
+   if((row.type==='trigger'||row.type==='view')&&typeof row.sql!=='string')return {refused:'scope_trigger_unclassifiable'};
+   if(row.type==='trigger'||row.type==='view'){
+    let tokens;try{tokens=sqlTokens(row.sql);}catch{return {refused:'scope_trigger_unclassifiable'};}
+    for(const token of tokens)if(known.has(token))next.add(known.get(token));
+   }else if(row.type==='table'){
+    let tokens;try{tokens=sqlTokens(row.sql);}catch{return {refused:'scope_trigger_unclassifiable'};}
+    // a foreign-key parent: the token that follows REFERENCES, however it is quoted
+    const parts=String(row.sql??'').replace(/--[^\n]*/g,' ').split(/\breferences\b/i).slice(1);
+    for(const part of parts){const first=[...sqlTokens(part.slice(0,200).replace(/\(.*$/s,' '))][0];if(first&&known.has(first))next.add(known.get(first));}
+    void tokens;
+   }
   }
   if(next.size===inScope.size)break;
   list=[...next].sort();

@@ -33,8 +33,14 @@ let n=0;const ok=name=>console.log('ok',++n,name);
 {
  const t=sqlTokens("CREATE TRIGGER x AFTER INSERT ON film BEGIN DELETE  FROM \"Zz_Dep\" WHERE 0; UPDATE `zz_b` SET a=1; INSERT INTO [zz_c](a) VALUES('zz_lit'); /* zz_com */ -- zz_line\n SELECT 1; END");
  for(const name of ['zz_dep','zz_b','zz_c'])assert.ok(t.has(name),name);
- for(const name of ['zz_lit','zz_com','zz_line'])assert.ok(!t.has(name),name);
- ok('sql tokens: quoting/whitespace/case handled, comments and literals excluded');
+ for(const name of ['zz_com','zz_line'])assert.ok(!t.has(name),name);
+ // a quoted segment is read conservatively: SQLite accepts 'name' as an identifier, so its inner tokens count
+ assert.ok(t.has('zz_lit'));
+ // a comment marker inside a literal is not a comment; a quote inside a comment opens nothing
+ const lit=sqlTokens("SELECT '--'; INSERT INTO zz_after VALUES(1); SELECT '/*'; INSERT INTO zz_after2 VALUES(1); -- it's\n INSERT INTO zz_after3 VALUES(1); /* it's */ INSERT INTO 'Zz_Q' VALUES(1);");
+ for(const name of ['zz_after','zz_after2','zz_after3','zz_q'])assert.ok(lit.has(name),name);
+ assert.throws(()=>sqlTokens("SELECT 'open"),/unterminated/);assert.throws(()=>sqlTokens("SELECT 1 /* open"),/unterminated/);
+ ok('sql tokens: quoting/whitespace/case handled, comments excluded, comment markers inside literals do not hide later dependencies');
 }
 // 2. the scope itself (closed over trigger and foreign-key dependencies), stable across the real v73 -> v74 migration
 {
@@ -100,6 +106,23 @@ let n=0;const ok=name=>console.log('ok',++n,name);
  const ddl="CREATE TRIGGER zz_dep_late AFTER INSERT ON zz_dep BEGIN SELECT 3; END;";
  const r=await S.run(S.scoped,raceEnv(S.file,ddl));assert.equal(r.state,'stopped');assert.equal(r.stopped.reason,'schema_scope_incompatible');assert.equal(evidenceRows(S.file),0);
  ok('quoted/whitespace dependency discovered; later trigger on it fails closed');
+}
+// 6b. the reviewed fixture: a literal '--' before the dependency must not hide it; a view or single-quoted spelling is followed too
+for(const [name,body] of [
+ ['literal dash markers',"SELECT '--'; INSERT INTO zz_dep VALUES(NEW.id);"],
+ ['single-quoted identifier',"INSERT INTO 'zz_dep' VALUES(NEW.id);"],
+ ['mixed-case bracket identifier',"INSERT INTO [ZZ_Dep] VALUES(NEW.id);"],
+]){
+ const pre="CREATE TABLE zz_dep (id INTEGER);CREATE TABLE zz_side_effect (id INTEGER);CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN "+body+" END;";
+ const S=await stage(pre);assert.ok(S.scope.tables.includes('zz_dep'),name);
+ const ddl="CREATE TRIGGER late_dep AFTER INSERT ON zz_dep BEGIN INSERT INTO zz_side_effect VALUES(NEW.id); END;";
+ const r=await S.run(S.scoped,raceEnv(S.file,ddl));assert.equal(r.state,'stopped',name);assert.equal(r.stopped.reason,'schema_scope_incompatible',name);
+ ok('late trigger on a dependency fails closed: '+name);
+}
+{
+ const pre="CREATE TABLE zz_dep (id INTEGER);CREATE VIEW zz_v AS SELECT * FROM zz_dep;CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN INSERT INTO zz_v VALUES(NEW.id); END;";
+ const S=await stage(pre);assert.ok(S.scope.tables.includes('zz_v')&&S.scope.tables.includes('zz_dep'));
+ ok('a dependency reached through a view is followed to the view and its base table');
 }
 // 7. the version floor is a prerequisite, not the only check; the other authority pins stay exact
 {
