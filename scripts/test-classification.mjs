@@ -158,6 +158,9 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-surface-titles.mjs": {
+  "suite": "core"
+ },
  "canonical-catalog-metadata.mjs": {
   "suite": "core"
  },
@@ -361,6 +364,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner-bounds.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
  },
  "historical-inferred-claim-support.mjs": {
@@ -616,6 +622,9 @@ export const FILES={
  "canonical-person-v1-retention.mjs": {
   "suite": "core"
  },
+ "canonical-person-o3-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -626,6 +635,12 @@ export const FILES={
   "suite": "core"
  },
  "event-generation-staging.mjs": {
+  "suite": "core"
+ },
+ "events-0074-package.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v73.mjs": {
   "suite": "core"
  },
  "events-d1-http-env.mjs": {
@@ -692,6 +707,9 @@ export const FILES={
   "suite": "core"
  },
  "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "events-0074-fixture.mjs": {
   "suite": "core"
  },
  "migration-0062-event-authority.mjs": {
@@ -834,6 +852,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-credits-namespace.mjs": {
+  "suite": "core"
+ },
+ "person-key-claim-plan.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-universal-apply-candidate.mjs": {
@@ -1907,6 +1928,9 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-x1-admission-read.mjs": {
+  "suite": "core"
+ },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
  },
@@ -2858,6 +2882,9 @@ export const FILES={
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
  },
  "started-d1.mjs": {
+  "suite": "core"
+ },
+ "started-display-title.mjs": {
   "suite": "core"
  },
  "started.mjs": {

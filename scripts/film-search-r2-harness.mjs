@@ -275,6 +275,92 @@ export function summarizePageWork(pages,{failClosed=true}={}){
 // collaborator Promise.all cannot both clear the holdpoint then send after an overrun. First STOP
 // latches on budget.stop; queued work refuses before sendQuery.
 // `sendQuery(sql, params) -> {results, meta}` is injected (W2 adapter path or offline stand-in meter).
+// Statement-shape fingerprint for STOP diagnostics: literals and numbers removed, whitespace collapsed, hashed.
+// Never carries values, titles or ids.
+export function sqlFingerprint(sql){
+ const shape=String(sql)
+  .replace(/'(?:[^']|'')*'/g,'?')
+  .replace(/\b\d+(?:\.\d+)?\b/g,'?')
+  .replace(/\s+/g,' ')
+  .replace(/\s*([=<>(),!*+|-])\s*/g,'$1')
+  .trim()
+  .toLowerCase();
+ return createHash('sha256').update(shape).digest('hex').slice(0,16);
+}
+
+// Stable operation label for a statement: verb plus the tables it names, in order. No literals, no columns.
+export function sqlOperation(sql){
+ const text=String(sql).replace(/'(?:[^']|'')*'/g,'?');
+ const verb=(text.trim().match(/^[a-z]+/i)?.[0]||'sql').toLowerCase();
+ const tables=[];
+ for(const m of text.matchAll(/\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi)){
+  const name=m[1].toLowerCase();
+  if(!tables.includes(name))tables.push(name);
+ }
+ return verb+':'+(tables.join('+')||'-');
+}
+
+const CONTROLLED_CODE=/^[a-z][a-z0-9_]{0,63}$/;
+export function controlledCode(value){
+ if(value==null)return null;
+ return typeof value==='string'&&CONTROLLED_CODE.test(value)?value:'other';
+}
+
+function stopLocation(budget){
+ return {
+  phase:budget.phase??null,classId:budget.currentClass??null,page:budget.currentPage??null,
+  classElapsedMs:budget.classStartedAt?Date.now()-budget.classStartedAt:null,
+ };
+}
+
+// First STOP context only: a later queued refusal never overwrites it. Codes are controlled identifiers;
+// provider text, SQL and parameters are never stored.
+export function captureStopContext(budget,ctx){
+ if(!budget||budget.stopContext)return null;
+ budget.stopContext={
+  ...stopLocation(budget),
+  ...ctx,
+  errorCode:controlledCode(ctx.errorCode),
+  providerStatus:Number.isInteger(ctx.providerStatus)?ctx.providerStatus:null,
+  readerReason:controlledCode(ctx.readerReason),
+ };
+ return budget.stopContext;
+}
+
+function readerReasonOf(error){
+ return error?.reason??error?.details?.body?.reason??null;
+}
+
+const LOAD_REFUSAL_COUNTS=['batchIndex','attemptedStatements','attemptedBytes','acceptedBatches','acceptedStatements','tableStatements'];
+function loadRefusalEvidence(stop){
+ const d=stop?.code==='load_refused'?stop.details:null;
+ if(!d)return null;
+ const out={table:controlledCode(d.table),providerCode:controlledCode(d.providerCode),reason:controlledCode(d.reason),
+  providerStatus:Number.isInteger(d.providerStatus)?d.providerStatus:null,pace:d.pace?{...d.pace}:null};
+ for(const key of LOAD_REFUSAL_COUNTS)out[key]=Number.isFinite(d[key])?d[key]:null;
+ return out;
+}
+
+// Sanitized STOP hand-off for evidence: controlled codes, counters and summaries only.
+export function extractStopEvidence(budget){
+ if(!budget)return null;
+ return {
+  stop:budget.stop?{code:controlledCode(budget.stop.code)}:null,
+  context:budget.stopContext?{...budget.stopContext}:null,
+  current:budget.currentClass?{classId:budget.currentClass,page:budget.currentPage??null,firstPageMs:budget.firstPageMs??null,
+   classElapsedMs:budget.classStartedAt?Date.now()-budget.classStartedAt:null}:null,
+  completedClasses:(budget.completedClasses||[]).map(c=>({...c})),
+  load:loadRefusalEvidence(budget.stop),
+  titleResolution:budget.titleResolution?{...budget.titleResolution}:null,
+  loadPace:budget.loadPace?{...budget.loadPace}:null,
+  totals:{
+   pagesTotal:budget.pagesTotal,rowsReadProvider:budget.rowsReadProvider,providerDuration:budget.providerDuration,
+   exportRowsRead:budget.exportRowsRead,exportMs:budget.exportMs,loadStatements:budget.loadStatements,
+   loadRowsWritten:budget.loadRowsWritten,msWall:Date.now()-budget.startedAt,
+  },
+ };
+}
+
 export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={}){
  if(typeof sendQuery!=='function')throw new R2HarnessError('configuration','sendQuery is required');
  if(!budget)throw new R2HarnessError('configuration','budget is required');
@@ -282,15 +368,33 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
  async function critical(sql,params){
   assertNotStopped(budget);
   const screened=assertReadOnly(sql);
+  const base={fingerprint:sqlFingerprint(screened),operation:sqlOperation(screened),requestKind:'query',statements:1,binds:(params||[]).length};
+  const live=!budget.stop;
   try{
    holdpointBeforeRequest(budget,{kind:'traversal'});
    assertNotStopped(budget);
-   const answer=await sendQuery(screened,params||[]);
+  }catch(error){
+   if(live)captureStopContext(budget,{kind:'pre_send_refusal',...base,errorCode:error?.code});
+   throw latchStop(budget,error);
+  }
+  const startedAt=Date.now();
+  budget.inFlight={...base,...stopLocation(budget),startedAt};
+  let answer;
+  try{
+   answer=await sendQuery(screened,params||[]);
+  }catch(error){
+   captureStopContext(budget,{kind:'in_flight',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code,providerStatus:error?.details?.status});
+   budget.inFlight=null;
+   throw latchStop(budget,error);
+  }
+  budget.inFlight=null;
+  try{
    const meta=recordProviderMeta(budget,answer?.meta,{kind:'traversal'});
    if(!Array.isArray(answer?.results))throw new R2HarnessError('provider_shape','traversal query must return a results array');
    accounting?.push?.({sql:screened,params:params||[],meta,rows:answer.results.length});
    return {results:answer.results,meta};
   }catch(error){
+   captureStopContext(budget,{kind:'response_validation',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code});
    throw latchStop(budget,error);
   }
  }
@@ -592,6 +696,37 @@ function loadRefusalReason(error){
  if(status===429&&/overloaded|too many resources/i.test(String(error?.message||'')))return 'provider_429_resource_window';
  if(status===429)return 'provider_429';
  return error?.code||'provider_error';
+}
+
+// Pre-class catalog title resolution through the canonical read model, in its own supported chunk size
+// (CANONICAL_READ_CHUNK, within CANONICAL_READ_MAX_IDS). Progress lives on the budget so it survives a STOP.
+export async function resolveCatalogTitles(model,env,ids,budget=null){
+ const size=Number(model.CANONICAL_READ_CHUNK)||80;
+ const max=Number(model.CANONICAL_READ_MAX_IDS)||200;
+ if(!(size>0&&size<=max))throw new R2HarnessError('configuration','title chunk must be within the read model maximum',{size,max});
+ const progress={total:ids.length,chunks:0,ids:0,chunkSize:size};
+ if(budget)budget.titleResolution=progress;
+ const out=new Map();
+ for(let at=0;at<ids.length;at+=size){
+  assertNotStopped(budget);
+  const chunk=ids.slice(at,at+size);
+  const more=await model.displayTitles(env,chunk);
+  if(!(more?.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
+  for(const id of chunk)out.set(id,more.titles.get(id)?.value??null);
+  progress.chunks+=1;progress.ids+=chunk.length;
+ }
+ return out;
+}
+
+// The shadow owner marker must equal the exported production marker (load:'update' copies it) and be in D1
+// mode; the migration seed is r2/0. No generation threshold: production's own generation is whatever it is.
+export function assertOwnerMarker(ownerAuth,exportedRow){
+ const pick=row=>row?{mode:row.mode,generation:Number(row.generation),writes:row.writes}:null;
+ const got=pick(ownerAuth),want=pick(exportedRow);
+ if(!got||!want||got.mode!=='d1'||got.mode!==want.mode||got.generation!==want.generation||got.writes!==want.writes){
+  throw new R2HarnessError('owner_marker','shadow owner_review_authority must equal the exported d1 marker',{ownerAuth:got,exported:want});
+ }
+ return got;
 }
 
 // Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
@@ -1053,7 +1188,7 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
  let cursor=null;
  const seenCursors=new Set();
  for(let guard=0;guard<perQueryCap;guard+=1){
-  if(budget)holdpointBeforeRequest(budget,{kind:'traversal'});
+  if(budget){budget.currentPage=guard;holdpointBeforeRequest(budget,{kind:'traversal'});}
   const response=await searchFilms(env,{...input,cursor},{...deps,options});
   if(response.http!==200)throw new R2HarnessError('page_http','page http '+response.http,{body:response.body?.error||response.body});
   if(response.body?.unavailable?.length){
@@ -1070,6 +1205,7 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
   }
   pages.push(response.body);
   if(budget){
+   if(guard===0&&budget.classStartedAt)budget.firstPageMs=Date.now()-budget.classStartedAt;
    budget.pagesTotal+=1;
    assertWithinCaps(budget,{label:'drainSearch'});
   }
@@ -1269,7 +1405,7 @@ async function assertRejectsWrite(prod){
 // ONE adapter-injected orchestrator for the R2 shadow lifecycle. Callers supply production readOnly
 // and shadow writable adapters (live W2 under a future GO, or metered/mock adapters offline).
 // Every SELECT after load — consistency, catalog, collaborator — goes through the metered traversal DB.
-export async function runShadowLifecycle({
+async function runShadowLifecycleBody({
  prodAdapter,
  shadowAdapter,
  expectedShadow,
@@ -1286,20 +1422,24 @@ export async function runShadowLifecycle({
  if(!prodAdapter?.readOnly)throw new R2HarnessError('configuration','prodAdapter must be readOnly');
  if(!shadowAdapter||shadowAdapter.readOnly)throw new R2HarnessError('configuration','shadowAdapter must be writable');
  if(!expectedShadow?.uuid||!expectedShadow?.name)throw new R2HarnessError('configuration','expectedShadow {uuid,name} required');
- const runBudget=budget||createBudget();
+ const runBudget=budget;
  await verifyIdentity(prodAdapter,production,'production');
  await assertRejectsWrite(prodAdapter);
  await verifyIdentity(shadowAdapter,{uuid:expectedShadow.uuid,name:expectedShadow.name},'shadow');
  await assertShadowWritable(shadowAdapter,{expectedUuid:expectedShadow.uuid,expectedName:expectedShadow.name,productionUuid:production.uuid});
 
+ runBudget.phase='export';
  const exported=await exportAll(prodAdapter,runBudget,{pageRows});
  if(requireMultiPage&&!Object.values(exported).some(pack=>pack.pages>1)){
   throw new R2HarnessError('export_pages','expected at least one export table to span >1 page under pageRows='+pageRows);
  }
  const phaseExport=budgetSnapshot(runBudget,{requests:prodAdapter.requests?.length??null});
 
+ runBudget.phase='load';
  const loadAccounting=[];
  const pacer=loadPace?createLoadPacer(loadPace,pacerClock):null;
+ // Live reference so pacing stats survive a STOP path (the result object is only built on success).
+ runBudget.loadPace=pacer?pacer.stats:null;
  await loadExports(shadowAdapter,exported,runBudget,{
   pacer,
   accounting:loadAccounting,
@@ -1308,6 +1448,7 @@ export async function runShadowLifecycle({
  });
  const phaseLoad=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
+ runBudget.phase='catalog';
  const travDb=traversalDbFromW2Adapter(shadowAdapter,runBudget);
  const env={DB:travDb};
  async function qAll(sql,params=[]){
@@ -1367,19 +1508,12 @@ export async function runShadowLifecycle({
  const termRows=termPack.rows;
  const sortRows=sortPack.rows;
  const ownerAuth=await qOne('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
- if(!ownerAuth||ownerAuth.mode!=='d1'||Number(ownerAuth.generation)<2){
-  throw new R2HarnessError('owner_marker','shadow owner_review_authority must carry the non-default exported marker',{ownerAuth});
- }
+ assertOwnerMarker(ownerAuth,exported.owner_review_authority?.rows?.[0]);
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');
- const displayTitles=new Map();
- for(let at=0;at<films.length;at+=20){
-  const chunk=films.slice(at,at+20).map(r=>r.id);
-  const more=await model.displayTitles(env,chunk);
-  if(!(more.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
-  for(const id of chunk)displayTitles.set(id,more.titles.get(id)?.value??null);
- }
+ runBudget.phase='titles';
+ const displayTitles=await resolveCatalogTitles(model,env,films.map(r=>r.id),runBudget);
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
  const image=indexImageConsistency(catalog,termRows,sortRows);
@@ -1396,12 +1530,24 @@ export async function runShadowLifecycle({
  for(const klass of QUERY_CLASSES){
   assertNotStopped(runBudget);
   const before=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
-  const raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+  runBudget.phase='traversal';runBudget.currentClass=klass.id;runBudget.currentPage=null;
+  runBudget.classStartedAt=Date.now();runBudget.firstPageMs=null;
+  let raw;
+  try{
+   raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+  }catch(error){
+   const reason=controlledCode(readerReasonOf(error));
+   if(runBudget.stopContext){
+    if(runBudget.stopContext.readerReason==null)runBudget.stopContext.readerReason=reason;
+   }else{
+    captureStopContext(runBudget,{kind:'class_failure',errorCode:error?.code,readerReason:reason});
+   }
+   throw error;
+  }
   const after=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
-  classResults.push({
-   ...raw,
-   provider:budgetDelta(before,after),
-  });
+  const result={...raw,provider:budgetDelta(before,after)};
+  classResults.push(result);
+  (runBudget.completedClasses||=[]).push({...sanitizeClassEvidence(result),ms:Date.now()-runBudget.classStartedAt,firstPageMs:runBudget.firstPageMs});
  }
  assertNotStopped(runBudget);
  assertWithinCaps(runBudget,{label:'lifecycle'});
@@ -1452,6 +1598,16 @@ export async function runShadowLifecycle({
    stop:runBudget.stop?runBudget.stop.code:null,
   },
  };
+}
+
+export async function runShadowLifecycle(args={}){
+ const runBudget=args.budget||createBudget();
+ try{
+  return await runShadowLifecycleBody({...args,budget:runBudget});
+ }catch(error){
+  captureStopContext(runBudget,{kind:'phase_failure',errorCode:error?.code,readerReason:readerReasonOf(error)});
+  throw error;
+ }
 }
 
 // Offline sqlite v73 rehearsal wrapping metered adapters into runShadowLifecycle.
@@ -1617,9 +1773,9 @@ export async function proveWithLifecycle(){
   const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
   if(r.status!==0)throw new Error(r.stderr);
  };
- const sourceFile=migrated();
+ const sourceFile=migrated(SCHEMA_PIN);
  seedR2LifecycleSource((text)=>exec(sourceFile,text));
- const shadowFile=migrated();
+ const shadowFile=migrated(SCHEMA_PIN);
  // Fresh shadow: migration-seeded singletons only; identity fencing before load.
  const sourceDb=d1Standin(sourceFile);
  const shadowDb=d1Standin(shadowFile);

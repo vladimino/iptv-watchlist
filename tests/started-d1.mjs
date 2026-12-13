@@ -5,6 +5,7 @@
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import * as ReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-started-d1-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -16,7 +17,9 @@ MARKER.open=MARKER.prepared+"UPDATE film_person_authority SET mode='d1',generati
 const T='2026-11-01T00:00:00.000Z';
 const film=(id,tmdb,original)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',1,${tmdb?`'tmdb:${tmdb}'`:'NULL'},'${original}','${T}');`;
 const claim=(filmId,scheme,value,trusted=1,conflicting=0)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${filmId}','${scheme}','${value}',${trusted},${conflicting});`;
-const title=(filmId,value,status='provisional')=>`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
+const title=(filmId,value,status='provisional')=>status==='provisional'
+ ?`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,updated_at) VALUES ('${filmId}','localization','provisional','wikidata','v1','{"sources":["x"]}','${value}','${T}');`
+ :`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
 const meta=(filmId,year)=>`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${filmId}',1,${year},'[]','{}','${T}');`;
 const SEED=
  // `one` (lid) = tmdb 11, localized and with a year; `two` = tmdb 12, no localization (the original title is shown); `tmdb_13` is a retained Film that no programme or watchlist names.
@@ -44,7 +47,7 @@ const bucket={
  delete:async k=>{puts.push('delete:'+k);return records.delete(k);},
  list:async({prefix,cursor})=>{prefixes.push(prefix);const keys=[...records.keys()].filter(k=>k.startsWith(prefix)).sort();const i=Number(cursor||0);return {objects:keys.slice(i,i+1).map(key=>({key,customMetadata:objectMetadata.get(key)})),truncated:i+1<keys.length,cursor:String(i+1)};}
 };
-const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout});
+const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,CanonicalReadModel:ReadModel});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);
@@ -421,5 +424,39 @@ fs.writeFileSync(exportFile,JSON.stringify(EXPORT));
  const env={BUCKET:bucket,DB:d1Standin(file)};
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);assert.equal(journal().map(e=>e.id).join(),'e1','the repeat delivers the imported event under its original id');
  assert.equal((await call('POST',{id:'one',started:false},env)).status,200);assert.equal(marks(file).find(m=>m.id==='one').rev,2);
+}
+{
+ const db=d1Db();
+ const env={BUCKET:bucket,DB:db.db};
+ assert.equal((await call('POST',{id:'two',started:true},env)).status,200);
+ const before=JSON.stringify(marks(db.file));
+ let ancestorReads=0;
+ const blind={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ assert.equal((await call('POST',{id:'two',started:true},blind)).status,200);
+ assert.equal(JSON.stringify(marks(db.file)),before,'a D1 replay does not recompute the title when the title reader cannot read redirect ancestors');
+ assert.equal(ancestorReads,0);
+ assert.equal((await call('POST',{id:'two',started:false},blind)).status,200,'a D1 cancellation is not blocked by that title-only fault');
+ assert.equal(marks(db.file).find(row=>row.id==='two').started,0);
+ assert.equal(JSON.parse(marks(db.file).find(row=>row.id==='two').last_event_json).film.title,null);
+ const fresh=d1Db('open',{onQuery:async text=>{if(/to_film_id IN \(/.test(text))throw new Error('redirect ancestors down');}});
+ const response=await call('POST',{id:'solo',started:true},{BUCKET:bucket,DB:fresh.db});
+ assert.equal(response.status,200);assert.equal((await response.json()).started,true);
+ assert.equal(JSON.parse(marks(fresh.file).find(row=>row.id==='solo').last_event_json).film.title,null);
+}
+{
+ const db=d1Db();
+ assert.equal((await call('POST',{id:'one',started:true},{BUCKET:bucket,DB:db.db})).status,200);
+ let watch=false,bridges=0,saw=false;
+ const mid={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{
+  if(!watch&&/to_film_id IN \(/.test(text)){watch=true;saw=true;sqlite(db.file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='one';DELETE FROM film_external_id WHERE film_id='film:tmdb:12' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:12','letterboxd','one',1,0);");}
+  else if(watch&&/film_external_id/.test(text))bridges++;
+ }})};
+ assert.equal((await call('POST',{id:'one',started:false},mid)).status,200);
+ assert.equal(saw,true,'the cancellation read the title of the admitted Film');
+ assert.equal(bridges,0,'that read did not look the Letterboxd claim up again');
+ const after=JSON.parse(marks(db.file).find(row=>row.id==='one').last_event_json);
+ assert.equal(after.film.tmdb,'11','the cancellation keeps the admitted movie, not the film the claim moved to');
+ assert.equal(after.film.title,'Один');
+ assert.equal(after.film.id,'one');
 }
 console.log('Started marks in D1: schema v29 migration, dormant r2/legacy serving, closed states 503 without R2 fallback, d1 set/unset/repeat/tombstone, key-order listing, identity refusals with zero writes, event identity and redelivery after a crash, row-level compare-and-swap under concurrency, lost-reply handling, Events bootstrap from D1, marker re-read before R2 writes, and the guarded offline import and activation generator passed');

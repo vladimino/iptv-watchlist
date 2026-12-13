@@ -43,6 +43,8 @@ This boundary is not new production authorization. Existing accepted ADRs, domai
 
 For historical records, apply the current rule at review and handoff: do not reopen or amend each ADR merely to remove redundant Implementation GO wording. A specific owner decision to defer a work item, preserve inert behavior, require evidence before activation, or stop a high-impact operation is not a redundant implementation gate. The Coordinator records the original accepted decision and the applicable work item, rather than asking the owner to approve implementation again.
 
+**Numbered D1 schema delivery is routine delivery.** Once the owner has assigned a migration number, the responsible Controller follows the [global schema delivery gate](agent-workflow.md#global-d1-schema-delivery-from-migration-0068): verify the real predecessor and technical readiness, independent exact-HEAD review and green CI, then merge and deploy without requesting a separate owner merge GO or waiting for the production apply GO. The owner must explicitly approve the exact production apply before execution. Number assignment, routine delivery and an Accepted ADR grant no production write authority. A previous valid operation-specific GO need not be repeated. The chain guard, explicit owner holds, ADR merge gate and other specific operational gates remain in force.
+
 ## Authorization levels
 
 Classify by **effect and reversibility**, not API method, record count, apparent task size or tool name.

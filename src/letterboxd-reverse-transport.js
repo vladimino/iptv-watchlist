@@ -22,22 +22,18 @@
 // and never followed regardless of whether recording persisted. Every gate refusal is ONE typed stop shape `{kind:'failure', stop:true, until, reason, retry}` that the
 // adapter's classification carries intact, so no reconciliation ever follows a stop. Per operation (one readState or one resolveOrImport, candidate follow included) at
 // most REVERSE_TRANSPORT_MAX_REQUESTS physical requests and REVERSE_TRANSPORT_OPERATION_MS wall time, enforced as ONE deadline over every await of the operation (gates, guard,
-// send, body read, after, recognizer): the deadline is the actual time left, re-read after every await and at the send boundary (never only a timer flag), a late completion never sends and an exhausted deadline is a typed stop (no reconciliation, sent-import handoff kept by the adapter); a
+// send, body read, after): the deadline is the actual time left, re-read after every await and at the send boundary (never only a timer flag), a late completion never sends and an exhausted deadline is a typed stop (no reconciliation, sent-import handoff kept by the adapter); a
 // truncated or unreadable non-signal body is a typed nonterminal failure, never a verified answer. Each hop's timeout is the smaller of its per-hop limit and the time left. The adapter's logical gates remain in force around the operation; this layer closes the gap between logical calls and hops.
 //
-// readState IS READ-ONLY and NEVER touches `/tmdb/<id>` (any request to that path, a HEAD included, can import server-side before it redirects). In order:
+// readState IS READ-ONLY and NEVER touches `/tmdb/<id>` (any request to that path, a HEAD included, can import server-side before it redirects). It serves RECONCILIATION (after an uncertain import, or for a caller
+// holding a sent `priorImport`) and read-only verification; it is NOT a precondition of the first import (owner decision 2026-12-13, AIR-825). In order:
 //   1. a landing the caller already knows (`knownLanding({tmdb})`, injected; in a Worker composition an indexed D1 read of the trusted claim/slug the TMDB owner already
 //      holds): a lid is followed `boxd.it/<lid>` exactly like the existing bounded follow, a `/film/<slug>/` path is read directly. An invalid or throwing lookup fails
 //      closed; it never falls through to search.
 //   2. otherwise the site search the official documentation describes (`tmdb:<id>` returns films by TMDB ID): one GET of the exact search URL, candidates extracted with
 //      the same LazyPoster `data-item-link` grammar the Watchlist parser proves. Exactly one candidate is followed and its landing answer returned.
-// `not_imported` — the only answer that permits an import — additionally requires ALL of: the final URL is exactly the requested search URL (no redirect to another
-// query); status 200; not a challenge page; the body complete (`</html>` present) and NOT truncated at the byte cap (truncation is tracked, never silently dropped);
-// zero candidates; no next page; and the composition-supplied `recognizeZeroResult({tmdb, html, finalUrl})` affirmatively recognising this exact zero-result page. No
-// stored legitimate zero-result fixture exists yet, so the default transport has no recognizer and NEVER answers `not_imported`: an unrecognised zero-candidate page is
-// returned as the response it is (the adapter classifies it unresolved) and the import stays unreachable until a read-only phase captures the real signal and a reviewed
-// slice teaches the recognizer from that fixture. Every `/tmdb/` request is a side-effecting attempt regardless of any expected upstream idempotence.
-// A generic 404 is a response, never `not_imported` and never absence.
+// There is NO zero-result recognizer and NO `not_imported` answer: a search page that offers no candidate is returned as the response it is (the adapter classifies it unresolved), never as proof that the film is
+// absent at Letterboxd and never as a permission or a prerequisite for anything. A generic 404 is a response, never absence. Every `/tmdb/` request is a side-effecting attempt regardless of any expected upstream idempotence.
 //
 // resolveOrImport IS THE SIDE EFFECT, enabled only by `allowImport:true`: one manual-redirect GET of the exact `/tmdb/<movie id>` (the documented browser shortcut),
 // film-landing hops only, the final answer returned in the contract shape. A timeout is a `failure` of cause `timeout`; the adapter then reconciles with one readState
@@ -116,13 +112,12 @@ export function createReverseTransport(options={}){
  const maxRequests=Number.isInteger(options.maxRequests)&&options.maxRequests>0?options.maxRequests:REVERSE_TRANSPORT_MAX_REQUESTS;
  const operationMs=Number.isFinite(options.operationMs)&&options.operationMs>0?options.operationMs:REVERSE_TRANSPORT_OPERATION_MS;
  const knownLanding=typeof options.knownLanding==='function'?options.knownLanding:null;
- const recognizeZeroResult=typeof options.recognizeZeroResult==='function'?options.recognizeZeroResult:null;
  const yieldToWatchlist=typeof options.yieldToWatchlist==='function'?options.yieldToWatchlist:null;
  const coordinator=plain(options.coordinator)&&typeof options.coordinator.fetch==='function'&&typeof options.coordinator.peek==='function'&&typeof options.coordinator.after==='function'?options.coordinator:null;
  const env=plain(options.env)&&options.env.DB&&typeof options.env.DB.prepare==='function'?options.env:null;
 
  const newChain=()=>({sent:0,deadline:Date.now()+operationMs,expired:false});
- // ONE operation deadline over EVERY await of an operation (known-landing lookup, priority probe, strict D1 reads, the guard's peek, the send, the body read, `after`, the recognizer):
+ // ONE operation deadline over EVERY await of an operation (known-landing lookup, priority probe, strict D1 reads, the guard's peek, the send, the body read, `after`):
  // the work races the time left; once the deadline passes `chain.expired` is set, so a gate or guard completing late can never reach a send (the per-chain send wrapper refuses), and the
  // abandoned work's result is ignored. The same body of work is never retried here.
  const deadlineError=()=>Object.assign(new Error('operation deadline exceeded'),{code:'operation_deadline'});
@@ -133,7 +128,7 @@ export function createReverseTransport(options={}){
   const clock=new Promise((_,reject)=>{timer=setTimeout(()=>{chain.expired=true;reject(deadlineError());},left);});
   try{
    const result=await Promise.race([Promise.resolve().then(work),clock]);
-   // the timer is only a wake-up: a delayed callback is no wall-clock guarantee, so the actual time left is re-read after every successful await (a late guard or recognizer result can win the race)
+   // the timer is only a wake-up: a delayed callback is no wall-clock guarantee, so the actual time left is re-read after every successful await (a late guard result can win the race)
    if(!late&&!(chain.deadline-Date.now()>0)){chain.expired=true;throw deadlineError();}
    return result;
   }finally{clearTimeout(timer);}
@@ -314,12 +309,7 @@ export function createReverseTransport(options={}){
   const paths=searchFilmPaths(search.html);
   if(paths.length>1||hasNextPage(search.html))return search;
   if(paths.length===1)return fetchChain('https://letterboxd.com'+paths[0],{perHopMs:pageMs,chain,allow:filmOnly});
-  // zero candidates is permission to import ONLY behind an affirmative, composition-supplied recognition of this exact page; without one the import stays unreachable
-  if(recognizeZeroResult){
-   let recognized=false;
-   try{recognized=await bounded(chain,()=>recognizeZeroResult({tmdb,html:search.html,finalUrl:search.finalUrl}));}catch(error){if(isDeadline(error))return deadlineStop();recognized=false;}
-   if(recognized===true)return {kind:'not_imported'};
-  }
+  // zero candidates: the page as received; it is not evidence of absence
   return search;
  }
 
