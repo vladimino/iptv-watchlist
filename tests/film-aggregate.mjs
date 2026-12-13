@@ -1764,6 +1764,25 @@ const bundled=loadBundledFilmScopes();
   assert.deepEqual([r.readiness.predictionReady.value,r.readiness.displayReady.value].every(v=>v==='unknown'||v==='not_applicable'),true,id);
  }
 
+ // AIR-921 (P1.3): the readiness evidence is fenced by one route pin before begin and one after the final capture. Stable legacy keeps the evidence; a route or token that moves at
+ // any point (between begin and sections, between sections and finish, or only after the sections' own closing pin) refuses it, and a failing closing read refuses it too.
+ {
+  const routed=routeAt=>{let n=0;const calls=[];return {calls,read:()=>({route:async()=>{const r=routeAt(n++);calls.push(r);if(r instanceof Error)throw r;return r;}})};};
+  const legacy=token=>({route:'legacy',token});
+  const readyOf=async routeAt=>{const r=routed(routeAt);const out=await readFilmReadiness(env(ready()),'tmdb_5',{predictionReader:reader(),predictionRead:r.read});return {value:out.readiness.predictionReady.value,calls:r.calls.length};};
+  const stable=await readyOf(()=>legacy('t1'));
+  assert.notEqual(stable.value,'unknown','a stable legacy route keeps the evidence');
+  const last=stable.calls-1;
+  for(const [label,at] of [['after begin',1],['before finish',last-1],['after the inner closing pin',last]]){
+   const moved=await readyOf(n=>n>=at?legacy('t2'):legacy('t1'));
+   assert.equal(moved.value,'unknown','re-token '+label+' refuses the evidence');
+   const switched=await readyOf(n=>n>=at?{route:'film_id',token:'t1'}:legacy('t1'));
+   assert.equal(switched.value,'unknown','switch to film_id '+label+' refuses the evidence');
+  }
+  const failed=await readyOf(n=>n===last?new Error('route_unreadable'):legacy('t1'));
+  assert.equal(failed.value,'unknown','an unreadable closing pin refuses the evidence');
+ }
+
  // ===== AIR-648: the route handler WITH the readiness, bound to the REAL Worker-scope prediction reader (the built bundle's own enrichment.js rule and registry), through the Worker-like context ============
  {
   const real=bundled.FilmReadinessBinding.workerPredictionReader();

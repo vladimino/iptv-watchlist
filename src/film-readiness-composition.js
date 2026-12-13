@@ -25,17 +25,26 @@ export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,p
  }
  let evidence=null;
  const result=await readFilmAggregateIdentity(env,input,{budgetLimit:budgetLimit??REQUEST_STATEMENT_BUDGET,sections:async(resolution,budget)=>{
-  const begun=await legacyRoute(env,predictionRead,budget)?await beginPredictionEvidence(env,resolution,budget,predictionReader):null;
+  const opened=await routePin(env,predictionRead,budget);
+  const begun=opened.legacy?await beginPredictionEvidence(env,resolution,budget,predictionReader):null;
   const sections=await readSections(env,resolution,budget,{predictionRead});
   const body={identity:{filmId:resolution.filmId,token:resolution.token},...sections};
   try{evidence=await finishPredictionEvidence(env,resolution,body,budget,begun,predictionReader);}catch{evidence=null;}
+  if(evidence&&!samePin(opened,await routePin(env,predictionRead,budget)))evidence=null;
   return sections;
  }});
  return finish(result,evidence);
 }
-async function legacyRoute(env,predictionRead,budget){
- if(typeof predictionRead!=='function')return true;
- try{const route=await predictionRead(countedDatabase(database(env),budget)).route();return !route.problem&&route.route==='legacy';}catch{return false;}
+// The whole evidence operation (begin, sections, final capture) is fenced by one route pin read before it and one read after the final capture: a route or token that moved
+// in between, or a closing read that fails, refuses the evidence, so legacy facts are never certified across a switch or a re-token.
+async function routePin(env,predictionRead,budget){
+ if(typeof predictionRead!=='function')return {legacy:true,fenced:false};
+ try{const route=await predictionRead(countedDatabase(database(env),budget)).route();return route.problem?{legacy:false,failed:true}:{legacy:route.route==='legacy',route:route.route,token:route.token??null,fenced:true};}
+ catch{return {legacy:false,failed:true};}
+}
+function samePin(opened,closed){
+ if(!opened.fenced)return true;
+ return !opened.failed&&!closed.failed&&closed.route===opened.route&&closed.token===opened.token;
 }
 function finish(result,prediction){
  let evidence=null;
