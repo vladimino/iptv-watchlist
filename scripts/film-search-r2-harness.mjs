@@ -594,6 +594,26 @@ function loadRefusalReason(error){
  return error?.code||'provider_error';
 }
 
+// Pre-class catalog title resolution through the canonical read model, in its own supported chunk size
+// (CANONICAL_READ_CHUNK, within CANONICAL_READ_MAX_IDS). Progress lives on the budget so it survives a STOP.
+export async function resolveCatalogTitles(model,env,ids,budget=null){
+ const size=Number(model.CANONICAL_READ_CHUNK)||80;
+ const max=Number(model.CANONICAL_READ_MAX_IDS)||200;
+ if(!(size>0&&size<=max))throw new R2HarnessError('configuration','title chunk must be within the read model maximum',{size,max});
+ const progress={total:ids.length,chunks:0,ids:0,chunkSize:size};
+ if(budget)budget.titleResolution=progress;
+ const out=new Map();
+ for(let at=0;at<ids.length;at+=size){
+  assertNotStopped(budget);
+  const chunk=ids.slice(at,at+size);
+  const more=await model.displayTitles(env,chunk);
+  if(!(more?.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
+  for(const id of chunk)out.set(id,more.titles.get(id)?.value??null);
+  progress.chunks+=1;progress.ids+=chunk.length;
+ }
+ return out;
+}
+
 // The shadow owner marker must equal the exported production marker (load:'update' copies it) and be in D1
 // mode; the migration seed is r2/0. No generation threshold: production's own generation is whatever it is.
 export function assertOwnerMarker(ownerAuth,exportedRow){
@@ -1384,13 +1404,7 @@ export async function runShadowLifecycle({
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');
- const displayTitles=new Map();
- for(let at=0;at<films.length;at+=20){
-  const chunk=films.slice(at,at+20).map(r=>r.id);
-  const more=await model.displayTitles(env,chunk);
-  if(!(more.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
-  for(const id of chunk)displayTitles.set(id,more.titles.get(id)?.value??null);
- }
+ const displayTitles=await resolveCatalogTitles(model,env,films.map(r=>r.id),runBudget);
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
  const image=indexImageConsistency(catalog,termRows,sortRows);

@@ -437,4 +437,36 @@ for(const [got,want] of [
  assert.throws(()=>Harness.assertOwnerMarker(got,want),e=>e.code==='owner_marker');
 }
 
+// Catalog title resolution uses the read model's chunk (80): complete ids, identical titles, bounded calls.
+{
+ const ids=Array.from({length:170},(_,i)=>'f'+String(i).padStart(3,'0'));
+ const sizes=[];
+ const model={CANONICAL_READ_CHUNK:80,CANONICAL_READ_MAX_IDS:200,async displayTitles(env,chunk){sizes.push(chunk.length);return {titles:new Map(chunk.map(id=>[id,{value:'t-'+id}]))};}};
+ const budget=Harness.createBudget();
+ const titles=await Harness.resolveCatalogTitles(model,{},ids,budget);
+ assert.deepEqual(sizes,[80,80,10],'3 calls instead of 9 at the former 20-id chunk');
+ assert.deepEqual([...titles.keys()],ids);
+ assert.ok(ids.every(id=>titles.get(id)==='t-'+id));
+ assert.deepEqual(budget.titleResolution,{total:170,chunks:3,ids:170,chunkSize:80});
+ await assert.rejects(()=>Harness.resolveCatalogTitles({...model,CANONICAL_READ_CHUNK:500},{},ids),e=>e.code==='configuration');
+ const stopped=Harness.createBudget();Harness.latchStop(stopped,new Error('x'));
+ await assert.rejects(()=>Harness.resolveCatalogTitles(model,{},ids,stopped),e=>e.code==='stop');
+ // Real read model on the offline v73 lifecycle: the 80-id chunk yields the same catalog, parity and index image
+ // as the former 20-id chunk, with fewer title calls.
+ const Model=await import('../src/canonical-read-model.js');
+ assert.equal(Model.CANONICAL_READ_CHUNK,80);
+ const runWith=async chunk=>{
+  const calls=[];
+  const ReadModel={...Model,CANONICAL_READ_CHUNK:chunk,async displayTitles(env,list){calls.push(list.length);return Model.displayTitles(env,list);}};
+  const sourceFile=migrated();
+  Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+  const result=await Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated()),pageRows:2,ReadModel});
+  const strip=r=>JSON.stringify({classes:r.classes.map(({provider,work,...rest})=>rest),indexImage:r.indexImage,tableCounts:r.tableCounts});
+  return {calls,key:strip(result.lifecycle??result)};
+ };
+ const at20=await runWith(20),at80=await runWith(80);
+ assert.equal(at80.key,at20.key,'same parity/index image/counts at 80 and 20');
+ assert.ok(at80.calls.every(n=>n<=80)&&at80.calls.length<at20.calls.length,'fewer, bounded title calls');
+}
+
 console.log('ok film-search-r2-harness');
