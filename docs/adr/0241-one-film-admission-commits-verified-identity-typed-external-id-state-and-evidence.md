@@ -290,12 +290,14 @@ flowchart TD
     own -->|"one owner, any id spelling"| attach["same film.id: add verified claims"]
     own -->|"no owner and valid proof"| mint["mint film tmdb n"]
     own -->|"two owners or second trusted value"| conf["conflict, nothing written"]
-    own -->|"unresolved, refusal evidence, or lid not verified"| work["pending work state, no Film"]
+    own -->|"unresolved or refusal evidence"| work["pending work state, no Film"]
     attach --> batch["one fenced batch: claims, evidence, typed state, receipts"]
     mint --> batch
     batch --> film2[("Film: one film.id")]
     film2 -->|"owner now exists"| prod["Producers: requireExisting, resume owed units"]
 ```
+
+A verified eligible TMDB movie whose Letterboxd id is unknown takes the mint edge. That unknown id is a read-side absence on the minted Film; it is not the pending-work edge and it is not stored.
 
 ## Recovery and migration boundary
 
