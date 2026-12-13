@@ -1910,6 +1910,9 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-x1-admission-read.mjs": {
+  "suite": "core"
+ },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
  },
