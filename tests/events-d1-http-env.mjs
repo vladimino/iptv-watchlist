@@ -222,6 +222,31 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  const ok=await main([...base,...good],scratch,{fetchImpl:fake.fetchImpl});
  assert.equal(ok.mode,'provider');assert.equal(fake.log.metadataReads,1,'exactly one metadata read');
 }
+// AIR-720 same-account scratch opt-in (owner decision B): the production ACCOUNT needs an explicit opt-in naming the exact scratch; the production database uuid/name are refused even with it
+{
+ const {main,providerTarget}=await import('../scripts/events-staging-measure.mjs');
+ const {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME}=await import('../scripts/discovery-production.mjs');
+ const file=world();
+ const env={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name};
+ const base=['--provider','--confirm-scratch',META.name,'--approved-account',PRODUCTION_ACCOUNT_ID,'--approved-database-id',META.uuid,'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+ const refuse=async(args,environment,pattern,label)=>{const fake=fakeEndpoint(file,{metadata:META});const out=await main(args,environment,{fetchImpl:fake.fetchImpl}).catch(error=>({status:'threw',reason:error.message}));
+  assert.ok(out.status==='refused'||out.status==='threw',label);assert.match(String(out.reason??out.message),pattern,label);assert.equal(fake.log.requests,0,label+': no request');};
+ await refuse(base,env,/same-account-scratch/,'production account without opt-in');
+ await refuse([...base,'--same-account-scratch'],env,/same-account-scratch/,'bare opt-in');
+ await refuse([...base,'--same-account-scratch','iptv-scratch-other'],env,/same-account-scratch/,'opt-in for another name');
+ await refuse([...base,'--same-account-scratch',META.name],{...env,EVENTS_STAGING_SCRATCH_DATABASE_ID:PRODUCTION_DATABASE_ID},/production/,'production uuid even with opt-in');
+ await refuse([...base,'--same-account-scratch',PRODUCTION_DATABASE_NAME],{...env,EVENTS_STAGING_SCRATCH_DATABASE_NAME:PRODUCTION_DATABASE_NAME},/production/,'production name even with opt-in');
+ assert.throws(()=>providerTarget({...env,EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv'},{...{'confirm-scratch':'iptv','same-account-scratch':'iptv'}}),/production|scratch/,'name must say scratch');
+ // the opt-in does not replace the approved identity pins, the provider identity or the schema/authority/empty-namespace checks
+ await refuse([...base.slice(0,3),'--approved-account','e'.repeat(32),...base.slice(5),'--same-account-scratch',META.name],env,/approved/,'opt-in with another approved account');
+ {const fk=fakeEndpoint(file,{metadata:{...META,name:'iptv-scratch-other'}});
+  const out=await main([...base,'--same-account-scratch',META.name],env,{fetchImpl:fk.fetchImpl});
+  assert.equal(out.status,'refused');assert.match(String(out.reason),/different database/);assert.ok(fk.log.bodies.every(b=>/^\s*select\b/i.test(b.sql??'')),'nothing written');}
+ // exact approved same-account scratch: accepted, one metadata read, the cross-account default is unchanged
+ const fake=fakeEndpoint(file,{metadata:META});
+ const ok=await main([...base,'--same-account-scratch',META.name],env,{fetchImpl:fake.fetchImpl});
+ assert.equal(ok.mode,'provider');assert.equal(fake.log.metadataReads,1);
+}
 // P1.1 / P1.2 of the Controller review: the metadata read is inside the operation-wide request and deadline fence, the authority pin is d1/generation 1, numeric flags are strict
 {
  const {main}=await import('../scripts/events-staging-measure.mjs');

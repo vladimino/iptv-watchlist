@@ -8,7 +8,7 @@
 //                       index writes are NOT counted. This is the fixture a provider run must reproduce, not a provider measurement.
 //   --provider          an ISOLATED SCRATCH D1 database through the real HTTP API. Accounting additionally carries the provider's own `meta.rows_read` / `meta.rows_written` (index writes included).
 //                       Separately gated: it needs an owner-approved scratch database (provisioned by the owner with the real migration chain 0001-0074 (0074 is the numbered staging carrier migrations/0074_event_generation_staging.sql);
-//                       this harness refuses a database that does not already hold both). It refuses production by account id, database id and name, requires the scratch name to be confirmed on the
+//                       this harness refuses a database that does not already hold both). It refuses the production database by uuid and name unconditionally and the production account unless --same-account-scratch repeats the exact scratch name, requires the scratch name to be confirmed on the
 //                       command line, and requires every hard limit to be given explicitly.
 //
 //   node scripts/events-staging-measure.mjs [--refs 1001,5000,20000] [--fills 1,50,200,450]
@@ -133,8 +133,10 @@ const strictInt=value=>typeof value==='string'&&/^[1-9][0-9]*$/.test(value)&&Num
 export function providerTarget(env,flags){
  const accountId=String(env.EVENTS_STAGING_SCRATCH_ACCOUNT_ID||'').trim(),databaseId=String(env.EVENTS_STAGING_SCRATCH_DATABASE_ID||'').trim(),name=String(env.EVENTS_STAGING_SCRATCH_DATABASE_NAME||'').trim(),apiToken=String(env.EVENTS_STAGING_SCRATCH_API_TOKEN||'').trim();
  if(!/^[0-9a-f]{32}$/.test(accountId)||!/^[0-9a-f-]{36}$/.test(databaseId)||!name||!apiToken)throw new Error('provider mode needs EVENTS_STAGING_SCRATCH_ACCOUNT_ID, _DATABASE_ID, _DATABASE_NAME and _API_TOKEN');
- if(accountId===PRODUCTION_ACCOUNT_ID||databaseId===PRODUCTION_DATABASE_ID||name===PRODUCTION_DATABASE_NAME||!/scratch/i.test(name))throw new Error('refused: the target is production or its name does not say scratch');
+ if(databaseId===PRODUCTION_DATABASE_ID||name===PRODUCTION_DATABASE_NAME||!/scratch/i.test(name))throw new Error('refused: the target is production or its name does not say scratch');
  if(flags['confirm-scratch']!==name)throw new Error('refused: --confirm-scratch must repeat the scratch database name');
+ // Owner decision (AIR-720, 13 Dec 2026): the cross-account default stays. The production ACCOUNT is accepted only with an explicit same-account opt-in that repeats the exact scratch name; the production database uuid and name above are refused unconditionally, opt-in or not.
+ if(accountId===PRODUCTION_ACCOUNT_ID&&flags['same-account-scratch']!==name)throw new Error('refused: the target is in the production account; a same-account scratch needs --same-account-scratch repeating the exact scratch database name');
  // The identity is pinned TWICE and independently: the environment names the target, the command line repeats the identity the owner approved. A mismatch is a refusal, never a correction.
  if(String(flags['approved-account']||'')!==accountId||String(flags['approved-database-id']||'')!==databaseId)throw new Error('refused: --approved-account and --approved-database-id must repeat the exact approved scratch identity');
  const expectSchema=strictInt(flags['expect-schema']);
