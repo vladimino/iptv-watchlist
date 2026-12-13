@@ -158,6 +158,9 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-surface-titles.mjs": {
+  "suite": "core"
+ },
  "canonical-catalog-metadata.mjs": {
   "suite": "core"
  },
@@ -361,6 +364,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner-bounds.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
  },
  "historical-inferred-claim-support.mjs": {
@@ -616,6 +622,9 @@ export const FILES={
  "canonical-person-v1-retention.mjs": {
   "suite": "core"
  },
+ "canonical-person-o3-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -816,6 +825,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-credits-namespace.mjs": {
+  "suite": "core"
+ },
+ "person-key-claim-plan.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-universal-apply-candidate.mjs": {

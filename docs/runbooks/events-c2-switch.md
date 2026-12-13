@@ -2,7 +2,7 @@
 
 Prepared by [AIR-720](https://trello.com/c/yO6f8omz) under [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 8. **Prepared, not executed.** Every step below that writes (quiescence, drain, holds, final pass writes, the marker switch, resume) needs the owner's operation-specific L3 approval of this plan. Nothing here is authorized by the delivering pull request. Read the present state live before each step; the values in this file are contracts, not current facts.
 
-Companion documents: [path matrix](events-c2-path-matrix.md) (every writer, mutation and reader with its control and drain), [history import runbook](events-history-import.md) (tool pins and commands), [offline rehearsal](../evidence/events/air-720-events-c2-rehearsal-2026-12-09.md).
+Companion documents: [the exact live envelope on the delivered checkout](events-c2-envelope.md) (ordered operations, pins, remaining prerequisites), [path matrix](events-c2-path-matrix.md) (every writer, mutation and reader with its control and drain), [history import runbook](events-history-import.md) (tool pins and commands), [offline rehearsal](../evidence/events/air-720-events-c2-rehearsal-2026-12-09.md).
 
 ## What the code already does (delivered, inert while the marker is `r2`)
 

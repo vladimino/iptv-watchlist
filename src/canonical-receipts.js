@@ -709,3 +709,34 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
  result.attention=plan.attention;
  return result;
 }
+
+// AIR-930 (Controller decision B1): bounded recovery of ONE orphaned attempt. An owner-run operation passes `noReplay`, so a receipt whose attempt died before its atomic batch (a killed operator) stays `pending` and is met as
+// `receipt_prior_attempt`; the owner recovers it explicitly. This is NOT a sweep and NOT a replay: it addresses ONE request id, verifies the receipt is exactly the one the caller expects (operation, origin, target and any
+// further pinned field), refuses a keyed receipt (it belongs to the keyed protocol), refuses while the attempt window is still open or the marker is not open at the receipt's generation, and then performs the existing fenced
+// exact CAS transition to `abandoned` (`WHERE request_id=? AND state=? AND attempts=?`). A late commit of the dead attempt is impossible afterwards: the writer's own batch asserts that the receipt is still this attempt's pending
+// row (`appliedStatements`), so the whole batch rolls back. The row is never deleted and `attempts` is never reset. A lost reply is classified by a re-read: an abandoned receipt of this exact class and attempt is the same
+// success, never a second write. -> {state:'abandoned',already?}|{state:'applied'}|{state:'waiting',reason}|{state:'refused',reason}|{state:'absent'}.
+export async function abandonOrphanReceipt(env,{requestId,expect,errorClass='operator_orphan_attempt',now=()=>new Date().toISOString(),policy=RETRY_POLICY}={}){
+ if(typeof requestId!=='string'||!requestId||!IDENT.test(errorClass)||!expect||typeof expect.operation!=='string'||typeof expect.origin!=='string'||!expect.target||typeof expect.target.kind!=='string'||typeof expect.target.id!=='string')throw failed('film_person_invalid');
+ await assertReceiptsAvailable(env);
+ const clock=typeof now==='function'?now:()=>now;
+ const gate=fenced.bindLetterboxdFence(env,assertWritable(await readWriterGate(env)));
+ const row=await readReceipt(env,requestId);
+ if(!row)return {state:'absent'};
+ const exact=row.operation===expect.operation&&row.origin===expect.origin&&row.target.kind===expect.target.kind&&row.target.id===expect.target.id
+  &&(expect.digest===undefined||row.contentDigest===expect.digest)&&(expect.attempts===undefined||row.attempts===expect.attempts)&&(expect.markerGeneration===undefined||row.markerGeneration===expect.markerGeneration);
+ if(!exact)return {state:'refused',reason:'receipt_not_exact'};
+ if((await operationKeyOfReceipt(database(env),row.requestId))!==null)return {state:'refused',reason:'keyed_receipt'};
+ if(row.state==='applied')return {state:'applied',receipt:row};
+ if(row.state==='abandoned')return row.errorClass===errorClass?{state:'abandoned',already:true,receipt:row}:{state:'refused',reason:'abandoned_other_class'};
+ if(row.state!=='pending'&&row.state!=='unknown'&&row.state!=='failed')return {state:'refused',reason:'state_not_recoverable'};
+ const at=clock();
+ if(gate.state!=='open'||gate.generation!==row.markerGeneration)return {state:'refused',reason:'marker_moved'};
+ if(timeOf(at)<timeOf(row.nextAttemptAt))return {state:'waiting',reason:'attempt_window_open',nextAttemptAt:row.nextAttemptAt};
+ let thrown=null;
+ try{await transition(env,gate,row,{kind:'abandoned',errorClass},at);}catch(error){thrown=error;}
+ const after=await readReceipt(env,requestId);
+ if(after&&after.requestId===row.requestId&&after.attempts===row.attempts&&after.state==='abandoned'&&after.errorClass===errorClass)return {state:'abandoned',receipt:after};
+ if(after&&after.state==='applied')return {state:'applied',receipt:after};
+ throw thrown||failed('film_person_transition');
+}
