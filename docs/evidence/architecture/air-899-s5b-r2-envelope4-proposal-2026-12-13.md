@@ -1,4 +1,4 @@
-# AIR-899 S5b-R R2 fourth attempt: schema-74 envelope and wall budget (proposal, awaiting owner GO)
+# AIR-899 S5b-R R2 fourth attempt: schema-74 envelope and wall budget (wall budget decided; run awaiting owner GO)
 
 - Card: [AIR-899](https://trello.com/c/dBmAI1Jw). Base: [R2 GO envelope](air-899-s5b-r2-go-envelope-2026-12-12.md), [paced-load delta](air-899-s5b-r2-paced-load-proposal-2026-12-13.md), [third attempt](air-899-s5b-r2c-measurement-2026-12-13.md) and the STOP hand-off from #1505.
 - Date: 13 Dec 2026. Offline preparation only. No production or shadow call was made for the run. The live schema read below was a single read-only `SELECT`.
@@ -67,7 +67,11 @@ Schema 74 adds only empty objects, so this part is not expected to change materi
 
 These totals have no timeout margin. A 120 s in-flight failure still stops the run immediately: a larger wall allowance is not permission to retry.
 
-### Recommendation for the owner
+### Owner decision
+
+**Option B accepted:** `msWallTotal` 5,400,000 ms, a 90-minute lifecycle wall budget ([AIR-899 decision](https://trello.com/c/dBmAI1Jw#comment-6b1ef01da712e814632fa8a5), 13 Dec 2026). The default `R2_CAPS` stay unchanged, and the operator passes the override explicitly. This approves the budget parameter only. Executing the fourth attempt still needs final delivery, verified pins and preflight, and a separate scoped owner GO.
+
+### Options considered
 
 - **Recommended: `msWallTotal` 5,400,000 ms (5,400 s).** Three attempts have been used and no full-catalog traversal has been measured. 5,400 s covers the slower case above with a small margin. It does not guarantee success.
 - **Tighter option: 3,600,000 ms (3,600 s).** It fits only the 0.055 s cases.
@@ -82,7 +86,7 @@ These totals have no timeout margin. A 120 s in-flight failure still stops the r
 `R2_CAPS.msWallTotal` stays at 1,800,000 ms, and the `run` instructions call `runShadowLifecycle` without a budget. Followed as written, that run would silently use 30 minutes. The only change for the fourth attempt is the operator's lifecycle invocation:
 
 ```js
-const budget = createBudget({ ...R2_CAPS, msWallTotal: OWNER_SELECTED_MS }); // 5400000 or 3600000, per the GO
+const budget = createBudget({ ...R2_CAPS, msWallTotal: OWNER_SELECTED_MS }); // OWNER_SELECTED_MS = 5400000 (Option B)
 log({ effectiveCaps: budget.caps });          // record the effective caps before the first request
 assert(budget.caps.msWallTotal === OWNER_SELECTED_MS);
 try {
