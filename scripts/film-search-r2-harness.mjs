@@ -532,9 +532,40 @@ function tableNameOf(table){
  return table.id;
 }
 
+// Load pacing: D1 refuses a database that consumes too many resources within a 10-second window (R2 actual
+// run, HTTP 429). Before each insert batch, wait until provider-reported duration inside the trailing window
+// is below maxProviderMsPerWindow. Waits never retry or resend anything; a refusal still STOPs the run.
+export const R2_LOAD_PACE=Object.freeze({windowMs:10000,maxProviderMsPerWindow:2500});
+
+export function createLoadPacer({windowMs,maxProviderMsPerWindow}=R2_LOAD_PACE,{now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ if(!(windowMs>0)||!(maxProviderMsPerWindow>0))throw new R2HarnessError('configuration','load pace needs positive windowMs and maxProviderMsPerWindow');
+ const spent=[];
+ const stats={batches:0,waits:0,waitedMs:0,maxWindowProviderMs:0};
+ const inWindow=t=>{while(spent.length&&spent[0].at<=t-windowMs)spent.shift();return spent.reduce((s,e)=>s+e.ms,0);};
+ return {
+  stats,
+  async beforeBatch(){
+   for(;;){
+    const t=now();
+    const used=inWindow(t);
+    if(used<maxProviderMsPerWindow||!spent.length)return;
+    const wait=Math.max(1,spent[0].at+windowMs-t);
+    stats.waits+=1;stats.waitedMs+=wait;
+    await sleep(wait);
+   }
+  },
+  afterBatch(providerMs){
+   const t=now();
+   spent.push({at:t,ms:providerMs});
+   stats.batches+=1;
+   stats.maxWindowProviderMs=Math.max(stats.maxWindowProviderMs,inWindow(t));
+  },
+ };
+}
+
 // Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
 // Batches respect loadBatchStatements / loadBatchBytes and share the run budget; meta is required.
-export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null}={}){
+export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null,pacer=null}={}){
  if(!Array.isArray(rows))throw new R2HarnessError('load_rows','rows must be an array');
  const name=tableNameOf(table);
  if(table.load==='verify'){
@@ -625,6 +656,7 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
   statements.push({sql,params,rendered,bytes});
  }
  let loaded=0;
+ const accepted={batches:0};
  for(let at=0;at<statements.length;){
   const batch=[];
   let bytes=0;
@@ -636,14 +668,26 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
    bytes+=next.bytes;
    batch.push(next);
   }
+  if(pacer)await pacer.beforeBatch();
   holdpointBeforeRequest(budget,{kind:'load',statementsHint:batch.length,bytesHint:bytes,rowsHint:batch.length});
   const before=shadowAdapter.requests.length;
   const prepared=batch.map(item=>shadowAdapter.db.prepare(item.sql).bind(...item.params));
-  await shadowAdapter.db.batch(prepared);
+  try{
+   await shadowAdapter.db.batch(prepared);
+  }catch(error){
+   throw latchStop(budget,new R2HarnessError('load_refused','shadow load batch refused for '+table.id+'; not retried',{
+    table:table.id,batchIndex:accepted.batches,attemptedStatements:batch.length,attemptedBytes:bytes,
+    acceptedBatches:accepted.batches,acceptedStatements:loaded,tableStatements:statements.length,
+    providerCode:error?.code??null,providerStatus:error?.details?.status??null,
+    providerMessage:String(error?.message||error).slice(0,300),pace:pacer?{...pacer.stats}:null,
+   }));
+  }
   const entry=shadowAdapter.requests[before];
   const metas=entry?.metas||[];
   if(metas.length!==batch.length)throw new R2HarnessError('load_meta_bind','load batch meta count mismatch',{expected:batch.length,got:metas.length});
   for(const meta of metas)recordProviderMeta(budget,meta,{kind:'load',allowWrites:true,label:'insert:'+table.id});
+  if(pacer)pacer.afterBatch(metas.reduce((s,m)=>s+(Number(m?.duration)||0),0));
+  accepted.batches+=1;
   budget.loadStatements+=batch.length;
   budget.loadBytes+=bytes;
   accounting?.push?.({id:table.id,mode:'insert',statements:batch.length,bytes,metas});
@@ -662,6 +706,7 @@ export async function loadExports(shadowAdapter,exported,budget,{
  accounting=null,
  expectedShadow=null,
  productionUuid=PRODUCTION_TARGET.uuid,
+ pacer=null,
 }={}){
  if(!expectedShadow?.uuid||!expectedShadow?.name){
   throw new R2HarnessError('configuration','loadExports requires expectedShadow {uuid,name} and re-verifies before any write');
@@ -672,7 +717,7 @@ export async function loadExports(shadowAdapter,exported,budget,{
   await assertShadowWritable(shadowAdapter,{expectedUuid:expectedShadow.uuid,expectedName:expectedShadow.name,productionUuid});
   const pack=exported[table.id];
   if(!pack)throw new R2HarnessError('load_missing','exported pack missing for '+table.id);
-  results.push(await loadTable(shadowAdapter,table,pack.rows,budget,{accounting}));
+  results.push(await loadTable(shadowAdapter,table,pack.rows,budget,{accounting,pacer}));
  }
  assertWithinCaps(budget,{label:'loadExports'});
  return results;
@@ -1204,6 +1249,8 @@ export async function runShadowLifecycle({
  schemaPin=SCHEMA_PIN,
  ReadModel=null,
  requireMultiPage=false,
+ loadPace=R2_LOAD_PACE,
+ pacerClock=undefined,
 }={}){
  if(!prodAdapter?.readOnly)throw new R2HarnessError('configuration','prodAdapter must be readOnly');
  if(!shadowAdapter||shadowAdapter.readOnly)throw new R2HarnessError('configuration','shadowAdapter must be writable');
@@ -1221,7 +1268,9 @@ export async function runShadowLifecycle({
  const phaseExport=budgetSnapshot(runBudget,{requests:prodAdapter.requests?.length??null});
 
  const loadAccounting=[];
+ const pacer=loadPace?createLoadPacer(loadPace,pacerClock):null;
  await loadExports(shadowAdapter,exported,runBudget,{
+  pacer,
   accounting:loadAccounting,
   expectedShadow,
   productionUuid:production.uuid,
@@ -1347,6 +1396,7 @@ export async function runShadowLifecycle({
   tableCounts,
   catalogReadPages,
   loadAccounting:loadAccounting.length,
+  loadPace:pacer?{...loadPace,...pacer.stats}:null,
   consistency:counts,
   indexImage:image,
   ownerMarker:{mode:ownerAuth.mode,generation:ownerAuth.generation,writes:ownerAuth.writes},
