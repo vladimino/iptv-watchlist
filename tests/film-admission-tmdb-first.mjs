@@ -8,9 +8,9 @@ import vm from 'node:vm';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
-import {TMDB_MOVIE_PROOF_KIND,admitUnified,tmdbMovieProofDigest,verifiedTmdbMovie} from '../src/film-admission-unified.js';
+import {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest,verifiedTmdbMovie} from '../src/film-admission-unified.js';
 import {admitDiscoveryMovie,discoveryMovieProof,reconcileDiscoveryMovie,sweepDiscoveryMovies} from '../src/discovery-unified-admission.js';
-import {discoveryLocalizationUnit} from '../src/canonical-discovery-admission-producer.js';
+import {admissionInput,applyDiscoveryLocalization,discoveryLocalizationUnit} from '../src/canonical-discovery-admission-producer.js';
 import {readSchemePresence} from '../src/identity-evidence-state.js';
 
 const policyContext=vm.createContext({console});
@@ -55,7 +55,14 @@ function storeAdmission(file,{tmdb='603',title='The Matrix',generation=1,state='
  sqlite(file,'INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('+[q('tmdb_'+tmdb),q(String(tmdb)),q(kind),q(canonical),observation==null?'NULL':q(observation),q('run-1'),String(generation),q(state),q(payload)].join(',')+')');
  return {film_id:'tmdb_'+tmdb,tmdb_id:String(tmdb),media_kind:kind,canonical_identity:canonical,observation_key:observation,generation,state,payload_json:payload};
 }
-const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,updated_at='"+STAMP+"',settled_at='"+STAMP+"' WHERE state IN ('pending','failed','unknown')");
+{
+ const payload={id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'The Matrix'};
+ const row={state:'current',media_kind:'movie',tmdb_id:'603',canonical_identity:'tmdb:603',observation_key:null,generation:1,payload_json:JSON.stringify(payload)};
+ assert.equal(proofFromDiscoveryRow(row).facts.title,admissionInput('tmdb_603',payload,STAMP).title);
+ const proved={...payload,title:'Матрица',titleSource:{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Матрица',originalTitle:'The Matrix',observedAt:'2026-11-25T11:59:00.000Z'}};
+ assert.equal(proofFromDiscoveryRow({...row,payload_json:JSON.stringify(proved)}).facts.title,admissionInput('tmdb_603',proved,STAMP).title);
+ assert.equal(proofFromDiscoveryRow({...row,payload_json:JSON.stringify(proved)}).facts.title,'The Matrix');
+}
 
 {
  const base={tmdb:'603',kind:TMDB_MOVIE_PROOF_KIND,source:'discovery',canonicalIdentity:'tmdb:603',generation:1,observationKey:null,title:'The Matrix'};
@@ -122,8 +129,11 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
  assert.equal(again.id,'film:tmdb:603');
  const stable=facts(f.file);
  sqlite(f.file,"UPDATE discovery_admission SET generation=2 WHERE tmdb_id='603'");
- const moved={...row,generation:2};
- const present=await admitDiscoveryMovie(f.env,moved);
+ const stale=await admitDiscoveryMovie(f.env,row);
+ assert.equal(stale.outcome,'refused');
+ assert.equal(stale.reason,'proof_not_authoritative');
+ assert.equal(facts(f.file),stable);
+ const present=await reconcileDiscoveryMovie(f.env,'603');
  assert.equal(present.outcome,'present');
  assert.equal(JSON.parse(claims(f.file)[0].provenance_json).proofDigest,provenance.proofDigest);
  assert.equal(facts(f.file),stable);
@@ -147,6 +157,11 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
  assert.equal(unit.absent,undefined);
  assert.equal(unit.id,'film:tmdb:603');
  assert.equal(unit.input.sources[0].value,'Матрица');
+ const written=await applyDiscoveryLocalization(f.env,{tmdbId:'603',now:()=>STAMP});
+ assert.equal(written.state,'applied',JSON.stringify(written));
+ assert.equal(rows(f.file,"SELECT value FROM film_localization_source WHERE film_id='film:tmdb:603'")[0].value,'Матрица');
+ const localized=rows(f.file,"SELECT state,operation FROM canonical_write_receipt WHERE operation='film_localization_projection'");
+ assert.equal(localized.filter(item=>item.state==='applied').length,1);
 }
 
 {
@@ -161,7 +176,11 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
  assert.equal(claims(f.file).length,1);
  assert.equal(claims(f.file)[0].provenance_json,'{}');
  sqlite(f.file,"UPDATE film SET original_title='Kept' WHERE id='film:tmdb:603'");
- const kept=await admitDiscoveryMovie(f.env,{...row,payload_json:JSON.stringify({id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'Other'})});
+ const lied=await admitDiscoveryMovie(f.env,{...row,payload_json:JSON.stringify({id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'Other'})});
+ assert.equal(lied.outcome,'refused');
+ assert.equal(lied.reason,'proof_not_authoritative');
+ assert.equal(films(f.file)[0].original_title,'Kept');
+ const kept=await admitDiscoveryMovie(f.env,row);
  assert.equal(kept.outcome,'present');
  assert.equal(films(f.file)[0].original_title,'Kept');
 }
@@ -221,30 +240,47 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
 
 {
  let moved=false;
+ const changed=JSON.stringify({id:'tmdb_603',tmdbId:'603',canonicalIdentity:'tmdb:603',title:'Changed'});
  const f=fresh('d1',{onBatch:async statements=>{
-  if(!moved&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){moved=true;sqlite(f.file,"UPDATE discovery_admission SET generation=9 WHERE tmdb_id='603'");}
+  if(!moved&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){moved=true;sqlite(f.file,'UPDATE discovery_admission SET payload_json='+q(changed)+" WHERE tmdb_id='603'");}
  }});
  const row=storeAdmission(f.file);
  const failed=await admitDiscoveryMovie(f.env,row);
- assert.notEqual(failed.outcome,'admitted');
+ assert.notEqual(failed.outcome,'admitted',JSON.stringify(failed));
  assert.equal(films(f.file).length,0);
- abandon(f.file);
+ assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='abandoned' AND error_class='superseded_by_retry'")[0].n,0,'the test does not abandon a receipt itself');
  const recovered=await reconcileDiscoveryMovie(f.env,'603');
- assert.equal(recovered.outcome,'admitted');
- assert.equal(films(f.file)[0].id,'film:tmdb:603');
+ assert.equal(recovered.outcome,'admitted',JSON.stringify(recovered));
+ assert.equal(films(f.file)[0].original_title,'Changed');
+ assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='abandoned' AND error_class='superseded_by_retry'")[0].n>=1,true,'the failed reservation was superseded by the key protocol');
 }
 
 {
- let lost=false;
- const f=fresh('d1',{onBatch(statements){if(!lost&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){lost=true;throw new Error('lost commit');}}});
+ let armed=true;
+ const f=fresh('d1',{onBatch:async statements=>{if(armed&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){armed=false;throw new Error('worker died before the commit');}}});
  const row=storeAdmission(f.file);
- let crashed;
- try{crashed=await admitDiscoveryMovie(f.env,row);}catch(error){crashed={outcome:'thrown',message:error.message};}
- assert.notEqual(crashed.outcome,'admitted');
+ await assert.rejects(()=>admitDiscoveryMovie(f.env,row),code('film_person_unavailable'));
  assert.equal(films(f.file).length,0);
- abandon(f.file);
- const recovered=await admitDiscoveryMovie(f.env,row);
- assert.equal(recovered.outcome,'admitted');
+ assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='applied'")[0].n,0);
+ const healed=await admitDiscoveryMovie(f.env,row);
+ assert.equal(healed.outcome,'admitted',JSON.stringify(healed));
+ assert.equal(films(f.file)[0].id,'film:tmdb:603');
+ assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='abandoned' AND error_class='superseded_by_retry'")[0].n>=1,true,'the unresolved attempt of the crash was superseded by the protocol');
+}
+
+{
+ const f=fresh();
+ const row=storeAdmission(f.file);
+ const real=f.db.batch.bind(f.db);
+ let lost=true;
+ f.db.batch=async statements=>{const out=await real(statements);if(lost&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){lost=false;throw new Error('connection lost after commit');}return out;};
+ await assert.rejects(()=>admitDiscoveryMovie(f.env,row),code('film_person_unavailable'));
+ assert.equal(films(f.file).length,1,'the batch did commit');
+ const before=facts(f.file);
+ const retry=await admitDiscoveryMovie(f.env,row);
+ assert.equal(retry.outcome,'present',JSON.stringify(retry));
+ assert.equal(facts(f.file),before);
+ assert.equal(receipts(f.file).filter(item=>item.operation_key==='admission:tmdb:603'&&item.state==='applied').length,1);
 }
 
 {
@@ -303,6 +339,121 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
 }
 
 {
+ const f=fresh();
+ const forged=async tmdb=>{const facts={tmdb,kind:TMDB_MOVIE_PROOF_KIND,source:'discovery',canonicalIdentity:'tmdb:'+tmdb,generation:1,observationKey:null,title:'The Matrix'};return {...facts,proofDigest:await tmdbMovieProofDigest(facts)};};
+ const missing=await admitUnified(f.env,{tmdb:'603',proof:await forged('603')});
+ assert.equal(missing.outcome,'refused');
+ assert.equal(missing.reason,'source_unavailable');
+ storeAdmission(f.file,{tmdb:'603',title:'The Matrix'});
+ const lied=await forged('603');
+ lied.title='Forged';
+ lied.proofDigest=await tmdbMovieProofDigest({tmdb:'603',generation:1,observationKey:null,title:'Forged'});
+ const renamed=await admitUnified(f.env,{tmdb:'603',proof:lied});
+ assert.equal(renamed.outcome,'refused');
+ assert.equal(renamed.reason,'proof_not_authoritative');
+ storeAdmission(f.file,{tmdb:'605',title:'Doc',extra:{genreIds:[99]}});
+ const excluded=await admitUnified(f.env,{tmdb:'605',proof:await forged('605')});
+ assert.equal(excluded.outcome,'refused');
+ assert.equal(excluded.reason,'policy_excluded');
+ storeAdmission(f.file,{tmdb:'604',title:'Show',extra:{kind:'tv'}});
+ const television=await admitUnified(f.env,{tmdb:'604',proof:await forged('604')});
+ assert.equal(television.outcome,'refused');
+ assert.equal(television.reason,'not_eligible');
+ storeAdmission(f.file,{tmdb:'606',title:'Real'});
+ sqlite(f.file,"UPDATE discovery_admission SET payload_json="+q(JSON.stringify({id:'tmdb_606',tmdbId:'606',canonicalIdentity:'tmdb:999',title:'Real'}))+" WHERE tmdb_id='606'");
+ const mismatched=await admitUnified(f.env,{tmdb:'606',proof:await forged('606')});
+ assert.equal(mismatched.outcome,'refused');
+ assert.equal(mismatched.reason,'not_eligible');
+ assert.equal(films(f.file).length,0);
+ const replay=await admitDiscoveryMovie(f.env,storeAdmission(f.file,{tmdb:'700',title:'Replay'}));
+ assert.equal(replay.outcome,'admitted');
+ const again=await admitDiscoveryMovie(f.env,{film_id:'tmdb_700',tmdb_id:'700',media_kind:'movie',canonical_identity:'tmdb:700',observation_key:null,generation:1,state:'current',payload_json:rows(f.file,"SELECT payload_json FROM discovery_admission WHERE tmdb_id='700'")[0].payload_json});
+ assert.equal(again.outcome,'present');
+ assert.equal(films(f.file).map(item=>item.id).join(),'film:tmdb:700');
+}
+
+{
+ const f=fresh();
+ for(const id of ['1','2','3','4','5'])storeAdmission(f.file,{tmdb:id,title:'Doc '+id,extra:{genreIds:[99]}});
+ storeAdmission(f.file,{tmdb:'900',title:'Eligible'});
+ let admitted=null;
+ for(let call=0;call<12&&!admitted;call++){
+  const swept=await sweepDiscoveryMovies(f.env,{limit:5});
+  assert.ok(swept.results.length<=5);
+  admitted=swept.results.find(item=>item.tmdbId==='900'&&item.outcome==='admitted')||null;
+ }
+ assert.ok(admitted,'a refused prefix larger than the page must not hide the later movie');
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:900']);
+}
+
+{
+ const f=fresh();
+ storeAdmission(f.file,{tmdb:'611',title:'One'});
+ storeAdmission(f.file,{tmdb:'612',title:'Two'});
+ const stopped=await sweepDiscoveryMovies(f.env,{limit:5,deadline:Date.now()-1000});
+ assert.deepEqual(stopped.results,[]);
+ assert.equal(films(f.file).length,0);
+ const first=await sweepDiscoveryMovies(f.env,{limit:1});
+ assert.equal(first.results.length,1);
+ assert.equal(first.results[0].outcome,'admitted');
+ const second=await sweepDiscoveryMovies(f.env,{limit:1});
+ assert.equal(second.results.length,1);
+ assert.equal(second.results[0].outcome,'admitted');
+ assert.notEqual(first.results[0].tmdbId,second.results[0].tmdbId);
+ assert.deepEqual(films(f.file).map(item=>item.id).sort(),['film:tmdb:611','film:tmdb:612']);
+}
+
+{
+ let once=false,racer=null;
+ const f=fresh('d1',{onBatch:async statements=>{
+  if(once||!statements.some(item=>/INSERT INTO film \(/.test(item.text)))return;
+  once=true;
+  const other={DB:d1Standin(f.file,{exprDepth:100})};
+  const digest=sha('e');
+  racer=await admitUnified(other,{pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:digest,title:'The Matrix',year:1999},evidence:await evidenceOf({digest})});
+ }});
+ const row=storeAdmission(f.file);
+ const minted=await admitDiscoveryMovie(f.env,row);
+ assert.equal(once,true);
+ assert.equal(racer.outcome,'wait',JSON.stringify(racer));
+ assert.equal(racer.key,'admission:tmdb:603');
+ assert.equal(minted.outcome,'admitted');
+ const digest=sha('e');
+ const attached=await admitUnified(f.env,{pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:digest,title:'The Matrix',year:1999},evidence:await evidenceOf({digest})});
+ assert.equal(attached.outcome,'attached',JSON.stringify(attached));
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:603']);
+ assert.deepEqual(claims(f.file).map(item=>item.scheme).sort(),['letterboxd','tmdb']);
+ assert.equal(rows(f.file,'SELECT evidence_key FROM film_identity_evidence').length,1);
+ const applied=receipts(f.file).filter(item=>item.state==='applied').map(item=>item.operation_key).sort();
+ assert.ok(applied.includes('admission:lid:Ab1')&&applied.includes('admission:tmdb:603'));
+ assert.equal((await admitDiscoveryMovie(f.env,row)).outcome,'present');
+}
+
+{
+ let once=false,racer=null;
+ const rowHolder={};
+ const f=fresh('d1',{onBatch:async statements=>{
+  if(once||!statements.some(item=>/INSERT INTO film \(/.test(item.text)))return;
+  once=true;
+  const other={DB:d1Standin(f.file,{exprDepth:100})};
+  racer=await admitDiscoveryMovie(other,rowHolder.row);
+ }});
+ rowHolder.row=storeAdmission(f.file);
+ const digest=sha('c');
+ const first=await admitUnified(f.env,{pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:digest,title:'The Matrix',year:1999},evidence:await evidenceOf({digest})});
+ assert.equal(once,true);
+ assert.equal(racer.outcome,'wait',JSON.stringify(racer));
+ assert.equal(racer.key,'admission:tmdb:603');
+ assert.equal(first.outcome,'admitted',JSON.stringify(first));
+ const later=await admitDiscoveryMovie(f.env,rowHolder.row);
+ assert.equal(later.outcome,'present',JSON.stringify(later));
+ assert.deepEqual(films(f.file).map(item=>item.id),['film:tmdb:603']);
+ assert.deepEqual(claims(f.file).map(item=>item.scheme).sort(),['letterboxd','tmdb']);
+ assert.equal(rows(f.file,'SELECT evidence_key FROM film_identity_evidence').length,1);
+ assert.equal(films(f.file).length,1);
+}
+
+{
  const producer=fs.readFileSync('src/canonical-discovery-admission-producer.js','utf8');
  const worker=fs.readFileSync('src/worker.js','utf8');
  const build=fs.readFileSync('build.mjs','utf8');
@@ -313,6 +464,11 @@ const abandon=file=>sqlite(file,"UPDATE canonical_write_receipt SET state='aband
  assert.equal(/\bfetch\s*\(/.test(adapter),false);
  assert.equal(adapter.includes('mutateFilm('),false);
  assert.equal(adapter.includes("canonical-mutations.js"),false);
+ assert.equal(adapter.includes('ORDER BY random()'),true);
+ assert.equal(adapter.includes('ORDER BY a.tmdb_id'),false);
+ assert.equal(producer.includes('ORDER BY random()'),true);
+ assert.equal(adapter.includes('Date.now()>=deadline'),true);
+ assert.equal(producer.includes('sweepDiscoveryMovies'),false);
 }
 
 console.log('film-admission-tmdb-first: ok');
