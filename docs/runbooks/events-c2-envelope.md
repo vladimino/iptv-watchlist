@@ -8,7 +8,7 @@ It does not repeat what is already accepted. The mechanics live in [the C2 switc
 
 Recompute with `--pins` at the checkout named in the GO; a changed pinned file is a new digest and a fresh GO. Both `--pins` calls need no credential and no network.
 
-| Operator | Command | Composite SHA-256 at merged `main` `c6b8e58c` (carries the admission operator of #1485) |
+| Operator | Command | Composite SHA-256 at merged `main` `e35fe6e5` (after #1500; carries the admission operator of #1485) |
 | --- | --- | --- |
 | History import | `node scripts/events-history-import-production.mjs --pins` | `824ed8336ec27943cae792b4bf271bddc57b9ad9de85f18c7e5d52061596f800` (**intermediate pin**, recomputed at merged `main` e35fe6e5 after #1500 (0074 numbered; it changed only because `src/event-record-store.js` comment changed); recomputed again at the checkout a GO names, because a changed pinned file is a new digest) |
 | Authority switch | `node scripts/events-authority-switch-production.mjs --pins` | `226e9d5bb08585b6246924b7718af28a1ecd667efb709fcdc2d76f761dce0d9c` (**intermediate pin**, unchanged at merged `main` e35fe6e5 after #1500; not the final execution pin: it changes if the admission carrier is numbered or a pinned file changes, and a GO names the value printed at its own checkout) |
