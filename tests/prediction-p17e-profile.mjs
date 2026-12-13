@@ -4,9 +4,8 @@
 //     Both routes compute the WHOLE footer (no degraded block, the same collection, coverage from each route's own authority, no legacy prediction table under `film_id`), within the
 //     128 MB Worker heap and under D1's 1,000 queries per invocation. 21,000 Discovery rows: only `catalog` is degraded, the same on both routes (existing Discovery bound).
 //  2. GET /api/admin/health on both routes at --max-old-space-size=70: 200, no degraded block, under 1,000 invocations, no legacy prediction table under `film_id`.
-//  3. The owner Limbo scenario: /api/admin/limbo and /api/admin/identity-work each under 1,000 invocations on both routes, Limbo alone within 70 MB on both. Under `film_id` the computed
-//     queue makes every outstanding canonical Film a Limbo subject (~7,700 Film states against ~800), and identity-work alone and the sequential pair do not fit 70 MB yet: measured at
-//     128 MB and recorded as the open P17e memory criterion (evidence), never asserted as met.
+//  3. The owner Limbo scenario: /api/admin/limbo, /api/admin/identity-work and the sequential pair at --max-old-space-size=70 on both routes, each request under 1,000 invocations,
+//     with full counts. Under `film_id` the computed queue makes every outstanding canonical Film a Limbo subject (~7,700 Film states against ~800).
 // Recorded in docs/evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -84,20 +83,21 @@ nonFunctional('prediction-p17e-production-size',()=>{
  const LIMBO='/api/admin/limbo?limit=25&attention=now',WORK='/api/admin/identity-work?limit=25';
  for(const route of ['legacy','film_id']){
   const limbo=run(limboDir,['--path',LIMBO,'--route',route],{heap:70});
-  const work=run(limboDir,['--path',WORK,'--route',route],{heap:route==='legacy'?70:128});
-  const pair=run(limboDir,['--paths',LIMBO+','+WORK,'--sequential','--route',route],{heap:route==='legacy'?70:128});
+  const work=run(limboDir,['--path',WORK,'--route',route],{heap:70});
+  const pair=run(limboDir,['--paths',LIMBO+','+WORK,'--sequential','--route',route],{heap:70});
   report['limbo '+route]={statuses:limbo.statuses,invocations:limbo.d1Invocations,bytes:limbo.bodyBytes,peakMB:limbo.sampledPeakHeapMB,legacy:limbo.legacyPredictionQueries};
-  report['identity-work '+route]={statuses:work.statuses,invocations:work.d1Invocations,heapMB:route==='legacy'?70:128,peakMB:work.sampledPeakHeapMB,legacy:work.legacyPredictionQueries};
-  report['limbo pair '+route]={statuses:pair.statuses,invocations:pair.d1Invocations,heapMB:route==='legacy'?70:128,peakMB:pair.sampledPeakHeapMB,legacy:pair.legacyPredictionQueries};
+  report['identity-work '+route]={statuses:work.statuses,invocations:work.d1Invocations,heapMB:70,peakMB:work.sampledPeakHeapMB,legacy:work.legacyPredictionQueries};
+  report['limbo pair '+route]={statuses:pair.statuses,invocations:pair.d1Invocations,heapMB:70,peakMB:pair.sampledPeakHeapMB,legacy:pair.legacyPredictionQueries};
   for(const [name,result] of [['limbo',limbo],['identity-work',work]]){
    assert.deepEqual(result.statuses,[200],route+' '+name);assert.equal(result.writes,0);
    assert.ok(result.d1Invocations<1000,route+' '+name+': under 1,000 D1 queries per invocation: '+result.d1Invocations);
    if(route==='film_id')assert.equal(result.legacyPredictionQueries,0,route+' '+name+': no legacy prediction table');
   }
   assert.deepEqual(pair.statuses,[200,200]);
+  assert.ok(pair.d1Invocations<2000,route+' pair: each request under 1,000 D1 queries per invocation: '+pair.d1Invocations);
  }
  fs.rmSync(root,{recursive:true,force:true});
  console.log(JSON.stringify(report));
- console.log('prediction P17e profile: footer, health, Limbo and identity-work under 1,000 D1 invocations on both routes, footer and health and Limbo within their heaps, no legacy read under film_id, no write');
+ console.log('prediction P17e profile: footer, health, Limbo and identity-work under 1,000 D1 invocations on both routes, footer within its heap, health, Limbo, identity-work and the pair at 70 MB, no legacy read under film_id, no write');
 });
 console.log('prediction P17e profile: the profiler seam option reads the bundle seam line');

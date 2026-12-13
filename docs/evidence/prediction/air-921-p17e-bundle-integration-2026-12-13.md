@@ -41,7 +41,7 @@ With synthetic P11 inputs (X1 admission relation for the real P5 planner, a sele
 
 Without those inputs the planner-backed consumers answer a typed refusal (`502 selection_context_unavailable`, Limbo `503 storage_unavailable`, `/view` `503` with `prediction_view_recovery_unproven`, footer blocks `degraded`) and read neither authority. The admin recovery preview keeps refusing `recovery_film_id_route_not_ready` (P17b contract).
 
-### P17e resource acceptance: D1 query limit met, 70 MB identity-work open
+### P17e resource acceptance: D1 query limit and 70 MB Limbo pair met
 
 D1 allows 1,000 queries per Worker invocation on Workers Paid ([limits](https://developers.cloudflare.com/d1/platform/limits/); a `db.batch()` counts as one). The first profiles of this card put the `film_id` footer at ~5,000 invocations and the Limbo pair at ~11,000. The cause, traced statement by statement (`scripts/footer-memory-profile.mjs --histogram`):
 
@@ -50,7 +50,7 @@ D1 allows 1,000 queries per Worker invocation on Workers Paid ([limits](https://
 
 Result on the same fixtures (tables below): footer 365 invocations at ~21,000 candidates, health 303, Limbo 480, identity-work 489, all asserted under 1,000 on both routes by `tests/prediction-p17e-profile.mjs`. The statements themselves are unchanged (the footer still runs 5,222; batching changes the round trips, not the proofs).
 
-Memory, still open for P17e acceptance: footer, health and Limbo each answer within their caps (health and Limbo at 70 MB on both routes). Under `film_id`, `/api/admin/identity-work` alone (74.8 MB sampled at 128 MB) and the sequential Limbo pair (88.5 MB) do not fit 70 MB. The cause is the shared Limbo health model, not a prediction read: the computed queue makes every outstanding canonical Film a Limbo subject (7,685 Film states against 800 on the legacy route of the same fixtures, whose queue mirror carries storage keys), and a heap snapshot at the peak shows ~11,400 Limbo issues of ~12 small objects each (~17 MB of plain objects; 20 MB of the heap is the bundle text, the same on both routes). Fitting 70 MB needs either a leaner Limbo issue model or a product decision on how outstanding Films outside the programme appear in Limbo; it is raised to the owner and is not met by this delivery. Admin health under `film_id` also takes ~13 s against ~0.4 s (237 planner `inspect` statements), within the limits but recorded.
+Memory: footer, health, Limbo, identity-work and the sequential Limbo pair each answer within their caps on both routes (the admin set at `--max-old-space-size=70`). Under `film_id` the computed queue makes every outstanding canonical Film a Limbo subject (7,685 Film states against 800 on the legacy route of the same fixtures, whose queue mirror carries storage keys), so the shared Limbo evaluation holds ~11,400 issues. A live-heap trace per step (full GC at each step) put identity-work at 51 MB after the load, 64 MB after the evaluation, 72 MB once the items existed and 77 MB with the film lane rows: the evaluation, the items built from it, a second copy of every item for its owner action and a copy of every Film record for the clock were all alive together. Both routes now share `limboEvaluateItems`: it keeps a small summary of the evaluation (clock, thresholds, coverage, subject counts, pipeline context) and drops the evaluation itself, `limboItems({release:true})` releases each issue of the owned array as its item is built, the owner action is attached to the fresh items in place, and the evaluation clock is stamped on the loaded records instead of a copied array. The pure rules (data-health evaluation, item, filter, order, count, page, Film states) are unchanged and see the same inputs; nothing is capped, stored or filtered out. Equivalence: the Limbo and identity-work bodies of 36 requests (both routes; Limbo unfiltered, `attention=now`, `kind=film`, `kind=observation`, an unknown subsystem and cause; identity-work unfiltered, `type=film`, `type=epg_observation`, `disposition=retryable`, each first page and its next-cursor page) are byte-identical before and after the change on the 9,300 fixtures (frozen clock), and `tests/limbo-inventory.mjs` checks `release` returns the same items. Admin health under `film_id` also takes ~13 s against ~0.4 s (237 planner `inspect` statements), within the limits but recorded.
 
 Not P17e's: above 20,000 Discovery rows the catalog read (`READ_CAP`) and the canonical title read (`TITLE_READ_MAX_FILMS`) bound the footer on both routes equally.
 
@@ -73,16 +73,16 @@ Admin health and the owner Limbo scenario (`/api/admin/limbo?limit=25&attention=
 
 | Endpoint, route, heap cap | Statuses | Queries / invocations | Body bytes | Wall | Sampled peak | Legacy prediction statements |
 | --- | --- | --- | --- | --- | --- | --- |
-| health, legacy, 70 MB | 200 | 113 / 91 | | 436 ms | 65.6 MB | 31 |
-| health, `film_id`, 70 MB | 200 | 901 / 303 | | 12,956 ms | 51.5 MB | 0 |
-| Limbo, legacy, 70 MB | 200 | — / 161 | 137,367 | | 67.4 MB | 28 |
-| Limbo, `film_id`, 70 MB | 200 | — / 480 | 772,416 | | 71.8 MB | 0 |
-| identity-work, legacy, 70 MB | 200 | — / 170 | | | 66.2 MB | 28 |
-| identity-work, `film_id`, 128 MB | 200 | — / 489 | | | 74.8 MB | 0 |
-| pair, legacy, 70 MB | 200, 200 | — / 281 | | | 70.9 MB | 28 |
-| pair, `film_id`, 128 MB | 200, 200 | 1,475 / 969 (two invocations) | 772,416 / 78,781 | | 88.5 MB | 0 |
+| health, legacy, 70 MB | 200 | 113 / 91 | | 426 ms | 65.6 MB | 31 |
+| health, `film_id`, 70 MB | 200 | 901 / 303 | | 13,105 ms | 50.9 MB | 0 |
+| Limbo, legacy, 70 MB | 200 | — / 161 | 137,367 | | 66.9 MB | 28 |
+| Limbo, `film_id`, 70 MB | 200 | — / 480 | 772,416 | | 67.7 MB | 0 |
+| identity-work, legacy, 70 MB | 200 | — / 170 | | | 65.6 MB | 28 |
+| identity-work, `film_id`, 70 MB | 200 | — / 489 | 78,781 | | 68.7 MB | 0 |
+| pair, legacy, 70 MB | 200, 200 | — / 281 | | | 69.3 MB | 28 |
+| pair, `film_id`, 70 MB | 200, 200 | 1,475 / 969 (two invocations) | 772,416 / 78,781 | | 69.5 MB | 0 |
 
-`film_id` identity-work and the pair run out of memory at 70 MB (open P17e memory criterion above). The nightly `owner-limbo-memory-production-size` scenario (legacy) keeps its assertion.
+All rows above run at 70 MB and are asserted by `tests/prediction-p17e-profile.mjs`. The nightly `owner-limbo-memory-production-size` scenario (legacy) keeps its assertion.
 
 ## Visual QA
 
