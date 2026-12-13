@@ -67,9 +67,18 @@ export function wellFormedReceipt(row){
 
 // The settler's occurrence rule (`occurrenceOf` in watchlist-discovery-settle.js, OCCURRENCE_LIVE in the receipt writer), for every candidate in ONE set-based statement: a later
 // receipt of the same lid in ANY state, or a later Watchlist change of the lid, supersedes the occurrence; otherwise it is live only while the lid is a member of the pinned snapshot.
-// Neither history has a lid-leading index, so nothing is probed per candidate: the receipt history is read ONCE, grouped by lid, and the change history only for snapshot versions
-// above the oldest candidate (the unique version index, then the change primary key prefix). Membership is the member primary key. tests/watchlist-routes.mjs pins this plan.
-export const LIVENESS="WITH c(lid,version) AS (SELECT json_extract(value,'$.lid'), CAST(json_extract(value,'$.version') AS INTEGER) FROM json_each(?)), pin(ok) AS (SELECT EXISTS (SELECT 1 FROM watchlist_snapshot WHERE snapshot_id=? AND version=?)), ack(lid,v) AS MATERIALIZED (SELECT a.lid, MAX(a.watchlist_version) FROM watchlist_discovery_ack a WHERE a.lid IN (SELECT lid FROM c) GROUP BY a.lid), chg(lid,v) AS MATERIALIZED (SELECT w.lid, MAX(s.version) FROM watchlist_snapshot s JOIN watchlist_change w ON w.snapshot_id=s.snapshot_id WHERE s.version>(SELECT MIN(version) FROM c) AND w.lid IN (SELECT lid FROM c) GROUP BY w.lid) SELECT c.lid AS lid, c.version AS version, (COALESCE(ack.v,0)>c.version OR COALESCE(chg.v,0)>c.version) AS later, (pin.ok=1 AND m.lid IS NOT NULL) AS member FROM c CROSS JOIN pin LEFT JOIN ack ON ack.lid=c.lid LEFT JOIN chg ON chg.lid=c.lid LEFT JOIN watchlist_member m ON m.snapshot_id=? AND m.lid=c.lid";
+// Every probe is addressed by the candidate's lid through the staged lid-leading indexes (migrations/staged/watchlist-discovery-receipts.sql): a later receipt is one seek above the
+// candidate's version, a later change walks only that lid's own changes, membership is the member primary key. Other films' history is never read. Without both indexes the readout
+// is `liveness_index_absent`, never a scan. tests/staged-watchlist-discovery-receipts.mjs pins this plan and its physical work.
+export const LIVENESS_INDEXES=Object.freeze({watchlist_discovery_ack_lid:'watchlist_discovery_ack',watchlist_change_lid:'watchlist_change'});
+const LIVENESS_CATALOGUE="SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND name IN ('watchlist_discovery_ack_lid','watchlist_change_lid')";
+export const LIVENESS="WITH c(lid,version) AS (SELECT json_extract(value,'$.lid'), CAST(json_extract(value,'$.version') AS INTEGER) FROM json_each(?)), pin(ok) AS (SELECT EXISTS (SELECT 1 FROM watchlist_snapshot WHERE snapshot_id=? AND version=?)) SELECT c.lid AS lid, c.version AS version, (EXISTS (SELECT 1 FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_lid WHERE a.lid=c.lid AND a.watchlist_version>c.version) OR EXISTS (SELECT 1 FROM watchlist_change w INDEXED BY watchlist_change_lid JOIN watchlist_snapshot s ON s.snapshot_id=w.snapshot_id WHERE w.lid=c.lid AND s.version>c.version)) AS later, (pin.ok=1 AND m.lid IS NOT NULL) AS member FROM c CROSS JOIN pin LEFT JOIN watchlist_member m ON m.snapshot_id=? AND m.lid=c.lid";
+
+export function livenessIndexes(out){
+ if(!out||!Array.isArray(out.results))return null;
+ const found=new Map(out.results.map(row=>[row?.name,row?.tbl_name]));
+ return Object.entries(LIVENESS_INDEXES).every(([name,table])=>found.get(name)===table)&&found.size===out.results.length;
+}
 
 // The typed refusal state of a lid's identity proposition through the ADR 0241 ledger reduction and the same family status the refusal writer checks: 'recorded' | 'none_recorded' |
 // 'unavailable' (family not installed) | 'conflict' (the withdrawal walk does not settle) | 'unknown' (a damaged schema). Read-only; the family status is read once per readout.
@@ -138,6 +147,9 @@ export async function readServingReadout(source,{memberLids=[],snapshot=null,pro
  let live=new Map();
  if(candidates.length){
   try{
+   const indexed=livenessIndexes(await db.prepare(LIVENESS_CATALOGUE).all());
+   if(indexed===null)return {ok:false,reason:'malformed_read'};
+   if(!indexed)return {ok:false,reason:'liveness_index_absent'};
    const out=await db.prepare(LIVENESS).bind(JSON.stringify(candidates.map(row=>({lid:row.lid,version:Number(row.version)}))),snapshot.snapshotId,pinVersion,snapshot.snapshotId).all();
    live=liveness(candidates,out);
    if(!live)return {ok:false,reason:'malformed_read'};
