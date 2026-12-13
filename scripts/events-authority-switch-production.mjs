@@ -91,7 +91,12 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
    return {summary:{command:'seed-seq',...done}};
   }
   case 'admission-close':case 'admission-abort-open':case 'admission-resume-open':{
-   const done=await setWriteAdmission(env,{action:args.command.slice('admission-'.length),reason:args.reason,changedAt:now(),expectChangedAt:args.expectChangedAt,expectReason:args.expectReason==='none'?null:args.expectReason});
+   // The attempted transition is fixed BEFORE dispatch and travels with any failure, so an uncertain result (committed but unconfirmed) can be reconciled later against the strict `admissionState` snapshot: the snapshot's
+   // `changedAt` and reason equal this attempt only if this very invocation committed. A newer or unrelated closure never equals it. Sanitized: no credential, no target, no SQL.
+   const attempt={action:args.command.slice('admission-'.length),expectChangedAt:args.expectChangedAt,expectReason:args.expectReason==='none'?null:args.expectReason,changedAt:now(),reason:args.reason};
+   let done;
+   try{done=await setWriteAdmission(env,attempt);}
+   catch(error){if(error&&typeof error==='object'){try{error.attempt=attempt;}catch{}}throw error;}
    return {summary:{command:args.command,...done}};
   }
   case 'switch':{
@@ -101,7 +106,13 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
   default:throw usage();
  }
 }
-const stopFor=error=>error instanceof OperatorStop?error:(typeof error?.code==='string'&&error.code?new OperatorStop(error.code,3):normalize(error));
+const stopFor=error=>{
+ const stop=error instanceof OperatorStop?error:(typeof error?.code==='string'&&error.code?new OperatorStop(error.code,3):normalize(error));
+ if(error?.attempt&&typeof error.attempt==='object')stop.details={...stop.details,attempt:error.attempt};
+ return stop;
+};
+// The one report the CLI prints on a stop: reason, write state and, for an admission command, the exact attempted transition (action, expected preceding revision, proposed changedAt and reason).
+export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details?.writes??false,...(stop.details?.attempt?{attempt:stop.details.attempt}:{})});
 export async function runEventsAuthoritySwitchProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,now,out=text=>process.stdout.write(text+'\n')}={}){
  const args=parseArgs(argv);
  const ctx={writeState:'none'};
@@ -121,7 +132,7 @@ export async function runEventsAuthoritySwitchProduction({argv=process.argv.slic
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  runEventsAuthoritySwitchProduction().catch(error=>{
   const stop=stopFor(error);
-  process.stdout.write(JSON.stringify({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details?.writes??false},null,1)+'\n');
+  process.stdout.write(JSON.stringify(stopReport(stop),null,1)+'\n');
   process.exitCode=stop.exit||3;
  });
 }

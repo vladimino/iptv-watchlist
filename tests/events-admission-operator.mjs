@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as Import from '../src/event-history-import.js';
-import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,PINNED_FILES} from '../scripts/events-authority-switch-production.mjs';
+import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,stopReport,PINNED_FILES} from '../scripts/events-authority-switch-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {world} from './event-history-import-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
@@ -201,5 +201,41 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
  await refuses(run(w2,'close',T1,{db:{DB:moved}}),'event_admission_unavailable');
+}
+// ---- P1.1a: an uncertain CLI result carries the exact attempted transition, so a later --status can be compared with it ----
+{
+ const w=world();install(w);
+ let broken=false;
+ const blind=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await target.batch(list);broken=true;throw new TypeError('network down');};
+  if(key==='prepare')return sql=>{if(broken&&/event_write_inflight/.test(sql))throw new TypeError('readback down');return target.prepare(sql);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ // the timestamp is produced by the invocation's own clock, NOT injected by the test
+ const stop=await runEventsAuthoritySwitchProduction({argv:args('close',revision(w)),binding:{DB:blind},out:()=>{}}).then(()=>null,error=>error);
+ assert.ok(stop,'the uncertain outcome stops the invocation');
+ const report=stopReport(stop);
+ assert.equal(report.reason,'event_admission_unavailable');
+ assert.deepEqual(Object.keys(report.attempt).sort(),['action','changedAt','expectChangedAt','expectReason','reason']);
+ assert.equal(report.attempt.action,'close');assert.equal(report.attempt.reason,'c2-window');
+ assert.equal(report.attempt.expectChangedAt,'1970-01-01T00:00:00.000Z');assert.equal(report.attempt.expectReason,'initial');
+ assert.ok(!JSON.stringify(report).match(/token|secret|SELECT|INSERT|UPDATE/i),'sanitized: no credential and no SQL');
+ // later status: the strict snapshot equals the attempt exactly, so this invocation committed
+ broken=false;
+ const lines=[];
+ await runEventsAuthoritySwitchProduction({argv:['--status'],binding:w.env,out:text=>lines.push(text)});
+ const shown=JSON.parse(lines.join('')).admissionState;
+ assert.equal(shown.changedAt,report.attempt.changedAt);assert.equal(shown.reason,report.attempt.reason);assert.equal(shown.closed,true);
+ // a NEWER unrelated closure is never equated with the attempt
+ w.sql("UPDATE event_write_admission SET closed=1,changed_at='2999-01-01T00:00:00.000Z',reason='other-window' WHERE id=1");
+ const lines2=[];
+ await runEventsAuthoritySwitchProduction({argv:['--status'],binding:w.env,out:text=>lines2.push(text)});
+ const later=JSON.parse(lines2.join('')).admissionState;
+ assert.notEqual(later.changedAt,report.attempt.changedAt);assert.notEqual(later.reason,report.attempt.reason);
+ // a stale refusal before dispatch also reports the attempt and writes nothing
+ const w2=world();install(w2);
+ const stale=await runEventsAuthoritySwitchProduction({argv:args('abort-open',revision(w2)),binding:w2.env,out:()=>{}}).then(()=>null,error=>error);
+ assert.equal(stopReport(stale).reason,'event_admission_state_mismatch');assert.equal(stopReport(stale).attempt.action,'abort-open');
+ assert.deepEqual(admission(w2),{closed:0,changed_at:'1970-01-01T00:00:00.000Z',reason:'initial'});
 }
 console.log('events admission operator ok');
