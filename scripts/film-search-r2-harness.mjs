@@ -49,7 +49,7 @@ export const PRODUCTION_TARGET=Object.freeze({
  uuid:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb',
 });
 export const SHADOW_NAME='iptv-s5b-r2-shadow';
-export const SCHEMA_PIN=73;
+export const SCHEMA_PIN=74;
 
 // Required page.work fields — missing/non-numeric fails closed (never defaulted to zero).
 export const REQUIRED_WORK_FIELDS=Object.freeze([
@@ -1610,7 +1610,7 @@ export async function runShadowLifecycle(args={}){
  }
 }
 
-// Offline sqlite v73 rehearsal wrapping metered adapters into runShadowLifecycle.
+// Offline sqlite schema-pin rehearsal wrapping metered adapters into runShadowLifecycle.
 export async function runOfflineLifecycle({
  sourceDb,
  shadowDb,
@@ -1653,7 +1653,7 @@ export async function proveOffline({fetchImpl:fetchOverride,lifecycle=null}={}){
   if(opts.method==='POST'&&url.endsWith('/'+UUID_PROD+'/query')){
    const sql=opts.body?JSON.parse(opts.body).sql:'';
    if(/\b(INSERT|UPDATE|DELETE|DROP)\b/i.test(sql))throw new Error('write should never be sent');
-   return json({success:true,result:[{success:true,results:[{version:73}],meta:{rows_read:1,rows_written:0,duration:2}}]});
+   return json({success:true,result:[{success:true,results:[{version:SCHEMA_PIN}],meta:{rows_read:1,rows_written:0,duration:2}}]});
   }
   if(opts.method==='POST'&&url.endsWith('/'+UUID_SHADOW+'/query')){
    return json({success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:0,duration:1}}]});
@@ -1724,7 +1724,7 @@ const OPEN_AUTHORITY=[
  "UPDATE owner_review_authority SET mode='d1',generation=7,mirror_generation=7,writes='held' WHERE id=1",
 ].join(';\n')+';';
 
-// Seed a v73 source catalog for the offline lifecycle rehearsal (multipage export, external-id key collisions, index image).
+// Seed a schema-pin source catalog for the offline lifecycle rehearsal (multipage export, external-id key collisions, index image).
 export function seedR2LifecycleSource(execSql,{t='2026-12-12T00:00:00.000Z'}={}){
  execSql(OPEN_AUTHORITY);
  const films=[];
