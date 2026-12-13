@@ -30,7 +30,7 @@ The numbered file must keep the five guard names so the 0059 probe still reports
 
 The only existing apply mechanism is `scripts/d1-migration-window-production.mjs --window <vNN>`: a pinned manifest of unchanged numbered files, one atomic D1 batch per file with a guard first statement (the exact predecessor) and the version update last, a before/after reference fingerprint, a Time Travel bookmark, `--status` read-only and `--apply` with exact pins (see the [0068 apply plan](prediction-migration-control-0068-apply.md) for the full shape). The window for this file is **`v73`** (base 73, end 74, target 74). Delivering it applies nothing: the `--apply` needs its own owner-approved L3 operation naming the pins below, the exact database UUID and the responsible Controller.
 
-Pins of the prepared package (recomputed from the merged bytes before any use; a changed pinned file is a new digest and a fresh GO):
+Pins of the prepared package (reviewed pre-merge; the same pinned bytes are verified again after merge, and a changed pinned file is a new digest and a fresh GO):
 
 | Pin | Value |
 | --- | --- |
@@ -62,7 +62,7 @@ node scripts/d1-migration-window-production.mjs --target iptv --window v73 --app
 
 Expected status before the apply: `schemaVersion` 73, `chain.verified` true, `facts.authority` the Events marker as it is at that time (r2 at generation 0 before C2), `facts.stageObjects` 0, `plan[74].decision` `apply`. The apply refuses `start_mismatch`, `partial_schema`, `predecessor_unverified`, `baseline_not_inert` and `intervening_write` before any send; a lost or unreadable reply is `write_uncertain` with `fileOutcome` `unknown`, read back later with `--status`, never re-sent.
 
-The operation-specific approval request names: the merged commit, the three pins and the operator digest above (recomputed at the merged tree), the exact production database UUID, the fresh read-only live evidence of version 73 and the verified chain (with its observation time), the responsible Controller, the executor, the one atomic batch, and the stop and recovery rules of the list above. It is requested only after the independent review, exact-head CI and the merge of this package, and after the live predecessor is read again at that time (a repository head or an earlier report is not evidence of the live schema). It grants no activation, no flag, no Task and no import or switch.
+The operation-specific approval request names: the reviewed pre-merge commit, the three pins and the operator digest above, the exact production database UUID, the fresh read-only live evidence of version 73 and the verified chain (with its observation time), the responsible Controller, the executor, the one atomic batch, and the stop and recovery rules of the list above. Under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068) the exact owner apply approval of the reviewed package is required **before** the numbered merge; it is conditional on green exact-head CI, no conflicting chain change and unchanged pins. After the merge the same pinned bytes and green post-merge CI/CD are verified and the live predecessor is read again immediately before the apply; no further owner approval is needed if the approved operation, pins and preconditions are unchanged (a repository head or an earlier report is not evidence of the live schema). It grants no activation, no flag, no Task and no import or switch.
 
 ## Provider measurement (separately gated, not executed)
 
