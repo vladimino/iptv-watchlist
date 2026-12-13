@@ -1302,7 +1302,7 @@ async function writeDiscoveryEventLegacy(env,event){
 }
 // AIR-489 / ADR 0166, AIR-939: read-side presentation only. A stored ratings film is named from the typed identity of
 // the reference it already carries (its Letterboxd id, and its stored movie id when it has one). A current title is
-// applied only when that proof is the same Film as the stored movie id. A personal-facts link is not that proof and
+// applied only when that proof is the same Film as the stored movie id. A Personal tmdb link is not that proof and
 // is not consulted. An owner conflict sets a response-only `titleState` so the screen can show it; the field is not
 // part of the stored event. A redirect is not given the survivor title, and a missing tier stays empty. An unresolved
 // id keeps a stored title, and a rated-admission receipt only when the receipt is for the movie id already stored.
