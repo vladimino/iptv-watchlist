@@ -591,4 +591,37 @@ for(const [got,want] of [
  }
 }
 
+// termSetDifference: same cardinality but different sets, both directions, overlapping Films, Film absent from the catalog.
+{
+ const k=(kind,term,film,name=0)=>[kind,term,film,String(name)].join('\u0001');
+ const expected=new Set([k('name','a','film:1'),k('gram','abc','film:1'),k('token','x','film:2'),k('gram','zzz','film:3')]);
+ const actual=new Set([k('name','a','film:1'),k('gram','abd','film:1'),k('token','y','film:2'),k('gram','qqq','film:9')]);
+ const catalog=new Map([['film:1',{}],['film:2',{}],['film:3',{}]]);
+ assert.equal(expected.size,actual.size);
+ const diff=Harness.termSetDifference(expected,actual,catalog);
+ assert.deepEqual(diff.expectedOnly,{byKind:{gram:2,token:1},rows:3,films:3,filmsNotInCatalog:0});
+ assert.deepEqual(diff.actualOnly,{byKind:{gram:2,token:1},rows:3,films:3,filmsNotInCatalog:1});
+ assert.equal(diff.filmsOnBothSides,2);
+ assert.equal(/film:|abd|qqq/.test(JSON.stringify(diff)),false);
+}
+
+// Index-image mismatch: phase label and sanitized term-set difference in the STOP hand-off.
+{
+ const budget=Harness.createBudget();
+ const sourceFile=migrated(Harness.SCHEMA_PIN);
+ Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+ exec(sourceFile,"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) SELECT kind,'zqx',film_id,name_id,src_mask FROM film_search_term WHERE kind='gram' ORDER BY film_id LIMIT 1;");
+ await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated(Harness.SCHEMA_PIN)),pageRows:2,budget}),e=>e.code==='index_image_terms');
+ const ev=Harness.extractStopEvidence(budget);
+ assert.equal(ev.context.phase,'index_image');
+ assert.equal(ev.context.kind,'phase_failure');
+ assert.equal(ev.context.errorCode,'index_image_terms');
+ assert.equal(ev.indexImage.actual-ev.indexImage.expected,1);
+ assert.deepEqual(ev.indexImage.actualOnly,{byKind:{gram:1},rows:1,films:1,filmsNotInCatalog:0});
+ assert.deepEqual(ev.indexImage.expectedOnly,{byKind:{},rows:0,films:0,filmsNotInCatalog:0});
+ assert.equal(ev.indexImage.filmsOnBothSides,0);
+ assert.equal(JSON.stringify(ev).includes('zqx'),false);
+ assert.equal(/film:/.test(JSON.stringify(ev)),false);
+}
+
 console.log('ok film-search-r2-harness');
