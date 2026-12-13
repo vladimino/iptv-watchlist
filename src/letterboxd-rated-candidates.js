@@ -329,37 +329,35 @@ const LetterboxdRatedCandidates = (() => {
     }, {extra: [...(guard ? [guard.statement] : []), ...statements]});
     return {...payload, changed: saved.changed === true, refused: saved.refused === true};
   }
-  // AIR-602 (review of PR #1018), at `d1`: an `admitting` row whose source cannot be reacquired NOW stays `admitting` (retried); each such answer costs one attempt and the sixth makes the row `needs_review`
-  // (ADR 0207 decision 3 table, rated step). Nothing is marked for review on a first transport-like answer, and nothing is admitted from the stored intent.
-  const SOURCE_ATTEMPT_CAP = 6;
-  async function retryAdmitting(env, key, code, reason, guard = null, original = null) {
-    // PR #1018 review: the charge and the disposition are ONE compare-and-swap. A source answer that is not the cap only counts an attempt (unguarded: nothing terminal happens); the answer that REACHES the cap writes the
-    // counter and the terminal `needs_review` together, in the same batch as the history assertion the step's reconcile observed, so a refused terminal outcome leaves no stale charge and the row keeps its intent.
-    const payload = reviewReasons('source_unavailable');
+  // AIR-602 (review of PR #1018), at `d1`: an `admitting` row whose source cannot be reacquired NOW stays `admitting` (retried); each such answer costs one attempt. ADR 0252 decision 6: the sixth (and every later)
+  // attempt ends nothing: the former `SOURCE_ATTEMPT_CAP` of 6 no longer writes `needs_review`. The attempts keep counting for visibility, and nothing is admitted from the stored intent.
+  const SOURCE_LAST_TIER_AFTER = 6;
+  const SOURCE_LAST_TIER_MS = 48 * 3600000;
+  const delayedRow = (row, at) => !!row && row.state === 'admitting' && typeof row.sourceRetryAt === 'string' && Date.parse(row.sourceRetryAt) > at;
+  async function retryAdmitting(env, key, code, reason, guard = null, original = null, observedItem = null) {
     for (let round = 0; round < 3; round++) {
       const peek = await readDoc(env, key);
       if (peek.value === undefined) throw new Error('storage_unavailable');
       const seen = peek.value && peek.value.candidates && peek.value.candidates[code];
-      if (!seen || seen.state !== 'admitting' || (original && !sameOriginal(seen, original))) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: false};
-      const capping = (Number.isInteger(seen.sourceAttempts) ? seen.sourceAttempts : 0) + 1 >= SOURCE_ATTEMPT_CAP;
-      let attempts = 0, terminal = false, moved = false;
+      if (!seen || seen.state !== 'admitting' || (original && !sameOriginal(seen, original)) || delayedRow(seen, Date.now())) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: false};
+      // The check ownership token is bound to the row this check read BEFORE its external fetch (`observedItem`): its attempt count and its parked retry time. It is never refreshed from a later read. A concurrent check that charged first
+      // (or parked a future retry) changed the row, so this settlement charges nothing, writes nothing and replans from the new row; a stale reply is never rebased onto a later count.
+      const tokenRow = observedItem || original || seen;
+      const observed = Number.isInteger(tokenRow.sourceAttempts) ? tokenRow.sourceAttempts : 0;
+      const observedRetryAt = tokenRow.sourceRetryAt ?? null;
+      let attempts = 0;
       const saved = await casDoc(env, key, null, current => {
         const row = current.candidates[code];
         if (!row || row.state !== 'admitting' || (original && !sameOriginal(row, original))) return null;
-        attempts = (Number.isInteger(row.sourceAttempts) ? row.sourceAttempts : 0) + 1;
-        const counted = {...row, sourceAttempts: attempts, sourceReason: String(reason).slice(0, 60)};
-        if (attempts >= SOURCE_ATTEMPT_CAP) {
-          // the document moved between the peek and this write and now reaches the cap without the assertion in the batch: replan
-          if (!capping) {moved = true; return null;}
-          current.candidates[code] = {...counted, state: 'needs_review', reason: payload.reason, reasons: payload.reasons, reasonKind: payload.reasonKind, intendedTmdb: null};
-          current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};
-          terminal = true;
-        } else current.candidates[code] = counted;
+        if (delayedRow(row, Date.now()) || (Number.isInteger(row.sourceAttempts) ? row.sourceAttempts : 0) !== observed || (row.sourceRetryAt ?? null) !== observedRetryAt) return null;
+        attempts = observed + 1;
+        // ADR 0252 decision 5/6: past the former cap the row is retried at the LAST backoff tier, a persisted positive future time (never an end, never an immediate re-selection by every step); below it the retry stays immediate.
+        const {sourceRetryAt: _earlier, ...rest} = row;
+        current.candidates[code] = {...rest, sourceAttempts: attempts, sourceReason: String(reason).slice(0, 60), ...(attempts >= SOURCE_LAST_TIER_AFTER ? {sourceRetryAt: new Date(Date.now() + SOURCE_LAST_TIER_MS).toISOString()} : {})};
         return current;
-      }, {extra: capping && guard ? [guard.statement] : []});
-      if (moved) continue;
+      }, {extra: guard ? [guard.statement] : []});
       if (saved.refused) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'in_flight', phase: 'identity', writes: false};
-      if (terminal) return {pending: true, fetched: true, verified: false, code, state: 'needs_review', reason: payload.reason, reasons: payload.reasons, reasonKind: payload.reasonKind, phase: 'identity', writes: saved.changed === true};
+      if (attempts === 0 && saved.changed !== true) return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: false}; // the row moved under this check: its reply is stale and charges nothing; the next step replans from the new row
       return {pending: true, fetched: true, verified: false, code, state: 'admitting', reason: 'source_unavailable', phase: 'identity', writes: attempts > 0};
     }
     throw new Error('write_contention');
@@ -494,7 +492,7 @@ const LetterboxdRatedCandidates = (() => {
   }
   async function tmdbHistoryGuardNow(env, tmdb) {
     const scope = {origin: CanonicalRatedAdmission.RATED_ADMISSION_ORIGIN, operationKey: 'admission:tmdb:' + tmdb};
-    const ran = await ReceiptOperationKey.runOperationKey(env, {...scope, now: () => new Date().toISOString(), policy: CanonicalReceipts.RETRY_POLICY}, {validate: async () => 'historical', decide: async () => ({kind: 'none', result: null})}).catch(() => null);
+    const ran = await ReceiptOperationKey.runOperationKey(env, {...scope, now: () => new Date().toISOString(), policy: CanonicalReceipts.RETRY_POLICY}, {witness: async () => null, decide: async () => ({kind: 'none', result: null})}).catch(() => null);
     if (!ran || ran.status === 'wait') return null;
     const history = await ReceiptOperationKey.readOperationHistory(env, scope).catch(() => null);
     if (!history) return null;
@@ -812,7 +810,7 @@ const LetterboxdRatedCandidates = (() => {
     }
     if (admitted.outcome === 'held' && admitted.reason === 'ratings_tmdb_link') {
       // The Ratings link of the lid names a movie the page does not: counted like any unreacquirable source (six attempts, then review).
-      const kept = await retryAdmitting(env, key, code, 'ratings_tmdb_link', recover.guard || null, {state: 'admitting', kind: 'lid_only', intendedTmdb: null, filmPath, proofDigest, rating: item.rating, observedAt: item.observedAt, tmdb: item.tmdb ?? null});
+      const kept = await retryAdmitting(env, key, code, 'ratings_tmdb_link', recover.guard || null, {state: 'admitting', kind: 'lid_only', intendedTmdb: null, filmPath, proofDigest, rating: item.rating, observedAt: item.observedAt, tmdb: item.tmdb ?? null}, item);
       return {...kept, fetched: true};
     }
     if (admitted.outcome !== 'admitted_lid_only' && admitted.outcome !== 'present_lid_only') {
@@ -1103,6 +1101,26 @@ const LetterboxdRatedCandidates = (() => {
   // One pending code, or one enrichment continuation. A stop is stored and the next code is not fetched.
   // `code` selects that one pending or admitting row and does not walk the rest of the queue.
   // `lidOnlyRules` (AIR-673, tests and the owner's step 8 only): the H1 page rules of the dormant lid-only branch; omitted, the shipped EMPTY rules apply and no page can prove a lid-only Film.
+  // ADR 0252 decision 10 (rated candidates): a legacy `needs_review` row WRITTEN BY THE SOURCE CAP is positively identified by ALL of: state `needs_review`, reason `source_unavailable`, the exact reasons list and reason kind
+  // the cap wrote, six or more source attempts and the stored `sourceReason`. Anything else is an evidence review (a changed source, a historical alias conflict, a refuted claim) and stays. The step reopens one such
+  // row ONLY when it has nothing else to do (no stop is stored, no requested code, no pending or enrichment work: the same selection the step makes), by ONE compare-and-swap on the document that matches the row
+  // exactly as it was observed (every field, so a changed source, requeue, supersession or reason/evidence change in between matches nothing). The row keeps its attempts, reason, reasons, reason kind and source
+  // reason (audit); only `state` moves back to `pending`. The next step re-acquires the page like any pending row and its typed outcome decides.
+  const capReview = row => { const capReasons = reviewReasons('source_unavailable'); return row && row.state === 'needs_review' && row.reason === 'source_unavailable' && JSON.stringify(row.reasons) === JSON.stringify(capReasons.reasons)
+    && row.reasonKind === capReasons.reasonKind && Number.isInteger(row.sourceAttempts) && row.sourceAttempts >= 6 && typeof row.sourceReason === 'string'; };
+  async function reopenSourceCapReview(env, key, doc) {
+    const code = Object.keys(doc.candidates || {}).sort().find(candidate => capReview(doc.candidates[candidate]));
+    if (!code) return false;
+    const observed = JSON.stringify(doc.candidates[code]);
+    const saved = await casDoc(env, key, null, current => {
+      const row = current.candidates[code];
+      // the same eligibility the step checked: no stop is stored, the row is exactly as observed
+      if (current.checkpoint?.stopped || !capReview(row) || JSON.stringify(row) !== observed) return null;
+      current.candidates[code] = {...row, state: 'pending'};
+      return current;
+    }, {extra: []});
+    return saved.changed === true;
+  }
   async function identityStep(env, {sha, resume = false, code: requested = null, fetchImpl: baseFetch = fetch, lidOnlyRules = undefined} = {}) {
     const fetchImpl = typeof UpstreamCooldown === 'undefined' || baseFetch.coordinator ? baseFetch : UpstreamCooldown.createCoordinator(env, {caller: 'letterboxd-archive-step'}).guard(baseFetch);
     if (!HEX64.test(String(sha || ''))) return {error: 'invalid_request'};
@@ -1116,9 +1134,10 @@ const LetterboxdRatedCandidates = (() => {
       atD1 = admission.route === 'd1' && typeof LetterboxdAdmissionD1 !== 'undefined';
     }
     const key = CANDIDATES(sha);
-    const opened = await readDoc(env, key);
+    let opened = await readDoc(env, key);
     if (opened.value === undefined) return {error: 'storage_unavailable'};
     if (!opened.value) return {error: 'not_eligible'};
+    if (opened.value === undefined) return {error: 'storage_unavailable'};
     const doc = opened.value;
     if (doc.checkpoint?.stopped && !resume) return withWrites({pending: true, fetched: false, stop: doc.checkpoint.stopped, code: doc.checkpoint.stopped.code || null, phase: doc.checkpoint.stopped.phase || 'identity'}, false, 'none');
     let code, item, phase;
@@ -1126,12 +1145,28 @@ const LetterboxdRatedCandidates = (() => {
       if (!/^[A-Za-z0-9]{1,16}$/.test(requested)) return {error: 'invalid_request'};
       item = doc.candidates[requested];
       if (!item || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
+      // An explicit code is not an override: a row waiting for its persisted future source retry is not fetched or charged before that time.
+      if (delayedRow(item, Date.now())) return withWrites({pending: true, fetched: false, stop: null, code: requested, phase: 'identity', waiting: true, retryAt: item.sourceRetryAt}, false, 'none');
       code = requested;
       phase = item.state === 'verified' ? 'enrich' : 'identity';
     } else {
       const checkpoint = resume ? {cursor: doc.checkpoint?.cursor || null, stopped: null} : doc.checkpoint;
-      const view = LetterboxdRatedAdmission.resumePending(checkpoint, doc.candidates);
-      if (!view.next) return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
+      // A row waiting for its persisted future source retry is not offered; the step says it is waiting (a positive future time), not drained.
+      const nowAt = Date.now();
+      const delayed = Object.entries(doc.candidates || {}).filter(([, row]) => delayedRow(row, nowAt));
+      const visible = delayed.length ? Object.fromEntries(Object.entries(doc.candidates).filter(([, row]) => !delayedRow(row, nowAt))) : doc.candidates;
+      const view = LetterboxdRatedAdmission.resumePending(checkpoint, visible);
+      // Fairness (ADR 0252 decision 10): a cap-written review is given back to the queue when the step has nothing else to do, and on every second document revision otherwise, so the legacy rows never wait for a healthy
+      // queue that is never empty and never take every step (no fetch in the reopening step; the next step acquires it).
+      const legacyTurn = atD1 && !resume && (!view.next || (Number.isInteger(doc.revision) ? doc.revision : 0) % 2 === 1);
+      if (legacyTurn && await reopenSourceCapReview(env, key, doc).catch(() => false)) return withWrites({pending: true, fetched: false, stop: null, remaining: 1, phase: 'identity', reopened: true}, true, 'document');
+      if (!view.next && delayed.length) {
+        const retryAt = delayed.map(([, row]) => row.sourceRetryAt).sort()[0];
+        return withWrites({pending: true, fetched: false, stop: null, remaining: delayed.length, phase: 'identity', waiting: true, retryAt}, false, 'none');
+      }
+      if (!view.next) {
+        return withWrites({pending: false, fetched: false, stop: null, remaining: 0, phase: null}, false, 'none');
+      }
       code = view.next;
       item = doc.candidates[code];
       phase = view.phase;
@@ -1208,7 +1243,7 @@ const LetterboxdRatedCandidates = (() => {
       return withWrites({pending: true, fetched: false, stop: stopped, code, verified: false, phase: 'identity'}, parked.changed === true, parked.changed ? 'stop' : 'none');
     }
     if (page.review && recovering) {
-      const kept = await retryAdmitting(env, key, code, page.review, recoverGuard, lidOnlyRow ? item : null);
+      const kept = await retryAdmitting(env, key, code, page.review, recoverGuard, item, item);
       return withWrites(kept, kept.writes === true, kept.writes ? 'review' : 'none');
     }
     if (page.review) return terminal(page.review, true);
@@ -1243,7 +1278,7 @@ const LetterboxdRatedCandidates = (() => {
     }
     const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.movieDetailAgrees(detail.detail, decision.tmdbId, evidence.title || item.name, (evidence.years && evidence.years[0]) || item.year);
     if (recovering && detail.review) {
-      const kept = await retryAdmitting(env, key, code, detail.review, recoverGuard, lidOnlyRow ? item : null);
+      const kept = await retryAdmitting(env, key, code, detail.review, recoverGuard, item, item);
       return withWrites(kept, kept.writes === true, kept.writes ? 'review' : 'none');
     }
     if (recovering && !agree.ok) {

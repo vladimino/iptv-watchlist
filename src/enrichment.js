@@ -12,7 +12,10 @@ function moodMechanicOnly(normalized){if(!normalized)return false;const tokens=n
 function mapRawMood(raw){const normalized=normalizeRawMood(raw);if(Object.hasOwn(MOOD_LABELS,raw))return {raw,normalized,ids:[raw],status:'mapped'};const ids=MOOD_RULES.filter(([,pattern])=>pattern.test(normalized)).map(([id])=>id);return {raw,normalized,ids,status:ids.length?'mapped':moodMechanicOnly(normalized)?'mechanic_only':'unmapped'};}
 function moodPresentationGroups(mapping){return (mapping||[]).filter(item=>item.status==='mapped'&&item.ids.length).map(item=>item.ids);}
 function canonicalMoodFacet(fingerprint,prediction){const rawLabels=[...new Set([...(fingerprint?.moodLabels||[]),...(prediction?.moodLabels||[])])],mapping=rawLabels.map(mapRawMood);return {mappingVersion:MOOD_MAPPING_VERSION,rawLabels,moodIds:[...new Set(mapping.flatMap(m=>m.ids))].sort(),mapping,unmapped: mapping.filter(m=>m.status==='unmapped').map(m=>m.raw)};}
-function moodDiagnostics(index){const raw=new Map(),canonicalCounts={};let films=0;for(const item of Object.values(index||{})){const facet=canonicalMoodFacet(item.fingerprint,item.prediction);if(!facet.rawLabels.length)continue;films++;for(const id of facet.moodIds)canonicalCounts[id]=(canonicalCounts[id]||0)+1;for(const m of facet.mapping){const entry=raw.get(m.raw)||{...m,filmCount:0};entry.filmCount++;raw.set(m.raw,entry);}}const mappings=[...raw.values()].sort((a,b)=>b.filmCount-a.filmCount||a.raw.localeCompare(b.raw,'ru'));return {mappingVersion:MOOD_MAPPING_VERSION,vocabulary:MOOD_LABELS,groups:MOOD_GROUPS,films,rawVariants:mappings.length,canonicalOptions:Object.keys(canonicalCounts).length,canonicalCounts,mappings,unmapped:mappings.filter(m=>m.status==='unmapped'),mechanicOnly:mappings.filter(m=>m.status==='mechanic_only')};}
+function moodDiagnosticsFold(){const raw=new Map(),canonicalCounts={};let films=0;return {add(item){const facet=canonicalMoodFacet(item?.fingerprint,item?.prediction);if(!facet.rawLabels.length)return;films++;for(const id of facet.moodIds)canonicalCounts[id]=(canonicalCounts[id]||0)+1;for(const m of facet.mapping){const entry=raw.get(m.raw)||{...m,filmCount:0};entry.filmCount++;raw.set(m.raw,entry);}},result(){const mappings=[...raw.values()].sort((a,b)=>b.filmCount-a.filmCount||a.raw.localeCompare(b.raw,'ru'));return {mappingVersion:MOOD_MAPPING_VERSION,vocabulary:MOOD_LABELS,groups:MOOD_GROUPS,films,rawVariants:mappings.length,canonicalOptions:Object.keys(canonicalCounts).length,canonicalCounts,mappings,unmapped:mappings.filter(m=>m.status==='unmapped'),mechanicOnly:mappings.filter(m=>m.status==='mechanic_only')};}};}
+// AIR-919: the same fold over a canonical bounded traversal (never a whole-index map): `readPage(after)` answers `{items,next}` of minimal mood facts, `next` null at the end.
+async function canonicalMoodDiagnostics(readPage){const fold=moodDiagnosticsFold();let after=null,unverifiedFilms=0;for(;;){const page=await readPage(after);for(const item of page.items){if(item.unverified)unverifiedFilms++;fold.add(item);}if(page.next==null)break;after=page.next;}return {...fold.result(),unverifiedFilms};}
+function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item of Object.values(index||{}))fold.add(item);return fold.result();}
 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
 const FINGERPRINT_SCHEMA_VERSION=1;
@@ -78,9 +81,27 @@ function sameCommittedPublication(current,body,profileHash){
 function tasteProfileEventExpected(current){return current?.tasteProfileEventExpected===true;}
 // Records the event for a current record that is already committed. A missing object is created. An object already
 // stored for this version is left as it was. A write failure does not move current and does not throw.
+// AIR-720: the route of ONE Events delivery from the single marker: 'legacy', 'd1' or 'unavailable' (never a legacy default). Where the Events modules are not scoped (the legacy-only fixture context) the answer is 'legacy'.
+async function eventsRouteOf(env){
+ if(typeof EventAuthority==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
+// The live current record exactly as the pointer serves it (the D1 row joined to its body, else the R2 `current.json`).
+async function readLiveProfile(env){
+ const head=typeof PredictionD1==='undefined'?null:await PredictionD1.openProfile(env);
+ if(head)return head.value;
+ const stored=await env.BUCKET.get(profileKey);
+ return stored?await stored.json():null;
+}
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
+ const route=await eventsRouteOf(env);
+ if(route==='unavailable')return {recorded:false};
+ if(route==='d1'&&typeof TasteProfileEventD1!=='undefined'){
+  const out=await TasteProfileEventD1.publishTasteProfileEvent(env,current,{readLive:readLiveProfile});
+  return {recorded:out.recorded===true};
+ }
  if(Number(current?.publicationMode)===2)event.pub=2;
  try{
   if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
@@ -410,9 +431,26 @@ const fingerprintFacet=(f,usable=fingerprintCurrent(f))=>usable&&f?{plotMechanic
 // genre-specific dimensions) and the schema of the exact fingerprint. Copied from the full fingerprint, bound to its hash.
 const fingerprintImpactFacet=f=>f&&typeof f.fingerprintHash==='string'&&f.fingerprintHash?{fingerprintHash:f.fingerprintHash,fingerprintSchemaVersion:f.fingerprintSchemaVersion??null,fingerprintPromptVersion:f.fingerprintPromptVersion??null,invalidatedAt:f.invalidatedAt||null,plotMechanics:Array.isArray(f.plotMechanics)?[...f.plotMechanics]:null,execution:isObject(f.execution)?{...f.execution}:null}:null;
 const predictionCurrent=(p,profile,f)=>!!p&&!!profile&&fingerprintCurrent(f)&&p.tasteProfileVersion===profile.version&&p.tasteProfileHash===profile.profileHash&&p.fingerprintHash===f.fingerprintHash&&p.fingerprintSchemaVersion===FINGERPRINT_SCHEMA_VERSION&&p.predictionPromptVersion===PREDICTION_PROMPT_VERSION;
+// AIR-918 (ADR 0245 node P17b): the addressed per-Film branch. `PredictionFilmState` is the DORMANT global of the Worker bundle (P17e puts it there; today nothing defines it): `readerFor(env)` answers the reader of
+// src/film-prediction-film-state.js. ONE authority per operation: with the global UNDEFINED (genuinely unwired, today's bundle) the old keys are read exactly as before; with it DEFINED the whole read, the actual legacy
+// read included, runs inside the reader's route pin (`serve`): under `legacy` the old read is made and the route is checked again, under `film_id` the one Film is read by its canonical id (never an R2 key, a whole
+// document or an alias) and the old read is never made, and a route that moved or cannot be read, an unprovable Film or a missing reader throws (the callers' existing "unavailable" path) and is never answered from the other authority.
+async function readFilmStateRouted(env,id,legacyRead){
+ if(typeof PredictionFilmState==='undefined')return legacyRead();
+ const reader=PredictionFilmState.readerFor(env);
+ if(!reader)throw new Error('prediction_film_state_reader_unavailable');
+ return reader.serve(id,legacyRead);
+}
+// The caller's own UNROUTED read of the old authority. A consumer that already runs inside a pinned operation (per-Film diagnostics, the recovery preview) composes its legacy branch from THIS helper, never from the routed
+// `readFilmState*` below: a nested routed read would select a route and a token of its own inside the outer pin.
+async function readFilmStateLegacy(env,id,{currentOnly=false}={}){
+ const key=filmKey(id);
+ const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),currentOnly?loadJSON(env,key+'predictions.json',{currentOnly:true}):loadJSON(env,key+'predictions.json')]);
+ return {fingerprint,predictions};
+}
 // The state a batch start needs to decide freshness and to build a manifest: the fingerprint and the current prediction, without the replaced versions.
-async function readFilmStateCurrent(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json',{currentOnly:true})]);return {fingerprint,predictions};}
-async function readFilmState(env,id){const key=filmKey(id);const [fingerprint,predictions]=await Promise.all([loadJSON(env,key+'fingerprint.json'),loadJSON(env,key+'predictions.json')]);return {fingerprint,predictions};}
+async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id,{currentOnly:true}));}
+async function readFilmState(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id));}
 function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){
@@ -645,6 +683,9 @@ function attachLegacyRef(queue,id,ref){
 }
 async function linkLegacyRemovalRefs(env,{limit=LEGACY_LINK_PAGE,now=Date.now()}={}){
  const at=new Date(now).toISOString(),summary={listed:0,linked:0,more:false,done:false,skipped:true,advanced:false,scanning:false};
+ // AIR-720 (ADR 0240 decision 10): this scan lists `events/items/` and exists only for the legacy journal. After the switch the R2 journal is never read at runtime, so it does nothing; open candidates must have
+ // their disposition in the C2 plan BEFORE the switch (docs/runbooks/events-c2-path-matrix.md), not be scanned from R2 afterwards.
+ if(await eventsRouteOf(env)!=='legacy')return summary;
  const stored=await loadJSON(env,REMOVAL_LOOKUP_KEY);
  if(!removalQueueV2(stored))return summary;
  const open=legacyLinkCandidates(stored),scan=stored.legacyLink&&Array.isArray(stored.legacyLink.ids)?stored.legacyLink:null;
@@ -721,13 +762,33 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
  const work=[];
  for(const [id,entry] of Object.entries(queue.films)){
   if(ids&&!ids.includes(id)||entry.state!=='rated'||confirmedHalfStar(entry.rating)==null)continue;
-  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null});
+  for(const ref of entry.refs||[])if(ref.resolved!==true&&!(checkedBefore&&ref.checkedAt&&ref.checkedAt>=checkedBefore))work.push({id,eventKey:ref.eventKey,checkedAt:ref.checkedAt||'',rating:entry.rating,observedAt:entry.checkedAt||null,sourceRunId:ref.sourceRunId||null});
  }
  work.sort((a,b)=>a.checkedAt<b.checkedAt?-1:a.checkedAt>b.checkedAt?1:a.id<b.id?-1:a.id>b.id?1:a.eventKey<b.eventKey?-1:a.eventKey>b.eventKey?1:0);
  summary.left=Math.max(0,work.length-limit);
  // AIR-393: the references this call is about to settle are handed to the caller first, so a kill after a settlement can still be recovered from a stored intent.
  if(onPlan&&work.length)await onPlan(work.slice(0,limit).map(item=>({id:item.id,eventKey:item.eventKey,rating:item.rating})));
+ // AIR-720: the route of this settlement pass from the single marker. `d1` resolves each reference through the delivered D1 form (alias or deterministic key -> canonical Event -> one checked revision); an
+ // unreadable marker settles nothing (every reference keeps its state and is visited by the next ratings step); `legacy` is the unchanged R2 pass below.
+ const route=work.length?await eventsRouteOf(env):'legacy';
+ if(route==='unavailable')return summary;
  for(const item of work.slice(0,limit)){
+  if(route==='d1'&&typeof EventReferenceD1!=='undefined'){
+   let issue=null;
+   try{
+    const settled=await EventReferenceD1.settleRemovalRefD1(env,{eventKey:item.eventKey,filmId:item.id,rating:item.rating,observedAt:item.observedAt,sourceRunId:item.sourceRunId});
+    issue=settled.issue||null;
+    if(!issue&&settled.outcome&&settled.outcome!=='kept'&&settled.outcome!=='replayed')summary.written++;
+   }catch(error){if(error?.code==='event_authority_unavailable'||error?.code==='event_authority_legacy')return summary;issue='event_missing';}
+   await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{
+    const ref=removalQueueV2(q)?(q.films[item.id]?.refs||[]).find(value=>value.eventKey===item.eventKey):null;
+    if(!ref||ref.resolved===true)return null;
+    ref.checkedAt=at;if(issue)ref.issue=issue;else{ref.resolved=true;delete ref.issue;}
+    return q;
+   });
+   if(!issue)summary.resolved++;else if(issue==='event_missing')summary.waiting++;else summary.mismatched++;
+   continue;
+  }
   let event=await loadJSON(env,item.eventKey),issue=null;
   const expected=removalExpectedIdentity(item.eventKey);
   if(!event)issue='event_missing';
@@ -896,14 +957,22 @@ async function predictionVerdictRule(profile){
  const verdict=(prediction,fingerprint,genres)=>predictionTransitionCompatibility(prediction,fingerprint,{genres},profile,FINGERPRINT_TRANSITIONS,fingerprintTarget(),modes,transitionOptions);
  return {mode,fingerprintMode,registry,transitionOptions,modes,verdict};
 }
-async function predictionFreshness(env,profile){
- const recovery=await predictionRecoveryOverlay(env);
+// `options.recovery==='excluded'` (the addressed `film_id` diagnostics, AIR-918): the legacy recovery overlay is NOT read, so the verdict is the pure compatibility rule and says so (`recoveryExcluded`); recovery
+// can only deny currency, never grant it, so a consumer may report a pure "not current" as final and a pure "current" only as compatible-with-recovery-unread.
+async function predictionFreshness(env,profile,options={}){
+ const excluded=options?.recovery==='excluded';
+ const recovery=excluded?NO_RECOVERY_OVERLAY:await predictionRecoveryOverlay(env);
+ return predictionFreshnessWith(recovery,profile,{excluded});
+}
+// AIR-919: the same rule over a recovery overlay the caller supplies. The `film_id` route of the view consumers passes the CANONICAL recovery facts of its scope (never the legacy overlay); the legacy
+// path above passes the legacy overlay. A canonical overlay also answers `materiallyStale(key,prediction)` (the input-basis currency of ADR 0245 decision 7); the legacy overlay has none, so the legacy rule is unchanged. The rule itself (`predictionVerdictRule`) is the one pure composition, there is no second algorithm.
+async function predictionFreshnessWith(recovery,profile,{excluded=false}={}){
  const {mode,fingerprintMode,registry,transitionOptions,modes,verdict}=await predictionVerdictRule(profile);
  const fingerprintVerdict=(fingerprint,genres)=>fingerprintCompatibility(fingerprint,{genres},FINGERPRINT_TRANSITIONS,fingerprintTarget(),fingerprintMode,transitionOptions);
  // `filmId` (optional) lets the recovery overlay deny that film's exact stored version; without it the ordinary rule alone answers.
- return {mode,fingerprintMode,needsGenres:true,registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
-  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
-  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
+ return {mode,fingerprintMode,needsGenres:true,...(excluded?{recoveryExcluded:true}:{}),registryDigest:registry.registry,target:fingerprintTarget(),recovery:{ready:recovery.ready,revision:recovery.revision,size:recovery.size},overlay:recovery,
+  state:(prediction,fingerprint,genres,filmId)=>!!profile&&!!prediction&&!recovery.deniesPrediction(filmId,prediction)&&!recovery.materiallyStale?.(filmId,prediction)&&predictionCompatibilityFresh(verdict(prediction,fingerprint,genres)),
+  indexed:(item,film)=>!!profile&&!!item?.prediction&&!recovery.deniesPrediction(film?.id==null?undefined:String(film.id),item.prediction)&&!recovery.materiallyStale?.(film?.id==null?undefined:String(film.id),item.prediction)&&predictionCompatibilityFresh(verdict(item.prediction,indexedFingerprintRecord(item),film?.genres)),
   // The evaluator's own verdict for an indexed item ({outcome:'current'|'compatible'|'stale',reason}); the film page shows its reason, it never re-derives one from a version number.
   verdictOf:(item,film)=>profile&&item?.prediction?verdict(item.prediction,indexedFingerprintRecord(item),film?.genres):null,
   // The stored fingerprint may be reused for a prediction when it is exact or compatible under the transition rule.
@@ -1097,6 +1166,19 @@ function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;
 async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
+ // AIR-720 (ADR 0240 decision 5, Predictions): the delivery takes the route of the ONE Events authority marker. `d1` publishes through the delivered outbox adapter, whose settlement is the same
+ // batch as the Event (a lost reply is a proven replay); an unreadable marker delivers nothing and the row stays pending, never a legacy default. `legacy` is the unchanged R2 loop below
+ // (its writeEvent takes the fresh marker precheck). The three attempts and the caller's failure accounting are the same on both routes.
+ let route='legacy';
+ if(typeof EventAuthority!=='undefined'&&typeof PredictionEventVisibilityD1!=='undefined'){
+  try{route=EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env));}catch{return false;}
+ }
+ if(route==='d1'){
+  for(let attempt=0;attempt<3;attempt++){
+   try{const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
+  }
+  return false;
+ }
  for(let attempt=0;attempt<3;attempt++){
   try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
@@ -3773,6 +3855,8 @@ async function batchSubmitItem(env,ctx,item){
      return {result:{filmId:id,status:'needs_regeneration',compatibility,assessment:item.assessment!==undefined?'not_applicable':'not_sent',...(verdict?.reason?{reason:verdict.reason}:{})},regenerate:id};
     }
    }
+   // AIR-918: the addressed (film_id) state carries no replaced versions (`historyOmitted`). The submit writer is P6's; until it is replaced it must never rebuild a history from a state that omitted it.
+   if(state.predictions?.historyOmitted)throw new Error('prediction_history_unavailable');
    const old=stored,history=[...(state.predictions?.history||[])],pointer=await writePredictionVersion(env,id,generated),prediction={...generated,...pointer};
    // Order: version object, assessment object, guarded D1 commit. A failure here leaves unreferenced objects and an unchanged pointer; the same body replays.
    let assessmentStatus='not_sent';

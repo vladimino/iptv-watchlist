@@ -298,7 +298,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
 
  // the NEXT Film fails to read after the first committed: the first pre-image is not lost
  const file4=database();staleFilm(file4,'film:tmdb:1','1');staleFilm(file4,'film:tmdb:2','2');
- const db4=d1Standin(file4,{onQuery:async text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');}});
+ const boom4=text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');};
+ const db4=d1Standin(file4,{onQuery:async text=>boom4(text),onBatch:async statements=>{for(const item of statements)boom4(item.text);}});
  const p4=memory();
  const part=await R.applyLocalizationReconcile({DB:db4},{runId:'part',checkpoint:p4,now:clock});
  assert.deepEqual([part.written.map(x=>x.id),part.cursor,part.failedId,part.error.code,part.uncertain.length],[['film:tmdb:1'],'film:tmdb:1','film:tmdb:2','film_person_unavailable',0],'the committed Film keeps its intent and the failed Film is the resume point');
@@ -323,7 +324,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.equal(revision(file6),1);
  // a failure on Film 2 of a three-Film FINAL page still reports a continuation; the examined count keeps the refused-record Film
  const file7=database();for(const [i,id] of ['film:tmdb:1','film:tmdb:2','film:tmdb:3'].entries())staleFilm(file7,id,String(i+1));
- const db7=d1Standin(file7,{onQuery:async text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');}});
+ const boom7=text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');};
+ const db7=d1Standin(file7,{onQuery:async text=>boom7(text),onBatch:async statements=>{for(const item of statements)boom7(item.text);}});
  const last=await R.applyLocalizationReconcile({DB:db7},{runId:'final',checkpoint:memory(),limit:5,now:clock});
  assert.deepEqual([last.written.map(x=>x.id),last.cursor,last.failedId,last.hasMore,last.stopped],[['film:tmdb:1'],'film:tmdb:1','film:tmdb:2',true,'film_person_unavailable'],'Film 3 is unexamined, so the page is not final');
  const file8=database();staleFilm(file8,FID,'1656');
@@ -447,8 +449,9 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  }
  // AIR-666: the dormant stage-6 retirement reuses the reconciler's counted D1 binding (`countedEnv`) instead of a second copy; it is itself imported by nothing (its own test).
  // AIR-664: the one-off operation module is an importer; it takes the exact-intent entries and never the replanning pass.
- // AIR-877: the S4 backfill operator is the only other importer; it is the registered caller of the replanning pass and the parity report, behind its confirmGo-and-pins gate (its own test pins its import surface below).
- assert.deepEqual(importers.map(file=>file.replace(/\\/g,'/')).sort(),['src/film-dimension-retirement.js','src/film-localization-repair.js','src/film-search-backfill.js'],'no Worker, route, MCP tool, Workflow, cron, script or workflow imports the reconciler, except the dormant retirement that reuses its counter, the AIR-664 one-off operation and the AIR-877 S4 backfill operator');
+ // AIR-877 S4 (Controller disposition D): scripts/film-search-parity-profile.mjs is an OFFLINE measurement script over throwaway SQLite fixtures (no Worker, no production binding, no writer).
+ // AIR-877: the S4 backfill operator is the only other runtime importer; it is the registered caller of the replanning pass and the parity report, behind its confirmGo-and-pins gate (its own test pins its import surface below).
+ assert.deepEqual(importers.map(file=>file.replace(/\\/g,'/')).sort(),['scripts/film-search-parity-profile.mjs','src/film-dimension-retirement.js','src/film-localization-repair.js','src/film-search-backfill.js'],'no Worker, route, MCP tool, Workflow, cron, script or workflow imports the reconciler, except the dormant retirement that reuses its counter, the AIR-664 one-off operation and the AIR-877 S4 backfill operator');
  const repairImport=fs.readFileSync('src/film-localization-repair.js','utf8').match(/import \{([^}]*)\} from '\.\/film-localization-reconciler\.js'/);
  assert.deepEqual(repairImport[1].split(',').map(name=>name.trim()).sort(),['checkIntent','countedEnv','proveAppliedLocalizationNow','proveRecoveryNow','readReconcileIntent','recoverLocalizationReconcile','recoverRestoreLocalization','restoreLocalizationReconcile','resumeLocalizationReconcile'],'the AIR-664 operation reaches the exact-intent entries only, never applyLocalizationReconcile');
  assert.ok(!/applyLocalizationReconcile/.test(fs.readFileSync('src/film-localization-repair.js','utf8').replace(/\/\/.*$/gm,'')),'the replanning pass is not referenced by code of the operation');
@@ -498,7 +501,7 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  const calls=[],sum={examined:0,stale:[],held:{},noop:0,absent:0,unavailable:0};
  for(let cursor='';;){
   const db=d1Standin(file);
-  const report=await R.diagnoseLocalizationCohort({DB:db},{after:cursor,now:clock});
+  const report=await R.diagnoseLocalizationCohort({DB:db},{after:cursor,now:clock,queryBudget:400});
   const used=db.calls.queries+db.calls.batches;
   assert.equal(report.d1Queries,used,'the call counts exactly the D1 executions the binding saw');
   assert.ok(used<=R.DIAGNOSE_D1_QUERY_LIMIT,'a call stays inside the 1,000 D1 queries of an invocation (including the closing pin reads): '+used);

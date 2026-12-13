@@ -9,21 +9,23 @@
 //   canonical rule is stricter (never blank, never overwrite reviewed/owner, trusted-source precedence) the difference is the documented rule.)
 // - writeFilmFacts(env,input) is the ONE fenced batch: the marker generation, the Film revision and the absence of a redirect are proven in the batch itself
 //   (fenced.head / fenced.assertSql), the revision is bumped, and a lost fence or revision rolls it back whole (film_person_fence / film_person_revision_conflict).
-// - Title provenance (owner-approved 11 Nov 2026): the source of the stored original_title is kept in a DISTINCT key `titleSource` of film_dimension.identity.provenance_json,
-//   shape {"source":"<trusted source>","at":"<ISO instant of the write>"}; every other provenance key is preserved, a row without the key reads as unranked.
+// - Title provenance (owner-approved 11 Nov 2026; AIR-933 value-bound): the source of the stored original_title is kept in a DISTINCT key `titleSource` of film_dimension.identity.provenance_json.
+//   Legacy shape {"source","at"} is rank-only (diagnostic unproven). Value-bound proof adds field:"original_title", value:<string matching film.original_title>, and for source=tmdb a trusted anchor {scheme:"tmdb",value}.
+//   Every other provenance key is preserved; a row without the key reads as unranked. Same-rank same-value may attest once; identical attestation is idempotent; a title change replaces the whole carrier (no inherited obsolete proof).
 // - Idempotency (owner decision 5): every call carries a stable requestId. Without a receipt table the replay is a no-op by CONTENT: if D1 already holds
 //   exactly the rows the call would write (updated_at aside), no batch is opened. A durable per-request receipt for these writes would need a table beyond the
 //   existing ones; that is documented in ADR 0120 and NOT added here (no migration in this change).
-import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {resolveLocalization} from './localization-sources.js';
 import {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts} from './film-metadata-provenance.js';
 import {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns} from './canonical-receipt-measure.js';
+import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier} from './title-source-carrier.js';
 
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
-export const TITLE_SOURCE_ORDER=Object.freeze(['owner','dictionary','tmdb','letterboxd','watchlist','epg','discovery']);
+export {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier};
 const TMDB_IDENTITY=/^tmdb:[1-9]\d{0,11}$/;
 // ADR 0217 decision 8d: the spelling `film:tmdb:<n>` is a MINTING namespace, never proof of ownership.
 const SPELLED_TMDB=/^film:tmdb:([1-9]\d{0,11})$/;
@@ -51,6 +53,29 @@ const strong=row=>!!row&&(row.status==='reviewed'||row.authority==='owner');
 // status is the neutral AIR-42 value `unresolved`: the row asserts nothing about the Film's identity and is never read as an identity fact (only `reviewed` and authority `owner`
 // are control inputs of strong(), and the identity verdict stays solely the ADR 0216 read-side resolver). The writer computes, duplicates and persists no verdict.
 export const IDENTITY_CARRIER_STATUS='unresolved';
+// Build the titleSource object written with a ranked title. TMDB is value-bound only when film.titleProof carries a trusted tmdb anchor matching wanted; otherwise legacy {source,at}.
+// Other ranked sources auto-bind field+value to the written title (no TMDB anchor).
+function buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb}){
+ const out={source,at};
+ if(source==='tmdb'){
+  const proof=plain(filmIn?.titleProof)?filmIn.titleProof:null;
+  if(!proof||proof.field!=='original_title')return out;
+  const value=typeof proof.value==='string'?proof.value.trim():'';
+  if(!value||value!==wanted)return out;
+  if(!plain(proof.anchor)||proof.anchor.scheme!=='tmdb'||proof.anchor.value==null||String(proof.anchor.value)==='')return out;
+  if(!Array.isArray(trustedTmdb)||!trustedTmdb.includes(String(proof.anchor.value)))return out;
+  return {...out,field:'original_title',value:wanted,anchor:{scheme:'tmdb',value:String(proof.anchor.value)}};
+ }
+ return {...out,field:'original_title',value:wanted};
+}
+function shouldWriteSameValueTitle(current,next,wanted,trustedTmdbId){
+ if(!next)return false;
+ if(sameTitleSourceCarrier(current,{...next,at:current?.at}))return false;
+ const curBound=titleSourceValueBound(current,wanted,trustedTmdbId);
+ const nextBound=titleSourceValueBound(next,wanted,trustedTmdbId);
+ if(curBound&&!nextBound)return false;
+ return true;
+}
 
 // The guard of a dimension upsert, the one of the removed projector's localization write: a reviewed row is replaced only by an owner write over an owner row, or
 // by a reviewed dictionary/owner write over a reviewed one.
@@ -106,6 +131,37 @@ export async function readFilmSnapshot(env,id){
    readProvenance(db,filmId),
   ]);
   return {provenance,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),metadata,sync,member:!!member,trustedTmdb:tmdb.map(row=>String(row.value)),sources};
+ }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+}
+
+// Read only. The NARROW snapshot of the localization reconcile (AIR-877 S4): exactly the stored rows `planLocalizationReconcile` and `projectionInputs` consume — the Film row (existence and
+// original title), its redirect, its revision, its localization dimension row and its localization source rows — in ONE batch round trip. The reconcile never reads the identity or metadata
+// dimension, the metadata or sync rows, watchlist membership, the trusted TMDB ids or the metadata provenance (tests pin that the plan, the inputs and the intent digest equal the full snapshot's).
+// A Film or redirect answer ends the read exactly like the full snapshot. The optional source table keeps its pre-migration tolerance by falling back to single reads when the batch fails.
+const LOCALIZATION_SNAPSHOT_READS=[
+ ['SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=?','one'],
+ ['SELECT to_film_id FROM film_redirect WHERE from_id=?','one'],
+ ['SELECT revision FROM canonical_revision WHERE kind=? AND id=?','one'],
+ [`SELECT ${DIM_COLUMNS} FROM film_dimension WHERE film_id=? AND dimension='localization'`,'many'],
+ ['SELECT source,value,source_version,provenance_json,request_id,observed_at FROM film_localization_source WHERE film_id=?','many'],
+];
+export async function readLocalizationSnapshot(env,id){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const filmId=fenced.filmId(id);
+ const params=[[filmId],[filmId],['film',filmId],[filmId],[filmId]];
+ const specs=LOCALIZATION_SNAPSHOT_READS.map(([sql,kind],index)=>[sql,params[index],kind]);
+ try{
+  let answers,sourcesMissing=false;
+  try{answers=await readBatch(db,specs);}
+  catch(error){
+   if(!/no such table/i.test(String(error?.message||error)))throw error;
+   // The legacy (pre-0049 source table) tolerance: a missing source table reads as no source rows, FLAGGED so that a maintained index path (both 0060 tables present) refuses instead of planning from
+   // incomplete inputs (the shared planner always read the source rows there and refused when the table was missing).
+   answers=await Promise.all(specs.map(([sql,p,kind],index)=>(kind==='one'?one(db,sql,p):many(db,sql,p)).catch(failure=>{if(index===4&&/no such table/i.test(String(failure?.message||failure))){sourcesMissing=true;return [];}throw failure;})));
+  }
+  const [film,redirect,revision,dimensions,sources]=answers;
+  return {narrow:true,sourcesMissing,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),sources};
  }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
 }
 
@@ -170,14 +226,30 @@ export function planFilmFacts(snapshot,input){
   else if(input.evidence?.verified!==true)throw failed('film_person_identity_conflict');
   else canonicalIdentity=wanted;
  }else if(filmIn.canonicalIdentity!==undefined)skipped.push({field:'canonicalIdentity',reason:'blank'});
+ let titleCarrier=null;
  if(!blank(filmIn.originalTitle)){
   const wanted=String(filmIn.originalTitle).trim();
-  if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;}
-  else if(originalTitle===wanted){titleWritten=rank(source)>rank(titleSourceOf(identityDim));}
-  else if(strong(identityDim)&&!incomingOwner)skipped.push({field:'originalTitle',reason:identityDim.authority==='owner'?'owner_kept':'reviewed_kept'});
-  else if(rank(source)<0)skipped.push({field:'originalTitle',reason:'untrusted_source'});
-  else if(rank(source)<rank(titleSourceOf(identityDim)))skipped.push({field:'originalTitle',reason:'lower_precedence'});
-  else{originalTitle=wanted;titleWritten=true;}
+  const currentCarrier=readTitleSource(identityDim);
+  const currentSource=currentCarrier?.source||titleSourceOf(identityDim);
+  const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:snapshot.trustedTmdb||[]}):null;
+  const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??null;
+  // Named title refusals (protected / untrusted / lower rank) share one classifier so same-value and replace paths cannot silently diverge.
+  // Strong reviewed/owner identity refuses ANY automatic same-value or replace write (including higher-rank adoption / same-rank attestation); blank fill stays separate below.
+  const titleSkipReason=()=>{
+   if(strong(identityDim)&&!incomingOwner)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';
+   if(rank(source)<0)return 'untrusted_source';
+   if(rank(source)<rank(currentSource))return 'lower_precedence';
+   return null;
+  };
+  if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;if(titleWritten)titleCarrier=nextCarrier;}
+  else if(originalTitle===wanted){
+   const protectedSkip=titleSkipReason();
+   if(protectedSkip==='owner_kept'||protectedSkip==='reviewed_kept')skipped.push({field:'originalTitle',reason:protectedSkip});
+   else if(rank(source)>rank(currentSource)){titleWritten=true;titleCarrier=nextCarrier;}
+   else if(rank(source)===rank(currentSource)&&rank(source)>=0&&shouldWriteSameValueTitle(currentCarrier,nextCarrier,wanted,trustedFor(nextCarrier))){titleWritten=true;titleCarrier=nextCarrier;}
+   else if(protectedSkip)skipped.push({field:'originalTitle',reason:protectedSkip});
+  }
+  else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});else{originalTitle=wanted;titleWritten=true;titleCarrier=nextCarrier;}}
  }else if(filmIn.originalTitle!==undefined)skipped.push({field:'originalTitle',reason:'blank'});
  const filmChanged=!stored||stored.contract_version!==filmIn.contractVersion||(stored.canonical_identity??null)!==canonicalIdentity||(stored.original_title??null)!==originalTitle;
  statements.push(['INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET contract_version=excluded.contract_version,canonical_identity=excluded.canonical_identity,original_title=excluded.original_title,updated_at=excluded.updated_at',[id,filmIn.contractVersion,canonicalIdentity,originalTitle,updatedAt]]);
@@ -202,8 +274,8 @@ export function planFilmFacts(snapshot,input){
   if(!sameDimension(row,params))changes.push('dimension:'+name);
   statements.push([dimensionUpsert(),params]);
  }
- // The provenance of the title: titleSource {source,at} inside identity.provenance_json, written only with the title it ranks, other keys untouched.
- if(titleWritten){
+ // The provenance of the title: titleSource inside identity.provenance_json, written only with the title it ranks, other keys untouched. The whole carrier object is replaced (no merge of obsolete value/anchor).
+ if(titleWritten&&titleCarrier){
   const wroteIdentity=statements.some(item=>item[1]?.[1]==='identity'&&String(item[0]).startsWith('INSERT INTO film_dimension'));
   // ADR 0218 decision 5 (C1): where no identity row exists, a minimal one is created in the same batch, under the same revision CAS, so the rank is never dropped
   // (formerly `no_identity_row`). Its status is the neutral carrier status `unresolved` (ADR 0220: no verdict is computed or stored); provenance_json carries only titleSource. DO NOTHING keeps a row another batch created.
@@ -211,8 +283,9 @@ export function planFilmFacts(snapshot,input){
    changes.push('dimension:identity');
    statements.push([`INSERT INTO film_dimension (film_id,${DIM_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,dimension) DO NOTHING`,[id,'identity',IDENTITY_CARRIER_STATUS,null,null,'{}',null,null,null,null,null,0,'none',updatedAt]]);
   }
-  if(titleSourceOf(identityDim)!==source)changes.push('titleSource');
-  statements.push(["UPDATE film_dimension SET provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?)) WHERE film_id=? AND dimension='identity'",[JSON.stringify({source,at}),id]]);
+  const prior=readTitleSource(identityDim);
+  if(!sameTitleSourceCarrier(prior,{...titleCarrier,at:prior?.at}))changes.push('titleSource');
+  statements.push(["UPDATE film_dimension SET provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?)) WHERE film_id=? AND dimension='identity'",[JSON.stringify(titleCarrier),id]]);
  }
  // (e) effective localization, in the same batch as the source write
  let localizationAfter=null;

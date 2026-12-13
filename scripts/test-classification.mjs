@@ -187,6 +187,16 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-title-source.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-events.mjs": {
+  "suite": "core"
+ },
+ "discovery-title-source-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "canonical-epg-person-producer-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -209,6 +219,9 @@ export const FILES={
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-film-external-ids-producer.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-scoped.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-fixtures.mjs": {
@@ -272,6 +285,9 @@ export const FILES={
  "letterboxd-reverse-verification.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-search-diagnostic.mjs": {
+  "suite": "core"
+ },
  "admin-reverse-verification-route.mjs": {
   "suite": "core"
  },
@@ -325,6 +341,31 @@ export const FILES={
  },
  "claim-ledger-veto.mjs": {
   "suite": "core"
+ },
+ "historical-inferred-claim.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-bundle.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-correction.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-fresh-witness.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-races.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-runner.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-runner-bounds.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-support.mjs": {
+  "suite": "support",
+  "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
  },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
@@ -563,6 +604,18 @@ export const FILES={
  "canonical-person-v1-parity.mjs": {
   "suite": "core"
  },
+ "canonical-person-v1-reconcile.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-proof.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-diagnostics.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-v1-retention.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -572,7 +625,34 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-generation-staging.mjs": {
+  "suite": "core"
+ },
+ "events-d1-http-env.mjs": {
+  "suite": "core"
+ },
+ "event-authority-switch.mjs": {
+  "suite": "core"
+ },
+ "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
+ "events-history-import-bound-transport.mjs": {
+  "suite": "core"
+ },
+ "events-d1-switch-scroll.mjs": {
+  "suite": "core"
+ },
+ "event-write-admission.mjs": {
+  "suite": "core"
+ },
+ "events-size-bounds.mjs": {
+  "suite": "core"
+ },
  "prediction-event-visibility-d1.mjs": {
+  "suite": "core"
+ },
+ "prediction-view-reader.mjs": {
   "suite": "core"
  },
  "run-record-event-visibility-d1.mjs": {
@@ -618,6 +698,22 @@ export const FILES={
   "suite": "support",
   "note": "AIR-793 library: an in-memory stand-in for the read-only R2 listing and conditional read, and a scratch D1 over every real migration. Executing this file runs no check; the event-history-import tests and tests/events-history-map.mjs import it."
  },
+ "events-per-tick-cohort.mjs": {
+  "suite": "core"
+ },
+ "events-per-tick-historical-fixtures.mjs": {
+  "suite": "support",
+  "note": "AIR-928 library: frozen historical bodies of the retired Catalog Enrichment per-tick Event (provenance in the file). Executing it runs no check; the per-tick cohort, retirement and importer mapper tests import it."
+ },
+ "events-per-tick-r2-cleanup.mjs": {
+  "suite": "core"
+ },
+ "events-per-tick-d1-retire.mjs": {
+  "suite": "core"
+ },
+ "events-per-tick-retirement.mjs": {
+  "suite": "core"
+ },
  "events-history-map.mjs": {
   "suite": "core"
  },
@@ -653,6 +749,21 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-slot-event-route.mjs": {
+  "suite": "core"
+ },
+ "worker-events-route.mjs": {
+  "suite": "core"
+ },
+ "events-c2-rehearsal.mjs": {
+  "suite": "core"
+ },
+ "events-d1-presentation.mjs": {
+  "suite": "core"
+ },
+ "epg-lifecycle-d1-route.mjs": {
   "suite": "core"
  },
  "started-events-d1.mjs": {
@@ -750,6 +861,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-baseline.mjs": {
+  "suite": "core"
+ },
+ "personal-baseline-import.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -1307,6 +1421,9 @@ export const FILES={
  "watchlist-listing-evidence.mjs": {
   "suite": "core"
  },
+ "watchlist-listing-operator.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
@@ -1516,6 +1633,10 @@ export const FILES={
   "suite": "support",
   "note": "AIR-721 library: the D1 world, event fixtures and real Worker route of the event title presentation. Executing this file runs no check; event-film-titles.mjs and event-film-titles-ui.mjs import it."
  },
+ "event-film-titles-ui-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-721 library: the real browser renderer and toast code in a vm, fed with a response of the real Events route. Executing this file runs no check; discovery-title-source-events.mjs imports it."
+ },
  "event-film-titles-ui.mjs": {
   "suite": "core"
  },
@@ -1594,6 +1715,9 @@ export const FILES={
  "film-search-backfill.mjs": {
   "suite": "core"
  },
+ "film-search-parity-roundtrips.mjs": {
+  "suite": "core"
+ },
  "film-search.mjs": {
   "suite": "core"
  },
@@ -1603,6 +1727,10 @@ export const FILES={
  },
  "film-search-reader.mjs": {
   "suite": "core"
+ },
+ "film-search-r2-harness.mjs": {
+  "suite": "core",
+  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",
@@ -1728,7 +1856,19 @@ export const FILES={
  "film-person.mjs": {
   "suite": "core"
  },
+ "film-prediction-film-state.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-film-state-callers.mjs": {
+  "suite": "core"
+ },
  "film-prediction-read-facade.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-import-loader.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-import.mjs": {
   "suite": "core"
  },
  "film-prediction-reconciler.mjs": {
@@ -1737,7 +1877,22 @@ export const FILES={
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
+ "film-prediction-runner.mjs": {
+  "suite": "core"
+ },
  "film-prediction-selection.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-footer-facts.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-population-moods.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-consumer-composition.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-view-facts.mjs": {
   "suite": "core"
  },
  "film-retention.mjs": {
@@ -2332,6 +2487,10 @@ export const FILES={
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-legacy-holder-loader.mjs": {
+  "suite": "core",
+  "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-p18-s2-journal-writers.mjs": {
   "suite": "core",

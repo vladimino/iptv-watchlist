@@ -92,7 +92,9 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  for(const key of SHAPE)assert.equal(r.coverage.model[key].state,'present',key);
  assert.deepEqual(r.coverage.identity,{directors:1,actors:2,peopleVersion:1});
  assert.equal(r.fields.year.proof,'bound');assert.equal(r.fields.year.digest,valueDigest(2011));
- assert.equal(r.fields.originalTitle.proof,'raw');
+ assert.equal(r.fields.originalTitle.proof,'unproven','mutateFilm fills original_title without titleSource: diagnostic unproven, material still present');
+ assert.equal(r.coverage.model.original.proof,'unproven');
+ assert.equal(r.coverage.provenance.originalTitle,'unproven');
  assert.equal(r.basis.credits_signature,'actor:person:actor/6950-0|actor:person:actor/6950-1|director:person:director/6950-0','role, then ordinal, exactly the P1 expression');
  assert.deepEqual(Object.keys(r.basis),[...M.BASIS_COLUMNS],'the basis is exactly the P1 columns');
  assert.deepEqual([r.basis.basis_version,r.basis.year_state,r.basis.year_digest,r.basis.year_digest_source,r.basis.credits_state,r.basis.original_title_state,r.basis.original_title],[1,'present',valueDigest(2011),'field_row','present','present','Original 6950']);
@@ -104,6 +106,97 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(JSON.stringify(a.get(id)),JSON.stringify(b.get(id)));
  assert.equal(JSON.stringify(a.get(id)),JSON.stringify(r),'the same facts give the same bytes');
  assert.notEqual(a.get(id).basis.credits_signature,a.get(two).basis.credits_signature);
+}
+// AIR-933: P3 diagnostic value-bound proof of originalTitle (material basis stays raw; proof transitions do not change compareBasis / modelInputDigest)
+{
+ const {writeFilmFacts,readFilmSnapshot}=await import('../src/canonical-film-writers.js');
+ const w=newWorld(),id=await w.film(9330,{original:'The Matrix'});
+ const before=await one(w,id);
+ assert.equal(before.fields.originalTitle.proof,'unproven');
+ assert.equal(before.modelMetadata.original,'The Matrix');
+ const snap=await readFilmSnapshot(w.e,id);
+ // legacy rank-only titleSource=tmdb is still unproven
+ await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-legacy',expectedRevision:snap.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb'},requireExisting:true});
+ const legacy=await one(w,id);
+ assert.equal(legacy.fields.originalTitle.proof,'unproven','legacy {source,at} is not value-bound attestation');
+ assert.equal(legacy.fields.originalTitle.rankedSource?.source,'tmdb');
+ assert.equal(M.compareBasis(M.persistedBasisOf(before),legacy).status,'same');
+ const snap2=await readFilmSnapshot(w.e,id);
+ await writeFilmFacts(w.e,{id,at:AT,requestId:'air-933-attest',expectedRevision:snap2.revision,film:{contractVersion:1,originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'9330'}}},requireExisting:true});
+ const after=await one(w,id);
+ assert.equal(after.fields.originalTitle.proof,'attested');
+ assert.deepEqual(after.fields.originalTitle.rankedSource?.source,'tmdb');
+ assert.equal(after.coverage.model.original.proof,'attested');
+ assert.equal(after.coverage.provenance.originalTitle,'attested');
+ assert.equal(after.modelMetadata.original,'The Matrix','modelMetadata.original stays the raw title');
+ assert.equal(after.modelInputDigest,before.modelInputDigest,'same-value attestation does not move the batch input digest');
+ assert.equal(M.compareBasis(M.persistedBasisOf(before),after).status,'same','material basis ignores diagnostic proof');
+ // protected dictionary value is attested as dictionary (value-bound, no tmdb anchor), never claimed as TMDB-confirmed
+ const id2=await w.film(9331,{original:'Dictionary Original'});
+ const snapDict=await readFilmSnapshot(w.e,id2);
+ await writeFilmFacts(w.e,{id:id2,at:AT,requestId:'air-933-dict',expectedRevision:snapDict.revision,film:{contractVersion:1,originalTitle:'Dictionary Original',source:'dictionary'},requireExisting:true});
+ const dict=await one(w,id2);
+ assert.equal(dict.fields.originalTitle.proof,'attested');
+ assert.equal(dict.fields.originalTitle.rankedSource.source,'dictionary');
+ assert.notEqual(dict.fields.originalTitle.rankedSource.source,'tmdb');
+ // unreadable titleSource: diagnostic unknown, material present (P1.2)
+ w.sql(`UPDATE film_dimension SET provenance_json='not-json' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const bad=await one(w,id);
+ assert.equal(bad.fields.originalTitle.state,'present','malformed proof does not drop material state');
+ assert.equal(bad.fields.originalTitle.proof,'unknown');
+ assert.equal(bad.fields.originalTitle.reason,'provenance_unreadable');
+ assert.equal(bad.fields.originalTitle.value,'The Matrix','absence of readable proof does not erase the stored title');
+ assert.equal(bad.coverage.material.present,before.coverage.material.present);
+ assert.deepEqual(bad.coverage.material.unknown,[], 'proof-only unknown stays out of material.unknown');
+ assert.equal(M.compareBasis(M.persistedBasisOf(after),bad).status,'same','compareBasis ignores proof-only transition');
+ // value mismatch / wrong anchor: diagnostic unknown, material present
+ w.sql(`UPDATE film_dimension SET provenance_json='${JSON.stringify({titleSource:{source:'tmdb',at:AT,field:'original_title',value:'Other',anchor:{scheme:'tmdb',value:'9330'}}})}' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const mismatch=await one(w,id);
+ assert.equal(mismatch.fields.originalTitle.state,'present');
+ assert.equal(mismatch.fields.originalTitle.proof,'unknown');
+ assert.equal(mismatch.fields.originalTitle.reason,'proof_value_mismatch');
+ w.sql(`UPDATE film_dimension SET provenance_json='${JSON.stringify({titleSource:{source:'tmdb',at:AT,field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'999'}}})}' WHERE film_id=${q(id)} AND dimension='identity'`);
+ const badAnchor=await one(w,id);
+ assert.equal(badAnchor.fields.originalTitle.state,'present');
+ assert.equal(badAnchor.fields.originalTitle.proof,'unknown');
+ assert.equal(badAnchor.fields.originalTitle.reason,'proof_anchor_mismatch');
+ assert.equal(M.compareBasis(M.persistedBasisOf(after),badAnchor).status,'same');
+ // P1.2a: a TITLE_SOURCE_SQL read failure isolates to diagnostic unknown; material Film facts and compareBasis stay available
+ {
+  const failId=await w.film(9332,{original:'Isolated Original'});
+  const beforeFail=await one(w,failId);
+  assert.equal(beforeFail.fields.originalTitle.state,'present');
+  assert.equal(beforeFail.modelMetadata.original,'Isolated Original');
+  w.state.hook=text=>{if(/FROM film_dimension WHERE dimension='identity'/.test(text)&&/json_each/.test(text))throw Object.assign(new Error('titleSource storage read failed'),{code:'D1_ERROR'});};
+  const isolated=await one(w,failId);
+  w.state.hook=null;
+  assert.equal(isolated.state,'ready','diagnostic titleSource failure does not abort the chunk');
+  assert.equal(isolated.fields.originalTitle.state,'present');
+  assert.equal(isolated.fields.originalTitle.value,'Isolated Original');
+  assert.equal(isolated.fields.originalTitle.proof,'unknown');
+  assert.equal(isolated.fields.originalTitle.reason,'provenance_unreadable');
+  assert.equal(isolated.modelMetadata.original,'Isolated Original');
+  assert.deepEqual(isolated.coverage.material.unknown,[],'proof-only read failure stays out of material.unknown');
+  assert.equal(M.compareBasis(M.persistedBasisOf(beforeFail),isolated).status,'same');
+  assert.equal(isolated.modelInputDigest,beforeFail.modelInputDigest);
+ }
+ // P1.2a schema-absent: film_dimension is expected storage — missing table is diagnostic unknown, not an absent/unproven carrier
+ {
+  const absentId=await w.film(9333,{original:'Schema Absent Title'});
+  const beforeAbsent=await one(w,absentId);
+  assert.equal(beforeAbsent.fields.originalTitle.proof,'unproven');
+  w.state.hook=text=>{if(/FROM film_dimension WHERE dimension='identity'/.test(text)&&/json_each/.test(text))throw Object.assign(new Error('no such table: film_dimension'),{code:'D1_ERROR'});};
+  const absent=await one(w,absentId);
+  w.state.hook=null;
+  assert.equal(absent.state,'ready');
+  assert.equal(absent.fields.originalTitle.state,'present');
+  assert.equal(absent.fields.originalTitle.value,'Schema Absent Title');
+  assert.equal(absent.fields.originalTitle.proof,'unknown','schema-absent titleSource is unknown, not unproven');
+  assert.equal(absent.fields.originalTitle.reason,'provenance_unreadable');
+  assert.deepEqual(absent.coverage.material.unknown,[]);
+  assert.equal(M.compareBasis(M.persistedBasisOf(beforeAbsent),absent).status,'same');
+  assert.equal(absent.modelInputDigest,beforeAbsent.modelInputDigest);
+ }
 }
 
 // ---- 4. effective localization: owner precedence, a revoked projection, canonical Person names ---------------------------------------------------------------------------------
@@ -452,7 +545,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
- const binds={film:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
+ const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
  const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
  for(const [name,text,params] of plans){
   let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
@@ -509,12 +602,81 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  w.sql(`UPDATE film SET original_title='Z' WHERE id=${q(id)}`);w.bump(id);assert.deepEqual(M.compareBasis(stored('g-val'),await one(w,id)).changed.includes('originalTitle'),true);
 }
 
+// ---- 11b. AIR-897 X2: field coverage of the canonical model input; each case locks one verified source-coverage fact (docs/evidence/prediction/air-897-x2-model-metadata-coverage-2026-12-11.md) ---------------------
+{
+ const w=newWorld();
+ const ENR=(id,part,source,status,reason,slot=0)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES (${q(id)},${q(part)},${q(source)},${slot},${q(status)},${q(reason)},${q(AT)},${q(AT)})`;
+ // (1) READER NON-CONSUMPTION fixture, not evidence about a genuine plan: synthetic `complete` rows with NO expected plan (no expected_json) and empty stored values read `missing` in the adapter, never
+ //     `explicit_absent`, and catalog_enrichment_state is not read (G7, G1). What a real current complete plan attests is read from the plan contract in the D8b census, not from this fixture.
+ const bare=await w.film(970,{actors:[],directors:[],synopsis:null,genres:[],bound:false});
+ w.sql([ENR(bare,'film','*','active',null),ENR(bare,'core','tmdb','complete',null),ENR(bare,'credits','tmdb','complete',null)].join(';\n'));
+ w.calls.length=0;
+ const settled=await one(w,bare);
+ assert.equal(settled.state,'ready');
+ for(const key of ['synopsis','genres'])assert.equal(settled.fields[key].state,'missing',key+': a settled enrichment part is not read as proven absence');
+ for(const key of ['directors','actors'])assert.equal(settled.fields[key].state,'missing',key);
+ assert.equal(settled.coverage.model.actors.state,'missing');assert.equal(settled.coverage.model.actors.reason,'no_credits');
+ assert.equal(JSON.stringify(settled).includes('explicit_absent'),false,'the adapter never produces proven absence');
+ assert.equal(w.calls.some(text=>/catalog_enrichment_state/.test(text)),false,'the typed enrichment settlement is not an input of the adapter (recorded gap G1)');
+ assert.deepEqual(settled.coverage.gaps,['G1','G2','G3','G4','G5','G6','G7'],'the recorded gaps travel with every record');
+ const untouched=await w.film(971,{actors:[],directors:[],synopsis:null,genres:[],bound:false});
+ const never=await one(w,untouched);
+ assert.deepEqual([settled.basis.synopsis_state,settled.basis.credits_state],[never.basis.synopsis_state,never.basis.credits_state],'a settled-empty Film and a never-enriched Film have the same basis states');
+ assert.deepEqual(M.compareBasis(M.basisFromRow(settled.basis),never).changed,['originalTitle'],'only the raw original title differs between the two Films: the typed enrichment settlement leaves no trace in the basis');
+}
+{
+ // (2) a capped credits write (the Letterboxd page parser keeps ten actors unless asked for all) followed by the full TMDB credits: the first ten keep their ordinals, the rest are appended, the model gets every actor
+ //     (no cap in the adapter), and the completion is a MATERIAL credits change that moves the basis. The adapter cannot tell a capped cast from a complete one (credit rows carry no source or completeness): X2 records it.
+ const w=newWorld();
+ const names=Array.from({length:10},(_,i)=>'Актёр '+String.fromCharCode(1072+i));
+ const id=await w.film(972,{actors:names,directors:['Режиссёр']});
+ const capped=await one(w,id);
+ assert.equal(capped.fields.actors.identityCount,10);assert.equal(capped.coverage.model.actors.state,'present','a capped cast reads as present: completeness is not attested by the credit rows');
+ const more=[];
+ for(let i=0;i<15;i++){const pid='person:actor/972-more-'+i;await w.person(pid,'Дополнительный '+i);more.push({personId:pid,role:'actor'});}
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:more}});
+ const full=await one(w,id);
+ assert.equal(full.state,'ready');assert.equal(full.fields.actors.identityCount,25,'no cap in the adapter: every stored credit is read');
+ assert.equal(full.modelMetadata.actors.length,25);
+ assert.deepEqual(full.modelMetadata.actors.slice(0,10),capped.modelMetadata.actors,'the earlier credits keep their order; the completion is appended');
+ const verdict=M.compareBasis(M.basisFromRow(capped.basis),full);
+ assert.equal(verdict.status,'changed');assert.deepEqual(verdict.changed,['credits'],'completing credits is a material change and only that');
+ assert.equal(full.modelInputDigest===capped.modelInputDigest,false);
+}
+{
+ // (3) the credited name is display, the credit identity is material: a Person with no usable name keeps its identity in the basis and degrades only the usable coverage (partial), never the state of the field to missing
+ const w=newWorld();
+ const id=await w.film(973,{actors:['Актёр Первый'],directors:['Режиссёр']});
+ await mutatePerson(w.e,{id:'person:actor/973-unnamed',expectedRevision:0,at:AT,person:{roleId:'actor/973-unnamed',contractVersion:1}});
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/973-unnamed',role:'actor'}]}});
+ const r=await one(w,id);
+ assert.equal(r.fields.actors.state,'present');assert.equal(r.fields.actors.identityCount,2);
+ assert.equal(r.coverage.model.actors.state,'partial');assert.equal(r.coverage.model.actors.reason,'some_names_unusable');
+ assert.deepEqual(r.modelMetadata.actors,['Актёр Первый'],'an unnamed credit is not invented into the model input');
+ assert.ok(r.basis.credits_signature.includes('person:actor/973-unnamed'),'the unnamed credit is still part of the material identity of the cast');
+}
+{
+ // (4) provenance binding of the four metadata facts: a stored value with a bound field row is `bound`, one without is `unproven` (digest source `value`), a row contradicting the value is `unknown`; the model input is the same
+ //     in the three cases, so coverage must be read from proof, never inferred from the value. Per-field proof is reported for every scalar fact.
+ const w=newWorld();
+ const boundId=await w.film(974),looseId=await w.film(975,{bound:false});
+ const mismatchId=await w.film(976);
+ w.sql(`UPDATE film_metadata_field SET value_digest=${q('0'.repeat(64))} WHERE film_id=${q(mismatchId)} AND field='runtime'`);w.bump(mismatchId);
+ const got=await read(w,[boundId,looseId,mismatchId]);
+ assert.deepEqual(got.get(boundId).coverage.provenance,{year:'bound',runtime:'bound',synopsis:'bound',genres:'bound',originalTitle:'unproven'});
+ assert.deepEqual(got.get(looseId).coverage.provenance,{year:'unproven',runtime:'unproven',synopsis:'unproven',genres:'unproven',originalTitle:'unproven'});
+ assert.equal(got.get(mismatchId).coverage.provenance.runtime,'unknown');assert.equal(got.get(mismatchId).fields.runtime.reason,'provenance_mismatch');
+ assert.equal(got.get(mismatchId).coverage.material.unknown.includes('runtime'),true);
+ for(const key of ['year','runtime','synopsis','genres'])assert.equal(got.get(boundId).modelMetadata[key]!=null,true);
+ assert.equal(JSON.stringify(got.get(boundId).modelMetadata).replace(boundId,'X').replace(/974/g,'N'),JSON.stringify(got.get(looseId).modelMetadata).replace(looseId,'X').replace(/975/g,'N'),'bound and unproven give the same model input: only the proof differs');
+}
+
 // ---- 12. dormant, read-only, no R2 ---------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const hits=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+entry.name;if(entry.isDirectory())walk(p);else if(/\.(js|mjs)$/.test(entry.name)&&!p.endsWith('prediction-model-input.js')&&/(?:from\s*|import\s*\(\s*|require\(\s*)['"][^'"]*prediction-model-input/.test(fs.readFileSync(p,'utf8')))hits.push(p);}};
  walk('src');walk('scripts');
- assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository is the one allowed importer, itself proven unimported)');
+ assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'&&p!=='src/film-prediction-runner.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository and the dormant P6 runner are the allowed importers, each itself proven unimported)');
  const source=fs.readFileSync('src/prediction-model-input.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/\b(INSERT|UPDATE|DELETE)\s+(INTO|FROM)?\s*[a-z_]+/i.test(source.replace(/'[^']*'/g,"''")),false,'no write statement');
  assert.equal(/fetch\(|BUCKET|\bR2\b/.test(source),false,'no R2 and no network');

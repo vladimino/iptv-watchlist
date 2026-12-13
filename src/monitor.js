@@ -71,8 +71,8 @@ const Monitor=(()=>{
    const doc=await LetterboxdFacts.readDiaryIdentity(env),backlog={ids:doc.backlog||{}};
    const D=LetterboxdDiaryIdentity,cap=D.MAX_ATTEMPTS;
    const entries=Object.values(doc.films||{}).filter(Boolean).filter(entry=>entry.reason!=='owner_dismissed');
-   // Work still owed an answer: an entry below the cap that is due now, or retained after a transport or not-now outcome (its retry time may be in the future: it is waiting, not done).
-   const owed=entries.filter(entry=>(Number(entry.attempts)||0)<cap&&(!(Date.parse(entry.nextAttemptAt)>now)||['transport','not_now','intent'].includes(D.classify(entry.reason))));
+   // Work still owed an answer (ADR 0252: the attempt cap ends nothing, so an entry past the former cap is owed too): an entry that is due now, or retained after a transport or not-now outcome (its retry time may be in the future: it is waiting, not done).
+   const owed=entries.filter(entry=>(!(Date.parse(entry.nextAttemptAt)>now)||['transport','not_now','intent'].includes(D.classify(entry.reason))));
    const stamp=entry=>String(entry.queuedAt||entry.lastAttemptAt||'');
    const charged=entries.filter(entry=>['gone','definite'].includes(D.classify(entry.reason))).map(entry=>String(entry.lastAttemptAt||'')).filter(Boolean).sort();
    const ledger=typeof WatchlistD1!=='undefined'&&typeof WatchlistD1.admissionReport==='function'?await WatchlistD1.admissionReport(env,{now,overdueBefore:new Date(now-14*86400000).toISOString(),retainedReasons:[...D.TRANSPORT_REASONS]}):{ok:false};
@@ -157,7 +157,7 @@ const Monitor=(()=>{
  });
  // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
  // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
- // The catalog tick carrier has no pending index, so its count is the new-mode subset of the catalog read's own single pass (`delivery.publication`), never a second scan.
+ // The catalog tick carrier is RETIRED (AIR-927): the catalog read hands `delivery.publication` as `{retired:true}`, which the fact lists in `pending.retired`; nothing is counted or scanned for it.
  const eventPublicationFacts=(env,catalogEnrichment)=>guarded(async()=>{
   if(typeof readPublicationMonitorFacts!=='function')return null;
   try{return await readPublicationMonitorFacts(env,{catalogTicks:catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment.delivery?.publication:undefined});}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}

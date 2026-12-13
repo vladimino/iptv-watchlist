@@ -109,7 +109,7 @@ export function operationBinding({token,manifestDigest,counts,limits}){
  const body={version:SHADOW_BACKFILL_VERSION,token,manifestDigest,counts:{...counts},limits:normalizeLimits(limits)};
  return {...body,digest:digestOf(body)};
 }
-function verifyOperation(operation){
+export function verifyOperation(operation){
  if(!operation||typeof operation!=='object'||typeof operation.digest!=='string')throw failed('operation_required','a verified operation binding');
  const {digest,...body}=operation;
  const rebuilt=operationBinding({token:body.token,manifestDigest:body.manifestDigest,counts:body.counts,limits:body.limits});

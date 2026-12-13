@@ -23,7 +23,7 @@
 // WHAT IT DOES NOT DO. It never truncates, stages or invents: an Event whose mapped details exceed the shared publisher's inline bound is REFUSED (`event_inline_bound_exceeded`), the row stays `pending` and the
 // existing drain counts the failure (quarantine at the 8th). The exceptional sealed staging of ADR 0240 decision 7 stays deferred (AIR-776); `measureOutboxEvent` is the sizing gate that proves, per payload, whether the
 // inline path fits. No new table, no scheduler, no universal outbox.
-import {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES} from './event-record-store.js';
+import {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES} from './event-record-store.js';
 import {FENCE_VIOLATION} from './event-authority.js';
 import {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256} from './prediction-aux-d1.js';
 
@@ -82,13 +82,18 @@ export async function measureOutboxEvent(event,{at=null,kind='stop',identity='si
  const admission=await admissionVerdict({kind,identity,event,journalKey:journalKeyOf(event)});
  const detailsText=JSON.stringify(input.details);
  const detailsBytes=bytesOf(detailsText);
+ const parentBytes=parentStatementBytes({...input,occurred:input.occurredAt,detailsText});
  return {
   eventChars:[...JSON.stringify(event)].length,eventBytes:bytesOf(JSON.stringify(event)),detailsBytes,
   films:{success:Array.isArray(event.details?.success)?event.details.success.length:0,failure:Array.isArray(event.details?.failure)?event.details.failure.length:0},
   refs:0,sources:0,
   inlineBoundBytes:INLINE_MAX_DETAILS_BYTES,statementBoundBytes:STATEMENT_BYTES,
   admission,admissible:admission.admissible,
-  fits:detailsBytes<=INLINE_MAX_DETAILS_BYTES,
+  // The exact fit of the mapped parent statement (SQL text + every bound value) within the documented D1 statement; the global inline bound is not the criterion for this adapter (AIR-720 P1.4a).
+  parentStatementBytes:parentBytes,statementLimitBytes:D1_STATEMENT_BYTES,
+  fits:parentBytes<=D1_STATEMENT_BYTES,
+  // The frozen-row path delivers an admitted payload whose parent statement does not fit (details bounded by the 2,000,000-byte column only).
+  deliverable:detailsBytes<=2000000,
  };
 }
 
@@ -158,9 +163,12 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  };
  if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId))return supersedeOrRead();
  const input=eventInputOf(current);
- try{validateEvent(input);}catch(error){throw classify(error);}
+ // The mapped parent statement fits one statement (exact fit), or - for an admitted event whose parent statement does not - the details are selected from the frozen outbox row IN THE SAME BATCH, behind a bounded
+ // comparison of its exact raw body (`frozenRowPlan`), never truncated and never staged.
+ let frozen=false;
+ try{validateEvent(input,{fit:true});}catch(error){if(error?.code==='event_inline_bound_exceeded')frozen=true;else throw classify(error);}
  let plan;
- try{plan=await planEventInsert(env,input);}
+ try{plan=await planEventInsert(env,input,frozen?{detailsFrom:detailsFromFrozenRow(current)}:{fit:true});}
  catch(error){
   // A refused publication plan (inline bound, schema gate) for a run that is recovered in the meantime is still a supersession.
   if(isStop&&current.state!=='delivered'&&await runRecovered(db,current.runId).catch(()=>false))return supersedeOrRead();
@@ -182,7 +190,9 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  // The aux part of the composed batch (fences, settle, supersession guard and the P18 tail with the full row in `evidence_json`) goes through the EXISTING budget validator before anything is dispatched; the Event statements
  // keep the shared publisher's own bounds. Nothing is split: the batch stays one atomic unit.
  try{assertStatements([...settle.lead,...guards,...settle.tail]);}catch(error){throw classify(error);}
- const statements=[...prepare(db,settle.lead),...prepare(db,guards),...plan.statements,...prepare(db,settle.tail)];
+ // The raw-body guards run right after the authority fence and BEFORE the parent insert that selects from the frozen row.
+ const eventStatements=frozen?[plan.statements[0],...frozenRowGuards(env,current),...plan.statements.slice(1)]:plan.statements;
+ const statements=[...prepare(db,settle.lead),...prepare(db,guards),...eventStatements,...prepare(db,settle.tail)];
  try{await db.batch(statements);}
  catch(error){
   const failure=classify(error);
@@ -198,6 +208,24 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  if(after?.state!=='delivered')throw fault('event_visibility_unavailable','delivered_not_read_back');
  await proveEvent(env,plan);
  return {outcome:'published',row:after,id:plan.id,gen:plan.gen};
+}
+// ---- the frozen-row details (admitted payloads whose mapped parent statement does not fit one statement) -----------------------------------------------------------------------------------------------------------
+// The mapped details are exactly the stored event minus its transport fields, so SQLite can produce them from the frozen `event_json` itself (`json_remove` keeps the key order and the text of every value). The raw
+// body is bound by value, not by its digest column: the digest column is protected by the identity trigger but the body is not, and SQLite has no SHA. The JS side has already verified the raw digest; the batch then
+// asserts the stored body EQUALS that text (length in characters and bytes, then every bounded slice), together with identity, digest and an uncompacted payload, so a same-digest changed body aborts the whole batch. The row's state
+// is guarded by the settlement compare-and-swap of the same batch (it may already read `delivered` at this point of the batch).
+const RAW_CHUNK=20000;
+const rawTextOf=row=>JSON.stringify(row.event);
+function detailsFromFrozenRow(row){
+ const raw=rawTextOf(row);
+ return {sql:"SELECT json_remove(event_json,'$.id','$.type','$.at','$.pub') FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND payload_compacted=0 AND length(event_json)=?",binds:[row.eventKey,row.payloadDigest,Array.from(raw).length]};
+}
+function frozenRowGuards(env,row){
+ const raw=rawTextOf(row),points=Array.from(raw);
+ const guard=(condition,binds)=>env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT coalesce(("+condition+"),0), 'moved'").bind(...binds);
+ const out=[guard("EXISTS (SELECT 1 FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND payload_compacted=0 AND length(event_json)=? AND length(CAST(event_json AS BLOB))=?)",[row.eventKey,row.payloadDigest,points.length,bytesOf(raw)])];
+ for(let at=0;at<points.length;at+=RAW_CHUNK)out.push(guard("EXISTS (SELECT 1 FROM prediction_event_outbox WHERE event_key=? AND payload_digest=? AND substr(event_json,?,?)=?)",[row.eventKey,row.payloadDigest,at+1,Math.min(RAW_CHUNK,points.length-at),points.slice(at,at+RAW_CHUNK).join('')]));
+ return out;
 }
 async function runRecovered(db,runId){
  const found=await db.prepare("SELECT count(*) AS n FROM prediction_run WHERE run_id=? AND json_extract(document_json,'$.recoveredByRunId') IS NOT NULL").bind(String(runId)).first();

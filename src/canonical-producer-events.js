@@ -12,7 +12,7 @@
 import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
 import {lineageProvenanceSql} from './canonical-receipt-measure.js';
 import {publishEvent} from './event-record-store.js';
-import {readEventAuthority,eventRoute,guardLegacyEventWrite} from './event-authority.js';
+import {readEventAuthority,eventRoute,withLegacyEventWrite} from './event-authority.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -201,15 +201,16 @@ export function outcomeEvent(row){
 // retry `catch`, so a refusal is never swallowed as a failed delivery and a switch that lands between two tries stops the second one: it propagates as `{guardRefusal}` to the drain, which leaves the row untouched.
 // It is not atomic with R2 (the quiescence proof of the switch is); the awaited reads inside `commitPublishedPayload` (legacy publication) are not guarded and stay covered by that proof.
 const refused=error=>Object.assign(new Error('event_authority_guard'),{guardRefusal:error});
-async function checked(guard){try{await guard();}catch(error){throw refused(error);}}
-async function putEvent(env,event,guard=async()=>{}){
- if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;await checked(guard);try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
+// The legacy effect runs inside the in-flight bracket (`withLegacyEventWrite`: precheck, atomic registration, effect, release after a KNOWN settlement). A refusal raised BEFORE the effect started is the guard refusal below;
+// an error of the effect itself is the caller's failed delivery (and leaves its registration unresolved, by design).
+async function bracketed(run,effect){let started=false;try{return await run(async()=>{started=true;return effect();});}catch(error){if(!started)throw refused(error);throw error;}}
+async function putEvent(env,event,run=effect=>effect()){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await bracketed(run,()=>commitPublishedPayload(env,event));return true;}catch(error){if(error?.guardRefusal)throw error;return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
-  await checked(guard);
   try{
-   await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
-  }catch{continue;}
-  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){await checked(guard);try{await indexPublishedEvent(env,event);}catch{continue;}}
+   await bracketed(run,()=>env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}}));
+  }catch(error){if(error?.guardRefusal)throw error;continue;}
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await bracketed(run,()=>indexPublishedEvent(env,event));}catch(error){if(error?.guardRefusal)throw error;continue;}}
   return true;
  }
  return false;
@@ -256,10 +257,10 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
   }else if(event){
    // The legacy effect is an R2 put: a FRESH precheck before EVERY attempt (see putEvent), so a switch that landed during this pass stops it before the next write.
    // A refused guard is not a failed delivery: the pass ends, the row stays pending and untouched.
-   try{ok=await putEvent(env,event,()=>guardLegacyEventWrite(env));}
+   try{ok=await putEvent(env,event,effect=>withLegacyEventWrite(env,'producer',effect));}
    catch(error){
     if(!error?.guardRefusal)throw error;
-    stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':'authority_d1'};
+    stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':error.guardRefusal?.code==='event_write_closed'?'write_closed':'authority_d1'};
    }
   }
   const update=ok

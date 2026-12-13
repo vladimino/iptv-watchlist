@@ -108,6 +108,7 @@ export const WEIGHTS={
  'canonical-receipts.mjs':6,
  'discovery-status-memory.mjs':6,
  'epg-producer-dry-run-mutation.mjs':6,
+ 'discovery-title-source-mutation.mjs':6,
  'generation-stage-faults.mjs':6,
  'prediction-domain-production.mjs':6,
  'prediction-queue-discovery-independence.mjs':6,

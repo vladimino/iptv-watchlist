@@ -14,7 +14,7 @@ const fetchOf=routes=>{const calls=[];const impl=async(url,init)=>{calls.push(St
 const env={TMDB_API_READ_ACCESS_TOKEN:'dummy'};
 
 // ---- TMDB ----
-const movie=(over={})=>({id:603,release_date:'1999-03-30',runtime:136,overview:' A hacker. ',poster_path:'/top.jpg',genres:[{id:28,name:'боевик'},{id:878,name:'фантастика'}],
+const movie=(over={})=>({id:603,original_title:'The Matrix',release_date:'1999-03-30',runtime:136,overview:' A hacker. ',poster_path:'/top.jpg',genres:[{id:28,name:'боевик'},{id:878,name:'фантастика'}],
  credits:{cast:[{id:2,name:'B',order:1},{id:1,name:'A',order:0}],crew:[{id:9,name:'D',job:'Director'},{id:8,name:'W',job:'Writer'}]},
  translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Матрица',overview:'Хакер.'}},{iso_639_1:'en',iso_3166_1:'US',data:{title:'The Matrix',overview:'A hacker.'}}]},
  images:{posters:[{iso_639_1:'en',file_path:'/en.jpg',width:1000},{iso_639_1:'ru',file_path:'/ru-small.jpg',width:500},{iso_639_1:'ru',file_path:'/ru.jpg',width:2000},{iso_639_1:null,file_path:'/neutral.jpg',width:3000}]},...over});
@@ -29,6 +29,7 @@ const movie=(over={})=>({id:603,release_date:'1999-03-30',runtime:136,overview:'
  assert.deepEqual(answer.observation.genres,{coverage:'verified',value:['Боевик','Фантастика'],ids:['28','878'],unmapped:[]});
  assert.deepEqual(answer.credits.items.map(item=>item.role+':'+item.key),['director:9','actor:1','actor:2'],'every supported credit, directors first, the cast in source order');
  assert.deepEqual(answer.title,{status:'value',value:'Матрица'},'the Russian title comes from the response\'s own translations, with no separate fetch');
+ assert.deepEqual(answer.observation.originalTitle,{value:'The Matrix',language:null,languageBasis:null,coverage:'verified'},'AIR-933: identity-checked original_title is typed, never the localized title');
  assert.equal(impl.calls.length,1,'one request');
  // no cap on the cast
  const big=movie({credits:{cast:Array.from({length:300},(_,i)=>({id:1000+i,name:'N'+i,order:i})),crew:[]}});
@@ -110,6 +111,15 @@ const movie=(over={})=>({id:603,release_date:'1999-03-30',runtime:136,overview:'
  assert.deepEqual([parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Writer'}]}}).credits.status,parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Writer'}]}}).credits.reason],['unreadable','directors_not_recognized'],'crew with no recognized director is NOT a verified credit set');
  assert.equal(parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Режиссёр'}]}}).credits.items[0].key,'5','the localized job strings of the explicit set are recognized (a recorded ru-RU fixture is still an open acceptance condition)');
  assert.equal(parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Director'},{id:6,job:'Editor'}]}}).credits.status,'ok','another job beside a recognized director is not judged');
+ // AIR-933 G2: original_title observation (outside CORE_FIELDS; never movie.title / translations)
+ assert.deepEqual(parse({}).observation.originalTitle,{value:'The Matrix',language:null,languageBasis:null,coverage:'verified'});
+ assert.deepEqual(parse({original_title:'  '}).observation.originalTitle,{value:null,language:null,languageBasis:null,coverage:'absent'},'blank original_title is an explicit absence');
+ assert.equal(parse({original_title:undefined}).observation.originalTitle.coverage,'unreadable','a missing original_title key is unreadable, never an absence that clears a stored title');
+ assert.equal(parse({original_title:7}).observation.originalTitle.coverage,'unreadable');
+ assert.equal(parse({original_title:null}).observation.originalTitle.coverage,'absent');
+ assert.equal(parse({original_title:'The Matrix',title:'Wrong'}).observation.originalTitle.value,'The Matrix','movie.title is never the original');
+ assert.equal(parse({id:1}),null,'anchor mismatch still refuses the whole document');
+ assert.equal('originalTitle' in (parse({}).fields||{}),false,'originalTitle stays out of the six-field flat map');
 }
 // ---- outcome classes ----
 {

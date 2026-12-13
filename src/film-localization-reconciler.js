@@ -31,13 +31,13 @@
 // `noop` then means projection AND index both match. Such intents are version 2 (the index pre/post-image joins the digest); version 1 intents keep their exact digest, request id and
 // paths, so AIR-663/AIR-664 artifacts stay resumable and restorable. `diagnoseFilmSearchParity` is the read-only, resumable, counted full-catalog comparison (`zeroDifferences` only on a
 // complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant in the Worker until the S4 operator is called under its own GO: no route, cron or Workflow calls the new entries, and nothing here activates maintenance.
-import {assertWritable,database,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
-import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
+import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
-import {filmSearchIndexSchemaState} from './film-search-index-writer.js';
+import {FILM_ALIAS_SQL,filmSearchIndexSchemaState,filmSearchIndexSchemaStateOnce} from './film-search-index-writer.js';
 import {planFilmSearchReplace} from './domain/film-search-index.js';
 
 export const RECONCILE_OPERATION='film_localization_reconcile';
@@ -169,9 +169,24 @@ function indexOverlay(snapshot,plan){
 // tables are absent (the legacy reconciler), else the shared unit planner's expected unit against the stored unit. A partial schema
 // and an unavailable owner proof keep their typed refusals; nothing is read as a lower tier.
 async function readIndexAssessment(env,id,{snapshot,token,plan}){
- const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan)});
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ // One schema statement, then ONE batch round trip for the stored alias rows and both stored index tables of this Film (AIR-877 S4: the localization dimension, the source rows and the original
+ // title the unit planner needs were already read by the snapshot of this same unit and are handed over as `facts`, never read twice; nothing is carried to another unit).
+ let state;
+ try{state=await filmSearchIndexSchemaStateOnce(db);}catch(error){throw failed('film_person_unavailable',error);}
+ if(state==='absent')return null;
+ if(state!=='present')throw failed('film_search_index_schema_inconsistent');
+ // The maintained path never plans from absent source storage: the snapshot's optional-table tolerance belongs to the legacy (index absent) path only, exactly as the planner's own source read refused before.
+ if(snapshot.sourcesMissing)throw failed('film_person_unavailable');
+ let aliases,terms,sort;
+ try{[aliases,terms,sort]=await readBatch(db,[[FILM_ALIAS_SQL,[id],'many'],['SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[id],'many'],['SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[id],'one']]);}
+ catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+ const dimension=snapshot.dimensions.localization;
+ const facts={originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row}))};
+ const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan),facts,schemaState:state});
  if(!unit)return null;
- const stored=await readIndexImage(env,id),expected=indexImageFromRows(unit.rows);
+ const stored=storedIndexImage(terms,sort),expected=indexImageFromRows(unit.rows);
  return {state:sameFilmSearchIndexImage(stored,expected)?'exact':'stale',preImage:stored,postImage:expected,tier:unit.tier,statements:unit.statements,rows:unit.rows};
 }
 // PURE. The combined reconcile classification of one Film: a projection write dominates; an index-only write is due when the
@@ -275,7 +290,7 @@ export async function checkIntent(value){
 // Read only. The plan of ONE Film against D1 NOW: {plan, inputs, token, revision, index}. `at` is the stable time the plan (and a resulting intent) will carry.
 // `index` is the index assessment (null while the 0060 tables are absent: the legacy path).
 export async function readReconcilePlan(env,id,{at=new Date().toISOString(),requestId}={}){
- const snapshot=await readFilmSnapshot(env,id);
+ const snapshot=await readLocalizationSnapshot(env,id);
  if(snapshot.redirect||!snapshot.film)return {plan:{state:'absent',id,statements:[],changes:[]},inputs:null,revision:snapshot.revision,index:null};
  const token=await readOwnerReviewToken(env,id);
  const plan=planLocalizationReconcile(snapshot,token,{id,at,requestId});
@@ -309,7 +324,7 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
  const gate=fenced.bindProducerFence(env,assertWritable(await readWriterGate(env)));
  // AIR-664: the pins the operation froze are asserted INSIDE this batch (the marker generation read fresh above proves no approved generation).
  if(approvedPins)fenced.bindApprovedPins(gate,approvedPins);
- const snapshot=await readFilmSnapshot(env,id);
+ const snapshot=await readLocalizationSnapshot(env,id);
  if(snapshot.redirect)throw failed('film_person_redirect');
  if(!snapshot.film)throw failed('film_person_precondition');
  if(snapshot.revision!==expected)throw failed('film_person_revision_conflict');
@@ -356,7 +371,7 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
 // The receipt hooks bound to ONE intent (never to a replan): the readback proves nothing from content alone, the revalidation proceeds only while the Film is still exactly where the intent
 // planned it (planned revision and pre-image row), and the run is the intent's own fenced write.
 function intentHooks(env,intent,clock,approvedPins){
- const state=async()=>{const snapshot=await readFilmSnapshot(env,intent.id);const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;return {revision:snapshot.revision,image:imageOf(snapshot.dimensions.localization),indexImage};};
+ const state=async()=>{const snapshot=await readLocalizationSnapshot(env,intent.id);const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;return {revision:snapshot.revision,image:imageOf(snapshot.dimensions.localization),indexImage};};
  const indexIs=(now,image)=>intent.version!==2||sameFilmSearchIndexImage(now.indexImage,image);
  return {
   atomic:true,
@@ -413,7 +428,7 @@ function applyClass(intent,receipt,snapshot,indexImage=null){
 export async function recoverLocalizationReconcile(env,{intent: given}={}){
  const intent=await checkIntent(given);
  const receipt=await readReceipt(env,intent.requestId);
- const snapshot=await readFilmSnapshot(env,intent.id);
+ const snapshot=await readLocalizationSnapshot(env,intent.id);
  const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
  return applyClass(intent,receipt,snapshot,indexImage);
 }
@@ -422,7 +437,7 @@ export async function recoverLocalizationReconcile(env,{intent: given}={}){
 export async function proveAppliedLocalizationNow(env,{intent: given,at}={}){
  const intent=await checkIntent(given);
  const receipt=await readReceipt(env,intent.requestId);
- const snapshot=await readFilmSnapshot(env,intent.id);
+ const snapshot=await readLocalizationSnapshot(env,intent.id);
  const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
  const recovery=applyClass(intent,receipt,snapshot,indexImage);
  const index=intent.version===2?{indexIsPostImage:recovery.indexIsPostImage,indexIsPreImage:recovery.indexIsPreImage}:null;
@@ -437,7 +452,7 @@ export async function proveRecoveryNow(env,{intent: given,runId}={}){
  const {requestId,digest}=await restoreIdentity({intent,runId});
  const applyReceipt=await readReceipt(env,intent.requestId);
  const restoreReceipt=await readReceipt(env,requestId);
- const snapshot=await readFilmSnapshot(env,intent.id);
+ const snapshot=await readLocalizationSnapshot(env,intent.id);
  const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
  return {apply:applyClass(intent,applyReceipt,snapshot,indexImage),restore:restoreClass(intent,restoreReceipt,snapshot,requestId,digest,indexImage)};
 }
@@ -633,7 +648,7 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
 // is never advanced across an unassessed range. A budget too small to classify anything is a typed refusal (`failure:
 // 'd1_query_budget'`, examined 0), distinct from a domain unavailability (counted per Film). The wall-time budget is a soft stop
 // between units (`stopped:'budget'`). Aggregates only: counts, error codes and bounded id lists, never a stored row or a title value.
-const PARITY_FIRST_FILM_ESTIMATE=28,PARITY_PAGE_ESTIMATE=8;
+const PARITY_FIRST_FILM_ESTIMATE=16,PARITY_PAGE_ESTIMATE=8;
 export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,budgetMs,queryBudget,now,clock=Date.now}={}){
  if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
  if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
@@ -830,7 +845,7 @@ export async function recoverRestoreLocalization(env,{intent: given,runId}={}){
  const intent=await checkIntent(given);
  const {requestId,digest}=await restoreIdentity({intent,runId});
  const receipt=await readReceipt(env,requestId);
- const snapshot=await readFilmSnapshot(env,intent.id);
+ const snapshot=await readLocalizationSnapshot(env,intent.id);
  const indexImage=intent.version===2?await readIndexImage(env,intent.id):null;
  return restoreClass(intent,receipt,snapshot,requestId,digest,indexImage);
 }

@@ -70,7 +70,7 @@ const storedTerms=(file,id=FID)=>rows(file,"SELECT kind,term,name_id,src_mask FR
 const storedSort=(file,id=FID)=>rows(file,"SELECT sort_key,unnamed FROM film_search_sort WHERE film_id="+q(id))[0]||null;
 const healthyFilm=async(file,id=FID,value='Схватка TMDB',input={})=>{seedFilm(file,id,id.split(':').at(-1));sourceRow(file,id,'tmdb',value,T1);healthyRow(file,value,id);return seedIndex(file,id,{displayTitle:value,originalTitle:null,aliases:[],...input});};
 // A D1 binding that COMMITS the batch containing an index write and then loses the reply (the caller never learns the outcome).
-const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=true;db.batch=async statements=>{const result=await real(statements);if(armed&&statements.some(item=>/film_search_term/.test(item.text))){armed=false;throw new Error('D1_ERROR: network connection lost');}return result;};return {DB:db};};
+const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=true;db.batch=async statements=>{const result=await real(statements);if(armed&&statements.some(item=>/(INSERT INTO|DELETE FROM) film_search_term/.test(item.text))){armed=false;throw new Error('D1_ERROR: network connection lost');}return result;};return {DB:db};};
 
 // ---- 1. Healthy projection + MISSING index: the index-only outcome (version 2 intent, projection byte-identical) ----
 {
@@ -351,8 +351,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  // a counted walk forced into several invocations by a small query budget (all three dimensions resumable)
  const calls=[];let cursor='',sortCursor='',termCursor='';
  for(let guard=0;guard<50;guard++){
-  const report=await R.diagnoseFilmSearchParity(env,{after:cursor,sortAfter:sortCursor,termAfter:termCursor,now:clock,queryBudget:80});
-  assert.ok(report.d1Queries<=80&&report.d1Queries<=report.d1QueryLimit,'a call stays inside its counted budget: '+report.d1Queries);
+  const report=await R.diagnoseFilmSearchParity(env,{after:cursor,sortAfter:sortCursor,termAfter:termCursor,now:clock,queryBudget:48});
+  assert.ok(report.d1Queries<=48&&report.d1Queries<=report.d1QueryLimit,'a call stays inside its counted budget: '+report.d1Queries);
   assert.equal(report.schemaState,'present');
   assert.equal(report.zeroDifferences,false,'no partial call claims zero');
   calls.push(report);
@@ -399,7 +399,7 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  seedFilm(file,'film:tmdb:2','2');sourceRow(file,'film:tmdb:2','tmdb','Два',T1);healthyRow(file,'Два','film:tmdb:2');
  await seedIndex(file,'film:tmdb:2',{displayTitle:'Два',originalTitle:null,aliases:[]});
  const env=envOf(file);
- for(const q of [1,5,12,20,25,40]){
+ for(const q of [1,5,12,20,25,28]){
   const r=await R.diagnoseFilmSearchParity(env,{now:clock,queryBudget:q});
   assert.ok(r.d1Queries<=q,'the enforced meter never exceeds the stated budget '+q+': '+r.d1Queries);
   assert.equal(r.zeroDifferences,false,'budget '+q+' cannot claim zero on this walk');

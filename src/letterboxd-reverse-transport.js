@@ -176,7 +176,7 @@ export function createReverseTransport(options={}){
     }
     const cooldownStop=await strictCooldownStop();
     if(cooldownStop)return cooldownStop;
-    if(chain.sent>=maxRequests)return stopFailure('operation_budget_exhausted');
+    if(chain.sent>=(chain.limit??maxRequests))return stopFailure('operation_budget_exhausted');
     const remaining=chain.deadline-Date.now();
     if(!(remaining>0))return deadlineStop();
     return {remaining};
@@ -209,7 +209,7 @@ export function createReverseTransport(options={}){
  // Body facts are never lost: a non-signal response whose body was truncated at the cap or could not be read, and a response that completes after the operation deadline, is a typed
  // failure and is never classified verified and never followed; a challenge/403/429 signal is returned as the response it is (status and headers classify even when the body is not
  // readable) and is never followed. A stop after the deadline is a typed stop: no reconciliation follows it, and the adapter keeps the sent-import handoff it already holds.
- async function fetchChain(startUrl,{perHopMs,chain,allow}){
+ async function fetchChain(startUrl,{perHopMs,chain,allow,captureOnly=false}){
   const send=sender(chain);
   let url=startUrl,initial=true;
   for(;;){
@@ -253,6 +253,8 @@ export function createReverseTransport(options={}){
    if(body.deadline||chain.expired||Date.now()>=chain.deadline)return deadlineStop();
    if(unreadable)return {kind:'failure',cause:'network',reason:'body_unreadable'};
    if(truncated)return {kind:'failure',cause:'network',reason:'body_truncated'};
+   // a capture-only chain returns the answer exactly as received, a redirect included: nothing is followed
+   if(captureOnly)return answer;
    if(status>=300&&status<400){
     const next=allowedHop(response.headers?.get?.('location'),target);
     if(!next)return failure('network');
@@ -264,6 +266,17 @@ export function createReverseTransport(options={}){
  }
 
  const filmOnly=(target,initial)=>isFilmUrl(target);
+
+ // ONE capture of the exact search page for this id and nothing else (the AIR-825 search diagnostic): exactly one physical GET of `/search/tmdb%3A<id>/` through the same gates as readState
+ // (priority probe, strict cooldown read, shared coordinator guard and `after`, one operation deadline), the answer returned BEFORE any follow, a redirect included. No known-landing lookup,
+ // no candidate follow, no `/tmdb/` request, no recognizer and no retry: the per-operation request limit is ONE, so a second send is refused by the gate, not only by the caller.
+ async function captureSearch(input={}){
+  const tmdb=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
+  if(!enabled||typeof tmdb!=='string'||!TMDB.test(tmdb))return failure('network');
+  const chain=newChain();
+  chain.limit=1;
+  return fetchChain('https://letterboxd.com/search/'+encodeURIComponent('tmdb:'+tmdb)+'/',{perHopMs:pageMs,chain,captureOnly:true,allow:(target,initial)=>initial&&isExactSearchUrl(target,tmdb)});
+ }
 
  async function readState(input={}){
   const tmdb=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
@@ -317,5 +330,5 @@ export function createReverseTransport(options={}){
   return fetchChain('https://letterboxd.com/tmdb/'+tmdb,{perHopMs:importMs,chain,allow:(target,initial)=>initial?isExactImportUrl(target,tmdb):isFilmUrl(target)});
  }
 
- return Object.freeze({authorized:enabled,scope:'letterboxd',readState,resolveOrImport});
+ return Object.freeze({authorized:enabled,scope:'letterboxd',readState,resolveOrImport,captureSearch});
 }

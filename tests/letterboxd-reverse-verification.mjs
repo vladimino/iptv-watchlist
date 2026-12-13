@@ -21,7 +21,7 @@ assert.deepEqual(V.REVERSE_PHASE1_IDS,['27205','603','128876']);
 assert.equal(V.REVERSE_SPACING_MS,60000);
 assert.equal(V.REVERSE_TOTAL_MS,360000,'the default budget is two spacings, three 60 s operations and a 60 s margin: the documented 360 s');
 for(const file of ['docs/reference/api/admin.md','docs/runbooks/letterboxd-reverse-resolve.md'])assert.ok(fs.readFileSync(file,'utf8').includes('360 s'),file+' documents the implemented budget');
-assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','RATINGS_RUN_SCHEMA_VERSION','evaluateAuthorization','readPhase0Pins','runPhase1','strictRatingsPipeline','withinDeadline'].sort());
+assert.deepEqual(Object.keys(V).sort(),['REVERSE_PHASE1_CONTROL','REVERSE_PHASE1_IDS','REVERSE_SPACING_MS','REVERSE_TOTAL_MS','REVERSE_VERIFICATION_ACTION','REVERSE_VERIFICATION_GRANT','RATINGS_RUN_SCHEMA_VERSION','evaluateAuthorization','readPhase0Pins','runPhase1','strictRatingsPipeline','withinDeadline','REVERSE_SEARCH_DIAGNOSTIC_GRANT','REVERSE_DIAGNOSTIC_PHASE','REVERSE_DIAGNOSTIC_TOTAL_MS','evaluateDiagnosticAuthorization','observeSearchStructure','observeSearchCapture','runSearchDiagnostic'].sort());
 const source=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
 assert.equal(/\bfetch\s*\(|setInterval|INSERT|UPDATE|DELETE|REPLACE/.test(source),false,'the composition makes no request of its own, starts no repeating timer and writes nothing itself (the only timer is the one deadline race)');
 

@@ -17,13 +17,12 @@
 //   other_code                              another short code holds this Film (`other_code_on_film`): no admission; the caller's own rule applies (decision 3 table)  terminal
 //   conflict                                the code is held by another Film (`code_on_other_film`): no admission, no link                                          terminal
 //   wait | held | redirect | failed | unknown | deferred      non-terminal: the chunk stops before a receipt or the attempt failed; the same identity is repeated later    not terminal
-//   history_exhausted                       the key holds the maximum number of receipts (owner review)                                                             terminal
 // A terminal outcome that RESERVES NOTHING (`other_code`, `conflict`) can be finalized atomically against the observed history: pass `finalize(outcome, guard)`; the caller's own writer-state batch carries `guard`
 // ({sql, params}) and answers `{refused:true}` when its batch was refused; the attempt then replans (ADR 0207 decision 3, step 5).
 import {database,failed,many,one} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,digestOf} from './canonical-receipts.js';
-import {historyGuard,ownedAttemptCondition,reconcileOperationKey,runOperationKey} from './receipt-operation-key.js';
+import {filmWitnessSpecs,historyGuard,ownedAttemptCondition,reconcileOperationKey,runOperationKey} from './receipt-operation-key.js';
 import {admitLidOnlyFilm,admitRatedFilm,hasLidAdmissionTable,lidOnlyFilmId,resolveAdmissionFilm,verifiedAdmission} from './film-admission.js';
 import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN,admissionDigestD1} from './canonical-rated-admission-producer.js';
 import {admissionClosedError,admissionRoute,readAdmissionAuthority} from './letterboxd-admission-authority.js';
@@ -160,15 +159,17 @@ export async function admitVerifiedFilm(env,input={}){
 
  // Step 3 of the protocol: an applied attempt is settled only when the CURRENT admission row of the code names the work's movie on the Film that holds it now. The work's movie is the writer's own durable
  // intent when there is one and no check contradicts it (a settled attempt then needs no fetch), else the movie of the check itself.
- const validate=async(applied,{currentTarget})=>{
+ // ADR 0252 decision 3: the admission row of the code is the authority (read once); if it does not name the work's movie, or evidence is owed and not kept, every applied receipt is historical and none is read; else the newest
+ // applied receipt on the Film that holds the code (or a Film that redirects to it) settles.
+ const witness=async()=>{
   const checked=src&&!src.fail?src:null;
   const want=checked?(intentTmdb!==null&&intentTmdb!==checked.tmdb?null:checked.tmdb):intentTmdb;
-  if(want===null)return 'historical';
+  if(want===null)return null;
   const row=await one(db,'SELECT film_id,tmdb FROM film_rated_admission WHERE source_code=?',[code]);
-  if(!(row&&row.film_id===currentTarget.id&&row.tmdb===want))return 'historical';
+  if(!(row&&row.tmdb===want))return null;
   // Settling from the intent alone (no check in this call) is allowed only when no evidence is owed, or the evidence to record is kept.
-  if(!checked&&input.evidenceDue===true&&!input.pendingEvidence)return 'historical';
-  return 'settled';
+  if(!checked&&input.evidenceDue===true&&!input.pendingEvidence)return null;
+  return filmWitnessSpecs(env,row.film_id);
  };
  let observed=null;
  // The guard a terminal writer carries: `{sql, params}` (one SQL boolean over the key's operation history, exactly the fingerprint this attempt observed), `statement` (the same condition as ONE assertion
@@ -229,7 +230,7 @@ export async function admitVerifiedFilm(env,input={}){
    }};
  };
  let ran;
- try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{validate,decide});}
+ try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{witness,decide});}
  catch(error){
   // A race inside the writer's batch: the typed refusals of the d1 writer are outcomes, not crashes. The attempt's receipt stays pending and is abandoned by the next attempt of the key.
   if(error?.code==='admission_conflict')return result(error.reason==='code_on_other_film'||error.reason==='lid_only_present'?'conflict':'other_code',{reason:error.reason??null,error:error.code});
@@ -249,7 +250,6 @@ export async function admitVerifiedFilm(env,input={}){
   case 'none':out=ran.result;break;
   case 'finalized':out=ran.result;break;
   case 'refused':out=result('deferred',{reason:'finalize_refused'});break;
-  case 'exhausted':out=result('history_exhausted',{});break;
   case 'reserved':{
    const o=ran.outcome||{};
    if(o.state==='applied'||o.state==='already')out=result(o.already?'present':'admitted',{id:observed?.id??null,requestId:ran.requestId});
@@ -361,7 +361,7 @@ export const lidOnlyReceiptDigest=({lid,proofDigest})=>digestOf({operation:FILM_
 //   olderKeysKnown   `false` when the older keys of the code this lid resolves from cannot be named (an unresolved short code, an alias without a reverse entry): the attempt is HELD (`older_key_unknown`), never
 //                admitted on an assumed absence. Default true (the lid is the code).
 //   finalize, now, policy   as for `admitVerifiedFilm`
-// -> {outcome, terminal, ...}: admitted_lid_only | present_lid_only | present | conflict | lid_unverified | ratings_tmdb_link (held) | wait | held | redirect | deferred | failed | unknown | source_unavailable | history_exhausted.
+// -> {outcome, terminal, ...}: admitted_lid_only | present_lid_only | present | conflict | lid_unverified | ratings_tmdb_link (held) | wait | held | redirect | deferred | failed | unknown | source_unavailable.
 export async function admitVerifiedLidOnly(env,input={}){
  const lid=input.lid??null;
  if(typeof lid!=='string'||!LID.test(lid))return result('lid_unverified',{reason:'lid_unverified'});
@@ -375,7 +375,7 @@ export async function admitVerifiedLidOnly(env,input={}){
  // Read-only reconciliation of the OLDER keys of this code (ADR 0217 decision 5a): a live attempt waits (non-terminal), any other unresolved receipt is abandoned (ADR 0207 step 2), an applied one is validated
  // against current state by the planner below. Only then is the lid key reserved; the older key is never reserved again for this lid.
  for(const kind of OLDER_KEY_KINDS){
-  const older=await reconcileOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey:admissionOperationKey({kind,code:lid}),now:clock},{validate:async()=>'historical'});
+  const older=await reconcileOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey:admissionOperationKey({kind,code:lid}),now:clock},{witness:async()=>null});
   if(older.status==='wait')return result('wait',{reason:'older_key_'+(older.reason||'in_flight'),olderKey:kind,dueAt:older.dueAt??null});
  }
  const operationKey=admissionOperationKey({lid});
@@ -398,11 +398,10 @@ export async function admitVerifiedLidOnly(env,input={}){
  const expectedReceiptDigest=intentDigest?await lidOnlyReceiptDigest({lid,proofDigest:intentDigest}):null;
  // An applied attempt is settled only while the CURRENT durable rows still show a complete lid-only admission of the lid (decision 5b, "complete, non-conflicting ownership"), and, for a caller with an intent, only
  // when the applied receipt is that intent's own.
- const validate=async(applied,{currentTarget})=>{
+ const witness=async()=>{
   const plan=await planLidOnlyD1(env,{lid});
-  if(!(plan.outcome==='present_lid_only'&&plan.id===currentTarget.id))return 'historical';
-  if(expectedReceiptDigest!==null&&applied.contentDigest!==expectedReceiptDigest)return 'historical';
-  return 'settled';
+  if(plan.outcome!=='present_lid_only')return null;
+  return filmWitnessSpecs(env,plan.id,expectedReceiptDigest!==null?{digest:expectedReceiptDigest}:{});
  };
  let observed=null;
  const guardOf=guard=>({...guard,statement:[fenced.assertSql(guard.sql),guard.params],holds:async()=>{
@@ -449,7 +448,7 @@ export async function admitVerifiedLidOnly(env,input={}){
    }};
  };
  let ran;
- try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{validate,decide});}
+ try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{witness,decide});}
  catch(error){
   if(error?.code==='admission_conflict')return result('conflict',{reason:error.reason??null,error:error.code});
   if(error?.code==='film_person_redirect')return result('redirect',{error:error.code});
@@ -468,7 +467,6 @@ export async function admitVerifiedLidOnly(env,input={}){
   case 'none':out=ran.result;break;
   case 'finalized':out=ran.result;break;
   case 'refused':out=result('deferred',{reason:'finalize_refused'});break;
-  case 'exhausted':out=result('history_exhausted',{});break;
   case 'reserved':{
    const o=ran.outcome||{};
    if(o.state==='applied'||o.state==='already')out=result(o.already?'present_lid_only':'admitted_lid_only',{id:observed?.id??null,requestId:ran.requestId});

@@ -67,6 +67,17 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   });
  }
 
+ // AIR-919 (P17c): the field-narrow view facts (prediction payload and current fingerprint) of N Films under the same route discipline. Only the `film_id` route has such a read: the legacy branch
+ // is deliberately absent (`legacy_branch_unavailable`), so a view reader never falls back to the old authority or mixes the two inside one answer.
+ async function viewFacts(filmIds){
+  const ids=idsOf(filmIds);
+  if(!ids.length)return {route:null,token:null,films:{}};
+  return routed(ids,{
+   [ROUTES.legacy]:null,
+   [ROUTES.filmId]:repository&&typeof repository.readViewFacts==='function'?()=>repository.readViewFacts(ids):null,
+  });
+ }
+
  // The whole current picture of one Film (version, generations, bases, lineage window, retry, reconciliation page) from the selected authority.
  // The legacy adapter keeps serving its own contract through `legacy.film`; a legacy adapter without it answers `legacy_branch_unavailable`, never an inferred picture.
  async function film(filmId){
@@ -76,6 +87,17 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
    [ROUTES.filmId]:repository&&typeof repository.readFilm==='function'?async()=>({[id]:await repository.readFilm(id)}):null,
   });
   return {route:result.route,token:result.token,film:result.films[id]};
+ }
+
+ // P17b (AIR-918): the bounded addressed state of ONE Film (pointer, exact version, bound and current generation, no lineage, retry or reconciliation), same route discipline.
+ // The legacy adapter answers through `legacy.state`; the adapter of an ordinary consumer answers the sentinel `{state:'legacy_route'}` there so the route fence also covers the "not served here" answer.
+ async function state(filmId){
+  const [id]=idsOf([filmId]);
+  const result=await routed([id],{
+   [ROUTES.legacy]:legacy&&typeof legacy.state==='function'?async()=>({[id]:await legacy.state(id)}):null,
+   [ROUTES.filmId]:repository&&typeof repository.readState==='function'?async()=>({[id]:await repository.readState(id)}):null,
+  });
+  return {route:result.route,token:result.token,state:result.films[id]};
  }
 
  // Retry or hold state by Film (settle-owned control state). The relational branch reads the relational retry rows; the legacy branch is the caller's adapter.
@@ -152,5 +174,5 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
   return {route:result.route,token:result.token,bundle:result.films[id]};
  }
 
- return {current,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
+ return {current,state,viewFacts,film,retry,lineage,lineageFacts,generationFacts,historyBundle,route:()=>readRouteSafely(readRoute)};
 }

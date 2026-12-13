@@ -29,14 +29,14 @@
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,digestOf} from './canonical-receipts.js';
-import {ownedAttemptCondition,runOperationKey} from './receipt-operation-key.js';
+import {filmWitnessSpecs,ownedAttemptCondition,runOperationKey} from './receipt-operation-key.js';
 import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated-admission-producer.js';
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
 import {hasLidAdmissionTable,placeIndex} from './film-admission.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
-import {claimLedgerEligibleProofGuard,claimLedgerGuard,readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {claimLedgerEligibleProofGuard,claimLedgerGuardStatement,readClaimLedgerDecision} from './claim-ledger-veto.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -285,8 +285,9 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
  statements.push([A(RETIRED_GUARD),[t]]);
  // the ledger veto (AIR-624), through the ledger's own guard: a pair is admitted only with the ledger present
- const guard=claimLedgerGuard(l,t);
- statements.push([A(guard.sql),guard.params]);
+ // AIR-826: a statement of its own (the reduction hoisted to its `WITH`), never wrapped in the assertion's nested SELECT: D1 refuses an expression tree deeper than 100.
+ const guard=claimLedgerGuardStatement(l,t);
+ statements.push([guard.sql,guard.params]);
  // the dormant lid-only Film: never beside a TMDB-proved admission
  statements.push(plan.lidTable?[A('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?)'),[l]]:[A("NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_lid_admission')"),[]]);
  // keep-first of the admission row (the existing d1 writer's predicates)
@@ -351,9 +352,9 @@ export const releasedOk=outcome=>outcome?.state==='abandoned'&&(outcome.errorCla
 
 // ONE reservation under a key, with the whole operation-key protocol (reconcile, validate, reserve against the observed history). `validate` settles an applied receipt of the key against CURRENT state.
 // `build` runs after the history is clear and returns {target, expectedRevision, digest, run(ctx)} to reserve, or {result} to answer without a write.
-async function underKey(env,{operationKey,clock,policy,validate,build}){
+async function underKey(env,{operationKey,clock,policy,witness,build}){
  return runOperationKey(env,{origin:UNIFIED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{
-  validate,
+  witness,
   decide:async ctx=>{
    const spec=await build(ctx);
    if(spec.result)return {kind:'none',result:spec.result};
@@ -366,10 +367,12 @@ async function underKey(env,{operationKey,clock,policy,validate,build}){
 // An applied receipt of ONE key is history, not completion of the pair. It settles the key only while the CURRENT full-pair read says the requested pair is COMPLETE: both claims trusted on one owner, the admission row, an eligible
 // proof in the ledger (and, for a fresh check, its exact proposition recorded), no veto and no refusal: the same authoritative plan the commit would make. Anything less leaves it `historical`, and the key protocol then
 // reserves a NEW attempt to attach the missing facts. `pair` is `{tmdb,lid,evidence?}`, or `{}` for a hold that does not know the pair (it never settles: only a full pair does).
-const settledValidator=(env,pair)=>async(applied,{currentTarget})=>{
- if(!pair.lid)return 'historical';
+const settledWitness=(env,pair)=>async()=>{
+ if(!pair.lid)return null;
  const plan=await planUnifiedAdmission(env,pair);
- return plan.outcome==='present'&&plan.id===currentTarget.id?'settled':'historical';
+ // ADR 0252 decision 3: the full-pair read is the authority (once). Not `present`: every applied receipt is historical and none is read. `present` with Film F: the newest applied receipt whose target is F or a Film
+ // that redirects to F witnesses it (the old per-receipt check, `plan.id===currentTarget.id`, is this filter).
+ return plan.outcome==='present'?filmWitnessSpecs(env,plan.id):null;
 };
 
 export const unifiedDigest=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,content:{tmdb:proof.tmdb,lid:proof.lid,kind:proof.kind,proof:proof.proofDigest,sourceCode:proof.sourceCode,title:proof.title,year:proof.year,target:plan.id}});
@@ -422,16 +425,16 @@ async function admitPair(env,input,state){
  let nested=null;
  // the outer key
  Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:schemeOfKey(lowKey)});
- const ran=await underKey(env,{operationKey:lowKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
+ const ran=await underKey(env,{operationKey:lowKey,clock,policy,witness:settledWitness(env,pairOf),build:async()=>({
   target,expectedRevision:plan.revision,digest,
   run:async ctx1=>{
    // the inner key, nested while the outer attempt is live
    Object.assign(state.trace,{stage:STAGES.reserveSecond,role:'second',scheme:schemeOfKey(highKey)});
-   nested=await underKey(env,{operationKey:highKey,clock,policy,validate:settledValidator(env,pairOf),build:async()=>({
+   nested=await underKey(env,{operationKey:highKey,clock,policy,witness:settledWitness(env,pairOf),build:async()=>({
     target,expectedRevision:plan.revision,digest,run:inner(ctx1)})});
    if(!outcome){
-    // the inner key was live elsewhere, settled, exhausted or contended: this attempt writes nothing and RELEASES the lower key (nonblocking)
-    outcome=nested.status==='wait'?result('wait',{reason:nested.reason??'in_flight',dueAt:nested.dueAt??null,key:highKey}):nested.status==='settled'?result('present',{id:nested.currentTarget?.id??null}):nested.status==='exhausted'?result('history_exhausted',{}):result('deferred',{reason:'contended'});
+    // the inner key was live elsewhere, settled or contended: this attempt writes nothing and RELEASES the lower key (nonblocking)
+    outcome=nested.status==='wait'?result('wait',{reason:nested.reason??'in_flight',dueAt:nested.dueAt??null,key:highKey}):nested.status==='settled'?result('present',{id:nested.currentTarget?.id??null}):result('deferred',{reason:'contended'});
     return RELEASE;
    }
    return outcome.outcome==='admitted'||outcome.outcome==='attached'?{released:false}:RELEASE;
@@ -445,7 +448,6 @@ async function admitPair(env,input,state){
  }
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key:lowKey});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
- if(ran.status==='exhausted')return result('history_exhausted',{});
  if(ran.status==='reserved'){
   const o=ran.outcome||{};
   if(o.state==='unknown')return result('unknown',{requestId:ran.requestId,errorClass:o.errorClass??null});
@@ -490,7 +492,7 @@ async function admitHeldFirst(env,input,state){
  const digest=await digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,phase:'hold',key,target:target.id});
  let outcome=null;
  Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:schemeOfKey(key)});
- const ran=await underKey(env,{operationKey:key,clock,policy,validate:settledValidator(env,{}),build:async()=>({
+ const ran=await underKey(env,{operationKey:key,clock,policy,witness:settledWitness(env,{}),build:async()=>({
   target,expectedRevision:revision,digest,
   run:async ctx=>{
    state.trace.stage=STAGES.acquire;
@@ -511,7 +513,6 @@ async function admitHeldFirst(env,input,state){
  if(outcome)return outcome;
  if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
  if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??null});
- if(ran.status==='exhausted')return result('history_exhausted',{});
  if(!state.acquired){
   if(ran.status==='reserved'){const o=ran.outcome||{};return result(o.state==='unknown'?'unknown':'failed',{requestId:ran.requestId,errorClass:o.errorClass??null});}
   return result('deferred',{reason:'contended'});

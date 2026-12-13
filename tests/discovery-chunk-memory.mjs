@@ -124,7 +124,7 @@ assert.equal(own.filter(item => item.description !== undefined).length, 1, 'no o
 for (const item of own) assert.deepEqual([item.firstAiring, item.airings, item.lastSeenProgrammeRunId], [undefined, undefined, undefined]);
 assert.deepEqual(own.find(item => item.key === 'dune|1984').rawTitles, ['Dune', 'х/ф Dune']);
 assert.equal(own.filter(item => item.rawTitles !== undefined).length, 4, 'raw titles stay only on the chosen candidates');
-const plainOf = (value, drop = /"(checkedAt|startedAt|finishedAt|at|hopId|discoveredAt|hotEnteredAt|lastAttemptAt|retryAt)":"[^"]*"/g) => JSON.stringify(value).replace(drop, '"$1":"T"');
+const plainOf = (value, drop = /"(checkedAt|startedAt|finishedAt|at|hopId|discoveredAt|observedAt|hotEnteredAt|lastAttemptAt|retryAt)":"[^"]*"/g) => JSON.stringify(value).replace(drop, '"$1":"T"');
 for (const key of ['epg/discovery-resolution.json', 'epg/discovered-films.json', 'epg/discovery-status.json']) assert.equal(plainOf(streamedRun.records.get(key)), plainOf(run.records.get(key)), key);
 assert.deepEqual({...streamedSummary, startedAt: 0, finishedAt: 0, at: 0, hopId: 0}, {...summary, startedAt: 0, finishedAt: 0, at: 0, hopId: 0});
 // A film whose TMDB detail has an overview needs no second read.

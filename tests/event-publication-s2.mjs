@@ -86,7 +86,7 @@ const pubRow=(file,id)=>rows(file,"SELECT seq,type,occurred_at,payload_key FROM 
 const pubObject=id=>objects.get('events/pub/'+id+'.json')?.body;
 const legacyObject=id=>[...objects.keys()].some(key=>key.startsWith('events/items/')&&key.endsWith('-'+id+'.json'));
 
-// ---- catalog enrichment tick: the real drain admits the mode, deliverTicks owes it until the index row reads back ----
+// ---- catalog enrichment tick (AIR-927): the real drain writes diagnostics only; no mode is admitted and nothing is published ----
 const res=(status,body='')=>({status,ok:status>=200&&status<300,headers:{get:()=>null},text:async()=>body,body:null});
 const mockStep=()=>({do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}});
 async function tickWorld(flag){
@@ -100,79 +100,19 @@ async function tickWorld(flag){
  return {file,env,out};
 }
 const tickState=file=>rows(file,'SELECT tick_id,state,pub_mode,delivered_at,delivery_attempts FROM catalog_enrichment_tick ORDER BY tick_id')[0];
-const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
-{
- // R2 put failure: the first delivery inside the Workflow fails, the frozen mode stays 2 and nothing is indexed or acknowledged.
- failPuts=1;
- const {file,env,out}=await tickWorld('on');
+// AIR-927: the tick no longer carries or publishes a mode. Whatever the flag says, and whatever a failing R2 or D1 does, a real run writes a diagnostic tick and NO payload, index row or Event for it.
+for(const [flag,fault] of [['on',null],['off',null],['on','put'],['on','insert']]){
+ failPuts=fault==='put'?3:0;failInserts=fault==='insert'?3:0;
+ const {file,env,out}=await tickWorld(flag);
+ failPuts=0;failInserts=0;
  assert.equal(out.stop,'idle');
- let tick=tickState(file);
- assert.equal(tick.pub_mode,2,'the mode is frozen on the row when the tick starts');
- assert.equal(tick.delivered_at,null,'a failed put is not acknowledged');
- assert.equal(pubObject('ce-00000001-0'),undefined);assert.equal(pubRow(file,'ce-00000001-0'),undefined,'no index row without the payload');
- // The flag is turned off before the retry: the frozen row still delivers as pub 2.
- env.EVENTS_PUBLICATION='off';
- // D1 insert failure after the payload is stored: the row stays owed, the payload is kept.
- failInserts=1;
- let stats=await delivery(env,3*HOUR);
- assert.deepEqual([stats.delivered,stats.failed],[0,1]);
- tick=tickState(file);
- assert.equal(tick.delivered_at,null,'an insert failure leaves the tick owed');
- assert.equal(pubObject('ce-00000001-0').pub,2);assert.equal(pubRow(file,'ce-00000001-0'),undefined);
- assert.equal(legacyObject('ce-00000001-0'),false,'no legacy twin is written for a frozen row');
- // The insert now succeeds: the stored payload is read, one row is written and the tick is acknowledged.
- stats=await delivery(env,6*HOUR);
- assert.equal(stats.delivered,1);
- const first=pubRow(file,'ce-00000001-0');
- assert.equal(first.type,'catalog_enrichment');assert.equal(first.payload_key,'events/pub/ce-00000001-0.json');
- assert.equal(tickState(file).delivered_at!==null,true);
- assert.equal(first.occurred_at,pubObject('ce-00000001-0').at,'the occurrence is the stored event time');
- // Replay of a delivered tick writes nothing and keeps the seq.
- assert.equal((await delivery(env,9*HOUR)).taken,0);
- assert.equal(pubRow(file,'ce-00000001-0').seq,first.seq);
-}
-{
- // Lost reply: the put stores the object and then throws. The tick stays owed with the object kept and no index row.
- lostReplies=1;
- const {file,env}=await tickWorld('on');
- assert.ok(pubObject('ce-00000001-0'),'the payload landed although the reply was lost');
- assert.equal(tickState(file).delivered_at,null,'a lost reply is not an acknowledgement');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0,'no index row before the retry reads the object');
- const stats=await delivery(env,3*HOUR);
- assert.equal(stats.delivered,1);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1,'one index row after the retry');
- assert.equal(tickState(file).delivered_at!==null,true);
-}
-for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
- // After the index row exists (the post-commit boundary): the delivery is not acknowledged, the durable marker stays owed, and the retry keeps the row.
- if(fault==='lost_insert_reply')lostInserts=1;
- if(fault==='readback_failure')failReadbacks=1;
- if(fault==='ack_failure')failAcks=1;
- const {file,env}=await tickWorld('on');
- const committed=rowFull(file,'ce-00000001-0');
- assert.ok(committed,fault+': the index row is committed');
- assert.equal(tickState(file).delivered_at,null,fault+': the durable marker stays owed');
- assert.equal(tickState(file).pub_mode,2);
- env.EVENTS_PUBLICATION='off';
- const stats=await delivery(env,3*HOUR);
- assert.equal(stats.delivered,1,fault);
- assert.notEqual(tickState(file).delivered_at,null);
- assert.deepEqual(rowFull(file,'ce-00000001-0'),committed,fault+': seq, occurred_at and published_at are the original ones');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
-}
-{
- // Flag off at start with a real delivery failure: the legacy delivery is owed, then the flag goes on and the retry is still legacy.
- failPuts=3;
- const {file,env}=await tickWorld('off');
- failPuts=0;
- assert.equal(tickState(file).pub_mode,null);
- assert.equal(tickState(file).delivered_at,null,'a failed legacy delivery stays owed');
- assert.equal(legacyObject('ce-00000001-0'),false);
- env.EVENTS_PUBLICATION='on';
- assert.equal((await delivery(env,3*HOUR)).delivered,1);
- assert.equal(tickState(file).pub_mode,null,'turning the flag on never re-modes a legacy row');
- assert.equal(legacyObject('ce-00000001-0'),true);assert.equal(pubObject('ce-00000001-0'),undefined);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
+ const tick=tickState(file);
+ assert.equal(tick.state,'finished',flag+': the tick is still recorded as diagnostics');
+ assert.equal(tick.pub_mode,null,'no mode is frozen on the tick');
+ assert.equal(tick.delivered_at,null);assert.equal(tick.delivery_attempts,0,'nothing was attempted, so nothing is retried');
+ assert.equal(pubObject('ce-00000001-0'),undefined);assert.equal(legacyObject('ce-00000001-0'),false,'no R2 payload of either layout');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0,'no index row');
+ assert.equal(S.deliverTicks,undefined);
 }
 console.log('tick ok');
 

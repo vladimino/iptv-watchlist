@@ -45,6 +45,16 @@ export async function filmSearchIndexSchemaState(db){
  const sort=await many(db,"SELECT name FROM pragma_table_info('film_search_sort')");
  return sameColumns(term,TERM_COLUMNS)&&sameColumns(sort,SORT_COLUMNS)?'present':'inconsistent';
 }
+// The same answer in ONE statement (AIR-877 S4, the reconciler's per-Film read: three round trips became one). The Film writers and the audited operator bindings keep the three-statement form above,
+// whose exact statement shapes they allow-list; the two functions are pinned equal in every schema state by tests/film-search-parity-roundtrips.mjs.
+export async function filmSearchIndexSchemaStateOnce(db){
+ const rows=await many(db,"SELECT 'table' AS k,name FROM sqlite_master WHERE type='table' AND name IN ('film_search_term','film_search_sort') UNION ALL SELECT 'term',name FROM pragma_table_info('film_search_term') UNION ALL SELECT 'sort',name FROM pragma_table_info('film_search_sort')");
+ const of=kind=>rows.filter(row=>row.k===kind);
+ const tables=of('table');
+ if(!tables.length)return 'absent';
+ if(tables.length!==2)return 'inconsistent';
+ return sameColumns(of('term'),TERM_COLUMNS)&&sameColumns(of('sort'),SORT_COLUMNS)?'present':'inconsistent';
+}
 
 // AIR-877 stage 1 (ADR 0243): the AIR-808 static dark maintenance gate and its offline test slot are retired. Every inventory writer (tests/film-search-writer-inventory.mjs) now maintains the
 // derived index inside its own fenced batch whenever the 0060 tables are present; a genuinely absent (pre-0060) schema keeps the exact legacy writer behavior, and a partial schema fails closed
@@ -60,9 +70,11 @@ export async function filmSearchIndexPresent(db){
 
 // Read only. The stored name inputs of one Film: its original title (null when absent) and every alias value with its kind. `exists` is false for a missing Film. The authoritative
 // display title is not here: it comes from the canonical title resolution.
+export const FILM_ALIAS_SQL='SELECT kind,value FROM film_alias WHERE film_id=? ORDER BY kind,value';
+export const FILM_ORIGINAL_TITLE_SQL='SELECT original_title FROM film WHERE id=?';
 export async function readFilmNameInputs(db,filmId){
- const film=await one(db,'SELECT original_title FROM film WHERE id=?',[filmId]);
- const aliases=await many(db,'SELECT kind,value FROM film_alias WHERE film_id=? ORDER BY kind,value',[filmId]);
+ const film=await one(db,FILM_ORIGINAL_TITLE_SQL,[filmId]);
+ const aliases=await many(db,FILM_ALIAS_SQL,[filmId]);
  return {exists:!!film,originalTitle:film?.original_title??null,aliases:aliases.map(row=>({kind:row.kind,value:row.value}))};
 }
 

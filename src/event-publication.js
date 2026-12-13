@@ -501,8 +501,8 @@ export async function readMergedEventPage(env,{cursor=null,after=null,shape=null
 // issue, alert, reminder or Telegram message reads it, and it is a publication status, not a domain outcome (a finished run stays finished while its event waits).
 // Bounded: one schema probe, one head row by primary key and three counts over the pending ranges of carriers that have a pending index
 // (`letterboxd_slot_event_pending`, `canonical_producer_outcome_pending`, `prediction_event_outbox_pending`). The fourth carrier, `catalog_enrichment_tick`, has
-// NO pending index and an undeleted history, so this reader never queries it: the Monitor's existing catalog read already makes one pass over that table and
-// hands the new-mode subset of the same pass in `options.catalogTicks` (`{count, oldestAt}`); absent or unreadable it is `unknown`. No second scan, counter or
+// NO pending index and an undeleted history, so this reader never queries it. Since AIR-927 its per-tick obligation is RETIRED: the catalog read hands `options.catalogTicks`
+// as `{retired:true}`, the carrier is listed in `pending.retired` and is neither counted nor unknown; a legacy `{count, oldestAt}` is still read as a count, and absent or unreadable it is `unknown`. No second scan, counter or
 // sweeper. It never lists or counts R2 objects, writes, repairs or retries. The carriers whose parked event lives in a run record or an R2 checkpoint (EPG and
 // Watchlist runs, Started marks, Ratings runs, catalog posters, taste profile, the Discovery outbox and fault ledgers) are named in `uncounted` and are NOT
 // counted: the answer is a known lower bound, `partial: true`, never a claim that nothing is owed. A carrier whose count cannot be read, or whose aggregate is
@@ -535,7 +535,9 @@ export async function readPublicationMonitorFacts(env,{catalogTicks=undefined}={
   try{const row=await env.DB.prepare(statement).first();return validCount(row?.n)?{name,count:Number(row.n),oldestAt:monitorTime(row.oldest)}:{name,count:null,oldestAt:null};}
   catch{return {name,count:null,oldestAt:null};}
  }));
- counted.push(catalogTicks&&typeof catalogTicks==='object'&&validCount(catalogTicks.count)
+ // AIR-927: the tick carrier is RETIRED when the catalog read says so: it is neither counted nor unknown, it is named in `pending.retired` so it can never read as a delivered zero.
+ const retired=catalogTicks&&typeof catalogTicks==='object'&&catalogTicks.retired===true;
+ if(!retired)counted.push(catalogTicks&&typeof catalogTicks==='object'&&validCount(catalogTicks.count)
   ?{name:'catalog_enrichment_tick',count:Number(catalogTicks.count),oldestAt:monitorTime(catalogTicks.oldestAt)}
   :{name:'catalog_enrichment_tick',count:null,oldestAt:null});
  counted.sort((a,b)=>PUBLICATION_CARRIER_NAMES.indexOf(a.name)-PUBLICATION_CARRIER_NAMES.indexOf(b.name));
@@ -543,7 +545,7 @@ export async function readPublicationMonitorFacts(env,{catalogTicks=undefined}={
  const oldest=known.filter(item=>item.count>0&&item.oldestAt).map(item=>item.oldestAt).sort()[0]||null;
  return {active:true,readable:true,admission,
   head:head?{seq:Number(head.seq),publishedAt:monitorTime(head.published_at)}:{seq:0,publishedAt:null},
-  pending:{known:known.reduce((sum,item)=>sum+item.count,0),oldestAt:oldest,byCarrier:Object.fromEntries(known.map(item=>[item.name,item.count])),unknown},
+  pending:{known:known.reduce((sum,item)=>sum+item.count,0),oldestAt:oldest,byCarrier:Object.fromEntries(known.map(item=>[item.name,item.count])),unknown,...(retired?{retired:['catalog_enrichment_tick']}:{})},
   // `partial` is always true while an uncounted carrier exists: `pending.known` is then a lower bound, not the whole debt.
   partial:true,uncounted:[...PUBLICATION_UNCOUNTED_CARRIERS]};
 }

@@ -596,7 +596,7 @@ function queuePieces(text){
 // The encoded text starts with `dict1:` so it is not valid JSON: a Worker without this support fails closed in JSON.parse
 // (prediction_domain_unavailable) instead of reading the references as film ids. A compatible build must rewrite the queue as plain.
 const QUEUE_ENCODING='dict1';
-const QUEUE_PREFIX=QUEUE_ENCODING+':';
+export const QUEUE_PREFIX=QUEUE_ENCODING+':';
 const QUEUE_LISTS=['pending','hotPending','coldPending'];
 const QUEUE_MAPS=['priority','work'];
 const isPlainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -630,7 +630,7 @@ function finishQueueEncoding(doc,plain){
  if(JSON.stringify(decodeQueueDocument(JSON.parse(body)))!==plain)throw failed('prediction_domain_unavailable');
  return QUEUE_PREFIX+body;
 }
-function decodeQueueDocument(doc){
+export function decodeQueueDocument(doc){
  if(!isPlainObject(doc)||!Object.hasOwn(doc,'$queueEncoding'))return doc;
  const bad=()=>failed('prediction_domain_unavailable');
  const {$queueEncoding:encoding,$queueEncoded:encoded,$queueIds:ids,$queueTable:table,...rest}=doc;
@@ -946,7 +946,8 @@ async function saveRun(env,run,authority,elect){
   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1 AND mode=\'d1\' AND generation=?',[next,authority.generation]],
   [FENCE_SQL,[]],
   ...guardStatements(env),
-  ...(elect?[]:extraRunPre(env,runId)),
+  // legacy elect writes ignore the compare-and-swap statements; an opt-in `electPre` (the film_id runner's create-only election) makes them part of the election batch
+  ...(elect?(env?.[COMMIT_EXTRA]?.electPre===true?extraRunPre(env,runId):[]):extraRunPre(env,runId)),
  ];
  if(elect){
   statements.push(['UPDATE prediction_run SET latest=0 WHERE latest=1',[]]);

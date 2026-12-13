@@ -60,7 +60,17 @@ Next smallest candidates, none implemented and each needs its own measurement be
    an asynchronous merge input, and the same parity tests as above. This is the only candidate that attacks the 27 MiB directly.
 2. **Allocation volume of the archive span** (the peak is reached there, with about 28 MiB of external memory in flight and the garbage of two segments' read, parse, stringify, encode and hash).
    Candidates are stream-encoding a segment and reading it through a pooled buffer. The first slice removed two of the three copies; the rest is a few MiB each.
-3. **Accept the first slice (-15.8%) and observe production** on the next natural EPG commit. The accounting fix (part A) already makes an interrupted `seal_stage` a counted, bounded failure instead of an endless loop.
+3. ~~**Accept the first slice (-15.8%) and observe production** on the next natural EPG commit.~~ **Superseded by the production outcome below:** the observation was made and the natural EPG commit of 10 Dec did not publish.
+
+## Production outcome of 10 Dec 2026 (recorded after this measurement)
+
+The scheduled EPG of 10 Dec 2026 (due 16:00Z) did not publish with the accounting fix (A) and the first slice of B deployed. Workers Observability (read-only, service `iptv`, trigger `epg_20261210_0`) shows five `Worker exceeded memory limit.` between 16:02Z and 17:41Z; the run ended `budget_exhausted` at 5 of 5 consecutive interruptions (17:45Z). In the three attempts that logged `seal_stage enter`, the kill came 2.2-3.5 s later with **no** `seal_stage_plan exit` and no `epg_memory_boundary`, i.e. inside the plan (the existing log lines are unconditional), not in the archive span where this harness reaches its peak; the fourth attempt has no `seal_stage enter` line and the fifth ended inside `epg_input_scan` (no scan exit). A missing exit is the last confirmed point, not proof of the exact allocation. The harness peak (archive span, 125 MiB) and the production kill point therefore do not match, and the harness never measured the input scan; the -15.8% and the -3.4% are proxy figures for a different span than the one that failed.
+
+## What the evidence does and does not prove
+
+- The compact scan was **not shipped**: the prototype is not retained in this PR (only the patch and its test were kept outside the repository as measurement artifacts), and `src/` is unchanged.
+- The content-parity SHA-256 is a **normalized** parity: random UUIDs, the per-segment `sha256` values and ISO millisecond timestamps are masked by regular expressions before hashing. It shows that the staged ledger, manifest, segments and seal publication carry the same content and order with and without the prototype; it is **not raw byte identity** and cannot by itself certify segment integrity or timestamps. Evidence for any future fix must add an explicit raw digest and manifest validation and field-specific masking instead of broad patterns.
+- The measurements were not independently reproduced by a second party.
 
 ## Reproduce
 
