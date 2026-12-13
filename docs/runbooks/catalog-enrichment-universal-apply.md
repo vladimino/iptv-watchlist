@@ -1,5 +1,7 @@
 # Universal Film enrichment objects: schema apply plan (D5c, AIR-813)
 
+> **Current delivery policy (13 Dec 2026):** this runbook records the historical operation and its approval sequence. Do not reuse its generic pre-merge apply-GO requirement for new migrations. Follow the [current global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068): an owner-assigned, technically ready migration is delivered without a separate merge GO; the exact apply GO is required before execution. Historical pins, actual approvals and domain-specific operational holdpoints remain unchanged.
+
 **Status:** **applied on 8 Dec 2026** ([AIR-813](https://trello.com/c/ZxwBAs6T);
 [evidence](../evidence/d1-migration/air-813-0071-apply-2026-12-08.md)); this page is the plan the
 operation followed, kept as the reference of the window. Exact owner L3 GO for this package:
