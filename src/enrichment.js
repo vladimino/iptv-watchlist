@@ -961,6 +961,22 @@ async function legacyPredictionRoute(env,pin=null){
  if(pin&&route.token!==pin.token)throw predictionRouteRefusal('prediction_view_route_moved');
  return route;
 }
+// AIR-921 (ADR 0245 P17e): the mood diagnostics under ONE pinned route. `legacy` folds the whole view index (unchanged); `film_id` folds the bounded canonical traversal (`readMoodPage`, each Film
+// once, labels only from verified facts, unverified Films counted, never "no moods"). The route is read again after the fold; a moved route refuses.
+async function moodDiagnosticsRead(env){
+ if(typeof PredictionWiring==='undefined')return moodDiagnostics(await loadJSON(env,ENRICHMENT_KEY+'view-index.json'));
+ const pin=await PredictionWiring.route(env);
+ if(pin.problem)throw predictionRouteRefusal('prediction_route_unreadable');
+ let result;
+ if(pin.route==='legacy')result=moodDiagnostics(await loadJSON(env,ENRICHMENT_KEY+'view-index.json'));
+ else if(pin.route==='film_id'){
+  const repository=PredictionWiring.repositoryFor(env),proveSpelling=PredictionWiring.proveSpellingFor(env);
+  result=await canonicalMoodDiagnostics(after=>repository.readMoodPage(after,undefined,{proveSpelling}));
+ }else throw predictionRouteRefusal('prediction_route_unreadable');
+ const closed=await PredictionWiring.route(env);
+ if(closed.problem||closed.route!==pin.route||closed.token!==pin.token)throw predictionRouteRefusal('prediction_view_route_moved');
+ return result;
+}
 // AIR-648: the ONE composition of the prediction domain's compatibility rule (ADR-0031 profile rule, ADR-0035 fingerprint and prompt transitions): the modes, the digest lookup of the registry's and of the profile lineage's
 // approvals, the code registry and the target versions. The queue's freshness (below) and the Film readiness binding (src/film-readiness-binding.js) both take their verdict from here, so the readiness never owns a second
 // copy of the rule. It reads no storage: it is the pure rule plus the isolate's registry digests.
@@ -5000,7 +5016,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  }
  if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)));
  if(path==='/api/enrichment/status'&&request.method==='GET')return json(await enrichmentStatus(env));
- if(path==='/api/enrichment/moods/diagnostics'&&request.method==='GET')return json(moodDiagnostics(await loadJSON(env,ENRICHMENT_KEY+'view-index.json')));
+ if(path==='/api/enrichment/moods/diagnostics'&&request.method==='GET')return json(await moodDiagnosticsRead(env));
  if(path==='/api/enrichment/schema'&&request.method==='GET')return json(enrichmentSchemaDocument());
  if(path==='/api/enrichment/view'&&request.method==='GET'){
   try{return json(await enrichmentView(env));}

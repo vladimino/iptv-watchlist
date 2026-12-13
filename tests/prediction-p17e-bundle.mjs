@@ -225,4 +225,19 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal(bundle.queueCount({hotCount:undefined},'hotCount'),0,'the legacy document keeps its absent-counter-is-zero meaning');
  assert.deepEqual(status.legacy,[]);assert.deepEqual(status.legacyR2,[]);
 }
+// Moods under `film_id`: a successful canonical fold (each Film once, by canonical film.id), the conflicted Film counted unverified, no legacy statement; legacy keeps its whole-index fold.
+{
+ const bundle=L.loadBundle('seam',{seam:routeOf('film_id')});
+ const file=await L.baseWorld();L.film(file,'film:tmdb:8',[['tmdb','8']]);await L.relational(file,'film:tmdb:8',{content:'c8',conflict:true});
+ const moods=await call(bundle,file,(b,env)=>b.moodDiagnosticsRead(env));
+ assert.equal(moods.error,null,String(moods.error));
+ assert.equal(moods.out.unverifiedFilms,1,'the conflicted Film contributes no labels and is counted unverified');
+ assert.equal(typeof moods.out,'object');
+ assert.deepEqual(moods.legacy,[]);assert.deepEqual(moods.legacyR2,[]);assert.ok(moods.relational.length>0);
+ const moved=L.loadBundle('seam',{seam:{route:(()=>{let n=0;return async()=>({route:'film_id',token:n++?'t2':'t1'});})()}});
+ assert.equal((await call(moved,file,(b,env)=>b.moodDiagnosticsRead(env))).error,'prediction_view_route_moved');
+ const legacy=L.loadBundle('dormant');
+ const old=await call(legacy,file,(b,env)=>b.moodDiagnosticsRead(env));
+ assert.equal(old.error,null);assert.deepEqual(old.relational,[]);
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');

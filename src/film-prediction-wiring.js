@@ -47,6 +47,13 @@ export function storageIdentityBridge(env){
  };
 }
 
+// The spelling proof of the canonical readers (`proveSpelling(spelling, filmId)`): exactly `true` only when the ONE identity contract resolves that historical spelling to that Film.
+// Anything else (unresolved, conflict, retired, another Film, an unreadable identity) is not a proof, so the reader keeps the fact `unknown`.
+export function spellingProof(env){
+ const bridge=storageIdentityBridge(env);
+ return async(spelling,filmId)=>{try{const answer=await bridge(spelling);return answer.state==='ok'&&answer.filmId===filmId;}catch{return false;}};
+}
+
 // Resolved on the first statement, not when a reader is built: the dormant route needs no binding, so an environment without D1 keeps its legacy answer and only a relational read refuses.
 const databaseOf=env=>{
  const bound=()=>{const db=env?.DB;if(!db||typeof db.prepare!=='function')throw new PredictionWiringError('d1_binding_required');return db;};
@@ -75,6 +82,9 @@ export function createPredictionWiring(seam=DORMANT_SEAM){
    return createComputedDiagnostics({db,facade:facadeOf(env,db),planner,context,resolveFilmId:storageIdentityBridge(env)});
   },
   viewRead,
+  // The canonical whole-catalog readers (moods, /view, footer facts, population) read the P2 repository directly by canonical `film.id`, read-only, under a route the caller pins.
+  repositoryFor:env=>readOnlyRepository(databaseOf(env)),
+  proveSpellingFor:env=>spellingProof(env),
   // The pinned route of a whole-index reader: read once before its legacy read and once after; anything but an unchanged `legacy` refuses that reader.
   async route(env){
    let value;
