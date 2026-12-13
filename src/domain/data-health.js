@@ -549,19 +549,12 @@ function queueView(raw) {
   };
 }
 
-// One classifier for the eligible remainder and the all-deferred remainder. The legacy queue passes its run clock.
-// The computed queue passes that clock only when a real check or batch time was read; otherwise it passes the planner's
-// exact waiting age, or nothing. A missing clock and an age that does not prove the stall are `progress_unknown`.
-// No timestamp is invented from the age: `lastProgressAt` stays null and `sinceProgressMs` carries an exact age only.
+// One classifier for the eligible remainder and the all-deferred remainder. Both queues pass a real check or batch
+// time when one was read. Waiting age is frontier evidence and is not a run clock, so a missing clock is `progress_unknown`.
 function queueRemainderProgress(context, spec) {
   const {clock, thresholds} = context;
   const limits = {...thresholds, stalledMs: thresholds.queueStalledMs};
   if (spec.lastProgressAt != null) return progressOf({lastProgressAt: spec.lastProgressAt}, clock, limits, thresholds.predictionMaxBackoffMs);
-  if (Number.isInteger(spec.ageMs) && (spec.ageExact || spec.ageMs > thresholds.queueStalledMs)) {
-    const derived = progressOf({lastProgressAt: new Date(clock.nowMs - spec.ageMs).toISOString()}, clock, limits, thresholds.predictionMaxBackoffMs);
-    if (!spec.ageExact && derived.status !== 'stalled') return progressOf({}, clock, limits, thresholds.predictionMaxBackoffMs);
-    return {...derived, lastProgressAt: null, sinceProgressMs: spec.ageExact ? spec.ageMs : null};
-  }
   return progressOf({}, clock, limits, thresholds.predictionMaxBackoffMs);
 }
 
@@ -611,18 +604,9 @@ function queueRemainderIssue(context, spec) {
   return null;
 }
 
-function computedAge(raw, thresholds) {
-  const lanes = [raw.frontier?.hot, raw.frontier?.cold].filter(lane => lane && lane.exact > 0);
-  const ages = lanes.map(lane => lane.oldestAgeMs).filter(age => Number.isInteger(age));
-  if (!lanes.length || !ages.length) return {ageMs: null, ageExact: false};
-  const ageMs = Math.max(...ages);
-  const ageExact = lanes.every(lane => lane.unknownAge === 0 && !lane.oldestAgeIsLowerBound && Number.isInteger(lane.oldestAgeMs));
-  if (!ageExact && ageMs <= thresholds.queueStalledMs) return {ageMs: null, ageExact: false};
-  return {ageMs, ageExact};
-}
-
 // Computed queue (AIR-920): counts and a bounded sample, not id lists. The eligible/deferred verdict is `queueRemainderIssue`,
-// the same rule as the legacy queue. Unclassified films, recovery-only work and held work are `progress_unknown`, not a stall.
+// the same rule as the legacy queue, and it uses a run clock only. Waiting age stays on `frontier`. Recovery and held work
+// are their own `progress_unknown` issues whenever their counts are positive, beside eligible or exhausted work.
 function computedQueueIssues(context, queue) {
   const {clock, thresholds} = context;
   const issues = [];
@@ -636,7 +620,6 @@ function computedQueueIssues(context, queue) {
   const held = Number(counts.staged) || 0;
   const evidence = filmEvidence(queue.raw, observed, 'predictionQueue');
   const last = clock.latest(queue.raw.lastCheckAt, queue.raw.lastBatch?.finishedAt, queue.raw.lastBatch?.startedAt);
-  const age = last.ms === null ? computedAge(queue.raw, thresholds) : {ageMs: null, ageExact: false};
   if (unclassified > 0) {
     issues.push(issue({
       subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
@@ -652,7 +635,7 @@ function computedQueueIssues(context, queue) {
     const remainder = queueRemainderIssue(context, {
       observed, evidence, partial: unclassified > 0, generationChanged: false, programmeRunId: null,
       eligibleCount: proven, deferredCount: deferred, eligibleSample: queue.raw.sample || [], deferredSample: [],
-      lastProgressAt: last.ms === null ? null : iso(last.ms), ageMs: age.ageMs, ageExact: age.ageExact,
+      lastProgressAt: last.ms === null ? null : iso(last.ms),
       lastStage: queue.raw.lastBatch?.stage ?? null, lastReason: queue.raw.lastBatch?.reason ?? null,
     });
     if (remainder) issues.push(remainder);
@@ -664,7 +647,8 @@ function computedQueueIssues(context, queue) {
       nextRetryMs: Number.isFinite(next) ? next : null, lastProgressAt: last.ms === null ? null : iso(last.ms),
     });
     if (remainder) issues.push(remainder);
-  } else if (unclassified === 0 && exhausted === 0 && recovery > 0) {
+  }
+  if (recovery > 0) {
     issues.push(issue({
       subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
       subject: {kind: 'queue', id: 'prediction_recovery'},
@@ -674,7 +658,8 @@ function computedQueueIssues(context, queue) {
       affected: {count: recovery, sample: []},
       action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
     }));
-  } else if (unclassified === 0 && exhausted === 0 && held > 0) {
+  }
+  if (held > 0) {
     issues.push(issue({
       subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
       subject: {kind: 'queue', id: 'prediction_held'},

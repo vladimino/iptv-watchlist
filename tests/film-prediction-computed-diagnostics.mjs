@@ -86,7 +86,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  let mode=routeMode,token='t1',reads=0;
  const facade={route:async()=>{reads++;if(mode==='move'&&reads>1)return {route:'legacy',token:'t2'};if(mode==='retoken'&&reads>1)return {route:'film_id',token:'t2'};if(mode==='unread'&&reads>1)return {problem:'marker_down'};if(mode==='unreadable')return {problem:'marker_down'};return {route:mode==='move'||mode==='retoken'||mode==='unread'?'film_id':mode,token};}};
  const reader=D.createComputedDiagnostics({db,facade,planner,context:async()=>contextValue,resolveFilmId:async storedId=>storedId==='stored-hot'?{state:'ok',filmId:'film:hot'}:storedId==='stored-unknown'?{state:'absent'}:typeof storedId==='string'&&storedId.startsWith('film:')?{state:'ok',filmId:storedId}:null});
- return {reader,texts,file,facade,setRoute:value=>{mode=value;token='t1';reads=0;}};
+ return {reader,texts,file,facade,setRoute:value=>{mode=value;token='t1';reads=0;},setToken:value=>{token=value;reads=0;}};
 }
 
 {
@@ -235,21 +235,36 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  });
  const reasons=health.issues.map(item=>item.reason);
  assert.ok(reasons.includes('progress_unknown'),reasons.join(','));
- assert.ok(reasons.includes('eligible_work_without_runs'),reasons.join(','));
+ assert.equal(reasons.includes('eligible_work_without_runs'),false,'waiting age is not a run clock');
  assert.ok(reasons.includes('prediction_retry_exhausted'));
  assert.equal(reasons.includes('work_pending'),false,'unknown membership is not treated as absent work');
  const frontier=health.issues.find(item=>item.subject.id==='prediction_frontier');
  assert.equal(frontier.evidence.completeness,'partial');
  assert.equal(frontier.affected.count,1);
  assert.deepEqual(frontier.affected.sample,['film:frontier']);
- const eligibleIssue=health.issues.find(item=>item.reason==='eligible_work_without_runs');
+ const eligibleIssue=health.issues.find(item=>item.subject.id==='prediction');
+ assert.equal(eligibleIssue.reason,'progress_unknown');
  assert.equal(eligibleIssue.affected.sample.includes('film:frontier'),false);
  assert.ok(eligibleIssue.affected.sample.includes('film:hot'));
+ assert.equal(health.issues.find(item=>item.subject.id==='prediction_recovery').reason,'progress_unknown','recovery stays visible beside eligible work');
+ assert.equal(overlay.lastCheckAt,null);
+ assert.equal(overlay.lastBatch,null);
+ const recent=await reader.healthOverlay([{recordId:'rec-hot',storedId:'stored-hot'},{recordId:'rec-unknown',storedId:'stored-unknown'},{recordId:'rec-current',storedId:'film:current'}],{lastCheckAt:iso(NOW-3600000),lastBatch:{finishedAt:iso(NOW-3600000),stage:'complete',reason:'time_budget'}});
+ assert.equal(recent.lastCheckAt,iso(NOW-3600000));
+ assert.equal(recent.lastBatch.finishedAt,iso(NOW-3600000));
  const queued=evaluateDataHealth({
   now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
-  predictionQueue:{...overlay,lastCheckAt:iso(NOW-3600000),lastBatch:{finishedAt:iso(NOW-3600000),stage:'complete',reason:'time_budget'}},
+  predictionQueue:recent,
  });
  assert.equal(queued.issues.find(item=>item.subject.id==='prediction').reason,'work_pending');
+ const together=evaluateDataHealth({
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
+  predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:2,eligible:2,unclassified:0,deferred:0,exhausted:1,recoveryWaiting:1,staged:2},frontier:{hot:{exact:2,unclassified:0,unknownAge:0,oldestAgeMs:2*DAY,oldestReadySinceMs:NOW-2*DAY,oldestAgeIsLowerBound:false},cold:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestReadySinceMs:null,oldestAgeIsLowerBound:false}},sample:['film:hot']},
+ });
+ assert.equal(together.issues.find(item=>item.subject.id==='prediction').reason,'progress_unknown');
+ assert.equal(together.issues.find(item=>item.subject.id==='prediction_recovery').reason,'progress_unknown');
+ assert.equal(together.issues.find(item=>item.subject.id==='prediction_held').reason,'progress_unknown');
+ assert.equal(together.issues.find(item=>item.subject.id==='prediction_retry_exhausted').reason,'prediction_retry_exhausted');
  const recoveryOnly=evaluateDataHealth({
   now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
   predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:0,exhausted:0,recoveryWaiting:1,staged:0},frontier:{hot:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestAgeIsLowerBound:false},cold:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestAgeIsLowerBound:false}}},
@@ -323,8 +338,14 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const second=await context.adminLimboLoad(env,false);
  assert.equal(gets.length,0);
  assert.equal(first.films,second.films,'an unchanged projection reuses the cached films');
+ assert.equal(first.queueBody,second.queueBody,'an unchanged evaluation reuses the cached queue body');
  assert.equal(first.tuple.queueVersion,second.tuple.queueVersion);
  assert.match(first.tuple.queueVersion,/^c1\.[0-9a-f]{64}$/);
+ const early=context.limboQueueForHealth(first.queueBody,iso(NOW));
+ const later=context.limboQueueForHealth(first.queueBody,iso(NOW+5000));
+ assert.equal(Number.isInteger(early.frontier.hot.oldestReadySinceMs),true);
+ assert.equal(later.frontier.hot.oldestReadySinceMs,early.frontier.hot.oldestReadySinceMs);
+ assert.equal(later.frontier.hot.oldestAgeMs,early.frontier.hot.oldestAgeMs+5000,'age follows the evaluation clock and is not part of the pin');
  const pin=context.limboDecodePin(context.limboEncodePin(first.tuple));
  assert.equal(context.limboSameTuple(pin,second.tuple),true);
  const backoff=first.films.find(film=>film.id==='film:backoff');
@@ -363,6 +384,26 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.failureReason,'parse_error');
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.attempts,3);
  assert.equal(context.limboSameTuple(pin,retried.tuple),false);
+ const idsOf=snapshot=>snapshot.films.map(film=>film.id).sort().join(',');
+ const beforeFrontier=retried.tuple.queueVersion;
+ const frontierIds=idsOf(retried);
+ sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:frontier'`);
+ const frontierGone=await context.adminLimboLoad(env,false);
+ assert.equal(frontierGone.queueBody.counts.unclassified,0);
+ assert.equal(idsOf(frontierGone),frontierIds,'the unclassified film was not an extra, so the film list is unchanged');
+ assert.notEqual(frontierGone.tuple.queueVersion,beforeFrontier);
+ assert.equal(context.limboSameTuple(context.limboDecodePin(context.limboEncodePin(retried.tuple)),frontierGone.tuple),false);
+ const sinceBefore=frontierGone.queueBody.frontier.hot.oldestReadySinceMs;
+ sql(base.file,`UPDATE fx_admission SET input_available_ms=${NOW-DAY} WHERE film_id='film:hot'`);
+ const older=await context.adminLimboLoad(env,false);
+ assert.notEqual(older.queueBody.frontier.hot.oldestReadySinceMs,sinceBefore);
+ assert.equal(idsOf(older),frontierIds,'a ready-since change does not rewrite the film rows');
+ assert.notEqual(older.tuple.queueVersion,frontierGone.tuple.queueVersion);
+ sql(base.file,`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('film:current',0,'digest01',NULL,NULL,2,'{}')`);
+ const held=await context.adminLimboLoad(env,false);
+ assert.equal(held.queueBody.counts.staged,1);
+ assert.equal(idsOf(held),frontierIds,'a held count is not a new film row');
+ assert.notEqual(held.tuple.queueVersion,older.tuple.queueVersion);
  assert.equal(gets.length,0,'a changed projection still does not GET the queue object');
 }
 
@@ -420,6 +461,21 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const foreign=await ask('legacy',{filter:'all',limit:1,cursor:'pd2.'+encodeURIComponent('{"v":2}')});
  assert.equal(foreign.page.status,'snapshot_changed');
  assert.deepEqual(foreign.loads,[],'a pd2 cursor on the legacy route does not read the queue');
+ const shared=world();
+ caller.PredictionComputedDiagnostics={readerFor:()=>shared.reader};
+ const minted=await caller.predictionPendingPage(await caller.loadPredictionQueueSnapshot({}),{filter:'all',limit:1},NOW);
+ assert.equal(minted.status,'recorded');
+ assert.equal(minted.items[0].filmId,'film:hot');
+ assert.ok(minted.nextCursor.length<=500,String(minted.nextCursor.length));
+ const before=shared.texts.length;
+ shared.setToken('t2');
+ const resumed=await caller.predictionPendingPage(await caller.loadPredictionQueueSnapshot({}),{filter:'all',limit:1,cursor:minted.nextCursor},NOW);
+ assert.equal(resumed.status,'snapshot_changed');
+ assert.equal(shared.texts.length,before,'a cursor minted under another authority token reads no planner or retry table');
+ shared.setToken('t1');
+ const same=await caller.predictionPendingPage(await caller.loadPredictionQueueSnapshot({}),{filter:'all',limit:1,cursor:minted.nextCursor},NOW);
+ assert.equal(same.status,'recorded');
+ assert.equal(same.items[0].filmId,'film:cold');
 }
 
 {

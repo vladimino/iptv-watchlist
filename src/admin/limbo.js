@@ -175,9 +175,18 @@ async function adminLimboLoad(env,hasPin){
 }
 // The queue names films by their stored id; the health model compares queue membership by record id, so the lists and the
 // retry map are translated with the one canonical-id rule before the evaluation.
+function limboFrontierAt(frontier,now){
+ const nowMs=Date.parse(now);
+ if(!frontier||typeof frontier!=='object'||!Number.isInteger(nowMs))return frontier??null;
+ const side=lane=>{
+  if(!lane||typeof lane!=='object'||!Number.isInteger(lane.oldestReadySinceMs))return lane??null;
+  return {...lane,oldestAgeMs:nowMs-lane.oldestReadySinceMs};
+ };
+ return {...frontier,hot:side(frontier.hot),cold:side(frontier.cold)};
+}
 function limboQueueForHealth(queue,now){
  if(!queue)return null;
- if(queue.computed===true)return {...queue,observedAt:now};
+ if(queue.computed===true)return {...queue,observedAt:now,frontier:limboFrontierAt(queue.frontier,now)};
  const ids=list=>limboStrings(list).map(id=>canonicalFilmId(id)).filter(Boolean);
  const retries={};
  for(const [storedId,retry] of Object.entries(queue.retries&&typeof queue.retries==='object'?queue.retries:{})){const id=canonicalFilmId(storedId);if(id&&retry&&typeof retry==='object')retries[id]=retry;}

@@ -641,9 +641,9 @@ async function predictionPendingPageComputed(snapshot,query,now){
     if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd2.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
     return predictionPendingPage(await loadPredictionQueueSnapshotLegacy(snapshot.env),query,now);
    },
-   filmId:async()=>{
+   filmId:async pin=>{
     if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd1.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
-    return reader.pending(parsed,now);
+    return reader.pending(parsed,now,pin);
    },
   });
  }catch(error){

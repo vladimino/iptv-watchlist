@@ -2,7 +2,7 @@
 //
 // ONE AUTHORITY PER OPERATION. `operation({legacy, filmId})` reads the route and token, runs exactly one branch, and reads the route again. A moved, re-tokened, unreadable or invalid route throws `ComputedDiagnosticsError` (`route_moved` / `route_unreadable` / `route_branch_unavailable`) and returns nothing. The legacy branch is taken only when the pinned route IS `legacy`. The `film_id` branch never calls the legacy read and never decodes `enrichment/prediction-queue.json` or its R2 mirror.
 //
-// Facts come from the injected P5 planner (`diagnostics`, `inspect`, `page`) and from indexed counts over `film_prediction_retry` (ADR 0152: those diagnostics are counts over failure rows, never a second readiness predicate and never a stored queue). Exact public counts (`hotRemaining`, `coldRemaining`, `pendingCount`, `eligibleNow`) are `missing + provenRefresh` only when that lane's `unclassified` is 0; otherwise they are null and the proven part, the unclassified frontier and the age bound live on `frontier`. Cumulative counters, `refreshedAt`, `lastBatch` and `lastCheckAt` are null: nothing is persisted here. `prediction_hot_parity` on this route is a typed legacy-only cutover classification and reads no queue.
+// Facts come from the injected P5 planner (`diagnostics`, `inspect`, `page`) and from indexed counts over `film_prediction_retry` (ADR 0152: those diagnostics are counts over failure rows, never a second readiness predicate and never a stored queue). Exact public counts (`hotRemaining`, `coldRemaining`, `pendingCount`, `eligibleNow`) are `missing + provenRefresh` only when that lane's `unclassified` is 0; otherwise they are null and the proven part, the unclassified frontier and the age bound live on `frontier`. Cumulative counters, `refreshedAt`, `lastBatch` and `lastCheckAt` are null on the status document: nothing is persisted here. `healthOverlay` copies an injected run clock when the caller already holds one and does not invent a clock from waiting age. `prediction_hot_parity` on this route is a typed legacy-only cutover classification and reads no queue.
 import {RETRY_BUDGET, CATEGORY_OF_TIER} from './film-prediction-selection.js';
 import {sha256Hex} from './sha256-sync.js';
 
@@ -20,7 +20,7 @@ const keyOf=row=>[row.tier,row.k2,row.k3,row.k4,row.k5,row.k6,row.k7,row.film_id
 const sameKey=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
 
 function fold(categories,names){
- let exact=0,unclassified=0,unknownAge=0,possibly=0,oldest=null,lower=false;
+ let exact=0,unclassified=0,unknownAge=0,possibly=0,oldest=null,since=null,lower=false;
  for(const name of names){
   const cell=categories[name];
   if(!cell)continue;
@@ -29,10 +29,11 @@ function fold(categories,names){
   unknownAge+=cell.unknownAge;
   possibly+=cell.possibly;
   if(cell.oldestAgeMs!=null)oldest=oldest==null?cell.oldestAgeMs:Math.max(oldest,cell.oldestAgeMs);
+  if(cell.oldestReadySinceMs!=null)since=since==null?cell.oldestReadySinceMs:Math.min(since,cell.oldestReadySinceMs);
   if(cell.oldestAgeIsLowerBound)lower=true;
  }
  if(unknownAge>0)lower=true;
- return {exact,unclassified,unknownAge,possibly,oldestAgeMs:oldest,oldestAgeIsLowerBound:oldest!=null?lower:unknownAge>0};
+ return {exact,unclassified,unknownAge,possibly,oldestAgeMs:oldest,oldestReadySinceMs:since,oldestAgeIsLowerBound:oldest!=null?lower:unknownAge>0};
 }
 
 function classificationOf(kind){
@@ -41,6 +42,23 @@ function classificationOf(kind){
  return KINDS.has(kind)?kind:'unknown';
 }
 function stamp(value){return typeof value==='string'&&value.endsWith('Z')?value:null;}
+function suppliedRun(run){
+ if(!run||typeof run!=='object'||Array.isArray(run))return {lastCheckAt:null,lastBatch:null};
+ const lastCheckAt=stamp(run.lastCheckAt);
+ const batch=run.lastBatch&&typeof run.lastBatch==='object'&&!Array.isArray(run.lastBatch)?run.lastBatch:null;
+ const finishedAt=batch?stamp(batch.finishedAt):null;
+ const startedAt=batch?stamp(batch.startedAt):null;
+ const stage=batch&&typeof batch.stage==='string'&&batch.stage?batch.stage:null;
+ const reason=batch&&typeof batch.reason==='string'&&batch.reason?batch.reason:null;
+ const lastBatch=finishedAt||startedAt||stage||reason?{finishedAt,startedAt,stage,reason}:null;
+ return {lastCheckAt,lastBatch};
+}
+function canon(value){
+ if(value===null||typeof value==='boolean'||typeof value==='number'||typeof value==='string')return JSON.stringify(value);
+ if(Array.isArray(value))return '['+value.map(canon).join(',')+']';
+ const keys=Object.keys(value).sort();
+ return '{'+keys.map(key=>JSON.stringify(key)+':'+canon(value[key])).join(',')+'}';
+}
 function runId(value){return typeof value==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(value)?value:null;}
 
 function laneOf(row){
@@ -116,7 +134,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {ctx,diag,hot,cold,retry,held,unclassified,proven,eligible,hotRemaining:open(hot),coldRemaining:open(cold),recoveryWaiting:diag.recoveryWaiting||0};
  }
  function frontierOf(pic){
-  const side=lane=>({exact:lane.exact,unclassified:lane.unclassified,unknownAge:lane.unknownAge,possibly:lane.possibly,oldestAgeMs:lane.oldestAgeMs,oldestAgeIsLowerBound:lane.oldestAgeIsLowerBound});
+  const side=lane=>({exact:lane.exact,unclassified:lane.unclassified,unknownAge:lane.unknownAge,possibly:lane.possibly,oldestReadySinceMs:lane.oldestReadySinceMs??null,oldestAgeMs:lane.oldestAgeMs,oldestAgeIsLowerBound:lane.oldestAgeIsLowerBound});
   return {hot:side(pic.hot),cold:side(pic.cold),recoveryWaiting:pic.recoveryWaiting};
  }
  function slicesOf(pic){
@@ -190,35 +208,44 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   for(let i=0;i<7;i++)if(typeof tuple[i]!=='number'||!Number.isFinite(tuple[i]))return false;
   return typeof tuple[7]==='string'&&tuple[7].length>0&&tuple[7].length<=200;
  }
- function encodeCursor(value){return 'pd2.'+encodeURIComponent(JSON.stringify({v:2,stream:value.stream,tuple:value.tuple??null,filmId:value.filmId??null,filter:value.filter,ctx:value.ctx}));}
+ function authorityBind(pin){
+  if(!pin)return sha256Hex('unpinned');
+  if((pin.route!==ROUTE_FILM_ID&&pin.route!==ROUTE_LEGACY)||typeof pin.token!=='string'||pin.token.length<1||pin.token.length>200)return null;
+  return sha256Hex(pin.route+'\n'+pin.token);
+ }
+ function encodeCursor(value){return 'pd2.'+encodeURIComponent(JSON.stringify({v:3,stream:value.stream,tuple:value.tuple??null,filmId:value.filmId??null,filter:value.filter,ctx:value.ctx,auth:value.auth}));}
  function decodeCursor(cursor){
   if(typeof cursor!=='string'||!cursor.startsWith('pd2.'))return null;
   try{
    const value=JSON.parse(decodeURIComponent(cursor.slice(4)));
    if(!value||typeof value!=='object'||Array.isArray(value))return null;
-   if(value.v!==2)return null;
+   if(value.v!==3)return null;
    if(!['eligible','deferred','exhausted'].includes(value.stream))return null;
    if(!['all','eligible','deferred','exhausted'].includes(value.filter))return null;
    if(typeof value.ctx!=='string'||!value.ctx)return null;
+   if(typeof value.auth!=='string'||!/^[0-9a-f]{64}$/.test(value.auth))return null;
    if(!tupleOk(value.tuple??null))return null;
    if(value.filmId!=null&&(typeof value.filmId!=='string'||value.filmId.length>200))return null;
    if(value.tuple&&value.filmId&&value.tuple[7]!==value.filmId)return null;
-   return {stream:value.stream,tuple:value.tuple??null,filmId:value.filmId??null,filter:value.filter,ctx:value.ctx};
+   return {stream:value.stream,tuple:value.tuple??null,filmId:value.filmId??null,filter:value.filter,ctx:value.ctx,auth:value.auth};
   }catch{return null;}
  }
  function itemOf(filmId,facts){
   return {filmId,lane:facts.lane,eligibleNow:facts.eligibleNow,cause:facts.cause,retryAt:facts.retry.retryAt,classification:facts.retry.classification,attempts:facts.retry.attempts,lastRunId:facts.retry.lastRunId};
  }
- async function pending(query,nowMs){
+ async function pending(query,nowMs,pin){
   const filter=query.filter||'all';
   const limit=query.limit;
   if(query.cursor&&typeof query.cursor==='string'&&query.cursor.startsWith('pd1.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter,items:[],nextCursor:null};
   const order=filter==='all'?['eligible','deferred','exhausted']:[filter];
-  const decoded=query.cursor?decodeCursor(query.cursor):{stream:order[0],tuple:null,filmId:null,filter,ctx:null};
+  const decoded=query.cursor?decodeCursor(query.cursor):{stream:order[0],tuple:null,filmId:null,filter,ctx:null,auth:null};
   if(query.cursor&&!decoded)return {error:'"cursor" does not match this queue page.'};
+  const auth=authorityBind(pin);
+  // The keyset itself is a live traversal. The authority token is the pin of this operation, compared before any planner or retry read.
+  if(query.cursor&&(auth==null||decoded.auth!==auth||decoded.filter!==filter))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter,items:[],nextCursor:null};
   const ctx=await active();
   const token=contextToken(ctx);
-  if(query.cursor&&(decoded.ctx!==token||decoded.filter!==filter))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter,items:[],nextCursor:null};
+  if(query.cursor&&decoded.ctx!==token)return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter,items:[],nextCursor:null};
   if(!order.includes(decoded.stream))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter,items:[],nextCursor:null};
   const items=[];
   let stream=decoded.stream,tuple=decoded.tuple,filmAfter=decoded.filmId;
@@ -237,15 +264,15 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
      const facts=factsOf(info,retries.get(row.film_id)||null);
      const include=filter==='eligible'?facts.eligibleNow===true:(facts.eligibleNow===true||facts.cause==='frontier_unknown');
      if(!include){resume=key;continue;}
-     if(items.length>=limit)return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,tuple:resume,filter,ctx:token})};
+     if(items.length>=limit)return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,tuple:resume,filter,ctx:token,auth})};
      items.push(itemOf(row.film_id,facts));
      resume=key;
     }
     if(sameKey(resume,tuple))throw new ComputedDiagnosticsError('read_incomplete','eligible page did not advance');
     tuple=resume;
-    if(items.length>=limit){
-     if(rows.length<PAGE){const following=nextStream();return {atomic:false,status:'recorded',filter,items,nextCursor:following?encodeCursor({stream:following,tuple:null,filmId:null,filter,ctx:token}):null};}
-     return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,tuple,filter,ctx:token})};
+     if(items.length>=limit){
+     if(rows.length<PAGE){const following=nextStream();return {atomic:false,status:'recorded',filter,items,nextCursor:following?encodeCursor({stream:following,tuple:null,filmId:null,filter,ctx:token,auth}):null};}
+     return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,tuple,filter,ctx:token,auth})};
     }
     if(rows.length<PAGE){stream=nextStream();tuple=null;filmAfter=null;}
     continue;
@@ -261,15 +288,15 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
     const info=inspected.get(row.film_id)||null;
     const base=factsOf(info,row);
     const facts=stream==='exhausted'?{...base,lane:info?laneOf(info):'unknown',eligibleNow:false,cause:'prediction_retry_exhausted',outstanding:true}:{...base,lane:info?laneOf(info):'unknown',eligibleNow:false,cause:'retry_backoff',outstanding:true};
-    if(items.length>=limit)return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,filmId:resumeId,filter,ctx:token})};
+    if(items.length>=limit)return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,filmId:resumeId,filter,ctx:token,auth})};
     items.push(itemOf(row.film_id,facts));
     resumeId=row.film_id;
    }
    if(resumeId===filmAfter)throw new ComputedDiagnosticsError('read_incomplete','retry page did not advance');
    filmAfter=resumeId;
    if(items.length>=limit){
-    if(rows.length<PAGE){const following=nextStream();return {atomic:false,status:'recorded',filter,items,nextCursor:following?encodeCursor({stream:following,tuple:null,filmId:null,filter,ctx:token}):null};}
-    return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,filmId:filmAfter,filter,ctx:token})};
+    if(rows.length<PAGE){const following=nextStream();return {atomic:false,status:'recorded',filter,items,nextCursor:following?encodeCursor({stream:following,tuple:null,filmId:null,filter,ctx:token,auth}):null};}
+    return {atomic:false,status:'recorded',filter,items,nextCursor:encodeCursor({stream,filmId:filmAfter,filter,ctx:token,auth})};
    }
    if(rows.length<PAGE){stream=nextStream();tuple=null;filmAfter=null;}
   }
@@ -300,7 +327,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const rows=await run(`SELECT film_id FROM film_prediction_retry WHERE ${where} ORDER BY film_id LIMIT ?`,[...binds,limit]);
   return rows.map(row=>row.film_id);
  }
- async function healthOverlay(records){
+ async function healthOverlay(records,run){
   const pic=await picture();
   const list=Array.isArray(records)?records:[];
   const resolved=[];
@@ -335,20 +362,27 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
    after=next;
    if(sample.length>=10&&sampleFrontier.length>=10)break;
   }
-  return {computed:true,membership,retries:retryMap,counts:{provenEligible:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt},sample,sampleFrontier,sampleDeferred:await sampleIds(pic.ctx,'deferred',10),sampleExhausted:await sampleIds(pic.ctx,'exhausted',10),hotPending:[],coldPending:[],pending:[],programmeRunId:null,observedAt:iso(pic.ctx.now),lastCheckAt:null,lastBatch:null,refreshedAt:null,frontier:frontierOf(pic)};
+  const clock=suppliedRun(run);
+  return {computed:true,membership,retries:retryMap,counts:{provenEligible:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt},sample,sampleFrontier,sampleDeferred:await sampleIds(pic.ctx,'deferred',10),sampleExhausted:await sampleIds(pic.ctx,'exhausted',10),hotPending:[],coldPending:[],pending:[],programmeRunId:null,observedAt:iso(pic.ctx.now),lastCheckAt:clock.lastCheckAt,lastBatch:clock.lastBatch,refreshedAt:null,frontier:frontierOf(pic)};
  }
  function retryDetail(row){
   if(!row)return {attempts:null,kind:null,retryAt:null,failedAt:null,lastRunId:null};
   return {attempts:Number.isInteger(row.attempts)?row.attempts:null,kind:typeof row.kind==='string'?row.kind:null,retryAt:stamp(row.retry_at),failedAt:stamp(row.failed_at),lastRunId:runId(row.last_run_id)};
  }
+ function laneWitness(lane){
+  return {exact:lane.exact,unclassified:lane.unclassified,unknownAge:lane.unknownAge,possibly:lane.possibly,oldestReadySinceMs:lane.oldestReadySinceMs??null,oldestAgeIsLowerBound:!!lane.oldestAgeIsLowerBound};
+ }
  function projectionVersion(pic,byStoredId,extras){
-  const known=Object.keys(byStoredId).sort().map(id=>{
-   const fact=byStoredId[id];
-   return ['k',id,fact.outstanding,fact.lane,fact.status,fact.attempts,fact.kind,fact.retryAt,fact.failedAt,fact.lastRunId].join('\u001f');
-  });
-  const extra=extras.map(item=>['x',item.filmId,item.status,item.lane,item.attempts,item.kind,item.retryAt,item.failedAt,item.lastRunId].join('\u001f')).sort();
-  const ctx=[pic.ctx.profileHash,pic.ctx.profileVersion,pic.ctx.programmeRunId,pic.ctx.fingerprintSchemaVersion,pic.ctx.fingerprintPromptVersion,pic.ctx.predictionPromptVersion].join('\u001f');
-  return 'c1.'+sha256Hex(known.join('\n')+'\n'+extra.join('\n')+'\n'+ctx);
+  const film=fact=>({outstanding:fact.outstanding??null,lane:fact.lane??null,status:fact.status??null,attempts:fact.attempts??null,kind:fact.kind??null,retryAt:fact.retryAt??null,failedAt:fact.failedAt??null,lastRunId:fact.lastRunId??null});
+  const known=Object.keys(byStoredId).sort().map(id=>({id,...film(byStoredId[id])}));
+  const extra=extras.map(item=>({id:item.filmId,...film(item)})).sort((left,right)=>left.id<right.id?-1:left.id>right.id?1:0);
+  const witness={
+   known,extras:extra,
+   context:{profileHash:pic.ctx.profileHash??null,profileVersion:pic.ctx.profileVersion??null,programmeRunId:pic.ctx.programmeRunId??null,fingerprintSchemaVersion:pic.ctx.fingerprintSchemaVersion??null,fingerprintPromptVersion:pic.ctx.fingerprintPromptVersion??null,predictionPromptVersion:pic.ctx.predictionPromptVersion??null},
+   counts:{proven:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt??null},
+   frontier:{hot:laneWitness(pic.hot),cold:laneWitness(pic.cold),recoveryWaiting:pic.recoveryWaiting},
+  };
+  return 'c1.'+sha256Hex(canon(witness));
  }
  async function limboOverlay(records){
   const pic=await picture();
