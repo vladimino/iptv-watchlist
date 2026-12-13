@@ -1300,45 +1300,34 @@ async function writeDiscoveryEventLegacy(env,event){
  const replaced=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagMatches:current.etag}});
  return replaced!==null?'written':'failed';
 }
-// AIR-489 / ADR 0166, AIR-939: read-side presentation only. A stored ratings film is named from the typed identity of
-// the Letterboxd id it already carries. A current title is applied only when that proof is the same Film as the
-// stored movie id. A Personal tmdb link never replaces a stored movie id and never supplies the canonical label
-// lookup; it names a historical line only when that line stored no movie id, through that movie's rated-admission
-// receipt. An owner conflict sets a response-only `titleState` so the screen can show it; the field is not part of
-// the stored event. A redirect is not given the survivor title, and a missing tier stays empty. Nothing is written.
+// AIR-489 / ADR 0166, AIR-939: read-side presentation only. The current title and a response-only conflict come from
+// the shared Events proof (`catalogEventFilmTitles`), which requires the stored movie id to be that Film's movie
+// claim. This function does not resolve titles again. It only fills a blank historical line from a rated-admission
+// receipt: the movie id the line already stores, or, when the line stored none, the verified Personal link. That
+// link never replaces a stored movie id. Nothing is written.
 async function presentRatingsEvents(env,events){
  try{
   const films=[];
   for(const event of events||[]){if(event?.type!=='ratings'||!event.details)continue;for(const group of ['added','updated','rated','resolved'])for(const film of Array.isArray(event.details[group])?event.details[group]:[])if(film&&typeof film.id==='string'&&!film.id.startsWith('tmdb_'))films.push(film);}
   if(!films.length)return;
-  const labels=await ratingsFilmLabels(env,[...new Set(films.map(film=>film.id))]);
   const movie=value=>value!=null&&/^[1-9]\d{0,11}$/.test(String(value))?String(value):null;
   const blank=film=>!(typeof film.title==='string'&&film.title.trim());
-  const sameFilm=(film,label)=>{const stored=movie(film.tmdb),proven=movie(label?.tmdb);return !stored||!proven||stored===proven;};
-  const open=film=>{const label=labels.get(film.id);return blank(film)&&!movie(film.tmdb)&&(!label||label.titleState==='unresolved');};
+  const open=film=>blank(film)&&!movie(film.tmdb);
   let linked=new Map();
-  const personalIds=[...new Set(films.filter(film=>open(film)&&( !labels.get(film.id)||sameFilm(film,labels.get(film.id)))).map(film=>film.id))];
+  const personalIds=[...new Set(films.filter(open).map(film=>film.id))];
   if(personalIds.length&&typeof LetterboxdFacts!=='undefined'&&typeof LetterboxdFacts.tmdbForLids==='function')try{const found=await LetterboxdFacts.tmdbForLids(env,personalIds);if(found)linked=found;}catch{linked=new Map();}
   const receiptMovies=new Set();
-  for(const film of films){const label=labels.get(film.id);if(label&&!sameFilm(film,label))continue;if(!blank(film)||(label&&label.titleState&&label.titleState!=='unresolved'))continue;const chosen=movie(film.tmdb)||(open(film)?movie(linked.get?.(film.id)):null);if(chosen)receiptMovies.add(chosen);}
+  for(const film of films){if(!blank(film))continue;const chosen=movie(film.tmdb)||(open(film)?movie(linked.get?.(film.id)):null);if(chosen)receiptMovies.add(chosen);}
   let admitted=new Map();
   if(receiptMovies.size&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.readAdmissions==='function')try{admitted=await CanonicalCatalogReader.readAdmissions(env,[...receiptMovies].map(id=>'film:tmdb:'+id));}catch{admitted=new Map();}
   for(const film of films){
-   const label=labels.get(film.id);
-   if(label&&!sameFilm(film,label))continue;
-   if(label?.titleState==='withheld'||label?.titleState==='title_missing')continue;
-   if(label?.titleState==='title_conflict'){film.titleState='title_conflict';continue;}
-   if(label?.titleState==='resolved'&&typeof label.title==='string'&&label.title&&blank(film)){
-    film.title=label.title;
-    if(!Number.isInteger(film.year)&&Number.isInteger(label.year))film.year=label.year;
-    if(!movie(film.tmdb)&&movie(label.tmdb))film.tmdb=movie(label.tmdb);
-    continue;
-   }
-   if(blank(film)&&(!label||label.titleState==='unresolved')){
-    const stored=movie(film.tmdb),chosen=stored||movie(linked.get?.(film.id)),receipt=chosen?admitted.get?.('film:tmdb:'+chosen)?.ratedAdmission:null;
-    const title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(label,receipt&&receipt.title):receipt&&typeof receipt.title==='string'?receipt.title:null;
-    if(title){film.title=title;if(!Number.isInteger(film.year))film.year=Number.isInteger(label.year)?label.year:receipt&&Number.isInteger(receipt.year)?receipt.year:null;if(!stored&&chosen)film.tmdb=chosen;}
-   }
+   if(!blank(film))continue;
+   const stored=movie(film.tmdb),chosen=stored||movie(linked.get?.(film.id)),receipt=chosen?admitted.get?.('film:tmdb:'+chosen)?.ratedAdmission:null;
+   const title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(null,receipt&&receipt.title):receipt&&typeof receipt.title==='string'?receipt.title:null;
+   if(!title)continue;
+   film.title=title;
+   if(!Number.isInteger(film.year)&&receipt&&Number.isInteger(receipt.year))film.year=receipt.year;
+   if(!stored&&chosen)film.tmdb=chosen;
   }
  }catch{}
 }
@@ -1379,13 +1368,14 @@ async function presentEventFilmTitles(env,events){
   for(const ref of refs){
    const title=titles.get(ref.key);
    if(typeof title==='string'&&title)ref.film.title=title;
-   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map){
-    const state=titles.states.get(ref.key);
-    if(state==='title_conflict')ref.film.titleState='title_conflict';
-    else if(state==='title_missing'&&titles.fallbacks instanceof Map){
-     const fallback=titles.fallbacks.get(ref.key);
-     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
-    }
+   const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
+   const state=titles.states instanceof Map?titles.states.get(ref.key):null;
+   // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
+   // title string remains. Started keeps its blank-title rule and is the only consumer of the original-title fallback.
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
+   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+    const fallback=titles.fallbacks.get(ref.key);
+    if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
   }
  }catch{}

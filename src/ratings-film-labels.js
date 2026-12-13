@@ -4,11 +4,12 @@
 // including when the stored localization projection is stale. An owner conflict elects no title and falls back to nothing.
 // A Film with no tier, and an id that is absent, unverified, conflicting or retired, gets no title. A redirect is not
 // labelled with the survivor's title: the year and the TMDB claim are the requested id's, so pairing them with the
-// survivor would name two Films, and the title is withheld. A found verdict's year and TMDB claim are the proven
-// Film's, not a physical `film:<id>` row that no longer owns the claim. Nothing here admits a Film, writes a claim
-// or emits a permalink. The metadata row's own title is not used. One gate covers identity, metadata and every title chunk.
-// Reads only.
-import {catalogMetadataFromD1,catalogReaderGate,catalogReaderStill} from './canonical-catalog-reader.js';
+// survivor would name two Films, and the title is withheld. A found verdict's year is the proven Film's own metadata
+// row, addressed by film.id, and its movie id is that verdict's one non-retired authorized movie claim. A spelling-keyed
+// metadata map is not that proof: it can overwrite one requested id with another Film. Nothing here admits a Film,
+// writes a claim or emits a permalink. The metadata row's own title is not used. One gate covers identity, the exact
+// film facts and every title chunk. Reads only.
+import {catalogFilmFactsById,catalogReaderGate,catalogReaderStill} from './canonical-catalog-reader.js';
 import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
 import {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch} from './film-aggregate-resolver.js';
 
@@ -62,27 +63,30 @@ export async function ratingsFilmLabels(env,ids){
  // entirely on a later open generation would otherwise mix with the metadata captured above. An all-invalid identity
  // batch reports no generation and is not a move.
  const sameGeneration=generation=>{if(generation!=null&&generation!==gate.generation)refuse('film_person_generation_moved');};
- // Identity first. The metadata read below is addressed at the Film the resolver proved, so a physical row that
- // merely shares the requested spelling cannot lend its year or movie claim to another Film's title.
+ // Identity first. Year is read afterwards by the proven film.id only. A physical row that shares the requested
+ // spelling, and a metadata map that copies one Film onto another id, cannot lend their year or movie claim.
  const identity=await resolveFilmIdentityBatch(env,wanted,{budget:createStatementBudget(IDENTITY_GATE_STATEMENTS+wanted.length*IDENTITY_MAX_ROUNDS)});
  sameGeneration(identity?.generation);
- const filmOf=new Map(),withheld=new Set(),provenKeys=[];
- const suffixOf=filmId=>typeof filmId==='string'&&filmId.startsWith('film:')?filmId.slice(5):null;
+ const filmOf=new Map(),withheld=new Map(),filmIds=[];
+ const oneMovie=list=>{const movies=(Array.isArray(list)?list:[]).map(value=>String(value)).filter(value=>TMDB.test(value));return movies.length===1?movies[0]:null;};
+ const sameRow=(facts,filmId)=>{const row=filmId&&facts.get(filmId);return row&&row.filmId===filmId?row:null;};
  wanted.forEach((id,index)=>{
   const result=identity.results[index];
   if(!result)refuse('canonical_read_unavailable');
   if(result.verdict==='unavailable')refuse(result.reason);
-  // A redirect's survivor title belongs to another Film. The year and movie claim below are the requested id's, so
-  // the survivor title is withheld rather than paired with them. The stored id is unchanged and no permalink is added.
-  if(result.verdict==='redirected'&&typeof result.filmId==='string')withheld.add(id);
-  else if(result.verdict==='found'&&typeof result.filmId==='string'){
-   filmOf.set(id,result.filmId);
-   const suffix=suffixOf(result.filmId);
-   if(suffix)provenKeys.push(suffix);
+  // A redirect's survivor title belongs to another Film. The year and movie claim below are the source Film's,
+  // addressed by the film id the verdict names, so the survivor title is withheld. The stored id is unchanged.
+  if(result.verdict==='redirected'&&typeof result.filmId==='string'){
+   const source=Array.isArray(result.redirectedFrom)?result.redirectedFrom[0]:null;
+   withheld.set(id,typeof source==='string'?source:null);
+   if(typeof source==='string')filmIds.push(source);
+  }else if(result.verdict==='found'&&typeof result.filmId==='string'){
+   filmOf.set(id,{filmId:result.filmId,tmdb:oneMovie(result.authorized?.tmdb_movie)});
+   filmIds.push(result.filmId);
   }
  });
- const meta=await catalogMetadataFromD1(env,[...new Set([...wanted,...provenKeys])],gate);
- const films=[...new Set(filmOf.values())],titles=new Map();
+ const facts=await catalogFilmFactsById(env,filmIds,gate);
+ const films=[...new Set([...filmOf.values()].map(item=>item.filmId))],titles=new Map();
  for(let at=0;at<films.length;at+=CANONICAL_READ_MAX_IDS){
   const answer=await displayTitles(env,films.slice(at,at+CANONICAL_READ_MAX_IDS));
   sameGeneration(answer?.generation);
@@ -90,26 +94,19 @@ export async function ratingsFilmLabels(env,ids){
   for(const [id,value] of answer.titles)titles.set(id,value);
  }
  await catalogReaderStill(env,gate);
- const described=(row)=>row&&typeof row==='object'?row:null;
- const yearOf=row=>row&&Number.isInteger(row.year)?row.year:null;
- const tmdbOf=row=>row&&row.tmdbId!=null&&TMDB.test(String(row.tmdbId))?String(row.tmdbId):null;
  for(const id of wanted){
   if(withheld.has(id)){
-   const source=described(meta[id]);
-   out.set(id,{...blank,titleState:'withheld',year:yearOf(source),tmdb:tmdbOf(source)});
+   const source=sameRow(facts,withheld.get(id));
+   out.set(id,{...blank,titleState:'withheld',year:source?source.year:null,tmdb:source?oneMovie(source.tmdb):null});
    continue;
   }
   const proven=filmOf.get(id);
-  if(!proven){
-   const source=described(meta[id]);
-   out.set(id,{...blank,titleState:'unresolved',year:yearOf(source),tmdb:tmdbOf(source)});
-   continue;
-  }
-  // Equal marker generations do not make the requested spelling's row the proven Film. Without that row, the
-  // canonical title is withheld rather than paired with the other Film's year and movie claim.
-  const same=described(meta[suffixOf(proven)]);
-  if(!same){out.set(id,{...blank,titleState:'withheld',year:null,tmdb:null});continue;}
-  out.set(id,{...titleOf(titles.get(proven)),year:yearOf(same),tmdb:tmdbOf(same)});
+  if(!proven){out.set(id,{...blank,titleState:'unresolved',year:null,tmdb:null});continue;}
+  const row=sameRow(facts,proven.filmId);
+  // The exact row has to be that Film. A missing row, or a movie the identity verdict did not authorize, is withheld
+  // rather than paired with another Film's year or claim.
+  if(!row||(proven.tmdb&&row.tmdb.length&&!row.tmdb.includes(proven.tmdb))){out.set(id,{...blank,titleState:'withheld',year:null,tmdb:null});continue;}
+  out.set(id,{...titleOf(titles.get(proven.filmId)),year:row.year,tmdb:proven.tmdb});
  }
  return out;
 }

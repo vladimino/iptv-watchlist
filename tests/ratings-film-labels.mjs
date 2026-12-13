@@ -301,7 +301,7 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  for(let i=0;i<50;i++){film(pageFile,'film:p'+i,[['letterboxd','page-'+i]]);dimension(pageFile,'film:p'+i,'Страница '+i);}
  const pageDb=d1Standin(pageFile);
  await R.labelledChanges({DB:pageDb,R2:noR2,BUCKET:bucket},{added:Array.from({length:50},(_,i)=>({id:'page-'+i,rating:4})),updated:[],rated:[],resolved:[]});
- assert.equal(pageDb.calls.queries,38,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
+ assert.equal(pageDb.calls.queries,34,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
  assert.equal(pageDb.calls.batches,0);
 }
 
@@ -364,6 +364,34 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.notEqual(label.tmdb,'9');
 }
 
+// Two Films whose ids and Letterboxd spellings cross. The metadata map must not give one Film the other's year or movie.
+{
+ const file=database();
+ film(file,'film:B',[['letterboxd','C'],['tmdb','9']]);
+ meta(file,'film:B',2009);
+ dimension(file,'film:B','Би');
+ film(file,'film:A',[['letterboxd','B'],['tmdb','8']]);
+ meta(file,'film:A',2008);
+ dimension(file,'film:A','А');
+ const expect=(map,id,title,year,tmdb)=>{
+  const label=map.get(id);
+  shape(label);
+  assert.equal(label.title,title,id);
+  assert.equal(label.titleState,'resolved',id);
+  assert.equal(label.year,year,id);
+  assert.equal(label.tmdb,tmdb,id);
+ };
+ const forward=['C','B'],backward=['B','C'];
+ const first=await ask(file,forward);
+ const second=await ask(file,backward);
+ assert.deepEqual(forward,['C','B']);
+ assert.deepEqual(backward,['B','C']);
+ for(const {map} of [first,second]){
+  expect(map,'C','Би',2009,'9');
+  expect(map,'B','А',2008,'8');
+ }
+}
+
 // GET /api/events: a stored movie id that is not the current claim is not given that claim's title, and a proven
 // owner conflict is visible to the renderer without a stored field. A personal-facts link to the other movie is installed and ignored.
 {
@@ -380,6 +408,13 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  ownerEntry(file,'k-b','film:clash','Название Б');
  film(file,'film:bare',[['letterboxd','bare-lid'],['tmdb','4']]);
  meta(file,'film:bare',1988);
+ film(file,'film:only',[['letterboxd','only-lid']]);
+ meta(file,'film:only',1977);
+ dimension(file,'film:only','Только лист');
+ film(file,'film:open',[['letterboxd','open-lid']]);
+ meta(file,'film:open',2001);
+ ownerEntry(file,'k-c','film:open','Открытое А');
+ ownerEntry(file,'k-d','film:open','Открытое Б');
  film(file,'film:source',[['letterboxd','old-heat'],['tmdb','9']]);
  film(file,'film:survivor',[['tmdb','6']]);
  redirect(file,'film:source','film:survivor');
@@ -393,6 +428,9 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
   {id:'bare-lid',title:null,year:1988,tmdb:'4',rating:2},
   {id:'old-heat',title:null,year:1994,tmdb:'9',rating:5},
   {id:'gone-lid',title:'Старое удаление',year:1980,rating:2},
+  {id:'only-lid',title:null,year:1977,tmdb:'5',rating:4},
+  {id:'open-lid',title:null,year:2001,tmdb:'2',rating:4},
+  {id:'tmdb_3',title:null,year:1999,tmdb:'3',rating:1},
  ],updated:[],rated:[],resolved:[]}};
  const bucket=makeBucket();
  bucket.set(key,stored);
@@ -423,17 +461,27 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.notEqual(redirected.title,'Жара выжившего');
  assert.equal(redirected.tmdb,'9');
  assert.equal(byId('gone-lid').title,'Старое удаление');
+ const only=byId('only-lid');
+ assert.equal(only.title,null);
+ assert.equal(only.titleState,undefined);
+ assert.equal(only.tmdb,'5');
+ assert.notEqual(only.title,'Только лист');
+ const open=byId('open-lid');
+ assert.equal(open.title,null);
+ assert.equal(open.titleState,undefined,'a conflict is not shown when the stored movie is not that Film\'s claim');
+ assert.equal(open.tmdb,'2');
+ assert.equal(byId('tmdb_3').titleState,'title_conflict');
  assert.equal(personal,0,'the personal-facts link is not read');
  assert.equal(JSON.stringify(bucket.value(key)),before,'the stored event is not rewritten');
  assert.equal(db.calls.batches,0);
- assert.equal(db.calls.queries,65,'this five-film page, measured, not a cap: identity, the proven Film metadata, display titles, and the AIR-721 overlay');
+ assert.equal(db.calls.queries,36,'this page, measured, not a cap: the receipt path and the shared Events title proof');
  const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
  page.details=body.events.find(event=>event.id==='mix').details;
  const html=vm.runInContext('ratingsDetailsHTML(details)',page);
  assert.match(html,/Названия расходятся \(1999\)/);
  assert.match(html,/Название недоступно/);
- assert.ok(!html.includes('Текущий')&&!html.includes('Жара выжившего')&&!html.includes('Старая строка'));
+ assert.ok(!html.includes('Текущий')&&!html.includes('Жара выжившего')&&!html.includes('Старая строка')&&!html.includes('Только лист'));
  assert.ok(html.includes('Старое удаление'));
 }
 
