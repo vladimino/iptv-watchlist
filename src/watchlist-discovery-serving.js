@@ -20,20 +20,35 @@ export const REFUSAL_LOOKUPS=20;
 export const SERVING_STATES=Object.freeze(['pending','breach','failed']);
 
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
-const ROWS="SELECT a.snapshot_id AS snapshot_id, a.kind AS kind, a.lid AS lid, a.watchlist_version AS version, a.slot_key AS slot_key, a.committed_at AS committed_at, a.closed_at AS ack_closed_at, a.slot_status AS ack_slot_status, a.identity AS identity, a.programme_generation AS programme, a.state AS state, a.due_at AS due_at, a.reason AS reason, a.breach AS breach, a.metadata_state AS metadata_state, a.serving_state AS serving_state, a.revision AS revision, s.closed_at AS slot_closed_at, s.status AS slot_status FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due LEFT JOIN letterboxd_slot s ON s.slot_key=a.slot_key WHERE a.state IN ('pending','failed') ORDER BY a.state, a.due_at, a.watchlist_version, a.kind, a.lid LIMIT ?";
+const ROWS="SELECT a.snapshot_id AS snapshot_id, a.kind AS kind, a.lid AS lid, a.watchlist_version AS version, a.slot_key AS slot_key, a.committed_at AS committed_at, a.closed_at AS ack_closed_at, a.slot_status AS ack_slot_status, a.identity AS identity, a.programme_generation AS programme, a.state AS state, a.due_at AS due_at, a.reason AS reason, a.breach AS breach, a.metadata_state AS metadata_state, a.serving_state AS serving_state, a.revision AS revision, s.slot_key AS slot_found, s.closed_at AS slot_closed_at, s.status AS slot_status FROM watchlist_discovery_ack a INDEXED BY watchlist_discovery_ack_due LEFT JOIN letterboxd_slot s ON s.slot_key=a.slot_key WHERE a.state IN ('pending','failed') ORDER BY a.state, a.due_at, a.watchlist_version, a.kind, a.lid LIMIT ?";
 const CLOSED=new Set(['finished','error','interrupted','skipped_missed']);
+
+const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const OPEN=new Set(['claimed','running']);
+const validTime=value=>typeof value==='string'&&ISO.test(value)&&Number.isFinite(Date.parse(value));
+// The clock is claimed only from a valid `closed_at`. Without one, `open` needs the live slot row in a non-terminal status; a missing slot row is `missing`, and a terminal or
+// unknown status without a valid time is `unknown`. Neither is proof of an open slot, so neither starts or stops the ceiling.
+function clockOf(row){
+ const stored=row.ack_closed_at??null,live=row.slot_closed_at??null;
+ const raw=stored??live;
+ const status=(stored!==null?row.ack_slot_status:row.slot_status??row.ack_slot_status)??null;
+ if(raw!==null){
+  if(!validTime(raw))return {closedAt:null,slot:'invalid',slotStatus:status};
+  return {closedAt:raw,slot:status==='finished'?'finished':CLOSED.has(status)?'failed':'unknown',slotStatus:status};
+ }
+ if(row.slot_found===null||row.slot_found===undefined)return {closedAt:null,slot:'missing',slotStatus:status};
+ return {closedAt:null,slot:OPEN.has(row.slot_status)?'open':'unknown',slotStatus:status};
+}
 
 // Pure. One receipt as the readout reports it. `success` is always false: a settled or cancelled receipt is never read here.
 export function servingOutcome(row,{programmeGeneration=null,now=Date.now()}={}){
- const closedAt=row.ack_closed_at||row.slot_closed_at||null;
- const slotStatus=(row.ack_closed_at?row.ack_slot_status:row.slot_status||row.ack_slot_status)||null;
- const slot=!closedAt?'open':slotStatus==='finished'?'finished':CLOSED.has(slotStatus)?'failed':'unknown';
- const closedMs=closedAt?Date.parse(closedAt):NaN;
+ const clock=clockOf(row);
+ const closedMs=clock.closedAt?Date.parse(clock.closedAt):NaN;
  const breach=row.breach||(row.state==='pending'&&Number.isFinite(closedMs)&&now-closedMs>SETTLE_CEILING_MS?'ceiling':null);
  const generation=typeof programmeGeneration!=='string'||!programmeGeneration?'unknown':row.programme===programmeGeneration?'current':'earlier';
  return {
   occurrence:{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version)},
-  clock:{source:'slot_closed_at',slotKey:row.slot_key??null,closedAt,slot,slotStatus,committedAt:row.committed_at??null,ceilingAt:Number.isFinite(closedMs)?new Date(closedMs+SETTLE_CEILING_MS).toISOString():null},
+  clock:{source:'slot_closed_at',slotKey:row.slot_key??null,closedAt:clock.closedAt,slot:clock.slot,slotStatus:clock.slotStatus,committedAt:row.committed_at??null,ceilingAt:Number.isFinite(closedMs)?new Date(closedMs+SETTLE_CEILING_MS).toISOString():null},
   programmeGeneration:row.programme,generation,
   state:row.state==='failed'?'failed':breach?'breach':'pending',
   reason:row.reason??null,breach:breach??null,
@@ -41,6 +56,18 @@ export function servingOutcome(row,{programmeGeneration=null,now=Date.now()}={})
   dueAt:row.due_at??null,revision:Number(row.revision),success:false,
  };
 }
+
+// A receipt row the readout can stand on: its key, version, state, pin and revision are typed. Anything else is a malformed read, never an empty or partial success.
+const STATES=new Set(['pending','failed']);
+export function wellFormedReceipt(row){
+ return !!row&&typeof row==='object'&&typeof row.snapshot_id==='string'&&row.snapshot_id!==''&&(row.kind==='added'||row.kind==='removed')&&typeof row.lid==='string'&&row.lid!==''
+  &&Number.isInteger(Number(row.version))&&Number(row.version)>=1&&STATES.has(row.state)&&typeof row.programme==='string'&&row.programme!==''&&Number.isInteger(Number(row.revision))&&Number(row.revision)>=1
+  &&typeof row.slot_key==='string'&&(row.state!=='pending'||validTime(row.due_at));
+}
+
+// The settler's occurrence rule (`occurrenceOf` in watchlist-discovery-settle.js, OCCURRENCE_LIVE in the receipt writer), for every candidate in ONE statement: a later receipt of the
+// same lid in ANY state, or a later Watchlist change of the lid, supersedes the occurrence; otherwise it is live only while the lid is a member of the pinned snapshot.
+const LIVENESS="SELECT json_extract(c.value,'$.lid') AS lid, json_extract(c.value,'$.version') AS version, EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.lid=json_extract(c.value,'$.lid') AND a.watchlist_version>CAST(json_extract(c.value,'$.version') AS INTEGER)) OR EXISTS (SELECT 1 FROM watchlist_change w JOIN watchlist_snapshot s ON s.snapshot_id=w.snapshot_id WHERE w.lid=json_extract(c.value,'$.lid') AND s.version>CAST(json_extract(c.value,'$.version') AS INTEGER)) AS later, EXISTS (SELECT 1 FROM watchlist_snapshot s JOIN watchlist_member m ON m.snapshot_id=s.snapshot_id WHERE s.snapshot_id=? AND s.version=? AND m.lid=json_extract(c.value,'$.lid')) AS member FROM json_each(?) c";
 
 // The typed refusal state of a lid's identity proposition through the ADR 0241 ledger reduction and the same family status the refusal writer checks: 'recorded' | 'none_recorded' |
 // 'unavailable' (family not installed) | 'conflict' (the withdrawal walk does not settle) | 'unknown' (a damaged schema). Read-only; the family status is read once per readout.
@@ -58,33 +85,60 @@ export function ledgerRefusalOf(source){
 // `refusalOf(lid)` answers one of those states; the default is `ledgerRefusalOf(source)`.
 // A recorded in-force refusal (a TV, video, adult or import-refused policy answer) turns the silent `identity_unresolved` into `identity_refused`: still pending, never success,
 // absence or a terminal failure, and it keeps its ceiling breach. A refusal is evidence, not proof of absence (ADR 0241 decision 6).
-export async function readServingReadout(source,{memberLids=[],programmeGeneration=null,now=Date.now(),refusalOf=ledgerRefusalOf(source),limit=SERVING_LIMIT}={}){
+// `snapshot` is the Watchlist snapshot the response was composed from ({version, snapshotId}); membership, liveness and completeness are bound to it. Without a provable pin
+// nothing is attached. A promotion during the read (the current pointer is re-read last) leaves the readout `moved`, incomplete and unattached.
+export async function readServingReadout(source,{memberLids=[],snapshot=null,programmeGeneration=null,now=Date.now(),refusalOf=ledgerRefusalOf(source),limit=SERVING_LIMIT}={}){
  const summary=await readHandoffSummary(source);
  if(!summary.ok)return {ok:false,reason:summary.reason||'unavailable'};
  if(!summary.present)return {ok:true,present:false};
+ const pinVersion=Number(snapshot?.version);
+ if(!Number.isInteger(pinVersion)||typeof snapshot?.snapshotId!=='string'||!snapshot.snapshotId)return {ok:false,reason:'snapshot_unpinned'};
+ if(summary.watermark!==null&&summary.watermark>summary.current)return {ok:false,reason:'watermark_ahead'};
+ const base={capture:summary.capture,watermark:summary.watermark,current:summary.current,snapshotVersion:pinVersion,programmeGeneration:typeof programmeGeneration==='string'?programmeGeneration:null};
+ const moved=()=>({ok:true,present:true,complete:false,moved:true,overflow:false,behind:false,...base,counts:{pending:0,breach:0,failed:0},superseded:0,removals:0,outside:0,films:{}});
+ if(summary.current!==pinVersion)return moved();
  const db=database(source);
  const cap=Math.max(1,Math.min(SERVING_LIMIT,Number(limit)||SERVING_LIMIT));
  let rows;
- try{rows=(await db.prepare(ROWS).bind(cap+1).all())?.results??[];}catch{return {ok:false,reason:'unavailable'};}
+ try{
+  const out=await db.prepare(ROWS).bind(cap+1).all();
+  if(!out||!Array.isArray(out.results))return {ok:false,reason:'malformed_read'};
+  rows=out.results;
+ }catch{return {ok:false,reason:'unavailable'};}
+ if(!rows.every(wellFormedReceipt))return {ok:false,reason:'malformed_receipt'};
  const overflow=rows.length>cap;
  const members=new Set(memberLids.map(String));
- const latest=new Map();
- let superseded=0,removals=0,outside=0;
+ let removals=0,outside=0;
+ const candidates=[];
  for(const row of rows.slice(0,cap)){
   if(row.kind==='removed'){removals++;continue;}
-  if(!members.has(String(row.lid))){outside++;continue;}
-  const held=latest.get(row.lid);
-  if(held&&Number(held.version)>=Number(row.version)){superseded++;continue;}
-  if(held)superseded++;
+  if(!members.has(row.lid)||Number(row.version)>pinVersion){outside++;continue;}
+  candidates.push(row);
+ }
+ let live=new Map();
+ if(candidates.length){
+  try{
+   const out=await db.prepare(LIVENESS).bind(snapshot.snapshotId,pinVersion,JSON.stringify(candidates.map(row=>({lid:row.lid,version:Number(row.version)})))).all();
+   if(!out||!Array.isArray(out.results)||out.results.length!==candidates.length)return {ok:false,reason:'malformed_read'};
+   for(const item of out.results)live.set(item.lid+'\u0000'+Number(item.version),Number(item.later)===0&&Number(item.member)===1);
+  }catch{return {ok:false,reason:'unavailable'};}
+ }
+ let superseded=0;
+ const latest=new Map();
+ for(const row of candidates){
+  if(live.get(row.lid+'\u0000'+Number(row.version))!==true){superseded++;continue;}
   latest.set(row.lid,row);
  }
+ try{
+  const after=await db.prepare('SELECT version FROM watchlist_current WHERE id=1').first();
+  if(Number(after?.version)!==pinVersion)return moved();
+ }catch{return {ok:false,reason:'unavailable'};}
  const films={};
  let lookups=0;
  for(const [lid,row] of latest){
   const outcome=servingOutcome(row,{programmeGeneration,now});
   if(outcome.reason==='identity_unresolved'&&outcome.state!=='failed'){
-   if(typeof refusalOf!=='function')outcome.identityEvidence='not_checked';
-   else if(lookups>=REFUSAL_LOOKUPS)outcome.identityEvidence='not_checked';
+   if(typeof refusalOf!=='function'||lookups>=REFUSAL_LOOKUPS)outcome.identityEvidence='not_checked';
    else{
     lookups++;
     let answer;
@@ -98,5 +152,5 @@ export async function readServingReadout(source,{memberLids=[],programmeGenerati
  const behind=summary.baseline!=='installed'||summary.sourceAhead===true||summary.pendingHandoff===true;
  const counts={pending:0,breach:0,failed:0};
  for(const outcome of Object.values(films))counts[outcome.state]++;
- return {ok:true,present:true,complete:!overflow&&!behind,overflow,behind,capture:summary.capture,watermark:summary.watermark,current:summary.current,programmeGeneration:typeof programmeGeneration==='string'?programmeGeneration:null,counts,superseded,removals,outside,films};
+ return {ok:true,present:true,complete:!overflow&&!behind,moved:false,overflow,behind,...base,counts,superseded,removals,outside,films};
 }

@@ -1598,11 +1598,12 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  return doc;
 }
 // ADR 0232 decision 6 (AIR-743): the serving readout of the acknowledgement receipts, attached to the members it names. Read-only; absent acknowledgement objects leave the
-// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success.
+// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success. A legacy response without a composed snapshot is left unchanged: no
+// receipt can be bound to its membership.
 async function watchlistDiscoveryReadout(env,data,pinned){
- if(!data||!Array.isArray(data.films))return data;
+ if(!data||!Array.isArray(data.films)||!data.snapshot)return data;
  let out;
- try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),programmeGeneration:pinned?.epgPin?.programmeRunId??null});}
+ try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),snapshot:data.snapshot??null,programmeGeneration:pinned?.epgPin?.programmeRunId??null});}
  catch{out={ok:false,reason:'unavailable'};}
  if(out.ok&&!out.present)return data;
  if(!out.ok)return {...data,discovery:{contract:'adr-0232-d6',state:'unknown',reason:out.reason,complete:false,success:false}};
