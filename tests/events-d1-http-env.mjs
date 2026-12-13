@@ -17,7 +17,7 @@ const connect=(file,budget={})=>{const fake=fakeEndpoint(file);return {...create
 const AT='2026-12-05T10:00:00.000Z';
 const refs=(n,tag)=>Array.from({length:n},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`${tag}-${i}`,title:`Фильм ${i}`,year:2000+(i%25),tmdb:String(100000+i)}));
 const META={uuid:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),name:'iptv-scratch-events'};
-const SCHEMA=Number(sqliteSync(['-json',migratedD1(),'SELECT version FROM schema_contract WHERE id=1'],{encoding:'utf8'}).stdout.match(/"version":\s*(\d+)/)[1]);
+const SCHEMA=Number(sqliteSync(['-json',migratedD1(74),'SELECT version FROM schema_contract WHERE id=1'],{encoding:'utf8'}).stdout.match(/"version":\s*(\d+)/)[1]);
 const code=async p=>{try{await p;return null;}catch(error){return error.code||error.name||error.message;}};
 
 // the hard budget is enforced BEFORE a request: nothing is sent past it
