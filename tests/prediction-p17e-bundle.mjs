@@ -225,6 +225,49 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal(bundle.queueCount({hotCount:undefined},'hotCount'),0,'the legacy document keeps its absent-counter-is-zero meaning');
  assert.deepEqual(status.legacy,[]);assert.deepEqual(status.legacyR2,[]);
 }
+// The PUBLIC pipeline projection under `film_id`: the canonical next Hot ids are composed with the legacy-keyed Discovery catalog through the proven identity (one catalog Film per canonical Film),
+// never by key equality; an unresolved, conflicting, redirected, absent-from-catalog or doubly-catalogued Film keeps its canonical id with typed-unknown fields.
+{
+ const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
+ const HOT=['film:tmdb:6','film:tmdb:9','film:tmdb:10','film:tmdb:11','film:tmdb:12'];
+ const PROVIDERS={
+  admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'},
+  hot:{sql:"SELECT id AS film_id,0 AS rank,3600000 AS expires_in_ms,1 AS available,0 AS earliest_start_ms FROM film WHERE id IN ("+HOT.map(id=>"'"+id+"'").join(',')+")"},
+ };
+ const seam={
+  route:async()=>({route:'film_id',token:'t1'}),
+  planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'}),
+ };
+ const base=await L.baseWorld();
+ L.film(base,'film:tmdb:6',[['tmdb','6']]);
+ L.film(base,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);
+ L.film(base,'film:tmdb:10',[['tmdb','10',1,1]]);
+ L.film(base,'film:tmdb:11',[['tmdb','11']]);
+ L.film(base,'film:tmdb:12',[['tmdb','12'],['letterboxd','l12']]);
+ const file=await L.publishWorld(base,{films:[]});
+ const admit=(id,tmdb,title)=>`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES (${L.q(id)},${L.q(tmdb)},'movie',${L.q('tmdb:'+tmdb)},'run-2',1,'current',${L.q(JSON.stringify({id,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title,discoveredAt:L.AT}))});`;
+ L.sqlite(file,admit('tmdb_6','6','Six')+admit('l9','9','Nine by lid')+admit('tmdb_10','10','Ten')+admit('tmdb_12','12','Twelve')+admit('l12','1200','Twelve again'));
+ const bundle=L.loadBundle('seam',{seam});
+
+ const status=await call(bundle,file,(b,env)=>b.discoveryPipelineStatus(env));
+ assert.equal(status.error,null,String(status.error));
+ const rows=Object.fromEntries((status.out.pipeline?.nextHotPredictions??status.out.nextHotPredictions??[]).map(row=>[row.filmId,row]));
+ assert.deepEqual(Object.keys(rows).sort(),[...HOT].sort(),'the public projection lists the canonical next Hot ids: '+JSON.stringify(status.out).slice(0,600));
+ assert.deepEqual([rows['film:tmdb:6'].title,rows['film:tmdb:6'].tmdbId,rows['film:tmdb:6'].identity],['Six','6','proven'],'a legacy-keyed catalog Film is composed through the proven identity');
+ assert.deepEqual([rows['film:tmdb:9'].title,rows['film:tmdb:9'].identity],['Nine by lid','proven'],'an alias spelling (the lid) of the same Film');
+ assert.deepEqual([rows['film:tmdb:10'].title,rows['film:tmdb:10'].identity],[null,'identity_unknown'],'a conflicting claim is not composed with the catalog Film of the same number');
+ assert.deepEqual([rows['film:tmdb:11'].title,rows['film:tmdb:11'].identity],[null,'not_in_catalog']);
+ assert.deepEqual([rows['film:tmdb:12'].title,rows['film:tmdb:12'].identity],[null,'catalog_conflict'],'two catalog Films for one canonical Film: no guess');
+ assert.ok(rows['film:tmdb:6'].hot!==undefined&&rows['film:tmdb:6'].discoveredAt===L.AT);
+ assert.deepEqual(status.legacy,[]);assert.deepEqual(status.legacyR2,[]);
+ // A redirected id is not composed under the survivor's catalog Film.
+ L.sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:old:6',1,'"+L.AT+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:6','film:tmdb:6','"+L.AT+"');");
+ const redirected=await call(bundle,file,(b,env)=>b.nextHotRows(env,{computed:true},['film:old:6'],{tmdb_6:{id:'tmdb_6',title:'Six'}}));
+ assert.deepEqual([redirected.out[0].title,redirected.out[0].identity],[null,'redirected']);
+ const legacy=await call(bundle,file,(b,env)=>b.nextHotRows(env,{computed:false},['tmdb_6'],{tmdb_6:{id:'tmdb_6',title:'Six',tmdbId:'6'}}));
+ assert.deepEqual([legacy.out[0].title,legacy.out[0].identity],['Six',undefined],'the legacy queue keeps its direct catalog lookup and its row shape');
+}
 // Moods under `film_id`: a successful canonical fold (each Film once, by canonical film.id), the conflicted Film counted unverified, no legacy statement; legacy keeps its whole-index fold.
 {
  const bundle=L.loadBundle('seam',{seam:routeOf('film_id')});
