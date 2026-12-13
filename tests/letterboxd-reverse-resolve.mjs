@@ -114,8 +114,8 @@ const sha=text=>crypto.createHash('sha256').update(String(text)).digest('hex');
  assert.notEqual((await classify({kind:'refusal',policy:'video'})).digest,refused.digest);
  assert.equal((await classify({kind:'refusal',policy:'because I said so'})).state,'unresolved','an unknown policy is never a refusal');
  assert.equal((await classify({kind:'response',status:200,headers:headers({}),html:'<html><body>This film cannot be imported (Adult)</body></html>',finalUrl:LANDING})).state,'unresolved','a refusal is never inferred from page text');
- // the read-only state: only `not_imported` permits an import
- assert.deepEqual(await classify({kind:'not_imported'}),{state:'not_imported'});
+ // `not_imported` no longer exists in the contract (owner decision 2026-12-13): it is an unknown answer shape, never a permission for anything
+ assert.deepEqual([(await classify({kind:'not_imported'})).state,(await classify({kind:'not_imported'})).reason],['unresolved','answer_shape_unknown']);
  // backoff: the accepted classes, bounded
  assert.deepEqual([1,2,3,6,7,50].map(n=>reverseRetryDelayMs('transport',n)/60000),[15,30,60,480,480,480]);
  assert.deepEqual([1,2,3,5,9].map(n=>reverseRetryDelayMs('definite',n)/3600000),[12,24,48,48,48]);
@@ -165,67 +165,62 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
  assert.deepEqual([c.ok,c.reason,c.retry,c.until,cooling.calls],[false,'upstream_cooldown','transport','2026-12-06T11:00:00.000Z',[]]);
 }
 {
- // READ FIRST: an existing landing settles with NO import (a finished earlier import, a lost reply of an earlier call, another route)
- const t=script([ok()],[]);
- const out=await run(t);
- assert.equal(out.ok,true,JSON.stringify(out));
- assert.deepEqual([out.pair.tmdb,out.pair.lid,out.pair.kind,out.pair.sourceCode,out.calls],['10750','1Vuo','page_check','1Vuo',{read:1,import:0}]);
- assert.equal(out.evidence.row.sourceRoot,out.pair.proofDigest);
- assert.deepEqual(t.calls,['readState']);
- // not imported -> exactly ONE import -> verified
- const u=script([{kind:'not_imported'}],[ok()]);
+ // THE FIRST IMPORT IS DIRECT: no read, no search and no recognizer precedes it (owner decision 2026-12-13, AIR-825)
+ const u=script([],[ok()]);
  const imported=await run(u);
- assert.deepEqual([imported.ok,imported.calls,u.calls],[true,{read:1,import:1},['readState','resolveOrImport']]);
+ assert.equal(imported.ok,true,JSON.stringify(imported));
+ assert.deepEqual([imported.pair.tmdb,imported.pair.lid,imported.pair.kind,imported.pair.sourceCode,imported.calls,u.calls],['10750','1Vuo','page_check','1Vuo',{read:0,import:1},['resolveOrImport']]);
+ assert.equal(imported.evidence.row.sourceRoot,imported.pair.proofDigest);
+ assert.equal('importSent' in imported||'priorImport' in imported,false,'a verified answer carries no retry handoff');
  // LOST REPLY of the import: ONE read-only reconciliation finds the landing; the import is never replayed
- for(const lost of [{kind:'failure',cause:'timeout'},new Error('socket hang up'),status(503),{kind:'pending'}]){
-  const l=script([{kind:'not_imported'},ok()],[lost]);
+ for(const lost of [{kind:'failure',cause:'timeout'},new Error('socket hang up'),status(503),{kind:'pending'},{kind:'not_imported'}]){
+  const l=script([ok()],[lost]);
   const found=await run(l);
   assert.equal(found.ok,true,JSON.stringify([lost,found]));
-  assert.deepEqual([found.calls,l.calls],[{read:2,import:1},['readState','resolveOrImport','readState']],'reconciled by reading, never by a second import');
+  assert.deepEqual([found.calls,l.calls],[{read:1,import:1},['resolveOrImport','readState']],'reconciled by reading, never by a second import');
  }
- // the reconciliation still sees nothing / pending: unresolved, import sent, NO replay, retry is the caller's under backoff
- for(const after of [{kind:'not_imported'},{kind:'pending'},status(503)]){
-  const l=script([{kind:'not_imported'},after],[{kind:'failure',cause:'timeout'}]);
+ // the reconciliation still sees nothing / pending: unresolved, import sent, NO replay, no absence claim; retry is the caller's under backoff
+ for(const after of [{kind:'pending'},status(503),status(404),{kind:'failure',cause:'network'}]){
+  const l=script([after],[{kind:'failure',cause:'timeout'}]);
   const out=await run(l);
-  assert.deepEqual([out.ok,out.reason,out.importSent,out.importOutcome,out.retry,out.calls],[false,'timeout',true,'unknown','transport',{read:2,import:1}],JSON.stringify([after,out]));
-  assert.deepEqual(l.calls,['readState','resolveOrImport','readState']);
+  assert.deepEqual([out.ok,out.reason,out.importSent,out.importOutcome,out.retry,out.calls],[false,'timeout',true,'unknown','transport',{read:1,import:1}],JSON.stringify([after,out]));
+  assert.deepEqual(l.calls,['resolveOrImport','readState']);
+  assert.equal(JSON.stringify(out).includes('proven_absent'),false);
  }
- // an import that answers 'not_imported' is not effective and is not repeated
- const noop=script([{kind:'not_imported'}],[{kind:'not_imported'}]);
- const n=await run(noop);
- assert.deepEqual([n.ok,n.reason,n.importSent,noop.calls],[false,'import_not_effective',true,['readState','resolveOrImport']]);
- // a read that is itself uncertain never imports
- for(const first of [status(503),{kind:'failure',cause:'network'},{kind:'pending'},status(404),ok('<html></html>')]){
-  const r=script([first],[]);
-  const out=await run(r);
-  assert.deepEqual([out.ok,out.calls,r.calls],[false,{read:1,import:0},['readState']],JSON.stringify(first));
- }
- // a 429 / 403 / challenge from the read or from the import: written to the shared cooldown ONCE, and nothing is read or sent after it
+ // a 429 / 403 / challenge from the import: written to the shared cooldown ONCE, and nothing is read or sent after it
  for(const [stopAnswer,reason] of [[status(429),'rate_limited'],[status(403),'forbidden'],[{kind:'response',status:200,headers:headers({'cf-mitigated':'challenge'}),html:'<html></html>',finalUrl:LANDING},'challenge']]){
-  const cd=fakeCooldown(),onRead=script([stopAnswer],[]);
-  const a=await run(onRead,{cooldown:cd});
-  assert.deepEqual([a.ok,a.reason,a.calls,onRead.calls],[false,reason,{read:1,import:0},['readState']]);
+  const cd=fakeCooldown(),onImport=script([],[stopAnswer]);
+  const b=await run(onImport,{cooldown:cd});
+  assert.deepEqual([b.ok,b.reason,b.importSent,onImport.calls],[false,reason,true,['resolveOrImport']],'no reconciliation read after a cooldown signal: the scope is paused');
   assert.equal(cd.log.filter(item=>item[0]==='after').length,1,'recorded once in the shared cooldown');
-  const cd2=fakeCooldown(),onImport=script([{kind:'not_imported'}],[stopAnswer]);
-  const b=await run(onImport,{cooldown:cd2});
-  assert.deepEqual([b.ok,b.reason,b.importSent,onImport.calls],[false,reason,true,['readState','resolveOrImport']],'no reconciliation read after a cooldown signal: the scope is paused');
+  // the same signal on the read of a caller that holds a prior record stops it at once too
+  const cd2=fakeCooldown(),onRead=script([stopAnswer],[]);
+  const a=await run(onRead,{cooldown:cd2,priorImport:{sent:true,at:'2026-12-06T09:30:00.000Z',streak:1}});
+  assert.deepEqual([a.ok,a.reason,a.calls,onRead.calls],[false,reason,{read:1,import:0},['readState']]);
   assert.equal(cd2.log.filter(item=>item[0]==='after').length,1);
  }
  // a verified answer from the IMPORT that names another movie is a conflict, not a reconciliation
- const wrong=script([{kind:'not_imported'}],[ok(sub('data-tmdb-id="10750"','data-tmdb-id="10751"'))]);
+ const wrong=script([],[ok(sub('data-tmdb-id="10750"','data-tmdb-id="10751"'))]);
  const w=await run(wrong);
- assert.deepEqual([w.ok,w.outcome,w.answerClass,w.reason,w.importSent,wrong.calls],[false,'conflict','mismatch','tmdb_mismatch',true,['readState','resolveOrImport']]);
- // the caller's own record of an earlier import that may have been sent: while its backoff is in force no import, only the read
+ assert.deepEqual([w.ok,w.outcome,w.answerClass,w.reason,w.importSent,wrong.calls],[false,'conflict','mismatch','tmdb_mismatch',true,['resolveOrImport']]);
+ // the caller's own record of an earlier import that may have been sent: ONE read, NEVER a second import (also across a restart), in or past the backoff
  const prior={sent:true,at:'2026-12-06T09:55:00.000Z',streak:1};
- const held=script([{kind:'not_imported'}],[]);
+ const held=script([status(404)],[]);
  const backoff=await run(held,{priorImport:prior});
  assert.deepEqual([backoff.ok,backoff.reason,backoff.until,backoff.calls,held.calls],[false,'import_backoff','2026-12-06T10:10:00.000Z',{read:1,import:0},['readState']]);
- // the same record past its backoff permits the one import again; a landing found by the read ends it before that
- const due=script([{kind:'not_imported'}],[ok()]);
- assert.equal((await run(due,{priorImport:{sent:true,at:'2026-12-06T09:30:00.000Z',streak:1}})).ok,true);
+ const due=script([status(404)],[]);
+ const unconfirmed=await run(due,{priorImport:{sent:true,at:'2026-12-06T09:30:00.000Z',streak:1}});
+ assert.deepEqual([unconfirmed.ok,unconfirmed.reason,unconfirmed.importSent,unconfirmed.importOutcome,unconfirmed.calls,due.calls],[false,'import_unconfirmed',true,'unknown',{read:1,import:0},['readState']],'a read that finds nothing is no proof of absence and never authorizes a second import: '+JSON.stringify(unconfirmed));
+ // a landing found by the read settles it before any of that
  const seen=script([ok()],[]);
  assert.equal((await run(seen,{priorImport:prior})).ok,true);
  assert.deepEqual(seen.calls,['readState']);
+ // an uncertain read never imports, whatever it answers
+ for(const first of [status(503),{kind:'failure',cause:'network'},{kind:'pending'},status(404),ok('<html></html>')]){
+  const r=script([first],[]);
+  const out=await run(r,{priorImport:{sent:true,at:'2026-12-06T09:30:00.000Z',streak:1}});
+  assert.deepEqual([out.ok,out.calls,r.calls],[false,{read:1,import:0},['readState']],JSON.stringify(first));
+ }
 }
 
 // ===== 4b. the gates are read immediately before EACH request, exactly (review of the side-effect boundary) =====
@@ -234,23 +229,13 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
   const cooldown={log:[],async peek(){this.log.push('peek');return {mode:state.mode,skip:state.skip,until:state.skip?'2026-12-06T11:00:00.000Z':null,reason:null};},async after(){return null;}};
   return {state,cooldown,yieldToWatchlist:async()=>state.due};};
  const flip=(g,change,answer)=>async()=>{Object.assign(g.state,change);return answer;};
- // the cooldown becomes active (a concurrent Letterboxd caller) while the first read was awaited: the import is NOT sent
- {
-  const g=live(),t=script([flip(g,{skip:true},{kind:'not_imported'})],[]);
-  const out=await run(t,{cooldown:g.cooldown,yieldToWatchlist:g.yieldToWatchlist});
-  assert.deepEqual([out.ok,out.reason,out.calls,out.importSent,t.calls],[false,'upstream_cooldown',{read:1,import:0},false,['readState']],JSON.stringify(out));
- }
- // Watchlist falls due while the first read was awaited: the import is NOT sent
- {
-  const g=live(),t=script([flip(g,{due:true},{kind:'not_imported'})],[]);
-  const out=await run(t,{cooldown:g.cooldown,yieldToWatchlist:g.yieldToWatchlist});
-  assert.deepEqual([out.ok,out.reason,out.retry,out.calls,t.calls],[false,'yield_to_watchlist','not_now',{read:1,import:0},['readState']]);
- }
+ // the FIRST request is the import: its gates are read immediately before the send, so a cooldown or a due Watchlist check refuses it with no call at all (the gate tests above), and a gate that
+ // flips while the import is awaited is caught before the reconciliation read below
  // the import was sent; the cooldown appears (or Watchlist falls due) before the reconciliation: the reconciling read is NOT sent and the sent import stays represented with its handoff
  for(const [name,change,reason] of [['cooldown',{skip:true},'upstream_cooldown'],['watchlist',{due:true},'yield_to_watchlist']]){
-  const g=live(),t=script([{kind:'not_imported'}],[flip(g,change,{kind:'failure',cause:'timeout'})]);
+  const g=live(),t=script([],[flip(g,change,{kind:'failure',cause:'timeout'})]);
   const out=await run(t,{cooldown:g.cooldown,yieldToWatchlist:g.yieldToWatchlist});
-  assert.deepEqual([out.ok,out.reason,out.calls,out.importSent,out.importOutcome,t.calls],[false,reason,{read:1,import:1},true,'unknown',['readState','resolveOrImport']],name+': '+JSON.stringify(out));
+  assert.deepEqual([out.ok,out.reason,out.calls,out.importSent,out.importOutcome,t.calls],[false,reason,{read:0,import:1},true,'unknown',['resolveOrImport']],name+': '+JSON.stringify(out));
   assert.deepEqual([out.priorImport.sent,out.priorImport.at,out.priorImport.streak],[true,AT,1],name+': the handoff the caller must keep');
  }
  // a gate that is malformed, throws or is not exactly `false` / `skip:false` + enforce never authorizes a request (first request or a later one)
@@ -267,38 +252,40 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
  }
  assert.equal((await run(script([],[]),{cooldown:{async peek(){throw new Error('x');},async after(){return null;}}})).reason,'cooldown_invalid');
  {
-  let n=0;const t=script([{kind:'not_imported'}],[]);
+  let n=0;const t=script([],[status(503)]);
   const out=await run(t,{cooldown:{async peek(){n++;return n===1?{mode:'enforce',skip:false}:{mode:'enforce'};},async after(){return null;}}});
-  assert.deepEqual([out.ok,out.reason,out.calls,t.calls],[false,'cooldown_invalid',{read:1,import:0},['readState']],'a malformed answer before the import does not authorize it');
+  assert.deepEqual([out.ok,out.reason,out.calls,out.importSent,t.calls],[false,'cooldown_invalid',{read:0,import:1},true,['resolveOrImport']],'a malformed gate answer before the reconciliation read does not authorize it, and the sent import stays represented');
  }
  // a caller's prior import state that is invalid can never authorize an import; a landing that the read finds still verifies
  for(const bad of [{sent:'true',at:AT,streak:1},{at:AT,streak:1},{sent:false,at:AT,streak:1},{},{sent:1,at:AT,streak:1},{sent:true,at:'garbage',streak:1},{sent:true,streak:1},{sent:true,at:AT,streak:0},{sent:true,at:AT,streak:1.5},{sent:true,at:AT},'sent',[]]){
-  const t=script([{kind:'not_imported'}],[]);
+  const t=script([status(404)],[]);
   const out=await run(t,{priorImport:bad});
   assert.deepEqual([out.ok,out.reason,out.calls.import,t.calls],[false,'prior_import_invalid',0,['readState']],JSON.stringify(bad)+' '+JSON.stringify(out));
   const seen=await run(script([ok()],[]),{priorImport:bad});
   assert.equal(seen.ok,true,'read-only reconciliation of a verified landing is still allowed: '+JSON.stringify(bad));
  }
- {const t=script([{kind:'not_imported'}],[]);const out=await run(t,{priorImport:{sent:true,at:AT,streak:1},now:()=>'garbage'});assert.deepEqual([out.ok,out.reason,out.calls.import],[false,'clock_invalid',0]);}
- // the FIRST import (no prior record) validates the timestamp it will record before the send and before the count grows; a verified landing stays allowed
+ {const t=script([status(404)],[]);const out=await run(t,{priorImport:{sent:true,at:AT,streak:1},now:()=>'garbage'});assert.deepEqual([out.ok,out.reason,out.calls.import],[false,'clock_invalid',0]);}
+ // the FIRST import (no prior record) validates the timestamp it will record before the send and before the count grows: nothing is sent
  for(const bad of ['garbage',undefined,null,42,'']){
-  const t=script([{kind:'not_imported'}],[status(503)]);
+  const t=script([],[status(503)]);
   const out=await run(t,{now:()=>bad});
-  assert.deepEqual([out.ok,out.reason,out.calls.import,out.importSent,t.calls],[false,'clock_invalid',0,false,['readState']],String(bad)+' '+JSON.stringify(out));
+  assert.deepEqual([out.ok,out.reason,out.calls.import,out.importSent,t.calls],[false,'clock_invalid',0,false,[]],String(bad)+' '+JSON.stringify(out));
  }
  // a failure of the handling AFTER the send keeps the handoff: typed and non-terminal, or (systemic) rethrown carrying it
  {
-  const t=script([{kind:'not_imported'}],[status(503)]);
+  const t=script([],[status(503)]);
   const out=await run(t,{cooldown:{async peek(){return {mode:'enforce',skip:false};},async after(){throw new Error('cooldown store broke');}}});
-  assert.deepEqual([out.ok,out.reason,out.importSent,out.importOutcome,out.priorImport.sent,out.calls],[false,'acquire_failed',true,'unknown',true,{read:1,import:1}],JSON.stringify(out));
-  const u=script([{kind:'not_imported'}],[status(503)]);
+  assert.deepEqual([out.ok,out.reason,out.importSent,out.importOutcome,out.priorImport.sent,out.calls],[false,'acquire_failed',true,'unknown',true,{read:0,import:1}],JSON.stringify(out));
+  const u=script([],[status(503)]);
   await assert.rejects(()=>run(u,{cooldown:{async peek(){return {mode:'enforce',skip:false};},async after(){throw Object.assign(new Error('x'),{code:'film_person_fence'});}}}),error=>error.code==='film_person_fence'&&error.importSent===true&&error.priorImport.sent===true&&error.priorImport.streak===1);
  }
- // the handoff of a SENT import grows its streak from the caller's own record
+ // the handoff of a SENT import: a first import hands over `{sent, at, streak:1}`; a caller that already holds a record only reconciles, sends nothing and invents no new record
  {
-  const t=script([{kind:'not_imported'},{kind:'not_imported'}],[{kind:'failure',cause:'timeout'}]);
+  const first=await run(script([status(404)],[{kind:'failure',cause:'timeout'}]));
+  assert.deepEqual([first.importSent,first.priorImport.streak,first.priorImport.at],[true,1,AT]);
+  const t=script([status(404)],[]);
   const out=await run(t,{priorImport:{sent:true,at:'2026-12-06T08:00:00.000Z',streak:2}});
-  assert.deepEqual([out.importSent,out.priorImport.streak,out.priorImport.at],[true,3,AT]);
+  assert.deepEqual([out.ok,out.reason,out.importSent,out.priorImport,out.calls,t.calls],[false,'import_unconfirmed',true,{sent:true,at:'2026-12-06T08:00:00.000Z',streak:2},{read:1,import:0},['readState']],'the existing record is returned unchanged (no new stamp, no new streak)');
  }
 }
 
@@ -335,7 +322,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
 {
  // positive: TMDB-first through the reverse adapter mints under S2's ONE commit with both verified claims, the proof digest and the page check
  const f=fresh();
- const t=script([{kind:'not_imported'}],[ok()]);
+ const t=script([],[ok()]);
  const out=await admit(f.env,t);
  assert.deepEqual([out.outcome,out.id,out.added,out.upgraded],['admitted',FID,['tmdb','letterboxd'],true],JSON.stringify(out));
  assert.deepEqual(films(f.file),[FID]);
@@ -344,7 +331,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  assert.deepEqual(ledger(f.file).map(row=>[row.relation,row.polarity,row.subject_kind,row.subject_value,row.film_id]),[['same_work','asserts','letterboxd_lid','1Vuo',FID]]);
  const digest=claims(f.file).length&&rows(f.file,"SELECT provenance_json FROM film_external_id WHERE scheme='letterboxd'")[0].provenance_json;
  assert.ok(digest.includes((await classify(ok())).proofDigest),'the exact proof digest of the landing is recorded on the claim');
- assert.deepEqual(t.calls,['readState','resolveOrImport']);
+ assert.deepEqual(t.calls,['resolveOrImport'],'the first import is direct: no search, no read first');
  // SETTLED RESULT REUSE: the pair is complete on an owner, so a second TMDB-first attempt is answered from D1 and the transport is never touched
  const before=snapshot(f.file),again=script([],[]);
  const second=await admit(f.env,again);
@@ -353,17 +340,18 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
 }
 {
  // every non-verified answer: no Film, no claim, no evidence, no receipt left reserved, the hold released, the answer is a typed source_unavailable
+ const NOT_A_LANDING=ok(REAL.slice(0,REAL.length-300));
  const cases=[
-  ['challenge',[status(200,{headers:{'cf-mitigated':'challenge'}})],[]],
-  ['429',[status(429)],[]],
-  ['generic 404',[status(404)],[]],
-  ['5xx',[status(502)],[]],
-  ['pending import',[{kind:'not_imported'},{kind:'pending'}],[{kind:'pending'}]],
-  ['TV page',[ok(TV,'https://letterboxd.com/film/the-beatles-get-back/')],[]],
-  ['mismatching movie',[ok(sub('data-tmdb-id="10750"','data-tmdb-id="10751"'))],[]],
-  ['partial page',[ok(REAL.slice(0,REAL.length-300))],[]],
-  ['malformed page',[ok('<html><body>x</body></html>')],[]],
-  ['og:url disagrees',[ok(sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://letterboxd.com/film/x/"'))],[]],
+  ['challenge',[],[status(200,{headers:{'cf-mitigated':'challenge'}})]],
+  ['429',[],[status(429)]],
+  ['generic 404',[status(404)],[status(404)]],
+  ['5xx',[status(502)],[status(502)]],
+  ['pending import',[{kind:'pending'}],[{kind:'pending'}]],
+  ['TV page',[],[ok(TV,'https://letterboxd.com/film/the-beatles-get-back/')]],
+  ['mismatching movie',[],[ok(sub('data-tmdb-id="10750"','data-tmdb-id="10751"'))]],
+  ['partial page',[NOT_A_LANDING],[NOT_A_LANDING]],
+  ['malformed page',[ok('<html><body>x</body></html>')],[ok('<html><body>x</body></html>')]],
+  ['og:url disagrees',[],[ok(sub('property="og:url" content="https://letterboxd.com/film/toy-soldiers/"','property="og:url" content="https://letterboxd.com/film/x/"'))]],
  ];
  for(const [name,reads,imports] of cases){
   const f=fresh(),t=script(reads,imports);
@@ -378,38 +366,38 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
 {
  // an explicit refusal named by the transport: recorded as TYPED evidence under the hold's own attempt (S3c), never a Film, never a claim, never absence; replay is keep-first
  const f=fresh();
- const t=script([{kind:'refusal',policy:'adult'}],[]);
+ const t=script([],[{kind:'refusal',policy:'adult'}]);
  const out=await admit(f.env,t,{coverageEpoch:'epoch:1',env:f.env});
  assert.equal(out.outcome,'source_unavailable',JSON.stringify(out));
  assert.deepEqual([out.detail.outcome,out.detail.answerClass,out.detail.refusalRecorded],['refused','refused',true],JSON.stringify(out.detail));
  assert.deepEqual(films(f.file),[]);assert.deepEqual(claims(f.file),[]);
  assert.deepEqual(ledger(f.file),[{relation:'lookup_answer',polarity:'restricts',subject_kind:'tmdb_movie',subject_value:'10750',answer_class:'refused',rule_version:REVERSE_RULE_VERSION,route:'watchlist_admission',source_scope:'epoch:1',film_id:null}]);
  assert.equal(rows(f.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='pending'")[0].n,0,'the hold is released, the refusal spent no attempt');
- const again=await admit(f.env,script([{kind:'refusal',policy:'adult'}],[]),{coverageEpoch:'epoch:1',env:f.env});
+ const again=await admit(f.env,script([],[{kind:'refusal',policy:'adult'}]),{coverageEpoch:'epoch:1',env:f.env});
  assert.equal(again.detail.refusalRecorded,true);
  assert.equal(ledger(f.file).length,1,'the same refusal is one row (keep-first)');
  // a later verified relation still attaches normally: a refusal is not permission to mint and not a bar either
- const verified=await admit(f.env,script([ok()],[]));
+ const verified=await admit(f.env,script([],[ok()]));
  assert.equal(verified.outcome,'admitted',JSON.stringify(verified));
  // without the epoch or the writer's environment the refusal is returned UNRECORDED, never silently dropped
  const g=fresh();
- const bare=await admit(g.env,script([{kind:'refusal',policy:'video'}],[]));
+ const bare=await admit(g.env,script([],[{kind:'refusal',policy:'video'}]));
  assert.deepEqual([bare.detail.outcome,bare.detail.refusalRecorded,bare.detail.refusalNotRecorded],['refused',false,'no_attempt_or_epoch']);
  assert.deepEqual(ledger(g.file),[]);
  // a recording failure of one Film is not systemic and is reported; a systemic code propagates and stops the pass
  const h=fresh();
- const soft=await admit(h.env,script([{kind:'refusal',policy:'tv'}],[]),{coverageEpoch:'epoch:1',env:h.env,recordRefusal:async()=>{throw Object.assign(new Error('x'),{code:'film_person_precondition'});}});
+ const soft=await admit(h.env,script([],[{kind:'refusal',policy:'tv'}]),{coverageEpoch:'epoch:1',env:h.env,recordRefusal:async()=>{throw Object.assign(new Error('x'),{code:'film_person_precondition'});}});
  assert.deepEqual([soft.outcome,soft.detail.refusalRecorded,soft.detail.refusalNotRecorded],['source_unavailable',false,'film_person_precondition']);
- await assert.rejects(()=>admit(h.env,script([{kind:'refusal',policy:'tv'}],[]),{coverageEpoch:'epoch:1',env:h.env,recordRefusal:async()=>{throw Object.assign(new Error('x'),{code:'film_person_fence'});}}),error=>error.code==='film_person_fence');
+ await assert.rejects(()=>admit(h.env,script([],[{kind:'refusal',policy:'tv'}]),{coverageEpoch:'epoch:1',env:h.env,recordRefusal:async()=>{throw Object.assign(new Error('x'),{code:'film_person_fence'});}}),error=>error.code==='film_person_fence');
 }
 {
  // lost reply of the import, reconciled by READING: one import, the Film is admitted once
- const f=fresh(),t=script([{kind:'not_imported'},ok()],[new Error('connection reset after the request was sent')]);
+ const f=fresh(),t=script([ok()],[new Error('connection reset after the request was sent')]);
  const out=await admit(f.env,t);
- assert.deepEqual([out.outcome,t.calls],['admitted',['readState','resolveOrImport','readState']],JSON.stringify(out));
+ assert.deepEqual([out.outcome,t.calls],['admitted',['resolveOrImport','readState']],JSON.stringify(out));
  assert.deepEqual(films(f.file),[FID]);
  // a lost reply that cannot be reconciled leaves nothing written and the pair is owed to the caller under backoff
- const g=fresh(),u=script([{kind:'not_imported'},{kind:'not_imported'}],[{kind:'failure',cause:'timeout'}]);
+ const g=fresh(),u=script([status(404)],[{kind:'failure',cause:'timeout'}]);
  const lost=await admit(g.env,u);
  assert.deepEqual([lost.outcome,lost.detail.importSent,lost.detail.importOutcome,u.calls.filter(name=>name==='resolveOrImport').length],['source_unavailable',true,'unknown',1]);
  assert.deepEqual([films(g.file),claims(g.file),ledger(g.file)],[[],[],[]]);
@@ -419,14 +407,14 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  const f=fresh();
  sqlite(f.file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:other',1,'Seed','"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:other','letterboxd','1Vuo',1,0,'{}');INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdbowner',1,'Seed','"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdbowner','tmdb','10750',1,0,'{}');");
  const before=snapshot(f.file);
- const out=await admit(f.env,script([ok()],[]));
+ const out=await admit(f.env,script([],[ok()]));
  assert.equal(out.outcome,'conflict',JSON.stringify(out));
  assert.equal(snapshot(f.file).includes('film:tmdb:10750'),false,'split owners never mint');
  void before;
  // a ledger refutation of the pair vetoes the commit
  const g=fresh();
  sqlite(g.file,"INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('1')+"','film:x','letterboxd_lid','1Vuo','same_work','tmdb_movie','10750','refutes','owner_action','owner_statement','"+sha('2')+"','owner','"+STAMP+"','live','req1','"+STAMP+"')");
- const vetoed=await admit(g.env,script([ok()],[]));
+ const vetoed=await admit(g.env,script([],[ok()]));
  assert.notEqual(vetoed.outcome,'admitted',JSON.stringify(vetoed));
  assert.deepEqual(films(g.file),[]);
 }
@@ -434,7 +422,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  // SIMULTANEOUS: a LID-first attempt of the same pair arrives while the TMDB-first attempt holds the movie key: it is in_flight, the adapter's own work proceeds, one Film
  const f=fresh();
  let racer=null;
- const t=script([{kind:'not_imported'}],[async()=>{
+ const t=script([],[async()=>{
   const pair={tmdb:'10750',lid:'1Vuo',kind:'page_check',proofDigest:(await classify(ok())).proofDigest,title:'Toy Soldiers',year:1991};
   racer=await admitUnified(f.env,{pair,evidence:await reverseEvidence(await classify(ok()),{route:'ratings_diary'}),now:nowIso});
   return ok();
@@ -463,7 +451,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
    sqlite(f.file,"UPDATE canonical_write_receipt SET state='abandoned',error_class='superseded_by_retry',next_attempt_at=NULL,updated_at='"+STAMP+"',settled_at='"+STAMP+"' WHERE operation_key='admission:lid:1Vuo' AND state='pending'");
   }
  }});
- const first=await admit(f.env,script([ok()],[]));
+ const first=await admit(f.env,script([],[ok()]));
  assert.equal(abandoned,true);
  assert.equal(first.outcome,'admitted',JSON.stringify(first));
  assert.deepEqual(films(f.file),[FID]);
@@ -485,7 +473,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
 {
  // the retry handoff survives an UNCONFIRMED release (real S2): import timeout, inconclusive reconciliation, a competitor superseded the hold so the release cannot be confirmed
  const f=fresh();
- const t=script([{kind:'not_imported'},{kind:'not_imported'}],[{kind:'failure',cause:'timeout'}]);
+ const t=script([status(404)],[{kind:'failure',cause:'timeout'}]);
  const inner=reverse(t);
  const out=await admitUnified(f.env,{tmdb:'10750',now:nowIso,acquire:async ctx=>{
   const answer=await inner(ctx);
@@ -495,15 +483,37 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  assert.deepEqual([out.outcome,out.reason],['unknown','release_uncertain'],JSON.stringify(out));
  assert.deepEqual([out.detail.importSent,out.detail.importOutcome,out.detail.priorImport.sent,out.detail.priorImport.streak],[true,'unknown',true,1],'the handoff the next caller must retain: '+JSON.stringify(out.detail));
  assert.deepEqual([films(f.file),claims(f.file),ledger(f.file)],[[],[],[]]);
- // the next attempt, using the returned handoff, reads first and does NOT import inside the backoff
- const next=script([{kind:'not_imported'}],[]);
+ // the next attempt, using the returned handoff, only reads and does NOT import inside the backoff
+ const next=script([status(404)],[]);
  const again=await admit(f.env,next,{priorImport:out.detail.priorImport});
  assert.deepEqual([again.outcome,again.detail.reason,again.detail.importSent,next.calls],['source_unavailable','import_backoff',true,['readState']],JSON.stringify(again));
  // and a landing that appeared meanwhile settles it with no import at all
  const found=await admit(f.env,script([ok()],[]),{priorImport:out.detail.priorImport});
  assert.equal(found.outcome,'admitted',JSON.stringify(found));
+ // sequential real S2 regression: each returned handoff is passed to the next invocation across a backoff read and an expired-backoff unresolved read: exactly ONE import in total, the record is never lost or re-stamped, a later landing settles
+ {
+  const h=fresh();
+  const first=script([status(404)],[{kind:'failure',cause:'timeout'}]);
+  const o1=await admit(h.env,first);
+  assert.deepEqual([o1.detail.importSent,first.calls],[true,['resolveOrImport','readState']],JSON.stringify(o1));
+  const record=o1.detail.priorImport;
+  const second=script([status(404)],[]);
+  const o2=await admit(h.env,second,{priorImport:record});
+  assert.deepEqual([o2.detail.reason,o2.detail.priorImport,second.calls],['import_backoff',record,['readState']],JSON.stringify(o2));
+  const later=()=>new Date(Date.parse(record.at)+24*3600*1000).toISOString();
+  const third=script([status(404)],[]);
+  const o3=await admit(h.env,third,{priorImport:o2.detail.priorImport,now:later});
+  assert.deepEqual([o3.detail.reason,o3.detail.priorImport,third.calls],['import_unconfirmed',record,['readState']],JSON.stringify(o3));
+  const fourth=script([status(404)],[]);
+  const o4=await admit(h.env,fourth,{priorImport:o3.detail.priorImport,now:later});
+  assert.deepEqual([o4.detail.reason,o4.detail.priorImport,fourth.calls],['import_unconfirmed',record,['readState']],JSON.stringify(o4));
+  const found=script([ok()],[]);
+  const o5=await admit(h.env,found,{priorImport:o4.detail.priorImport,now:later});
+  assert.equal(o5.outcome,'admitted',JSON.stringify(o5));
+  assert.equal([first,second,third,fourth,found].flatMap(t=>t.calls).filter(c=>c==='resolveOrImport').length,1,'exactly one import in total');
+ }
  // a malformed prior state through the real coordinator: no import, typed, nothing written
- const g=fresh(),bad=script([{kind:'not_imported'}],[]);
+ const g=fresh(),bad=script([status(404)],[]);
  const refused=await admit(g.env,bad,{priorImport:{sent:true,at:'garbage',streak:1}});
  assert.deepEqual([refused.outcome,refused.detail.reason,bad.calls],['source_unavailable','prior_import_invalid',['readState']]);
  assert.deepEqual([films(g.file),ledger(g.file)],[[],[]]);
@@ -511,7 +521,7 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
 // a systemic stop of the pass keeps the sent-import handoff (like pendingPair), through the real coordinator and admitUnifiedEach
 {
  const f=fresh();
- const t=script([{kind:'not_imported'}],[status(503)]);
+ const t=script([],[status(503)]);
  const out=await admitUnifiedEach(f.env,[{tmdb:'10750',now:nowIso,acquire:reverse(t,{cooldown:{async peek(){return {mode:'enforce',skip:false};},async after(){throw Object.assign(new Error('x'),{code:'film_person_fence'});}}})}]);
  assert.equal(out.stopped?.code,'film_person_fence',JSON.stringify(out));
  assert.deepEqual([out.stopped.importSent,out.stopped.priorImport.sent,out.stopped.priorImport.streak,Number.isFinite(Date.parse(out.stopped.priorImport.at))],[true,true,1,true],JSON.stringify(out));
