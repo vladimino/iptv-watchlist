@@ -1382,6 +1382,8 @@ function overlaySurfacePeople(data,reviews){
 }
 async function presentSurfaceTitles(env,films){
  if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfaceTitles!=='function')return;
+ const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
+ if(!model||typeof model.displayTitles!=='function')return;
  await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids));
 }
 async function presentEventFilmTitles(env,events){
