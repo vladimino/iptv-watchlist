@@ -285,6 +285,9 @@ export const FILES={
  "letterboxd-reverse-verification.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-search-diagnostic.mjs": {
+  "suite": "core"
+ },
  "admin-reverse-verification-route.mjs": {
   "suite": "core"
  },
