@@ -4,6 +4,7 @@
 //   node scripts/catalog-enrichment-harness.mjs base [films=60] [castSize=12]   drain cost per Film and per unit, handovers, requests
 //   node scripts/catalog-enrichment-harness.mjs mixed [live=24] [history=24]    mixed classes: per-class completion order, oldest age and progress under a per-run Film cap
 //   node scripts/catalog-enrichment-harness.mjs epg [films=12]                  the same queue with and without a progressing EPG publication: writes held, probes, resume
+//   --profile / --plans (AIR-814): statement fingerprints ranked by calls; --plans adds SQLite's query plan (SCAN / temp B-tree) of each top fingerprint. Fixture hypotheses only.
 //   node scripts/catalog-enrichment-harness.mjs populated [films=20000]         a populated catalog: examined rows, statements and wall time of the pick, the Monitor reader and the trigger fanout
 // A bare number as the first argument keeps the older form: `harness.mjs 60 12` is `base 60 12`.
 import assert from 'node:assert/strict';
@@ -33,13 +34,22 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,chain).status,0);
-for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(template,text).status,0);
+for(const text of ["UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(template,text).status,0);
+// AIR-814: `--claims=N` pre-seeds N filler rows into `person_key_claim` (production holds ~10^5), so a statement that scans that table instead of using its primary key is visible in the wall time and plan of a drain. The table's validation triggers are dropped for the INSERT and recreated byte for byte, so the template schema is unchanged; the filler claims belong to no Person and are never touched by the drain.
+const claimsArg=process.argv.find(arg=>/^--claims=\d+$/.test(arg));
+if(claimsArg){
+ const fill=Number(claimsArg.slice(9));
+ const triggers=rows(template,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='person_key_claim'");
+ const seed=triggers.map(t=>'DROP TRIGGER "'+t.name+'";').join('\n')+"\nPRAGMA foreign_keys=OFF;WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<"+fill+") INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT 'tmdb_person','filler'||i,'person:filler'||i,1 FROM n;\n"+triggers.map(t=>t.sql+';').join('\n');
+ assert.equal(sqlite(template,seed).status,0);
+}
 let worlds=0;
 // AIR-688: `--profile` (or HARNESS_PROFILE=1) classifies every statement by a literal-free fingerprint of its text, so the share of each REPEATED read is measured, not assumed.
-const profiling=process.argv.includes('--profile')||process.env.HARNESS_PROFILE==='1';
+const profiling=process.argv.includes('--profile')||process.argv.includes('--plans')||process.env.HARNESS_PROFILE==='1';
 const profile=new Map();
 const fingerprint=text=>String(text).replace(/'(?:[^']|'')*'/g,"'?'").replace(/\b\d+\b/g,'#').replace(/\s+/g,' ').trim().slice(0,150);
-const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);};
+const samples=new Map(); // AIR-814 attribution: the first literal text of each fingerprint, so `--plans` can ask SQLite for its query plan (a hypothesis about scans, not provider cost)
+const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);if(!samples.has(key))samples.set(key,{text:String(text),world:worlds-1});};
 // AIR-916: ALWAYS-ON binding-call accounting, so a before/after comparison counts what the binding is asked to do (a single SELECT, a single DML, a batch call and the statements inside batches), not only statements. A stand-in answers instantly: nothing here is provider or production latency.
 const calls={singleSelect:0,singleDml:0,batchCalls:0,batchStatements:0,batchSelectCalls:0};
 const isRead=text=>/^\s*(SELECT|WITH)\b/i.test(text);
@@ -224,5 +234,8 @@ const statementProfile=()=>{
  const byKind={};for(const [sql,n] of profile)byKind[kindOf(sql)||'other']=(byKind[kindOf(sql)||'other']||0)+n;
  return {...statementProfileTop(),byKind};
 };
-const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);return {total,top:all.slice(0,process.env.HARNESS_PROFILE_ALL==='1'?all.length:14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql}))};};
+// `--plans`: SQLite's EXPLAIN QUERY PLAN of one literal instance of each top fingerprint (an unindexed SCAN or a temp B-tree is a HYPOTHESIS of cost; it proves neither D1 rows read nor provider overload).
+const planOf=key=>{const sample=samples.get(key);if(!sample)return null;const file=path.join(root,'w-'+sample.world+'.sqlite');const r=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+sample.text.replace(/;\s*$/,'')+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)return {error:String(r.stderr).split('\n')[0].slice(0,120)};const lines=String(r.stdout).split('\n').map(line=>line.replace(/^[|`\-\s]+/,'').trim()).filter(Boolean);return {scans:lines.filter(d=>/^SCAN /.test(d)&&!/USING (COVERING )?INDEX/.test(d)).slice(0,6),tempBtree:lines.some(d=>/TEMP B-TREE/.test(d))};};
+const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);const plans=process.argv.includes('--plans');return {total,top:all.slice(0,process.env.HARNESS_PROFILE_ALL==='1'?all.length:14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql,...(plans?{plan:planOf(sql)}:{})}))};};
+if(process.env.HARNESS_SAMPLES_OUT)fs.writeFileSync(process.env.HARNESS_SAMPLES_OUT,JSON.stringify([...samples].map(([key,v])=>({key,n:profile.get(key),text:v.text}))));
 console.log(JSON.stringify({scenario,...report,bindingCalls:{...calls,singleStatements:calls.singleSelect+calls.singleDml,allStatements:calls.singleSelect+calls.singleDml+calls.batchStatements},...(process.argv.includes('--semantic')?{semantic:semantic()}:{}),...(profiling?{statementProfile:statementProfile()}:{})},null,1));
