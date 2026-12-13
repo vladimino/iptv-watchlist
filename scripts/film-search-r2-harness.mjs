@@ -275,6 +275,23 @@ export function summarizePageWork(pages,{failClosed=true}={}){
 // collaborator Promise.all cannot both clear the holdpoint then send after an overrun. First STOP
 // latches on budget.stop; queued work refuses before sendQuery.
 // `sendQuery(sql, params) -> {results, meta}` is injected (W2 adapter path or offline stand-in meter).
+// Statement-shape fingerprint for STOP diagnostics: literals and numbers removed, whitespace collapsed, hashed.
+// Never carries values, titles or ids.
+export function sqlFingerprint(sql){
+ const shape=String(sql)
+  .replace(/'(?:[^']|'')*'/g,'?')
+  .replace(/\b\d+(?:\.\d+)?\b/g,'?')
+  .replace(/\s+/g,' ')
+  .replace(/\s*([=<>(),!*+|-])\s*/g,'$1')
+  .trim()
+  .toLowerCase();
+ return createHash('sha256').update(shape).digest('hex').slice(0,16);
+}
+
+function stopLocation(budget){
+ return {phase:budget.phase??null,classId:budget.currentClass??null,page:budget.currentPage??null};
+}
+
 export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={}){
  if(typeof sendQuery!=='function')throw new R2HarnessError('configuration','sendQuery is required');
  if(!budget)throw new R2HarnessError('configuration','budget is required');
@@ -282,15 +299,23 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
  async function critical(sql,params){
   assertNotStopped(budget);
   const screened=assertReadOnly(sql);
+  const inFlight={fingerprint:sqlFingerprint(screened),binds:(params||[]).length,...stopLocation(budget),startedAt:Date.now()};
   try{
    holdpointBeforeRequest(budget,{kind:'traversal'});
    assertNotStopped(budget);
+   budget.inFlight=inFlight;
    const answer=await sendQuery(screened,params||[]);
+   budget.inFlight=null;
    const meta=recordProviderMeta(budget,answer?.meta,{kind:'traversal'});
    if(!Array.isArray(answer?.results))throw new R2HarnessError('provider_shape','traversal query must return a results array');
    accounting?.push?.({sql:screened,params:params||[],meta,rows:answer.results.length});
    return {results:answer.results,meta};
   }catch(error){
+   if(!budget.stop&&!budget.stopContext){
+    const {startedAt,...where}=inFlight;
+    budget.stopContext={...where,elapsedMs:Date.now()-startedAt,errorCode:error?.code??null,providerStatus:error?.details?.status??null};
+   }
+   budget.inFlight=null;
    throw latchStop(budget,error);
   }
  }
@@ -1084,7 +1109,7 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
  let cursor=null;
  const seenCursors=new Set();
  for(let guard=0;guard<perQueryCap;guard+=1){
-  if(budget)holdpointBeforeRequest(budget,{kind:'traversal'});
+  if(budget){holdpointBeforeRequest(budget,{kind:'traversal'});budget.currentPage=guard;}
   const response=await searchFilms(env,{...input,cursor},{...deps,options});
   if(response.http!==200)throw new R2HarnessError('page_http','page http '+response.http,{body:response.body?.error||response.body});
   if(response.body?.unavailable?.length){
@@ -1323,12 +1348,14 @@ export async function runShadowLifecycle({
  await verifyIdentity(shadowAdapter,{uuid:expectedShadow.uuid,name:expectedShadow.name},'shadow');
  await assertShadowWritable(shadowAdapter,{expectedUuid:expectedShadow.uuid,expectedName:expectedShadow.name,productionUuid:production.uuid});
 
+ runBudget.phase='export';
  const exported=await exportAll(prodAdapter,runBudget,{pageRows});
  if(requireMultiPage&&!Object.values(exported).some(pack=>pack.pages>1)){
   throw new R2HarnessError('export_pages','expected at least one export table to span >1 page under pageRows='+pageRows);
  }
  const phaseExport=budgetSnapshot(runBudget,{requests:prodAdapter.requests?.length??null});
 
+ runBudget.phase='load';
  const loadAccounting=[];
  const pacer=loadPace?createLoadPacer(loadPace,pacerClock):null;
  // Live reference so pacing stats survive a STOP path (the result object is only built on success).
@@ -1341,6 +1368,7 @@ export async function runShadowLifecycle({
  });
  const phaseLoad=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
+ runBudget.phase='catalog';
  const travDb=traversalDbFromW2Adapter(shadowAdapter,runBudget);
  const env={DB:travDb};
  async function qAll(sql,params=[]){
@@ -1404,6 +1432,7 @@ export async function runShadowLifecycle({
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');
+ runBudget.phase='titles';
  const displayTitles=await resolveCatalogTitles(model,env,films.map(r=>r.id),runBudget);
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
@@ -1421,7 +1450,17 @@ export async function runShadowLifecycle({
  for(const klass of QUERY_CLASSES){
   assertNotStopped(runBudget);
   const before=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
-  const raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+  runBudget.phase='traversal';runBudget.currentClass=klass.id;runBudget.currentPage=null;
+  let raw;
+  try{
+   raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+  }catch(error){
+   if(runBudget.stopContext&&runBudget.stopContext.readerReason===undefined){
+    const reason=error?.reason??error?.details?.body?.reason??null;
+    runBudget.stopContext.readerReason=typeof reason==='string'?reason:null;
+   }
+   throw error;
+  }
   const after=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
   classResults.push({
    ...raw,

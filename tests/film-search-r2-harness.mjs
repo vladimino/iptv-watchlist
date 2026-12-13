@@ -469,4 +469,26 @@ for(const [got,want] of [
  assert.ok(at80.calls.every(n=>n<=80)&&at80.calls.length<at20.calls.length,'fewer, bounded title calls');
 }
 
+// STOP observability: shape fingerprint without values; in-flight location, elapsed and error code survive the STOP.
+{
+ const a=Harness.sqlFingerprint("SELECT film_id FROM film_search_term WHERE term = 'secret title' AND kind = 2 LIMIT 501");
+ const b=Harness.sqlFingerprint("select film_id  from film_search_term where term='other' and kind=7 limit 26");
+ assert.equal(a,b,'same statement shape, different literals -> same fingerprint');
+ assert.match(a,/^[0-9a-f]{16}$/);
+ assert.notEqual(a,Harness.sqlFingerprint('SELECT id FROM film WHERE id = ?'));
+ const budget=Harness.createBudget();
+ budget.phase='traversal';budget.currentClass='exact_name';budget.currentPage=0;
+ const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){throw Object.assign(new Error('D1 request failed in transit; not retried'),{code:'provider_network'});}});
+ await assert.rejects(()=>db.prepare("SELECT film_id FROM film_search_term WHERE term = 'secret title'").bind().all());
+ const ctx=budget.stopContext;
+ assert.deepEqual({phase:ctx.phase,classId:ctx.classId,page:ctx.page,binds:ctx.binds,errorCode:ctx.errorCode,fingerprint:ctx.fingerprint},
+  {phase:'traversal',classId:'exact_name',page:0,binds:0,errorCode:'provider_network',fingerprint:Harness.sqlFingerprint("SELECT film_id FROM film_search_term WHERE term = 'x'")});
+ assert.ok(Number.isFinite(ctx.elapsedMs)&&ctx.elapsedMs>=0);
+ assert.equal(JSON.stringify(ctx).includes('secret'),false,'no literal values in the STOP context');
+ assert.equal(budget.inFlight,null);
+ assert.ok(budget.stop);
+ await assert.rejects(()=>db.prepare('SELECT 1').bind().all());
+ assert.equal(budget.stopContext,ctx,'first STOP context is kept');
+}
+
 console.log('ok film-search-r2-harness');
