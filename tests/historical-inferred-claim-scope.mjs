@@ -39,6 +39,9 @@ let n=0;const ok=name=>console.log('ok',++n,name);
  // a comment marker inside a literal is not a comment; a quote inside a comment opens nothing
  const lit=sqlTokens("SELECT '--'; INSERT INTO zz_after VALUES(1); SELECT '/*'; INSERT INTO zz_after2 VALUES(1); -- it's\n INSERT INTO zz_after3 VALUES(1); /* it's */ INSERT INTO 'Zz_Q' VALUES(1);");
  for(const name of ['zz_after','zz_after2','zz_after3','zz_q'])assert.ok(lit.has(name),name);
+ assert.ok(sqlTokens('INSERT INTO zz$dep VALUES(1)').has('zz$dep')&&sqlTokens('INSERT INTO zz\u00e9dep VALUES(1)').has('zz\u00e9dep'));
+ // ASCII-only folding: a non-ASCII upper-case letter does not fold onto an ASCII name
+ assert.ok(!sqlTokens('INSERT INTO \u00c9x VALUES(1)').has('ex'));
  assert.throws(()=>sqlTokens("SELECT 'open"),/unterminated/);assert.throws(()=>sqlTokens("SELECT 1 /* open"),/unterminated/);
  ok('sql tokens: quoting/whitespace/case handled, comments excluded, comment markers inside literals do not hide later dependencies');
 }
@@ -112,9 +115,11 @@ for(const [name,body] of [
  ['literal dash markers',"SELECT '--'; INSERT INTO zz_dep VALUES(NEW.id);"],
  ['single-quoted identifier',"INSERT INTO 'zz_dep' VALUES(NEW.id);"],
  ['quoted identifier with a non-word character','INSERT INTO "zz-dep" VALUES(NEW.id);'],
+ ['unquoted identifier with a dollar sign','INSERT INTO zz$dep VALUES(NEW.id);'],
+ ['unquoted non-ASCII identifier','INSERT INTO zz\u00e9dep VALUES(NEW.id);'],
  ['mixed-case bracket identifier',"INSERT INTO [ZZ_Dep] VALUES(NEW.id);"],
 ]){
- const dash=body.includes('zz-dep'),dn=dash?'"zz-dep"':'zz_dep';
+ const dash=/zz-dep|zz\$dep|zz\u00e9dep/.test(body),dn=body.includes('zz-dep')?'"zz-dep"':body.includes('zz$dep')?'zz$dep':body.includes('zz\u00e9dep')?'zz\u00e9dep':'zz_dep';
  const pre="CREATE TABLE "+dn+" (id INTEGER);CREATE TABLE zz_side_effect (id INTEGER);CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN "+body+" END;";
  if(dash){
   // an identifier outside the supported scope-name alphabet that a scope trigger reaches is a refusal, never an omission

@@ -12,11 +12,14 @@ export const HISTORICAL_INFERRED_SCOPE_TABLES=Object.freeze([
 // Identifier tokens of a SQL text, lower-cased, for dependency discovery: a small CONSERVATIVE lexer, not a SQL parser. It reads left to right so that a comment marker inside a quoted segment is never taken for a comment and a quote inside a comment never opens a
 // segment. Quoted segments ('x', "x", `x`, [x]) contribute their inner tokens too (SQLite accepts a single-quoted identifier, so a string can name a table; over-approximating can only widen the scope). Comments (`--` to the end of the line, `/* */`) contribute
 // nothing. Quoting, case and whitespace only separate tokens. An unterminated quoted segment or comment cannot be classified and throws (the caller refuses, it never drops the dependency).
+// SQLite identifier characters: ASCII letters, digits, `_`, `$` and every non-ASCII character. Words are kept WHOLE. Case folding is ASCII-only, as in SQLite, so a non-ASCII name never collapses onto an ASCII one.
+const IDENT_CHAR=/[A-Za-z0-9_$\u0080-\uffff]/,IDENT_BREAK=/[^a-z0-9_$\u0080-\uffff]+/;
+export const asciiLower=text=>String(text).replace(/[A-Z]/g,c=>String.fromCharCode(c.charCodeAt(0)+32));
 export function sqlTokens(sql){return new Set(sqlTokenList(sql));}
 // The same scan in source order. A quoted segment yields its WHOLE lower-cased text first (a quoted identifier may hold any character, e.g. "zz-dep"), then its word parts.
 export function sqlTokenList(sql){
  const text=String(sql??''),out=[];
- const add=(chunk,whole=false)=>{if(whole&&chunk)out.push(chunk.toLowerCase());for(const token of chunk.toLowerCase().split(/[^a-z0-9_]+/))if(token)out.push(token);};
+ const add=(chunk,whole=false)=>{const low=asciiLower(chunk);if(whole&&low)out.push(low);for(const token of low.split(IDENT_BREAK))if(token)out.push(token);};
  let word='',i=0;
  const flush=()=>{if(word){add(word);word='';}};
  while(i<text.length){
@@ -32,7 +35,7 @@ export function sqlTokenList(sql){
    }
    add(seg,true);i=j+1;continue;
   }
-  if(/[A-Za-z0-9_]/.test(c))word+=c;else flush();
+  if(IDENT_CHAR.test(c))word+=c;else flush();
   i++;
  }
  flush();
@@ -44,7 +47,7 @@ export const SCOPE_CLOSURE_ROUNDS=8;
 export async function readSchemaScope(env,tables=HISTORICAL_INFERRED_SCOPE_TABLES){
  const db=database(env);
  // Every table AND view of the database, by lower-cased name: a trigger can write through a view whose own triggers then fire.
- const known=new Map((await many(db,"SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",[])).map(row=>[row.name.toLowerCase(),row.name]));
+ const known=new Map((await many(db,"SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",[])).map(row=>[asciiLower(row.name),row.name]));
  let list=[...tables].sort();
  if(list.some(name=>!known.has(name)))return {refused:'scope_table_missing'};
  let rows=[];
