@@ -9,8 +9,8 @@
 //
 // THE TRANSPORT CONTRACT (injected; `/tmdb/<movie id>` can make Letterboxd IMPORT the film, so it is a side effect, not a read):
 //   transport = {authorized:true, scope:'letterboxd', readState({tmdb}), resolveOrImport({tmdb})}
-//   readState        READ-ONLY: observes the landing/state for the movie and MUST NOT import. Answers an `answer` or `{kind:'not_imported'}` (no landing exists yet: the only answer that permits an import).
-//   resolveOrImport  the side effect. Called at most ONCE per `acquire`, never after an uncertain outcome of itself.
+//   readState        READ-ONLY: observes the landing/state for the movie and MUST NOT import. Used only to RECONCILE (after an uncertain send, or for a caller that holds a `priorImport`); it is never a precondition of the first import.
+//   resolveOrImport  the side effect. Called at most ONCE per `acquire`, never after an uncertain outcome of itself, and never for a caller that already holds a sent `priorImport`.
 //   answer = {kind:'response', status, headers, html, finalUrl}      the FINAL answer of the request (redirects followed by the transport; an unfollowed redirect is `unreadable`)
 //          | {kind:'refusal', policy:'video'|'adult'|'tv'|'import_refused', status?}   an EXPLICIT documented policy refusal, named by the transport's own closed classifier. This module NEVER infers a refusal from page text
 //          | {kind:'pending'}                                          the import was accepted and is not finished
@@ -25,12 +25,15 @@
 // WHAT IS NEVER DERIVED: a Film, a claim, an alias, an admission row, `proven_absent`. A generic 404, a refusal, a mismatch, a TV page, an unreadable or partial page, a pending import and every transport stop leave NO Film and prove NO
 // absence: they are `unresolved` (temporary), `conflict` (ambiguity) or a typed `refused` (evidence of what upstream said, recorded only through S3c's writer under THIS hold's own attempt, never permission to mint).
 //
-// ORDER OF EVERY `acquire` (bounded: at most one `readState`, one `resolveOrImport`, one reconciling `readState`; no loop, no sleep). The static gates (route, transport, tools) are checked once; the DYNAMIC gates (Watchlist priority
+// ORDER OF EVERY `acquire` (bounded: at most one `resolveOrImport` and one `readState`; no loop, no sleep). The static gates (route, transport, tools) are checked once; the DYNAMIC gates (Watchlist priority
 // exactly `false`, the shared cooldown an enforcing `skip:false`) are read IMMEDIATELY BEFORE EACH ACTUAL REQUEST, because a concurrent caller can write a cooldown while an earlier request is awaited; a malformed answer never authorizes:
-//   gates -> READ FIRST -> [`not_imported` and no backoff in force] IMPORT once -> [uncertain outcome of the import] one read-only RECONCILIATION, never a replay.
-//   A 429, 403 or challenge writes the shared cooldown (`cooldown.after`) and stops the call at once: nothing is read or re-sent after it. A lost reply across calls is the caller's `priorImport` (its own work state, nothing is stored
-//   here): while its backoff is in force no import is sent, only the read; an invalid record or clock never authorizes an import. EVERY answer after a send (also a gate refusal before the reconciliation and a failure of the answer's own handling)
-//   carries `importSent` and the `priorImport` handoff `{sent, at, streak}` the caller must keep; S2 keeps that detail on an unconfirmed release.
+//   no `priorImport`:   gates -> IMPORT once, DIRECTLY (owner decision 2026-12-13, AIR-825: a verified TMDB movie with no settled pair needs no external search, no zero-result recognizer and no `not_imported` proof first;
+//                       the absence of a stored pair is not the absence of the film at Letterboxd) -> [uncertain outcome of the import] one read-only RECONCILIATION, never a replay.
+//   with `priorImport`: gates -> one read-only RECONCILIATION (a landing that appeared settles it) -> otherwise a typed stop (`import_backoff` while its backoff is in force, `import_unconfirmed` after it). An earlier send that
+//                       stayed unconfirmed is NEVER blindly replayed, also across a restart: nothing the read can say proves absence, so it never authorizes a second import.
+//   A settled pair on an owner is reused by S2 BEFORE `acquire` runs and costs no request. A 429, 403 or challenge writes the shared cooldown (`cooldown.after`) and stops the call at once: nothing is read or re-sent after it.
+//   A lost reply across calls is the caller's `priorImport` (its own work state, nothing is stored here); an invalid record or clock never authorizes an import. EVERY answer after a send (also a gate refusal before the reconciliation and a
+//   failure of the answer's own handling) carries `importSent` and the `priorImport` handoff `{sent, at, streak}` the caller must keep; S2 keeps that detail on an unconfirmed release.
 import {allowedHop,isChallenge,isFilmPage,pageEvidence} from './letterboxd-identity.js';
 import {PAGE_CHECK_ROUTES,planIdentityEvidence} from './identity-evidence.js';
 import {SYSTEMIC,keyOfScheme} from './film-admission-unified.js';
@@ -67,7 +70,6 @@ const headerOf=(headers,key)=>{try{return headers?.get?.(key)??null;}catch{retur
 
 // Pure (async only for SHA-256). ONE answer of the transport -> its typed state. `tools` are the page tools of src/sources.js ({parseFilm, attr, extractYear}); `now` stamps the observation.
 //   {state:'verified', tmdb, lid, slug, path, title, year, proofDigest, observedAt}
-//   {state:'not_imported'}                                    (readState only)
 //   {state:'refused', policy, answerClass:'refused', digest}  an explicit policy refusal named by the transport
 //   {state:'unresolved', answerClass, reason, retry, ...}     temporary or unclassified: no Film, no attempt, never absence
 //   {state:'conflict', answerClass:'mismatch'|'ambiguous', reason}
@@ -75,7 +77,6 @@ const headerOf=(headers,key)=>{try{return headers?.get?.(key)??null;}catch{retur
 export async function classifyReverseAnswer(answer,{tmdb,tools,now}={}){
  if(typeof tmdb!=='string'||!TMDB.test(tmdb))throw Object.assign(new Error('reverse_invalid_tmdb'),{code:'film_person_invalid'});
  if(!plain(answer))return unresolved('unreadable','answer_not_an_object');
- if(answer.kind==='not_imported')return {state:'not_imported'};
  if(answer.kind==='failure'){
   // a transport-declared typed stop (its send-boundary gates refused before any answer existed) keeps its stop/until/retry: it must never fall through to reconciliation
   if(answer.stop===true)return {...unresolved(answer.cause==='timeout'?'timeout':'transport',typeof answer.reason==='string'&&answer.reason?answer.reason:(answer.cause==='timeout'?'timeout':'network_error')),stop:true,until:answer.until??null,retry:['transport','not_now','gone','definite'].includes(answer.retry)?answer.retry:'transport'};
@@ -219,27 +220,28 @@ export function createReverseAcquire(options={}){
    }
   };
   const run=async()=>{
-   // 1. READ FIRST: a landing that already exists (an earlier import that finished, a lost reply of an earlier call, another route) settles with no side effect, whatever the caller's prior state says
-   const first=await observe('readState');
-   if(first.skipped||first.state!=='not_imported')return verdict(first);
-   // 2. the caller's own record of an earlier import that may have been sent. An invalid record or an invalid clock can never AUTHORIZE the import (fail closed); a valid one in force blocks it
-   if(plain(prior)&&prior.sent===true){
+   // A caller that holds a record of an earlier import that may have been sent (its own work state) is RECONCILING: one read-only observation, never a second import. A landing that appeared meanwhile settles it, whatever the
+   // record says (an invalid record or clock never authorizes anything, it only fails to settle).
+   if(prior!==undefined&&prior!==null){
+    const seen=await observe('readState');
+    if(seen.skipped||seen.state==='verified'||seen.state==='refused'||seen.state==='conflict'||seen.stop)return verdict(seen);
+    if(!(plain(prior)&&prior.sent===true))return stop('prior_import_invalid',{retry:'transport',answerClass:'import_pending'});
     const at=Date.parse(prior.at),streak=prior.streak,now=Date.parse(clock());
     if(typeof prior.at!=='string'||!Number.isFinite(at)||!Number.isInteger(streak)||streak<1)return stop('prior_import_invalid',{retry:'transport',answerClass:'import_pending'});
     if(!Number.isFinite(now))return stop('clock_invalid',{retry:'transport',answerClass:'import_pending'});
     const due=at+reverseRetryDelayMs('transport',streak);
     if(now<due)return stop('import_backoff',{retry:'transport',until:new Date(due).toISOString(),answerClass:'import_pending'});
-   }else if(prior!==undefined&&prior!==null)return stop('prior_import_invalid',{retry:'transport',answerClass:'import_pending'});
-   // 3. the ONE import of this call
+    return stop('import_unconfirmed',{retry:'transport',answerClass:'import_pending',outcome:'unresolved',importOutcome:'unknown',reconciled:seen.reason});
+   }
+   // THE FIRST IMPORT of a verified movie with no settled pair: direct, once, under the gates read immediately before the send
    const imported=await observe('resolveOrImport');
    if(imported.skipped)return imported.skipped;
    if(imported.state==='verified'||imported.state==='refused'||imported.state==='conflict'||imported.stop)return verdict(imported);
-   if(imported.state==='not_imported')return stop('import_not_effective',{answerClass:'import_pending',retry:'transport',outcome:'unresolved'});
-   // 4. an UNCERTAIN outcome of the import (a lost reply, a timeout, a 5xx, a pending or unreadable answer): ONE read-only reconciliation of the landing, never a replay of the import. It is a request like any other and passes the gates again
+   // an UNCERTAIN outcome of the import (a lost reply, a timeout, a 5xx, a pending or unreadable answer): ONE read-only reconciliation of the landing, never a replay of the import. It is a request like any other and passes the gates again
    const reconciled=await observe('readState');
    if(reconciled.skipped)return {...reconciled.skipped,importOutcome:'unknown',reason:reconciled.skipped.reason,afterImport:imported.reason};
    if(reconciled.state==='verified'||reconciled.state==='refused'||reconciled.state==='conflict'||reconciled.stop)return verdict(reconciled);
-   return stop(imported.reason,{answerClass:imported.answerClass,retry:imported.retry,outcome:'unresolved',importOutcome:'unknown',reconciled:reconciled.state==='not_imported'?'not_imported':reconciled.reason});
+   return stop(imported.reason,{answerClass:imported.answerClass,retry:imported.retry,outcome:'unresolved',importOutcome:'unknown',reconciled:reconciled.reason});
   };
   try{return await run();}
   catch(error){
