@@ -27,27 +27,46 @@ export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,p
  const result=await readFilmAggregateIdentity(env,input,{budgetLimit:budgetLimit??REQUEST_STATEMENT_BUDGET,sections:async(resolution,budget)=>{
   const opened=await routePin(env,predictionRead,budget);
   const begun=opened.legacy&&predictionReader?await beginPredictionEvidence(env,resolution,budget,predictionReader):null;
-  const sections=await readSections(env,resolution,budget,{predictionRead});
+  // One pin for the whole operation: the sections read under it or answer `route_moved`, and the final capture runs only while it still holds, so no authority is read after a switch.
+  const sections=await readSections(env,resolution,budget,{predictionRead,...(opened.fenced&&!opened.failed?{expectedRoute:opened}:{})});
   const body={identity:{filmId:resolution.filmId,token:resolution.token},...sections};
-  if(opened.legacy&&predictionReader)try{evidence=await finishPredictionEvidence(env,resolution,body,budget,begun,predictionReader);}catch{evidence=null;}
-  else if(opened.route==='film_id'&&typeof filmIdVerdict==='function')try{evidence=await filmIdEvidence(env,predictionRead,budget,resolution,body,filmIdVerdict);}catch{evidence=null;}
+  const holds=!opened.fenced||samePin(opened,await routePin(env,predictionRead,budget));
+  if(opened.legacy&&predictionReader){
+   if(holds&&begun)try{evidence=await finishPredictionEvidence(env,resolution,body,budget,begun,predictionReader);}catch{evidence=null;}
+   else begun?.fence?.release?.();
+  }
+  else if(holds&&opened.route==='film_id'&&typeof filmIdVerdict==='function')try{evidence=await filmIdEvidence(env,predictionRead,budget,resolution,body,filmIdVerdict);}catch{evidence=null;}
   if(evidence&&!samePin(opened,await routePin(env,predictionRead,budget)))evidence=null;
   return sections;
  }});
  return finish(result,evidence);
 }
+// The statements the `film_id` evidence may spend: the facade's keyed view-facts read with its route reads, and the planner's inspection (facts and retry reads). They are reserved from the
+// request's shared budget BEFORE the first read, spent from that reservation only, and what is not spent is given back. Without the room nothing is read.
+export const FILM_ID_EVIDENCE_STATEMENTS=8;
+export function reservedDatabase(db,budget,count){
+ if(!budget.reserve(count))return null;
+ let left=count;
+ const spend=()=>{if(left<=0||!budget.redeem(1))throw new Error('budget_exceeded');left--;};
+ const wrap=statement=>({inner:statement,bind:(...params)=>wrap(statement.bind(...params)),async first(...a){spend();return statement.first(...a);},async all(...a){spend();return statement.all(...a);},async raw(...a){spend();return statement.raw(...a);},async run(){throw new Error('readiness_write_refused');}});
+ return {db:{prepare:sql=>wrap(db.prepare(sql)),async batch(list){for(let i=0;i<list.length;i++)spend();return db.batch(list.map(item=>item.inner??item));}},release(){if(left>0){budget.release(left);left=0;}}};
+}
 // AIR-921 (ADR 0245 P17e): the readiness evidence at the `film_id` route. The fingerprint fact is the canonical Film's designated generation in the 0064 tables (one read, by film.id, which covers every
 // authorized spelling, so the examined read-set is the whole authorized set); the compatibility is the P5 planner's verdict under the active selection context and the coverage the canonical recovery provider's; the expected context is that pinned
 // context and the body's own fenced identity. A fingerprint that is not proved current or proved none is `unknown`. The route pin around the whole composition (routePin / samePin) fences it.
 async function filmIdEvidence(env,predictionRead,budget,resolution,body,filmIdVerdict){
- const authorized=[...aliases(resolution).storageIds].sort();
- const facts=(await predictionRead(countedDatabase(database(env),budget)).viewFacts([resolution.filmId])).films?.[resolution.filmId];
- const state=facts?.fingerprintState,generation=state==='current'?facts.fingerprint?.generationEventId??null:null;
- const fingerprint=state==='current'&&generation?{status:'present',storageIds:authorized}:state==='none'?{status:'absent',storageIds:[]}:{status:'unknown',storageIds:[]};
- const verdict=await filmIdVerdict(resolution.filmId);
- const fingerprintToken=generation??state??'unknown';
- const evidence=predictionEvidence({fingerprint,compatibility:verdict.compatibility,coverage:verdict.coverage},{filmId:resolution.filmId,identityToken:body.identity.token,predictionToken:body.predictions?.token,coverageToken:body.predictions?.coverage?.token,profile:verdict.profile,registryToken:verdict.registryToken,fingerprintToken,examinedStorageIds:authorized});
- return {evidence,context:{identityToken:resolution.token,profile:verdict.profile,registryToken:verdict.registryToken,examinedStorageIds:authorized,fingerprintToken}};
+ const reserved=reservedDatabase(database(env),budget,FILM_ID_EVIDENCE_STATEMENTS);
+ if(!reserved)return null;
+ try{
+  const authorized=[...aliases(resolution).storageIds].sort();
+  const facts=(await predictionRead(reserved.db).viewFacts([resolution.filmId])).films?.[resolution.filmId];
+  const state=facts?.fingerprintState,generation=state==='current'?facts.fingerprint?.generationEventId??null:null;
+  const fingerprint=state==='current'&&generation?{status:'present',storageIds:authorized}:state==='none'?{status:'absent',storageIds:[]}:{status:'unknown',storageIds:[]};
+  const verdict=await filmIdVerdict(resolution.filmId,{db:reserved.db});
+  const fingerprintToken=generation??state??'unknown';
+  const evidence=predictionEvidence({fingerprint,compatibility:verdict.compatibility,coverage:verdict.coverage},{filmId:resolution.filmId,identityToken:body.identity.token,predictionToken:body.predictions?.token,coverageToken:body.predictions?.coverage?.token,profile:verdict.profile,registryToken:verdict.registryToken,fingerprintToken,examinedStorageIds:authorized});
+  return {evidence,context:{identityToken:resolution.token,profile:verdict.profile,registryToken:verdict.registryToken,examinedStorageIds:authorized,fingerprintToken}};
+ }finally{reserved.release();}
 }
 // The whole evidence operation (begin, sections, final capture) is fenced by one route pin read before it and one read after the final capture: a route or token that moved
 // in between, or a closing read that fails, refuses the evidence, so legacy facts are never certified across a switch or a re-token.

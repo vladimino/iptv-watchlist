@@ -3272,7 +3272,7 @@ async function filmAggregateInternalRoute(request,env){
  const access=await mcpVerifyAccess(request,env,{audience:env.ADMIN_ACCESS_AUD});
  if(!access.ok)return access.status===503?refuse(503,'owner_authorization_unavailable'):refuse(403,'forbidden');
  if(!access.email||access.email.trim().toLowerCase()!==owner)return refuse(403,'not_owner');
- return await FilmAggregateRoute.handleFilmAggregateRoute(request,env,{predictionRead:predictionReadOf(env)});
+ return await FilmAggregateRoute.handleFilmAggregateRoute(request,env,{predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
 }
 async function routeRequest(request,env,execution){
  const url=new URL(request.url);

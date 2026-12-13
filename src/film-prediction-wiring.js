@@ -82,13 +82,13 @@ export function createPredictionWiring(seam=DORMANT_SEAM){
    return createComputedDiagnostics({db,facade:facadeOf(env,db),planner,context,resolveFilmId:storageIdentityBridge(env)});
   },
   viewRead,
-  // The P5 verdict of ONE canonical Film for the readiness composition at the `film_id` route: the planner's own inspection under the seam's active selection context. `compatible` only when the planner
+  // The P5 verdict of ONE canonical Film for the readiness composition at the `film_id` route: the planner's own inspection under the seam's active selection context, on the caller's database (the readiness composition passes its budget reservation). `compatible` only when the planner
   // proves no work and the canonical recovery provider denies neither the prediction nor the fingerprint, `incompatible` for a proven refresh; anything else (missing work, an unclassified verdict, no providers, no context) is `unknown`, never a guess. `coverage` is `complete` only for a canonical, ready recovery provider that denies nothing for the Film. Null without the P11 inputs.
   readinessVerdictFor(env){
    if(typeof seam.planner!=='function'||typeof seam.context!=='function')return null;
-   return async filmId=>{
+   return async(filmId,{db=null}={})=>{
     const ctx=await seam.context(env);
-    const [row]=await seam.planner(env,databaseOf(env)).inspect([filmId],ctx);
+    const [row]=await seam.planner(env,db??databaseOf(env)).inspect([filmId],ctx);
     const recovery=typeof seam.recovery==='function'?await seam.recovery(env):null;
     const denied=!recovery||recovery.deniesPrediction(filmId)!==false||recovery.deniesFingerprint(filmId)!==false;
     const coverage=recovery?.coverage==='canonical'&&recovery.ready===true&&!denied?'complete':'unknown';

@@ -659,7 +659,7 @@ function historySection(resolution,set,coverage){
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
 // every section answers for itself.
-export async function readSections(env,resolution,budget,{predictionRead=null}={}){
+export async function readSections(env,resolution,budget,{predictionRead=null,expectedRoute=null}={}){
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
@@ -672,7 +672,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null}={
   catch{out.personal=unavailable('personal_unavailable');}
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
  // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
- let predictionFacade=null,predictionRouteProblem=false,routePin=null,routeCost=0,legacyFacade=null;
+ let predictionFacade=null,predictionRouteProblem=false,predictionRouteMoved=false,routePin=null,routeCost=0,legacyFacade=null;
  if(typeof predictionRead==='function'){
   try{
    const facade=predictionRead(db);
@@ -680,10 +680,13 @@ export async function readSections(env,resolution,budget,{predictionRead=null}={
    const route=await facade.route();
    routeCost=budget.used-before;
    if(route.problem)predictionRouteProblem=true;
+   // A caller that pinned the route for a wider operation (readiness, AIR-921) passes it: a section route that differs is moved, and neither authority is read.
+   else if(expectedRoute&&(route.route!==expectedRoute.route||route.token!==expectedRoute.token))predictionRouteMoved=true;
    else{routePin=route;if(route.route==='film_id')predictionFacade=facade;else legacyFacade=facade;}
   }catch{predictionRouteProblem=true;}
  }
- if(predictionRouteProblem||predictionFacade){
+ if(predictionRouteMoved)out.predictions=unavailable('route_moved');
+ else if(predictionRouteProblem||predictionFacade){
   const byFilmId=predictionRouteProblem?{section:unavailable('prediction_unavailable')}:await guarded(budget,'prediction_unavailable',fence=>predictionsSectionByFilmId(predictionFacade,fence,resolution.filmId,routePin,routeCost),FILM_ID_READ_STATEMENTS+2*routeCost);
   out.predictions=byFilmId.section;
   if(byFilmId.after)afters.push(['predictions',byFilmId.after]);
