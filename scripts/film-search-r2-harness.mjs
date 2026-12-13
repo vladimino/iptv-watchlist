@@ -594,6 +594,17 @@ function loadRefusalReason(error){
  return error?.code||'provider_error';
 }
 
+// The shadow owner marker must equal the exported production marker (load:'update' copies it) and be in D1
+// mode; the migration seed is r2/0. No generation threshold: production's own generation is whatever it is.
+export function assertOwnerMarker(ownerAuth,exportedRow){
+ const pick=row=>row?{mode:row.mode,generation:Number(row.generation),writes:row.writes}:null;
+ const got=pick(ownerAuth),want=pick(exportedRow);
+ if(!got||!want||got.mode!=='d1'||got.mode!==want.mode||got.generation!==want.generation||got.writes!==want.writes){
+  throw new R2HarnessError('owner_marker','shadow owner_review_authority must equal the exported d1 marker',{ownerAuth:got,exported:want});
+ }
+ return got;
+}
+
 // Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
 // Batches respect loadBatchStatements / loadBatchBytes and share the run budget; meta is required.
 export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null,pacer=null}={}){
@@ -1300,6 +1311,8 @@ export async function runShadowLifecycle({
 
  const loadAccounting=[];
  const pacer=loadPace?createLoadPacer(loadPace,pacerClock):null;
+ // Live reference so pacing stats survive a STOP path (the result object is only built on success).
+ runBudget.loadPace=pacer?pacer.stats:null;
  await loadExports(shadowAdapter,exported,runBudget,{
   pacer,
   accounting:loadAccounting,
@@ -1367,9 +1380,7 @@ export async function runShadowLifecycle({
  const termRows=termPack.rows;
  const sortRows=sortPack.rows;
  const ownerAuth=await qOne('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
- if(!ownerAuth||ownerAuth.mode!=='d1'||Number(ownerAuth.generation)<2){
-  throw new R2HarnessError('owner_marker','shadow owner_review_authority must carry the non-default exported marker',{ownerAuth});
- }
+ assertOwnerMarker(ownerAuth,exported.owner_review_authority?.rows?.[0]);
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');

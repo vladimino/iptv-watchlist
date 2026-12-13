@@ -424,4 +424,17 @@ for(const bad of [{minGapMs:300,windowMs:0,maxProviderMsPerWindow:1},{minGapMs:N
  assert.throws(()=>Harness.holdpointBeforeRequest(budget,{kind:'load'}),e=>e.code==='load_refused');
 }
 
+// Owner marker: equality with the exported row, no generation threshold (R2 second attempt: production d1/1/open).
+assert.deepEqual(Harness.assertOwnerMarker({mode:'d1',generation:1,writes:'open'},{id:1,mode:'d1',generation:1,mirror_generation:1,mirror_etag:null,writes:'open'}),{mode:'d1',generation:1,writes:'open'});
+for(const [got,want] of [
+ [{mode:'r2',generation:0,writes:'open'},{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'open'},{mode:'d1',generation:2,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'held'},{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'r2',generation:0,writes:'open'},{mode:'r2',generation:0,writes:'open'}],
+ [null,{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'open'},undefined],
+]){
+ assert.throws(()=>Harness.assertOwnerMarker(got,want),e=>e.code==='owner_marker');
+}
+
 console.log('ok film-search-r2-harness');
