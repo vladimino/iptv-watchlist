@@ -10,9 +10,9 @@ import * as Store from '../src/event-record-store.js';
 import {createHttpD1Env,BudgetExceeded,WriteUncertain} from '../scripts/events-d1-http-env.mjs';
 import {fakeEndpoint} from '../scripts/events-staging-offline-world.mjs';
 
-const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url),'utf8');
+const CARRIER=fs.readFileSync(new URL('../migrations/0074_event_generation_staging.sql',import.meta.url),'utf8');
 export {fakeEndpoint};
-const world=()=>{const file=migratedD1();assert.equal(sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8'}).status,0);switchEventsToD1(file);return file;};
+const world=()=>{const file=migratedD1(73);assert.equal(sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8'}).status,0);switchEventsToD1(file);return file;};
 const connect=(file,budget={})=>{const fake=fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://api.example.test/client/v4',accountId:'a'.repeat(32),apiToken:'token',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget}),fake};};
 const AT='2026-12-05T10:00:00.000Z';
 const refs=(n,tag)=>Array.from({length:n},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`${tag}-${i}`,title:`Фильм ${i}`,year:2000+(i%25),tmdb:String(100000+i)}));
