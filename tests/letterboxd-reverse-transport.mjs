@@ -1,7 +1,7 @@
 // AIR-825 / ADR 0241 slice S4b (preparation, DORMANT): the concrete reverse transport (src/letterboxd-reverse-transport.js) over in-process fake fetches, composed with the REAL
 // dormant adapter (src/letterboxd-reverse-resolve.js) and the REAL page parser on the stored real markup. No request leaves this process. Covered: the read-only readState order
-// (known landing by lid/path, then the documented `tmdb:<id>` site search), `not_imported` only on a complete zero-candidate search page, generic 404 and ambiguity never permitting
-// an import, exactly one `/tmdb/<id>` request per uncertain import with read-first reconciliation and never a replay, manual-redirect handling through allowed hops only, the closed
+// (known landing by lid/path, then the documented `tmdb:<id>` site search) used only to RECONCILE, a zero-candidate search page never an absence proof or a prerequisite, generic 404 and ambiguity never permitting
+// a second import, exactly one `/tmdb/<id>` request per uncertain import with read-first reconciliation and never a replay, manual-redirect handling through allowed hops only, the closed
 // header identity, and that the transport names no refusal from page text. Nothing here wires the transport to a live path.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,6 +39,10 @@ const cooldownStub=()=>{
 };
 const acquireFor=(transport,cooldown,over={})=>createReverseAcquire({tmdb:TMDB_ID,route:'watchlist_admission',tools,transport,cooldown,yieldToWatchlist:async()=>false,...over});
 const importCalls=calls=>calls.filter(c=>c.url.includes('/tmdb/'));
+const searchCalls=calls=>calls.filter(c=>c.url.includes('/search/'));
+// a caller that holds a record of an earlier import that may have been sent (past its backoff): the adapter only RECONCILES, i.e. reads, and never imports
+const PRIOR={sent:true,at:'2026-01-01T00:00:00.000Z',streak:1};
+const reconcileFor=(transport,cooldown)=>acquireFor(transport,cooldown,{priorImport:PRIOR});
 const assertRequestShape=calls=>{
  for(const call of calls){
   assert.equal(call.init.redirect,'manual',call.url);
@@ -51,12 +55,13 @@ const assertRequestShape=calls=>{
 // ===== 1. dormant surface, closed identity, fail closed without composition =====
 {
  assert.deepEqual(Object.keys(TRANSPORT).sort(),['REVERSE_TRANSPORT_IMPORT_MS','REVERSE_TRANSPORT_MAX_BYTES','REVERSE_TRANSPORT_MAX_REQUESTS','REVERSE_TRANSPORT_OPERATION_MS','REVERSE_TRANSPORT_PAGE_MS','createReverseTransport','searchFilmPaths'].sort());
- // AIR-825 S4b composition: bundled only for the inactive Phase 1 verification, whose module is the ONLY importer and always composes allowImport:false without a recognizer.
+ // AIR-825 S4b composition: bundled only for the inactive Phase 1 verification, whose module is the ONLY importer and always composes allowImport:false.
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-reverse-transport/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
  assert.deepEqual(importers.map(file=>String(file).replace(/\\/g,'/')),['letterboxd-reverse-verification.js'],'only the inactive Phase 1 verification module imports the transport');
  const composed=fs.readFileSync('src/letterboxd-reverse-verification.js','utf8').replace(/\/\/.*$/gm,'');
  assert.match(composed,/createReverseTransport\(\{authorized:true,allowImport:false,/,'always composed read-only');
- assert.equal(/allowImport:true|recognizeZeroResult/.test(composed),false,'no import and no recognizer in the composition');
+ assert.equal(/allowImport:true|recognizeZeroResult/.test(composed),false,'no import in the composition, and no recognizer exists');
+ assert.equal(/recognizeZeroResult|not_imported/.test(fs.readFileSync('src/letterboxd-reverse-transport.js','utf8').replace(/\/\/.*$/gm,'')),false,'the transport has no zero-result recognizer and no not_imported answer');
  for(const options of [{},{authorized:true},{fetchImpl:async()=>fakeResponse(200,REAL)}]){
   const transport=createReverseTransport(options);
   assert.equal(transport.authorized,false,'not composed without authorized:true and a fetch');
@@ -114,29 +119,28 @@ const assertRequestShape=calls=>{
  }
 }
 
-// ===== 4. readState by search: one candidate follows its landing; zero complete candidates is the only not_imported =====
+// ===== 4. readState by search (reconciliation): one candidate follows its landing; zero candidates is only the response it is =====
 {
  const {calls,fetchImpl}=router([
   ['/search/',()=>fakeResponse(200,searchHtml([LANDING]))],
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
  const transport=createReverseTransport({authorized:true,fetchImpl});
- const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
+ const out=await reconcileFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.equal(out.ok,true,JSON.stringify(out));
+ assert.deepEqual([out.calls.read,out.calls.import],[1,0]);
  assert.ok(calls[0].url.startsWith('https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/'),calls[0].url);
  assert.equal(importCalls(calls).length,0);
  assertRequestShape(calls);
 }
 {
  const {fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([]))]]);
- const recognizing=createReverseTransport({authorized:true,fetchImpl,recognizeZeroResult:async({tmdb,finalUrl})=>tmdb===TMDB_ID&&finalUrl==='https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/'});
- assert.deepEqual(await recognizing.readState({tmdb:TMDB_ID}),{kind:'not_imported'},'only an affirmative recognizer over the exact search URL permits not_imported');
- const unrecognizing=createReverseTransport({authorized:true,fetchImpl});
- assert.equal((await unrecognizing.readState({tmdb:TMDB_ID})).kind,'response','without a recognizer a zero-candidate page is a response, never permission to import');
- const refusing=createReverseTransport({authorized:true,fetchImpl,recognizeZeroResult:async()=>false});
- assert.equal((await refusing.readState({tmdb:TMDB_ID})).kind,'response');
- const throwing=createReverseTransport({authorized:true,fetchImpl,recognizeZeroResult:async()=>{throw new Error('no');}});
- assert.equal((await throwing.readState({tmdb:TMDB_ID})).kind,'response','a throwing recognizer recognises nothing');
+ // a recognizer option no longer exists: it is ignored, and a complete zero-candidate page is the response it is, never a permission, a prerequisite or an absence proof
+ for(const options of [{},{recognizeZeroResult:async()=>true}]){
+  const transport=createReverseTransport({authorized:true,fetchImpl,...options});
+  const answer=await transport.readState({tmdb:TMDB_ID});
+  assert.equal(answer.kind,'response');
+ }
 }
 for(const [name,searchAnswer] of [
  ['generic 404',()=>fakeResponse(404,'<html><body>missing</body></html>')],
@@ -147,41 +151,42 @@ for(const [name,searchAnswer] of [
 ]){
  const {calls,fetchImpl}=router([['/search/',searchAnswer]]);
  const transport=createReverseTransport({authorized:true,fetchImpl});
- const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
+ const out=await reconcileFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.equal(out.ok,false,name);
  assert.equal(out.calls.import,0,name+': never an import');
  assert.equal(importCalls(calls).length,0,name);
  assertRequestShape(calls);
 }
 
-// ===== 5. the import: exactly one /tmdb/ request, hops followed, lost reply reconciled by reading =====
+// ===== 5. the import: DIRECT, exactly one /tmdb/ request (no search first), hops followed, lost reply reconciled by reading =====
 {
  const {calls,fetchImpl}=router([
-  ['/search/',()=>fakeResponse(200,searchHtml([]))],
   ['/tmdb/'+TMDB_ID,()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}})],
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
- const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true});
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl});
  const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.equal(out.ok,true,JSON.stringify(out));
  assert.equal(importCalls(calls).length,1,'exactly one import request');
- assert.deepEqual([out.calls.read,out.calls.import],[1,1]);
+ assert.equal(searchCalls(calls).length,0,'no search precedes the first import, and no recognizer exists');
+ assert.equal(calls[0].url,'https://letterboxd.com/tmdb/'+TMDB_ID,'the very first physical request is the import');
+ assert.deepEqual([out.calls.read,out.calls.import],[0,1]);
  assertRequestShape(calls);
 }
 // a lost import reply (timeout) reconciles by one readState and never replays the import
 {
- let searches=0;
  const {calls,fetchImpl}=router([
-  ['/search/',()=>++searches===1?fakeResponse(200,searchHtml([])):fakeResponse(200,searchHtml([LANDING]))],
+  ['/search/',()=>fakeResponse(200,searchHtml([LANDING]))],
   ['/tmdb/'+TMDB_ID,()=>{const error=new Error('timed out');error.name='TimeoutError';throw error;}],
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
- const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true});
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl});
  const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.equal(out.ok,true,JSON.stringify(out));
  assert.equal(importCalls(calls).length,1,'the import is never replayed after an uncertain outcome');
- assert.equal(searches,2,'read first, then one reconciling read');
- assert.deepEqual([out.calls.read,out.calls.import],[2,1]);
+ assert.equal(searchCalls(calls).length,1,'one reconciling read after the import, none before it');
+ assert.equal(calls[0].url,'https://letterboxd.com/tmdb/'+TMDB_ID);
+ assert.deepEqual([out.calls.read,out.calls.import],[1,1]);
 }
 // a blocked import redirect is one import request and a failure the adapter can only reconcile by reading
 {
@@ -189,12 +194,14 @@ for(const [name,searchAnswer] of [
   ['/search/',()=>fakeResponse(200,searchHtml([]))],
   ['/tmdb/'+TMDB_ID,()=>fakeResponse(302,'',{headers:{location:'https://evil.test/takeover'}})],
  ]);
- const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true});
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl});
  const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.equal(out.ok,false,JSON.stringify(out));
- assert.deepEqual([out.calls.read,out.calls.import,out.importSent],[2,1,true]);
+ assert.deepEqual([out.calls.read,out.calls.import,out.importSent],[1,1,true]);
  assert.equal(importCalls(calls).length,1,'no second /tmdb/ request after a blocked redirect');
  assert.equal(calls.some(c=>c.url.includes('evil.test')),false,'an off-site hop is never requested');
+ // the reconciliation found no landing: unresolved, never an absence claim, and a second acquire with the returned handoff sends no second import
+ assert.equal(JSON.stringify(out).includes('proven_absent'),false);
 }
 
 // ===== 6. stops and refusals: the transport names no refusal; signals stay the adapter's =====
@@ -204,14 +211,14 @@ for(const [name,searchAnswer] of [
  const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl});
  const answer=await transport.resolveOrImport({tmdb:TMDB_ID});
  assert.equal(answer.kind,'response','page text never becomes a named refusal');
- const out=await createReverseAcquire({tmdb:TMDB_ID,route:'watchlist_admission',tools,transport:{authorized:true,scope:'letterboxd',readState:async()=>({kind:'not_imported'}),resolveOrImport:transport.resolveOrImport},cooldown:cooldownStub(),yieldToWatchlist:async()=>false})({requestId:'r',attempt:1});
+ const out=await createReverseAcquire({tmdb:TMDB_ID,route:'watchlist_admission',tools,transport:{authorized:true,scope:'letterboxd',readState:async()=>({kind:'failure',cause:'network'}),resolveOrImport:transport.resolveOrImport},cooldown:cooldownStub(),yieldToWatchlist:async()=>false})({requestId:'r',attempt:1});
  assert.deepEqual([out.ok,out.outcome,out.refusalRecorded],[false,'unresolved',undefined],'an un-named refusal-shaped page creates no evidence and no absence');
 }
 {
  const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(403,'<html><body>forbidden</body></html>')]]);
  const transport=createReverseTransport({authorized:true,fetchImpl});
  const cooldown=cooldownStub();
- const out=await acquireFor(transport,cooldown)({requestId:'r',attempt:1});
+ const out=await reconcileFor(transport,cooldown)({requestId:'r',attempt:1});
  assert.deepEqual([out.ok,out.reason,out.stop],[false,'forbidden',true]);
  assert.deepEqual(cooldown.calls.map(c=>[c.scope,c.status]),[['letterboxd',403]],'the sent 403 is recorded once in the shared scope by the adapter');
  assert.equal(calls.length,1,'nothing is read or sent after the stop');
@@ -223,7 +230,7 @@ for(const [name,searchAnswer] of [
  const {fetchImpl}=router([['/search/',()=>fakeResponse(200,challengeHtml)]]);
  const transport=createReverseTransport({authorized:true,fetchImpl});
  assert.equal((await transport.readState({tmdb:TMDB_ID})).kind,'response');
- const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
+ const out=await reconcileFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.deepEqual([out.ok,out.reason,out.stop,out.calls.import],[false,'challenge',true,0]);
 }
 
@@ -254,7 +261,7 @@ for(const target of ['https://letterboxd.com/tmdb/'+TMDB_ID,'https://letterboxd.
 // a search redirect to a DIFFERENT search query is refused as a hop and never interpreted as this query's result
 {
  const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com/search/tmdb%3A99999/'}})]]);
- const transport=createReverseTransport({authorized:true,fetchImpl,recognizeZeroResult:async()=>true});
+ const transport=createReverseTransport({authorized:true,fetchImpl});
  assert.deepEqual(await transport.readState({tmdb:TMDB_ID}),{kind:'failure',cause:'network'});
  assert.equal(calls.length,1);
 }
@@ -340,7 +347,7 @@ function fakeCoordinator(){
  assert.equal(calls.length,0,'an expired operation sends nothing');
 }
 
-// ===== 9. zero-result recognition: no recognizer, no permission; truncation blocks; recognizer sees only the exact page (review P1.3) =====
+// ===== 9. a zero-candidate or unreadable search page is only the response it is: no permission, no absence proof; truncation is a typed failure =====
 for(const [name,html] of [
  ['empty body page','<html><body></body></html>'],
  ['login-shaped page','<html><body><form>sign in</form></body></html>'],
@@ -349,26 +356,15 @@ for(const [name,html] of [
  const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(200,html)]]);
  const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl});
  const answer=await transport.readState({tmdb:TMDB_ID});
- assert.equal(answer.kind,'response',name+': without a validated recognizer a zero-candidate page never authorises an import');
+ assert.equal(answer.kind,'response',name+': an unrecognised page is the response it is, never a permission');
  assert.equal(importCalls(calls).length,0,name);
 }
 {
- // a truncated zero-candidate page never reaches the recognizer, even a permissive one
+ // a truncated zero-candidate page is a typed nonterminal failure, never a complete zero-candidate answer
  const {fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([])+'<!--'+'x'.repeat(500)+'-->')]]);
- let recognized=0;
- const transport=createReverseTransport({authorized:true,fetchImpl,maxBytes:64,recognizeZeroResult:async()=>{recognized++;return true;}});
+ const transport=createReverseTransport({authorized:true,fetchImpl,maxBytes:64});
  const truncatedAnswer=await transport.readState({tmdb:TMDB_ID});
- assert.deepEqual([truncatedAnswer.kind,truncatedAnswer.reason,truncatedAnswer.stop],['failure','body_truncated',undefined],'truncation is tracked and blocks not_imported (typed nonterminal failure)');
- assert.equal(recognized,0);
-}
-{
- // the recognizer is consulted only for the exact requested search URL, with the exact page handed to it
- const seen=[];
- const {fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([]))]]);
- const transport=createReverseTransport({authorized:true,fetchImpl,recognizeZeroResult:async(input)=>{seen.push(input);return true;}});
- assert.deepEqual(await transport.readState({tmdb:TMDB_ID}),{kind:'not_imported'});
- assert.deepEqual(seen.map(s=>[s.tmdb,s.finalUrl]),[[TMDB_ID,'https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/']]);
- assert.match(seen[0].html,/^<html>/);
+ assert.deepEqual([truncatedAnswer.kind,truncatedAnswer.reason,truncatedAnswer.stop],['failure','body_truncated',undefined],'truncation is tracked and typed (nonterminal failure)');
 }
 
 // ===== 10. the read-only canary composition is read/classify only: no acquire, no route, no import path (review P1.1/P1.3) =====
@@ -388,7 +384,7 @@ for(const [name,html] of [
  const {calls,fetchImpl}=router([['/search/',()=>fakeResponse(200,searchHtml([]))]]);
  const transport=createReverseTransport({authorized:true,fetchImpl});
  const verdict=await classifyReverseAnswer(await transport.readState({tmdb:TMDB_ID}),{tmdb:TMDB_ID,tools,now:'2026-12-08T00:00:00.000Z'});
- assert.deepEqual([verdict.state,verdict.reason],['unresolved','not_a_landing'],'a zero page without a validated recognizer is unresolved in the canary composition, never an import permission');
+ assert.deepEqual([verdict.state,verdict.reason],['unresolved','not_a_landing'],'a zero page is unresolved in the canary composition, never an absence proof or an import permission');
  assert.equal(importCalls(calls).length,0);
 }
 // ===== 11. the REAL coordinator: strict mode/read before every send, guard/after recording, typed stops (review round 2 P1.2) =====
@@ -480,17 +476,17 @@ for(const mode of ['off','observe']){
  assert.equal(world.writes.length,1,'one cooldown INSERT across transport guard/after and the adapter after');
 }
 {
- // a gate stop at the import send: typed stop out of acquire, NO reconciliation send follows
+ // a gate stop at the hop AFTER the import send (the import itself is the first request): typed stop out of acquire, NO landing request and NO reconciliation send follows
  let probes=0;
  const {calls,fetchImpl}=router([
   ['/search/',()=>fakeResponse(200,searchHtml([]))],
   ['/tmdb/'+TMDB_ID,()=>fakeResponse(302,'',{headers:{location:'https://letterboxd.com'+LANDING}})],
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
- const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true,yieldToWatchlist:async()=>++probes>1});
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,yieldToWatchlist:async()=>++probes>1});
  const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
- assert.deepEqual([out.ok,out.reason,out.stop,out.retry],[false,'yield_to_watchlist',true,'not_now']);
- assert.deepEqual(calls.map(c=>c.url),['https://letterboxd.com/search/tmdb%3A'+TMDB_ID+'/'],'the import gate stop sends no /tmdb/ request and initiates no reconciliation');
+ assert.deepEqual([out.ok,out.reason,out.stop,out.retry,out.importSent],[false,'yield_to_watchlist',true,'not_now',true]);
+ assert.deepEqual(calls.map(c=>c.url),['https://letterboxd.com/tmdb/'+TMDB_ID],'the hop gate stop sends no landing request, no second /tmdb/ request and initiates no reconciliation');
 }
 {
  // budget exhaustion inside the import chain is a typed stop after exactly the sends made
@@ -575,11 +571,11 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
   ['/tmdb/'+TMDB_ID,never],
   ['letterboxd.com'+LANDING,()=>fakeResponse(200,REAL)],
  ]);
- const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,recognizeZeroResult:async()=>true,operationMs:80});
+ const transport=createReverseTransport({authorized:true,allowImport:true,fetchImpl,operationMs:80});
  const out=await acquireFor(transport,cooldownStub())({requestId:'r',attempt:1});
  assert.deepEqual([out.ok,out.reason,out.stop],[false,'operation_deadline_exceeded',true]);
  assert.equal(importCalls(calls).length,1,'the import was sent exactly once');
- assert.equal(calls.filter(c=>c.url.includes('/search/')).length,1,'no reconciliation read after the deadline stop');
+ assert.equal(calls.filter(c=>c.url.includes('/search/')).length,0,'no search before the import and no reconciliation read after the deadline stop');
  assert.equal(calls.some(c=>c.url.includes('letterboxd.com'+LANDING)),false);
  assert.equal(out.importSent,true,'the sent-import handoff is preserved for the caller');
  assert.deepEqual([out.priorImport.sent,out.priorImport.streak],[true,1]);
@@ -659,12 +655,6 @@ const stopOf=answer=>[answer.kind,answer.stop,answer.reason];
  const lateGuard=createReverseTransport({authorized:true,fetchImpl:guarded.fetchImpl,coordinator,operationMs:25,knownLanding:async()=>({path:LANDING})});
  assert.equal((await lateGuard.readState({tmdb:TMDB_ID})).reason,'operation_deadline_exceeded');
  assert.equal(guarded.calls.length,0,'the send boundary re-reads the actual time and refuses');
- const search=router([['/search/',()=>fakeResponse(200,searchHtml([]))]]);
- let recognized=0;
- const lateRecognizer=createReverseTransport({authorized:true,fetchImpl:search.fetchImpl,operationMs:60,recognizeZeroResult:async()=>{block(90);recognized++;return true;}});
- const answer=await lateRecognizer.readState({tmdb:TMDB_ID});
- assert.equal(recognized,1);
- assert.deepEqual(stopOf(answer),['failure',true,'operation_deadline_exceeded'],'a recognizer result past the deadline is never not_imported');
 }
 
 console.log('letterboxd-reverse-transport: ok');
