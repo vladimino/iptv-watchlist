@@ -532,35 +532,66 @@ function tableNameOf(table){
  return table.id;
 }
 
-// Load pacing: D1 refuses a database that consumes too many resources within a 10-second window (R2 actual
-// run, HTTP 429). Before each insert batch, wait until provider-reported duration inside the trailing window
-// is below maxProviderMsPerWindow. Waits never retry or resend anything; a refusal still STOPs the run.
-export const R2_LOAD_PACE=Object.freeze({windowMs:10000,maxProviderMsPerWindow:2500});
+// Load pacing: D1 refused the shadow with HTTP 429 "too many resources consumed within a 10 second window"
+// (R2 actual run); the exhausted resource dimension is unknown. Two conservative operator settings, not measured
+// D1 limits: a fixed minimum gap after each completed batch, and a pre-send soft trigger that waits while
+// provider-reported duration in the trailing window is at or above maxProviderMsPerWindow (one batch may still
+// overshoot it; it is not a strict rolling ceiling). Waits send nothing, never retry, check sticky STOP before
+// and after sleeping, and refuse a wait that would outlast the remaining lifecycle wall budget.
+export const R2_LOAD_PACE=Object.freeze({minGapMs:300,windowMs:10000,maxProviderMsPerWindow:2500});
 
-export function createLoadPacer({windowMs,maxProviderMsPerWindow}=R2_LOAD_PACE,{now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- if(!(windowMs>0)||!(maxProviderMsPerWindow>0))throw new R2HarnessError('configuration','load pace needs positive windowMs and maxProviderMsPerWindow');
+const positiveFinite=value=>typeof value==='number'&&Number.isFinite(value)&&value>0;
+
+export function createLoadPacer({minGapMs,windowMs,maxProviderMsPerWindow}=R2_LOAD_PACE,{now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ if(!positiveFinite(windowMs)||!positiveFinite(maxProviderMsPerWindow)||!(minGapMs===0||positiveFinite(minGapMs))){
+  throw new R2HarnessError('configuration','load pace needs finite positive windowMs/maxProviderMsPerWindow and finite non-negative minGapMs');
+ }
  const spent=[];
- const stats={batches:0,waits:0,waitedMs:0,maxWindowProviderMs:0};
+ let lastDoneAt=null;
+ const stats={batches:0,waits:0,waitedMs:0,gapWaits:0,windowWaits:0,maxWindowProviderMs:0};
  const inWindow=t=>{while(spent.length&&spent[0].at<=t-windowMs)spent.shift();return spent.reduce((s,e)=>s+e.ms,0);};
+ async function wait(ms,budget,kind){
+  assertNotStopped(budget);
+  if(budget){
+   const remaining=budget.caps.msWallTotal-(Date.now()-budget.startedAt);
+   if(ms>=remaining){
+    throw latchStop(budget,new R2HarnessError('cap_wall_pace','load pacing wait would exceed the remaining wall budget',{waitMs:ms,remainingMs:Math.max(0,remaining)}));
+   }
+  }
+  stats.waits+=1;stats.waitedMs+=ms;
+  if(kind==='gap')stats.gapWaits+=1;else stats.windowWaits+=1;
+  await sleep(ms);
+  assertNotStopped(budget);
+ }
  return {
   stats,
-  async beforeBatch(){
+  async beforeBatch(budget=null){
+   assertNotStopped(budget);
+   if(lastDoneAt!==null&&minGapMs>0){
+    const gap=lastDoneAt+minGapMs-now();
+    if(gap>0)await wait(gap,budget,'gap');
+   }
    for(;;){
     const t=now();
-    const used=inWindow(t);
-    if(used<maxProviderMsPerWindow||!spent.length)return;
-    const wait=Math.max(1,spent[0].at+windowMs-t);
-    stats.waits+=1;stats.waitedMs+=wait;
-    await sleep(wait);
+    if(inWindow(t)<maxProviderMsPerWindow||!spent.length)return;
+    await wait(Math.max(1,spent[0].at+windowMs-t),budget,'window');
    }
   },
   afterBatch(providerMs){
    const t=now();
-   spent.push({at:t,ms:providerMs});
+   spent.push({at:t,ms:Number.isFinite(providerMs)&&providerMs>0?providerMs:0});
+   lastDoneAt=t;
    stats.batches+=1;
    stats.maxWindowProviderMs=Math.max(stats.maxWindowProviderMs,inWindow(t));
   },
  };
+}
+
+function loadRefusalReason(error){
+ const status=error?.details?.status??null;
+ if(status===429&&/overloaded|too many resources/i.test(String(error?.message||'')))return 'provider_429_resource_window';
+ if(status===429)return 'provider_429';
+ return error?.code||'provider_error';
 }
 
 // Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
@@ -668,7 +699,7 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
    bytes+=next.bytes;
    batch.push(next);
   }
-  if(pacer)await pacer.beforeBatch();
+  if(pacer)await pacer.beforeBatch(budget);
   holdpointBeforeRequest(budget,{kind:'load',statementsHint:batch.length,bytesHint:bytes,rowsHint:batch.length});
   const before=shadowAdapter.requests.length;
   const prepared=batch.map(item=>shadowAdapter.db.prepare(item.sql).bind(...item.params));
@@ -679,7 +710,7 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
     table:table.id,batchIndex:accepted.batches,attemptedStatements:batch.length,attemptedBytes:bytes,
     acceptedBatches:accepted.batches,acceptedStatements:loaded,tableStatements:statements.length,
     providerCode:error?.code??null,providerStatus:error?.details?.status??null,
-    providerMessage:String(error?.message||error).slice(0,300),pace:pacer?{...pacer.stats}:null,
+    reason:loadRefusalReason(error),pace:pacer?{...pacer.stats}:null,
    }));
   }
   const entry=shadowAdapter.requests[before];
