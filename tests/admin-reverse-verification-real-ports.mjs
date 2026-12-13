@@ -190,7 +190,7 @@ for(const [name,runObject] of [['absent run record',undefined],['finished run',t
 
 // ===== 5. the AIR-825 search diagnostic over the REAL ports: its own grant, ONE physical GET of the exact search URL, no TMDB request =====
 {
- assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT.expiresAt,'2026-12-13T10:45:00.000Z','the temporary envelope; the bare route here is called with seam grants')
+ assert.equal(V.REVERSE_SEARCH_DIAGNOSTIC_GRANT.expiresAt,'2026-12-13T13:00:00.000Z','the temporary envelope; the bare route here is called with seam grants')
  const diag=pin=>({action:'run',phase:'search_diagnostic',ids:['27205'],...(pin?{pinDigest:pin}:{})});
  const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:digest,expiresAt:'2099-01-01T00:00:00.000Z'};
  // delivered: refused before any effect, and a Phase 1 grant never authorizes it

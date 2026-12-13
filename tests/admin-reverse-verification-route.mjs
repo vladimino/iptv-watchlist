@@ -122,7 +122,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  assert.equal(worker.split('adminReverseVerificationRoute(').length-1,1,'one call site');
  const built=fs.existsSync('dist/server/index.js')?fs.readFileSync('dist/server/index.js','utf8'):'';
  if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=null;/,'the built Worker carries the null grant');
- if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object\.freeze\(\{phase:'search_diagnostic',ids:Object\.freeze\(\['27205'\]\),pinDigest:'P0\.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T10:45:00\.000Z'\}\);/,'the built Worker carries the temporary diagnostic envelope');
+ if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object\.freeze\(\{phase:'search_diagnostic',ids:Object\.freeze\(\['27205'\]\),pinDigest:'P0\.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T13:00:00\.000Z'\}\);/,'the built Worker carries the temporary diagnostic envelope');
 }
 
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
