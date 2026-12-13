@@ -11,11 +11,13 @@
 // drift, refusal or unknown outcome. The accounting always sums to the manifest total: done, written now, pending, unknown, drift. Aggregate output only (counts, digests); the per-item detail goes to the private `--detail-out` file (mode 0600).
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {HISTORICAL_RUN_CAP,validFreshPins,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
+import {HISTORICAL_INFERRED_ORIGIN,IMMUTABLE_PINS,HISTORICAL_RUN_CAP,validFreshPins,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
 import {normTitle} from '../src/letterboxd-match.js';
 import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import {readAuthority,database,many,one} from '../src/film-person-authority.js';
-import {digestOf} from '../src/canonical-receipts.js';
+import {abandonOrphanReceipt,digestOf} from '../src/canonical-receipts.js';
+import {producerRequestId} from '../src/canonical-producer-adapters.js';
+import {FILM_EXTERNAL_IDS_OPERATION} from '../src/canonical-film-external-ids-producer.js';
 
 const HEX64=/^[0-9a-f]{64}$/;
 const SHA=/^[0-9a-f]{40}$/;
@@ -218,6 +220,83 @@ export async function rebaseManifest(manifest,{executable}={}){
  return {manifest:next,aggregate:{state:'rebased',writes:0,items:next.items.length,itemsDigest:await itemsOf(next),previousManifestDigest:manifest.digest,manifestDigest:next.digest,previousExecutable:manifest.executable,executable,ruleDigest:next.rule,freezeDigest:next.freezeDigest,equalItemsAndPins:true}};
 }
 const canonical=value=>JSON.stringify(value,Object.keys(value).sort());
+// AIR-930 (Controller decision B1): exact-item RECOVERY of the one attempt a killed operator left in flight, and the continuation of the SAME ordered cohort under a rebased manifest. Offline-reviewed code; it runs only inside a separately
+// approved envelope. It is neither a sweep nor a replay: it proves, from the old approval, the old private progress and the store, that the in-flight item has NO effect and that its only receipt is exactly that attempt, fenced-abandons that
+// ONE receipt (`abandonOrphanReceipt`: exact CAS, the dead attempt can never commit afterwards), reads it back, and only then writes the NEW private progress (prefix kept, in-flight cleared, lineage to the old manifest). Anything unclear
+// (a foreign or extra receipt, a moved authority or pin, a prefix that no longer reads back, an item that already has an effect) is `stopped` without a write. The new progress file is created ONLY by this function and ONLY when absent
+// (or when it already equals the exact record this recovery would write: an idempotent rerun after a lost reply); an existing different file is refused, never replaced. The ordinary execute then reserves the item under the NEW manifest's
+// own event, so no receipt of the old attempt is ever replayed. The confirmed prefix is read once (continuity), never re-run.
+export async function recoverInFlight(env,{oldManifest,newManifest,oldProgress,newProgress,freeze,pin,expectedDigest,confirmGo=false,witnesses='pinned',now}={}){
+ const refuse=reason=>({state:'refused',reason,writes:0});
+ const stop=(reason,extra={})=>({state:'stopped',reason,...extra});
+ if(!confirmGo)return refuse('apply_gate_missing');
+ if(!oldProgress||!newProgress||typeof oldProgress.load!=='function'||typeof newProgress.load!=='function'||typeof newProgress.save!=='function')return refuse('progress_required');
+ if(!await validManifest(oldManifest)||!await validManifest(newManifest))return refuse('manifest_invalid');
+ if(expectedDigest!==newManifest.digest)return refuse('manifest_pin_mismatch');
+ {const reason=witnessAdmission(newManifest,witnesses);if(reason)return refuse(reason);}
+ // the new manifest must be EXACTLY the offline rebase of the old one: same ordered cohort, pins, rule, freeze, authority; only the executable and the derived digest differ
+ const rebased=await rebaseManifest(oldManifest,{executable:newManifest.executable});
+ if(rebased.refused||rebased.manifest.digest!==newManifest.digest||newManifest.rebasedFrom!==oldManifest.digest)return refuse('rebase_not_equal');
+ if(newManifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
+ const pinned=await normalizePin(pin,freeze);
+ if(!pinned.ok||pinned.pin.freezeDigest!==newManifest.freezeDigest||pinned.pin.frozenAt!==newManifest.frozenAt)return refuse('freeze_pin_mismatch');
+ const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
+ const live=await readAuthority(env);
+ if(live.state!=='open'||!samePinSet(await liveAuthorityPins(env),newManifest.authority))return refuse('authority_pin_mismatch');
+ let old,fresh;
+ try{old=await oldProgress.load();fresh=await newProgress.load();}catch{return refuse('progress_unreadable');}
+ const total=oldManifest.items.length;
+ if(!old||old.v!==PROGRESS_V||old.manifestDigest!==oldManifest.digest||old.executable!==oldManifest.executable||old.rule!==oldManifest.rule||(old.witnesses??'pinned')!==witnesses)return refuse('progress_mismatch');
+ if(!Number.isInteger(old.done)||old.done<0||old.done>=total||typeof old.inFlight!=='string'||oldManifest.items[old.done].key!==old.inFlight)return refuse('no_inflight_item');
+ const D=old.done,item=oldManifest.items[D];
+ const record=done=>({v:PROGRESS_V,manifestDigest:newManifest.digest,executable:newManifest.executable,rule:newManifest.rule,witnesses,done,inFlight:null,lineage:{from:oldManifest.digest,doneAtRecovery:D}});
+ const sameRecord=(a,b)=>a&&canonical(a)===canonical(b)&&JSON.stringify(a.lineage)===JSON.stringify(b.lineage);
+ // A new progress file may exist only as the exact record of this recovery (a rerun); any other content is never replaced.
+ const acceptable=fresh==null?null:[record(D),record(D+1)].find(r=>sameRecord(fresh,r))??false;
+ if(acceptable===false)return refuse('new_progress_exists');
+ const read=entry=>readExactItem(env,{lid:entry.lid,tmdb:entry.tmdb,filmId:entry.pins.filmId,evidenceKey:entry.pins.evidenceKey}).catch(error=>({done:false,unreadable:reasonOf(error)}));
+ const out={state:'recovered',total,done:D,writes:0,receipt:null};
+ // continuity: the last confirmed item of the old prefix must still read back
+ if(D>0){const last=await read(oldManifest.items[D-1]);if(!last.done)return stop(last.unreadable||'checkpoint_not_confirmed',{key:oldManifest.items[D-1].key,writes:0});}
+ const back=await read(item);
+ if(back.unreadable)return stop(back.unreadable,{key:item.key,writes:0});
+ if(back.done){
+  // the attempt DID take effect (exact evidence): only the checkpoint is reconciled; nothing is abandoned, nothing is written again
+  if(!acceptable)await newProgress.save(record(D+1));
+  return {...out,state:'reconciled',done:D+1,writes:0};
+ }
+ // The in-flight item has no effect. The old attempt's receipt must be the ONE receipt of this Film under this origin, derived from the OLD manifest event and its own digest, and the origin's accounting must be exact.
+ const db=database(env);
+ const mine=await many(db,"SELECT request_id AS requestId,content_digest AS digest,state FROM canonical_write_receipt WHERE origin=? AND target_kind='film' AND target_id=?",[HISTORICAL_INFERRED_ORIGIN,item.pins.filmId]);
+ if(mine.length!==1)return stop('receipt_not_exact',{key:item.key,writes:0,receipts:mine.length});
+ const oldEvent='historical-inferred:'+oldManifest.digest.slice(0,24)+':'+item.key.slice(0,24);
+ const target={kind:'film',id:item.pins.filmId};
+ let expectedId=null;
+ try{expectedId=await producerRequestId({origin:HISTORICAL_INFERRED_ORIGIN,operation:FILM_EXTERNAL_IDS_OPERATION,event:oldEvent,target,digest:mine[0].digest});}catch{return stop('receipt_not_exact',{key:item.key,writes:0});}
+ if(mine[0].requestId!==expectedId)return stop('receipt_not_exact',{key:item.key,writes:0});
+ const counts=await many(db,"SELECT state,COUNT(*) AS n FROM canonical_write_receipt WHERE origin=? GROUP BY state",[HISTORICAL_INFERRED_ORIGIN]);
+ const by=Object.fromEntries(counts.map(r=>[r.state,Number(r.n)]));
+ const others=Object.entries(by).filter(([state])=>state!=='applied').reduce((a,[,n])=>a+n,0);
+ if((by.applied||0)!==D||others!==1)return stop('accounting_mismatch',{key:item.key,writes:0,applied:by.applied||0,unresolved:others});
+ // the fresh full plan of this item must still PASS on the approved immutable identity (a shifted basis, source or identity is a STOP)
+ const candidates=catalogCandidates(env);
+ const plan=await planHistoricalInferredClaim(env,{pair:{letterboxd:item.lid,tmdb:item.tmdb},freeze,pin,candidates});
+ if(plan.verdict!=='pass'||plan.already||plan.basis!=='persisted_basis'||plan.yearWitness||!IMMUTABLE_PINS.every(field=>pinsOf(plan)[field]===item.pins[field]))return stop('plan_not_pass',{key:item.key,writes:0});
+ const result=await abandonOrphanReceipt(env,{requestId:expectedId,expect:{operation:FILM_EXTERNAL_IDS_OPERATION,origin:HISTORICAL_INFERRED_ORIGIN,target,digest:mine[0].digest,attempts:1},now:clock});
+ if(result.state==='applied'){
+  const again=await read(item);
+  if(!again.done)return stop('receipt_applied_without_evidence',{key:item.key,writes:0});
+  if(!acceptable)await newProgress.save(record(D+1));
+  return {...out,state:'reconciled',done:D+1,writes:0};
+ }
+ if(result.state!=='abandoned')return stop(result.reason||result.state,{key:item.key,writes:0});
+ // the abandon is read back (inside the call); the item must STILL have no effect, then the new progress is written LAST
+ const late=await read(item);
+ if(late.done||late.unreadable)return stop(late.unreadable||'effect_after_abandon',{key:item.key,writes:result.already?0:1});
+ if(!acceptable)await newProgress.save(record(D));
+ return {...out,writes:result.already?0:1,receipt:{state:'abandoned',already:!!result.already}};
+}
+
 
 // The progress record lives in ONE private file outside the repository (mode 0600), written atomically (temp file, fsync, rename) so an interrupted save never leaves a half record. It is the operator's own resume state, not a store.
 export function fileProgress(file){
@@ -227,7 +306,7 @@ export function fileProgress(file){
  };
 }
 // Exit codes: a healthy `partial` (budget reached, run again) is NOT a STOP. 0 dry_run/complete/verified/rebased; 3 partial (continue); 4 stopped or incomplete verification (do not continue); 2 refused.
-export const EXIT={dry_run:0,complete:0,verified:0,rebased:0,partial:3,stopped:4,incomplete:4,refused:2};
+export const EXIT={dry_run:0,complete:0,verified:0,rebased:0,recovered:0,reconciled:0,partial:3,stopped:4,incomplete:4,refused:2};
 
 async function main(argv){
  const args=new Map();
@@ -242,6 +321,7 @@ async function main(argv){
  }
  // local inputs are admitted BEFORE any connection (the production binding identifies its target first): an invalid witness mode or fresh manifest never opens it
  if(args.get('--mode')==='execute'){const reason=witnessAdmission(readJson('--manifest'),args.get('--witnesses')||'pinned');if(reason){console.log(JSON.stringify({state:'refused',reason}));process.exit(2);}}
+ if(args.get('--mode')==='recover'){const reason=witnessAdmission(readJson('--manifest-new'),args.get('--witnesses')||'pinned');if(reason){console.log(JSON.stringify({state:'refused',reason}));process.exit(2);}}
  let env,close=()=>{},candidatesOf=catalogCandidates,transport=null,halted=null;
  if(args.get('--binding')==='production'){
   const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
@@ -272,6 +352,9 @@ async function main(argv){
   const manifest=readJson('--manifest');
   const run=await executeManifest(env,{manifest,freeze:sealed.freeze,pin,candidates,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),requestId:args.get('--request-id')||null,actualExecutable:(await import('node:child_process')).execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),executable:need('--executable'),limit:args.has('--limit')?Number(args.get('--limit')):HISTORICAL_RUN_CAP,progress:fileProgress(need('--progress')),halted,witnesses:args.get('--witnesses')||'pinned'});
   ({detail,...result}=run);
+ }else if(mode==='recover'){
+  // owner-approved recovery envelope only: old approval + old private progress -> the rebased manifest's NEW private progress (see recoverInFlight)
+  result=await recoverInFlight(env,{oldManifest:readJson('--manifest'),newManifest:readJson('--manifest-new'),oldProgress:fileProgress(need('--progress')),newProgress:fileProgress(need('--progress-new')),freeze:sealed.freeze,pin,expectedDigest:need('--expected-manifest-digest'),confirmGo:!!args.get('--confirm-go'),witnesses:args.get('--witnesses')||'pinned'});
  }else if(mode==='verify'){
   result=await verifyManifest(env,{manifest:readJson('--manifest'),expectedDigest:need('--expected-manifest-digest')});
  }else throw new Error('unknown --mode');
