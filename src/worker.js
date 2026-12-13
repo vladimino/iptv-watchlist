@@ -1313,7 +1313,7 @@ async function presentRatingsEvents(env,events){
   if(!tmdbs.size)return;
   const ids=[...new Set([...tmdbs.values()].map(tmdb=>'tmdb_'+tmdb))],labels=await ratingsFilmLabels(env,ids);
   let admitted=new Map();
-  const needsReceipt=id=>{const label=labels.get(id);if(!label)return true;if(label.titleState==='title_conflict'||label.titleState==='title_missing')return false;return !label.title;};
+  const needsReceipt=id=>{const label=labels.get(id);if(!label)return true;if(label.titleState==='title_conflict'||label.titleState==='title_missing'||label.titleState==='withheld')return false;return !label.title;};
   if(ids.some(needsReceipt)&&typeof CanonicalCatalogReader!=='undefined')try{admitted=await CanonicalCatalogReader.readAdmissions(env,ids.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
   for(const film of capped){
    const tmdb=tmdbs.get(film.id);if(!tmdb)continue;

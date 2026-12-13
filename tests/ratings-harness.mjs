@@ -127,7 +127,7 @@ export function loadContext({net,clock,FakeDate,crypto,root='.',files=SERVER_FIL
  // fill a verified film. It does not read a title dictionary.
  if(typeof context.RatingsFilmLabels==='undefined')context.RatingsFilmLabels={
   async ratingsFilmLabels(_env,ids){const out=new Map();for(const id of [...new Set((ids||[]).map(item=>String(item??'')).filter(Boolean))])out.set(id,{title:null,year:null,tmdb:null,titleState:'unresolved'});return out;},
-  ratingsPresentedTitle(label,receiptTitle){if(label?.titleState==='title_conflict'||label?.titleState==='title_missing')return null;const own=typeof label?.title==='string'&&label.title.trim()?label.title.trim():null;if(own)return own;return typeof receiptTitle==='string'&&receiptTitle.trim()?receiptTitle.trim():null;},
+  ratingsPresentedTitle(label,receiptTitle){if(label?.titleState==='title_conflict'||label?.titleState==='title_missing'||label?.titleState==='withheld')return null;const own=typeof label?.title==='string'&&label.title.trim()?label.title.trim():null;if(own)return own;return typeof receiptTitle==='string'&&receiptTitle.trim()?receiptTitle.trim():null;},
  };
  return context;
 }

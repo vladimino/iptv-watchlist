@@ -8,10 +8,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {displayTitles} from '../src/canonical-read-model.js';
 import {ratingsFilmLabels,ratingsPresentedTitle} from '../src/ratings-film-labels.js';
+import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,SEPARATE,g} from './ratings-harness.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-ratings-film-labels-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -72,7 +74,7 @@ const shape=(label)=>{assert.ok(label&&typeof label==='object');assert.ok(!('fil
  assert.equal(map.get('heat-1995').title,'Жара');
 }
 
-// A redirect source is labelled with the survivor's title.
+// A redirect is not labelled with the survivor's title beside the source Film's year and movie claim.
 {
  const file=database();
  film(file,'film:source',[['letterboxd','old-heat'],['tmdb','9']]);
@@ -84,11 +86,13 @@ const shape=(label)=>{assert.ok(label&&typeof label==='object');assert.ok(!('fil
  const {map}=await ask(file,['old-heat']);
  const label=map.get('old-heat');
  shape(label);
- assert.equal(label.title,'Жара');
- assert.equal(label.titleState,'resolved');
+ assert.equal(label.title,null);
+ assert.equal(label.titleState,'withheld');
+ assert.notEqual(label.title,'Жара');
  assert.notEqual(label.title,'Источник');
- assert.equal(label.year,1994,'year stays on the metadata read of the id, which does not follow the redirect');
- assert.equal(label.tmdb,'9');
+ assert.equal(label.year,1994,'year stays the source Film metadata, not the survivor');
+ assert.equal(label.tmdb,'9','the movie claim stays the source Film, not the survivor');
+ assert.equal(ratingsPresentedTitle(label,'Чек приёма'),null,'a withheld redirect does not take the admission receipt');
 }
 
 // Absent, untrusted and competing ids store no title and invent no TMDB id.
@@ -161,6 +165,7 @@ const shape=(label)=>{assert.ok(label&&typeof label==='object');assert.ok(!('fil
 
 // An unresolved id may still show a receipt title. A resolved label keeps its own title.
 {
+ assert.equal(ratingsPresentedTitle({title:null,titleState:'withheld'},'Чек'),null);
  assert.equal(ratingsPresentedTitle({title:null,titleState:'unresolved'},'  Чек  '),'Чек');
  assert.equal(ratingsPresentedTitle({title:'Жара',titleState:'resolved'},'Чек'),'Жара');
  assert.equal(ratingsPresentedTitle(null,'Чек'),'Чек');
@@ -214,6 +219,108 @@ const shape=(label)=>{assert.ok(label&&typeof label==='object');assert.ok(!('fil
  const batch=await ask(many,ids);
  assert.ok(batch.queries<single.queries*8,`eight films took ${batch.queries} statements, one film took ${single.queries}`);
  for(const id of ids)assert.equal(batch.map.get(id).title,'Фильм '+id.slice(4));
+}
+
+// A generation move between metadata and identity, and one between title chunks, refuses the whole label.
+const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=2;UPDATE film_person_authority SET cutover='open',generation=4 WHERE id=1 AND mode='d1' AND cutover='held' AND generation=3");
+{
+ const file=database();
+ film(file,'film:move',[['letterboxd','between-lid']]);
+ dimension(file,'film:move','Жара');
+ let gates=0;
+ await assert.rejects(()=>ratingsFilmLabels({DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===3)reopen(file);}}),R2:noR2},['between-lid']),error=>error.code==='film_person_generation_moved');
+}
+{
+ const file=database();
+ for(let i=0;i<201;i++){film(file,'film:c'+i,[['letterboxd','chunk-'+i]]);dimension(file,'film:c'+i,'Фильм '+i);}
+ let gates=0;
+ await assert.rejects(()=>ratingsFilmLabels({DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===6)reopen(file);}}),R2:noR2},Array.from({length:201},(_,i)=>'chunk-'+i)),error=>error.code==='film_person_generation_moved');
+}
+
+// labelledChanges and withIdentityLabels keep the typed outcome. The published event drops the plan lock.
+{
+ const file=database();
+ film(file,'film:heat',[['letterboxd','heat-1995'],['tmdb','7']]);
+ meta(file,'film:heat',1995);dimension(file,'film:heat','Жара');
+ film(file,'film:clash',[['letterboxd','clash-lid']]);
+ ownerMarker(file);
+ ownerEntry(file,'k-a','film:clash','Название А');
+ ownerEntry(file,'k-b','film:clash','Название Б');
+ film(file,'film:source',[['letterboxd','old-heat'],['tmdb','9']]);
+ film(file,'film:survivor',[['tmdb','8']]);
+ redirect(file,'film:source','film:survivor');
+ dimension(file,'film:survivor','Жара выжившего');
+ meta(file,'film:source',1994);
+ const T0=Date.parse('2026-11-09T15:37:00.000Z');
+ const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
+ const eventAt=new Date(T0-3*3600000).toISOString();
+ const eventKey='events/items/'+String(9999999999999-Date.parse(eventAt)).padStart(13,'0')+'-run-1-watchlist.json';
+ bucket.set(eventKey,{id:'run-1-watchlist',type:'watchlist',at:eventAt,removed:[{id:'gone-lid',title:'Старое удаление',year:1980}]});
+ migrated(bucket,{films:{'gone-lid':{url:'https://letterboxd.com/film/gone-lid/',state:'pending',attempts:0,refs:[{eventKey,resolved:false}]}}});
+ const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsFilmLabels:{ratingsFilmLabels,ratingsPresentedTitle}}});
+ const R=g(ctx,'LetterboxdRatings');
+ const env={DB:d1Standin(file),R2:noR2,BUCKET:bucket,LETTERBOXD_USERNAME:'demo-user',...SEPARATE};
+ const labelled=await R.labelledChanges(env,{added:[
+  {id:'heat-1995',title:'Старое имя',year:1900,rating:4},
+  {id:'clash-lid',title:'Старое имя',rating:3},
+  {id:'old-heat',title:'Источник',rating:5},
+  {id:'gone-lid',title:null,rating:2},
+ ],updated:[],rated:[],resolved:[]});
+ const heat=labelled.added.find(item=>item.id==='heat-1995');
+ assert.equal(heat.title,'Жара');
+ assert.equal(heat.year,1995);
+ assert.equal(heat.tmdb,'7');
+ assert.equal(heat.titleLocked,true);
+ const clash=labelled.added.find(item=>item.id==='clash-lid');
+ assert.equal(clash.title,null);
+ assert.equal(clash.titleLocked,true);
+ const redirected=labelled.added.find(item=>item.id==='old-heat');
+ assert.equal(redirected.title,null);
+ assert.equal(redirected.year,1994);
+ assert.equal(redirected.tmdb,'9');
+ assert.equal(redirected.titleLocked,true);
+ const gone=labelled.added.find(item=>item.id==='gone-lid');
+ assert.equal(gone.title,'Старое удаление');
+ assert.equal(gone.year,1980);
+ assert.equal(gone.titleLocked,false);
+ const identity=new Map([['heat-1995',{title:'Из проверки',year:1,tmdb:'99'}],['clash-lid',{title:'Из проверки',year:1,tmdb:'99'}],['old-heat',{title:'Из проверки',year:1,tmdb:'99'}],['gone-lid',{title:'Из проверки',year:1,tmdb:'99'}]]);
+ const filled=R.withIdentityLabels({...labelled,state:'applied',news:2},identity);
+ assert.equal(filled.added.find(item=>item.id==='heat-1995').title,'Жара');
+ assert.equal(filled.added.find(item=>item.id==='clash-lid').title,null);
+ assert.equal(filled.added.find(item=>item.id==='clash-lid').tmdb,null);
+ assert.equal(filled.added.find(item=>item.id==='old-heat').title,null);
+ assert.equal(filled.added.find(item=>item.id==='gone-lid').title,'Старое удаление','an unresolved id keeps its removal title');
+ const event=R.detailsOf({diary:{pageChanges:{1:filled}},removal:{}});
+ for(const item of event.details.added)assert.equal(item.titleLocked,undefined);
+ assert.equal(event.details.added.find(item=>item.id==='heat-1995').title,'Жара');
+ const pageFile=database();
+ for(let i=0;i<50;i++){film(pageFile,'film:p'+i,[['letterboxd','page-'+i]]);dimension(pageFile,'film:p'+i,'Страница '+i);}
+ const pageDb=d1Standin(pageFile);
+ await R.labelledChanges({DB:pageDb,R2:noR2,BUCKET:bucket},{added:Array.from({length:50},(_,i)=>({id:'page-'+i,rating:4})),updated:[],rated:[],resolved:[]});
+ assert.ok(pageDb.calls.queries>0&&pageDb.calls.queries<50*30,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
+ assert.equal(pageDb.calls.batches,0);
+}
+
+// A title-read refusal marks the diary page incomplete and still writes the personal fact.
+{
+ const file=database();
+ film(file,'film:move',[['letterboxd','lidA']]);
+ dimension(file,'film:move','Жара');
+ let gates=0;
+ const filmEnv={DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===3)reopen(file);}}),R2:noR2};
+ const T0=Date.parse('2026-11-09T15:37:00.000Z');
+ const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
+ migrated(bucket);
+ net.diary.set(1,diaryPage([diaryRow('lidA',8,'2026-11-08','v1')]));
+ const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsFilmLabels:{async ratingsFilmLabels(_env,ids){return ratingsFilmLabels(filmEnv,ids);},ratingsPresentedTitle}}});
+ const R=g(ctx,'LetterboxdRatings'),env=baseEnv(bucket,{...SEPARATE});
+ const started=await R.start(env,{trigger:'scheduled'});
+ let reply;for(let i=0;i<30;i++){reply=await R.step(env,{runId:started.runId});clock.now+=1000;if(reply.nextAction!=='continue')break;}
+ assert.equal(reply.state,'finished');
+ const event=[...bucket.records.keys()].filter(key=>key.startsWith('events/items/')).map(key=>bucket.records.get(key)).find(item=>item.type==='ratings');
+ assert.equal(event.diary.written,1,'the fact is written when the title read refuses');
+ assert.equal(event.details.incomplete,true);
+ assert.equal(event.details.added,undefined);
 }
 
 // The Worker no longer computes a private title, and the diary step still stores only title, year and tmdb.
