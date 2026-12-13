@@ -17,7 +17,7 @@ const SCENARIOS={
  'footer-resilience-hung-freshness':{file:'footer-resilience.mjs',marker:'Date.now()-started<3000'},
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
- 'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"assert.deepEqual(result.statuses,[503,200]"},
+ 'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"assert.deepEqual(result.statuses,[200,200],'the film_id Limbo"},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
  'prediction-batch-submit-wall':{file:'prediction-batch-submit.mjs',marker:'ms<15000'},
