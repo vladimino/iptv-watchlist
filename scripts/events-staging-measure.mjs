@@ -7,7 +7,7 @@
 //   offline (default)   a fake Cloudflare endpoint over scratch SQLite (the real migrations plus the staged carrier). No network, no credentials. Accounting is `offline-sqlite`: sqlite rows only,
 //                       index writes are NOT counted. This is the fixture a provider run must reproduce, not a provider measurement.
 //   --provider          an ISOLATED SCRATCH D1 database through the real HTTP API. Accounting additionally carries the provider's own `meta.rows_read` / `meta.rows_written` (index writes included).
-//                       Separately gated: it needs an owner-approved scratch database (provisioned by the owner with the real migration chain 0001-0073 plus migrations/staged/event-generation-staging.sql;
+//                       Separately gated: it needs an owner-approved scratch database (provisioned by the owner with the real migration chain 0001-0074 (0074 is the numbered staging carrier migrations/0074_event_generation_staging.sql);
 //                       this harness refuses a database that does not already hold both). It refuses production by account id, database id and name, requires the scratch name to be confirmed on the
 //                       command line, and requires every hard limit to be given explicitly.
 //

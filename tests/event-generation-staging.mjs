@@ -1,5 +1,5 @@
 // AIR-720 (review P1.4, ADR 0240 decision 7): the exceptional sealed-generation staging of an Event above the inline bound, over the REAL migrations plus the staged
-// candidate migrations/staged/event-generation-staging.sql (numbered 0074 only at admission), offline scratch sqlite. Normal Events keep the inline path (no stage row is ever written).
+// migration 0074_event_generation_staging.sql (prepared, not applied), applied here on top of the chain through 0073, offline scratch sqlite. Normal Events keep the inline path (no stage row is ever written).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migratedD1,switchEventsToD1} from './event-authority-lib.mjs';
@@ -9,9 +9,9 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 import * as Reader from '../src/event-record-reader.js';
 
-const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url),'utf8');
+const CARRIER=fs.readFileSync(new URL('../migrations/0074_event_generation_staging.sql',import.meta.url),'utf8');
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});return r.status===0?null:r.stderr.trim().split('\n').pop();};
-const world=({staging=true}={})=>{const file=migratedD1();if(staging)assert.equal(exec(file,CARRIER),null);switchEventsToD1(file);return {file,env:{DB:d1Standin(file)}};};
+const world=({staging=true}={})=>{const file=migratedD1(73);if(staging)assert.equal(exec(file,CARRIER),null);switchEventsToD1(file);return {file,env:{DB:d1Standin(file)}};};
 const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
 const code=async promise=>{try{await promise;return null;}catch(error){return error.code||error.message;}};
 const AT='2026-12-05T10:00:00.000Z';
