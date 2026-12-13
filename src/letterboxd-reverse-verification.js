@@ -34,9 +34,7 @@ export const REVERSE_VERIFICATION_GRANT=null;
 // The AIR-825 SEARCH DIAGNOSTIC has its OWN grant, separate from the fixed three-id Phase 1 grant above (a Phase 1 grant never authorizes it and it never widens Phase 1): `null` by default, so a deploy authorizes nothing.
 // A later, separately approved delivery would fill it with `{phase:'search_diagnostic', ids:[<exactly one TMDB id>], pinDigest, expiresAt}` for one operator submission. It performs at most ONE physical GET of the exact search
 // URL of that id (no TMDB preflight, no known-landing read, no redirect follow, no `/tmdb/` request, no retry, no second id) and retains only bounded structural counts (see `observeSearchStructure`).
-// TEMPORARY GRANT (owner GO 2026-12-13 Madrid, https://trello.com/c/K4S88IeS#comment-6b1e5c7ba0a851626b17c478): the exact envelope for ONE search diagnostic of TMDB 27205 (one operator submission, at most one physical GET).
-// It expires at `expiresAt` and is returned to `null` by a cleanup PR whatever the outcome; it is never extended or re-pinned without a new GO. The pins read at execution time must still equal `pinDigest`.
-export const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object.freeze({phase:'search_diagnostic',ids:Object.freeze(['27205']),pinDigest:'P0.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T13:00:00.000Z'});
+export const REVERSE_SEARCH_DIAGNOSTIC_GRANT=null;
 export const REVERSE_DIAGNOSTIC_PHASE='search_diagnostic';
 export const REVERSE_DIAGNOSTIC_TOTAL_MS=90000;
 
