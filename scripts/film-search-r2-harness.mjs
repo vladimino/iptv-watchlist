@@ -11,6 +11,7 @@
 //   node scripts/film-search-r2-harness.mjs prove    — offline mocked lifecycle proof (no network)
 //
 import {createHash} from 'node:crypto';
+import {mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {FILM_SEARCH_WORK_BOUND,FILM_SEARCH_SET_MAX,searchFilms,compareFilmSearchText} from '../src/film-search-reader.js';
@@ -1264,10 +1265,23 @@ export function writerIntegrityReport(catalog,termRows,sortRows){
  let privateWitness=null;
  if(followUp==='eligible'){
   const want=films;
+  const rowOf=(row)=>({kind:row.kind,term:row.term,film_id:row.film_id,name_id:row.name_id,src_mask:row.src_mask});
   privateWitness={
-   films:[...want],
-   terms:(termRows||[]).filter(row=>want.has(row.film_id)).map(row=>({kind:row.kind,term:row.term,film_id:row.film_id,name_id:row.name_id,src_mask:row.src_mask})),
-   sorts:(sortRows||[]).filter(row=>want.has(row.film_id)).map(row=>({film_id:row.film_id,sort_key:row.sort_key,unnamed:row.unnamed})),
+   films:[...want].map(id=>{
+    const film=catalog.get(id);
+    return {film_id:id,absent:!film,displayTitle:film?.displayTitle??null,originalTitle:film?.originalTitle??null,aliases:film?.aliases?[...film.aliases]:[]};
+   }),
+   captured:{
+    terms:(termRows||[]).filter(row=>want.has(row.film_id)).map(rowOf),
+    sorts:(sortRows||[]).filter(row=>want.has(row.film_id)).map(row=>({film_id:row.film_id,sort_key:row.sort_key??'',unnamed:Number(row.unnamed)||0})),
+   },
+   expected:{
+    terms:terms.filter(row=>want.has(row.film_id)).map(rowOf),
+    sorts:[...sorts].filter(([id])=>want.has(id)).map(([film_id,packed])=>{
+     const [unnamed,sort_key]=packed.split('\u0001');
+     return {film_id,sort_key,unnamed:Number(unnamed)};
+    }),
+   },
   };
  }
  return {report,privateWitness};
@@ -1282,21 +1296,28 @@ function maskFilmCount(termRows,expectedMask){
  return films.size;
 }
 
-// A later bounded re-read is a separate operation. It does not prove why the historical capture differed.
-// `difference_persists` needs every candidate Film re-read, the same Film set, unchanged catalog facts
-// (a changed revision or a missing Film is `changed`), and the index difference still present. That is evidence
-// of current drift for those Films only. `not_reproduced` does not prove a torn capture: a repair in between
-// looks the same. Anything incomplete stays inconclusive.
+// A later bounded re-read is a separate operation and is not designed here. The observation must say that the
+// candidate set and the captured facts were compared (`candidateSetEqual`, `factsCompared`) and whether the
+// index difference is still present. A missing flag stays inconclusive. These labels are observations only:
+// they do not name a cause.
 export function classifyIndexFollowUp({affectedFilms,observation=null}={}){
  if(!affectedFilms)return {classification:'no_mismatch'};
  if(affectedFilms>INDEX_FOLLOW_UP_MAX)return {classification:'inconclusive',reason:'over_cap'};
- if(!observation)return {classification:'inconclusive',reason:'not_run'};
- if(observation.complete!==true)return {classification:'inconclusive',reason:'incomplete'};
- if(observation.factsChanged||observation.filmSetChanged||observation.absentFilm)return {classification:'inconclusive',reason:'changed'};
- if(observation.differencePersists===true){
-  return {classification:'difference_persists',bounded:true,films:affectedFilms,currentDrift:true,historical:'inconclusive'};
+ if(!observation||observation.complete!==true||observation.candidateSetEqual!==true||observation.factsCompared!==true){
+  return {classification:'inconclusive',reason:observation?'incomplete':'not_run'};
  }
- return {classification:'not_reproduced',bounded:true,films:affectedFilms,provesTornCapture:false};
+ if(observation.differencePersists===true)return {classification:'difference_persists',bounded:true,films:affectedFilms};
+ if(observation.differencePersists===false)return {classification:'not_reproduced',bounded:true,films:affectedFilms};
+ return {classification:'inconclusive',reason:'incomplete'};
+}
+
+// Operator-only file for a later separate GO. Mode 0600, the witness alone, never the budget.
+// Dispose when that GO is declined or finished, or after seven days, whichever is first.
+export async function writePrivateWitness(witness,file){
+ if(!witness)return null;
+ await mkdir(path.dirname(file),{recursive:true});
+ await writeFile(file,JSON.stringify(witness),{mode:0o600});
+ return {films:witness.films.length};
 }
 
 export function assertRebuiltSrcMask(catalog,termRows){
@@ -1818,7 +1839,13 @@ async function runShadowLifecycleBody({
    export:phaseExport,
    load:budgetDelta(phaseExport,phaseLoad),
    catalog:budgetDelta(phaseLoad,phaseCatalog),
-   indexRebuild:phaseRebuild?budgetDelta(phaseBeforeRebuild,phaseRebuild):null,
+   titles:phaseBeforeRebuild?budgetDelta(phaseCatalog,phaseBeforeRebuild):null,
+   indexRebuild:phaseRebuild?{
+    ...budgetDelta(phaseBeforeRebuild,phaseRebuild),
+    loadStatements:phaseRebuild.loadStatements-phaseBeforeRebuild.loadStatements,
+    loadRowsWritten:phaseRebuild.loadRowsWritten-phaseBeforeRebuild.loadRowsWritten,
+    msWall:phaseRebuild.msWall-phaseBeforeRebuild.msWall,
+   }:null,
    traversal:budgetDelta(phaseRebuild||phaseCatalog,phaseDone),
   },
   budget:{

@@ -42,14 +42,12 @@ Offline regressions: a stale captured gram completes traversal with `writerInteg
 
 ## Follow-up when the captured index differs
 
-Not part of the run, and not a full parity walk. `affectedFilms` is the **distinct** set of Films that have a missing key, an extra key, a `src_mask` mismatch or a sort mismatch. One Film with several of those counts once.
+Not part of this run, and not designed here. `affectedFilms` is the distinct set of Films with a missing key, an extra key, a `src_mask` mismatch or a sort mismatch. One Film with several of those counts once.
 
-- At most 50 Films (`followUp: 'eligible'`): the budget keeps a **private witness** (`writerIntegrityPrivate`): those Film ids and the captured term and sort rows for them. It is not in `extractStopEvidence`, the published result, logs or git. The operator holds it only until a separate follow-up GO, then deletes it.
-- Above 50 Films the witness is not kept (`over_cap`) and the finding stays inconclusive.
-- `classifyIndexFollowUp` does not prove the historical cause.
-  - `difference_persists` requires a complete re-read of the same Films, unchanged catalog facts (no revision change, no missing Film) and the index difference still present. That is current drift for those Films only. The historical capture stays inconclusive.
-  - `not_reproduced` means the difference is gone. A repair in between looks the same, so this does not prove a torn capture.
-  - An incomplete re-read or a changed Film set stays `inconclusive`.
+- At most 50 Films (`followUp: 'eligible'`): `writerIntegrityPrivate` holds, for those Films only, the captured term and sort rows, the expected rows from `buildFilmSearchRows`, and the captured catalog facts (`displayTitle`, `originalTitle`, `aliases`, or `absent: true`). It is not in `extractStopEvidence`, the published result, logs or git.
+- Before cleanup the operator writes that object alone with `writePrivateWitness` to a file outside the repository, mode `0600`. The file is deleted when a follow-up GO is declined or finished, or after seven days, whichever comes first. The budget is not dumped.
+- Above 50 Films nothing is kept (`over_cap`).
+- `classifyIndexFollowUp` only labels a later observation. It requires `complete`, `candidateSetEqual` and `factsCompared`. Then `differencePersists: true` is `difference_persists` and `false` is `not_reproduced`. A missing flag stays `inconclusive`. Neither label names a cause, and neither says the historical capture was torn or that the writer has drifted.
 
 ## Operational inheritance
 
@@ -66,7 +64,7 @@ This attempt inherits the [fourth-attempt envelope](air-899-s5b-r2-envelope4-pro
 
 - The captured index is still exported (a read) and is not inserted. The rebuilt image is inserted once, paced, about the same write volume as the fourth attempt's index load, plus one keyset readback (~260 requests at 1,000 rows).
 - Local memory holds the captured rows, the rebuilt rows and the readback at the same time. At a few hundred bytes per row object that is on the order of 100–200 MB. The readback is assigned by reference (`adoptReadback`); it is not spread into a call.
-- `phases.indexRebuild` is the rebuild writes and the readback, separate from traversal.
+- `phases.titles` is the title resolution between the catalog reads and the rebuild. `phases.indexRebuild` is the rebuild writes and the readback (`loadStatements`, `loadRowsWritten`, `msWall`), separate from traversal. Per-class reader metrics stay on `classes`.
 
 ## Cost
 
@@ -91,13 +89,13 @@ On any error, `extractStopEvidence(budget)` now also carries `writerIntegrity`. 
 
 | Pin | Blob |
 | --- | --- |
-| harness | `f0561168bf02d5563e61d67920e284cab3e35493` |
-| harness tests | `52de1f300c93e51f61aea5bf35ac7d22447294d3` |
+| harness | `c2e2305fe13808131ea3f609b2573aacf171899c` |
+| harness tests | `84a4b094b8ddd62d11941c37d7ffa6e32392e1a4` |
 | reader | `963e8aa440c602305bd2cd23fc349cffa39d25f1` (unchanged) |
 | index builder `src/domain/film-search-index.js` | `4e4184a14a7f90d3cc7106b7f9b6ddb1df9bceea` (unchanged) |
 | canonical read model | `8241fcd11ab1ebbba4a2f24abaf854d9bfc37033` (unchanged) |
 | W2 adapter | `60686dbed6b7af643d965197c7fb82cc195ba675` (unchanged) |
-| runbook | `dc91acce2ff8e858ae26d7b3188030a546e43078` |
+| runbook | `578b38a4d7a28f1e2951cac32cf4aa9922083e03` |
 | `CLASSES_DIGEST` | `f1878a69bade108e9285e9c148bba24a4e0f63d96cecab268abb89c187b8589b` (unchanged) |
 
 Schema pin stays 74. The live schema, the production name and UUID, and a free shadow name are re-checked at the authorized preflight.
