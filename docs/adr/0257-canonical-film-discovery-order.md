@@ -1,0 +1,55 @@
+# ADR 0257: Canonical Film discovery order
+
+- Status: Proposed
+- Date: 2026-12-13
+- Decision date: pending
+- Approval source: pending
+- Card: [AIR-942](https://trello.com/c/CjZqaKOa)
+- Related: [ADR 0245](0245-universal-film-prediction-selection.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [Film and Person lifecycle](../architecture/film-person-lifecycle.md), [D1 schema](../reference/data/d1-schema.md#canonical-discovery-order-adr-0257-proposed-not-applied)
+
+## Context
+
+One canonical Film has one discovery order. The accepted prediction selection orders by that time descending, with an absent or invalid time as zero and `film.id` ascending as the tie-break. The product rules for the fact are fixed: Discovery supplies the verified instant of the first proven discovery of that `film.id`; rediscovery does not move it; a Film created from Letterboxd has no discovery fact until a confirmed discovery; a merge keeps the earliest proven instant and, when the instants are equal, the survivor's provenance; retiring or redirecting an external id does not delete the fact; redirecting the Film id carries the fact to the survivor; a historical transfer is written only from a proven attribution, and an unknown stays unknown.
+
+No current table stores that fact on `film.id`. `discovery_admission` is a catalog row keyed by `tmdb_<n>`, `film_lid_admission.admitted_at` is an admission clock, and `catalog_enrichment_member.admitted_at` is an enrichment clock. The prediction planner still orders labelled stand-ins. The physical shape was not pre-approved. The smallest relational fact that can be indexed and reused is a nullable attribute of the existing Film row.
+
+## Decision
+
+The Film row owns the fact. Five nullable columns, and one expression index, are the whole physical shape. There is no new table, no stored zero, and no second document.
+
+| Column | Meaning |
+| --- | --- |
+| `discovered_at_ms` | The proven instant, as integer milliseconds. `NULL` is unknown. A stored value is greater than zero. |
+| `discovery_source` | `discovery` for a live verified proof, `historical` for a proven attribution. `NULL` with a null instant. |
+| `discovery_generation` | The discovery-authority generation of a live proof. `NULL` for historical and unknown. |
+| `discovery_programme_run_id` | The programme run of a live proof. `NULL` for historical and unknown. |
+| `discovery_proof_digest` | The SHA-256 of the verified proof, 64 lowercase hex characters. |
+
+The order key is `CASE WHEN discovered_at_ms > 0 THEN discovered_at_ms ELSE 0 END`. The index `film_discovery_order` is that expression descending, then `film.id`. A reader reports `proven` when the stored instant is greater than zero and `unknown` otherwise. Unknown sorts as zero and is not stored as zero.
+
+The read is two seeks, each bounded by the page. The first page scans the index in order. A continuation inside one instant seeks that instant and `id` greater than the cursor, ordered by `id` alone. A continuation into an older instant seeks the expression strictly below the cursor, ordered by the expression and then `id`. The disjunction of those two predicates is not the read: it scans the equal group. Ordering the equal group by the expression adds a sort. The page size is at most 100.
+
+A live write stores the fact only while it is absent, the Film is not redirected, and the current discovery authority is `d1` / `open` at the caller's generation and programme, with the live lease on that programme. The caller passes the already verified instant, generation, programme and digest. The module reads no clock. A second proof of the same Film is a replay when it is identical and a conflict when it differs; the stored fact stays. A stale generation or programme writes nothing.
+
+A historical write requires an attribution whose only field is `proven: true`, and a provenance the caller can actually name. It does not consult the live authority. It stores the fact when it is absent, and it replaces a stored fact only when the new instant is strictly earlier. An equal or later instant is kept.
+
+`mergeFilms` moves the fact when the columns exist. The retired Film's fact replaces the survivor's when the retired instant is present and the survivor's is absent or later. Equal instants keep the survivor's provenance. The move runs in the merge batch before the retired row is deleted. A Film row that has some of the columns and not all of them fails the merge closed. A database without the columns is unchanged: the merge adds no statement.
+
+Redirect of an external id does not touch the columns. Redirect of `film.id` is the merge, which is the move above.
+
+Eligibility for a prediction, readiness of model input, the admission instant and the instant a need arose are other facts. This decision does not change the prediction planner, the discovery producer, or the Letterboxd admission path.
+
+## Consequences
+
+- The DDL lives with the module (`FILM_DISCOVERY_ORDER_DDL` in `src/film-discovery-order.js`). It is not a numbered migration. Applying it is a separate owner-assigned migration and a separate apply. Until that apply, a read or write of the fact is `film_discovery_unavailable` and ordinary merges do not mention the columns.
+- No Discovery commit calls the writer. Wiring that call, and any historical backfill, are separate operations. A backfill may write only a row whose attribution is proven; it may not fill an unknown from an admission time.
+- The prediction planner keeps its stand-ins. When Predictions adopts the field, it reads `discovered_at_ms` through this order and still owns composition and parity.
+- Code rollback does not remove applied columns. An unapplied module has nothing to roll back in D1.
+
+## Alternatives considered
+
+- **A new table keyed by `film.id`.** The fact is one attribute of the Film. A second table would add a join to every ordered read and a second row for the merge to move. Rejected.
+- **Storing zero for unknown.** Zero would be indistinguishable from a fabricated instant and would make absence a value. The reader derives zero; the column stays null. Rejected.
+- **One keyset statement with `OR`.** The planner seeks the older range and then scans every row of the current instant, so the cost grows with that group. The zero class is that group. Rejected.
+- **Reading `discovery_admission.payload_json`.** The key is the catalog id, the time is a document field, and ordering it scans and sorts. Rejected.
+- **Using `film_lid_admission.admitted_at` or `catalog_enrichment_member.admitted_at`.** Those are different clocks. Rejected.

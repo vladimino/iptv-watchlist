@@ -346,6 +346,27 @@ flowchart TD
     class pending,conflict future
 ```
 
+## Canonical discovery order ([ADR 0257](../adr/0257-canonical-film-discovery-order.md), **Proposed**; not current behavior)
+
+The discovery order is one fact of the canonical Film: the instant of its first proven discovery, or unknown. A verified discovery proof writes it once. A later proof, including one with an earlier instant, does not move it. A Letterboxd admission writes no discovery fact. A merge carries the earlier instant onto the survivor and then deletes the retired row. The ordered read seeks the expression index; it does not scan the catalog. The module is inert. Discovery does not call it, the columns are not applied, and the prediction planner still orders its own stand-ins. Admission time, enrichment time and model-input readiness are other facts and are not on this diagram.
+
+```mermaid
+flowchart LR
+    proof["Verified discovery proof"]
+    absent["Letterboxd admission: no discovery fact"]
+    film[("Canonical film.id")]
+    fact["First proven instant, or unknown"]
+    merge["Merge keeps the earlier instant"]
+    read["Indexed order: instant descending, film id ascending"]
+    proof -->|"first proof only"| fact
+    absent -.-> film
+    fact --- film
+    fact --> merge
+    fact --> read
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class fact,merge,read future
+```
+
 ## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Accepted** target; not current behavior)
 
 Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; a trusted `tmdb` claim and an enabled scope are required; none on `film`). The accepted target gives every Film a scope-independent `present` signal and universal consume and selection predicates, seeds existing Films once with a bounded catch-up that exits, keeps ADR 0232 as the AIR-697 mechanism, and retires scopes, members, cutoffs, `metadata_sync`, the EPG metadata input, admission poster hydration and R2 mirrors after parity and the AIR-697 evidence. Provenance effects are measured in the receipt's applied UPDATE; credits and owner commands are separate writers outside that gate.
