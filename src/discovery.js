@@ -2700,10 +2700,9 @@ async function nextHotRows(env,queue,nextIds,catalog){
  const moved=new Set();
  if(captures.size){
   const fence=FilmAggregateResolver.createStatementBudget(captures.size*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS);fence.reserve(fence.limit);
-  for(const capture of captures.values()){
-   let closed;try{closed=await FilmAggregateResolver.fenceFilmIdentity(env,{fence:{keys:capture.keys,digest:capture.digest,generation:capture.generation}},fence);}catch{closed={ok:false};}
-   if(!closed?.ok)moved.add(capture.digest);
-  }
+  const list=[...captures.values()];
+  let closed;try{closed=await FilmAggregateResolver.fenceFilmIdentities(env,list.map(capture=>({keys:capture.keys,digest:capture.digest,generation:capture.generation})),fence);}catch{closed=[];}
+  list.forEach((capture,index)=>{if(!closed[index]?.ok)moved.add(capture.digest);});
  }
  for(const item of rows)if(item.row.identity==='proven'&&(!item.resolution.capture||moved.has(item.resolution.capture.digest)))item.row=unknown(item.row.filmId,'identity_moved');
  return rows.map(item=>item.row);

@@ -1,12 +1,12 @@
 // AIR-921 (ADR 0245 P17e): whole-endpoint profiles of the built Worker on BOTH Predictions routes (the bundle as built = legacy, and the same bundle with the test seam answering `film_id`),
-// over the production-shaped fixtures of scripts/footer-memory-profile.mjs (synthetic only; no production read).
-//  1. GET /api/enrichment/footer/status at ~11,000 and ~21,000 candidates (9,300 and 18,800 Discovery rows), cold (first request) and warm (second request in the same isolate): statements, rows,
-//     serialized bytes, wall, CPU, sampled and deterministic live heap. The fixtures carry the same current predictions on both authorities (RELATIONAL=1), and the `film_id` seam has synthetic
-//     P11 providers (X1 admission, selection context, canonical recovery), so both routes compute the WHOLE footer: no degraded block, the same collection, coverage from each route's own
-//     authority, no legacy prediction table read under `film_id`, within the 128 MB Worker heap. D1 invocations (a batch = one) are recorded: under `film_id` they exceed
-//     D1's 1,000 per invocation, an open P11 prerequisite (evidence), not asserted away. 21,000 Discovery rows: only `catalog` is degraded, the same on both routes (existing Discovery bound).
-//  2. The owner Limbo scenario (/api/admin/limbo then /api/admin/identity-work, sequential): legacy at --max-old-space-size=70, `film_id` (computed queue on the real P5 planner) at 128,
-//     because it does not fit 70 MB yet (open P11 prerequisite); both 200/200, `film_id` reads no legacy prediction table.
+// over the production-shaped fixtures of scripts/footer-memory-profile.mjs (synthetic only; no production read). D1 invocations count as D1's per-invocation limit does (a batch = one).
+//  1. GET /api/enrichment/footer/status at ~11,000 and ~21,000 candidates (9,300 and 18,800 Discovery rows), cold and warm: statements, invocations, rows, bytes, wall, CPU, sampled and live heap.
+//     Both routes compute the WHOLE footer (no degraded block, the same collection, coverage from each route's own authority, no legacy prediction table under `film_id`), within the
+//     128 MB Worker heap and under D1's 1,000 queries per invocation. 21,000 Discovery rows: only `catalog` is degraded, the same on both routes (existing Discovery bound).
+//  2. GET /api/admin/health on both routes at --max-old-space-size=70: 200, no degraded block, under 1,000 invocations, no legacy prediction table under `film_id`.
+//  3. The owner Limbo scenario: /api/admin/limbo and /api/admin/identity-work each under 1,000 invocations on both routes, Limbo alone within 70 MB on both. Under `film_id` the computed
+//     queue makes every outstanding canonical Film a Limbo subject (~7,700 Film states against ~800), and identity-work alone and the sequential pair do not fit 70 MB yet: measured at
+//     128 MB and recorded as the open P17e memory criterion (evidence), never asserted as met.
 // Recorded in docs/evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -55,6 +55,7 @@ nonFunctional('prediction-p17e-production-size',()=>{
    assert.ok(Number.isInteger(cold.coverage.current)&&cold.coverage.current>0,catalog+' '+route+': current predictions are counted, not unknown or zero');
    assert.deepEqual(warm.statuses,[200,200],catalog+' '+route);assert.equal(warm.writes,0);
    assert.equal(warm.bodyBytes[0],warm.bodyBytes[1],'cold and warm serialize the same body');
+   assert.ok(cold.d1Invocations<1000,catalog+' '+route+': the footer stays under D1\'s 1,000 queries per invocation: '+cold.d1Invocations);
    if(route==='film_id')assert.equal(warm.legacyPredictionQueries,0,catalog+': the film_id footer reads no legacy prediction table');
    else assert.ok(warm.legacyPredictionQueries>0,catalog+': the legacy footer reads its authority (the probe is not blind)');
   }
@@ -73,18 +74,30 @@ nonFunctional('prediction-p17e-production-size',()=>{
   }
  }
  const limboDir=path.join(root,'fx-9300');
- const paths='/api/admin/limbo?limit=25&attention=now,/api/admin/identity-work?limit=25';
  for(const route of ['legacy','film_id']){
-  // The 70 MB owner cap holds for the legacy route only. Under `film_id` the pair answers but needs ~93 MB live heap and ~11k D1 queries at this size (identity proof per key): measured at
-  // 128 MB and recorded, an open P11 prerequisite in the AIR-921 evidence, never asserted as met.
-  const result=run(limboDir,['--paths',paths,'--sequential','--route',route],{heap:route==='legacy'?70:128});
-  report['limbo '+route]={statuses:result.statuses,statements:result.d1Queries,invocations:result.d1Invocations,rows:result.d1Rows,bytes:result.bodyBytes,wallMs:result.wallMs,peakMB:result.sampledPeakHeapMB,legacy:result.legacyPredictionQueries};
-  assert.equal(result.writes,0);
-  if(route==='legacy'){assert.deepEqual(result.statuses,[200,200]);assert.ok(result.d1Queries<=400);}
-  else{assert.deepEqual(result.statuses,[200,200],'the film_id Limbo answers from the computed queue (128 MB, see above)');assert.equal(result.legacyPredictionQueries,0);}
+  const health=run(limboDir,['--path','/api/admin/health','--route',route],{heap:70});
+  report['health '+route]={statuses:health.statuses,statements:health.d1Queries,invocations:health.d1Invocations,wallMs:health.wallMs,peakMB:health.sampledPeakHeapMB,legacy:health.legacyPredictionQueries};
+  assert.deepEqual(health.statuses,[200]);assert.deepEqual(health.degraded,[]);assert.equal(health.writes,0);
+  assert.ok(health.d1Invocations<1000,route+': health under 1,000 D1 queries per invocation: '+health.d1Invocations);
+  if(route==='film_id')assert.equal(health.legacyPredictionQueries,0);else assert.ok(health.legacyPredictionQueries>0);
+ }
+ const LIMBO='/api/admin/limbo?limit=25&attention=now',WORK='/api/admin/identity-work?limit=25';
+ for(const route of ['legacy','film_id']){
+  const limbo=run(limboDir,['--path',LIMBO,'--route',route],{heap:70});
+  const work=run(limboDir,['--path',WORK,'--route',route],{heap:route==='legacy'?70:128});
+  const pair=run(limboDir,['--paths',LIMBO+','+WORK,'--sequential','--route',route],{heap:route==='legacy'?70:128});
+  report['limbo '+route]={statuses:limbo.statuses,invocations:limbo.d1Invocations,bytes:limbo.bodyBytes,peakMB:limbo.sampledPeakHeapMB,legacy:limbo.legacyPredictionQueries};
+  report['identity-work '+route]={statuses:work.statuses,invocations:work.d1Invocations,heapMB:route==='legacy'?70:128,peakMB:work.sampledPeakHeapMB,legacy:work.legacyPredictionQueries};
+  report['limbo pair '+route]={statuses:pair.statuses,invocations:pair.d1Invocations,heapMB:route==='legacy'?70:128,peakMB:pair.sampledPeakHeapMB,legacy:pair.legacyPredictionQueries};
+  for(const [name,result] of [['limbo',limbo],['identity-work',work]]){
+   assert.deepEqual(result.statuses,[200],route+' '+name);assert.equal(result.writes,0);
+   assert.ok(result.d1Invocations<1000,route+' '+name+': under 1,000 D1 queries per invocation: '+result.d1Invocations);
+   if(route==='film_id')assert.equal(result.legacyPredictionQueries,0,route+' '+name+': no legacy prediction table');
+  }
+  assert.deepEqual(pair.statuses,[200,200]);
  }
  fs.rmSync(root,{recursive:true,force:true});
  console.log(JSON.stringify(report));
- console.log('prediction P17e profile: footer at ~11,000 and ~21,000 candidates, the 21,000-row Discovery bound and the Limbo pair on both routes, no legacy read under film_id, no write');
+ console.log('prediction P17e profile: footer, health, Limbo and identity-work under 1,000 D1 invocations on both routes, footer and health and Limbo within their heaps, no legacy read under film_id, no write');
 });
 console.log('prediction P17e profile: the profiler seam option reads the bundle seam line');

@@ -222,12 +222,14 @@ const bucket = {
 // per-invocation query limit does: one per statement outside a batch, one per `db.batch()`.
 const {DatabaseSync} = await import('node:sqlite');
 const native = new DatabaseSync(work);
+// --histogram: the invocations per statement shape (the first 90 characters), to attribute a statement count; printed as `histogram`, the 15 largest.
+const histogram = process.argv.includes('--histogram') ? new Map() : null;
 const statement = (sql, params) => {
-  const check = () => {d1Queries++; if (!inBatch) d1Invocations++; if (LEGACY_PREDICTION.test(sql) && !/sqlite_master/.test(sql)) legacyPredictionQueries++; if (RELATIONAL_PREDICTION.test(sql)) relationalPredictionQueries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
+  const check = () => {d1Queries++; if (!inBatch) {d1Invocations++; if (histogram) {const shape = sql.replace(/\s+/g, ' ').trim().slice(0, 90); histogram.set(shape, (histogram.get(shape) || 0) + 1);}} if (LEGACY_PREDICTION.test(sql) && !/sqlite_master/.test(sql)) legacyPredictionQueries++; if (RELATIONAL_PREDICTION.test(sql)) relationalPredictionQueries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
   const rows = () => {check(); mark('d1 ' + sql.replace(/\s+/g, ' ').trim()); const out = native.prepare(sql).all(...params.map(v => typeof v === 'boolean' ? Number(v) : v)).map(row => ({...row})); d1Rows += out.length; return out;};
   return {sql, bind: (...next) => statement(sql, next), async all() {return {success: true, results: rows(), meta: {}};}, async first(column) {const row = rows()[0] ?? null; return column && row ? row[column] : row;}, async run() {check(); return {success: true, meta: {}};}, async raw() {return rows().map(row => Object.values(row));}};
 };
-const db = {prepare: sql => statement(sql, []), async batch(list) {d1Invocations++; inBatch++; try {const out = []; for (const item of list) out.push(await item.all()); return out;} finally {inBatch--;}}, async exec() {throw new Error('no exec from a GET');}};
+const db = {prepare: sql => statement(sql, []), async batch(list) {d1Invocations++; if (histogram) histogram.set('<batch of ' + list.length + '>', (histogram.get('<batch of ' + list.length + '>') || 0) + 1); inBatch++; try {const out = []; for (const item of list) out.push(await item.all()); return out;} finally {inBatch--;}}, async exec() {throw new Error('no exec from a GET');}};
 // The profile serves the run checkpoint (`sync.json`) from its R2 object: that is the local stand-in, since production reads only the D1 checkpoint (ADR 0199).
 const env = {BUCKET: bucket, DB: db, PREDICTION_DB_REQUIRED: 'on', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'};
 
@@ -251,5 +253,5 @@ clearInterval(timer);
 let body = {}; try {body = JSON.parse(results[0].body);} catch {body = {raw: results[0].body.slice(0, 200)};}
 const {generatedAt, ...stable} = body;
 if (DUMP) fs.writeFileSync(DUMP, JSON.stringify(stable, null, 1));
-quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), route: ROUTE, r2Gets, d1Queries, d1Invocations, d1Rows, legacyPredictionQueries, relationalPredictionQueries, bodyBytes, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
+quiet(JSON.stringify({...(histogram ? {histogram: [...histogram].sort((a, b) => b[1] - a[1]).slice(0, 15)} : {}), statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), route: ROUTE, r2Gets, d1Queries, d1Invocations, d1Rows, legacyPredictionQueries, relationalPredictionQueries, bodyBytes, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
 fs.rmSync(work, {force: true});

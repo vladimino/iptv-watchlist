@@ -16,7 +16,7 @@
 // - The final fence (decision 4) runs the SAME statement over the SAME key set after every section read and compares the digest. Its statement is reserved from
 //   the request budget before any section read. A different digest, a moved marker, or a fence that cannot run is 503 with no section.
 import {sha256Hex} from './sha256-sync.js';
-import {database,many,readAuthority} from './film-person-authority.js';
+import {database,many,readAuthority,readBatch} from './film-person-authority.js';
 import {classifyClaimLedger} from './claim-ledger-veto.js';
 import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
@@ -122,12 +122,30 @@ function parseColumn(text){
 }
 // Reads one snapshot of the key set; normalized, sorted rows (json_group_array has no defined order).
 async function readSnapshot(db,keys,{ledger=false}={}){
- let row;
- try{
-  const rows=await many(db,ledger?IDENTITY_LEDGER_SNAPSHOT_SQL:IDENTITY_SNAPSHOT_SQL,snapshotParams(keys,ledger));
-  if(rows.length!==1)throw new ReadFailed();
-  row=rows[0];
- }catch(error){throw error instanceof ReadFailed?error:new ReadFailed(error);}
+ let rows;
+ try{rows=await many(db,...snapshotSpec(keys,ledger));}catch(error){throw new ReadFailed(error);}
+ return parseSnapshot(rows,keys,ledger);
+}
+const snapshotSpec=(keys,ledger)=>[ledger?IDENTITY_LEDGER_SNAPSHOT_SQL:IDENTITY_SNAPSHOT_SQL,snapshotParams(keys,ledger),'many'];
+// The same snapshot statements of INDEPENDENT key sets, IDENTITY_SNAPSHOT_BATCH per D1 batch (one invocation each, AIR-921 P1.2a): each statement is still its own consistent read and is parsed and
+// checked exactly as a single read. A batch fails whole, so every key set of a failed batch answers `{error}`; nothing is defaulted.
+export const IDENTITY_SNAPSHOT_BATCH=50;
+async function readSnapshots(db,list){
+ const out=[];
+ for(let at=0;at<list.length;at+=IDENTITY_SNAPSHOT_BATCH){
+  const chunk=list.slice(at,at+IDENTITY_SNAPSHOT_BATCH);
+  let answers=null;
+  try{answers=chunk.length===1?[await many(db,...snapshotSpec(chunk[0].keys,chunk[0].ledger))]:await readBatch(db,chunk.map(item=>snapshotSpec(item.keys,item.ledger)));}catch{answers=null;}
+  chunk.forEach((item,index)=>{
+   if(!answers){out.push({error:true});return;}
+   try{out.push({snapshot:parseSnapshot(answers[index],item.keys,item.ledger)});}catch{out.push({error:true});}
+  });
+ }
+ return out;
+}
+function parseSnapshot(rows,keys,ledger){
+ if(!Array.isArray(rows)||rows.length!==1)throw new ReadFailed();
+ const row=rows[0];
  try{
   const marker=typeof row.marker==='string'?JSON.parse(row.marker):row.marker;
   const claimRow=r=>({film:String(r[0]),scheme:String(r[1]),value:String(r[2]),trusted:Number(r[3])===1,conflicting:Number(r[4])===1});
@@ -341,49 +359,40 @@ export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatemen
    results[item.index]=answer;
   }
  };
- const settle=async group=>{
-  if(group.length>1){
-   const keys=emptyKeys();
-   for(const item of group)merge(keys,requestKeys(item.request));
-   if(keysOverflow(keys)){
-    const mid=Math.ceil(group.length/2);
-    await settle(group.slice(0,mid));
-    await settle(group.slice(mid));
-    return;
-   }
+ // AIR-921 P1.2a: the groups advance in waves. A group whose key set overflows is halved before it reads (the same caps); every other group of the wave reads its ONE snapshot statement of
+ // the round, and the statements of one wave are sent together (readSnapshots). Each group is then evaluated exactly as before: an overflow halves it, a grown key set reads again in the next
+ // wave up to IDENTITY_MAX_ROUNDS, otherwise its answers are packed with its own capture. The statements and the budget charge per group are unchanged; only the round trips are shared.
+ const keysOf=group=>{const keys=emptyKeys();for(const item of group)merge(keys,requestKeys(item.request));return keys;};
+ const fanout=group=>{for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);};
+ const halve=(group,next)=>{const mid=Math.ceil(group.length/2);next.push({group:group.slice(0,mid),keys:null,round:0},{group:group.slice(mid),keys:null,round:0});};
+ let wave=[{group:open.map(index=>({index,request:parsed[index].request,requested:parsed[index].requested})),keys:null,round:0}];
+ while(wave.length){
+  const next=[],reading=[];
+  for(const unit of wave){
+   const keys=unit.keys||keysOf(unit.group);
+   if(unit.round>=IDENTITY_MAX_ROUNDS){unit.group.length>1?halve(unit.group,next):fanout(unit.group);continue;}
+   if(keysOverflow(keys)){unit.group.length>1?halve(unit.group,next):fanout(unit.group);continue;}
+   if(!budget.take(1)){for(const item of unit.group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);continue;}
+   reading.push({...unit,keys});
   }
-  const keys=emptyKeys();
-  for(const item of group)merge(keys,requestKeys(item.request));
-  let snapshot=null;
-  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
-   if(keysOverflow(keys)){
-    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
-    return;
-   }
-   if(!budget.take(1)){for(const item of group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);return;}
-   try{snapshot=await readSnapshot(database(env),keys,{ledger:pairVeto});}catch{for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
-   if(snapshot.overflow){
-    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
-    return;
-   }
+  const answers=reading.length?await readSnapshots(database(env),reading.map(unit=>({keys:unit.keys,ledger:pairVeto}))):[];
+  reading.forEach((unit,index)=>{
+   const {group,keys}=unit,answer=answers[index];
+   if(answer.error){for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
+   const snapshot=answer.snapshot;
+   if(snapshot.overflow){group.length>1?halve(group,next):fanout(group);return;}
    const need=emptyKeys();
    let grew=false;
    for(const item of group){
     const step=evaluate(item.request,keys,snapshot,gate.generation);
     if(step.need){merge(need,step.need);grew=true;}
    }
-   if(!grew){
-    pack(group,{keysRaw:keys,snapshot,digest:identityDigest(keys,snapshot),keys:keyLists(keys,pairVeto)});
-    return;
-   }
+   if(!grew){pack(group,{keysRaw:keys,snapshot,digest:identityDigest(keys,snapshot),keys:keyLists(keys,pairVeto)});return;}
    merge(keys,need);
-  }
-  if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-  for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
- };
- await settle(open.map(index=>({index,request:parsed[index].request,requested:parsed[index].requested})));
+   next.push({group,keys,round:unit.round+1});
+  });
+  wave=next;
+ }
  return {results,generation:gate.generation};
 }
 
@@ -507,6 +516,29 @@ export async function fenceFilmIdentity(env,resolution,budget){
  const m=snapshot.marker;
  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
  return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+}
+
+// The fence of several captured resolutions (`fences`: [{keys, digest, generation}]), their re-reads sent together (readSnapshots). Each fence is checked exactly as fenceFilmIdentity checks
+// one and costs the same IDENTITY_FENCE_STATEMENTS of the caller's reservation. The answer per fence, in order: {ok:true} or {ok:false, reason}.
+export async function fenceFilmIdentities(env,fences,budget){
+ const out=new Array(fences.length).fill(null),reading=[];
+ fences.forEach((fence,index)=>{
+  if(!fence?.keys)out[index]={ok:false,reason:'canonical_read_unavailable'};
+  else if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))out[index]={ok:false,reason:'canonical_read_unavailable'};
+  else{
+   const pairVeto=Array.isArray(fence.keys.ledger);
+   reading.push({index,fence,pairVeto,keys:{films:new Set(fence.keys.films),pairs:new Set(fence.keys.pairs),movies:new Set(fence.keys.movies),ledger:new Set(pairVeto?fence.keys.ledger:[])}});
+  }
+ });
+ const answers=reading.length?await readSnapshots(database(env),reading.map(item=>({keys:item.keys,ledger:item.pairVeto}))):[];
+ reading.forEach((item,at)=>{
+  const answer=answers[at];
+  if(answer.error){out[item.index]={ok:false,reason:'canonical_read_unavailable'};return;}
+  const snapshot=answer.snapshot,m=snapshot.marker;
+  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==item.fence.generation){out[item.index]={ok:false,reason:'identity_moved'};return;}
+  out[item.index]=identityDigest(item.keys,snapshot)===item.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ });
+ return out;
 }
 
 // The aggregate envelope of steps 2-3: resolve, reserve the fence, run the section readers, fence, and answer. `sections(resolution, budget)` returns an

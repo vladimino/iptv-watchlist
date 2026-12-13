@@ -41,15 +41,18 @@ With synthetic P11 inputs (X1 admission relation for the real P5 planner, a sele
 
 Without those inputs the planner-backed consumers answer a typed refusal (`502 selection_context_unavailable`, Limbo `503 storage_unavailable`, `/view` `503` with `prediction_view_recovery_unproven`, footer blocks `degraded`) and read neither authority. The admin recovery preview keeps refusing `recovery_film_id_route_not_ready` (P17b contract).
 
-### Open P11 prerequisites found by the profiles
+### P17e resource acceptance: D1 query limit met, 70 MB identity-work open
 
-The `film_id` readers are correct at production size but not yet cutover-ready:
+D1 allows 1,000 queries per Worker invocation on Workers Paid ([limits](https://developers.cloudflare.com/d1/platform/limits/); a `db.batch()` counts as one). The first profiles of this card put the `film_id` footer at ~5,000 invocations and the Limbo pair at ~11,000. The cause, traced statement by statement (`scripts/footer-memory-profile.mjs --histogram`):
 
-- **D1 query limit.** D1 allows 1,000 queries per Worker invocation on Workers Paid ([limits](https://developers.cloudflare.com/d1/platform/limits/); a `db.batch()` counts as one). The `film_id` footer at ~21,000 candidates issues ~5,000 queries and the `film_id` Limbo pair ~11,000, against 236 and 281 on legacy. Most are per-key identity resolution and per-Film historical spelling proofs (`spellingProof`, the film-state `proveSpelling`), each its own query, re-proving keys the view read has already resolved to `film.id`.
-- **Memory and latency.** The `film_id` Limbo pair needs ~93 MB live heap and does not fit the 70 MB owner scenario; its Limbo body is ~772 KB against ~137 KB. Admin health takes ~13.7 s against ~0.4 s on the same fixtures.
-- **Bounds that are not P17e's.** Above 20,000 Discovery rows the catalog read (`READ_CAP`) and the canonical title read (`TITLE_READ_MAX_FILMS`) bound the footer on both routes equally.
+- **The identity batch resolver read its groups one after another.** The ONE identity contract caps a snapshot at 64 claim rows, so ~20,000 keys split into ~1,300 groups of a few Films, each needing 2-3 snapshot rounds: ~3,400 sequential statements, plus one closing fence per group (~1,300). `resolveFilmIdentityBatch` now advances its groups in waves and sends the snapshot statements of one wave as D1 batches of up to `IDENTITY_SNAPSHOT_BATCH` (50); `fenceFilmIdentities` does the same for the closing fences (`closeIdentity`, the Discovery `nextHotPredictions`). Each statement, cap, round limit, budget charge, pair veto, redirect, conflict and retirement verdict and each fence check is unchanged; a failed batch types every key of it `unavailable` (never absent). `tests/film-aggregate-resolver.mjs` checks the batch answers against the single resolver for 200 Films plus conflict, absence and redirect, the batched fence against the single fence (a moved Film fails exactly its captures), the reservation and a failed batch.
+- **The computed health and Limbo overlays resolved each stored id with its own identity request** (~790 requests of 3 gate statements and their snapshots). The storage identity bridge has a set form (`storageIdentityBridge(env).many`, one `resolveStorageKeys` call, the same answer per id) that both overlays use.
 
-The fix is a batched identity and spelling proof (prove each distinct spelling once per request inside the identity batch, re-use proven `film.id`). That is a material design change of the shared identity read path, so it is raised to the owner as a brief before P11, not done silently here. Flipping the marker before it lands would make the footer, health and Limbo fail in production.
+Result on the same fixtures (tables below): footer 365 invocations at ~21,000 candidates, health 303, Limbo 480, identity-work 489, all asserted under 1,000 on both routes by `tests/prediction-p17e-profile.mjs`. The statements themselves are unchanged (the footer still runs 5,222; batching changes the round trips, not the proofs).
+
+Memory, still open for P17e acceptance: footer, health and Limbo each answer within their caps (health and Limbo at 70 MB on both routes). Under `film_id`, `/api/admin/identity-work` alone (74.8 MB sampled at 128 MB) and the sequential Limbo pair (88.5 MB) do not fit 70 MB. The cause is the shared Limbo health model, not a prediction read: the computed queue makes every outstanding canonical Film a Limbo subject (7,685 Film states against 800 on the legacy route of the same fixtures, whose queue mirror carries storage keys), and a heap snapshot at the peak shows ~11,400 Limbo issues of ~12 small objects each (~17 MB of plain objects; 20 MB of the heap is the bundle text, the same on both routes). Fitting 70 MB needs either a leaner Limbo issue model or a product decision on how outstanding Films outside the programme appear in Limbo; it is raised to the owner and is not met by this delivery. Admin health under `film_id` also takes ~13 s against ~0.4 s (237 planner `inspect` statements), within the limits but recorded.
+
+Not P17e's: above 20,000 Discovery rows the catalog read (`READ_CAP`) and the canonical title read (`TITLE_READ_MAX_FILMS`) bound the footer on both routes equally.
 
 ## Profiles
 
@@ -60,20 +63,26 @@ Synthetic production-shaped fixtures of `scripts/footer-memory-profile.mjs`, bui
 | Discovery rows (candidates), route | Cold queries / invocations / rows / body bytes | Cold wall / CPU | Warm queries / wall | Sampled peak | Live peak | Legacy prediction statements | Coverage confirmed / current |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 9,300 (~11,000), legacy | 226 / 200 / 69,377 / 3,030 | 759 / 1,146 ms | 222 / 656 ms | 79.1 MB | 63.1 MB | 31 | 9,800 / 4,061 |
-| 9,300 (~11,000), `film_id` | 3,992 / 3,826 / 88,260 / 2,984 | 4,200 / 5,141 ms | 3,988 / 4,013 ms | 83.4 MB | 73.5 MB | 0 | 9,800 / 4,051 |
+| 9,300 (~11,000), `film_id` | 3,992 / 297 / 88,260 / 2,984 | 3,731 / 4,784 ms | 3,988 / 3,615 ms | 67.8 MB | 73.6 MB | 0 | 9,800 / 4,051 |
 | 18,800 (~21,000), legacy | 262 / 236 / 83,030 / 3,036 | 1,002 / 1,484 ms | 258 / 892 ms | 74.1 MB | 63.7 MB | 31 | 19,206 / 4,061 |
-| 18,800 (~21,000), `film_id` | 5,222 / 5,032 / 106,367 / 2,990 | 5,105 / 6,185 ms | 5,218 / 4,896 ms | 83.7 MB | 76.8 MB | 0 | 19,206 / 4,051 |
+| 18,800 (~21,000), `film_id` | 5,222 / 365 / 106,367 / 2,990 | 4,493 / 5,647 ms | 5,218 / 4,282 ms | 80.7 MB | 76.9 MB | 0 | 19,206 / 4,051 |
 
-The collection block is identical on both routes. The 10 fewer current predictions under `film_id` are fixture Films whose TMDB claim conflicts, which the relational authority does not serve. `newUnseen` differs because the relational seed rounds ratings to half steps. With 21,000 Discovery rows both routes answer `200` with only `catalog` degraded (the existing Discovery `READ_CAP`). The `film_id` query counts exceed D1's limit (open P11 prerequisite above).
+The collection block is identical on both routes. The 10 fewer current predictions under `film_id` are fixture Films whose TMDB claim conflicts, which the relational authority does not serve. `newUnseen` differs because the relational seed rounds ratings to half steps. With 21,000 Discovery rows both routes answer `200` with only `catalog` degraded (the existing Discovery `READ_CAP`). Both routes stay under D1's 1,000 queries per invocation.
 
-Owner Limbo pair (`/api/admin/limbo?limit=25&attention=now` then `/api/admin/identity-work?limit=25`, sequential, 9,300 fixtures):
+Admin health and the owner Limbo scenario (`/api/admin/limbo?limit=25&attention=now`, `/api/admin/identity-work?limit=25`, each alone and as the sequential pair), 9,300 fixtures:
 
-| Route, heap cap | Statuses | Queries / invocations / rows | Body bytes | Wall | Sampled peak | Legacy prediction statements |
+| Endpoint, route, heap cap | Statuses | Queries / invocations | Body bytes | Wall | Sampled peak | Legacy prediction statements |
 | --- | --- | --- | --- | --- | --- | --- |
-| legacy, 70 MB | 200, 200 | 291 / 281 / 42,839 | 137,367 / 78,639 | 923 ms | 70.6 MB | 28 |
-| `film_id`, 128 MB | 200, 200 | 11,195 / 11,195 / 92,046 | 772,416 / 78,781 | 28.2 s | 82.5 MB | 0 |
+| health, legacy, 70 MB | 200 | 113 / 91 | | 436 ms | 65.6 MB | 31 |
+| health, `film_id`, 70 MB | 200 | 901 / 303 | | 12,956 ms | 51.5 MB | 0 |
+| Limbo, legacy, 70 MB | 200 | — / 161 | 137,367 | | 67.4 MB | 28 |
+| Limbo, `film_id`, 70 MB | 200 | — / 480 | 772,416 | | 71.8 MB | 0 |
+| identity-work, legacy, 70 MB | 200 | — / 170 | | | 66.2 MB | 28 |
+| identity-work, `film_id`, 128 MB | 200 | — / 489 | | | 74.8 MB | 0 |
+| pair, legacy, 70 MB | 200, 200 | — / 281 | | | 70.9 MB | 28 |
+| pair, `film_id`, 128 MB | 200, 200 | 1,475 / 969 (two invocations) | 772,416 / 78,781 | | 88.5 MB | 0 |
 
-`film_id` runs out of memory at 70 MB (live peak ~93 MB measured separately with `--phases`); open P11 prerequisite above. The nightly `owner-limbo-memory-production-size` scenario (legacy) keeps its assertion.
+`film_id` identity-work and the pair run out of memory at 70 MB (open P17e memory criterion above). The nightly `owner-limbo-memory-production-size` scenario (legacy) keeps its assertion.
 
 ## Visual QA
 

@@ -10,7 +10,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {
- parseTypedFilmId,resolveFilmIdentity,fenceFilmIdentity,readFilmAggregateIdentity,createStatementBudget,IDENTITY_SNAPSHOT_SQL,
+ parseTypedFilmId,resolveFilmIdentity,resolveFilmIdentityBatch,fenceFilmIdentity,fenceFilmIdentities,IDENTITY_SNAPSHOT_BATCH,readFilmAggregateIdentity,createStatementBudget,IDENTITY_SNAPSHOT_SQL,
  IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_FILMS,IDENTITY_MAX_CLAIM_ROWS,AUTHORIZED_ALIASES_PER_SCHEME,REQUEST_STATEMENT_BUDGET,
 } from '../src/film-aggregate-resolver.js';
 
@@ -418,6 +418,49 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  const guarded=await readFilmAggregateIdentity(env(other),'t3',{sections:async()=>({contract:'forged',identity:{verdict:'found',filmId:'film:evil'},sectionsUnavailable:{reason:'x'},display:{status:'present'}})});
  assert.equal(guarded.body.contract,'film-aggregate/v1');assert.equal(guarded.body.identity.filmId,'film:t:3');
  assert.ok(!('sectionsUnavailable' in guarded.body));assert.deepEqual(guarded.body.display,{status:'present'});
+}
+
+// AIR-921 P1.2a: the batch resolver advances its groups in waves and sends the snapshot statements of one wave as D1 batches; the closing fences of many captures likewise.
+// Each key's answer is the answer of the single resolver, the statements charged are unchanged, a failed batch types every key of it `unavailable` (never absent), and a moved Film fails
+// exactly the fences that read it.
+{
+ const file=database();
+ const N=200;
+ for(let i=0;i<N;i++)film(file,'film:tmdb:'+(1000+i),[['tmdb',String(1000+i)],['letterboxd','L'+i]]);
+ film(file,'film:tmdb:900',[['tmdb','900',1,1]]);
+ film(file,'film:old:1');redirect(file,'film:old:1','film:tmdb:1000');
+ const keys=[...Array.from({length:N},(_,i)=>i%2?'tmdb_'+(1000+i):'L'+i),'tmdb_900','tmdb_999','film:old:1','film:tmdb:1001'];
+ const db=d1Standin(file);
+ const batch=await resolveFilmIdentityBatch({DB:db},keys,{budget:createStatementBudget(10000),pairVeto:true});
+ for(const [index,key] of keys.entries()){
+  const single=await resolveFilmIdentity({DB:d1Standin(file)},key,{budget:createStatementBudget(100),pairVeto:true});
+  assert.equal(batch.results[index].verdict,single.verdict,key);assert.equal(batch.results[index].filmId,single.filmId,key);
+ }
+ assert.ok(batch.results.slice(0,N).every((r,i)=>r.verdict==='found'&&r.filmId==='film:tmdb:'+(1000+i)),'every claimed key resolves to its Film');
+ assert.equal(batch.results[N+1].verdict,'absent');assert.equal(batch.results[N+2].verdict,'redirected');assert.notEqual(batch.results[N].verdict,'found','a conflicting claim is not a Film');
+ assert.ok(db.calls.batches>0,'the snapshots of one wave share a D1 batch');
+ assert.ok(db.calls.statements>=2*db.calls.batches,'several snapshot statements per round trip: '+JSON.stringify(db.calls));
+ assert.ok(db.calls.statements/db.calls.batches<=IDENTITY_SNAPSHOT_BATCH);
+ // The fences: one batched answer per capture, the same as the single fence; a moved Film fails exactly its own capture.
+ const captures=[...new Map(batch.results.filter(r=>r.capture).map(r=>[r.capture.digest,r.capture])).values()].map(c=>({keys:c.keys,digest:c.digest,generation:c.generation}));
+ assert.ok(captures.length>1);
+ const all=createStatementBudget(captures.length);all.reserve(captures.length);
+ assert.deepEqual(await fenceFilmIdentities({DB:d1Standin(file)},captures,all),captures.map(()=>({ok:true})));
+ bump(file,'film:tmdb:1000');
+ const after=createStatementBudget(captures.length);after.reserve(captures.length);
+ const moved=await fenceFilmIdentities({DB:d1Standin(file)},captures,after);
+ for(const [index,capture] of captures.entries()){
+  const one=createStatementBudget(1);one.reserve(1);
+  assert.deepEqual(moved[index],await fenceFilmIdentity({DB:d1Standin(file)},{fence:capture},one),'the batched fence equals the single fence');
+ }
+ assert.ok(moved.some(f=>!f.ok)&&moved.some(f=>f.ok),'only the captures that read the moved Film fail');
+ const short=createStatementBudget(1);short.reserve(1);
+ const starved=await fenceFilmIdentities({DB:d1Standin(file)},captures.slice(0,2),short);
+ assert.deepEqual(starved[1],{ok:false,reason:'canonical_read_unavailable'},'a fence beyond the reservation does not read');
+ // A failed batch: every key of it is unavailable, never absent, never a Film.
+ const broken=d1Standin(file);broken.batch=async()=>{throw new Error('D1_ERROR: batch failed');};
+ const failed=await resolveFilmIdentityBatch({DB:broken},keys.slice(0,N),{budget:createStatementBudget(10000),pairVeto:true});
+ assert.ok(failed.results.every(r=>r.verdict==='unavailable'&&r.reason==='canonical_read_unavailable'),JSON.stringify(failed.results.map(r=>r.verdict+':'+r.reason)));
 }
 
 fs.rmSync(root,{recursive:true,force:true});

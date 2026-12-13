@@ -36,15 +36,23 @@ export class PredictionWiringError extends Error{constructor(code,detail){super(
 
 // The trusted identity bridge of the per-Film readers: one legacy spelling to its canonical Film through the ONE existing identity contract (`resolveStorageKeys`), typed as the readers expect.
 // An unreadable identity throws (the readers type it as unreadable); it is never answered as absent.
+// `bridge.many(storageIds)` is the same answer for a set of spellings in ONE identity batch (a Map spelling -> answer, in the single form; a spelling whose identity is unreadable throws, as the
+// single bridge does), so a reader that resolves a list of stored ids does not pay one identity request per id.
+const bridgeAnswer=answer=>{
+ if(answer?.state==='resolved')return {state:'ok',filmId:answer.filmId};
+ if(answer?.state==='unresolved')return {state:'absent'};
+ if(answer?.state==='identity_conflict')return {state:/retired/.test(String(answer.reason||''))?'retired':'conflict'};
+ throw new PredictionWiringError('identity_unreadable',answer?.reason||'no_answer');
+};
 export function storageIdentityBridge(env){
- return async storageId=>{
-  const {byKey}=await resolveStorageKeys(env,[storageId]);
-  const answer=byKey[storageId];
-  if(answer?.state==='resolved')return {state:'ok',filmId:answer.filmId};
-  if(answer?.state==='unresolved')return {state:'absent'};
-  if(answer?.state==='identity_conflict')return {state:/retired/.test(String(answer.reason||''))?'retired':'conflict'};
-  throw new PredictionWiringError('identity_unreadable',answer?.reason||'no_answer');
+ const bridge=async storageId=>bridgeAnswer((await resolveStorageKeys(env,[storageId])).byKey[storageId]);
+ bridge.many=async storageIds=>{
+  const unique=[...new Set(storageIds)];
+  if(!unique.length)return new Map();
+  const {byKey}=await resolveStorageKeys(env,unique);
+  return new Map(unique.map(id=>[id,bridgeAnswer(byKey[id])]));
  };
+ return bridge;
 }
 
 // The spelling proof of the canonical readers (`proveSpelling(spelling, filmId)`): exactly `true` only when the ONE identity contract resolves that historical spelling to that Film.
