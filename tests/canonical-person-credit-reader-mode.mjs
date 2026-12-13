@@ -178,4 +178,18 @@ function world() {
     fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
   }
 }
+// ---- 9. the inactive representation reads nothing, WITHOUT the staged index: legacy mode over a large shadow cast, canonical mode over a large legacy cast ----
+{
+  const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m); return Number(m[1]); };
+  const shadowCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','legacy',1000+i,NULL,NULL,'${AT}' FROM n;`); return file; };
+  const legacyCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/x'||i,'actor/x'||i,1,'${AT}' FROM n;`
+    + 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT '${FILM}','person:actor/x'||i,'actor',1000+i FROM n;`); mode(file, 'canonical'); return file; };
+  for (const [name, build] of [['legacy mode, shadow cast', shadowCast], ['canonical mode, legacy cast', legacyCast]]) {
+    const small = build(200), large = build(20000);
+    assert.equal(sql(large, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='film_person_credit_record_by_rank'")[0].n, 0, 'the staged index is not installed');
+    const a = steps(small, 11), b = steps(large, 11);
+    assert.ok(b <= a * 1.2 + 500, `${name}: the inactive branch reads nothing (${a} VM steps at 200 rows, ${b} at 20000)`);
+    fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
+  }
+}
 console.log('canonical person credit reader mode: legacy unchanged, canonical effective credits named by the shared policy, bounded partial, rollback: ok');

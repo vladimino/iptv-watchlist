@@ -1,8 +1,7 @@
 -- STAGED, UNNUMBERED, NOT APPLIED (AIR-764, ADR 0236 decisions 1 and 4; owner direction 13 Dec 2026: a new index rather than a legacy-only read).
--- It reserves NO number and writes NO schema_contract row: under the global D1 schema delivery gate (from migration 0068) a numbered migration
--- enters the active chain only through the schema delivery Controller, after the predecessor is verified live and the exact apply is owner-approved.
--- The predecessor at preparation is 0074; when admitted it takes the next free number, an exact predecessor guard and the version raise at that
--- moment. A deploy does not apply it.
+-- It reserves NO number and writes NO schema_contract row. Under the global D1 schema delivery gate (from migration 0068) the owner assigns its number;
+-- the responsible stream's Controller verifies the shared chain and predecessors and delivers the numbered file by routine merge and deploy. The exact
+-- apply is a separate owner GO and not a merge prerequisite. A deploy does not apply it. It is an O3 activation prerequisite, not an apply authorization.
 --
 -- What it adds, additive only (no table, row, CHECK or trigger changes): one index on film_person_credit_record whose prefix is the decision 1
 -- order of the canonical credit selection (CREDIT_SELECTION_SQL, src/film-person-authority.js): film, role, source rank (legacy 0, any other
