@@ -491,4 +491,76 @@ for(const [got,want] of [
  assert.equal(budget.stopContext,ctx,'first STOP context is kept');
 }
 
+// STOP context on internally-latched paths, controlled codes, operation labels and the sanitized hand-off.
+{
+ assert.equal(Harness.sqlOperation("SELECT name FROM sqlite_master WHERE type='table' AND name='x'"),'select:sqlite_master');
+ assert.equal(Harness.sqlOperation('SELECT t.film_id FROM film_search_term t JOIN film_search_sort s ON s.film_id=t.film_id'),'select:film_search_term+film_search_sort');
+ assert.equal(Harness.controlledCode('provider_meta_invalid'),'provider_meta_invalid');
+ assert.equal(Harness.controlledCode('D1 DB is overloaded. secret'),'other');
+ // Missing provider meta: recordProviderMeta latches internally; context is still the first, typed as response validation.
+ {
+  const budget=Harness.createBudget();budget.phase='traversal';budget.currentClass='browse';budget.currentPage=3;
+  const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){return {results:[],meta:{rows_read:1}};}});
+  await assert.rejects(()=>db.prepare('SELECT id FROM film WHERE id = ?').bind('film:x').all(),e=>e.code==='provider_meta_invalid');
+  assert.deepEqual({kind:budget.stopContext.kind,operation:budget.stopContext.operation,errorCode:budget.stopContext.errorCode,classId:budget.stopContext.classId,page:budget.stopContext.page,binds:budget.stopContext.binds},
+   {kind:'response_validation',operation:'select:film',errorCode:'provider_meta_invalid',classId:'browse',page:3,binds:1});
+  assert.equal(JSON.stringify(budget.stopContext).includes('film:x'),false);
+ }
+ // Cap refusal before send (holdpoint latches internally) -> pre_send_refusal; a queued refusal does not overwrite it.
+ {
+  const budget=Harness.createBudget({...Harness.R2_CAPS,rowsReadProviderTotal:1});
+  budget.rowsReadProvider=1;budget.phase='titles';
+  let sends=0;
+  const db=Harness.createReadOnlyTraversalDb({budget,async sendQuery(){sends+=1;return {results:[],meta:{rows_read:0,rows_written:0,duration:1}};}});
+  await assert.rejects(()=>db.prepare('SELECT id FROM film').bind().all());
+  const first=budget.stopContext;
+  assert.equal(first.kind,'pre_send_refusal');
+  assert.equal(first.phase,'titles');
+  assert.equal(sends,0);
+  await assert.rejects(()=>db.prepare('SELECT 1 FROM film_alias').bind().all());
+  assert.equal(budget.stopContext,first,'queued refusal keeps the first context');
+ }
+ // Phase-only fallback with no SQL to fingerprint, and the sanitized extraction.
+ {
+  const budget=Harness.createBudget();budget.phase='load';
+  Harness.captureStopContext(budget,{kind:'phase_failure',errorCode:'load_refused'});
+  Harness.latchStop(budget,Object.assign(new Error('raw provider text with values'),{code:'load_refused'}));
+  const ev=Harness.extractStopEvidence(budget);
+  assert.equal(ev.context.kind,'phase_failure');
+  assert.equal(ev.context.phase,'load');
+  assert.equal(ev.context.fingerprint,undefined);
+  assert.equal(JSON.stringify(ev).includes('raw provider text'),false,'no raw message in the hand-off');
+ }
+ // End-to-end: a typed reader failure through drainSearch/runShadowLifecycle on the offline v73 rehearsal.
+ {
+  const budget=Harness.createBudget();
+  const sourceFile=migrated();
+  Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+  const real=d1Standin(migrated());
+  const failing={
+   ...real,
+   prepare(sql){
+    const prepared=real.prepare(sql);
+    return {...prepared,bind(...params){
+     const bound=prepared.bind(...params);
+     const fail=()=>{throw new Error('D1_ERROR: storage operation exceeded timeout');};
+     const trap=budget.phase==='traversal'&&/sqlite_master/i.test(sql);
+     return {...bound,first:trap?async()=>fail():(...a)=>bound.first(...a),all:trap?async()=>fail():(...a)=>bound.all(...a),run:(...a)=>bound.run(...a)};
+    }};
+   },
+   batch:(...a)=>real.batch(...a),
+  };
+  await assert.rejects(()=>Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:failing,pageRows:2,budget}));
+  const ev=Harness.extractStopEvidence(budget);
+  assert.equal(ev.context.phase,'traversal');
+  assert.equal(ev.context.classId,'exact_name');
+  assert.equal(ev.context.page,0);
+  assert.equal(ev.context.operation,'select:sqlite_master');
+  assert.equal(ev.context.kind,'in_flight');
+  assert.ok(ev.context.readerReason==null||/^[a-z_]+$/.test(ev.context.readerReason));
+  assert.deepEqual(ev.completedClasses,[]);
+  assert.equal(ev.titleResolution.ids,ev.titleResolution.total);
+ }
+}
+
 console.log('ok film-search-r2-harness');
