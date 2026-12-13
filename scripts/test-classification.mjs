@@ -821,6 +821,9 @@ export const FILES={
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
+ "person-key-claim-plan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },

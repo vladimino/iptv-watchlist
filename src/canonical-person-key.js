@@ -98,7 +98,8 @@ export const keyParamsOf=ids=>[...ids,...ids,...ids,...ids,...ids]; // keysOfPer
 export function claimsOfKeys(rawKeysSql,keyParams,bumped){
  const keysSql="SELECT kf.scheme AS scheme,kf.value AS value FROM ("+rawKeysSql+") kf WHERE "+validKeySql('kf');
  return [
-  ["DELETE FROM person_key_claim WHERE EXISTS (SELECT 1 FROM ("+keysSql+") k WHERE k.scheme=person_key_claim.scheme AND k.value=person_key_claim.value) AND person_id IS NOT "+holderSql('person_key_claim'),[...keyParams]],
+  // AIR-814: `(scheme,value) IN (SELECT ...)`, not a correlated EXISTS: SQLite planned the EXISTS form as a full `SCAN person_key_claim` (every row of the table read and the key relation re-evaluated per row; ~10^5 rows in production), where the row-value IN looks each key up through the table's primary key (`SEARCH ... USING INDEX sqlite_autoindex_person_key_claim_1 (scheme=? AND value=?)`). Same predicate: scheme and value are NOT NULL on both sides (an invalid key is filtered out by validKeySql), so a key without a stored claim matches nothing in either form.
+  ["DELETE FROM person_key_claim WHERE (scheme,value) IN (SELECT k.scheme,k.value FROM ("+keysSql+") k) AND person_id IS NOT "+holderSql('person_key_claim'),[...keyParams]],
   ["INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT h.scheme,h.value,h.pid,"+claimRevisionSql('h.pid',bumped)+" FROM (SELECT k.scheme AS scheme,k.value AS value,"+holderSql('k')+" AS pid FROM ("+keysSql+") k) h WHERE h.pid IS NOT NULL ON CONFLICT(scheme,value) DO NOTHING",[...bumped,...keyParams]],
  ];
 }
