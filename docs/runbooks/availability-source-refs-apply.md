@@ -1,5 +1,7 @@
 # Availability typed source references: schema apply plan (E2, AIR-850)
 
+> **Current delivery policy (13 Dec 2026):** this runbook records the historical operation and its approval sequence. Do not reuse its generic pre-merge apply-GO requirement for new migrations. Follow the [current global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068): an owner-assigned, technically ready migration is delivered without a separate merge GO; the exact apply GO is required before execution. Historical pins, actual approvals and domain-specific operational holdpoints remain unchanged.
+
 **Status:** **applied on 8 Dec 2026** ([AIR-850](https://trello.com/c/s1l6mDEw); [evidence](../evidence/d1-migration/air-850-0069-apply-2026-12-08.md)); this page is the plan the operation followed, kept as the reference of the window. Owner conditional L3 GO for this exact package:
 [2026-12-07](https://github.com/vladimino/iptv-watchlist/pull/1336#issuecomment-7491334577),
 reconfirmed 2026-12-08 with the Discovery completion condition observed satisfied:
