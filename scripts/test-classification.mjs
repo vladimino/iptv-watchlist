@@ -158,6 +158,9 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-surface-titles.mjs": {
+  "suite": "core"
+ },
  "canonical-catalog-metadata.mjs": {
   "suite": "core"
  },
