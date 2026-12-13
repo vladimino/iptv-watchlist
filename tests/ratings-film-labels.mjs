@@ -335,7 +335,8 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.ok(!body.includes('titles.json')&&!body.includes('catalogTitlesFromD1')&&!body.includes('eventFilm('),'ratingsFilmLabels no longer reads a private title');
  assert.match(body,/RatingsFilmLabels\.ratingsFilmLabels\(env,ids\)/);
  const present=worker.slice(worker.indexOf('async function presentRatingsEvents'),worker.indexOf('async function presentEventFilmTitles'));
- assert.ok(!present.includes('tmdbForLids'),'a personal-facts movie id is not the proof of a stored ratings reference');
+ assert.ok(present.includes('tmdbForLids'),'a historical line that stored no movie id can still be named from the verified Personal link');
+ assert.ok(!present.includes("'tmdb_'+")&&!present.includes('"tmdb_"+'),'the canonical label is not looked up by a Personal movie id');
  const diary=fs.readFileSync('src/letterboxd-ratings.js','utf8');
  assert.match(diary,/ratingsFilmLabels\(env,\s*ids\)/);
  assert.match(diary,/known\.title/);
