@@ -147,4 +147,35 @@ function world() {
   assert.deepEqual(pick(), [['director', TD], ['actor', TA], ['actor', TB], ['actor', TC]], 'the rollback serves the legacy rows, the post-flip credit included');
   fs.rmSync(file, {force: true});
 }
+// ---- 8. the staged rank index: every rank probe is a bounded seek, measured as VM steps over skewed sources and large duplicate groups ----
+{
+  const RANK_INDEX = fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql', 'utf8');
+  const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m, 'the sqlite3 shell reports VM steps'); return Number(m[1]); };
+  const castOf = (rows, source) => {
+    const file = world();
+    exec(file, RANK_INDEX);
+    mode(file, 'canonical');
+    // one holder's large duplicate group of one source: the other rank's probe finds nothing, the own rank's probe finds a huge group
+    exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','${source}',1000+i,NULL,NULL,'${AT}' FROM n;`);
+    return file;
+  };
+  {
+    // without the index the result is the same but the empty rank's probe walks the range: the index is what bounds the work
+    const unindexed = rows => { const file = castOf(rows, 'legacy'); exec(file, 'DROP INDEX film_person_credit_record_by_rank;'); return file; };
+    const small = unindexed(200), large = unindexed(20000);
+    assert.ok(steps(large, 11) > steps(small, 11) * 5, 'without the rank index the work grows with the cast');
+    assert.deepEqual(select(large, 11), select(castOf(20000, 'legacy'), 11), 'the index changes the work, not the result');
+    fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
+  }
+  for (const source of ['legacy', 'tmdb']) {
+    const small = castOf(200, source), large = castOf(20000, source);
+    const a = steps(small, 11), b = steps(large, 11);
+    assert.ok(b <= a * 1.2 + 500, `${source}-skewed cast: the work does not grow with the stored cast (${a} VM steps at 200 rows, ${b} at 20000)`);
+    const served = select(large, 11).filter(row => row.role === 'actor');
+    assert.deepEqual(served.map(row => [row.person_id, Number(row.probe_full)]), source === 'legacy' ? [[H, 1], [B, 1]] : [[H, 1], [B, 1], [S, 1]], 'the decision 1 order; a full legacy probe hides the later-rank row; both are partial');
+    const plan = sqliteSync([large], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',11,'${FILM}',11`) + ';', encoding: 'utf8'}).stdout;
+    assert.equal((plan.match(/SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/g) || []).length, 4, 'each rank probe seeks its rank\n' + plan);
+    fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
+  }
+}
 console.log('canonical person credit reader mode: legacy unchanged, canonical effective credits named by the shared policy, bounded partial, rollback: ok');
