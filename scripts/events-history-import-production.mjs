@@ -322,10 +322,12 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  out(JSON.stringify(summary,null,1));
  return summary;
 }
+// The CLI stop report: `writes` is three-valued (true committed, null unknown, false no write) and an explicit null is never rounded to false.
+export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false});
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  runEventsHistoryImportProduction().catch(error=>{
   const stop=stopFor(error);
-  process.stdout.write(JSON.stringify({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details?.writes??false},null,1)+'\n');
+  process.stdout.write(JSON.stringify(stopReport(stop),null,1)+'\n');
   process.exitCode=stop.exit||3;
  });
 }
