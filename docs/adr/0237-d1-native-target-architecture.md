@@ -1,6 +1,7 @@
 # ADR 0237: D1-native target architecture: one cross-domain contract for identity, ownership, derivation and retirement
 
 **Status:** Accepted  
+**Proposed amendment (not in effect):** [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) (Proposed 2026-12-13, AIR-825) would amend INV-2 so that one verified, eligible TMDB movie admits a Film and an unverified Letterboxd id needs no proof of absence; it takes effect only if Accepted by the Product Owner.  
 **Amended by ADR 0255:** [ADR 0255](0255-historical-inferred-letterboxd-tmdb-pairs-are-accepted-by-a-versioned-rule-as-inferred-trusted-claims.md) (Accepted 2026-12-12, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551)): INV-2 wording: a trusted claim has two closed proof classes, authoritative upstream and accepted historical inference. The original decision and its unaffected scope remain historical and binding; the amendment takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-12-05 (Product Owner, option A: Accepted, design HEAD `e4daf7d`)  
 **Recorded at:** 2026-12-04, from `main` `e91c8b8` (the audit baseline); revised 2026-12-05 with the accepted audit, `main` at `02515ef`  
