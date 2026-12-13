@@ -1,7 +1,9 @@
-// AIR-896 / ADR 0245 node X1: acceptance of the delivered indexed admission read, and the ordered
-// discovery-time contract P5 needs. Offline, on the sqlite3 CLI D1 stand-in over the full migration
-// chain. Reuses resolveFilmIdentity, readRefusalState and readRelationProof. No new reader, no
-// schema, no migration number, no production read or write, no network.
+// AIR-896 / ADR 0245 node X1: acceptance of the delivered indexed admission read, and a pinned
+// measurement of the ordered discovery time P5 needs. Point-identity regressions use the full
+// migration chain. The historical gap and the cost probe use the schema prefix through 0073
+// (digest-pinned): a later migration that adds a discovery-time column must not fail these
+// negatives and is not certified by them. No new reader, no schema, no migration number, no
+// production read or write, no network.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -23,6 +25,19 @@ sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('
 sqlite(schema,OPEN);
 let n=0;
 function database(){const file=path.join(root,'f-'+(n++)+'.sqlite');fs.copyFileSync(schema,file);return file;}
+// The gap was measured against the chain that ended at 0073. The digest fails closed if that prefix
+// changes, which is a reason to re-verify the historical claim, not to slide the pin forward.
+const PINNED_CUTOFF='0073_personal_facts_g1_candidate.sql';
+const PINNED_DIGEST='71e078b247cd0ec9c2b66a27922cb29ba44b8425d71e97d48b333ebc7f774cc1';
+const pinnedFiles=chain.filter(name=>name<=PINNED_CUTOFF);
+assert.equal(pinnedFiles.at(-1),PINNED_CUTOFF);
+assert.deepEqual(pinnedFiles,chain.slice(0,pinnedFiles.length));
+const pinnedSql=pinnedFiles.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+assert.equal(crypto.createHash('sha256').update(pinnedSql).digest('hex'),PINNED_DIGEST);
+const pinnedSchema=path.join(root,'pinned.sqlite');
+sqlite(pinnedSchema,pinnedSql);
+let pinnedCount=0;
+function pinnedDatabase(){const file=path.join(root,'p-'+(pinnedCount++)+'.sqlite');fs.copyFileSync(pinnedSchema,file);return file;}
 const AT='2026-12-13T12:00:00.000Z';
 const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
 function film(file,id,claims=[]){
@@ -152,9 +167,9 @@ const sqliteVersion=rows(schema,'SELECT sqlite_version() AS v')[0].v;
  assert.ok(plan.some(line=>/SEARCH film USING (COVERING )?INDEX sqlite_autoindex_film_1|SEARCH film USING PRIMARY KEY|SEARCH film /.test(line)),plan.join('\n'));
 }
 
-// --- Ordered discoveredAt: the delivered schema cannot serve it ---
+// --- Ordered discoveredAt on the pinned 0073 prefix. These negatives are not applied to the moving chain. ---
 {
- const file=database();
+ const file=pinnedDatabase();
  const columns=table=>rows(file,"SELECT name FROM pragma_table_info("+q(table)+")").map(row=>row.name);
  for(const table of ['film','discovery_admission','film_lid_admission','catalog_enrichment_member']){
   assert.equal(columns(table).some(name=>/discovered/i.test(name)),false,table+' columns: '+columns(table).join(','));
@@ -209,11 +224,13 @@ const sqliteVersion=rows(schema,'SELECT sqlite_version() AS v')[0].v;
  assert.deepEqual(coalesced,['film:c','film:d','film:e'],'the zero fallback keeps unknown times, ordered by id');
 }
 
-// --- Cost: JSON decode grows with the catalog; a test-only expression index does not. The index is not a migration. ---
+// --- Cost on the pinned prefix. A flat first page is not a bounded continuation of the P5 disjunction. ---
 {
  const measured={};
+ const expr='COALESCE(fx_discovered_ms,0)';
+ const interesting=lines=>lines.filter(line=>/SCAN |SEARCH |USE TEMP B-TREE/.test(line));
  for(const size of [400,4000]){
-  const file=database();
+  const file=pinnedDatabase();
   sqlite(file,`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${size})
     INSERT INTO film (id,contract_version,updated_at) SELECT 'film:n:'||printf('%05d',i),1,'2026-12-13T00:00:00.000Z' FROM n`);
   sqlite(file,`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${size})
@@ -221,33 +238,81 @@ const sqliteVersion=rows(schema,'SELECT sqlite_version() AS v')[0].v;
     SELECT 'film:n:'||printf('%05d',i), printf('%d',i), 'movie', 'tmdb:'||i, NULL, NULL, 1, 'current',
       json_object('id','film:n:'||printf('%05d',i),'discoveredAt',strftime('%Y-%m-%dT%H:%M:%fZ',(1700000000+i),'unixepoch'))
     FROM n`);
-  const order="SELECT film_id FROM discovery_admission ORDER BY json_extract(payload_json,'$.discoveredAt') DESC, film_id";
-  measured[size]={jsonOrder:stepsOf(file,order),jsonPage:stepsOf(file,order+' LIMIT 100')};
+  const jsonOrder="SELECT film_id FROM discovery_admission ORDER BY json_extract(payload_json,'$.discoveredAt') DESC, film_id";
+  measured[size]={jsonOrder:stepsOf(file,jsonOrder),jsonPage:stepsOf(file,jsonOrder+' LIMIT 100')};
   if(size===4000){
-   const plan=planOf(file,order+' LIMIT 100');
+   const plan=planOf(file,jsonOrder+' LIMIT 100');
    assert.ok(plan.some(line=>/SCAN discovery_admission/.test(line))&&plan.some(line=>/USE TEMP B-TREE FOR ORDER BY/.test(line)),plan.join('\n'));
    assert.equal(plan.some(line=>/USING INDEX/.test(line)&&/discovery/.test(line)),false,plan.join('\n'));
   }
+  const unique=Math.floor(size*0.6),sharedEnd=Math.floor(size*0.8);
   sqlite(file,'ALTER TABLE film ADD COLUMN fx_discovered_ms INTEGER');
-  sqlite(file,"UPDATE film SET fx_discovered_ms = CASE WHEN substr(id,12,1)='1' THEN NULL ELSE (100000-CAST(substr(id,8) AS INTEGER))*1000 END");
-  const indexed="SELECT id, COALESCE(fx_discovered_ms,0) AS discovered_ms FROM film ORDER BY COALESCE(fx_discovered_ms,0) DESC, id LIMIT 100";
-  measured[size].beforeIndex=stepsOf(file,indexed);
+  sqlite(file,'ALTER TABLE film ADD COLUMN fx_sort_ms INTEGER');
+  sqlite(file,`UPDATE film SET fx_discovered_ms=CASE
+      WHEN CAST(substr(id,8) AS INTEGER)<=${unique} THEN (2000000000000-CAST(substr(id,8) AS INTEGER)*1000)
+      WHEN CAST(substr(id,8) AS INTEGER)<=${sharedEnd} THEN 1500000000000
+      WHEN CAST(substr(id,8) AS INTEGER)%2=0 THEN 0 ELSE NULL END,
+    fx_sort_ms=CASE
+      WHEN CAST(substr(id,8) AS INTEGER)<=${unique} THEN (2000000000000-CAST(substr(id,8) AS INTEGER)*1000)
+      WHEN CAST(substr(id,8) AS INTEGER)<=${sharedEnd} THEN 1500000000000 ELSE 0 END`);
   sqlite(file,'CREATE INDEX fx_air896_discovery_order ON film (COALESCE(fx_discovered_ms, 0) DESC, id)');
-  measured[size].indexedPage=stepsOf(file,indexed);
-  const indexedPlan=planOf(file,indexed);
-  assert.ok(indexedPlan.some(line=>/fx_air896_discovery_order/.test(line)),indexedPlan.join('\n'));
-  assert.equal(indexedPlan.some(line=>/USE TEMP B-TREE FOR ORDER BY/.test(line)),false,indexedPlan.join('\n'));
-  const edge=rows(file,"SELECT COALESCE(fx_discovered_ms,0) AS discovered_ms, id FROM film ORDER BY COALESCE(fx_discovered_ms,0) DESC, id LIMIT 1 OFFSET 99")[0];
-  const keyset="SELECT id FROM film WHERE COALESCE(fx_discovered_ms,0) < "+edge.discovered_ms+" OR (COALESCE(fx_discovered_ms,0) = "+edge.discovered_ms+" AND id > "+q(edge.id)+") ORDER BY COALESCE(fx_discovered_ms,0) DESC, id LIMIT 100";
-  measured[size].indexedKeyset=stepsOf(file,keyset);
-  const keysetPlan=planOf(file,keyset);
-  assert.ok(keysetPlan.some(line=>/fx_air896_discovery_order/.test(line)),keysetPlan.join('\n'));
-  assert.equal(rows(file,"SELECT name FROM sqlite_master WHERE name='fx_air896_discovery_order' AND sql LIKE '%COALESCE(fx_discovered_ms, 0)%'").length,1);
+  sqlite(file,'CREATE INDEX fx_air896_sort_key ON film (fx_sort_ms DESC, id)');
+  const oracle=rows(file,`SELECT id, ${expr} AS ms FROM film ORDER BY ${expr} DESC, id`);
+  const accepted=oracle.map(row=>({id:row.id,ms:Number(row.ms)})).sort((a,b)=>b.ms-a.ms||a.id.localeCompare(b.id,'en')).map(row=>row.id);
+  assert.deepEqual(oracle.map(row=>row.id),accepted,'the coalesced order is the accepted discoveredAt order');
+  const zeroClass=oracle.filter(row=>Number(row.ms)===0).map(row=>row.id);
+  const zeroRows=rows(file,"SELECT id FROM film WHERE fx_discovered_ms IS NULL OR fx_discovered_ms=0 ORDER BY id").map(row=>row.id);
+  assert.deepEqual(zeroClass,zeroRows,'NULL and a stored 0 are one class, ordered by id');
+  assert.ok(zeroClass.length>1);
+  const walk=sqlFor=>{
+   const got=[];
+   let cursor=null;
+   for(let guard=0;guard<size+2;guard++){
+    const page=rows(file,sqlFor(cursor));
+    if(!page.length)break;
+    for(const row of page)got.push(row.id);
+    const last=page[page.length-1];
+    cursor={id:last.id,ms:Number(last.ms)};
+    if(page.length<100)break;
+   }
+   return got;
+  };
+  const exprPage=cursor=>cursor
+   ?`SELECT id, ${expr} AS ms FROM film WHERE ${expr} < ${cursor.ms} OR (${expr} = ${cursor.ms} AND id > ${q(cursor.id)}) ORDER BY ${expr} DESC, id LIMIT 100`
+   :`SELECT id, ${expr} AS ms FROM film ORDER BY ${expr} DESC, id LIMIT 100`;
+  const providerPage=cursor=>{
+   const pred=cursor?` WHERE discovered_ms < ${cursor.ms} OR (discovered_ms = ${cursor.ms} AND film_id > ${q(cursor.id)})`:'';
+   return `WITH admission AS (SELECT id AS film_id, ${expr} AS discovered_ms FROM film) SELECT film_id AS id, discovered_ms AS ms FROM admission${pred} ORDER BY discovered_ms DESC, film_id LIMIT 100`;
+  };
+  assert.deepEqual(walk(exprPage),accepted,'expression-index disjunction continues with no gap and no duplicate');
+  assert.deepEqual(walk(providerPage),accepted,'the provider-shaped disjunction continues with no gap and no duplicate');
+  const at=offset=>{const row=oracle[offset];return {id:row.id,ms:Number(row.ms)};};
+  const points={early:at(99),midUnique:at(Math.floor(unique/2)),denseMid:at(unique+40),zeroStart:at(sharedEnd-1),zeroTail:at(size-30)};
+  const take=(label,text)=>{measured[size][label]={steps:stepsOf(file,text),plan:interesting(planOf(file,text))};};
+  take('first',exprPage(null));
+  for(const [label,cursor] of Object.entries(points))take('or_'+label,exprPage(cursor));
+  take('lowerZero',`SELECT id FROM film WHERE ${expr} < ${points.zeroStart.ms} ORDER BY ${expr} DESC, id LIMIT 100`);
+  take('eqDense',`SELECT id FROM film WHERE ${expr} = ${points.denseMid.ms} AND id > ${q(points.denseMid.id)} ORDER BY ${expr} DESC, id LIMIT 100`);
+  const bare=cursor=>`SELECT id FROM film WHERE fx_sort_ms < ${cursor.ms} OR (fx_sort_ms = ${cursor.ms} AND id > ${q(cursor.id)}) ORDER BY fx_sort_ms DESC, id LIMIT 100`;
+  take('bareZeroStart',bare(points.zeroStart));
+  take('bareZeroTail',bare(points.zeroTail));
+  take('provZeroStart',providerPage(points.zeroStart));
  }
- assert.ok(measured[4000].jsonOrder>measured[400].jsonOrder*3,'JSON order steps grew: '+JSON.stringify(measured));
- assert.ok(measured[4000].indexedPage<measured[4000].jsonPage/5,'indexed page stays small: '+JSON.stringify(measured));
- assert.ok(measured[4000].indexedPage<measured[400].jsonOrder,'a page of 4,000 is cheaper than ordering 400 JSON payloads');
- const delivered=database();
- assert.equal(rows(delivered,"SELECT name FROM pragma_table_info('film')").some(row=>row.name==='fx_discovered_ms'),false,'the column exists only inside the measurement database');
+ const steps=key=>[measured[400][key].steps,measured[4000][key].steps];
+ const flat=key=>{const [small,large]=steps(key);assert.ok(large<small*2&&small<large*2,key+' is not flat across catalog size: '+small+' '+large);};
+ const grew=key=>{const [small,large]=steps(key);assert.ok(large>small*3,key+' did not grow with the equal class: '+small+' '+large);};
+ assert.ok(measured[4000].jsonOrder>measured[400].jsonOrder*3,'JSON order steps grew: '+measured[400].jsonOrder+' '+measured[4000].jsonOrder);
+ flat('first');flat('or_early');flat('or_midUnique');flat('lowerZero');
+ grew('or_zeroStart');grew('or_zeroTail');grew('eqDense');grew('bareZeroStart');grew('bareZeroTail');grew('provZeroStart');
+ assert.ok(measured[4000].or_zeroStart.steps>measured[4000].or_early.steps*3,'an early unique page does not price the zero-class boundary');
+ const firstPlan=measured[4000].first.plan.join('\n');
+ assert.ok(/SCAN /.test(firstPlan)&&/fx_air896_discovery_order/.test(firstPlan),firstPlan);
+ assert.equal(/SEARCH /.test(firstPlan),false,firstPlan);
+ assert.ok(measured[4000].lowerZero.plan.some(line=>/SEARCH /.test(line)&&/fx_air896_discovery_order/.test(line)),measured[4000].lowerZero.plan.join('\n'));
+ assert.ok(measured[4000].eqDense.plan.some(line=>/USE TEMP B-TREE FOR ORDER BY/.test(line)),measured[4000].eqDense.plan.join('\n'));
+ const fresh=pinnedDatabase();
+ const freshColumns=rows(fresh,"SELECT name FROM pragma_table_info('film')").map(row=>row.name);
+ assert.equal(freshColumns.includes('fx_discovered_ms')||freshColumns.includes('fx_sort_ms'),false);
+ assert.equal(rows(fresh,"SELECT name FROM sqlite_master WHERE name IN ('fx_air896_discovery_order','fx_air896_sort_key')").length,0);
  console.log('AIR-896 measurements sqlite '+sqliteVersion+' '+JSON.stringify(measured));
 }
