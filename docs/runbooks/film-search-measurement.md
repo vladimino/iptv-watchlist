@@ -213,7 +213,9 @@ counts in R1 is never presented as this proof. R2 needs no second reader and no 
 nothing here executes the harness against production or a shadow.
 
 **STOP evidence hand-off.** Every R2 operator must keep the `budget` it passes to `runShadowLifecycle`
-and, after any STOP (in its `catch`, before the guarded drop), record `extractStopEvidence(budget)`. The
+and, on **any** error (in its `catch`, before the guarded drop), record `extractStopEvidence(budget)`. Do
+not make the call conditional on `budget.stop`: checks such as the index-image comparison throw without
+latching it. The
 export is the only STOP evidence that goes into a dated evidence file. It holds:
 - the first STOP context only, which no later queued refusal overwrites. Its `kind` is one of
   `pre_send_refusal`, `in_flight`, `response_validation`, `class_failure` or `phase_failure`
@@ -230,6 +232,9 @@ export is the only STOP evidence that goes into a dated evidence file. It holds:
 - `load`: on `load_refused`, the GO-envelope load diagnostics: `table`, `batchIndex`,
   `attemptedStatements`, `attemptedBytes`, `acceptedBatches`, `acceptedStatements`, `tableStatements`,
   `providerCode`, `providerStatus`, the normalized `reason` and pacer stats.
+- `indexImage`: on an index-image STOP (phase `index_image`), the expected and actual term counts plus,
+  for each side, row counts by kind, affected Films and Films absent from the exported catalog. No term
+  text and no IDs.
 - totals, load pacing and title-resolution stats.
 
 Code values come only from `code`/`reason` fields that the adapter, harness and reader set. Message text
