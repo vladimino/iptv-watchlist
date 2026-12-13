@@ -44,6 +44,7 @@ Eligibility for a prediction, readiness of model input, the admission instant an
 - The DDL lives with the module (`FILM_DISCOVERY_ORDER_DDL` in `src/film-discovery-order.js`). It is not a numbered migration. Applying it is a separate owner-assigned migration and a separate apply. Until that apply, a read or write of the fact is `film_discovery_unavailable` and ordinary merges do not mention the columns.
 - No Discovery commit calls the writer. Wiring that call, and any historical backfill, are separate operations. A backfill may write only a row whose attribution is proven; it may not fill an unknown from an admission time.
 - The prediction planner keeps its stand-ins. When Predictions adopts the field, it reads `discovered_at_ms` through this order and still owns composition and parity.
+- A live or historical write does not bump `canonical_revision`. Discovery does not hold the Film compare-and-swap. The merge statement runs inside `mergeFilms`, which does bump. The person parity pin records the direct writer as discovery-fenced.
 - Code rollback does not remove applied columns. An unapplied module has nothing to roll back in D1.
 
 ## Alternatives considered
