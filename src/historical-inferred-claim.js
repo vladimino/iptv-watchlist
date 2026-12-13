@@ -179,9 +179,11 @@ const samePins=(a,b)=>!!a&&!!b&&PIN_FIELDS.every(field=>a[field]===b[field]);
 // THIS plan), so the write is exactly as safe as with pinned witnesses. Default `pinned` compares every pin as before.
 export const IMMUTABLE_PINS=Object.freeze(['filmId','basis','evidenceKey','sourceRoot','recordKey']);
 export const WITNESS_PINS=Object.freeze(['linksEtag','recordEtag','filmRevision','factsDigest']);
-const present=value=>typeof value==='string'&&value.length>0;
-// the approved pins of a `fresh` item must be complete and well-formed, persisted_basis, with NO year witness (that read-set belongs to `recomputed`, whose source root moves with the Film's title and year)
-const freshPinsValid=expect=>!!expect&&typeof expect==='object'&&expect.basis==='persisted_basis'&&expect.yearWitness===null&&IMMUTABLE_PINS.every(field=>present(expect[field]))&&present(expect.linksEtag)&&present(expect.recordEtag)&&present(expect.factsDigest)&&Number.isInteger(expect.filmRevision)&&expect.filmRevision>=0;
+const nonEmpty=value=>typeof value==='string'&&value.length>0;
+// ONE pure validator of the approved pins of a `fresh` item, used at manifest admission (the whole cohort, before any read, checkpoint or write) and again at the writer's entry. Field formats are the real ones: the evidence key, the source root, the facts digest and the two
+// document ETags are SHA-256 hex; the Film id and the retained record key are non-empty strings; the revision a non-negative integer; the basis `persisted_basis`; NO year witness (that read-set belongs to `recomputed`, whose source root moves with the Film's title and year).
+export const validFreshPins=pins=>!!pins&&typeof pins==='object'&&pins.basis==='persisted_basis'&&pins.yearWitness===null&&nonEmpty(pins.filmId)&&nonEmpty(pins.recordKey)
+ &&['evidenceKey','sourceRoot','factsDigest','linksEtag','recordEtag'].every(field=>typeof pins[field]==='string'&&HEX64.test(pins[field]))&&Number.isInteger(pins.filmRevision)&&pins.filmRevision>=0;
 const movedWitnesses=(plan,expect)=>{const now=pinsOf(plan);return WITNESS_PINS.filter(field=>now[field]!==expect[field]);};
 
 // ---- the planner ----
@@ -350,11 +352,12 @@ export async function applyHistoricalInferredClaim(env,{event,pair,freeze,pin,ca
  if(typeof event!=='string'||!event.trim())throw failed('film_person_invalid');
  // an unknown mode, or `fresh` without complete valid persisted_basis pins, fails CLOSED before any read
  if(witnesses!=='pinned'&&witnesses!=='fresh')throw failed('film_person_invalid');
- if(witnesses==='fresh'&&!freshPinsValid(expect))throw failed('film_person_invalid');
+ if(witnesses==='fresh'&&!validFreshPins(expect))throw failed('film_person_invalid');
  if(!Array.isArray(extraGuards)||extraGuards.length>HISTORICAL_EXTRA_GUARD_CAP)throw failed('film_person_invalid');
  const clock=typeof now==='function'?now:()=>now||new Date().toISOString();
  const plan=await planHistoricalInferredClaim(env,{pair,freeze,pin,candidates});
- const moved=witnesses==='fresh'&&plan.verdict==='pass'?movedWitnesses(plan,expect):null;
+ // the diagnostic needs a fully planned PASS: the planner's `already` result carries no source or facts
+ const moved=witnesses==='fresh'&&plan.verdict==='pass'&&!plan.already?movedWitnesses(plan,expect):null;
  const shown=({guards:_guards,...rest})=>({...rest,...(moved?{witnessMoved:moved}:{})});
  if(plan.verdict!=='pass')return {state:'refused',...shown(plan)};
  if(plan.already){

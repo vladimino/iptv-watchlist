@@ -720,6 +720,37 @@ console.log('section 11 ok');
   const odd=structuredClone(S.built.manifest);odd.items[0].pins.basis='recomputed';odd.digest=await R.manifestDigestOf(odd);
   assert.equal((await R.executeManifest(envOf(S.file),{manifest:odd,freeze:S.fp.freeze,pin:S.fp.pin,expectedDigest:odd.digest,confirmGo:true,requestId:'x',executable:EXE,actualExecutable:EXE,now:()=>T,progress:memProgress(),witnesses:'fresh'})).reason,'witness_mode_not_applicable');
  }
+ // C2. the whole cohort is admitted before anything is read, checkpointed or written; the digests are real digests
+ {
+  const S=await setup(3),good=S.built.manifest.items[0].pins;
+  assert.equal(H.validFreshPins(good),true);
+  for(const bad of [{factsDigest:'not-a-digest'},{linksEtag:'ABCDEF'+'0'.repeat(58)},{recordEtag:'a'.repeat(63)},{evidenceKey:'z'.repeat(64)},{sourceRoot:'abc'}])assert.equal(H.validFreshPins({...good,...bad}),false,JSON.stringify(Object.keys(bad)));
+  const broken=structuredClone(S.built.manifest);broken.items[2].pins.factsDigest='not-a-digest';broken.digest=await R.manifestDigestOf(broken);
+  const prog=memProgress(),touched={n:0};
+  const dead={DB:{prepare:()=>{touched.n++;throw new Error('no read allowed');},batch:async()=>{touched.n++;throw new Error('no write allowed');}}};
+  const r=await R.executeManifest(dead,{manifest:broken,freeze:S.fp.freeze,pin:S.fp.pin,expectedDigest:broken.digest,confirmGo:true,requestId:'adm',executable:EXE,actualExecutable:EXE,now:()=>T,progress:prog,witnesses:'fresh'});
+  assert.equal(r.reason,'witness_mode_not_applicable');assert.equal(touched.n,0,'no store call');assert.equal(prog.peek(),null,'no checkpoint');assert.equal(histRows(S.file),0);
+  assert.equal(R.witnessAdmission(S.built.manifest,'fresh'),null);assert.equal(R.witnessAdmission(broken,'fresh'),'witness_mode_not_applicable');assert.equal(R.witnessAdmission(broken,'pinned'),null,'pinned mode is unchanged');
+ }
+ // C3. an `already` plan has no source or facts: a fresh replay is the typed already (no TypeError, no write); an independent or unreceipted claim is a typed STOP, never an artificial unknown
+ {
+  const file=world(1);const fp=await freezeOf([ENTRY(1)]);
+  const pl=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin});const pins=H.pinsOf(pl);assert.equal(H.validFreshPins(pins),true,JSON.stringify(pins));
+  const first=await H.applyHistoricalInferredClaim(envOf(file),{...REQ,pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,noReplay:true,expect:pins,witnesses:'fresh'});assert.equal(first.state,'written');
+  const rows=histRows(file),rc=receipts(file);
+  const again=await H.applyHistoricalInferredClaim(envOf(file),{...REQ,event:'cohort:again',pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,noReplay:true,expect:pins,witnesses:'fresh'});
+  assert.equal(again.state,'already');assert.equal(again.witnessMoved,undefined);assert.equal(histRows(file),rows);assert.equal(receipts(file),rc);
+  const other=await H.applyHistoricalInferredClaim(envOf(file),{...REQ,event:'cohort:other',pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin,noReplay:true,expect:{...pins,evidenceKey:'b'.repeat(64)},witnesses:'fresh'});
+  assert.equal(other.state,'refused');assert.equal(other.reason,'drift');assert.equal(histRows(file),rows);
+  // runner race: the claim lands between the runner's initial exact read and its fresh plan (the first applied-receipt read answers 'not done'): the plan is `already` -> the typed outcome, the exact readback reconciles it; no TypeError, no extra write
+  const S=await setup(1);
+  const done=await runner(S,memProgress(),{witnesses:'fresh'});assert.equal(done.state,'complete');
+  const before=histRows(S.file),rc2=receipts(S.file);let swallowed=false;
+  const inner=envOf(S.file);
+  const racing={DB:{batch:l=>inner.DB.batch(l),prepare:sql=>{const p=inner.DB.prepare(sql);if(!/canonical_write_receipt/.test(sql)||!/state='applied'/.test(sql))return p;return {...p,bind:(...a)=>{const b=p.bind(...a);return {...b,first:async()=>{if(!swallowed){swallowed=true;return null;}return b.first();},all:b.all};}};}}};
+  const r=await runner(S,memProgress(),{witnesses:'fresh',env:racing});
+  assert.equal(swallowed,true);assert.equal(r.state,'complete',JSON.stringify(r));assert.equal(r.writtenNow,0);assert.equal(histRows(S.file),before);assert.equal(receipts(S.file),rc2);assert.equal(r.done+r.pending+r.unknown+r.drift,r.total);
+ }
  // D. a basis shift is never adapted to: raw becomes comparable (Film stored facts + raw present) -> the fresh plan is `recomputed`, which is a refusal in fresh mode
  {
   const file=world(1);const fp=await freezeOf([ENTRY(1)]);const pl=await H.planHistoricalInferredClaim(envOf(file),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fp.freeze,pin:fp.pin});

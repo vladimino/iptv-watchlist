@@ -11,7 +11,7 @@
 // drift, refusal or unknown outcome. The accounting always sums to the manifest total: done, written now, pending, unknown, drift. Aggregate output only (counts, digests); the per-item detail goes to the private `--detail-out` file (mode 0600).
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {HISTORICAL_RUN_CAP,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
+import {HISTORICAL_RUN_CAP,validFreshPins,applyHistoricalInferredClaim,normalizePin,pairKeyOf,planHistoricalInferredClaim,pinsOf,readExactItem,ruleDigest,sealFreeze} from '../src/historical-inferred-claim.js';
 import {normTitle} from '../src/letterboxd-match.js';
 import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import {readAuthority,database,many,one} from '../src/film-person-authority.js';
@@ -88,6 +88,12 @@ const validManifest=async m=>!!m&&m.v===1&&HEX64.test(String(m.digest))&&Array.i
 // checkpoint advances; not confirmed -> it is met again by the ordinary path, where the stable operation id and `noReplay` refuse an unsettled receipt (STOP, never a blind retry). The last confirmed item is re-read once per invocation so a progress file that
 // disagrees with the store stops the run. Nothing here caches a write-time fence: each written item is freshly planned, compared with its approved pins, guarded atomically and read back.
 const PROGRESS_V=1;
+// Admission of the WHOLE cohort for a witness mode, pure and local (no store read): an unknown mode, or in `fresh` any item without complete, well-formed persisted_basis pins, refuses the entire manifest before any item is read, checkpointed or written.
+export const witnessAdmission=(manifest,witnesses)=>{
+ if(witnesses!=='pinned'&&witnesses!=='fresh')return 'witness_mode_invalid';
+ if(witnesses==='fresh'&&!(Array.isArray(manifest?.items)&&manifest.items.length>0&&manifest.items.every(item=>validFreshPins(item?.pins))))return 'witness_mode_not_applicable';
+ return null;
+};
 const reasonOf=error=>(error?.details?.status===429||error?.cause?.details?.status===429||/too many requests|rate limit/i.test(String(error?.cause?.message??error?.message??'')))?'rate_limited':String(error?.code||'error');
 export async function executeManifest(env,{manifest,freeze,pin,candidates,expectedDigest,confirmGo=false,requestId=null,executable,limit=HISTORICAL_RUN_CAP,now,actualExecutable,progress=null,halted=null,witnesses='pinned'}={}){
  const refuse=reason=>({state:'refused',reason,writes:0});
@@ -97,8 +103,7 @@ export async function executeManifest(env,{manifest,freeze,pin,candidates,expect
  if(expectedDigest!==manifest.digest)return refuse('manifest_pin_mismatch');
  // AIR-930 owner-approved contract: `fresh` witnesses (the Film revision, title/year digest and the two document ETags are diagnostics, not approval pins) exist ONLY for persisted_basis items without a year witness. The mode is bound to this approved manifest
  // and executable, is part of the private progress record and can never change on a resume.
- if(witnesses!=='pinned'&&witnesses!=='fresh')return refuse('witness_mode_invalid');
- if(witnesses==='fresh'&&!manifest.items.every(item=>item.pins?.basis==='persisted_basis'&&item.pins.yearWitness===null))return refuse('witness_mode_not_applicable');
+ {const reason=witnessAdmission(manifest,witnesses);if(reason)return refuse(reason);}
  if(manifest.rule!==await ruleDigest())return refuse('rule_pin_mismatch');
  if(executable!==manifest.executable||actualExecutable!==manifest.executable)return refuse('executable_mismatch');
  const pinned=await normalizePin(pin,freeze);
@@ -235,6 +240,8 @@ async function main(argv){
   fs.writeFileSync(need('--manifest-out'),JSON.stringify(done.manifest,null,1),{mode:0o600});
   console.log(JSON.stringify(done.aggregate,null,1));process.exit(0);
  }
+ // local inputs are admitted BEFORE any connection (the production binding identifies its target first): an invalid witness mode or fresh manifest never opens it
+ if(args.get('--mode')==='execute'){const reason=witnessAdmission(readJson('--manifest'),args.get('--witnesses')||'pinned');if(reason){console.log(JSON.stringify({state:'refused',reason}));process.exit(2);}}
  let env,close=()=>{},candidatesOf=catalogCandidates,transport=null,halted=null;
  if(args.get('--binding')==='production'){
   const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
