@@ -52,9 +52,19 @@ The candidate causes remain open:
 
 ## Proposed next steps (each needs separate authorization)
 
-1. **Bounded read-only live check.** Run `film_search_backfill` with `mode: parity` (the default): one counted, resumable `diagnoseFilmSearchParity` pass, which returns aggregates and cursors only. It shows whether the production index currently differs from authority, and by how much.
-   - It cannot prove what caused the attempt-4 STOP.
-   - If it finds current drift, the existing reconciler path (AIR-663 and AIR-877) is the remedy, under its own GO.
+1. **Bounded read-only live check: exact proposal, not run.**
+   - **Call.** IPTV MCP `film_search_backfill` with `{mode: 'parity'}`, then repeated with the returned `after`, `sortAfter` and `termAfter` cursors until every dimension completes. The handler rejects any other argument in this mode (`invalid_arguments_for_read_only_mode`). It answers `sideEffects: 'none'`.
+   - **What it does.** `diagnoseFilmSearchParity` walks every admitted Film and runs keyset orphan scans over `film_search_term` and `film_search_sort`. It compares stored index rows with the rows rebuilt from authority by the writer's own resolver.
+   - **Bounds.**
+     - The hard counting meter enforces the D1 query budget per invocation: `d1Queries` never exceeds `d1QueryLimit`.
+     - There is no write, no queue and no Task.
+     - Pins are re-read at the end of each call, and acceptance requires identical pins across the walk.
+   - **Output.** Aggregates and cursors only: stale, unavailable and orphan counts and `zeroDifferences`. No titles or IDs.
+   - **Expected cost.** About 15,435 Films over several resumable invocations, each bounded by its query budget.
+   - **Decision affected.**
+     - If `zeroDifferences` holds with stable pins, current production index drift is excluded. Attempt 4 then most likely saw a capture inconsistency, though this is still not proof of the past.
+     - If stale or orphan ranges are reported, real index drift exists and is a separate defect for the existing reconciler path (AIR-663 and AIR-877), under its own GO.
+   - Running it needs the owner's separate authorization. A later live state does not prove the historical cause.
 2. **Coherent capture for any future attempt.** Bracket the export: record per-table row counts and an aggregate digest of the catalog and index tables before and after the export, and treat a change as `capture_inconsistent`, distinct from `index_image_terms`. This is an offline harness change, to be proposed separately.
 
 Until one of these is done, the attempt-4 STOP stays attributed to "capture inconsistency or index drift, unresolved".
