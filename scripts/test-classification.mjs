@@ -616,6 +616,9 @@ export const FILES={
  "canonical-person-v1-retention.mjs": {
   "suite": "core"
  },
+ "canonical-person-o3-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
