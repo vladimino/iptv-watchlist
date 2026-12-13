@@ -144,6 +144,25 @@ export function createD1Adapter({target,databaseId,fetchImpl=fetch,retries=4,sle
   // Rendered statements, one HTTP batch. Each statement is its own batch entry so a semicolon inside a
   // string is not a statement boundary. Callers of this path are not the backfill unit. A write is not retried.
   executeRendered(statements){return sendBatch(statements);},
+  // AIR-720 (archive bound-parameter transport): ONE atomic {batch} whose entries are either an already rendered statement (a string) or a prepared statement {sql,params} sent in the documented D1 HTTP `params` form.
+  // Only the statement that cannot be rendered into one 100,000-byte literal (an archive parent INSERT carrying a large mapped `details`) is bound; every other entry stays rendered. The SQL text of every entry is
+  // within 100 KB; a bound text value within the 2,000,000-byte column bound; the whole request within the configured batch bytes (SQL text + serialized params). A write is not retried; the response must prove every statement.
+  executeEntries(entries){
+   const batch=entries.map(entry=>{
+    if(typeof entry==='string')return batchEntry(entry);
+    const text=String(entry.sql).trim().replace(/;+$/,'')+';';
+    if(Buffer.byteLength(text,'utf8')>100*1024)throw new D1Error('batch_too_large','A bound statement text exceeds D1\'s 100 KB statement limit; it is not split');
+    const params=entry.params;
+    if(!Array.isArray(params)||params.length>100||params.some(value=>!(value===null||typeof value==='string'||(typeof value==='number'&&Number.isFinite(value)))))throw new D1Error('statement','A bound statement carries an unsupported parameter');
+    if(params.some(value=>typeof value==='string'&&Buffer.byteLength(value,'utf8')>2000000))throw new D1Error('batch_too_large','A bound text value exceeds the 2,000,000-byte column bound');
+    return {sql:text,params};
+   });
+   if(!batch.length)return Promise.resolve();
+   const bytes=batch.reduce((sum,item)=>sum+Buffer.byteLength(item.sql,'utf8')+(item.params?Buffer.byteLength(JSON.stringify(item.params),'utf8'):0),0);
+   if(batch.length>target.maxBatchStatements||bytes>target.maxBatchBytes)throw new D1Error('batch_too_large','A unit needs '+batch.length+' statements and '+bytes+' bytes, above the configured batch limits; the unit is not split because atomicity across requests is not available');
+   stats.batches++;stats.statements+=batch.length;stats.largestBatchStatements=Math.max(stats.largestBatchStatements,batch.length);stats.largestBatchBytes=Math.max(stats.largestBatchBytes,bytes);
+   return request('POST',base+'/query',{batch},{write:true}).then(payload=>{proveWrite(payload,batch.length);});
+  },
   // Like executeRendered, but returns the proven per-statement results (AIR-901): a write batch that carries `SELECT changes()` statements must be able to read those rows back.
   // The same limits, the same single atomic HTTP batch and the same no-retry rule apply; the rows come only from a response that proved every statement.
   executeRenderedResults(statements){return sendBatch(statements,{results:true});},
