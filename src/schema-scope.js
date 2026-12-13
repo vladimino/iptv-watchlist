@@ -12,9 +12,11 @@ export const HISTORICAL_INFERRED_SCOPE_TABLES=Object.freeze([
 // Identifier tokens of a SQL text, lower-cased, for dependency discovery: a small CONSERVATIVE lexer, not a SQL parser. It reads left to right so that a comment marker inside a quoted segment is never taken for a comment and a quote inside a comment never opens a
 // segment. Quoted segments ('x', "x", `x`, [x]) contribute their inner tokens too (SQLite accepts a single-quoted identifier, so a string can name a table; over-approximating can only widen the scope). Comments (`--` to the end of the line, `/* */`) contribute
 // nothing. Quoting, case and whitespace only separate tokens. An unterminated quoted segment or comment cannot be classified and throws (the caller refuses, it never drops the dependency).
-export function sqlTokens(sql){
- const text=String(sql??''),out=new Set();
- const add=chunk=>{for(const token of chunk.toLowerCase().split(/[^a-z0-9_]+/))if(token)out.add(token);};
+export function sqlTokens(sql){return new Set(sqlTokenList(sql));}
+// The same scan in source order. A quoted segment yields its WHOLE lower-cased text first (a quoted identifier may hold any character, e.g. "zz-dep"), then its word parts.
+export function sqlTokenList(sql){
+ const text=String(sql??''),out=[];
+ const add=(chunk,whole=false)=>{if(whole&&chunk)out.push(chunk.toLowerCase());for(const token of chunk.toLowerCase().split(/[^a-z0-9_]+/))if(token)out.push(token);};
  let word='',i=0;
  const flush=()=>{if(word){add(word);word='';}};
  while(i<text.length){
@@ -28,7 +30,7 @@ export function sqlTokens(sql){
     if(text[j]===close){if(close!==']'&&text[j+1]===close){seg+=close;j+=2;continue;}break;}
     seg+=text[j];j++;
    }
-   add(seg);i=j+1;continue;
+   add(seg,true);i=j+1;continue;
   }
   if(/[A-Za-z0-9_]/.test(c))word+=c;else flush();
   i++;
@@ -56,11 +58,9 @@ export async function readSchemaScope(env,tables=HISTORICAL_INFERRED_SCOPE_TABLE
     let tokens;try{tokens=sqlTokens(row.sql);}catch{return {refused:'scope_trigger_unclassifiable'};}
     for(const token of tokens)if(known.has(token))next.add(known.get(token));
    }else if(row.type==='table'){
-    let tokens;try{tokens=sqlTokens(row.sql);}catch{return {refused:'scope_trigger_unclassifiable'};}
-    // a foreign-key parent: the token that follows REFERENCES, however it is quoted
-    const parts=String(row.sql??'').replace(/--[^\n]*/g,' ').split(/\breferences\b/i).slice(1);
-    for(const part of parts){const first=[...sqlTokens(part.slice(0,200).replace(/\(.*$/s,' '))][0];if(first&&known.has(first))next.add(known.get(first));}
-    void tokens;
+    // a foreign-key parent: the token after REFERENCES, read by the same lexer (no second comment-stripping path)
+    let words;try{words=sqlTokenList(row.sql);}catch{return {refused:'scope_trigger_unclassifiable'};}
+    for(let k=0;k<words.length-1;k++)if(words[k]==="references"&&known.has(words[k+1]))next.add(known.get(words[k+1]));
    }
   }
   if(next.size===inScope.size)break;

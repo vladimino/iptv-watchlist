@@ -111,11 +111,19 @@ let n=0;const ok=name=>console.log('ok',++n,name);
 for(const [name,body] of [
  ['literal dash markers',"SELECT '--'; INSERT INTO zz_dep VALUES(NEW.id);"],
  ['single-quoted identifier',"INSERT INTO 'zz_dep' VALUES(NEW.id);"],
+ ['quoted identifier with a non-word character','INSERT INTO "zz-dep" VALUES(NEW.id);'],
  ['mixed-case bracket identifier',"INSERT INTO [ZZ_Dep] VALUES(NEW.id);"],
 ]){
- const pre="CREATE TABLE zz_dep (id INTEGER);CREATE TABLE zz_side_effect (id INTEGER);CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN "+body+" END;";
+ const dash=body.includes('zz-dep'),dn=dash?'"zz-dep"':'zz_dep';
+ const pre="CREATE TABLE "+dn+" (id INTEGER);CREATE TABLE zz_side_effect (id INTEGER);CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN "+body+" END;";
+ if(dash){
+  // an identifier outside the supported scope-name alphabet that a scope trigger reaches is a refusal, never an omission
+  const file=world(N);assert.equal(sqlite(file,pre).status,0,pre);
+  const read=await readSchemaScope(envOf(file));assert.equal(read.refused,'scope_out_of_bounds');assert.equal(read.scope,undefined);
+  ok('late trigger on a dependency: '+name+' is refused at scope read');continue;
+ }
  const S=await stage(pre);assert.ok(S.scope.tables.includes('zz_dep'),name);
- const ddl="CREATE TRIGGER late_dep AFTER INSERT ON zz_dep BEGIN INSERT INTO zz_side_effect VALUES(NEW.id); END;";
+ const ddl="CREATE TRIGGER late_dep AFTER INSERT ON "+dn+" BEGIN INSERT INTO zz_side_effect VALUES(NEW.id); END;";
  const r=await S.run(S.scoped,raceEnv(S.file,ddl));assert.equal(r.state,'stopped',name);assert.equal(r.stopped.reason,'schema_scope_incompatible',name);
  ok('late trigger on a dependency fails closed: '+name);
 }
@@ -123,6 +131,14 @@ for(const [name,body] of [
  const pre="CREATE TABLE zz_dep (id INTEGER);CREATE VIEW zz_v AS SELECT * FROM zz_dep;CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN INSERT INTO zz_v VALUES(NEW.id); END;";
  const S=await stage(pre);assert.ok(S.scope.tables.includes('zz_v')&&S.scope.tables.includes('zz_dep'));
  ok('a dependency reached through a view is followed to the view and its base table');
+}
+// 6c. a foreign-key parent is found by the same lexer, also after a '--' inside a default literal
+{
+ const pre="CREATE TABLE zz_parent (id INTEGER PRIMARY KEY);CREATE TABLE zz_child(id INTEGER, note TEXT DEFAULT '--', pid INTEGER REFERENCES zz_parent(id));CREATE TRIGGER film_dep AFTER INSERT ON film_external_id BEGIN INSERT INTO zz_child VALUES(NEW.id,'x',NULL); END;";
+ const S=await stage(pre);assert.ok(S.scope.tables.includes('zz_child')&&S.scope.tables.includes('zz_parent'));
+ const ddl="CREATE TRIGGER late_parent AFTER INSERT ON zz_parent BEGIN SELECT 1; END;";
+ const r=await S.run(S.scoped,raceEnv(S.file,ddl));assert.equal(r.state,'stopped');assert.equal(r.stopped.reason,'schema_scope_incompatible');
+ ok('foreign-key parent after a literal dash marker is in the scope; late DDL on it fails closed');
 }
 // 7. the version floor is a prerequisite, not the only check; the other authority pins stay exact
 {
