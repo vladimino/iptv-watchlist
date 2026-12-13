@@ -18,8 +18,10 @@ const sqliteRun=(file,input)=>{const r=spawnSync('sqlite3',['-bail',file],{input
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason)+' '+JSON.stringify(error.details||{}).slice(0,500));return error;}assert.fail('expected '+reason);};
 const params=(over={})=>({window:'v74',through:75,start:74,manifestSha256:Op.v74ManifestSha256(),operatorSha256:Op.operatorSha256(),...over});
-const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('apply',{binding,ctx,params:p,clock});
-const status=(file,clock=at(NOW))=>Op.execute('status',{binding:d1Standin(file),clock,params:{window:'v74'}});
+// The production window binding (strictBinding in the operator) refuses every bound parameter and offers only bind().all()/first(); the stand-in accepts parameters, so every call goes through this mirror of it.
+const strict=db=>({...db,prepare:sql=>({bind:(...bound)=>{if(bound.length)throw new Error('window_binds_no_parameters');const statement=db.prepare(sql).bind();return statement;}})});
+const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('apply',{binding:strict(binding),ctx,params:p,clock});
+const status=(file,clock=at(NOW))=>Op.execute('status',{binding:strict(d1Standin(file)),clock,params:{window:'v74'}});
 const carrierObjects=file=>Number(sql(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'prediction_shadow_ack%'")[0].n);
 // A populated v74 predecessor: the real chain 0001..0074 holding Films, the Prediction domain rows and the three authority singletons, with the P18 control row open and the journal inactive (the apply precondition).
 const populatedV74=async()=>(await flowWorld({films:4,schema:74})).file;
@@ -142,6 +144,13 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
   const out=await run(around(w,{before:bump,after:bump}));
   assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.transport,'ok');
   assert.equal(sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r,gen+2);assert.equal(version(w.file),75);}
+ // the guard carries no placeholder (the production binding binds nothing) and refuses a value that is not a plain literal before any statement exists
+ {const facts={control:{state:'open',journalActive:0,activatedSeq:0,gen0:[0,0,0],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'held'},aux:{mode:'d1',activatedAt:'2026-11-24T08:22:18.521Z'}},counters:{main:53401,aux:2,recovery:12,queue:4083,profile:0}};
+  const seen=[];const binding={prepare:text=>{seen.push(text);return {bind:(...p)=>{assert.equal(p.length,0);return {text};}};}};
+  Op.guardStatementV74(binding,facts);assert.ok(!seen[0].includes('?'),'no placeholder');assert.ok(seen[0].includes("writes = 'held'")&&seen[0].includes('queue_generation >= 4083')&&seen[0].includes("activated_at = '2026-11-24T08:22:18.521Z'"));
+  Op.guardStatementV74(binding,{...facts,markers:{...facts.markers,aux:{mode:'d1',activatedAt:null}}});assert.ok(seen[1].includes('activated_at IS NULL'));
+  assert.throws(()=>Op.guardStatementV74(binding,{...facts,markers:{...facts.markers,domain:{mode:"d1' OR 1=1 --",writes:'held'}}}));
+  assert.throws(()=>Op.guardStatementV74(binding,{...facts,counters:{...facts.counters,queue:-1}}));}
  // the comparison itself: an increase of a natural counter is ordinary, a decrease and any control or marker movement are not (the schema's own triggers forbid a real regression, so the rule is checked directly)
  {const f=(counters,over={})=>({windowFacts:{control:{state:'open',journalActive:0,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'open'},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}},counters,...over}});
   assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:9,aux:4,recovery:6,queue:4,profile:2})),[],'natural increases (including queue/profile generation) are not a problem');
