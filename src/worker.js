@@ -1634,6 +1634,19 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  await watchlistStill(env,{gate});
  return doc;
 }
+// ADR 0232 decision 6 (AIR-743): the serving readout of the acknowledgement receipts, attached to the members it names. Read-only; absent acknowledgement objects leave the
+// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success. A legacy response without a composed snapshot is left unchanged: no
+// receipt can be bound to its membership.
+async function watchlistDiscoveryReadout(env,data,pinned){
+ if(!data||!Array.isArray(data.films)||!data.snapshot)return data;
+ let out;
+ try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),snapshot:data.snapshot??null,programmeGeneration:pinned?.epgPin?.programmeRunId??null});}
+ catch{out={ok:false,reason:'unavailable'};}
+ if(out.ok&&!out.present)return data;
+ if(!out.ok)return {...data,discovery:{contract:'adr-0232-d6',state:'unknown',reason:out.reason,complete:false,success:false}};
+ const {films,ok,present,...summary}=out;
+ return {...data,films:data.films.map(film=>films[film.id]?{...film,discovery:films[film.id]}:film),discovery:{contract:'adr-0232-d6',state:'present',...summary}};
+}
 // ADR 0186: the prediction queue's membership (priority and hot/cold classification) is the CURRENT Watchlist snapshot when the marker is `d1`; programme and show facts stay with the pinned generation.
 // null = the marker is not `d1`: the caller keeps the generation's membership. The same refusals as every reader (held, closed, absent, malformed); read-only, it starts no Discovery or EPG writer.
 // ADR 0186 (review 2): every EPG fallback write of the root `watchlist.json` asks the CURRENT authority, never the run's start-time pin: an EPG run started with the marker `epg` and still in flight after
@@ -3359,6 +3372,7 @@ async function routeRequest(request,env,execution){
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
     degradedRecovered('watchlist');
+    data=await watchlistDiscoveryReadout(env,data,pinned);
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presentLocalized(data,titles,reviews.body)));
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
