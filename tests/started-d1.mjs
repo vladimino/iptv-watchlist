@@ -5,6 +5,7 @@
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import * as ReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-started-d1-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -16,7 +17,9 @@ MARKER.open=MARKER.prepared+"UPDATE film_person_authority SET mode='d1',generati
 const T='2026-11-01T00:00:00.000Z';
 const film=(id,tmdb,original)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',1,${tmdb?`'tmdb:${tmdb}'`:'NULL'},'${original}','${T}');`;
 const claim=(filmId,scheme,value,trusted=1,conflicting=0)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${filmId}','${scheme}','${value}',${trusted},${conflicting});`;
-const title=(filmId,value,status='provisional')=>`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
+const title=(filmId,value,status='provisional')=>status==='provisional'
+ ?`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,updated_at) VALUES ('${filmId}','localization','provisional','wikidata','v1','{"sources":["x"]}','${value}','${T}');`
+ :`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
 const meta=(filmId,year)=>`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${filmId}',1,${year},'[]','{}','${T}');`;
 const SEED=
  // `one` (lid) = tmdb 11, localized and with a year; `two` = tmdb 12, no localization (the original title is shown); `tmdb_13` is a retained Film that no programme or watchlist names.
@@ -44,7 +47,7 @@ const bucket={
  delete:async k=>{puts.push('delete:'+k);return records.delete(k);},
  list:async({prefix,cursor})=>{prefixes.push(prefix);const keys=[...records.keys()].filter(k=>k.startsWith(prefix)).sort();const i=Number(cursor||0);return {objects:keys.slice(i,i+1).map(key=>({key,customMetadata:objectMetadata.get(key)})),truncated:i+1<keys.length,cursor:String(i+1)};}
 };
-const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout});
+const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,CanonicalReadModel:ReadModel});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);

@@ -312,13 +312,29 @@ export async function catalogFilmIdentityProofs(env,filmIds){
  return out;
 }
 
-// AIR-516. The canonical Film behind the id of POST /api/started (a Letterboxd lid or tmdb_<n>, the spelling the mark is stored under): {state:'found',film:{filmId,title,year,tmdb}}
-// | {state:'absent'|'conflict'|'retired'}. The identity is the verified bridge above (never a title, a year or a slug), so a Film with a trusted Letterboxd id and no TMDB claim is found with
-// `tmdb:null`; `tmdb` is the Film's one trusted, non-conflicting movie claim and nothing else. The title is the reviewed, then provisional localization, then the original title; the year is the
-// stored metadata year; a missing value is null, never invented. Called only at `open`: held, an unreadable marker and any other state throw before a statement, and a generation that moved
-// during the reads is refused. Reads only; the caller writes nothing before this answers.
-const STARTED_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
-export async function catalogStartedFilm(env,id){
+// AIR-516, title from the shared canonical display-title responsibility (ADR 0243 decisions 2 and 9). The canonical Film behind the id of POST /api/started
+// (a Letterboxd lid or tmdb_<n>, the spelling the mark is stored under): {state:'found',film:{filmId,title,titleState,year,tmdb,...}} | {state:'absent'|'conflict'|'retired'}.
+// The identity is the verified bridge above (never a title, a year or a slug), so a Film with a trusted Letterboxd id and no TMDB claim is found with `tmdb:null`; `tmdb` is the Film's one
+// trusted, non-conflicting movie claim and nothing else. The TITLE is not chosen here: once the Film is found, `titleReader(filmIds)` is the shared responsibility (`displayTitles`: current
+// owner evidence, `owner_conflict` as a typed outcome with no lower tier and no original-title fallback, then the shared localization policy). `title_missing` may carry the original title as
+// a labelled fallback. A title read that fails without an authority-fence code leaves `titleState:'unavailable'` and the identity verdict intact; a fence code (held, unreadable, not open, a
+// generation that moved, an unreadable catalog) is rethrown and is never reported as absent. Without a reader the identity answer stands and the title is only that labelled original-title
+// fallback, never a private localization tier. The year is the stored metadata year. Called only at `open`: held, an unreadable marker and any other state throw before a statement, and a
+// generation that moved during the reads, including the title read, is refused. Reads only; the caller writes nothing before this answers.
+const STARTED_TITLE_FENCE=new Set(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative']);
+function startedDisplay(entry,original){
+ const text=value=>typeof value==='string'&&value.trim()?value.trim():null;
+ if(entry&&entry.tier==='owner_conflict'){
+  const candidates=(Array.isArray(entry.ownerConflict)?entry.ownerConflict:[]).map(item=>text(item?.value)).filter(Boolean).map(value=>({value}));
+  return {title:null,titleState:'title_conflict',titleConflict:{candidates}};
+ }
+ const value=entry?text(entry.value):null;
+ if(value)return {title:value,titleState:'resolved',titleTier:entry.tier??null,titleSource:entry.source??null};
+ const fallback=text(original);
+ return {title:fallback,titleState:'title_missing',...(fallback?{titleFallback:{value:fallback,label:'original_title'}}:{})};
+}
+const STARTED_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
+export async function catalogStartedFilm(env,id,titleReader){
  const gate=await readAuthority(env),db=database(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const bridge=await catalogFilmIdentityBridge(env,id);
@@ -338,10 +354,24 @@ export async function catalogStartedFilm(env,id){
  if(!row)throw failed('canonical_read_unavailable');
  // A Film that records another canonical identity than its own trusted TMDB claim is a disagreement, never silently served.
  if(bridge.tmdb&&row.canonical_identity!=null&&row.canonical_identity!=='tmdb:'+bridge.tmdb)return {state:'conflict'};
- const text=value=>typeof value==='string'&&value.trim()?value:null;
+ let display;
+ if(typeof titleReader==='function'){
+  let answer;
+  try{answer=await titleReader([bridge.filmId]);}
+  catch(error){
+   if(STARTED_TITLE_FENCE.has(error?.code))throw error;
+   const reason=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'title_unavailable';
+   display={title:null,titleState:'unavailable',titleReason:reason};
+  }
+  if(!display){
+   const titles=answer?.titles instanceof Map?answer.titles:(answer&&answer.titles&&typeof answer.titles==='object'&&!Array.isArray(answer.titles)?new Map(Object.entries(answer.titles)):null);
+   if(!titles)throw failed('canonical_read_invalid');
+   display=startedDisplay(titles.get(bridge.filmId),row.original_title);
+  }
+ }else display=startedDisplay(null,row.original_title);
  const again=await readAuthority(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
- return {state:'found',film:{filmId:bridge.filmId,title:text(row.title)??text(row.original_title),year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb}};
+ return {state:'found',film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
 }
 
 // Slice 2 (P4b): the titles.json consumers of the programme and watchlist routes. titles.json is a former mutable canonical mirror (frozen at `open`, owner decision 4); the

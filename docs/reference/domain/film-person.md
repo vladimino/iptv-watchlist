@@ -407,6 +407,8 @@ The three writers (E2a, E2b, E2c) are fenced at commit by migration 0056 once ap
 
 `catalogFilmIdentityBridge`, `POST /api/started`, recovery and the public permalinks are unchanged.
 
+**Started display title.** A new `POST /api/started` mark, after the identity bridge has confirmed one `film.id`, takes its title from the shared `displayTitles` responsibility ([ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 2 and 9): the current owner evidence, then the reviewed and automatic localization tiers. An owner conflict is `title_conflict` with no chosen value and no original-title fallback. A missing title may carry the Film's original title as a labelled fallback; the stored event then uses that string, or the neutral placeholder «Фильм» when there is none. A title read that fails without a Film/Person fence code leaves the identity `found` and stores no label, so the mark decision does not depend on the title. A held, unreadable or moved marker stays a typed refusal and writes nothing. The stored event keeps `{id, title, year, tmdb}`; the witness `canonicalFilmId` and the event digest are unchanged. A same-state request re-delivers the stored event and does not recompute the title. Historical events are not rewritten. No canonical `/film/<film.id>` link is emitted.
+
 Current limits that stay true meanwhile:
 
 - `GET /api/d1/films/<id>`, which read schema v1 `actual_rating` and `prediction_current`, is retired and answers a typed `410` ([retired views](../api/d1-catalog.md#retired-views), ADR 0223). The legacy tables are unchanged and are not the authoritative personal or prediction view of a Film.

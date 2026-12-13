@@ -1354,6 +1354,12 @@ function eventFilmRefs(events){
  }
  return refs;
 }
+// The one call of the bundled canonical display-title responsibility. Events presentation and a new Started mark both use it; neither keeps a private title tier.
+function canonicalDisplayTitles(env,ids){
+ const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
+ if(!model||typeof model.displayTitles!=='function'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
+ return CanonicalReadModel.displayTitles(env,ids);
+}
 async function presentEventFilmTitles(env,events){
  try{
   if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
@@ -1367,7 +1373,7 @@ async function presentEventFilmTitles(env,events){
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
   for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
  }catch{}
 }
@@ -1475,7 +1481,7 @@ async function setStarted(env,body){
  let lookup;
  try{
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
-  lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
+  lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id,ids=>canonicalDisplayTitles(env,ids));
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
@@ -1487,11 +1493,15 @@ async function setStarted(env,body){
   if(body.started&&lookup.state!=='found')return json({error:'Unknown film'},404);
   const found=lookup.state==='found'?lookup.film:null,last=previous?.lastEvent?.film;
   // `unstarted` keeps the film of the mark's own last event when the identity no longer resolves, or now resolves to another verified TMDB movie than the one the mark was made for
-  // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only D1 values; a missing title or
-  // year is the neutral placeholder or null, never a value of an earlier R2 event.
+  // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only the current canonical title and the
+  // stored year; a missing title is the original-title fallback or the neutral placeholder, a conflict or an unreadable title stores no label, and none of them is taken from an earlier event.
   const reassigned=!body.started&&found&&last&&last.id===body.id&&last.tmdb!=null&&String(last.tmdb)!==String(found.tmdb);
-  const named=found&&!reassigned?{id:body.id,title:found.title||'Фильм',year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null},...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
+  // A resolved title is the canonical value. A missing title keeps the labelled original-title fallback, or the neutral placeholder when there is none.
+  // An owner conflict and a title read that could not answer store no label: neither becomes the placeholder nor a lower tier. The mark decision does not depend on the title.
+  const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'?null:(found.title||'Фильм')):null;
+  const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
+  const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
+  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
