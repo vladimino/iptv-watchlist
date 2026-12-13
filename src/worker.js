@@ -1377,7 +1377,14 @@ async function presentEventFilmTitles(env,events){
   for(const ref of refs){
    const title=titles.get(ref.key);
    if(typeof title==='string'&&title)ref.film.title=title;
-   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map&&titles.states.get(ref.key)==='title_conflict')ref.film.titleState='title_conflict';
+   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map){
+    const state=titles.states.get(ref.key);
+    if(state==='title_conflict')ref.film.titleState='title_conflict';
+    else if(state==='title_missing'&&titles.fallbacks instanceof Map){
+     const fallback=titles.fallbacks.get(ref.key);
+     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
+    }
+   }
   }
  }catch{}
 }
@@ -1501,21 +1508,15 @@ async function setStarted(env,body){
   // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only the current canonical title and the
   // stored year; a missing title is the original-title fallback or the neutral placeholder, a conflict or an unreadable title stores no label, and none of them is taken from an earlier event.
   const reassigned=!body.started&&found&&last&&last.id===body.id&&last.tmdb!=null&&String(last.tmdb)!==String(found.tmdb);
-  // The title read is a new transition only, and never for a reassigned cancellation (that event keeps the stored film). A title-only fault, including an ordinary SELECT failure inside the title reader, leaves the identity found and stores no label. A held, unreadable or moved marker still refuses the transition.
+  // One identity admission decides the Film. The title read names that filmId only and does not look the claim up again, so a reassignment between the two reads cannot change the film, the TMDB claim or the witness. A same-state replay and a reassigned cancellation never reach it.
   if(found&&!reassigned){
    try{
-    const titled=await CanonicalCatalogReader.catalogStartedFilm(env,body.id,ids=>canonicalDisplayTitles(env,ids));
-    if(titled.state!=='found'){
-     if(body.started&&titled.state==='conflict')return json({error:'Conflicting film identity'},409);
-     if(body.started&&titled.state==='retired')return json({error:'Film retired'},410);
-     if(body.started)return json({error:'Unknown film'},404);
-     found=null;
-    }else found=titled.film;
+    found=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,tmdb:found.tmdb,year:found.year,originalTitle:found.originalTitle??null,generation:lookup.generation},ids=>canonicalDisplayTitles(env,ids));
    }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
-  // A resolved title is the canonical value. A missing title keeps the labelled original-title fallback, or the neutral placeholder when there is none.
-  // An owner conflict and a title read that could not answer store no label: neither becomes the placeholder nor a lower tier. The mark decision does not depend on the title.
-  const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'?null:(found.title||'Фильм')):null;
+  // A resolved title is stored as that string. A missing title with an original is not stored as an ordinary title: the list shows that original, labelled, from the current read. With no original the stored title is the neutral placeholder.
+  // An owner conflict and a title read that could not answer store no label. The mark decision does not depend on the title.
+  const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'||(found.titleState==='title_missing'&&found.titleFallback)?null:(found.title||'Фильм')):null;
   const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
   const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
   const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};

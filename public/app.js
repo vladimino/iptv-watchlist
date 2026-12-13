@@ -3046,7 +3046,7 @@ function batchV2TerminalHTML(event,delta,outcome,reason,hot,cold){
 function eventFilmHTML(f){
  const raw=typeof f?.title==='string'?f.title.trim():'';
  const status=f?.titleState==='title_conflict'?'Названия расходятся':raw?'':'Название недоступно';
- const title=status||raw;
+ const title=status||(f?.titleLabel==='original_title'?`${raw}, исходное название`:raw);
  const text=`${escapeHTML(title)}${f?.year?` (${escapeHTML(f.year)})`:''}`;
  const tmdb=/^[1-9]\d{0,11}$/.test(String(f?.tmdb??''))?String(f.tmdb):null;
  const id=String(f?.id??'');
@@ -3287,7 +3287,7 @@ const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new M
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
-  case 'started':case 'unstarted':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),label=status||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
+  case 'started':case 'unstarted':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),named=f.titleLabel==='original_title'&&t?t+', исходное название':'',label=status||named||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
   case 'watchlist':{
    const status=eventPresentationStatus(event);
    if(status!=='success')return watchlistReasonText(event);

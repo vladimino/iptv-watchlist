@@ -83,6 +83,12 @@ assert.match(clashCard,/Названия расходятся \(2012\)/);
 assert.doesNotMatch(clashCard,/Название недоступно|Фильм/);
 assert.match(clashCard,/href="[^"]*tmdb_32/);
 assert.equal(eventToastDetail(clash),'Названия расходятся (2012)');
+const labelled={id:'labelled-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:'Оригинал',year:2001,tmdb:'12',titleLabel:'original_title'}};
+const labelledCard=card(labelled);
+assert.match(labelledCard,/Оригинал, исходное название \(2001\)/);
+assert.doesNotMatch(labelledCard,/Название недоступно|Названия расходятся/);
+assert.match(labelledCard,/href="[^"]*tmdb_12/);
+assert.equal(eventToastDetail(labelled),'Оригинал, исходное название (2001)');
 // a genuinely new event with a current title is still announced once
 const fresh={...localized,events:[{id:'new1',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'21io',title:'Эпидемия',year:1995,tmdb:'6950'}},...localized.events]};
 await refresh(fresh);

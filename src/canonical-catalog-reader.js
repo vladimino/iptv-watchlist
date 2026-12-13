@@ -210,6 +210,7 @@ export const EVENT_FILM_CHUNK=80;
 // The answer key of one reference: scheme, value and the movie id the reference itself states (letterboxd only, '' when it states none).
 export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
 const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
+const EVENT_ORIGINAL_SQL="SELECT id AS id,original_title AS original_title FROM film WHERE id IN (SELECT value FROM json_each(?))";
 // One trusted owner of each claim, then the bulk identity proof. A reference is proven only when that proof is ok and the claim (and a stated movie id) is the owner's own. No title is chosen here.
 async function provenClaimFilms(env,wanted){
  const gate=await readAuthority(env);
@@ -244,6 +245,7 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
  const out=new Map(),wanted=new Map();
  out.states=new Map();
+ out.fallbacks=new Map();
  for(const ref of Array.isArray(refs)?refs:[]){
   const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
   if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
@@ -253,7 +255,7 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  if(!wanted.size)return out;
  const {gate,proven}=await provenClaimFilms(env,wanted);
  if(!proven.size)return out;
- const films=[...new Set(proven.values())],names=new Map();
+ const films=[...new Set(proven.values())],names=new Map(),missing=[];
  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
   const answer=await titleReader(films.slice(at,at+EVENT_FILM_CHUNK));
   const titles=answer?.titles instanceof Map?answer.titles:null;
@@ -262,9 +264,33 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
    const resolved=titles.get(film),value=typeof resolved?.value==='string'?resolved.value.trim():'';
    if(resolved?.tier==='owner_conflict')out.states.set(film,'title_conflict');
    else if(value)names.set(film,value);
+   else{out.states.set(film,'title_missing');missing.push(film);}
   }
  }
- for(const [key,film] of proven){const name=names.get(film);if(name)out.set(key,name);else if(out.states.get(film)==='title_conflict')out.states.set(key,'title_conflict');}
+ // The original title is the caller's labelled fallback for title_missing only. It is not a title, and a stored historical string is not evidence of this tier.
+ const originals=new Map();
+ if(missing.length){
+  const db=database(env);
+  if(!db)throw failed('film_person_unavailable');
+  try{
+   for(let at=0;at<missing.length;at+=EVENT_FILM_CHUNK){
+    for(const row of await many(db,EVENT_ORIGINAL_SQL,[JSON.stringify(missing.slice(at,at+EVENT_FILM_CHUNK))])){
+     const value=typeof row.original_title==='string'?row.original_title.trim():'';
+     if(value)originals.set(String(row.id),value);
+    }
+   }
+  }catch(error){throw failed('canonical_read_unavailable',error);}
+ }
+ for(const [key,film] of proven){
+  const name=names.get(film);
+  if(name)out.set(key,name);
+  else if(out.states.get(film)==='title_conflict')out.states.set(key,'title_conflict');
+  else if(out.states.get(film)==='title_missing'){
+   out.states.set(key,'title_missing');
+   const value=originals.get(film);
+   if(value)out.fallbacks.set(key,{value,label:'original_title'});
+  }
+ }
  await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
  return out;
 }
@@ -431,7 +457,7 @@ export async function catalogStartedFilm(env,id,titleReader){
  const gate=await readAuthority(env),db=database(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const bridge=await catalogFilmIdentityBridge(env,id);
- if(bridge.state!=='ok')return {state:bridge.state};
+ if(bridge.state!=='ok')return {state:bridge.state,generation:gate.generation};
  let row,retired=null;
  try{
   // The owner's append-only retirement ledger (as the film route reads it): a retire of the Film's movie id that no restore supersedes retires it, whatever Film row exists.
@@ -441,12 +467,12 @@ export async function catalogStartedFilm(env,id,titleReader){
  if(retired){
   const again=await readAuthority(env);
   if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
-  return {state:'retired'};
+  return {state:'retired',generation:gate.generation};
  }
  // A claim without its Film row cannot be (foreign key): the store is inconsistent, not absent.
  if(!row)throw failed('canonical_read_unavailable');
  // A Film that records another canonical identity than its own trusted TMDB claim is a disagreement, never silently served.
- if(bridge.tmdb&&row.canonical_identity!=null&&row.canonical_identity!=='tmdb:'+bridge.tmdb)return {state:'conflict'};
+ if(bridge.tmdb&&row.canonical_identity!=null&&row.canonical_identity!=='tmdb:'+bridge.tmdb)return {state:'conflict',generation:gate.generation};
  let display;
  if(typeof titleReader==='function'){
   let answer;
@@ -464,7 +490,30 @@ export async function catalogStartedFilm(env,id,titleReader){
  }else display=startedDisplay(null,row.original_title);
  const again=await readAuthority(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
- return {state:'found',film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
+ const originalTitle=typeof row.original_title==='string'&&row.original_title.trim()?row.original_title.trim():null;
+ return {state:'found',generation:gate.generation,film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,originalTitle,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
+}
+// The title of one Film already admitted by catalogStartedFilm. Identity is not read again: a claim that moves after the admission cannot change this transition's film id, TMDB claim or witness.
+// The marker generation must still be the admission's, before and after the title read. A fence code is rethrown; any other title-reader failure leaves the admitted identity and stores no label.
+export async function catalogStartedTitle(env,admitted,titleReader){
+ if(typeof titleReader!=='function'||typeof admitted?.filmId!=='string'||!admitted.filmId)throw failed('canonical_read_invalid');
+ const gate=await readAuthority(env);
+ if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
+ if(admitted.generation!=null&&gate.generation!==admitted.generation)throw failed('film_person_generation_moved');
+ let display;
+ try{
+  const answer=await titleReader([admitted.filmId]);
+  const titles=answer?.titles instanceof Map?answer.titles:(answer&&answer.titles&&typeof answer.titles==='object'&&!Array.isArray(answer.titles)?new Map(Object.entries(answer.titles)):null);
+  if(!titles)throw failed('canonical_read_invalid');
+  display=startedDisplay(titles.get(admitted.filmId),admitted.originalTitle??null);
+ }catch(error){
+  if(error?.code==='canonical_read_invalid'||STARTED_TITLE_FENCE.has(error?.code))throw error;
+  const reason=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'title_unavailable';
+  display={title:null,titleState:'unavailable',titleReason:reason};
+ }
+ const again=await readAuthority(env);
+ if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
+ return {filmId:admitted.filmId,tmdb:admitted.tmdb??null,year:admitted.year??null,originalTitle:admitted.originalTitle??null,title:display.title,titleState:display.titleState,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})};
 }
 
 // Slice 2 (P4b): the titles.json consumers of the programme and watchlist routes. titles.json is a former mutable canonical mirror (frozen at `open`, owner decision 4); the

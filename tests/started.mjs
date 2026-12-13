@@ -74,11 +74,11 @@ assert.deepEqual(reachedFrozen(),[],'neither metadata.json nor programme.json is
 let list=await events();
 const byId=id=>list.find(event=>event.film?.id===id);
 assert.deepEqual(byId('one'),{id:byId('one').id,type:'started',at:byId('one').at,film:{id:'one',title:'Один',year:1999,tmdb:'11'}},'title, year and the trusted TMDB claim come from D1, not from metadata.json');
-assert.deepEqual(byId('two').film,{id:'two',title:'Original two',year:2001,tmdb:'12'},'a Film with no localization shows its original title; programme.json is not consulted');
+assert.deepEqual(byId('two').film,{id:'two',title:null,year:2001,tmdb:'12'},'a missing title is not stored as the original; programme.json is not consulted');
 assert.equal((await call('POST',{id:'tmdb_13',started:true})).status,200);
 assert.deepEqual((await events()).find(event=>event.film?.id==='tmdb_13').film,{id:'tmdb_13',title:'Оставленный',year:2005,tmdb:'13'},'a retained Film outside programme and watchlist: the reviewed localization is used');
 assert.equal((await call('POST',{id:'solo',started:true})).status,200);
-{const solo=(await events()).find(event=>event.film?.id==='solo');assert.deepEqual(solo.film,{id:'solo',title:'Original solo',year:null},'a trusted Letterboxd id without a TMDB claim gets no TMDB link and no invented year');assert.equal('tmdb' in solo.film,false);}
+{const solo=(await events()).find(event=>event.film?.id==='solo');assert.deepEqual(solo.film,{id:'solo',title:null,year:null},'a trusted Letterboxd id without a TMDB claim gets no TMDB link and no invented year');assert.equal('tmdb' in solo.film,false);}
 assert.deepEqual(reachedFrozen(),[]);
 // The mark keeps its R2 key, its body and its customMetadata; the event keeps its journal key.
 assert.equal(objectMetadata.get('started/one.json').started,'true');
@@ -155,7 +155,7 @@ assert.deepEqual(reachedFrozen(),[]);
  // A Film that still resolves is described from D1 at the time of the action, and `at` is the time of the new action.
  const before=Date.now();
  assert.equal((await call('POST',{id:'two',started:false})).status,200);
- const stored=records.get('started/two.json');assert.equal(stored.lastEvent.type,'unstarted');assert.deepEqual(stored.lastEvent.film,{id:'two',title:'Original two',year:2001,tmdb:'12'});
+ const stored=records.get('started/two.json');assert.equal(stored.lastEvent.type,'unstarted');assert.deepEqual(stored.lastEvent.film,{id:'two',title:null,year:2001,tmdb:'12'});
  assert.ok(Date.parse(stored.lastEvent.at)>=before-1000,'at is the actual time of the new action');
 }
 {
@@ -259,6 +259,20 @@ puts=[];await call('GET');await ctx.worker.fetch(new Request('https://site.examp
  const fresh=await call('POST',{id:'fresh',started:true},{},{BUCKET:bucket,DB:freshBlind.db});
  assert.equal(fresh.status,200);assert.equal((await fresh.json()).started,true,'a retiredIds failure is a title fault, not an unknown Film and not a storage refusal');
  assert.equal(records.get('started/fresh.json').lastEvent.film.title,null);
+ const gap=database('open',SEED+film('film:tmdb:47',47,'Original gap')+claim('film:tmdb:47','tmdb','47')+claim('film:tmdb:47','letterboxd','gap')+title('film:tmdb:47','Первый')+meta('film:tmdb:47',2018)+film('film:tmdb:48',48,'Original next')+claim('film:tmdb:48','tmdb','48')+title('film:tmdb:48','Второй')+meta('film:tmdb:48',2019)+openOwner);
+ assert.equal((await call('POST',{id:'gap',started:true},{},{BUCKET:bucket,DB:gap.db})).status,200);
+ const gapFilm=records.get('started/gap.json').lastEvent.film;
+ assert.equal(gapFilm.tmdb,'47');assert.equal(gapFilm.title,'Первый');
+ let watch=false,bridges=0,sawTitle=false;
+ const mid={BUCKET:bucket,DB:d1Standin(gap.file,{onQuery:async text=>{
+  if(!watch&&/to_film_id IN \(/.test(text)){watch=true;sawTitle=true;sqlite(gap.file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='gap';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:48','letterboxd','gap',1,0);");}
+  else if(watch&&/film_external_id/.test(text))bridges++;
+ }})};
+ assert.equal((await call('POST',{id:'gap',started:false},{},mid)).status,200);
+ assert.equal(sawTitle,true,'the cancellation did read the title of the admitted Film');
+ assert.equal(bridges,0,'the title read does not look the claim up again');
+ const gapAfter=records.get('started/gap.json').lastEvent.film;
+ assert.equal(gapAfter.tmdb,'47');assert.equal(gapAfter.title,'Первый');assert.notEqual(gapAfter.title,'Второй');
 }
 
 // Validation, origin and storage errors keep their answers.

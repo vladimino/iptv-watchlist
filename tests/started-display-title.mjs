@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {catalogEventFilmTitles,catalogStartedFilm,eventFilmKey} from '../src/canonical-catalog-reader.js';
+import {catalogEventFilmTitles,catalogStartedFilm,catalogStartedTitle,eventFilmKey} from '../src/canonical-catalog-reader.js';
 import {displayTitles} from '../src/canonical-read-model.js';
 import {filmDetailVerdict} from '../src/film-detail-route.js';
 
@@ -109,6 +109,10 @@ assert.equal(startedSql.includes('localization'),false);
  assert.equal(plain.state,'found');
  assert.equal(plain.film.titleState,'title_missing');
  assert.equal(plain.film.title,'Original bare','without the shared reader the private localization tier is not consulted');
+ const shown=await catalogEventFilmTitles(envOf(file),[{scheme:'tmdb',value:'35'}],ids=>displayTitles(envOf(file),ids));
+ assert.equal(shown.get(eventFilmKey('tmdb','35')),undefined,'a missing title is not overlaid as an ordinary string');
+ assert.equal(shown.states.get(eventFilmKey('tmdb','35')),'title_missing');
+ assert.deepEqual(shown.fallbacks.get(eventFilmKey('tmdb','35')),{value:'Original bare',label:'original_title'});
 }
 
 {
@@ -151,7 +155,31 @@ assert.equal(startedSql.includes('localization'),false);
  const found=await catalogStartedFilm({DB:d1Standin(clash,{onQuery:async()=>{statements++;}})},'many',ids=>displayTitles({DB:d1Standin(clash,{onQuery:async()=>{statements++;}})},ids));
  assert.equal(found.film.titleState,'title_conflict');
  assert.equal(statements,first,'six owner candidates cost the same statements as one title');
- console.log('started display title statements: one Film '+first+', six-candidate conflict '+statements);
+ const routeReads=async()=>{
+  let statements=0;
+  const db={DB:d1Standin(file,{onQuery:async()=>{statements++;}})};
+  const admitted=await catalogStartedFilm(db,'counted');
+  const titled=await catalogStartedTitle(db,{filmId:admitted.film.filmId,tmdb:admitted.film.tmdb,year:admitted.film.year,originalTitle:admitted.film.originalTitle,generation:admitted.generation},ids=>displayTitles(db,ids));
+  assert.equal(titled.filmId,admitted.film.filmId);
+  assert.equal(titled.tmdb,admitted.film.tmdb);
+  assert.equal(titled.title,'Посчитано');
+  return statements;
+ };
+ const routeOnce=await routeReads(),routeTwice=await routeReads();
+ assert.equal(routeOnce,routeTwice,'the route admission plus the title of that filmId costs the same twice');
+ assert.equal(routeOnce,36,'one route admission plus the title of that filmId is 36 statements, not a second identity bridge');
+ console.log('started display title statements: one Film '+first+', six-candidate conflict '+statements+', route admission plus title '+routeOnce);
+}
+{
+ const file=database();
+ film(file,'film:tmdb:45',[['tmdb','45'],['letterboxd','race']],'Original race');
+ film(file,'film:tmdb:46',[['tmdb','46']],'Original other');
+ const env=envOf(file);
+ const admitted=await catalogStartedFilm(env,'race');
+ sqlite(file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='race';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:46','letterboxd','race',1,0);");
+ const titled=await catalogStartedTitle(env,{filmId:admitted.film.filmId,tmdb:admitted.film.tmdb,year:admitted.film.year,originalTitle:admitted.film.originalTitle,generation:admitted.generation},ids=>displayTitles(env,ids));
+ assert.equal(titled.filmId,'film:tmdb:45','a claim that moves after the admission does not change the film id');
+ assert.equal(titled.tmdb,'45');
 }
 
 {

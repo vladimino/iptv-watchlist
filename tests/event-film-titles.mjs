@@ -20,6 +20,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.deepEqual(wl.added.map(f=>f.title),['Эпидемия','Рецензированное','Автоматическое','No Ru'],'a Film outside the Watchlist is covered; reviewed and provisional both apply; no localization keeps the stored title');
  assert.deepEqual(wl.removed.map(f=>f.title),['Retired Snapshot','Conflict Snapshot','Redirect Snapshot','Unknown Snapshot'],'retired, conflicting, redirected and unknown identities keep the stored text');
  assert.equal(wl.removed[2].rating,3.5,'facts are untouched');assert.equal(wl.added[1].year,2000);
+ assert.equal(wl.added[3].titleLabel,undefined,'a stored title is not labelled as an original fallback just because the current resolution is missing');
  const rt=by(body,'rt').details;
  assert.equal(rt.added[0].title,'Семь','a Ratings reference by Letterboxd id');assert.equal(rt.updated[0].title,'Эпидемия');assert.equal(rt.rated[0].title,'Эпидемия');
  assert.deepEqual(rt.resolved.map(f=>f.title),['Рецензированное','Resolved Conflict','Resolved Unknown'],'the historical Ratings group `resolved`: a proven film is named, a conflicting or unknown one keeps its text');
@@ -161,5 +162,32 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.equal(seen.some(sql=>/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)),false);
  await assert.rejects(Reader.catalogEventFilmTitles({DB:db},refs),error=>error.code==='canonical_read_invalid','the shared resolver is injected, never replaced');
  assert.equal((await Reader.catalogEventFilmTitles({DB:db},[],reader)).size,0);
+}
+{// a blank Started title shows the current original, labelled; a stored historical title is kept unlabelled, even when it equals that original
+ const file=world();
+ run(file,"UPDATE film SET original_title='Оригинал 104' WHERE id='film:tmdb:104'");
+ const events=[
+  {id:'blank',type:'started',at:AT,film:{id:'tmdb_104',title:null,year:2004,tmdb:'104'}},
+  {id:'hist',type:'started',at:AT,film:{id:'tmdb_104',title:'Старое имя',year:2004,tmdb:'104'}},
+  {id:'same',type:'started',at:AT,film:{id:'tmdb_104',title:'Оригинал 104',year:2004,tmdb:'104'}},
+  {id:'clash',type:'started',at:AT,film:{id:'tmdb_109',title:null,year:2009,tmdb:'109'}},
+  {id:'kept',type:'watchlist',at:AT,outcome:'committed',status:'success',total:1,added:[{id:'tmdb_104',title:'No Ru'}],removed:[]},
+ ];
+ const records=seed(file,events),before=JSON.stringify([...records]);
+ const {body}=await route(file,records).get();
+ const blank=by(body,'blank').film,hist=by(body,'hist').film,same=by(body,'same').film,clash=by(body,'clash').film,kept=by(body,'kept').added[0];
+ assert.equal(blank.title,'Оригинал 104');
+ assert.equal(blank.titleLabel,'original_title');
+ assert.equal(blank.titleState,undefined);
+ assert.equal(hist.title,'Старое имя');
+ assert.equal(hist.titleLabel,undefined);
+ assert.equal(same.title,'Оригинал 104');
+ assert.equal(same.titleLabel,undefined,'a stored string that equals the original is not thereby proved to be the fallback');
+ assert.ok(clash.title==null,'a conflict does not invent a title');
+ assert.equal(clash.titleState,'title_conflict');
+ assert.equal(clash.titleLabel,undefined);
+ assert.equal(kept.title,'No Ru');
+ assert.equal(kept.titleLabel,undefined);
+ assert.equal(JSON.stringify([...records]),before,'the stored payloads are unchanged');
 }
 console.log('event-film-titles ok');

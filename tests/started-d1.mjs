@@ -443,4 +443,20 @@ fs.writeFileSync(exportFile,JSON.stringify(EXPORT));
  assert.equal(response.status,200);assert.equal((await response.json()).started,true);
  assert.equal(JSON.parse(marks(fresh.file).find(row=>row.id==='solo').last_event_json).film.title,null);
 }
+{
+ const db=d1Db();
+ assert.equal((await call('POST',{id:'one',started:true},{BUCKET:bucket,DB:db.db})).status,200);
+ let watch=false,bridges=0,saw=false;
+ const mid={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{
+  if(!watch&&/to_film_id IN \(/.test(text)){watch=true;saw=true;sqlite(db.file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='one';DELETE FROM film_external_id WHERE film_id='film:tmdb:12' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:12','letterboxd','one',1,0);");}
+  else if(watch&&/film_external_id/.test(text))bridges++;
+ }})};
+ assert.equal((await call('POST',{id:'one',started:false},mid)).status,200);
+ assert.equal(saw,true,'the cancellation read the title of the admitted Film');
+ assert.equal(bridges,0,'that read did not look the Letterboxd claim up again');
+ const after=JSON.parse(marks(db.file).find(row=>row.id==='one').last_event_json);
+ assert.equal(after.film.tmdb,'11','the cancellation keeps the admitted movie, not the film the claim moved to');
+ assert.equal(after.film.title,'Один');
+ assert.equal(after.film.id,'one');
+}
 console.log('Started marks in D1: schema v29 migration, dormant r2/legacy serving, closed states 503 without R2 fallback, d1 set/unset/repeat/tombstone, key-order listing, identity refusals with zero writes, event identity and redelivery after a crash, row-level compare-and-swap under concurrency, lost-reply handling, Events bootstrap from D1, marker re-read before R2 writes, and the guarded offline import and activation generator passed');
