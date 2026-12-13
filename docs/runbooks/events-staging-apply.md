@@ -38,13 +38,31 @@ Pins of the prepared package (recomputed from the merged bytes before any use; a
 | Carrier section | retired `staged/event-generation-staging.sql`, git blob `fdb8517f3bf2ad8ef2e975bc63af614f384ada72` |
 | Reference | `scripts/d1-migration-window-v73-reference.json`, SHA-256 `9fe814f65f60d26b21cdbc327ea6424c42eedf71f02208c053a57a8009042138` |
 | Manifest | `84aef95769fc349108803d8afcc827292615c5dbf036004a28e9ae1eea468a12` (printed by `--window v73` status) |
-| Operator | the composite digest printed by `--window v73` status at the checkout a GO names (it changes with every edit of the shared operator, so it is not recorded here) |
+| Operator | `55cecf69685fc16210b38ce294917b0af7f65a92c90048a1b7bf74a46d3b4f4d` (SHA-256 of `scripts/d1-migration-window-production.mjs` at the reviewed checkout; any edit of the shared operator changes it, so a GO names the value `--window v73` status prints at its own checkout) |
 
 1. The file is the carrier byte for byte behind one exact predecessor guard (a complete version 73, the five 0059 tables, none of the nine staging objects) and followed by the monotonic `schema_contract` bump 73 to 74.
 2. `--status` is read-only: chain verified against the reference, the Events authority row, the five tables, zero staging objects, the plan decision. `--apply` re-reads these immediately before the one batch, takes a recovery bookmark first and reads back after it.
 3. Readback: version 74, chain verified, the 9 staging objects (`STAGING_OBJECTS`), zero `event_stage` rows, the Events authority marker unchanged, the five re-created guards contain `event_stage`, `eventRecordSchemaVerdict` is `active`, `stagingSchemaInstalled` is true.
 4. Recovery: the file adds objects and replaces five triggers. A trigger replaced and not recreated is visible (not `active`, writers fail closed). Restoring a trigger is a forward fix from 0059 verbatim, an owner decision, never an automatic retry. A lost reply is unknown, read back later, never re-sent.
 5. Offline proof: `node tests/d1-migration-window-v73.mjs` (manifest, reference, refusals, one apply, lost reply, partial schema) and `node tests/events-0074-package.mjs` (verbatim carrier pin, wrong predecessor, duplicate and partial apply).
+
+### Operator procedure and approval request
+
+Actor: the Executor of the responsible Events stream, with the stream's Controller verifying independently. Credentials come only from the local operator environment as for the earlier windows, never printed. Both commands need the exact production database name and, by the operator itself, the pinned account and database UUID (a name or environment variable alone is never an identity).
+
+```bash
+node scripts/d1-migration-window-production.mjs --target iptv --window v73
+```
+
+The apply, only under an approved operation naming exactly these pins:
+
+```bash
+node scripts/d1-migration-window-production.mjs --target iptv --window v73 --apply --through 74 --start 73 --confirm apply --manifest-sha256 <manifest> --operator-sha256 <operator>
+```
+
+Expected status before the apply: `schemaVersion` 73, `chain.verified` true, `facts.authority` the Events marker as it is at that time (r2 at generation 0 before C2), `facts.stageObjects` 0, `plan[74].decision` `apply`. The apply refuses `start_mismatch`, `partial_schema`, `predecessor_unverified`, `baseline_not_inert` and `intervening_write` before any send; a lost or unreadable reply is `write_uncertain` with `fileOutcome` `unknown`, read back later with `--status`, never re-sent.
+
+The operation-specific approval request names: the merged commit, the three pins and the operator digest above (recomputed at the merged tree), the exact production database UUID, the fresh read-only live evidence of version 73 and the verified chain (with its observation time), the responsible Controller, the executor, the one atomic batch, and the stop and recovery rules of the list above. It is requested only after the independent review, exact-head CI and the merge of this package, and after the live predecessor is read again at that time (a repository head or an earlier report is not evidence of the live schema). It grants no activation, no flag, no Task and no import or switch.
 
 ## Provider measurement (separately gated, not executed)
 

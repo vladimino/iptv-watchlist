@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {D1Error} from '../scripts/d1-adapter.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {populatedV73,rowsOf} from './events-0074-fixture.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 import {buildV73Reference,serialize} from '../scripts/d1-migration-window-reference.mjs';
 
@@ -21,7 +22,6 @@ const params=(over={})=>({window:'v73',through:74,start:73,manifestSha256:Op.v73
 const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('apply',{binding,ctx,params:p,clock});
 const status=(file,clock=at(NOW))=>Op.execute('status',{binding:d1Standin(file),clock,params:{window:'v73'}});
 const stageObjects=file=>Number(sql(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'event_stage%' OR name IN ('event_ref_stage_count','event_source_stage_count','event_record_stage_seal')")[0].n);
-const AUTH="UPDATE event_authority SET mode='d1', generation=1, switched_at='2026-12-13T07:00:00.000Z' WHERE id=1;";
 
 {
  assert.deepEqual(Op.V73_MANIFEST.map(item=>item.version),[74]);assert.deepEqual(Op.V73_TARGETS,[74]);
@@ -55,12 +55,12 @@ const AUTH="UPDATE event_authority SET mode='d1', generation=1, switched_at='202
 
 // status: strictly read-only, the plan decision, the authority marker reported and judged
 {
- const file=migrated(73);sqliteRun(file,AUTH);const before=sql(file,'SELECT type,name FROM sqlite_master ORDER BY name');
+ const file=await populatedV73();const before=sql(file,'SELECT type,name FROM sqlite_master ORDER BY name');
  const out=await status(file);
  assert.equal(out.window,'v73');assert.equal(out.writes,false);assert.equal(out.writeState,'none');assert.equal(out.schemaVersion,73);
  assert.equal(out.chain.verified,true,JSON.stringify(out.chain));assert.equal(out.filesPinned,true);
  assert.equal(out.plan[74].decision,'apply');assert.deepEqual(out.plan[74].remaining,[74]);
- assert.deepEqual(out.facts.authority,{mode:'d1',generation:1});assert.equal(out.facts.eventTables,5);assert.equal(out.facts.stageObjects,0);assert.equal(out.inert.ok,true);
+ assert.deepEqual(out.facts.authority,{mode:'r2',generation:0},'the production pre-C2 marker');assert.equal(out.facts.eventTables,5);assert.equal(out.facts.stageObjects,0);assert.equal(out.inert.ok,true);
  assert.deepEqual(sql(file,'SELECT type,name FROM sqlite_master ORDER BY name'),before,'status wrote nothing');
  const done=await status(migrated(74));assert.equal(done.chain.verified,true,JSON.stringify(done.chain));assert.equal(done.plan[74].decision,'already_at_target');assert.equal(done.inert.ok,true,JSON.stringify(done.inert));assert.equal(done.facts.stageObjects,9);assert.equal(done.facts.stageRows,0);
  assert.equal((await status(migrated(72))).plan[74].decision,'schema_unexpected');
@@ -68,14 +68,16 @@ const AUTH="UPDATE event_authority SET mode='d1', generation=1, switched_at='202
 
 // the exact apply: one atomic batch, the bookmark first, readback; the authority marker and every Event row untouched
 {
- const file=migrated(73);sqliteRun(file,AUTH);const db=d1Standin(file);
- const before={auth:sql(file,'SELECT * FROM event_authority'),events:sql(file,'SELECT * FROM event_record')};
+ const file=await populatedV73();const db=d1Standin(file);
+ const before={auth:sql(file,'SELECT * FROM event_authority'),rows:rowsOf(file)};
+ assert.ok(before.rows.event_record.length>0&&before.rows.event_ref.length>0&&before.rows.event_source.length>0&&before.rows.event_legacy_key.length>0,'a representative populated predecessor');
  const marks=[];const ctx={track(){},readBookmark:async()=>({bookmark:'m'+marks.push(1)})};
  const out=await run(db,params(),{ctx});
  assert.equal(out.writes,true);assert.equal(out.writeState,'committed');assert.equal(version(file),74);assert.equal(out.after.chain.verified,true);assert.equal(out.after.inert.ok,true,JSON.stringify(out.after.inert));
  assert.equal(marks.length,1);assert.deepEqual(Object.keys(ctx.bookmarks),['before74']);
  assert.deepEqual(sql(file,'SELECT * FROM event_authority'),before.auth,'the authority marker is untouched');
- assert.deepEqual(sql(file,'SELECT * FROM event_record'),before.events,'the Event table is untouched');
+ assert.deepEqual(rowsOf(file),before.rows,'every retained Event, child, source and legacy key is exactly identical across the apply');
+ assert.deepEqual(out.after.facts.authority,{mode:'r2',generation:0});
  assert.equal(stageObjects(file),9);assert.equal(Number(sql(file,'SELECT COUNT(*) AS n FROM event_stage')[0].n),0);
  assert.deepEqual(sql(file,'PRAGMA foreign_key_check'),[]);
  const error=await stop(run(db,params()),'start_mismatch');assert.equal(error.details.state.schemaVersion,74);assert.equal(version(file),74);
@@ -83,7 +85,7 @@ const AUTH="UPDATE event_authority SET mode='d1', generation=1, switched_at='202
 
 // refusals before any write
 {
- const stopped=async(mutate,reason,{p=params(),clock,v=73}={})=>{const file=migrated(73);sqliteRun(file,AUTH);if(mutate)mutate(file);const names=sql(file,'SELECT name FROM sqlite_master ORDER BY name');await stop(run(d1Standin(file),p,{clock}),reason);assert.equal(version(file),v);assert.deepEqual(sql(file,'SELECT name FROM sqlite_master ORDER BY name'),names,'nothing written');};
+ const stopped=async(mutate,reason,{p=params(),clock,v=73}={})=>{const file=await populatedV73();if(mutate)mutate(file);const names=sql(file,'SELECT name FROM sqlite_master ORDER BY name');await stop(run(d1Standin(file),p,{clock}),reason);assert.equal(version(file),v);assert.deepEqual(sql(file,'SELECT name FROM sqlite_master ORDER BY name'),names,'nothing written');};
  await stopped(null,'manifest_sha256_mismatch',{p:params({manifestSha256:'0'.repeat(64)})});
  await stopped(null,'operator_sha256_mismatch',{p:params({operatorSha256:'0'.repeat(64)})});
  await stopped(null,'start_mismatch',{p:params({start:74})});
@@ -96,19 +98,22 @@ const AUTH="UPDATE event_authority SET mode='d1', generation=1, switched_at='202
 
 // failures of the one atomic batch: a proven rejection that leaves the before-state is "not applied"; anything else is unknown; nothing is retried or restored
 {
- const mk=()=>{const file=migrated(73);sqliteRun(file,AUTH);return {file,db:d1Standin(file)};};
- const w=mk();
+ const mk=async()=>{const file=await populatedV73();return {file,db:d1Standin(file)};};
+ const w=await mk();
  const atomic={prepare:text=>w.db.prepare(text),async batch(statements){try{await w.db.batch([...statements,w.db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]);}catch(error){throw new D1Error('statement',String(error.message));}}};
  const error=await stop(run(atomic),'statement_failed');
  assert.equal(error.details.fileOutcome,'not_applied');assert.equal(version(w.file),73);assert.equal(stageObjects(w.file),0,'the failed batch left no object');
- const lost=mk();let sent=0;
+ const lost=await mk();let sent=0;
  const e2=await stop(run({prepare:text=>lost.db.prepare(text),async batch(statements){sent++;await lost.db.batch(statements);throw new Error('lost');}}),'write_uncertain');
  assert.equal(e2.details.fileOutcome,'unknown');assert.equal(sent,1,'one send, no retry');assert.equal(version(lost.file),74);
- // a batch that commits but is read back with the authority marker changed is unknown (readback mismatch)
- const odd=mk();
- const e3=await stop(run({prepare:text=>odd.db.prepare(text),async batch(statements){await odd.db.batch(statements);sqliteRun(odd.file,"DROP TRIGGER IF EXISTS event_authority_no_downgrade;UPDATE event_authority SET generation=generation WHERE id=1;");}}),'write_uncertain').catch(()=>null);
+ // a batch that commits, after which the REAL authority transition r2/0 -> d1/1 lands before the readback: unknown (authority problem), one dispatch, the file stays committed, nothing retried or restored
+ const odd=await mk();let oddSends=0;
+ const e3=await stop(run({prepare:text=>odd.db.prepare(text),async batch(statements){oddSends++;await odd.db.batch(statements);sqliteRun(odd.file,"UPDATE event_authority SET mode='d1', generation=1, switched_at='2026-12-13T09:00:00.000Z' WHERE id=1;");}}),'write_uncertain');
+ assert.equal(e3.details.fileOutcome,'unknown');assert.equal(e3.details.reason,'readback_mismatch');assert.ok(e3.details.problems.includes('authority'),JSON.stringify(e3.details.problems));
+ assert.equal(oddSends,1,'one dispatch, no retry');assert.equal(version(odd.file),74,'the file stays committed');
+ assert.deepEqual(sql(odd.file,'SELECT mode, generation FROM event_authority'),[{mode:'d1',generation:1}]);
  // a slow preflight (the observation older than 60 s at the send) is stale, not sent
- const slow=mk();let jumped=false;
+ const slow=await mk();let jumped=false;
  await stop(run(slow.db,params(),{clock:()=>NOW+(jumped?61000:0),ctx:{track(){},readBookmark:async()=>{jumped=true;return {bookmark:'m'};}}}),'preflight_stale');assert.equal(version(slow.file),73);
 }
 

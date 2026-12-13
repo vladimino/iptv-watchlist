@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {populatedV73,rowsOf} from './events-0074-fixture.mjs';
 
 const FILE='migrations/0074_event_generation_staging.sql';
 const TEXT=fs.readFileSync(FILE,'utf8');
@@ -65,12 +66,17 @@ for(const base of [72,71,59]){
  assert.equal(version(file),73);
 }
 
-// 6. populated predecessor: an existing Event survives untouched and the contract is the only changed row
+// 6. populated production-shaped predecessor (Events authority r2/0, imported Events with children, sources and registered legacy keys): every retained row is identical across the apply
 {
- const file=migrated(73);
- const before=sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n;
+ const file=await populatedV73();
+ const before=rowsOf(file),marker=sql(file,'SELECT * FROM event_authority'),sequence=sql(file,"SELECT * FROM sqlite_sequence WHERE name = 'event_record'");
+ assert.deepEqual([before.event_record.length,before.event_ref.length,before.event_source.length,before.event_legacy_key.length],[2,3,3,2],'a representative populated fixture, not an empty table');
+ assert.deepEqual(marker.map(row=>[row.mode,row.generation]),[['r2',0]],'the production pre-C2 marker');
  assert.equal(exec(file,TEXT),null);
- assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,before);
+ assert.deepEqual(rowsOf(file),before,'every retained Event, child, source and legacy key is exactly identical');
+ assert.deepEqual(sql(file,'SELECT * FROM event_authority'),marker,'the r2/0 marker is preserved');
+ assert.deepEqual(sql(file,"SELECT * FROM sqlite_sequence WHERE name = 'event_record'"),sequence,'the Event counter is untouched');
+ assert.equal(version(file),74);
  assert.match(sql(file,'SELECT note FROM schema_contract WHERE id=1')[0].note,/Schema v74/);
 }
 console.log('events-0074-package: ok');
