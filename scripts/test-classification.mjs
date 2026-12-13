@@ -652,6 +652,24 @@ export const FILES={
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
+ "prediction-p17e-bundle.mjs": {
+  "suite": "core"
+ },
+ "prediction-p17e-bundle-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-921 library: the real built Worker bundle in dormant / unwired / test-seam variants and the migrated D1 world with legacy and 0064 prediction rows. Executing this file runs no check; prediction-p17e-*.mjs import it."
+ },
+ "prediction-p17e-reachability.mjs": {
+  "suite": "support",
+  "note": "AIR-921 library: the static half of the no-reachable-new-branch proof shared by the P2/P5/P17 module tests. Executing this file runs no check."
+ },
+ "prediction-p17e-route-sweep.mjs": {
+  "suite": "core"
+ },
+ "prediction-p17e-profile.mjs": {
+  "suite": "split",
+  "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement and row profiles of the footer at 9,300 and 21,000 candidates and the 70 MB owner Limbo pair, on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
+ },
  "prediction-view-reader.mjs": {
   "suite": "core"
  },

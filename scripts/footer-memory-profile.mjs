@@ -152,13 +152,25 @@ const bundle = path.join(cwd, 'dist/server/index.js');
 if (!fs.existsSync(bundle)) throw new Error('run `npm run build` in ' + cwd + ' first');
 if (process.argv.includes('--freeze')) {const RealDate = Date; globalThis.Date = class extends RealDate {constructor(...args) {super(...(args.length ? args : [now]));} static now() {return now;}};}
 const copy = path.join(os.tmpdir(), 'air519-bundle-' + process.pid + '.mjs'); fs.copyFileSync(bundle, copy);
+// --route film_id (AIR-921): the same bundle with its ONE Predictions route seam replaced by a test seam answering `film_id` (what P11 will install); default: the bundle as built (legacy).
+const ROUTE = arg('route', 'legacy');
+if (ROUTE !== 'legacy') {
+  // Read from the source text, not imported: importing the bundle scoper would add its own heap to the measured baseline.
+  const PREDICTION_WIRING_LINE = JSON.parse(fs.readFileSync(path.join(cwd, 'scripts/bundle-scope.mjs'), 'utf8').match(/export const PREDICTION_WIRING_LINE=('[^']*');/)[1].replace(/^'|'$/g, '"'));
+  // Buffers, not strings: a 10 MB bundle text in the V8 heap would be counted in the baseline until the next collection.
+  const text = fs.readFileSync(copy), line = Buffer.from(PREDICTION_WIRING_LINE), at = text.indexOf(line);
+  if (at < 0 || text.indexOf(line, at + 1) >= 0) throw new Error('the Predictions route seam is not exactly once in the bundle');
+  fs.writeFileSync(copy, Buffer.concat([text.subarray(0, at), Buffer.from('const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);'), text.subarray(at + line.length)]));
+  globalThis.__P17E_SEAM__ = {route: async () => ({route: ROUTE, token: 'profile'})};
+}
 process.removeAllListeners('warning');
 const quiet = console.log; console.log = () => {}; console.warn = () => {}; const errors = []; console.error = (...a) => errors.push(a.map(String).join(' ').slice(0, 300));
 const worker = (await import(pathToFileURL(copy))).default;
 fs.rmSync(copy, {force: true});
 const work = path.join(os.tmpdir(), 'air519-run-' + process.pid + '.sqlite'); fs.copyFileSync(file, work);
 
-let r2Gets = 0, d1Queries = 0, writes = 0;
+let r2Gets = 0, d1Queries = 0, writes = 0, d1Rows = 0, legacyPredictionQueries = 0, relationalPredictionQueries = 0;
+const LEGACY_PREDICTION = /(?<!film_)\bprediction_(pointer|fingerprint|queue|current|history|lineage|recovery_intent|recovery_cohort|recovery_revision)\b/, RELATIONAL_PREDICTION = /\bfilm_prediction_[a-z_]+\b/;
 // --phases (needs --expose-gc): the live heap after a full GC at every R2 read and D1 statement, labelled, to attribute what a request retains. The largest of them
 // is reported as `livePeakHeapMB`: it does not depend on when V8 happens to collect, so it is the deterministic figure to assert (tests/user-read-memory.mjs).
 const phases = process.argv.includes('--phases') && typeof gc === 'function' ? [] : null;
@@ -174,8 +186,8 @@ const bucket = {
 const {DatabaseSync} = await import('node:sqlite');
 const native = new DatabaseSync(work);
 const statement = (sql, params) => {
-  const check = () => {d1Queries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
-  const rows = () => {check(); mark('d1 ' + sql.replace(/\s+/g, ' ').trim()); return native.prepare(sql).all(...params.map(v => typeof v === 'boolean' ? Number(v) : v)).map(row => ({...row}));};
+  const check = () => {d1Queries++; if (LEGACY_PREDICTION.test(sql) && !/sqlite_master/.test(sql)) legacyPredictionQueries++; if (RELATIONAL_PREDICTION.test(sql)) relationalPredictionQueries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
+  const rows = () => {check(); mark('d1 ' + sql.replace(/\s+/g, ' ').trim()); const out = native.prepare(sql).all(...params.map(v => typeof v === 'boolean' ? Number(v) : v)).map(row => ({...row})); d1Rows += out.length; return out;};
   return {sql, bind: (...next) => statement(sql, next), async all() {return {success: true, results: rows(), meta: {}};}, async first(column) {const row = rows()[0] ?? null; return column && row ? row[column] : row;}, async run() {check(); return {success: true, meta: {}};}, async raw() {return rows().map(row => Object.values(row));}};
 };
 const db = {prepare: sql => statement(sql, []), async batch(list) {return Promise.all(list.map(item => item.all()));}, async exec() {throw new Error('no exec from a GET');}};
@@ -191,7 +203,8 @@ const PATHS = (arg('paths', null) || arg('path', '/api/enrichment/footer/status'
 // AIR-586: only the body of the first request is kept (for --dump and the summary). Keeping every body made a series of requests look like a Worker heap that
 // grows by the size of each answer (5 MB of JSON for the view), which is the harness, not the Worker.
 let firstAsked = false;
-const one = async (_, index = 0) => {const keep = !firstAsked; firstAsked = true; const r = await worker.fetch(new Request('https://iptv.vladimino.workers.dev' + PATHS[index % PATHS.length]), env, {waitUntil() {}}); const body = await r.text(); sample(); return {status: r.status, body: keep ? body : ''};};
+const one = async (_, index = 0) => {const keep = !firstAsked; firstAsked = true; const r = await worker.fetch(new Request('https://iptv.vladimino.workers.dev' + PATHS[index % PATHS.length]), env, {waitUntil() {}}); const body = await r.text(); sample(); bodyBytes.push(Buffer.byteLength(body)); return {status: r.status, body: keep ? body : ''};};
+const bodyBytes = [];
 const cpu0 = process.cpuUsage(), t0 = performance.now();
 const results = [];
 for (let i = 0; i < REQUESTS; i++) if (process.argv.includes('--sequential') && arg('paths', null)) for (let index = 0; index < PATHS.length; index++) results.push(await one(null, index));   // one route after the other, as the owner page does after the change
@@ -201,5 +214,5 @@ clearInterval(timer);
 let body = {}; try {body = JSON.parse(results[0].body);} catch {body = {raw: results[0].body.slice(0, 200)};}
 const {generatedAt, ...stable} = body;
 if (DUMP) fs.writeFileSync(DUMP, JSON.stringify(stable, null, 1));
-quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), r2Gets, d1Queries, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
+quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), route: ROUTE, r2Gets, d1Queries, d1Rows, legacyPredictionQueries, relationalPredictionQueries, bodyBytes, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
 fs.rmSync(work, {force: true});
