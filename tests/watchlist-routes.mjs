@@ -693,6 +693,45 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(malformed.ok,false);
   assert.equal(malformed.reason,'malformed_receipt');
  }
+ // Liveness rows are a one-to-one map of the expected (lid, version) keys with 0/1 flags; anything else is unknown, never supersession.
+ {
+  const isLive=sql=>sql.startsWith('WITH c(lid,version)');
+  for(const [label,results] of [['same-length empty rows',[{},{}]],['duplicate key',[{lid:'w1',version:1,later:0,member:1},{lid:'w1',version:1,later:0,member:1}]],['foreign key',[{lid:'w1',version:1,later:0,member:1},{lid:'zz',version:3,later:0,member:1}]],['invalid flag',[{lid:'w1',version:1,later:2,member:1},{lid:'new1',version:3,later:0,member:1}]],['missing row',[{lid:'w1',version:1,later:0,member:1}]]]){
+   const out=await read(rig(made.file,(sql,kind)=>kind==='all'&&isLive(sql)?{results}:undefined));
+   assert.equal(out.ok,false,label);
+   assert.equal(out.reason,'malformed_read',label);
+   assert.equal(out.films,undefined,label+': nothing is attached');
+  }
+  const valid=await read(rig(made.file,(sql,kind)=>kind==='all'&&isLive(sql)?{results:[{lid:'new1',version:1,later:1,member:1},{lid:'w1',version:1,later:0,member:1},{lid:'new1',version:3,later:0,member:1}]}:undefined));
+  assert.equal(valid.ok,true,'a valid one-to-one answer is accepted');
+  assert.equal(valid.films.new1.occurrence.version,3);
+  assert.equal(valid.superseded,1);
+ }
+ // The liveness plan: the receipt history is scanned once, the change history is reached through the snapshot version index and the change key, membership through its key;
+ // nothing is a correlated probe per candidate.
+ {
+  const {spawnSync}=await import('node:child_process');
+  const plan=spawnSync('sqlite3',[made.file],{input:'EXPLAIN QUERY PLAN '+(()=>{const values=["'[{\"lid\":\"w1\",\"version\":1},{\"lid\":\"new1\",\"version\":3}]'","'"+S3+"'",'3',"'"+S3+"'"];let i=0;return Serving.LIVENESS.replace(/\?/g,()=>values[i++]);})()+';',encoding:'utf8'}).stdout.split('\n').map(line=>line.replace(/^[|`\s-]+/,'').trim()).filter(Boolean);
+  assert.ok(!plan.some(line=>/CORRELATED/.test(line)),plan.join('\n'));
+  assert.equal(plan.filter(line=>/^SCAN a\b/.test(line)).length,1,'one pass over the receipt history: '+plan.join(' | '));
+  assert.ok(!plan.some(line=>/^SCAN (w|s|m)\b/.test(line)),'no scan of the change, snapshot or member tables: '+plan.join(' | '));
+  assert.ok(plan.some(line=>/^SEARCH s USING INDEX .*\(version>\?\)/.test(line)));
+  assert.ok(plan.some(line=>/^SEARCH w USING .*\(snapshot_id=\?\)/.test(line)));
+  assert.ok(plan.some(line=>/^SEARCH m USING .*\(snapshot_id=\? AND lid=\?\)/.test(line)));
+ }
+ // A growing receipt history changes neither the answer nor the number of statements of the readout.
+ {
+  const count=async file=>{let n=0;const source=d1Standin(file,{onQuery:async()=>{n++;}});const out=await read(source);return {out,n};};
+  const small=await count(made.file);
+  const file=copy('history');
+  let insert='';
+  for(let i=0;i<1500;i++)insert+=ack('hist-'+i,'added','old'+(i%50),1+(i%3),{state:'cancelled',reason:'superseded'});
+  d1Standin(file).sql(insert);
+  const large=await count(file);
+  assert.equal(large.n,small.n,'the statement count does not grow with the history');
+  assert.deepEqual(Object.keys(large.out.films).sort(),Object.keys(small.out.films).sort());
+  assert.deepEqual(large.out.counts,small.out.counts);
+ }
  // The clock is claimed only from evidence: an open slot needs the live slot row in a non-terminal status.
  const row=extra=>({snapshot_id:'s',kind:'added',lid:'x',version:2,slot_key:'k',committed_at:iso(NOW-86400000),ack_closed_at:null,ack_slot_status:'running',slot_found:'k',slot_closed_at:null,slot_status:'running',programme:RUN2,state:'pending',due_at:T,reason:'slot_unfinished',revision:1,...extra});
  const open=Serving.servingOutcome(row(),{programmeGeneration:RUN2,now:NOW});

@@ -65,9 +65,11 @@ export function wellFormedReceipt(row){
   &&typeof row.slot_key==='string'&&(row.state!=='pending'||validTime(row.due_at));
 }
 
-// The settler's occurrence rule (`occurrenceOf` in watchlist-discovery-settle.js, OCCURRENCE_LIVE in the receipt writer), for every candidate in ONE statement: a later receipt of the
-// same lid in ANY state, or a later Watchlist change of the lid, supersedes the occurrence; otherwise it is live only while the lid is a member of the pinned snapshot.
-const LIVENESS="SELECT json_extract(c.value,'$.lid') AS lid, json_extract(c.value,'$.version') AS version, EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.lid=json_extract(c.value,'$.lid') AND a.watchlist_version>CAST(json_extract(c.value,'$.version') AS INTEGER)) OR EXISTS (SELECT 1 FROM watchlist_change w JOIN watchlist_snapshot s ON s.snapshot_id=w.snapshot_id WHERE w.lid=json_extract(c.value,'$.lid') AND s.version>CAST(json_extract(c.value,'$.version') AS INTEGER)) AS later, EXISTS (SELECT 1 FROM watchlist_snapshot s JOIN watchlist_member m ON m.snapshot_id=s.snapshot_id WHERE s.snapshot_id=? AND s.version=? AND m.lid=json_extract(c.value,'$.lid')) AS member FROM json_each(?) c";
+// The settler's occurrence rule (`occurrenceOf` in watchlist-discovery-settle.js, OCCURRENCE_LIVE in the receipt writer), for every candidate in ONE set-based statement: a later
+// receipt of the same lid in ANY state, or a later Watchlist change of the lid, supersedes the occurrence; otherwise it is live only while the lid is a member of the pinned snapshot.
+// Neither history has a lid-leading index, so nothing is probed per candidate: the receipt history is read ONCE, grouped by lid, and the change history only for snapshot versions
+// above the oldest candidate (the unique version index, then the change primary key prefix). Membership is the member primary key. tests/watchlist-routes.mjs pins this plan.
+export const LIVENESS="WITH c(lid,version) AS (SELECT json_extract(value,'$.lid'), CAST(json_extract(value,'$.version') AS INTEGER) FROM json_each(?)), pin(ok) AS (SELECT EXISTS (SELECT 1 FROM watchlist_snapshot WHERE snapshot_id=? AND version=?)), ack(lid,v) AS MATERIALIZED (SELECT a.lid, MAX(a.watchlist_version) FROM watchlist_discovery_ack a WHERE a.lid IN (SELECT lid FROM c) GROUP BY a.lid), chg(lid,v) AS MATERIALIZED (SELECT w.lid, MAX(s.version) FROM watchlist_snapshot s JOIN watchlist_change w ON w.snapshot_id=s.snapshot_id WHERE s.version>(SELECT MIN(version) FROM c) AND w.lid IN (SELECT lid FROM c) GROUP BY w.lid) SELECT c.lid AS lid, c.version AS version, (COALESCE(ack.v,0)>c.version OR COALESCE(chg.v,0)>c.version) AS later, (pin.ok=1 AND m.lid IS NOT NULL) AS member FROM c CROSS JOIN pin LEFT JOIN ack ON ack.lid=c.lid LEFT JOIN chg ON chg.lid=c.lid LEFT JOIN watchlist_member m ON m.snapshot_id=? AND m.lid=c.lid";
 
 // The typed refusal state of a lid's identity proposition through the ADR 0241 ledger reduction and the same family status the refusal writer checks: 'recorded' | 'none_recorded' |
 // 'unavailable' (family not installed) | 'conflict' (the withdrawal walk does not settle) | 'unknown' (a damaged schema). Read-only; the family status is read once per readout.
@@ -85,6 +87,24 @@ export function ledgerRefusalOf(source){
 // `refusalOf(lid)` answers one of those states; the default is `ledgerRefusalOf(source)`.
 // A recorded in-force refusal (a TV, video, adult or import-refused policy answer) turns the silent `identity_unresolved` into `identity_refused`: still pending, never success,
 // absence or a terminal failure, and it keeps its ceiling breach. A refusal is evidence, not proof of absence (ADR 0241 decision 6).
+// Exactly one row per expected (lid, version), each with a 0/1 `later` and `member`. Anything absent, duplicated, foreign or malformed is null: the caller reports `malformed_read`.
+const flag=value=>typeof value==='bigint'?Number(value):value;
+export function liveness(candidates,out){
+ if(!out||!Array.isArray(out.results))return null;
+ const expected=new Set(candidates.map(row=>row.lid+'\u0000'+Number(row.version)));
+ if(expected.size!==candidates.length||out.results.length!==expected.size)return null;
+ const live=new Map();
+ for(const item of out.results){
+  if(!item||typeof item!=='object'||typeof item.lid!=='string')return null;
+  const version=flag(item.version),later=flag(item.later),member=flag(item.member);
+  if(!Number.isInteger(version)||(later!==0&&later!==1)||(member!==0&&member!==1))return null;
+  const key=item.lid+'\u0000'+version;
+  if(!expected.has(key)||live.has(key))return null;
+  live.set(key,later===0&&member===1);
+ }
+ return live;
+}
+
 // `snapshot` is the Watchlist snapshot the response was composed from ({version, snapshotId}); membership, liveness and completeness are bound to it. Without a provable pin
 // nothing is attached. A promotion during the read (the current pointer is re-read last) leaves the readout `moved`, incomplete and unattached.
 export async function readServingReadout(source,{memberLids=[],snapshot=null,programmeGeneration=null,now=Date.now(),refusalOf=ledgerRefusalOf(source),limit=SERVING_LIMIT}={}){
@@ -118,9 +138,9 @@ export async function readServingReadout(source,{memberLids=[],snapshot=null,pro
  let live=new Map();
  if(candidates.length){
   try{
-   const out=await db.prepare(LIVENESS).bind(snapshot.snapshotId,pinVersion,JSON.stringify(candidates.map(row=>({lid:row.lid,version:Number(row.version)})))).all();
-   if(!out||!Array.isArray(out.results)||out.results.length!==candidates.length)return {ok:false,reason:'malformed_read'};
-   for(const item of out.results)live.set(item.lid+'\u0000'+Number(item.version),Number(item.later)===0&&Number(item.member)===1);
+   const out=await db.prepare(LIVENESS).bind(JSON.stringify(candidates.map(row=>({lid:row.lid,version:Number(row.version)}))),snapshot.snapshotId,pinVersion,snapshot.snapshotId).all();
+   live=liveness(candidates,out);
+   if(!live)return {ok:false,reason:'malformed_read'};
   }catch{return {ok:false,reason:'unavailable'};}
  }
  let superseded=0;
