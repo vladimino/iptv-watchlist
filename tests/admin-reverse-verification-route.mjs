@@ -122,12 +122,13 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  assert.equal(worker.split('adminReverseVerificationRoute(').length-1,1,'one call site');
  const built=fs.existsSync('dist/server/index.js')?fs.readFileSync('dist/server/index.js','utf8'):'';
  if(built)assert.match(built,/const REVERSE_VERIFICATION_GRANT=null;/,'the built Worker carries the null grant');
+ if(built)assert.match(built,/const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object\.freeze\(\{phase:'search_diagnostic',ids:Object\.freeze\(\['27205'\]\),pinDigest:'P0\.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T13:00:00\.000Z'\}\);/,'the built Worker carries the temporary diagnostic envelope');
 }
 
 // ===== 3. preview is read-only: SELECTs, no source request, and says why execution is refused =====
 {
  const before=effects();
- const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
+ const answer=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.equal(answer.status,200,JSON.stringify(answer));
  assert.deepEqual([answer.body.executable,answer.body.refusal,answer.body.committed,answer.body.by],[false,'no_grant',false,'owner@example.test']);
  assert.deepEqual(answer.body.pins,{schemaVersion:67,upstreamMode:'enforce',cooldownUntil:null,watchlistDue:false,syncSlotLive:false,syncMode:'cloudflare',syncEpoch:1,syncQuarantine:null,watchlistAuthority:{mode:'d1',generation:2,writes:'open'},ratingsPipeline:'idle',admission:{state:'d1',generation:2}});
@@ -140,7 +141,7 @@ const quiet=before=>assert.deepEqual(effects(),before,'no database statement and
  const noAdmission=await post(preview);
  assert.deepEqual([noAdmission.status,noAdmission.body.unreadable,noAdmission.body.pins],[200,['admission_marker','ratings_pipeline'],null]);
  state.fail=/upstream_cooldown/;
- const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,readRatings:RATINGS}});
+ const broken=await post(preview,{seam:{readAdmission:ADMISSION,readRatings:RATINGS}});
  assert.deepEqual([broken.status,broken.body.unreadable,broken.body.pins],[200,['cooldown'],null]);
  state.fail=null;
  // with a matching grant the preview is executable: no intent store exists for Phase 1
@@ -249,6 +250,83 @@ const seamFor=over=>({grant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImp
  const sent=world.calls.length;
  assert.equal(uncertain.body.stopped.reason,'preflight_uncertain:tmdb_unavailable');
  assert.equal(world.calls.length,sent);
+}
+
+
+// ===== 6. the AIR-825 search diagnostic: the same route, its OWN grant, exactly one id, at most one physical GET =====
+{
+ const DIAG={action:'run',phase:'search_diagnostic',ids:['27205']};
+ const SEARCH_URL='https://letterboxd.com/search/tmdb%3A27205/';
+ assert.equal(REVERSE.REVERSE_SEARCH_DIAGNOSTIC_GRANT.pinDigest,'P0.515d4c82e7d6d35e9f95961b56b5647b','the temporary envelope (owner GO 2026-12-13); the no-grant refusals below pass a null grant through the seam');
+ // a run without a diagnostic grant refuses before its first effect, a Phase 1 grant does not authorize it, and the id set must be exactly one id
+ let before=effects();
+ for(const body of [DIAG,{...DIAG,pinDigest:live.digest}]){
+  const answer=await post(body,{seam:{diagnosticGrant:null}});
+  assert.deepEqual([answer.status,answer.body.error,answer.body.reason,answer.body.committed],[409,'execution_not_authorized','no_grant',false],JSON.stringify(body));
+ }
+ const withPhase1=await post({...DIAG,pinDigest:live.digest},{seam:{...seamFor(),diagnosticGrant:null}});
+ assert.deepEqual([withPhase1.status,withPhase1.body.reason],[409,'no_grant'],'a Phase 1 grant never authorizes the diagnostic');
+ quiet(before);
+ for(const ids of [[],['27205','603'],IDS])assert.deepEqual(await post({...DIAG,ids}),{status:400,body:{error:'invalid_ids'}},JSON.stringify(ids));
+ assert.deepEqual(await post({...DIAG,phase:'phase3'}),{status:400,body:{error:'invalid_phase'}});
+ quiet(before);
+ // preview is read-only and names the refusal
+ const diagGrant={phase:'search_diagnostic',ids:['27205'],pinDigest:live.digest,expiresAt:new Date(Date.now()+3600000).toISOString()};
+ const calls0=world.calls.length;
+ const pv=await post({...DIAG,action:'preview'},{seam:{diagnosticGrant:null,readAdmission:ADMISSION,readRatings:RATINGS}});
+ assert.deepEqual([pv.status,pv.body.executable,pv.body.refusal,pv.body.committed],[200,false,'no_grant',false]);
+ const pvOpen=await post({...DIAG,action:'preview',pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS}});
+ assert.deepEqual([pvOpen.body.executable,pvOpen.body.refusal],[true,null]);
+ assert.equal(world.calls.length,calls0,'a preview sends nothing');
+ // scope, expiry and pins never widen
+ const refusedRun=async(body,reason,seam)=>{const answer=await post(body,{seam:{readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false,...seam}});assert.deepEqual([answer.status,answer.body.reason],[409,reason],reason);};
+ const sent0=world.calls.length;
+ await refusedRun({...DIAG,ids:['603'],pinDigest:live.digest},'ids_not_authorized',{diagnosticGrant:diagGrant});
+ await refusedRun({...DIAG,pinDigest:'P0.'+'d'.repeat(32)},'pin_mismatch',{diagnosticGrant:diagGrant});
+ await refusedRun({...DIAG,pinDigest:live.digest},'grant_expired',{diagnosticGrant:{...diagGrant,expiresAt:new Date(Date.now()-1000).toISOString()}});
+ await refusedRun({...DIAG,pinDigest:live.digest},'grant_invalid',{diagnosticGrant:{...diagGrant,ids:['27205','603']}});
+ assert.equal(world.calls.length,sent0,'every refusal sends nothing');
+ // the authorized run: ONE physical GET of the exact search URL, the candidate is NOT followed, no preflight (no TMDB request), bounded counts only
+ const cooldown0=writes.length;
+ const coordinator=coordinatorFor();
+ const ran=await post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator,yieldToWatchlist:async()=>false}});
+ assert.equal(ran.status,200,JSON.stringify(ran.body));
+ assert.deepEqual(world.calls.slice(sent0),[SEARCH_URL],'exactly one request, the exact search URL');
+ assert.deepEqual([ran.body.action,ran.body.phase,ran.body.outcome,ran.body.tmdb,ran.body.stopped],['run','search_diagnostic','captured','27205',null]);
+ assert.deepEqual(ran.body.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}});
+ assert.equal(ran.body.observation.structure.lazyPosterTags,1);assert.equal(ran.body.observation.candidateCount,1);
+ assert.ok(!JSON.stringify(ran.body).includes('toy-soldiers'),'no slug or page text is returned');
+ assert.equal(writes.length,cooldown0,'a read answer writes nothing');
+ // a shape-valid component-class value (a canary) never leaves the route, and a failed capture is a typed `failed` outcome with one request and zero preflight
+ const sent2=world.calls.length;
+ const canary='CANARY-Inception-secret-title';
+ const html=`<html><body><div data-component-class="${canary}"></div><div data-component-class="LazyPoster" data-item-link="/film/toy-soldiers/"></div></body></html>`;
+ const own=async(fetcher)=>post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl:fetcher,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false}});
+ const seen=[];
+ const shaped=await own(async url=>{seen.push(String(url));return http(200,html,{'content-type':'text/html'});});
+ assert.equal(shaped.body.outcome,'captured');assert.equal(shaped.body.failure,null);
+ assert.deepEqual(shaped.body.observation.structure.componentClasses,[{name:'LazyPoster',count:1}]);assert.equal(shaped.body.observation.structure.unknownComponentTags,1);
+ assert.ok(!JSON.stringify(shaped.body).includes(canary),'no raw upstream attribute value in the route answer');
+ assert.deepEqual(seen,[SEARCH_URL]);
+ for(const [label,fetcher,cause,reason] of [
+  ['rejected fetch',async()=>{throw new Error('connection reset');},'network',null],
+  ['unreadable body',async()=>({status:200,headers:headersOf({}),body:null,text:async()=>{throw new Error('read');}}),'network','body_unreadable'],
+  ['over-cap body',async()=>http(200,'<html>'+'x'.repeat(2*1024*1024+10)),'network','body_truncated'],
+ ]){
+  const failedRun=await own(fetcher);
+  assert.equal(failedRun.status,200,label);
+  assert.deepEqual([failedRun.body.outcome,failedRun.body.stopped,failedRun.body.failure],['failed',null,{cause,reason}],label);
+  assert.deepEqual(failedRun.body.requests,{preflight:{total:0},transport:{total:1,search:1,shortlink:0,film:0,tmdb_import:0,other:0}},label);
+  assert.ok(!('structure' in failedRun.body.observation),label+': no structural result');
+ }
+ assert.equal(world.calls.length,sent2,'the own fetchers never touch the shared world');
+ // a signal answer is recorded once and nothing else is sent
+ world.statuses['27205']=429;
+ const sent1=world.calls.length;
+ const limited=await post({...DIAG,pinDigest:live.digest},{seam:{diagnosticGrant:diagGrant,readAdmission:ADMISSION,readRatings:RATINGS,fetchImpl,coordinator:coordinatorFor(),yieldToWatchlist:async()=>false}});
+ delete world.statuses['27205'];
+ assert.deepEqual([limited.status,limited.body.outcome,limited.body.stopped],[200,'stopped',{reason:'signal'}]);
+ assert.deepEqual(world.calls.slice(sent1),[SEARCH_URL]);
 }
 
 console.log('admin-reverse-verification-route: ok');

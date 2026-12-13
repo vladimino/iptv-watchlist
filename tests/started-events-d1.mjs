@@ -33,9 +33,12 @@ const mark=async(env,id='tmdb_11')=>(await StartedD1.readMark(env,id)).mark;
 const eventRow=(file,id)=>sql(file,`SELECT seq,type,origin,occurred_at,gen,rev,details FROM event_record WHERE id='${id}'`)[0]??null;
 const refRow=(file,id)=>sql(file,`SELECT role,ord,source_kind,source_ref,title,year,tmdb,film_id FROM event_ref WHERE event_id='${id}'`);
 
-// ---- inert: nothing of the runtime reaches the adapter ----------------------------------------------------------------------------------------------------------------------
+// ---- AIR-720: the Worker reaches the adapter through the bundle scope only; the delivery stays the one of the marker route -------------------------------------------------------
 {
- for(const file of ['src/worker.js','build.mjs','src/started-d1.js','src/letterboxd-sync.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('started-events-d1'),file+' does not reference the adapter');
+ for(const file of ['src/worker.js','src/started-d1.js','src/letterboxd-sync.js'])assert.ok(!/from\s+'[^']*started-events-d1/.test(fs.readFileSync(file,'utf8')),file+' does not import the adapter module');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes("src/started-events-d1.js"),'the bundle scopes the adapter');
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ assert.ok(worker.includes('StartedEventsD1.commitMarkVisible')&&worker.includes('StartedEventsD1.repeatMark'),'the started route delivers through the adapter');
 }
 
 // ---- the mapping is the history import's own, so a witness replays an archive identity to the same digest ---------------------------------------------------------------------

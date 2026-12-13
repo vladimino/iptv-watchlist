@@ -285,6 +285,9 @@ export const FILES={
  "letterboxd-reverse-verification.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-search-diagnostic.mjs": {
+  "suite": "core"
+ },
  "admin-reverse-verification-route.mjs": {
   "suite": "core"
  },
@@ -341,6 +344,28 @@ export const FILES={
  },
  "historical-inferred-claim.mjs": {
   "suite": "core"
+ },
+ "historical-inferred-claim-bundle.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-correction.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-fresh-witness.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-races.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-runner.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-runner-bounds.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-support.mjs": {
+  "suite": "support",
+  "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
  },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
@@ -600,6 +625,30 @@ export const FILES={
  "event-record-publisher.mjs": {
   "suite": "core"
  },
+ "event-generation-staging.mjs": {
+  "suite": "core"
+ },
+ "events-d1-http-env.mjs": {
+  "suite": "core"
+ },
+ "event-authority-switch.mjs": {
+  "suite": "core"
+ },
+ "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
+ "events-history-import-bound-transport.mjs": {
+  "suite": "core"
+ },
+ "events-d1-switch-scroll.mjs": {
+  "suite": "core"
+ },
+ "event-write-admission.mjs": {
+  "suite": "core"
+ },
+ "events-size-bounds.mjs": {
+  "suite": "core"
+ },
  "prediction-event-visibility-d1.mjs": {
   "suite": "core"
  },
@@ -659,6 +708,9 @@ export const FILES={
  "events-per-tick-r2-cleanup.mjs": {
   "suite": "core"
  },
+ "events-per-tick-d1-retire.mjs": {
+  "suite": "core"
+ },
  "events-per-tick-retirement.mjs": {
   "suite": "core"
  },
@@ -697,6 +749,21 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-slot-close-d1-events.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-slot-event-route.mjs": {
+  "suite": "core"
+ },
+ "worker-events-route.mjs": {
+  "suite": "core"
+ },
+ "events-c2-rehearsal.mjs": {
+  "suite": "core"
+ },
+ "events-d1-presentation.mjs": {
+  "suite": "core"
+ },
+ "epg-lifecycle-d1-route.mjs": {
   "suite": "core"
  },
  "started-events-d1.mjs": {
@@ -1664,6 +1731,10 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
+ "film-search-r2-harness.mjs": {
+  "suite": "core",
+  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+ },
  "film-search-w2-adapter.mjs": {
   "suite": "core",
   "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."
@@ -1819,6 +1890,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-population-moods.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-computed-diagnostics.mjs": {
   "suite": "core"
  },
  "film-prediction-consumer-composition.mjs": {

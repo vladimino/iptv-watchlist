@@ -24,8 +24,9 @@
 // WHAT THE MAPPER NEVER DOES: drop a field, invent a ref, guess an owner disposition, coerce a value it cannot reproduce, or accept an object whose reconstructed legacy body differs
 // from the stored one. An object the mapper cannot reproduce is an exception with evidence.
 import {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION} from './event-authority.js';
+import {legacyShape} from './event-legacy-shape.js';
 import {CLASS as COHORT_CLASS,EVENT_TYPE as COHORT_EVENT_TYPE,classifyObject as classifyCohortObject} from './events-per-tick-cohort.js';
-import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent} from './event-record-store.js';
+import {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent,validateEventStaged} from './event-record-store.js';
 
 export const TOOL_VERSION='events-history-import/1';
 export const MAPPING_VERSION=1;
@@ -110,7 +111,8 @@ function moveLists(holder,roles,{keys,sourceKind,rename}){
  return {refs,rest};
 }
 // -> {ok:true, event, normalized:[...], stats} | {ok:false, code, evidence}
-export function mapLegacyObject(key,bytes){
+// `wide`: ONLY the history import's own passes set it (the archive details bound is the 2,000,000-byte column, transported with bound parameters); every live writer maps with the 90,000-byte inline bound.
+export function mapLegacyObject(key,bytes,{staged=false,wide=false}={}){
  const parsed=parseLegacyKey(key);
  if(!parsed.ok)return {ok:false,code:parsed.code,evidence:{reason:'key_grammar'}};
  let text;
@@ -160,7 +162,7 @@ export function mapLegacyObject(key,bytes){
  }
  const event={id:parsed.id,type,occurredAt:occurred,phase,details:JSON.parse(JSON.stringify(details)),refs,sources};
  let checked;
- try{checked=validateEvent(event);}
+ try{checked=staged?validateEventStaged(event):validateEvent(event,{archive:true,wide});}
  catch(error){
   const code=error?.code==='event_inline_bound_exceeded'?'inline_bound_exceeded':'invalid_event';
   return {ok:false,code,evidence:{reason:String(error?.code??'validate'),refs:refs.length,sources:sources.length,detailsBytes:bytesOf(JSON.stringify(details))}};
@@ -180,29 +182,9 @@ const maxFieldBytes=event=>{
 };
 // The inverse of the map, from the mapped (or stored) Event back to the legacy object.
 export function reconstructLegacy(event){
- const body={...event.details,id:event.id,type:event.type,at:event.occurredAt};
- const byRole=new Map();
- for(const ref of [...event.refs].sort((a,b)=>a.role<b.role?-1:a.role>b.role?1:a.ord-b.ord)){
-  if(!byRole.has(ref.role))byRole.set(ref.role,[]);
-  byRole.get(ref.role).push(ref);
- }
- const film=ref=>{
-  const out={id:ref.sourceRef,title:ref.title??null,year:ref.year??null};
-  for(const key of ['tmdb','rating','ratingObservedAt','previousRating'])if(ref[key]!=null)out[key]=ref[key];
-  if(ref.explainedBy!=null)out.explainedBy=typeof ref.explainedBy==='string'?JSON.parse(ref.explainedBy):ref.explainedBy;
-  return out;
- };
- if(event.type==='watchlist'){
-  for(const role of WATCHLIST_ROLES)if(byRole.has(role))body[role]=byRole.get(role).map(film);
- }else if(event.type==='ratings'&&isObject(body.details)){
-  const groups={};
-  for(const role of RATINGS_ROLES)if(byRole.has(role))groups[role]=byRole.get(role).map(ref=>{const out=film(ref);if(out.previousRating!==undefined){out.from=out.previousRating;delete out.previousRating;}return out;});
-  body.details={...body.details,...groups};
- }else if((event.type==='started'||event.type==='unstarted')&&byRole.has('film')){
-  const {id,title,year,tmdb}=film(byRole.get('film')[0]);
-  body.film={id,title,year,...(tmdb!==undefined?{tmdb}:{})};
- }
- return body;
+ // ONE inverse mapping (AIR-720 P1.1a): the served-shape restoration of src/event-legacy-shape.js, the same function the D1 feed route applies, so the import self-proof, the parity check and the
+ // renderers can never disagree about the legacy shape.
+ return legacyShape({...event.details,id:event.id,type:event.type,at:event.occurredAt},event.refs);
 }
 // The comparison form of a legacy object: sorted JSON, with the documented normalizations applied to BOTH sides (a null optional film field equals an absent one; a numeric tmdb
 // equals its decimal text, because the served shape is text; `at` is compared in its 24-character form).
@@ -239,7 +221,7 @@ export async function importAuthority(env){
 // EVERY write batch of the tool starts with the legacy `r2` fence (src/event-authority.js): a switch that lands between the authority read and the batch aborts the whole batch, and the
 // refusal surfaces as `event_authority_stale`. The archive publisher fences its own batch; this covers the manifest, pass, exception and disposition writes.
 async function fenced(env,authority,statements){
- try{return await env.DB.batch([fenceStatement(env,legacyBatchCondition(authority)),...statements]);}
+ try{return await env.DB.batch([fenceStatement(env,legacyBatchCondition(authority,{allowClosed:true})),...statements]);}
  catch(error){
   if(FENCE_VIOLATION.test(String(error?.message??error)))throw fault('event_authority_stale');
   throw error;
@@ -357,7 +339,7 @@ export async function readPass(env,source,{limit=Infinity,after=null,clock=nowIs
   if(got.status===404){report.gone.push(row.legacy_key);continue;}
   if(got.status===412){report.changed.push(row.legacy_key);continue;}
   report.read++;
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   const bind=[got.etag,got.digest,got.body.length,row.legacy_key,row.etag];
   const statements=[env.DB.prepare(SUPERSEDE).bind(row.legacy_key,row.etag)];
   if(mapped.ok){
@@ -483,7 +465,7 @@ export async function applySweep(env,source,{after=null,pageSize=200,maxRows=Inf
 async function applyOne(env,source,authority,row,report,passId){
  const got=await fetchBound(source,row);
  if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
- const mapped=mapLegacyObject(row.legacy_key,got.body);
+ const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
  if(!mapped.ok){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest,size:got.body.length},passId);report.exceptions++;return null;}
  const digest=await digestOf(eventBody({...mapped.event}));
  const witness=[];
@@ -527,7 +509,7 @@ async function applyGroup(env,source,authority,siblings,report,passId,done){
  const load=async row=>{
   const got=await fetchBound(source,row);
   if(got.skip){report.skipped.push({key:row.legacy_key,reason:skipReason(got)});return null;}
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   if(!mapped.ok){if(row.state==='held'){await exceptionFor(env,authority,row,mapped.code,{...mapped.evidence,digest:got.digest},passId);report.exceptions++;}return null;}
   return {got,mapped,digest:await digestOf(eventBody({...mapped.event}))};
  };
@@ -688,8 +670,104 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
  // Acceptance binds to the latest ATTEMPTED pass: an abandoned or still open listing newer than the last complete one (a final attempt that failed before reaching new keys, for instance) voids it
  // until a fresh complete `final` pass and its parity exist.
  const newerAttempt=latest!==null&&await count("SELECT count(*) AS n FROM event_import_pass WHERE pass_id>?",latest)>0;
- const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest};
- return {ready,accepted:ready&&!Object.values(acceptance).some(Boolean),latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance};
+ // The counts the ACCEPTED parity was computed over (`checked` manifest objects, `order.feed` archive rows) are the baseline the switch binds to; they must equal the rows that exist at this moment, and the same call samples the
+ // disposition and exception rows of the accepted state. They are carried in the result, never re-sampled later.
+ const live={manifest:await count("SELECT count(*) AS n FROM event_import_manifest"),archive:await count("SELECT count(*) AS n FROM event_record WHERE origin='archive'"),dispositions:await count("SELECT count(*) AS n FROM event_import_disposition"),exceptions:await count("SELECT count(*) AS n FROM event_import_exception")};
+ const parityCounts=parity!==undefined&&Number.isInteger(parity.checked)&&Number.isInteger(parity.order?.feed)?{manifest:parity.checked,archive:parity.order.feed}:null;
+ const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest,
+  parityCountsMissing:parity!==undefined&&parityCounts===null,parityCountsMoved:parityCounts!==null&&(parityCounts.manifest!==live.manifest||parityCounts.archive!==live.archive)};
+ const accepted=ready&&!Object.values(acceptance).some(Boolean);
+ return {ready,accepted,latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance,...(accepted?{acceptedCounts:{...live}}:{})};
+}
+// ---- the guarded marker switch (H-4) -------------------------------------------------------------------------------------------------
+// ONE batch, committed atomically: the commit-time condition binds the switch to the facts that make it safe (the marker still `r2` at generation 0, the temporary write admission CLOSED, ZERO unresolved legacy
+// registrations, the accepted latest complete `final` pass still the latest and stable with nothing newer, no open exception, no unread, held or absent object, and the manifest and archive row counts the
+// parity was computed against), then the one UPDATE, then the assertion that it changed exactly one row. A false condition aborts the whole batch and the marker stays `r2`. Nothing here authorizes the switch: it
+// is the statement the owner-approved L3 window runs under the recorded GO, and it is inert until then.
+const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
+// Live `seq` continuity (ADR 0240 decision 6): the D1 live counter (the highest of the AUTOINCREMENT counter and the stored rows) must already be at or above the highest `seq` the legacy publication index ever served (`event_publication`,
+// the `head.seq` of today's merged reader), otherwise the first live Event after the switch would sit at or below an open tab's watermark and its toast would be missed. The served high-water is DURABLE: the index is insert-only
+// (no update or delete trigger path), so it is the higher of its AUTOINCREMENT counter and its stored maximum. The switch REFUSES while the counter is behind; seeding it is the separate, exact, owner-reviewed step of the C2 envelope
+// (`seedSeqCounter`, run AFTER the positive drain (H-2/H-2a) and BEFORE H-4 inside the same exact C2 envelope, from a fresh `seqContinuity` read after the drain, never inside the switch batch and never by a synthetic Event).
+// H-0 only REPORTS the served high-water: a legacy writer may still publish during H-1/H-2, so the final target is read after the drain, and the seed batch carries a commit-time `served <= target` fence.
+const COUNTER="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))";
+const SERVED="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_publication'),0),coalesce((SELECT max(seq) FROM event_publication),0))";
+export const SEQ_CONTINUITY=SERVED+"<="+COUNTER;
+// Read-only H-0 report: the legacy served high-water, the D1 record counter and whether the counter is behind.
+export async function seqContinuity(env){
+ const row=await first(env,"SELECT "+SERVED+" AS served,"+COUNTER+" AS counter");
+ const served=Number(row.served),counter=Number(row.counter);
+ return {served,counter,behind:served>counter};
+}
+// The minimal monotonic seed, one guarded batch: only before the switch (marker `r2` generation 0), only upward (a lower target is refused, an existing higher counter is never lowered), the target at or above the served
+// high-water and within a sanity bound of it, then a read-back fence that the counter is at the target. It writes only the counter row of `event_record` in sqlite_sequence: no Event, no synthetic publication. Provider
+// acceptance of a sqlite_sequence write is NOT proved offline; it is a named live check of the envelope that carries this step.
+export const SEQ_SEED_MAX_ABOVE=1000000;
+export async function seedSeqCounter(env,{target}={}){
+ if(!Number.isSafeInteger(target)||target<1)throw switchError('event_seed_invalid_target');
+ const before=await seqContinuity(env);
+ if(target<before.served||target>before.served+SEQ_SEED_MAX_ABOVE)throw switchError('event_seed_invalid_target',{served:before.served,target});
+ if(target<=before.counter)return {seeded:false,counter:before.counter,served:before.served};
+ const authority=await readEventAuthority(env);
+ if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_seed_marker_not_r2');
+ const statements=[
+  fenceStatement(env,{sql:"EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0) AND "+COUNTER+"<? AND "+SERVED+"<=?",params:[target,target]}),
+  env.DB.prepare("INSERT INTO sqlite_sequence (name,seq) SELECT 'event_record',? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='event_record')").bind(target),
+  env.DB.prepare("UPDATE sqlite_sequence SET seq=? WHERE name='event_record' AND seq<?").bind(target,target),
+  fenceStatement(env,{sql:COUNTER+">=?",params:[target]}),
+ ];
+ try{await env.DB.batch(statements);}
+ catch(error){
+  const after=await seqContinuity(env).catch(()=>null);
+  if(after&&after.counter>=target)return {seeded:true,lostReply:true,counter:after.counter,served:after.served};
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_seed_refused','condition_false');
+  throw switchError('event_seed_unavailable');
+ }
+ const after=await seqContinuity(env);
+ if(after.counter<target)throw switchError('event_seed_unavailable','not_read_back');
+ return {seeded:true,lostReply:false,counter:after.counter,served:after.served};
+}
+export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
+ +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
+ +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
+ +" AND (SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1)=?"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id>?)"
+ +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0)"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_exception WHERE state='open')"
+ +" AND NOT EXISTS (SELECT 1 FROM event_import_manifest WHERE state IN ('listed','changed','held') OR last_pass<?)"
+ +" AND (SELECT count(*) FROM event_import_manifest)=?"
+ +" AND (SELECT count(*) FROM event_record WHERE origin='archive')=?"
+ +" AND (SELECT count(*) FROM event_import_disposition)=?"
+ +" AND (SELECT count(*) FROM event_import_exception)=?"
+ +" AND "+SEQ_CONTINUITY;
+export async function switchAuthority(env,{readiness,switchedAt}={}){
+ if(!readiness||readiness.accepted!==true||!Number.isInteger(readiness.latestCompletePass))throw switchError('event_switch_not_accepted');
+ if(typeof switchedAt!=='string'||switchedAt.length!==24)throw switchError('event_switch_invalid_time');
+ const authority=await readEventAuthority(env);
+ if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_switch_marker_not_r2');
+ if(!authority.admission?.installed||authority.admission.closed!==true)throw switchError('event_switch_admission_open');
+ const pass=readiness.latestCompletePass;
+ // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
+ const counts=readiness.acceptedCounts;
+ if(!counts||!['manifest','archive','dispositions','exceptions'].every(key=>Number.isInteger(counts[key])))throw switchError('event_switch_not_accepted','counts_missing');
+ const continuity=await seqContinuity(env);
+ if(continuity.behind)throw switchError('event_switch_seq_behind',{served:continuity.served,counter:continuity.counter});
+ const statements=[
+  fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
+  env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
+  fenceStatement(env,{sql:'changes() = 1',params:[]}),
+ ];
+ try{await env.DB.batch(statements);}
+ catch(error){
+  // A lost reply is read back, never re-run: the marker at `d1` generation 1 means the switch happened.
+  const after=await readEventAuthority(env).catch(()=>null);
+  if(after&&eventRoute(after)==='d1'&&after.generation===1)return {switched:true,lostReply:true};
+  if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_switch_refused','condition_false');
+  throw switchError('event_switch_unavailable');
+ }
+ const after=await readEventAuthority(env);
+ if(!(eventRoute(after)==='d1'&&after.generation===1))throw switchError('event_switch_unavailable','not_read_back');
+ return {switched:true,lostReply:false};
 }
 export async function manifestCounts(env){
  const states=await rows(env,"SELECT state,count(*) AS n FROM event_import_manifest GROUP BY state ORDER BY state");
@@ -736,7 +814,7 @@ export async function verifyParity(env,source){
    if(await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))mismatch('evidence_registered');
    continue;
   }
-  const mapped=mapLegacyObject(row.legacy_key,got.body);
+  const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
   if(!mapped.ok){mismatch('unmappable_now');continue;}
   if(row.applied_etag!==row.etag||Number(row.mapping_version)!==MAPPING_VERSION)mismatch('applied_stale');
   if(await digestOf(eventBody({...mapped.event}))!==row.applied_digest)mismatch('applied_digest');
@@ -798,7 +876,7 @@ export async function measureCorpus(source,{maxPages=Infinity}={}){
    report.bytes+=got.body.length;
    const parsed=parseLegacyKey(object.key);
    if(parsed.ok)(report.idsByKeys[parsed.id]=report.idsByKeys[parsed.id]||[]).push(object.key);
-   const mapped=mapLegacyObject(object.key,got.body);
+   const mapped=mapLegacyObject(object.key,got.body,{wide:true});
    if(!mapped.ok){report.exceptions[mapped.code]=(report.exceptions[mapped.code]||0)+1;continue;}
    report.mapped++;
    report.types[mapped.event.type]=(report.types[mapped.event.type]||0)+1;

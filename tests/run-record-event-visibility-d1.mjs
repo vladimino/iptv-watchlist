@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import * as V from '../src/run-record-event-visibility-d1.js';
 import * as Store from '../src/event-record-store.js';
@@ -675,12 +676,73 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  }
 }
 
-// ---- inert: no src file imports the adapter; the legacy delivery is unchanged ---------------------------------------------------------------------------------------------------------------------------------------
+// ---- AIR-720 P1.4a: the WIDE watchlist through the staged contract, composed with the REAL checkpoint save -------------------------------------------------------------------------------------------------
+// ADR 0240 decision 7 over the real carrier: the uncapped diff is staged under the caller's FINITE grant, and its finalization joins the checkpoint batch (so the pending mark clears or rolls back WITH the Event).
+{
+ const CARRIER=fs.readFileSync('migrations/staged/event-generation-staging.sql','utf8');
+ const wide=(n=1100)=>[epgEvent(),watchlistEvent({added:Array.from({length:n},(_,i)=>film(100+i)),removed:[]})];
+ const staged=async(n=1100)=>{
+  const w=world();
+  const done=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<28});assert.equal(done.status,0,done.stderr);
+  return {w,run:await completed(w,{events:wide(n)})};
+ };
+ const stageRows=file=>count(file,'event_stage');
+ // 1. a grant that cannot cover the Event leaves it OWED: typed defer, the mark and the run record untouched, nothing visible
+ {
+  const {w,run}=await staged();const before=revisionOf(w.file);
+  const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),stageBudget:6});
+  assert.equal(out.outcome,'pending');assert.equal(out.code,'event_stage_in_progress');
+  assert.equal(revisionOf(w.file),before,'no save');assert.ok(run.watchlistEventPending,'the mark stays');
+  assert.equal(count(w.file,'event_record','id=\'run-1-watchlist\''),0);
+ }
+ // 2. the default grant covers it: ONE atomic checkpoint batch, the mark cleared in the same save, the set sealed and drained into the parent
+ {
+  const {w,run}=await staged();
+  const out=await V.flushRunRecordEventsD1(w.env,run,{saveWith:saveWith(w)});
+  assert.equal(out.epg.outcome,'acknowledged');assert.equal(out.watchlist.outcome,'acknowledged',JSON.stringify(out.watchlist));
+  const rec=rows(w.file).find(r=>r.id==='run-1-watchlist');assert.equal(rec.child_count,1100);
+  assert.ok(!(await stored(w)).watchlistEventPending,'cleared in the same batch');
+  // 3. replay: nothing owed, nothing rewritten
+  const again=await V.flushWatchlistRunEventD1(w.env,await stored(w),{saveWith:saveWith(w)});
+  assert.ok(["none","visible"].includes(again.outcome),JSON.stringify(again));
+  assert.equal(count(w.file,'event_record','id=\'run-1-watchlist\''),1);
+ }
+ // 4. a stale checkpoint (a competing save wins first) rolls the WHOLE batch back: no Event row, the mark stays; the staged set is retained for the retry, and the retry then publishes
+ {
+  const {w,run}=await staged();
+  w.hooks.beforeBatch=()=>sql(w.file,"UPDATE epg_checkpoint_run SET revision=revision+1");
+  const lost=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w)});
+  assert.equal(lost.outcome,'pending');assert.ok(lost.code,'a typed reason');
+  assert.equal(count(w.file,'event_record','id=\'run-1-watchlist\''),0,'nothing visible');assert.ok(run.watchlistEventPending,'the mark is restored');
+  const fresh=await stored(w);
+  const retry=await V.flushWatchlistRunEventD1(w.env,fresh,{saveWith:(r,c)=>Checkpoint.saveRun(w.env.DB,r,{...ctx({now:NOW+2000}),compose:c})});
+  assert.equal(retry.outcome,'acknowledged',JSON.stringify(retry));
+  assert.equal(count(w.file,'event_record','id=\'run-1-watchlist\''),1);
+ }
+ // 5. a LOST REPLY after the commit: the retry finds the mark already cleared, never a second Event
+ {
+  const {w,run}=await staged();
+  w.hooks.afterBatch=()=>{throw Object.assign(new Error('network lost'),{code:'d1_reply_lost'});};
+  await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w)}).catch(()=>{});
+  const reread=await stored(w);
+  const again=await V.flushWatchlistRunEventD1(w.env,reread,{saveWith:saveWith(w)});
+  assert.ok(['none','visible','acknowledged'].includes(again.outcome),again.outcome);
+  assert.equal(count(w.file,'event_record','id=\'run-1-watchlist\''),1,'exactly one Event');
+ }
+}
+
+
+// ---- no src file imports the adapter (the Worker bundle scopes it); the legacy delivery is unchanged on the r2 route ---------------------------------------------------------------------------------------------------------------------------------------
 {
  const importers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='run-record-event-visibility-d1.js').filter(name=>fs.readFileSync('src/'+name,'utf8').includes('run-record-event-visibility-d1'));
  assert.deepEqual(importers,[]);
  const worker=fs.readFileSync('src/worker.js','utf8');
  for(const name of ['flushEpgEvent','flushWatchlistEvent','persistEvents','stampWatchlistCompletion','watchlistEventOwed'])assert.ok(worker.includes('function '+name),name+' stays as it was');
- assert.ok(!/RunRecordEvent/.test(worker));
+ // AIR-720: the Worker reaches the adapter ONLY behind the marker route (`eventsRoute`), never unconditionally.
+ for(const name of ['flushEpgRunEventD1','flushWatchlistRunEventD1']){
+  const at=worker.indexOf('RunRecordEventVisibilityD1.'+name);
+  assert.ok(at>0,name+' is wired');
+  assert.ok(worker.lastIndexOf("route==='d1'",at)>worker.lastIndexOf('async function ',at),name+' only on the d1 route');
+ }
 }
 console.log('run-record-event-visibility-d1: ok');

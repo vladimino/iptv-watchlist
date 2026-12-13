@@ -20,6 +20,7 @@
 // for the two positive ids), then `transport.readState` and the adapter's `classifyReverseAnswer`. A stop (challenge, 403, 429, priority, cooldown, budget, deadline) or an unverified positive halts the rest as `not_attempted`.
 import {createReverseTransport,searchFilmPaths,REVERSE_TRANSPORT_OPERATION_MS} from './letterboxd-reverse-transport.js';
 import {classifyReverseAnswer} from './letterboxd-reverse-resolve.js';
+import {isChallenge} from './letterboxd-identity.js';
 
 export const REVERSE_VERIFICATION_ACTION='letterboxd_reverse_verification';
 export const REVERSE_PHASE1_IDS=Object.freeze(['27205','603','128876']);
@@ -30,6 +31,14 @@ export const REVERSE_SPACING_MS=60000;
 export const REVERSE_TOTAL_MS=2*REVERSE_SPACING_MS+3*60000+60000;
 // Nothing is authorized by delivery. A later reviewed delivery fills this, for the pins read at execution time.
 export const REVERSE_VERIFICATION_GRANT=null;
+// The AIR-825 SEARCH DIAGNOSTIC has its OWN grant, separate from the fixed three-id Phase 1 grant above (a Phase 1 grant never authorizes it and it never widens Phase 1): `null` by default, so a deploy authorizes nothing.
+// A later, separately approved delivery would fill it with `{phase:'search_diagnostic', ids:[<exactly one TMDB id>], pinDigest, expiresAt}` for one operator submission. It performs at most ONE physical GET of the exact search
+// URL of that id (no TMDB preflight, no known-landing read, no redirect follow, no `/tmdb/` request, no retry, no second id) and retains only bounded structural counts (see `observeSearchStructure`).
+// TEMPORARY GRANT (owner GO 2026-12-13 Madrid, https://trello.com/c/K4S88IeS#comment-6b1e5c7ba0a851626b17c478): the exact envelope for ONE search diagnostic of TMDB 27205 (one operator submission, at most one physical GET).
+// It expires at `expiresAt` and is returned to `null` by a cleanup PR whatever the outcome; it is never extended or re-pinned without a new GO. The pins read at execution time must still equal `pinDigest`.
+export const REVERSE_SEARCH_DIAGNOSTIC_GRANT=Object.freeze({phase:'search_diagnostic',ids:Object.freeze(['27205']),pinDigest:'P0.515d4c82e7d6d35e9f95961b56b5647b',expiresAt:'2026-12-13T13:00:00.000Z'});
+export const REVERSE_DIAGNOSTIC_PHASE='search_diagnostic';
+export const REVERSE_DIAGNOSTIC_TOTAL_MS=90000;
 
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const iso=ms=>new Date(ms).toISOString();
@@ -121,13 +130,8 @@ export function strictRatingsPipeline({storage,document}={}){
  return 'idle';
 }
 
-// The decision, pure. Order: grant first (nothing else is read for an absent grant), then scope, then the live pins. Every refusal is typed and precedes any request.
-export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,pinsRead=null,now=Date.now()}={}){
- if(grant===null||grant===undefined)return denial('no_grant');
- if(!plain(grant)||grant.phase!=='phase1'||!sameIds(grant.ids,REVERSE_PHASE1_IDS)||typeof grant.pinDigest!=='string'||!Number.isFinite(Date.parse(grant.expiresAt)))return denial('grant_invalid');
- if(Date.parse(grant.expiresAt)<=now)return denial('grant_expired');
- if(!plain(request)||request.phase!=='phase1')return denial('phase_not_authorized');
- if(!sameIds(request.ids,REVERSE_PHASE1_IDS))return denial('ids_not_authorized');
+// The live-pin part of the decision, shared by Phase 1 and the search diagnostic so the two can never disagree about what "safe to send" means.
+function decidePins(grant,request,pinsRead,now){
  if(!pinsRead||pinsRead.ok!==true||!plain(pinsRead.pins))return denial('pins_unreadable',{unreadable:pinsRead?.unreadable??['pins']});
  const {pins}=pinsRead;
  if(pins.upstreamMode!=='enforce')return denial('cooldown_not_enforced');
@@ -143,6 +147,27 @@ export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,
  if(pins.ratingsPipeline!=='idle')return denial('ratings_not_idle');
  if(typeof request.pinDigest!=='string'||request.pinDigest!==pinsRead.digest||grant.pinDigest!==pinsRead.digest)return denial('pin_mismatch');
  return {ok:true};
+}
+
+// The decision, pure. Order: grant first (nothing else is read for an absent grant), then scope, then the live pins. Every refusal is typed and precedes any request.
+export function evaluateAuthorization({grant=REVERSE_VERIFICATION_GRANT,request,pinsRead=null,now=Date.now()}={}){
+ if(grant===null||grant===undefined)return denial('no_grant');
+ if(!plain(grant)||grant.phase!=='phase1'||!sameIds(grant.ids,REVERSE_PHASE1_IDS)||typeof grant.pinDigest!=='string'||!Number.isFinite(Date.parse(grant.expiresAt)))return denial('grant_invalid');
+ if(Date.parse(grant.expiresAt)<=now)return denial('grant_expired');
+ if(!plain(request)||request.phase!=='phase1')return denial('phase_not_authorized');
+ if(!sameIds(request.ids,REVERSE_PHASE1_IDS))return denial('ids_not_authorized');
+ return decidePins(grant,request,pinsRead,now);
+}
+
+// The decision of the search diagnostic, pure: its own grant, scope exactly ONE id, then the same live pins as Phase 1. A grant of another phase never authorizes it.
+const TMDB_ID=/^[1-9]\d{0,11}$/;
+export function evaluateDiagnosticAuthorization({grant=REVERSE_SEARCH_DIAGNOSTIC_GRANT,request,pinsRead=null,now=Date.now()}={}){
+ if(grant===null||grant===undefined)return denial('no_grant');
+ if(!plain(grant)||grant.phase!==REVERSE_DIAGNOSTIC_PHASE||!Array.isArray(grant.ids)||grant.ids.length!==1||typeof grant.ids[0]!=='string'||!TMDB_ID.test(grant.ids[0])||typeof grant.pinDigest!=='string'||!Number.isFinite(Date.parse(grant.expiresAt)))return denial('grant_invalid');
+ if(Date.parse(grant.expiresAt)<=now)return denial('grant_expired');
+ if(!plain(request)||request.phase!==REVERSE_DIAGNOSTIC_PHASE)return denial('phase_not_authorized');
+ if(!sameIds(request.ids,grant.ids))return denial('ids_not_authorized');
+ return decidePins(grant,request,pinsRead,now);
 }
 
 // Sanitized structural observation of one readState answer: classes, counts and typed capture facts only, never response text. It uses the SAME structural predicates as the transport's `readState` (the exact search URL for this
@@ -167,6 +192,75 @@ function observe(answer,tmdb){
  else{out.capture='complete';out.why=null;}
  return out;
 }
+// ===== the AIR-825 search diagnostic: bounded structural observation of ONE captured search answer =====
+// Only classes and counts leave this function: never page text, a title, a slug, a URL, a header value or any other substring of the response. Every count is capped and every name is from a fixed vocabulary;
+// any other `data-component-class` value is only counted, never retained. The two size facts are labelled by what they are: the decoded text length in UTF-16 code units (`html.length`) and the UTF-8 length of that decoded text,
+// which is NOT the number of bytes on the wire. The counters are diagnostics, not a recognizer: an unknown markup shape or a client-rendered response may remain unknown, and absence of a detected challenge or of a recognized result
+// is not proof of the underlying page semantics.
+const COUNT_CAP=100000;
+const cap=count=>Math.min(count,COUNT_CAP);
+// A fixed vocabulary of explicitly recognized structural component classes. `LazyPoster` is the only name proven on a real Letterboxd page in this repository; the others are unproven alternates worth counting. ANY other
+// attribute value is upstream text and is NEVER retained, whatever its spelling (a slug, a title or a token can be shaped like an identifier): it is only counted, as unknown tags and a distinct-unknown count.
+const KNOWN_COMPONENTS=Object.freeze(['LazyPoster','FilmPoster','Poster']);
+const MARKER_ATTRIBUTES=Object.freeze(['data-item-link','data-target-link','data-film-link','data-film-slug','data-film-id','data-item-slug','data-item-id','data-item-name']);
+const NO_RESULTS_PHRASES=Object.freeze([/\bno\s+(?:matches|results)\b/i,/\bcouldn['\u2019]t\s+find\b/i,/\bno\s+films?\s+(?:found|match)/i]);
+const FILM_HREF=/^(?:https:\/\/letterboxd\.com)?\/film\/[a-z0-9-]+\/?$/;
+const attrValues=(text,name)=>[...text.matchAll(new RegExp('\\b'+name+'\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')','gi'))].map(match=>match[1]??match[2]??'');
+export function observeSearchStructure(html){
+ const text=typeof html==='string'?html:'';
+ const components=new Map(),unknown=new Set();
+ let unknownTags=0;
+ for(const name of attrValues(text,'data-component-class')){
+  if(KNOWN_COMPONENTS.includes(name))components.set(name,(components.get(name)||0)+1);
+  else{unknownTags++;if(unknown.size<COUNT_CAP)unknown.add(name);}
+ }
+ const componentClasses=KNOWN_COMPONENTS.filter(name=>components.has(name)).map(name=>({name,count:cap(components.get(name))}));
+ const attributes={};
+ for(const name of MARKER_ATTRIBUTES)attributes[name]=cap((text.match(new RegExp('\\b'+name+'\\s*=','gi'))||[]).length);
+ const hrefs=attrValues(text,'href').filter(value=>FILM_HREF.test(value));
+ return {
+  textLengthUtf16:text.length,
+  utf8BytesOfDecodedText:new TextEncoder().encode(text).length,
+  completeMarkup:COMPLETE_MARKUP.test(text),
+  nextPage:NEXT_PAGE.test(text),
+  candidateCount:searchFilmPaths(text).length,
+  lazyPosterTags:cap(components.get('LazyPoster')||0),
+  componentClasses,
+  unknownComponentTags:cap(unknownTags),
+  unknownComponentDistinct:cap(unknown.size),
+  attributes,
+  filmHrefs:cap(hrefs.length),
+  distinctFilmHrefs:cap(new Set(hrefs).size),
+  searchResultItems:cap((text.match(/\bclass\s*=\s*"[^"]*\bsearch-result\b[^"]*"/gi)||[]).length),
+  reactComponentTags:cap((text.match(/\bclass\s*=\s*"[^"]*\breact-component\b[^"]*"/gi)||[]).length),
+  scriptTags:cap((text.match(/<script\b/gi)||[]).length),
+  noResultsClass:/\bclass\s*=\s*"[^"]*\bno-results?\b/i.test(text),
+  noResultsPhrase:NO_RESULTS_PHRASES.some(pattern=>pattern.test(text)),
+ };
+}
+const locationClass=(location,base)=>{
+ if(typeof location!=='string'||!location)return 'none';
+ let target;try{target=new URL(location,base);}catch{return 'other';}
+ if(target.origin!=='https://letterboxd.com')return 'other';
+ if(/^\/tmdb\//.test(target.pathname))return 'tmdb_import';
+ if(/^\/film\/[^/]+\/$/.test(target.pathname))return 'film';
+ if(/^\/search\//.test(target.pathname))return 'search';
+ return 'other';
+};
+// -> the Phase 1 observation facts (status, urlClass, capture, why) plus the structural counters and the redirect and content classes of the ONE captured answer. `bodyBytes` is deliberately absent (it was a UTF-16 length).
+export function observeSearchCapture(answer,tmdb){
+ const base=observe(answer,tmdb);
+ delete base.bodyBytes;
+ if(base.answerKind!=='response')return base;
+ const html=typeof answer.html==='string'?answer.html:'';
+ const type=answer.headers?.get?.('content-type');
+ base.contentType=typeof type==='string'&&/text\/html/i.test(type)?'html':typeof type==='string'&&type?'other':'none';
+ base.redirect=answer.status>=300&&answer.status<400?locationClass(answer.headers?.get?.('location'),answer.finalUrl):'none';
+ base.challenge=isChallenge(answer.status,answer.headers,html);
+ base.structure=observeSearchStructure(html);
+ return base;
+}
+
 // the control reads `complete_zero_result` ONLY for a complete capture of the exact search page with no candidate and no next page that the adapter did not classify as a stop (a challenge page behind a 200 is a stop)
 const zeroResultOf=(observation,verdict)=>observation.capture==='unavailable'?'unavailable':observation.capture==='complete'&&observation.candidateCount===0&&!observation.nextPage&&verdict?.stop!==true?'complete_zero_result':'not_observed';
 const classifyFetch=url=>{url=String(url);return /\/tmdb\/\d+/.test(url)?'tmdb_import':/\/search\//.test(url)?'search':/boxd\.it\//.test(url)?'shortlink':/\/film\//.test(url)?'film':'other';};
@@ -264,4 +358,55 @@ export async function runPhase1(deps={}){
   if(verdict.stop===true||(!isControl&&verdict.state!=='verified'))stopped={tmdb,reason:verdict.reason??verdict.state};
  }
  return {ok:true,outcomes,stopped,control:control||{tmdb:REVERSE_PHASE1_CONTROL,zeroResult:'unavailable',capture:'unavailable',why:'control_not_attempted',state:null,reason:'control_not_attempted',observation:null},requests:snapshot()};
+}
+
+// Composition of ONE search diagnostic (AIR-825). Every dependency is injected; an incomplete composition refuses before the first effect. It performs at most ONE physical send, counted at the physical boundary and refused
+// there a second time regardless of what a caller does: no preflight (so no TMDB request), no known-landing lookup, no recognizer, no `/tmdb/` request, no redirect follow, no retry and no second id. The pins are verified
+// again at the effect boundary and the whole composition is bounded by ONE deadline. A stop (challenge, 403, 429, priority, cooldown, deadline) is typed and final.
+// -> {ok:false, reason} | {ok:true, outcome:'captured'|'stopped'|'failed', tmdb, observation, stopped:null|{reason}, failure:null|{cause, reason}, requests:{preflight:{total:0}, transport:{...}}}
+// `captured`: a response was received and observed (`observation.capture` says `complete` or `incomplete`; a legitimate 3xx is a capture and is never followed). `stopped`: a typed stop (priority, cooldown, signal, challenge, deadline, changed pins).
+// `failed`: no response could be captured (a body cut at the byte cap, an unreadable body, a thrown or timed-out request): the preserved cause/reason, NO structure, NO retry.
+export async function runSearchDiagnostic(deps={}){
+ const required=['env','fetchImpl','coordinator','yieldToWatchlist','recheckPins'];
+ const missing=required.filter(name=>deps[name]===undefined||deps[name]===null);
+ const coordinator=deps.coordinator;
+ if(missing.length||!plain(coordinator)||['peek','after','fetch','guard'].some(name=>typeof coordinator[name]!=='function'))return denial('composition_incomplete',{missing:missing.length?missing:['coordinator']});
+ if(!Array.isArray(deps.ids)||deps.ids.length!==1||typeof deps.ids[0]!=='string'||!TMDB_ID.test(deps.ids[0]))return denial('ids_not_authorized');
+ const tmdb=deps.ids[0];
+ const {env,fetchImpl,yieldToWatchlist,recheckPins}=deps;
+ const totalMs=Number.isFinite(deps.totalMs)&&deps.totalMs>0?deps.totalMs:REVERSE_DIAGNOSTIC_TOTAL_MS;
+ const endsAt=Number.isFinite(deps.endsAt)?deps.endsAt:Date.now()+totalMs;
+ const latch={expired:false};
+ const over=()=>latch.expired||!(endsAt-Date.now()>0);
+ const within=async work=>{
+  const result=await withinDeadline(endsAt,work);
+  if(result.expired||over()){latch.expired=true;return STOP;}
+  return result.value;
+ };
+ const counts={transport:{total:0,search:0,shortlink:0,film:0,tmdb_import:0,other:0}};
+ const physical=(...args)=>{
+  if(over()){latch.expired=true;throw deadlineError();}
+  if(counts.transport.total>=1)throw Object.assign(new Error('search diagnostic send limit'),{code:'send_limit'});
+  counts.transport.total++;counts.transport[classifyFetch(args[0])]++;
+  return fetchImpl(...args);
+ };
+ const requests=()=>({preflight:{total:0},transport:{...counts.transport}});
+ const stop=(reason,observation=null)=>({ok:true,outcome:'stopped',tmdb,observation,stopped:{reason},failure:null,requests:requests()});
+ let pinCheck;try{pinCheck=await within(()=>recheckPins());}catch{pinCheck={ok:false,reason:'pins_unreadable'};}
+ if(pinCheck===STOP)return stop('composition_deadline_exceeded');
+ if(!plain(pinCheck)||pinCheck.ok!==true)return stop('pins_changed:'+(plain(pinCheck)&&typeof pinCheck.reason==='string'?pinCheck.reason:'unknown'));
+ const left=endsAt-Date.now();
+ if(!(left>0)){latch.expired=true;return stop('composition_deadline_exceeded');}
+ // no `knownLanding`, no recognizer and `allowImport:false`: the transport can only capture the exact search page, once
+ const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:physical,coordinator,env,yieldToWatchlist,operationMs:Math.min(REVERSE_TRANSPORT_OPERATION_MS,left)});
+ let answer;
+ try{answer=await within(()=>transport.captureSearch({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
+ if(answer===STOP)return stop('composition_deadline_exceeded');
+ const observation=observeSearchCapture(answer,tmdb);
+ // a transport FAILURE that is not a typed stop (a body cut at the byte cap, an unreadable body, a thrown or timed-out request) is NOT a capture: the outcome is `failed` with the preserved reason/cause, no structure and no retry
+ if(plain(answer)&&answer.kind==='failure'&&answer.stop!==true)return {ok:true,outcome:'failed',tmdb,observation,stopped:null,failure:{cause:typeof answer.cause==='string'?answer.cause:null,reason:typeof answer.reason==='string'?answer.reason:null},requests:requests()};
+ if(!plain(answer)||(answer.kind!=='response'&&answer.kind!=='failure'))return {ok:true,outcome:'failed',tmdb,observation,stopped:null,failure:{cause:null,reason:'no_answer'},requests:requests()};
+ if(plain(answer)&&answer.kind==='failure'&&answer.stop===true)return stop(typeof answer.reason==='string'?answer.reason:'transport_stop',observation);
+ if(plain(answer)&&answer.kind==='response'&&(observation.capture==='unavailable'||observation.challenge===true))return stop(observation.challenge===true?'challenge':'signal',observation);
+ return {ok:true,outcome:'captured',tmdb,observation,stopped:null,failure:null,requests:requests()};
 }
