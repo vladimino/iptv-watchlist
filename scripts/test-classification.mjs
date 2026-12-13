@@ -158,6 +158,9 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-surface-titles.mjs": {
+  "suite": "core"
+ },
  "canonical-catalog-metadata.mjs": {
   "suite": "core"
  },
@@ -634,6 +637,12 @@ export const FILES={
  "event-generation-staging.mjs": {
   "suite": "core"
  },
+ "events-0074-package.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v73.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
@@ -680,6 +689,9 @@ export const FILES={
   "suite": "core"
  },
  "event-authority-lib.mjs": {
+  "suite": "core"
+ },
+ "events-0074-fixture.mjs": {
   "suite": "core"
  },
  "migration-0062-event-authority.mjs": {

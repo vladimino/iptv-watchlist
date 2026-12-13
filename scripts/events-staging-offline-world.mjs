@@ -8,7 +8,7 @@ import {sqliteSync} from '../tests/sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
 
-const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-generation-staging.sql',import.meta.url),'utf8');
+const CARRIER=fs.readFileSync(new URL('../migrations/0074_event_generation_staging.sql',import.meta.url),'utf8');
 export function fakeEndpoint(file,{metadata=null,metadataSuccess=true,hangMetadata=false}={}){
  const standin=d1Standin(file);
  const log={requests:0,bodies:[],failWrites:0};
@@ -34,7 +34,7 @@ export function fakeEndpoint(file,{metadata=null,metadataSuccess=true,hangMetada
 }
 
 export async function fakeOfflineWorld({budget={}}={}){
- const file=migratedD1();
+ const file=migratedD1(73);
  assert.equal(sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8'}).status,0);
  switchEventsToD1(file);
  const fake=fakeEndpoint(file);
