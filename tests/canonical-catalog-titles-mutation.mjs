@@ -27,10 +27,10 @@ const READER=[
 const WORKER=[
  ['/api/programme reads the marker first',"const gate=await titleReadGate(env);\n    const pinned=await pinEpg(env);\n    const data=","const gate=null;\n    const pinned=await pinEpg(env);\n    const data="],
  ['/api/watchlist reads the marker first',"const gate=await titleReadGate(env);\n    const pinned=await pinEpg(env);\n    let data=","const gate=null;\n    const pinned=await pinEpg(env);\n    let data="],
- ['open reads D1, not the frozen mirror',"if(gate.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);","if(gate.mode==='missing')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);"],
+ ['open reads D1, not the frozen mirror',"if(gate?.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);","if(gate?.mode==='missing')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);"],
  ['the final re-check runs',"if(gate)await CanonicalCatalogReader.catalogReaderStill(env,gate);\n return response;","return response;"],
  ['the programme answer is fenced',"return await titleReadFinish(env,gate,json(presented));","return json(presented);"],
- ['the watchlist answer is fenced',"if(gate.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}","if(gate.mode==='d1'){overlaySurfacePeople(data,reviews.body);return json(data);}"],
+ ['the watchlist answer is fenced',"if(gate?.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}","if(gate?.mode==='d1'){overlaySurfacePeople(data,reviews.body);return json(data);}"],
  ['the empty watchlist answer is fenced',"return await titleReadFinish(env,gate,json({films:[]}));","return json({films:[]});"],
  ['the programme route asks for every film of both documents',"await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);","await presentSurfaceTitles(env,[...(data?.films||[])]);"],
  ['the watchlist route asks for its films',"await presentSurfaceTitles(env,data.films||[])","await presentSurfaceTitles(env,[])"],

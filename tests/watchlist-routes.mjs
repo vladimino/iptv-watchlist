@@ -105,7 +105,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.deepEqual(up.tmdbLink,{status:'resolved',link:{type:'movie',id:'90'}},route+': the typed movie-link proof of the verified sole owner');
   assert.deepEqual([up.shows[0].channel,up.shows[0].start,up.shows[0].end],[SHOW.channel,SHOW.start,SHOW.end],route+': exact slot coordinates');
   assert.notEqual(up.availableUntil,'2020-01-01T00:00:00.000Z',route+': no sealed availability field leaks');
-  assert.equal(up.title,'New Film',route+': the member keeps its own id and title');
+  assert.equal(up.id,'new1',route+': the member keeps its own id');
+  assert.equal(up.title,null,route+': a proven member with no canonical title does not keep the document title');
+  assert.equal(up.titleState,'title_missing',route+': the absence is typed');
+  assert.equal(up.titleLabel,'original',route+': the page labels the original');
+  assert.ok((up.aliases||[]).includes('New Film'),route+': the member title stays searchable');
   assert.equal(r.body.films[0].tmdbId,'42',route+': an existing non-placeholder member is untouched');
   assert.deepEqual(r.writes,[],route+' writes nothing');assert.deepEqual(r.bucket.writes,[]);
  }
@@ -251,18 +255,19 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  // the generation moves while the owner titles are read: never a title of the moved generation
  for(const route of ['/api/programme','/api/watchlist']){
   const made=await arrange({typed:true});made.db.sql(loc);let moved=false;
-  const r=await call(route,made,{after:async text=>{if(!moved&&/film_dimension d ON d.film_id=l.film_id/.test(text)){moved=true;made.db.sql("UPDATE film_person_authority SET generation=generation+1 WHERE id=1");}}});
+  const r=await call(route,made,{after:async text=>{if(!moved&&/FROM film_dimension WHERE dimension='localization'/.test(text)){moved=true;made.db.sql("UPDATE film_person_authority SET generation=generation+1 WHERE id=1");}}});
   assert.ok(moved,route+': the hook fired');
   if(r.status===200)assert.notEqual(r.body.films.find(film=>film.id==='new1').title,'Эпидемия',route+': a moved generation is no proof');
   else assert.ok([503,409].includes(r.status),route+': '+r.status);
  }
- // whole-route statement count: a resolved cohort is one bulk title statement per chunk, not a serial proof per member
+ // whole-route statement count: canonical titles are one displayTitles chunk of 80, not a serial proof per member
  const countOf=async made=>{let statements=0;const r=await call('/api/programme',made,{after:async()=>{statements++;}});assert.equal(r.status,200);assert.deepEqual(r.writes,[]);return {statements,body:r.body};};
  const small=await countOf(await arrange({typed:true,cohort:10,stale:3}));
  const large=await countOf(await arrange({typed:true,cohort:300,stale:3}));
  const titled=large.body.films.filter(film=>/^Когорта /.test(film.title)).length;
- assert.equal(titled,300,'every resolved cohort member keeps its localization, no truncation');
- assert.ok(large.statements-small.statements<=Math.ceil(290/1500)*4,'cohort of 300 resolved members adds a constant number of statements per 1500-member chunk: '+(large.statements-small.statements));
+ assert.equal(titled,300,'every resolved cohort member keeps its canonical title, no truncation');
+ const extraChunks=Math.ceil(290/80);
+ assert.ok(large.statements-small.statements<=extraChunks*20,'cohort of 300 resolved members adds a bounded number of statements per 80-film chunk, not one query per member: '+(large.statements-small.statements));
  console.log('AIR-697 local cost: statements for /api/programme with 10 resolved members and 3 placeholders '+small.statements+', with 300 resolved members and 3 placeholders '+large.statements);
 }
 

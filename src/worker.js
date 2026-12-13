@@ -3324,11 +3324,11 @@ async function routeRequest(request,env,execution){
     }
     const presented=presentCatalogFilms(merged,catalog);
     // AIR-937: an open marker paints the canonical title onto the films the page already returns. The local stand-in keeps the provisional overlay.
-    if(gate.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);
-    const titles=gate.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
+    if(gate?.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);
+    const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedProgrammeResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
-    if(gate.mode==='d1')overlaySurfacePeople(presented,reviews.body);
+    if(gate?.mode==='d1')overlaySurfacePeople(presented,reviews.body);
     else presentLocalized(presented,titles,reviews.body);
     const sync=await loadJSON(env,'sync.json');
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
@@ -3347,13 +3347,13 @@ async function routeRequest(request,env,execution){
     if(pinned.epgPin?.authority!=='d1'&&report?.films?.length===report.watchlistCount&&data?.updatedAt!==report.updatedAt)data={updatedAt:report.updatedAt,films:report.films};
     const wbox={};data=await composeWatchlistRead(env,data,report,wbox);
     if(!data)return await titleReadFinish(env,gate,json({films:[]}));
-    if(gate.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
-    const titles=gate.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
+    if(gate?.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
+    const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
     degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
-    if(gate.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}
+    if(gate?.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}
     return await titleReadFinish(env,gate,json(presentLocalized(data,titles,reviews.body)));
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }

@@ -354,7 +354,7 @@ function copyDisplay(display){
 }
 // AIR-937 cutover. Paints catalogSurfaceTitles onto the film objects a route already returns. resolved copies the canonical value.
 // title_conflict keeps the candidates and chooses none. title_missing leaves original on the film and does not copy it into title
-// (the page labels it). unavailable clears the title. unproven leaves the stored document title. Shows, people, plot and every other field stay.
+// (the page labels it). unavailable clears the title. A displaced document title stays in aliases so the member remains searchable. unproven leaves the stored document title. Shows, people, plot and every other field stay.
 export async function applySurfaceTitles(env,films,titleReader){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
  if(!list.length)return list;
@@ -362,12 +362,21 @@ export async function applySurfaceTitles(env,films,titleReader){
  list.forEach((film,index)=>{const slot=titles.get(String(index));if(slot)paintSurfaceTitle(film,slot.display||{});});
  return list;
 }
+function keepDisplacedTitle(film,next){
+ const kept=[];
+ for(const value of [film.title,film.titleRu]){
+  if(typeof value!=='string'||!value.trim()||value===next||kept.includes(value))continue;
+  kept.push(value);
+ }
+ if(kept.length)film.aliases=[...new Set([...(Array.isArray(film.aliases)?film.aliases:[]),...kept])];
+}
 function paintSurfaceTitle(film,display){
  const state=display.state;
  if(state==='unproven'){film.titleState='unproven';return;}
- const clear=()=>{film.title=null;film.titleRu=null;delete film.titleAuthority;delete film.titleStatus;delete film.titleSource;delete film.titleConflict;delete film.titleLabel;delete film.titleReason;};
+ const clear=()=>{keepDisplacedTitle(film,null);film.title=null;film.titleRu=null;delete film.titleAuthority;delete film.titleStatus;delete film.titleSource;delete film.titleConflict;delete film.titleLabel;delete film.titleReason;};
  if(state==='resolved'&&display.title&&typeof display.title.value==='string'&&display.title.value.trim()){
   const value=display.title.value.trim();
+  keepDisplacedTitle(film,value);
   film.title=value;film.titleRu=value;film.titleStatus=display.title.tier||null;film.titleSource=display.title.source??null;
   if(display.title.tier==='owner')film.titleAuthority='owner';else delete film.titleAuthority;
   delete film.titleConflict;delete film.titleLabel;delete film.titleReason;

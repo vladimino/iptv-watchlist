@@ -21,13 +21,15 @@ The page states, agreed with the AIR-938 and AIR-939 review holds so a conflict 
 - `unavailable`: `title` is null, `titleReason` is the reader code, the link text is «Название недоступно».
 - `unproven`: the stored document title stays.
 
-Sort and search use the original for conflict, missing and unavailable. They do not sort on the status phrase.
+A document title that the paint replaces or clears stays in `aliases`, so programme search still finds the Letterboxd name. Sort and search use the original for conflict, missing and unavailable. They do not sort on the status phrase. A failed display-title read marks the film `unavailable` and leaves the page on D1. It does not open the EPG compatibility mirror and it does not guess the document title.
 
 ## Read accounting
 
 `tests/catalog-surface-titles.mjs` counts D1 statements for distinct proven Films through the real `displayTitles`. A page of 24 Films
-costs the same number of statements as one Film. 80 costs the same as one. 81 adds one chunk. The statements are SELECTs. The same test
-paints a programme member, a conflict, a missing title, an unavailable read and an unproven slot, and checks that shows, people, plot
-and the original are left in place.
+costs the same number of statements as one Film (30). 80 costs the same as one (30). 81 adds one chunk (48). The statements are SELECTs.
+The same test paints a programme member, a conflict, a missing title, an unavailable read and an unproven slot, and checks that shows,
+people, plot and the original are left in place. `tests/watchlist-routes.mjs` counts the whole `GET /api/programme` for a resolved cohort:
+173 statements with 10 resolved members and 3 placeholders, 227 with 300 resolved members and 3 placeholders. The extra 290 members add
+54 statements, bounded per chunk of 80, not one query per member.
 
 Rollback of this package is reverting the commit. There is no flag.
