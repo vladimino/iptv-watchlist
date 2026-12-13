@@ -220,7 +220,36 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  await refuse(good.slice(0,4).concat(['--expect-schema',String(SCHEMA+1)]),scratch,META,/schema_contract version/,'wrong schema pin',1);
  const fake=fakeEndpoint(file,{metadata:META});
  const ok=await main([...base,...good],scratch,{fetchImpl:fake.fetchImpl});
- assert.equal(ok.mode,'provider');assert.equal(fake.log.metadataReads,1,'exactly one metadata read');
+ assert.equal(ok.mode,'provider');assert.equal(ok.status,'complete',String(ok.reason??ok.stoppedAt??''));assert.ok(ok.report.length>0&&ok.report.every(item=>item.complete===true));assert.equal(fake.log.metadataReads,1,'exactly one metadata read');assert.ok(fake.log.bodies.some(b=>!/^\s*select\b/i.test(b.sql??'')),'real write activity');
+}
+// AIR-720 same-account scratch opt-in (owner decision B): the production ACCOUNT needs an explicit opt-in naming the exact scratch; the production database uuid/name are refused even with a matching opt-in
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME}=await import('../scripts/discovery-production.mjs');
+ const file=world();
+ const envFor=(over={})=>({EVENTS_STAGING_SCRATCH_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name,...over});
+ // every pin repeats the environment identity, so a refusal below comes from the guard under test and not from a mismatched pin
+ const argsFor=({uuid=META.uuid,name=META.name,account=PRODUCTION_ACCOUNT_ID,optIn=name}={})=>['--provider','--confirm-scratch',name,'--approved-account',account,'--approved-database-id',uuid,'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5',...(optIn===null?[]:optIn===true?['--same-account-scratch']:['--same-account-scratch',optIn])];
+ const refuse=async(args,environment,pattern,label)=>{const fake=fakeEndpoint(file,{metadata:META});const out=await main(args,environment,{fetchImpl:fake.fetchImpl}).catch(error=>({status:'threw',reason:error.message}));
+  assert.ok(out.status==='refused'||out.status==='threw',label);assert.match(String(out.reason),pattern,label);assert.equal(fake.log.requests,0,label+': no request');};
+ await refuse(argsFor({optIn:null}),envFor(),/same-account-scratch/,'production account without opt-in');
+ await refuse(argsFor({optIn:true}),envFor(),/same-account-scratch/,'bare opt-in');
+ await refuse(argsFor({optIn:'iptv-scratch-other'}),envFor(),/same-account-scratch/,'opt-in for another name');
+ // the unconditional guard: a matching uuid pin, matching name, matching confirmation and a matching opt-in still refuse the production database
+ await refuse(argsFor({uuid:PRODUCTION_DATABASE_ID}),envFor({EVENTS_STAGING_SCRATCH_DATABASE_ID:PRODUCTION_DATABASE_ID}),/production or its name/,'production uuid with a matching opt-in');
+ await refuse(argsFor({name:PRODUCTION_DATABASE_NAME}),envFor({EVENTS_STAGING_SCRATCH_DATABASE_NAME:PRODUCTION_DATABASE_NAME}),/production or its name/,'production name with a matching opt-in');
+ // an independently non-scratch name (not the production name) is refused with a matching opt-in
+ await refuse(argsFor({name:'iptv-events-measure'}),envFor({EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-events-measure'}),/does not say scratch/,'non-scratch name with a matching opt-in');
+ // the opt-in does not replace the approved identity pin or the provider's own record
+ await refuse(argsFor({account:'e'.repeat(32)}),envFor(),/approved/,'opt-in with another approved account');
+ {const fk=fakeEndpoint(file,{metadata:{...META,name:'iptv-scratch-other'}});
+  const out=await main(argsFor(),envFor(),{fetchImpl:fk.fetchImpl});
+  assert.equal(out.status,'refused');assert.match(String(out.reason),/different database/);assert.ok(fk.log.bodies.every(b=>/^\s*select\b/i.test(b.sql??'')),'nothing written');}
+ // exact approved same-account scratch: the whole measurement completes on an isolated fixture and really wrote through the fake endpoint
+ {const world2=world();const fk=fakeEndpoint(world2,{metadata:META});
+  const out=await main(argsFor(),envFor(),{fetchImpl:fk.fetchImpl});
+  assert.equal(out.mode,'provider');assert.equal(out.status,'complete',String(out.reason??out.stoppedAt??''));assert.ok(out.report.length>0&&out.report.every(item=>item.complete===true),'every measured case complete');
+  assert.equal(fk.log.metadataReads,1);assert.ok(fk.log.bodies.some(b=>!/^\s*select\b/i.test(b.sql??'')),'real write activity reached the fake endpoint');assert.ok(out.stats.requests>1&&out.stats.statements>0);}
 }
 // P1.1 / P1.2 of the Controller review: the metadata read is inside the operation-wide request and deadline fence, the authority pin is d1/generation 1, numeric flags are strict
 {

@@ -1839,6 +1839,9 @@ export const FILES={
  "film-compare.mjs": {
   "suite": "core"
  },
+ "film-discovery-order.mjs": {
+  "suite": "core"
+ },
  "film-history.mjs": {
   "suite": "core"
  },
