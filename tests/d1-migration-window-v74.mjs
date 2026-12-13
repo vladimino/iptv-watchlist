@@ -92,8 +92,8 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
  // a partial carrier (one object exists before the file) is refused as such, never completed by hand
  await stopped(file=>{const text=fs.readFileSync('migrations/staged/prediction-shadow-ack.sql','utf8');sqliteRun(file,text.slice(text.indexOf('CREATE TABLE prediction_shadow_ack'),text.indexOf(') STRICT;')+9));},'partial_schema');
  await stopped(file=>sqliteRun(file,'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version=73 WHERE id=1'),'schema_unexpected');
- // domain writes held (a cutover in progress) and a fenced control row are not safe baselines either
- await stopped(file=>sqliteRun(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1"),'baseline_not_inert');
+ // a fenced marker is not a safe baseline; d1/held is NORMAL serving state and is covered by the apply tests below
+ await stopped(file=>sqliteRun(file,"UPDATE prediction_migration_control SET state='fenced', fenced_domain_mode='d1', fenced_aux_mode='d1' WHERE id=1; UPDATE prediction_domain_authority SET mode='fenced' WHERE id=1"),'baseline_not_inert');
  // an active journal is a live activation point: not a state to change a schema under
  await stopped(file=>{const g=sql(file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);},'baseline_not_inert');
 }
@@ -103,6 +103,9 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
  const mk=async()=>{const file=await populatedV74();return {file,db:d1Standin(file)};};
  const activate=file=>{const g=sql(file,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(file,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(file,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);};
  const hold=file=>sqliteRun(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");
+ const unhold=file=>sqliteRun(file,"UPDATE prediction_domain_authority SET writes='open' WHERE id=1");
+ const fence=file=>sqliteRun(file,"UPDATE prediction_migration_control SET state='fenced', fenced_domain_mode='d1', fenced_aux_mode='d1' WHERE id=1; UPDATE prediction_domain_authority SET mode='fenced' WHERE id=1");
+ const advance=file=>sqliteRun(file,'UPDATE prediction_domain_authority SET queue_generation=queue_generation+1, profile_generation=profile_generation+1 WHERE id=1');
  const bump=file=>sqliteRun(file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
  const around=(w,{before=null,after=null,fail=false}={})=>({prepare:text=>w.db.prepare(text),async batch(statements){if(before)before(w.file);try{await w.db.batch(fail?[...statements,w.db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]:statements);}catch(error){throw new D1Error('statement',String(error.message));}if(after)after(w.file);}});
 
@@ -117,28 +120,42 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
   assert.equal(e.details.fileOutcome,'not_applied');assert.equal(e.details.landing,'not_landed');assert.equal(e.details.transport,'rejected');
   assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0,'the guard aborted the batch before any DDL');assert.equal(sends,1,'no retry');
   assert.equal(sql(w.file,'SELECT journal_active j FROM prediction_migration_control WHERE id=1')[0].j,1,'the control change itself is untouched');}
- // a marker transition with the generation UNCHANGED (domain writes held) just before the batch is refused the same way
+ // a pinned authority state changing just before the batch (a real fence: control fenced and domain mode fenced) is refused the same way
  {const w=await mk();
-  const e=await stop(run(around(w,{before:hold})),'statement_failed');
+  const e=await stop(run(around(w,{before:fence})),'statement_failed');
   assert.equal(e.details.landing,'not_landed');assert.equal(version(w.file),74);assert.equal(carrierObjects(w.file),0);}
+ // the observed writes value is pinned, not hardcoded: a normal d1/held baseline applies, and a writes flip between the read and the batch refuses
+ {const w=await mk();hold(w.file);
+  const out=await run(around(w));
+  assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(version(w.file),75);
+  assert.equal(sql(w.file,'SELECT writes w FROM prediction_domain_authority WHERE id=1')[0].w,'held','the marker is untouched');}
+ {const w=await mk();hold(w.file);
+  const e=await stop(run(around(w,{before:unhold})),'statement_failed');
+  assert.equal(e.details.landing,'not_landed');assert.equal(carrierObjects(w.file),0);}
+ // ordinary saveProfile / saveQueueDocument movement of queue_generation and profile_generation, before and after the batch, is accepted
+ {const w=await mk();hold(w.file);const q0=sql(w.file,'SELECT queue_generation q, profile_generation p FROM prediction_domain_authority WHERE id=1')[0];
+  const out=await run(around(w,{before:advance,after:advance}));
+  assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.transport,'ok');
+  const q1=sql(w.file,'SELECT queue_generation q, profile_generation p FROM prediction_domain_authority WHERE id=1')[0];assert.equal(q1.q,q0.q+2);assert.equal(q1.p,q0.p+2);assert.equal(version(w.file),75);}
  // ordinary natural counter movement is NOT a problem: before the batch it passes the guard, after the batch it is accepted (no spurious write_uncertain)
  {const w=await mk();const gen=sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r;
   const out=await run(around(w,{before:bump,after:bump}));
   assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.transport,'ok');
   assert.equal(sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r,gen+2);assert.equal(version(w.file),75);}
  // the comparison itself: an increase of a natural counter is ordinary, a decrease and any control or marker movement are not (the schema's own triggers forbid a real regression, so the rule is checked directly)
- {const f=(counters,over={})=>({windowFacts:{control:{state:'open',journalActive:0,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'open',queueGeneration:1,profileGeneration:1},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}},counters,...over}});
-  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:9,aux:4,recovery:6})),[],'natural increases are not a problem');
-  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:4})),['counter_regressed:recovery']);
-  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:5},{markers:{domain:{mode:'d1',writes:'held',queueGeneration:1,profileGeneration:1},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}}})),['markers']);
-  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5}),f({main:3,aux:4,recovery:5},{control:{state:'open',journalActive:1,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null}})),['control']);}
+ {const f=(counters,over={})=>({windowFacts:{control:{state:'open',journalActive:0,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'open'},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}},counters,...over}});
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:9,aux:4,recovery:6,queue:4,profile:2})),[],'natural increases (including queue/profile generation) are not a problem');
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:2,profile:2}),f({main:3,aux:4,recovery:5,queue:1,profile:2})),['counter_regressed:queue']);
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:3,aux:4,recovery:4,queue:1,profile:1})),['counter_regressed:recovery']);
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:3,aux:4,recovery:5,queue:1,profile:1},{markers:{domain:{mode:'d1',writes:'held'},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}}})),['markers']);
+  assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:3,aux:4,recovery:5,queue:1,profile:1},{control:{state:'open',journalActive:1,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null}})),['control']);}
 
  // a batch that commits and THEN the control row moves (before the readback): landed, invariants failed: stop, never "accepted", never retried
  {const w=await mk();let sends=0;
   const e=await stop(run(around(w,{before:()=>{sends++;},after:activate})),'landed_invariant_failed');
   assert.equal(e.details.fileOutcome,'landed');assert.equal(e.details.landing,'landed');assert.equal(e.details.invariants,'failed');assert.ok(e.details.problems.includes('control'),JSON.stringify(e.details.problems));
   assert.equal(sends,1);assert.equal(version(w.file),75,'the file stays committed');assert.equal(e.details.state.facts.carrierObjects,6,'the exact full readback is kept');}
- // a marker moving after the commit (writes held, generation unchanged) is the same stop
+ // a pinned marker value moving after the commit (writes open to held) is the same stop
  {const w=await mk();
   const e=await stop(run(around(w,{after:hold})),'landed_invariant_failed');
   assert.ok(e.details.problems.includes('markers'),JSON.stringify(e.details.problems));assert.equal(e.details.landing,'landed');}

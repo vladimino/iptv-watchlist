@@ -2458,8 +2458,8 @@ async function windowFactsV74(binding,state){
   const main=await rowsOf(binding,'SELECT mode, writes, generation, queue_generation, profile_generation FROM prediction_domain_authority WHERE id = 1'),aux=await rowsOf(binding,'SELECT mode, generation, activated_at FROM prediction_aux_authority WHERE id = 1'),recovery=await rowsOf(binding,'SELECT revision FROM prediction_recovery_revision WHERE id = 1');
   const nullable=value=>value===null||value===undefined?null:String(value);
   if(rows.length===1)facts.control={state:String(rows[0].state),journalActive:num(rows[0].journal_active),activatedSeq:num(rows[0].activated_seq),gen0:[num(rows[0].main_gen0),num(rows[0].aux_gen0),num(rows[0].recovery_rev0)],fenceEpoch:num(rows[0].fence_epoch),newCommits:num(rows[0].new_commits),fencedDomainMode:nullable(rows[0].fenced_domain_mode),fencedAuxMode:nullable(rows[0].fenced_aux_mode)};
-  if(main.length===1&&aux.length===1)facts.markers={domain:{mode:String(main[0].mode),writes:String(main[0].writes),queueGeneration:num(main[0].queue_generation),profileGeneration:num(main[0].profile_generation)},aux:{mode:String(aux[0].mode),activatedAt:nullable(aux[0].activated_at)}};
-  if(main.length===1&&aux.length===1&&recovery.length===1)facts.counters={main:num(main[0].generation),aux:num(aux[0].generation),recovery:num(recovery[0].revision)};
+  if(main.length===1&&aux.length===1)facts.markers={domain:{mode:String(main[0].mode),writes:String(main[0].writes)},aux:{mode:String(aux[0].mode),activatedAt:nullable(aux[0].activated_at)}};
+  if(main.length===1&&aux.length===1&&recovery.length===1)facts.counters={main:num(main[0].generation),aux:num(aux[0].generation),recovery:num(recovery[0].revision),queue:num(main[0].queue_generation),profile:num(main[0].profile_generation)};
  }
  facts.carrierObjects=(await factOf(binding,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ("+CARRIER_OBJECTS_V74.map(name=>"'"+name+"'").join(', ')+")",'n')).n;
  facts.carrierRows=tables.has('prediction_shadow_ack')?(await factOf(binding,'SELECT COUNT(*) AS n FROM prediction_shadow_ack','n')).n:null;
@@ -2471,12 +2471,13 @@ export const preservedProblemsV74=(before,after)=>{
  if(!b||!a)return ['facts_unreadable'];
  if(stable(b.control||null)!==stable(a.control||null))problems.push('control');
  if(stable(b.markers||null)!==stable(a.markers||null))problems.push('markers');
- if(b.counters&&a.counters){for(const key of ['main','aux','recovery'])if(a.counters[key]<b.counters[key])problems.push('counter_regressed:'+key);}
+ if(b.counters&&a.counters){for(const key of ['main','aux','recovery','queue','profile'])if(a.counters[key]<b.counters[key])problems.push('counter_regressed:'+key);}
  else if(stable(b.counters||null)!==stable(a.counters||null))problems.push('counters_unreadable');
  return problems;
 };
 // Inert and safe: before the file no carrier object exists; after it all six exist and the table is empty (the carrier is written only by the shadow consumer, never by the file). The control row is a single open,
-// unfenced row with the journal inactive and the domain writes are open (a live activation point or a cutover in progress is not a state to change a schema under).
+// unfenced row with the journal inactive and neither serving marker fenced. The domain `writes` value is NOT judged: `held` is a normal serving state (src/prediction-d1.js accepts open and held; ADR 0165 correction; the 0068 apply
+// recorded d1/held), so any valid value is accepted and pinned to the observed one.
 export function inertProblemsV74(state){
  const problems=[],facts=state.windowFacts,version=state.schemaVersion;
  if(!facts)return ['facts_unreadable'];
@@ -2488,7 +2489,10 @@ export function inertProblemsV74(state){
   if(facts.control.fencedDomainMode!==null||facts.control.fencedAuxMode!==null)problems.push('control:fenced');
  }
  if(!facts.markers||!facts.counters)problems.push('markers:not_single_row');
- else if(facts.markers.domain.writes!=='open')problems.push('markers:domain_writes_held');
+ else{
+  if(facts.markers.domain.mode==='fenced'||facts.markers.aux.mode==='fenced')problems.push('markers:fenced');
+  if(facts.markers.domain.writes!=='open'&&facts.markers.domain.writes!=='held')problems.push('markers:domain_writes_invalid');
+ }
  if(version>=V74_END){
   if(facts.carrierObjects!==CARRIER_OBJECTS_V74.length)problems.push('carrier_objects:incomplete');
   if(facts.carrierRows!==0)problems.push('carrier_rows:not_empty');
@@ -2496,17 +2500,18 @@ export function inertProblemsV74(state){
  return problems;
 }
 // The atomic in-batch guard: ONE statement placed before the file in the SAME batch (so one transaction). Like the file's own guard it inserts a schema_contract row with id 0, which the id CHECK rejects, and the
-// whole batch aborts with zero carrier objects unless the control row and the markers still read exactly as observed immediately before the send AND still satisfy the agreed safe state. Natural counters are not pinned.
+// whole batch aborts with zero carrier objects unless the control row and the markers still read exactly as observed immediately before the send AND still satisfy the agreed safe state. The authority and recovery counters (generation, queue/profile generation, revision) are natural: only a lower bound is checked, so ordinary writer increments pass and a regression refuses.
 export function guardStatementV74(binding,facts){
- const c=facts.control,m=facts.markers;
+ const c=facts.control,m=facts.markers,k=facts.counters;
  const sql="INSERT INTO schema_contract (id, version, note) SELECT 0, 0, 'refused' WHERE NOT ("
   +"(SELECT COUNT(*) FROM prediction_migration_control) = 1"
   +" AND EXISTS (SELECT 1 FROM prediction_migration_control WHERE id = 1 AND state = 'open' AND journal_active = 0 AND fenced_domain_mode IS NULL AND fenced_aux_mode IS NULL AND activated_seq = ? AND main_gen0 = ? AND aux_gen0 = ? AND recovery_rev0 = ? AND fence_epoch = ? AND new_commits = ?)"
   +" AND (SELECT COUNT(*) FROM prediction_domain_authority) = 1"
-  +" AND EXISTS (SELECT 1 FROM prediction_domain_authority WHERE id = 1 AND mode = ? AND writes = 'open' AND queue_generation = ? AND profile_generation = ?)"
+  +" AND EXISTS (SELECT 1 FROM prediction_domain_authority WHERE id = 1 AND mode = ? AND writes = ? AND generation >= ? AND queue_generation >= ? AND profile_generation >= ?)"
   +" AND (SELECT COUNT(*) FROM prediction_aux_authority) = 1"
-  +" AND EXISTS (SELECT 1 FROM prediction_aux_authority WHERE id = 1 AND mode = ? AND activated_at IS ?))";
- return binding.prepare(sql).bind(c.activatedSeq,c.gen0[0],c.gen0[1],c.gen0[2],c.fenceEpoch,c.newCommits,m.domain.mode,m.domain.queueGeneration,m.domain.profileGeneration,m.aux.mode,m.aux.activatedAt);
+  +" AND EXISTS (SELECT 1 FROM prediction_aux_authority WHERE id = 1 AND mode = ? AND activated_at IS ? AND generation >= ?)"
+  +" AND (SELECT COUNT(*) FROM prediction_recovery_revision WHERE revision >= ?) = 1)";
+ return binding.prepare(sql).bind(c.activatedSeq,c.gen0[0],c.gen0[1],c.gen0[2],c.fenceEpoch,c.newCommits,m.domain.mode,m.domain.writes,k.main,k.queue,k.profile,m.aux.mode,m.aux.activatedAt,k.aux,k.recovery);
 }
 // Transport outcome, proven schema landing and the invariants are three separate facts. `landing` is proven only by a full readback (the exact version, the verified chain and all six carrier objects with no row for
 // `landed`; the exact predecessor and no carrier object for `not_landed`); `invariants` is `hold` only when the control row and the markers did not move, no counter regressed and the inert/safe state holds.
