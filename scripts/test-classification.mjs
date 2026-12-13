@@ -689,7 +689,7 @@ export const FILES={
  },
  "prediction-p17e-profile.mjs": {
   "suite": "split",
-  "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement and row profiles of the footer at 9,300 and 21,000 candidates and the 70 MB owner Limbo pair, on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
+  "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
   "suite": "core"
