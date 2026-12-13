@@ -6,7 +6,8 @@
 // both, or when they do not cohere, every prediction fact only the prediction domain can state stays `unknown`.
 // `predictionReader` (AIR-648) is the activation's own handle on the prediction domain: with it the composition READS that evidence itself (src/film-readiness-reader.js), inside the
 // request's shared statement budget and before the final identity fence.
-import {readFilmAggregate,readSections} from './film-aggregate.js';
+import {readFilmAggregate,readSections,countedDatabase} from './film-aggregate.js';
+import {database} from './film-person-authority.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET} from './film-aggregate-resolver.js';
 import {deriveReadiness} from './film-readiness.js';
 import {beginPredictionEvidence,finishPredictionEvidence} from './film-readiness-reader.js';
@@ -15,20 +16,26 @@ import {beginPredictionEvidence,finishPredictionEvidence} from './film-readiness
 // is supplied the observation and its expected context are read HERE, inside the request's shared statement budget and before the final identity fence (src/film-readiness-reader.js:
 // two reserved statements, the second one after every section read). Without it, `prediction` (the caller's own observation and context) is used exactly as before.
 // Every failure of the reader is `no evidence`, never an error and never a negative.
-export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,predictionReader=null}={}){
+// AIR-921 (P17e): `predictionRead` is the Worker's route-seamed facade factory (src/film-prediction-wiring.js). The sections pin the route themselves. The legacy evidence reader reads the legacy
+// pointer rows, so it runs only when the route observed before it is `legacy`; under `film_id`, an unreadable or invalid route it does not run and the prediction facts stay `unknown` (no evidence).
+export async function readFilmReadiness(env,input,{prediction=null,budgetLimit,predictionReader=null,predictionRead=null}={}){
  if(predictionReader==null){
-  const result=await readFilmAggregate(env,input,budgetLimit==null?{}:{budgetLimit});
+  const result=await readFilmAggregate(env,input,{...(budgetLimit==null?{}:{budgetLimit}),predictionRead});
   return finish(result,prediction);
  }
  let evidence=null;
  const result=await readFilmAggregateIdentity(env,input,{budgetLimit:budgetLimit??REQUEST_STATEMENT_BUDGET,sections:async(resolution,budget)=>{
-  const begun=await beginPredictionEvidence(env,resolution,budget,predictionReader);
-  const sections=await readSections(env,resolution,budget);
+  const begun=await legacyRoute(env,predictionRead,budget)?await beginPredictionEvidence(env,resolution,budget,predictionReader):null;
+  const sections=await readSections(env,resolution,budget,{predictionRead});
   const body={identity:{filmId:resolution.filmId,token:resolution.token},...sections};
   try{evidence=await finishPredictionEvidence(env,resolution,body,budget,begun,predictionReader);}catch{evidence=null;}
   return sections;
  }});
  return finish(result,evidence);
+}
+async function legacyRoute(env,predictionRead,budget){
+ if(typeof predictionRead!=='function')return true;
+ try{const route=await predictionRead(countedDatabase(database(env),budget)).route();return !route.problem&&route.route==='legacy';}catch{return false;}
 }
 function finish(result,prediction){
  let evidence=null;

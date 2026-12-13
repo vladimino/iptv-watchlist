@@ -944,7 +944,22 @@ function indexedFingerprintRecord(item){
 const NO_RECOVERY_OVERLAY=Object.freeze({ready:false,revision:null,size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null});
 async function predictionRecoveryOverlay(env){
  if(typeof PredictionRecoveryIntent==='undefined')return NO_RECOVERY_OVERLAY;
- return PredictionRecoveryIntent.readOverlay(env,Date.now());
+ const pin=await legacyPredictionRoute(env);
+ const overlay=await PredictionRecoveryIntent.readOverlay(env,Date.now());
+ await legacyPredictionRoute(env,pin);
+ return overlay;
+}
+// AIR-921 (ADR 0245 P17e): a reader of the OLD Predictions authority that has no `film_id` branch of its own (the whole legacy view index, the legacy recovery overlay) reads only while the ONE route
+// seam (src/film-prediction-wiring.js) answers `legacy`, observed before the read and unchanged after it. Any other route (P11's `film_id`), an unreadable or invalid route, or a route that moved
+// during the read refuses with a typed code: never an answer of the wrong authority, never a fallback. Without the bundle's wiring (an offline world) there is no seam and nothing changes.
+function predictionRouteRefusal(code){const error=new Error(code);error.code=code;return error;}
+async function legacyPredictionRoute(env,pin=null){
+ if(typeof PredictionWiring==='undefined')return null;
+ const route=await PredictionWiring.route(env);
+ if(route.problem)throw predictionRouteRefusal('prediction_route_unreadable');
+ if(route.route!=='legacy')throw predictionRouteRefusal('prediction_legacy_route_closed');
+ if(pin&&route.token!==pin.token)throw predictionRouteRefusal('prediction_view_route_moved');
+ return route;
 }
 // AIR-648: the ONE composition of the prediction domain's compatibility rule (ADR-0031 profile rule, ADR-0035 fingerprint and prompt transitions): the modes, the digest lookup of the registry's and of the profile lineage's
 // approvals, the code registry and the target versions. The queue's freshness (below) and the Film readiness binding (src/film-readiness-binding.js) both take their verdict from here, so the readiness never owns a second
@@ -2026,6 +2041,16 @@ async function queueStatus(env){
   filmId:async()=>({...await reader.status(),...scheduledRunFields()}),
  });
  return status;
+}
+// AIR-921. The pipeline status reads its queue counts and the next hot ids under ONE pinned route: `film_id` takes them from the computed reader and never decodes the queue document.
+async function pipelineQueueRead(env,pinned){
+ if(typeof PredictionComputedDiagnostics==='undefined'){const [queue,persisted]=await Promise.all([queueStatus(env),loadJSON(pinned,predictionQueueKey)]);return {queue,nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};}
+ const reader=PredictionComputedDiagnostics.readerFor(env);
+ if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+ return reader.operation({
+  legacy:async()=>{const persisted=await loadJSON(pinned,predictionQueueKey);return {queue:queueStatusView(persisted),nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};},
+  filmId:async()=>{const queue={...await reader.status(),...scheduledRunFields()},page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
+ });
 }
 async function footerQueueLoad(env){
  if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:await loadJSON(env,predictionQueueKey)};
@@ -4796,7 +4821,7 @@ async function filmHistoryRoute(env,url){
 async function filmHistoryAggregateRoute(env,url){
  const filmId=url.searchParams.get('filmId');
  if(typeof filmId!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(filmId))return json({error:'filmId must be 1–80 letters, digits, "_" or "-"'},400);
- const out=await FilmHistoryAggregate.readFilmHistory(env,filmId,{limit:url.searchParams.get('limit'),cursor:url.searchParams.get('cursor'),sources:FilmHistorySources.createFilmHistorySources(env)});
+ const out=await FilmHistoryAggregate.readFilmHistory(env,filmId,{limit:url.searchParams.get('limit'),cursor:url.searchParams.get('cursor'),sources:FilmHistorySources.createFilmHistorySources(env,{predictionRead:predictionReadOf(env)})});
  return json(out.body,out.http);
 }
 async function filmHistoryRouteRead(env,url){
